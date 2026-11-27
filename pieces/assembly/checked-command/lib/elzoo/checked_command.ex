@@ -4,34 +4,28 @@ defmodule Elzoo.CheckedCommand do
   Caller-held checked commands over one atomic DurableLog Store.
 
   The host owns identity authentication, serialization of domain callbacks,
-  duplicate-JSON-key rejection and the freshness of authority and revocation
-  facts. This module never starts a process or performs a remote effect.
+  duplicate-JSON-key rejection, the freshness of authority and revocation
+  facts, and the trusted clock and issuance time of each command. This module
+  never starts a process or performs a remote effect.
   """
 
-  alias Elzoo.CheckedCommand.Codec
+  alias Elzoo.CheckedCommand.{Codec, Projection, Values}
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{Record, Store}
   alias Elzoo.DurableLog.Codec, as: StoreCodec
   alias Elzoo.{Approval, Authorization, PayloadSchema, PatternStep}
 
-  @kind "checked_command"
-  @version 1
+  @version 2
   @max_i64 9_223_372_036_854_775_807
   @max_expected_revision @max_i64 - 1
-  @max_resources 64
-  @max_fields 64
-  @max_writes 16
-  @max_operations 1_024
-  @max_records 4_096
-  @max_identity_bytes 128
-  @max_field_bytes 128
-  @max_value_depth 16
-  @max_value_nodes 4_096
-  @max_resource_bytes 65_536
+  @max_scope_resources 64
   @max_response_bytes 8_192
-  @max_record_bytes 1_048_576
-  @page_size 128
-  @fold %{kinds: %{@kind => :state_bearing}, versions: [@version]}
+  @min_checkpoint_bytes 2_097_152
+  @default_window_ms 86_400_000
+  @default_max_skew_ms 60_000
+  @default_checkpoint_rows 64
+  @max_checkpoint_rows 1_024
+  @max_reloads 3
 
   defmodule Handle do
     @moduledoc false
@@ -58,12 +52,26 @@ defmodule Elzoo.CheckedCommand do
     with {:ok, handle} <- validate_handle_local(handle),
          {:ok, context} <- validate_context(context, handle.descriptor, :execute),
          {:ok, request} <- validate_request(request),
-         {:ok, portable_payload} <- json_payload(request.payload),
+         {:ok, portable_payload} <- Values.json_payload(request.payload),
          :ok <- schema_check(handle.descriptor, request.payload),
          {:ok, pattern} <- gate_frame(handle.descriptor, request),
          {:ok, canonical} <-
-           canonical_request(handle.descriptor, context, request, portable_payload) do
-      execute_attempt(handle, context, request, portable_payload, pattern, canonical, 0)
+           canonical_request(
+             handle.descriptor,
+             context,
+             request,
+             portable_payload,
+             request.issued_at_ms
+           ) do
+      command = %{
+        context: context,
+        request: request,
+        portable_payload: portable_payload,
+        pattern: pattern,
+        canonical: canonical
+      }
+
+      execute_attempt(handle, command, 0, false)
     else
       {:error, :context} ->
         {:unavailable, :context}
@@ -84,7 +92,7 @@ defmodule Elzoo.CheckedCommand do
   def release(handle, context, identity, envelope) do
     with {:ok, handle} <- validate_handle_local(handle),
          {:ok, context} <- validate_context(context, handle.descriptor, :release),
-         {:ok, identity} <- validate_identity(identity),
+         {:ok, identity} <- Values.validate_identity(identity),
          true <- elem(identity, 0) == context.tenant and elem(identity, 1) == context.actor,
          {:ok, evidence} <-
            validate_evidence_envelope(
@@ -93,9 +101,10 @@ defmodule Elzoo.CheckedCommand do
              handle.descriptor.approval.verifiers
            ),
          true <-
-           elem(evidence.request, 0) == approval_owner(identity) and
+           elem(evidence.request, 0) == Values.approval_owner(identity) and
              elem(evidence.request, 1) == elem(identity, 2) do
-      release_attempt(handle, context, identity, envelope, 0)
+      command = %{context: context, identity: identity, evidence: evidence}
+      release_attempt(handle, command, 0, false)
     else
       {:error, :context} -> {:unavailable, :context}
       _ -> {:release_refused, :invalid_request}
@@ -109,12 +118,12 @@ defmodule Elzoo.CheckedCommand do
   @doc "Return a retained terminal or pending result within the exact identity scope."
   def result(handle, scope, identity) do
     with {:ok, scope} <- validate_result_scope(scope),
-         {:ok, identity} <- validate_identity(identity),
+         {:ok, identity} <- Values.validate_identity(identity),
          {:ok, handle} <- validate_handle_local(handle) do
       if elem(identity, 0) == scope.tenant and elem(identity, 1) == scope.actor do
-        case read_history(handle.store, scope.tenant) do
-          {:ok, history} ->
-            case Map.get(history.receipts, identity) do
+        case load(handle.store, scope.tenant, 0) do
+          {:ok, projection} ->
+            case Map.get(projection.receipts, identity) do
               nil -> {:unknown, :not_observed}
               receipt -> receipt.outcome
             end
@@ -137,12 +146,12 @@ defmodule Elzoo.CheckedCommand do
   @doc "Read one host-authorized resource snapshot."
   def resource(handle, scope, resource_id) do
     with {:ok, scope} <- validate_resource_scope(scope),
-         {:ok, resource_id} <- identity(resource_id),
+         {:ok, resource_id} <- Values.identity(resource_id),
          true <- resource_id in scope.resources,
          {:ok, handle} <- validate_handle_local(handle) do
-      case read_history(handle.store, scope.tenant) do
-        {:ok, history} ->
-          value = Map.get(history.resources, resource_id, %{revision: 0, fields: %{}})
+      case load(handle.store, scope.tenant, 0) do
+        {:ok, projection} ->
+          value = Projection.resource_view(projection, resource_id)
 
           {:ok,
            %{
@@ -165,231 +174,182 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:unknown, :storage}
   end
 
-  defp execute_attempt(handle, context, request, portable_payload, pattern, canonical, reloads) do
-    case read_history(handle.store, context.tenant) do
-      {:ok, history} ->
-        identity = {context.tenant, context.actor, request.operation_id}
+  @doc """
+  Run one maintenance cycle for `tenant` at the trusted time `now` (Unix ms):
+  evict expired receipts, write and confirm a checkpoint, and retain the rows
+  it covers.
+  """
+  def maintain(handle, tenant, now) do
+    with {:ok, handle} <- validate_handle_local(handle),
+         {:ok, tenant} <- Values.identity(tenant),
+         true <- Values.uint?(now, 0, @max_i64) do
+      cycle(handle, tenant, now)
+    else
+      _ -> {:error, :invalid_request}
+    end
+  rescue
+    _ -> {:error, :storage}
+  catch
+    _, _ -> {:error, :storage}
+  end
 
-        case Map.get(history.receipts, identity) do
-          %{canonical: ^canonical, outcome: outcome} ->
-            outcome
+  # ------------------------------------------------------------------ execute
 
-          %{canonical: _} ->
-            {:conflict, :identity}
+  defp execute_attempt(handle, command, reloads, compacted) do
+    context = command.context
 
-          nil ->
-            if capacity?(history) do
-              {:refused, :capacity}
-            else
-              case execute_new(
-                     handle,
-                     context,
-                     request,
-                     portable_payload,
-                     pattern,
-                     canonical,
-                     history,
-                     reloads
-                   ) do
-                :retry when reloads < 3 ->
-                  execute_attempt(
-                    handle,
-                    context,
-                    request,
-                    portable_payload,
-                    pattern,
-                    canonical,
-                    reloads + 1
-                  )
+    case Projection.load(handle.store, context.tenant) do
+      {:ok, projection} ->
+        case clock_checks(handle.descriptor, projection, context.now) do
+          :ok ->
+            identity = {context.tenant, context.actor, command.request.operation_id}
 
-                :retry ->
-                  {:refused, :contended}
+            case Map.get(projection.receipts, identity) do
+              nil ->
+                execute_new(handle, command, projection, reloads, compacted)
 
-                outcome ->
-                  outcome
-              end
+              receipt ->
+                if retry_of?(receipt, handle, command),
+                  do: receipt.outcome,
+                  else: {:conflict, :identity}
             end
+
+          {:error, reason} ->
+            {:refused, reason}
         end
 
-      {:error, :changed} when reloads < 3 ->
-        execute_attempt(handle, context, request, portable_payload, pattern, canonical, reloads + 1)
+      {:error, :changed} when reloads < @max_reloads ->
+        execute_attempt(handle, command, reloads + 1, compacted)
 
       {:error, reason} ->
         history_error(reason)
     end
   end
 
-  defp execute_new(handle, context, request, portable_payload, pattern, canonical, history, reloads) do
-    case gate(handle.descriptor, pattern, context) do
-      {:deny, code} ->
-        retained(
-          handle,
-          context,
-          request,
-          portable_payload,
-          canonical,
-          history,
-          nil,
-          {:denied, {:gate, code}},
-          :none,
-          [],
-          reloads
-        )
+  # A retry is compared with the canonical bytes of the identity's origin: a
+  # receipt first written by a version 1 row has no issuance in its identity.
+  defp retry_of?(%{origin: 2} = receipt, _handle, command),
+    do: :crypto.hash(:sha256, command.canonical) == receipt.canonical_digest
 
-      :allow ->
-        snapshot = snapshot(context.tenant, request.resource, history)
+  defp retry_of?(%{origin: 1} = receipt, handle, command) do
+    case canonical_request(
+           handle.descriptor,
+           command.context,
+           command.request,
+           command.portable_payload,
+           nil
+         ) do
+      {:ok, canonical} -> :crypto.hash(:sha256, canonical) == receipt.canonical_digest
+      _ -> false
+    end
+  end
 
-        if snapshot.revision != request.expected_revision do
-          retained(
-            handle,
-            context,
-            request,
-            portable_payload,
-            canonical,
-            history,
-            nil,
-            {:conflict, :stale_revision},
-            :none,
-            [],
-            reloads
-          )
-        else
-          prepare_and_decide(
-            handle,
-            context,
-            request,
-            portable_payload,
-            canonical,
-            pattern,
-            history,
-            snapshot,
-            reloads
-          )
+  defp execute_new(handle, command, projection, reloads, compacted) do
+    {window_ms, max_skew_ms} = window(handle.descriptor)
+    effective = max(command.context.now, projection.watermark)
+    issued = command.request.issued_at_ms
+
+    again = fn next_reloads, next_compacted ->
+      execute_attempt(handle, command, next_reloads, next_compacted)
+    end
+
+    cond do
+      issued > effective + max_skew_ms ->
+        {:refused, :issued_in_future}
+
+      issued <= effective - window_ms ->
+        {:refused, :expired}
+
+      true ->
+        case decide(handle, command, projection, effective) do
+          {:record, record} ->
+            admit(handle, command.context, record, projection, :execute, again, reloads, compacted)
+
+          :no_room ->
+            no_room(handle, command.context, projection, again, compacted, :execute)
+
+          outcome ->
+            outcome
         end
     end
   end
 
-  defp prepare_and_decide(
-         handle,
-         context,
-         request,
-         portable_payload,
-         canonical,
-         _pattern,
-         history,
-         snapshot,
-         reloads
-       ) do
-    case prepare(handle.descriptor, context, request, snapshot) do
+  defp decide(handle, command, projection, effective) do
+    %{context: context, request: request} = command
+
+    case gate(handle.descriptor, command.pattern, context) do
+      {:deny, code} ->
+        command_record(handle, command, effective, nil, {:denied, {:gate, code}}, :none, [], :none)
+
+      :allow ->
+        snapshot = snapshot(context.tenant, request.resource, projection)
+
+        if snapshot.revision != request.expected_revision do
+          command_record(
+            handle,
+            command,
+            effective,
+            nil,
+            {:conflict, :stale_revision},
+            :none,
+            [],
+            :none
+          )
+        else
+          prepare_and_decide(handle, command, projection, effective, snapshot)
+        end
+    end
+  end
+
+  defp prepare_and_decide(handle, command, projection, effective, snapshot) do
+    %{context: context, request: request} = command
+
+    record = fn prepared, outcome, delta, events, decision ->
+      command_record(handle, command, effective, prepared, outcome, delta, events, decision)
+    end
+
+    case prepare(handle.descriptor, context, request, snapshot, 2) do
       {:refused, code} ->
-        retained(
-          handle,
-          context,
-          request,
-          portable_payload,
-          canonical,
-          history,
-          nil,
-          {:conflict, {:domain, code}},
-          :none,
-          [],
-          reloads
-        )
+        record.(nil, {:conflict, {:domain, code}}, :none, [], :none)
 
       :domain_failure ->
-        retained(
-          handle,
-          context,
-          request,
-          portable_payload,
-          canonical,
-          history,
-          nil,
-          {:refused, :domain_failure},
-          :none,
-          [],
-          reloads
-        )
+        record.(nil, {:refused, :domain_failure}, :none, [], :none)
 
       {:ok, writes, response} ->
-        proposal = proposal(context, handle.descriptor, request, portable_payload, writes)
+        proposal = proposal(context, handle.descriptor, request, command.portable_payload, writes)
 
         case Authorization.decide(context.policy, proposal, context.authority) do
           {:ok, %{verdict: :allow, permitted: ^writes} = decision} ->
-            complete_mutation(
-              handle,
-              context,
-              request,
-              portable_payload,
-              canonical,
-              history,
-              {writes, response},
-              snapshot,
-              decision,
-              reloads
-            )
+            case mutation(projection, request.resource, snapshot, writes, response, 2) do
+              {:ok, outcome, delta} -> record.({writes, response}, outcome, delta, [], decision)
+              {:error, :capacity} -> {:refused, :capacity}
+            end
 
           {:ok, %{verdict: :allow}} ->
-            retained(
-              handle,
-              context,
-              request,
-              portable_payload,
-              canonical,
-              history,
-              nil,
-              {:refused, :domain_failure},
-              :none,
-              [],
-              reloads
-            )
+            record.(nil, {:refused, :domain_failure}, :none, [], :none)
 
           {:ok, %{verdict: :deny, reason: reason} = decision} ->
-            retained(
-              handle,
-              context,
-              request,
-              portable_payload,
-              canonical,
-              history,
-              {writes, response},
-              {:denied, {:authorization, reason}},
-              :none,
-              [],
-              reloads,
-              decision
-            )
+            record.({writes, response}, {:denied, {:authorization, reason}}, :none, [], decision)
 
           {:ok, %{verdict: :ask, requirement: %{scope: :once} = requirement} = decision} ->
-            owner = approval_owner({context.tenant, context.actor, request.operation_id})
+            owner = Values.approval_owner({context.tenant, context.actor, request.operation_id})
 
-            case Approval.request(history.approval, owner, decision) do
+            case Approval.request(projection.approval, owner, decision) do
               {:ok, _state, %{key: key}, event} when not is_nil(event) ->
                 expected_key =
                   {owner, request.operation_id, requirement.name, requirement.version, 1}
 
-                case approval_key(key) do
+                case Values.approval_key(key) do
                   {:ok, ^expected_key} ->
-                    result = {:approval_pending, %{key: key, requirement: requirement}}
-
-                    retained(
-                      handle,
-                      context,
-                      request,
-                      portable_payload,
-                      canonical,
-                      history,
-                      {writes, response},
-                      result,
-                      :none,
-                      [event],
-                      reloads,
-                      decision
-                    )
+                    pending = {:approval_pending, %{key: key, requirement: requirement}}
+                    record.({writes, response}, pending, :none, [event], decision)
 
                   _ ->
                     {:unavailable, :context}
                 end
+
+              {:error, {:invalid_input, {:bound_exceeded, :state}}} ->
+                :no_room
 
               _ ->
                 {:refused, :unsupported_approval_scope}
@@ -402,295 +362,162 @@ defmodule Elzoo.CheckedCommand do
             {:unavailable, :context}
 
           _ ->
-            retained(
-              handle,
-              context,
-              request,
-              portable_payload,
-              canonical,
-              history,
-              nil,
-              {:refused, :domain_failure},
-              :none,
-              [],
-              reloads
-            )
+            record.(nil, {:refused, :domain_failure}, :none, [], :none)
         end
     end
   end
 
-  defp complete_mutation(
-         handle,
-         context,
-         request,
-         portable_payload,
-         canonical,
-         history,
-         {writes, response},
-         snapshot,
-         decision,
-         reloads
-       ) do
-    with :ok <- resource_capacity(history.resources, request.resource),
-         {:ok, fields} <- apply_writes(snapshot.fields, writes),
-         :ok <- resource_size(snapshot.revision + 1, fields) do
-      resource_revision = snapshot.revision + 1
-      result = {:completed, %{revision: resource_revision, response: response}}
-      delta = {request.resource, snapshot.revision, resource_revision, writes}
+  # A removal leaves the projection and moves L to the sequence of its own row;
+  # a write adds one to the resource revision.
+  defp mutation(projection, resource, snapshot, writes, response, origin) do
+    if origin == 2 and Values.removal?(writes, resource) do
+      absent = projection.revision + 1
 
-      retained(
-        handle,
-        context,
-        request,
-        portable_payload,
-        canonical,
-        history,
-        {writes, response},
-        result,
-        delta,
-        [],
-        reloads,
-        decision
-      )
+      {:ok, {:completed, %{revision: absent, response: response}},
+       {:remove, resource, snapshot.revision, absent}}
     else
-      _ -> {:refused, :capacity}
+      next_revision = snapshot.revision + 1
+
+      with {:ok, fields} <- Values.apply_writes(snapshot.fields, writes),
+           :ok <- Values.resource_size(next_revision, fields) do
+        {:ok, {:completed, %{revision: next_revision, response: response}},
+         {resource, snapshot.revision, next_revision, writes}}
+      else
+        _ -> {:error, :capacity}
+      end
     end
   end
 
-  defp retained(
-         handle,
-         context,
-         request,
-         portable_payload,
-         canonical,
-         history,
-         prepared,
-         outcome,
-         delta,
-         events,
-         reloads
-       ),
-       do:
-         retained(
-           handle,
-           context,
-           request,
-           portable_payload,
-           canonical,
-           history,
-           prepared,
-           outcome,
-           delta,
-           events,
-           reloads,
-           :none
-         )
-
-  defp retained(
-         handle,
-         context,
-         request,
-         portable_payload,
-         canonical,
-         history,
-         prepared,
-         outcome,
-         delta,
-         events,
-         reloads,
-         decision
-       ) do
-    identity = {context.tenant, context.actor, request.operation_id}
-    descriptor = descriptor_identity(handle.descriptor)
+  defp command_record(handle, command, effective, prepared, outcome, delta, events, decision) do
+    %{context: context, request: request} = command
+    descriptor = handle.descriptor
 
     binding =
-      if prepared, do: Codec.mutation_binding(canonical, elem(prepared, 0), elem(prepared, 1))
+      if prepared,
+        do: Codec.mutation_binding(command.canonical, elem(prepared, 0), elem(prepared, 1))
 
-    prepared_record = if prepared, do: prepared, else: :none
-
-    record = %{
-      identity: identity,
-      descriptor: descriptor,
-      canonical: canonical,
-      canonical_digest: :crypto.hash(:sha256, canonical),
-      resource: request.resource,
-      expected_revision: request.expected_revision,
-      payload: request.payload,
-      portable_payload: portable_payload,
-      facts: context.facts,
-      prepared: prepared_record,
-      mutation_binding: binding,
-      decision: decision,
-      outcome: outcome,
-      delta: delta,
-      approval_events: events
-    }
-
-    append_record(handle, context, record, history, reloads)
+    {:record,
+     %{
+       identity: {context.tenant, context.actor, request.operation_id},
+       descriptor: descriptor_identity(descriptor),
+       canonical: command.canonical,
+       canonical_digest: :crypto.hash(:sha256, command.canonical),
+       resource: request.resource,
+       expected_revision: request.expected_revision,
+       payload: request.payload,
+       portable_payload: command.portable_payload,
+       facts: context.facts,
+       prepared: prepared || :none,
+       mutation_binding: binding,
+       decision: decision,
+       outcome: outcome,
+       delta: delta,
+       approval_events: events,
+       issued_at_ms: request.issued_at_ms,
+       watermark: effective,
+       window: window(descriptor),
+       outbox: outbox_destination(descriptor, delta)
+     }}
   end
 
-  defp append_record(handle, context, record, history, reloads) do
-    with {:ok, payload} <- Codec.encode_record(record) do
-      expected = history.revision
-      target = expected + 1
-      nonce = :crypto.strong_rand_bytes(16)
+  # ------------------------------------------------------------------ release
 
-      row = %Record{
-        stream: Codec.stream(context.tenant),
-        sequence: target,
-        kind: @kind,
-        schema_version: @version,
-        payload: payload,
-        nonce: nonce
-      }
+  defp release_attempt(handle, command, reloads, compacted) do
+    context = command.context
 
-      row = %{row | digest: Log.digest(row)}
-      items = outbox_items(handle.descriptor, record, row)
-      digest = StoreCodec.hash([Log.canonical_bytes(row)])
+    case Projection.load(handle.store, context.tenant) do
+      {:ok, projection} ->
+        case clock_checks(handle.descriptor, projection, context.now) do
+          :ok ->
+            release_receipt(handle, command, projection, reloads, compacted)
 
-      request = %{
-        operation: :append,
-        stream: row.stream,
-        expected: expected,
-        target: target,
-        nonce: nonce,
-        digest: digest
-      }
-
-      case Store.write(handle.store, :append, [row.stream, expected, [row], items], request) do
-        {:committed, ^target} -> record.outcome
-        {:conflict, _} when reloads < 3 -> :retry
-        {:conflict, _} -> {:refused, :contended}
-        {:indeterminate, _} -> confirm_record(handle.store, row, expected, record.outcome)
-        {:rejected, :caller_transaction} -> {:unknown, :storage}
-        {:rejected, _} -> {:unknown, :storage}
-      end
-    else
-      _ -> {:refused, :capacity}
-    end
-  rescue
-    _ -> {:unknown, :storage}
-  catch
-    _, _ -> {:unknown, :storage}
-  end
-
-  defp confirm_record(store, row, expected, outcome) do
-    case Log.confirm(store, row.stream, expected, row.nonce, [row]) do
-      {:committed, _} -> outcome
-      :superseded -> {:unknown, :not_observed}
-      {:unknown, _} -> {:unknown, :unresolved}
-      _ -> {:unknown, :storage}
-    end
-  rescue
-    _ -> {:unknown, :storage}
-  catch
-    _, _ -> {:unknown, :storage}
-  end
-
-  defp release_attempt(handle, context, identity, envelope, reloads) do
-    case read_history(handle.store, context.tenant) do
-      {:ok, history} ->
-        case Map.get(history.receipts, identity) do
-          nil ->
-            :not_found
-
-          %{outcome: {:approval_pending, _}} = receipt ->
-            if history.revision >= @max_records do
-              {:release_refused, :capacity}
-            else
-              case release_pending(handle, context, identity, envelope, receipt, history, reloads) do
-                :retry when reloads < 3 ->
-                  release_attempt(handle, context, identity, envelope, reloads + 1)
-
-                :retry ->
-                  {:refused, :contended}
-
-                outcome ->
-                  outcome
-              end
-            end
-
-          %{outcome: outcome} = receipt ->
-            if receipt_bound?(handle, context, identity, receipt),
-              do: outcome,
-              else: {:release_refused, :binding_mismatch}
+          {:error, reason} ->
+            {:release_refused, reason}
         end
 
-      {:error, :changed} when reloads < 3 ->
-        release_attempt(handle, context, identity, envelope, reloads + 1)
+      {:error, :changed} when reloads < @max_reloads ->
+        release_attempt(handle, command, reloads + 1, compacted)
 
       {:error, reason} ->
         history_error(reason)
     end
   end
 
-  defp receipt_bound?(handle, context, identity, receipt) do
-    request = %{
-      operation_id: elem(identity, 2),
-      resource: receipt.resource,
-      expected_revision: receipt.expected_revision,
-      payload: receipt.payload
-    }
+  defp release_receipt(handle, command, projection, reloads, compacted) do
+    context = command.context
 
-    with true <- receipt.descriptor == descriptor_identity(handle.descriptor),
-         true <- receipt.facts == context.facts,
-         {:ok, portable_payload} <- json_payload(request.payload),
-         true <- portable_payload == receipt.portable_payload,
-         {:ok, canonical} <-
-           canonical_request(handle.descriptor, context, request, portable_payload) do
-      canonical == receipt.canonical
-    else
-      _ -> false
+    case Map.get(projection.receipts, command.identity) do
+      nil ->
+        :not_found
+
+      %{outcome: {:approval_pending, _}} = receipt ->
+        effective = max(context.now, projection.watermark)
+
+        again = fn next_reloads, next_compacted ->
+          release_attempt(handle, command, next_reloads, next_compacted)
+        end
+
+        case release_pending(handle, command, receipt, projection, effective) do
+          {:record, record} ->
+            admit(handle, context, record, projection, :release, again, reloads, compacted)
+
+          :no_room ->
+            no_room(handle, context, projection, again, compacted, :release)
+
+          outcome ->
+            outcome
+        end
+
+      receipt ->
+        if receipt.descriptor == descriptor_identity(handle.descriptor) and
+             receipt.facts_digest == Values.digest(context.facts),
+           do: receipt.outcome,
+           else: {:release_refused, :binding_mismatch}
     end
-  rescue
-    _ -> false
   end
 
-  defp release_pending(handle, context, identity, envelope, receipt, history, reloads) do
+  defp release_pending(handle, command, receipt, projection, effective) do
+    context = command.context
+
     request = %{
-      operation_id: elem(identity, 2),
+      operation_id: elem(command.identity, 2),
       resource: receipt.resource,
       expected_revision: receipt.expected_revision,
       payload: receipt.payload
     }
 
-    with {:ok, portable_payload} <- json_payload(request.payload),
+    with {:ok, portable_payload} <- Values.json_payload(request.payload),
          true <- portable_payload == receipt.portable_payload,
          {:ok, canonical} <-
-           canonical_request(handle.descriptor, context, request, portable_payload),
+           canonical_request(
+             handle.descriptor,
+             context,
+             request,
+             portable_payload,
+             receipt.issued_at_ms
+           ),
          true <- canonical == receipt.canonical,
          :ok <- schema_check(handle.descriptor, request.payload),
-         {:ok, pattern} <- gate_frame(handle.descriptor, request),
-         {:ok, evidence} <-
-           validate_evidence_envelope(
-             envelope,
-             context.tenant,
-             handle.descriptor.approval.verifiers
-           ),
-         true <-
-           elem(evidence.request, 0) == approval_owner(identity) and
-             elem(evidence.request, 1) == elem(identity, 2) do
+         {:ok, pattern} <- gate_frame(handle.descriptor, request) do
       case gate(handle.descriptor, pattern, context) do
         {:deny, code} ->
           {:release_refused, {:gate, code}}
 
         :allow ->
-          snapshot = snapshot(context.tenant, receipt.resource, history)
+          snapshot = snapshot(context.tenant, receipt.resource, projection)
 
           if snapshot.revision != receipt.expected_revision do
-            append_stale_release(handle, context, receipt, history, reloads)
+            release_record(handle, receipt, effective, {:conflict, :stale_revision}, :none, [])
           else
             release_reprepared(
               handle,
-              context,
-              identity,
-              evidence,
+              command,
               request,
               portable_payload,
               receipt,
-              history,
+              projection,
               snapshot,
-              reloads
+              effective
             )
           end
       end
@@ -703,31 +530,25 @@ defmodule Elzoo.CheckedCommand do
 
   defp release_reprepared(
          handle,
-         context,
-         identity,
-         evidence,
+         command,
          request,
          portable_payload,
          receipt,
-         history,
+         projection,
          snapshot,
-         reloads
+         effective
        ) do
-    case prepare(handle.descriptor, context, request, snapshot) do
+    case prepare(handle.descriptor, command.context, request, snapshot, receipt.origin) do
       {:ok, writes, response} when receipt.prepared == {writes, response} ->
         release_approval(
           handle,
-          context,
-          identity,
-          evidence,
-          request,
-          portable_payload,
+          command,
+          {request, portable_payload},
           receipt,
-          history,
+          projection,
           snapshot,
-          writes,
-          response,
-          reloads
+          {writes, response},
+          effective
         )
 
       {:ok, _writes, _response} ->
@@ -743,633 +564,550 @@ defmodule Elzoo.CheckedCommand do
 
   defp release_approval(
          handle,
-         context,
-         identity,
-         evidence,
-         request,
-         portable_payload,
+         command,
+         {request, portable_payload},
          receipt,
-         history,
+         projection,
          snapshot,
-         writes,
-         response,
-         reloads
+         {writes, response},
+         effective
        ) do
+    context = command.context
     proposal = proposal(context, handle.descriptor, request, portable_payload, writes)
-    owner = approval_owner(identity)
-    run = %{id: owner, root: owner, ancestry: []}
+    owner = Values.approval_owner(command.identity)
+    {:approval_pending, %{key: key}} = receipt.outcome
 
     approval_context = %{
-      now: context.now,
+      now: effective,
       max_age: handle.descriptor.approval.max_age,
       verifiers: handle.descriptor.approval.verifiers,
-      run: run,
+      run: %{id: owner, root: owner, ancestry: []},
       policy: context.policy,
       proposal: proposal,
       authority: context.authority,
       approver: context.approver
     }
 
-    with {:ok, state} <- apply_revocations(history.approval, context.revoked),
-         {:approval_pending, %{key: key}} <- receipt.outcome do
-      case Approval.release(state, key, evidence, approval_context) do
-        {:released, _next, ^writes, event} when not is_nil(event) ->
-          next_revision = snapshot.revision + 1
+    case apply_revocations(projection.approval, context.revoked) do
+      {:ok, state} ->
+        case Approval.release(state, key, command.evidence, approval_context) do
+          {:released, _next, ^writes, event} when not is_nil(event) ->
+            case mutation(projection, request.resource, snapshot, writes, response, receipt.origin) do
+              {:ok, outcome, delta} ->
+                release_record(handle, receipt, effective, outcome, delta, [event])
 
-          with :ok <- resource_capacity(history.resources, request.resource),
-               {:ok, fields} <- apply_writes(snapshot.fields, writes),
-               :ok <- resource_size(next_revision, fields) do
-            result = {:completed, %{revision: next_revision, response: response}}
-            delta = {request.resource, snapshot.revision, next_revision, writes}
-            record = record_update(receipt, result, delta, [event])
-            append_record(handle, context, record, history, reloads)
-          else
-            _ -> {:release_refused, :capacity}
-          end
+              {:error, :capacity} ->
+                {:release_refused, :capacity}
+            end
 
-        {:released, _next, _other_writes, _event} ->
-          {:release_refused, :binding_mismatch}
+          {:released, _next, _other_writes, _event} ->
+            {:release_refused, :binding_mismatch}
 
-        {:refused, _reason, _state} ->
-          {:release_refused, :evidence}
+          {:error, {:invalid_input, {:bound_exceeded, :state}}, _state} ->
+            :no_room
 
-        {:error, _reason, _state} ->
-          {:release_refused, :evidence}
-      end
-    else
-      _ -> {:release_refused, :evidence}
+          _ ->
+            {:release_refused, :evidence}
+        end
+
+      :no_room ->
+        :no_room
+
+      _ ->
+        {:release_refused, :evidence}
     end
   end
 
-  defp append_stale_release(handle, context, receipt, history, reloads) do
-    record = record_update(receipt, {:conflict, :stale_revision}, :none, [])
-    append_record(handle, context, record, history, reloads)
+  defp release_record(handle, receipt, effective, outcome, delta, events) do
+    {:record,
+     %{
+       identity: receipt.identity,
+       descriptor: receipt.descriptor,
+       canonical: receipt.canonical,
+       canonical_digest: receipt.canonical_digest,
+       resource: receipt.resource,
+       expected_revision: receipt.expected_revision,
+       payload: receipt.payload,
+       portable_payload: receipt.portable_payload,
+       facts: receipt.facts,
+       prepared: receipt.prepared,
+       mutation_binding: receipt.mutation_binding,
+       decision: receipt.decision,
+       outcome: outcome,
+       delta: delta,
+       approval_events: events,
+       issued_at_ms: receipt.issued_at_ms,
+       watermark: effective,
+       window: window(handle.descriptor),
+       outbox: outbox_destination(handle.descriptor, delta)
+     }}
   end
 
-  defp record_update(receipt, outcome, delta, events) do
-    %{
-      identity: receipt.identity,
-      descriptor: receipt.descriptor,
-      canonical: receipt.canonical,
-      canonical_digest: receipt.canonical_digest,
-      resource: receipt.resource,
-      expected_revision: receipt.expected_revision,
-      payload: receipt.payload,
-      portable_payload: receipt.portable_payload,
-      facts: receipt.facts,
-      prepared: receipt.prepared,
-      mutation_binding: receipt.mutation_binding,
-      decision: receipt.decision,
-      outcome: outcome,
-      delta: delta,
-      approval_events: events
+  # ------------------------------------------------------------------ append
+
+  # The candidate row is applied with the replay fold itself: a row that replay
+  # would refuse is never appended, and the projection after it must fit the
+  # checkpoint budget and the Approval state.
+  defp admit(handle, context, record, projection, mode, again, reloads, compacted) do
+    case Codec.encode_record(record) do
+      {:ok, payload} ->
+        row = command_row(projection, payload)
+
+        case Projection.apply_row(projection, row) do
+          {:ok, next} ->
+            if fits?(handle.store, next) do
+              append(
+                handle,
+                context,
+                {row, record, next},
+                projection,
+                mode,
+                again,
+                reloads,
+                compacted
+              )
+            else
+              no_room(handle, context, projection, again, compacted, mode)
+            end
+
+          {:error, :no_room} ->
+            no_room(handle, context, projection, again, compacted, mode)
+
+          {:error, _} ->
+            invalid(mode)
+        end
+
+      _ ->
+        capacity(mode)
+    end
+  end
+
+  # One maintenance cycle from the projection just loaded, then a reload: the
+  # decision is made again from the Store, never from memory.
+  defp no_room(_handle, _context, _projection, _again, true, mode), do: capacity(mode)
+
+  defp no_room(handle, context, projection, again, false, _mode) do
+    _ = cycle_with(handle, projection, context.now)
+    again.(0, true)
+  end
+
+  defp capacity(:execute), do: {:refused, :capacity}
+  defp capacity(:release), do: {:release_refused, :capacity}
+  defp invalid(:execute), do: {:refused, :invalid_request}
+  defp invalid(:release), do: {:release_refused, :invalid_request}
+
+  defp fits?(store, projection) do
+    model = Projection.model(projection)
+    Projection.checkpoint_size(projection, model) <= checkpoint_budget(store)
+  end
+
+  defp command_row(projection, payload) do
+    row = %Record{
+      stream: projection.stream,
+      sequence: projection.revision + 1,
+      kind: Projection.kind(),
+      schema_version: @version,
+      payload: payload,
+      nonce: :crypto.strong_rand_bytes(16)
     }
+
+    %{row | digest: Log.digest(row)}
   end
 
-  defp read_history(store, tenant) do
-    stream = Codec.stream(tenant)
+  defp append(handle, context, {row, record, next}, projection, mode, again, reloads, compacted) do
+    outcome = record.outcome
+    items = outbox_items(handle.descriptor, record, row)
+    expected = projection.revision
 
-    with %{append_visibility: :atomic} <- Store.read(store, :capabilities, []),
-         {:ok, head} <- Store.read(store, :head, [stream]),
-         true <- head.low_water == 0,
-         true <- head.revision <= @max_records,
-         {:ok, rows, stable_head} <- read_pages(store, stream, head.revision),
-         true <- stable_head.revision == head.revision and stable_head.low_water == 0,
-         {:ok, same_head} <- Store.read(store, :head, [stream]),
-         true <- same_head.revision == head.revision and same_head.low_water == 0,
-         true <- length(rows) == head.revision,
-         {:ok, history} <- replay_rows(rows, head.revision, tenant) do
-      {:ok, %{history | revision: head.revision}}
-    else
-      false -> {:error, :malformed}
-      {:error, :changed} -> {:error, :changed}
-      {:error, {:pruned, _}} -> {:error, :malformed}
-      {:error, :unavailable} -> {:error, :storage}
-      {:error, :caller_transaction} -> {:error, :storage}
-      {:error, :malformed} -> {:error, :malformed}
-      _ -> {:error, :malformed}
+    request = %{
+      operation: :append,
+      stream: row.stream,
+      expected: expected,
+      target: row.sequence,
+      nonce: row.nonce,
+      digest: StoreCodec.hash([Log.canonical_bytes(row)])
+    }
+
+    case Store.write(handle.store, :append, [row.stream, expected, [row], items], request) do
+      {:committed, sequence} when sequence == row.sequence ->
+        after_commit(handle, context, next)
+        outcome
+
+      {:conflict, _} when reloads < @max_reloads ->
+        again.(reloads + 1, compacted)
+
+      {:conflict, _} ->
+        contended(mode)
+
+      {:indeterminate, _} ->
+        confirm_record(handle.store, row, expected, outcome)
+
+      {:rejected, _} ->
+        {:unknown, :storage}
     end
   rescue
-    _ -> {:error, :malformed}
+    _ -> {:unknown, :storage}
+  catch
+    _, _ -> {:unknown, :storage}
+  end
+
+  defp contended(_mode), do: {:refused, :contended}
+
+  # The cadence: once the tail since the loaded checkpoint reaches
+  # `checkpoint_rows`, run one cycle on the committed projection. Its failure
+  # leaves the committed result.
+  defp after_commit(handle, context, next) do
+    if next.revision - next.anchor >= checkpoint_rows(handle.descriptor),
+      do: cycle_with(handle, next, context.now)
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp confirm_record(store, row, expected, outcome) do
+    case Log.confirm(store, row.stream, expected, row.nonce, [row]) do
+      {:committed, _} -> outcome
+      :superseded -> {:unknown, :not_observed}
+      {:unknown, _} -> {:unknown, :unresolved}
+      _ -> {:unknown, :storage}
+    end
+  rescue
+    _ -> {:unknown, :storage}
+  catch
+    _, _ -> {:unknown, :storage}
+  end
+
+  defp load(store, tenant, reloads) do
+    case Projection.load(store, tenant) do
+      {:error, :changed} when reloads < @max_reloads -> load(store, tenant, reloads + 1)
+      other -> other
+    end
+  end
+
+  # ------------------------------------------------------------------ maintenance
+
+  defp cycle(handle, tenant, now) do
+    with {:ok, projection} <- cycle_load(handle.store, tenant, 0),
+         do: cycle_with(handle, projection, now)
+  rescue
+    _ -> {:error, :storage}
   catch
     _, _ -> {:error, :storage}
   end
 
-  defp read_pages(_store, _stream, 0), do: {:ok, [], %{revision: 0, low_water: 0}}
-
-  defp read_pages(store, stream, revision) do
-    read_pages(store, stream, 1, revision, nil, [])
+  defp cycle_with(handle, projection, now) do
+    with :ok <- clock_checks(handle.descriptor, projection, now) do
+      if projection.revision == 0,
+        do: {:ok, %{checkpoint: 0, low_water: projection.low_water}},
+        else: compact_and_retain(handle.store, projection, now)
+    end
+  rescue
+    _ -> {:error, :storage}
+  catch
+    _, _ -> {:error, :storage}
   end
 
-  defp read_pages(_store, _stream, from, revision, head, rows) when from > revision,
-    do: {:ok, rows, head || %{revision: 0, low_water: 0}}
+  defp compact_and_retain(store, projection, now) do
+    with {:ok, projection, marked, items} <- advance(store, projection, now),
+         {evicted, _items} = evictable(store, projection, projection.watermark, items),
+         {:ok, compacted} <- compact(projection, evicted),
+         model = Projection.model(compacted),
+         :ok <- within_budget(store, compacted, model),
+         {:ok, anchored} <- anchor(store, compacted, model, marked),
+         {:ok, low_water} <- retain(store, anchored) do
+      {:ok, %{checkpoint: anchored.revision, low_water: low_water}}
+    end
+  end
 
-  defp read_pages(store, stream, from, revision, head, rows) do
-    limit = min(@page_size, revision - from + 1)
+  defp cycle_load(store, tenant, reloads) do
+    case Projection.load(store, tenant) do
+      {:ok, projection} -> {:ok, projection}
+      {:error, :changed} when reloads < @max_reloads -> cycle_load(store, tenant, reloads + 1)
+      {:error, :changed} -> {:error, :contended}
+      {:error, :storage} -> {:error, :storage}
+      {:error, _} -> {:error, :unresolved}
+    end
+  end
 
-    case Log.read(store, stream, from, limit) do
-      {:ok, page, page_head} ->
-        stable = %{revision: page_head.revision, low_water: page_head.low_water}
+  # Step 2: time alone frees room. With `now` past the committed watermark,
+  # a marker records `now` when that makes one more receipt evictable.
+  defp advance(store, projection, now) do
+    case projection.window do
+      {window_ms, _skew} when now > projection.watermark ->
+        later =
+          for {_identity, receipt} <- Projection.time_evictable(projection, now),
+              receipt.issued_at_ms > projection.watermark - window_ms,
+              do: receipt
 
-        with {:ok, page_length} <- bounded_list_length(page, limit),
-             true <-
-               (head == nil or head == stable) and page_head.revision == revision and
-                 page_head.low_water == 0 and page_length > 0 do
-          read_pages(store, stream, from + page_length, revision, stable, rows ++ page)
+        {freed, items} =
+          Enum.reduce_while(later, {false, %{}}, fn receipt, {false, cache} ->
+            case item_free?(store, projection, receipt.item, cache) do
+              {true, cache} -> {:halt, {true, cache}}
+              {false, cache} -> {:cont, {false, cache}}
+            end
+          end)
+
+        if freed do
+          with {:ok, marked} <- append_marker(store, projection, now),
+               do: {:ok, marked, true, items}
         else
-          _ -> {:error, :changed}
+          {:ok, projection, false, items}
         end
 
-      {:error, :unavailable} ->
-        {:error, :storage}
-
       _ ->
-        {:error, :malformed}
+        {:ok, projection, false, %{}}
     end
   end
 
-  defp replay_rows(rows, revision, tenant) do
-    initial = %{resources: %{}, receipts: %{}, approval: Approval.new(), operations: 0, revision: 0}
-
-    rows
-    |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, initial}, fn {row, sequence}, {:ok, state} ->
-      with true <- row_sequence(row) == sequence,
-           true <- row_stream(row) == Codec.stream(tenant),
-           :ok <- validate_log_row(row),
-           {:ok, record} <- Codec.decode_record(row.payload),
-           :ok <- validate_record(record, tenant),
-           {:ok, next} <- apply_record(state, record) do
-        {:cont, {:ok, %{next | revision: sequence}}}
-      else
-        _ -> {:halt, {:error, :malformed}}
+  defp evictable(store, projection, watermark, items) do
+    projection
+    |> Projection.time_evictable(watermark)
+    |> Enum.reduce({[], items}, fn {identity, receipt}, {evicted, cache} ->
+      case item_free?(store, projection, receipt.item, cache) do
+        {true, cache} -> {[identity | evicted], cache}
+        {false, cache} -> {evicted, cache}
       end
     end)
-    |> case do
-      {:ok, %{revision: ^revision} = state} -> {:ok, state}
-      _ -> {:error, :malformed}
-    end
   end
 
-  defp validate_log_row(row) do
-    row = row_map(row)
+  # An outbox item no longer blocks eviction when its known key and nonce read
+  # acknowledged, or when it is absent at or below a valid low_water (confirmed
+  # retention removed it). An absent item above low_water proves nothing.
+  defp item_free?(_store, _projection, nil, cache), do: {true, cache}
 
-    if exact_map_keys?(row, [:stream, :sequence, :kind, :schema_version, :payload, :nonce, :digest]) do
-      Log.validate_row(row, @fold, %{max_record_bytes: @max_record_bytes})
-    else
-      {:error, :malformed_row}
-    end
-  rescue
-    _ -> {:error, :malformed_row}
-  end
+  defp item_free?(store, projection, {sequence, nonce} = item, cache) do
+    case Map.fetch(cache, item) do
+      {:ok, free} ->
+        {free, cache}
 
-  defp row_sequence(%Record{sequence: n}), do: n
-  defp row_sequence(%{sequence: n}), do: n
-  defp row_sequence(_), do: nil
+      :error ->
+        key = StoreCodec.item_key(projection.stream, sequence, 1)
 
-  defp row_stream(%Record{stream: stream}), do: stream
-  defp row_stream(%{stream: stream}), do: stream
-  defp row_stream(_), do: nil
+        free =
+          case Store.read(store, :read_ack, [key]) do
+            {:ok, :absent} ->
+              sequence <= projection.low_water
 
-  defp row_map(%Record{} = row), do: Map.from_struct(row)
-  defp row_map(row) when is_map(row) and not is_struct(row), do: row
-  defp row_map(_), do: %{}
+            {:ok, row} when is_map(row) ->
+              StoreCodec.item_valid?(row) and row.idempotency_key == key and row.nonce == nonce and
+                row.state == :acked
 
-  defp validate_record(record, tenant) do
-    with {:ok, identity} <- validate_identity(record.identity),
-         true <- elem(identity, 0) == tenant,
-         {:ok, {descriptor_id, descriptor_version, descriptor_hash}} <-
-           valid_descriptor_identity(record.descriptor),
-         {:ok, resource} <- identity(record.resource),
-         true <- uint?(record.expected_revision, 0, @max_expected_revision),
-         {:ok, portable_payload} <- json_payload(record.payload),
-         true <- portable_payload == record.portable_payload,
-         {:ok, facts} <- portable_value(record.facts),
-         true <- facts == record.facts,
-         {:ok, canonical} <-
-           Codec.canonical_request(
-             elem(identity, 0),
-             elem(identity, 1),
-             elem(identity, 2),
-             {descriptor_id, descriptor_version, descriptor_hash},
-             resource,
-             record.expected_revision,
-             portable_payload,
-             facts
-           ),
-         true <- canonical == record.canonical,
-         true <- record.canonical_digest == :crypto.hash(:sha256, record.canonical),
-         :ok <- valid_prepared(record.prepared, record.mutation_binding, canonical, resource),
-         :ok <-
-           valid_decision(
-             record.decision,
-             record.prepared,
-             identity,
-             resource,
-             portable_payload
-           ),
-         :ok <- valid_outcome(record.outcome, record.prepared, record.delta, record.decision),
-         :ok <- valid_delta(record.delta, record.prepared, resource, record.expected_revision),
-         {:ok, _event_count} <- bounded_list_length(record.approval_events, 2) do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  rescue
-    _ -> {:error, :malformed}
-  end
-
-  defp apply_record(state, record) do
-    identity = record.identity
-
-    with {:ok, approval} <- apply_events(state.approval, record.approval_events),
-         {:ok, resources} <- apply_delta(state.resources, record.delta) do
-      case Map.get(state.receipts, identity) do
-        nil ->
-          with :ok <- valid_initial_events(record, record.approval_events),
-               true <- state.operations < @max_operations do
-            receipt = receipt(record)
-
-            {:ok,
-             %{
-               state
-               | resources: resources,
-                 receipts: Map.put(state.receipts, identity, receipt),
-                 approval: approval,
-                 operations: state.operations + 1
-             }}
-          else
-            _ -> {:error, :malformed}
+            _ ->
+              false
           end
 
-        %{outcome: {:approval_pending, _}} = prior ->
-          if prior.canonical == record.canonical and prior.descriptor == record.descriptor and
-               prior.prepared == record.prepared and
-               valid_release_transition?(record, prior, state.resources, state.approval) do
-            {:ok,
-             %{
-               state
-               | resources: resources,
-                 receipts: Map.put(state.receipts, identity, receipt(record)),
-                 approval: approval
-             }}
-          else
-            {:error, :malformed}
+        {free, Map.put(cache, item, free)}
+    end
+  end
+
+  defp compact(projection, evicted) do
+    case Projection.compact(projection, evicted) do
+      {:ok, compacted} -> {:ok, compacted}
+      _ -> {:error, :unresolved}
+    end
+  end
+
+  defp within_budget(store, projection, model) do
+    if Projection.checkpoint_size(projection, model) <= checkpoint_budget(store),
+      do: :ok,
+      else: {:error, :capacity}
+  end
+
+  # Step 4: reuse a confirmed checkpoint at the head only when it holds exactly
+  # this projection; an occupied head that does not gets a new anchor.
+  defp anchor(store, projection, model, marked) do
+    case Store.read(store, :read_checkpoint, [
+           projection.stream,
+           projection.revision,
+           Codec.checkpoint_version()
+         ]) do
+      {:ok, :absent} ->
+        put_checkpoint(store, projection, model)
+
+      {:ok, existing} ->
+        cond do
+          Projection.represents?(existing, projection, model) ->
+            {:ok, projection}
+
+          marked ->
+            {:error, :contended}
+
+          true ->
+            with {:ok, next} <- append_marker(store, projection, projection.watermark),
+                 do: put_checkpoint(store, next, model)
+        end
+
+      _ ->
+        {:error, :storage}
+    end
+  end
+
+  defp put_checkpoint(store, projection, model) do
+    checkpoint = Projection.checkpoint(projection, model)
+    sequence = checkpoint.sequence
+
+    request = %{
+      operation: :put_checkpoint,
+      stream: checkpoint.stream,
+      expected: sequence,
+      target: sequence,
+      nonce: checkpoint.nonce,
+      digest: checkpoint.digest
+    }
+
+    case Store.write(store, :put_checkpoint, [checkpoint], request) do
+      {:committed, ^sequence} ->
+        {:ok, projection}
+
+      {:indeterminate, _} ->
+        case Log.confirm_checkpoint(store, checkpoint) do
+          {:committed, ^sequence} -> {:ok, projection}
+          _ -> {:error, :storage}
+        end
+
+      {:conflict, _} ->
+        case Store.read(store, :read_checkpoint, [
+               checkpoint.stream,
+               sequence,
+               Codec.checkpoint_version()
+             ]) do
+          {:ok, existing} ->
+            if Projection.represents?(existing, projection, model),
+              do: {:ok, projection},
+              else: {:error, :contended}
+
+          _ ->
+            {:error, :storage}
+        end
+
+      {:rejected, :checkpoint_too_large} ->
+        {:error, :capacity}
+
+      _ ->
+        {:error, :contended}
+    end
+  end
+
+  defp append_marker(store, projection, watermark) do
+    row = Projection.marker_row(projection, watermark)
+
+    with {:ok, next} <- Projection.apply_row(projection, row) do
+      expected = projection.revision
+
+      request = %{
+        operation: :append,
+        stream: row.stream,
+        expected: expected,
+        target: row.sequence,
+        nonce: row.nonce,
+        digest: StoreCodec.hash([Log.canonical_bytes(row)])
+      }
+
+      case Store.write(store, :append, [row.stream, expected, [row], []], request) do
+        {:committed, sequence} when sequence == row.sequence ->
+          {:ok, next}
+
+        {:conflict, _} ->
+          {:error, :contended}
+
+        {:indeterminate, _} ->
+          case Log.confirm(store, row.stream, expected, row.nonce, [row]) do
+            {:committed, _} -> {:ok, next}
+            _ -> {:error, :storage}
           end
 
         _ ->
-          {:error, :malformed}
+          {:error, :storage}
       end
+    else
+      _ -> {:error, :unresolved}
     end
   end
 
-  defp apply_events(state, events) do
-    Enum.reduce_while(events, {:ok, state}, fn event, {:ok, current} ->
-      case Approval.apply_event(current, event) do
-        {:ok, next} -> {:cont, {:ok, next}}
-        _ -> {:halt, {:error, :malformed}}
+  # Step 5: retain through min(checkpoint, first pending item - 1) when that is
+  # above the observed low_water; the confirmed checkpoint authorizes it.
+  defp retain(store, projection) do
+    stream = projection.stream
+
+    with {:ok, pending} <- Store.read(store, :pending, [stream, 1]),
+         {:ok, first} <- first_pending(pending, stream) do
+      through =
+        if first, do: min(projection.revision, first - 1), else: projection.revision
+
+      if through > projection.low_water do
+        nonce = :crypto.strong_rand_bytes(16)
+        request = StoreCodec.receipt(:retain, stream, projection.low_water, through, nonce)
+
+        case Store.write(store, :retain, [stream, projection.low_water, through, nonce], request) do
+          {:committed, ^through} ->
+            {:ok, through}
+
+          {:indeterminate, _} ->
+            case Log.confirm_retention(store, request) do
+              {:committed, ^through} -> {:ok, through}
+              _ -> {:error, :storage}
+            end
+
+          _ ->
+            {:error, :contended}
+        end
+      else
+        {:ok, projection.low_water}
       end
-    end)
-  end
-
-  defp valid_initial_events(
-         %{outcome: {:approval_pending, %{key: key, requirement: requirement} = pending}} = record,
-         [{:requested, request}]
-       )
-       when is_map(request) and map_size(request) == 3 do
-    with true <- map_size(pending) == 2,
-         {:ok, key} <- approval_key(key),
-         {:ok, requirement} <- Authorization.validate_requirement(requirement),
-         {tenant, actor, operation_id} <- record.identity,
-         true <-
-           key ==
-             {approval_owner(record.identity), operation_id, requirement.name, requirement.version,
-              1},
-         true <- request.key == key and request.status == :open,
-         binding when is_map(binding) and not is_struct(binding) <- request.binding,
-         true <- exact_map_keys?(binding, [:action, :escrowed, :policy, :requirement]),
-         {:ok, action} <- Authorization.validate_action(binding.action),
-         {:ok, _} <- Authorization.validate_identity(binding.policy),
-         decision when is_map(decision) <- record.decision,
-         {writes, _response} <- record.prepared,
-         true <- decision.verdict == :ask and decision.action == action,
-         true <- decision.policy == binding.policy and decision.escrowed == binding.escrowed,
-         true <- decision.requirement == requirement,
-         true <- binding.requirement == requirement and binding.escrowed == writes,
-         true <- action.proposer == actor and action.tenant == tenant,
-         true <- action.resource == record.resource and action.action_id == operation_id,
-         true <- action.payload == record.portable_payload and action.writes == writes,
-         {:ok, _state, expected_request, expected_event} <-
-           Approval.request(Approval.new(), approval_owner(record.identity), decision),
-         true <- expected_request == request and expected_event == {:requested, request} do
-      :ok
     else
-      _ -> {:error, :malformed}
+      _ -> {:error, :storage}
     end
   end
 
-  defp valid_initial_events(%{outcome: {:approval_pending, _}}, _), do: {:error, :malformed}
-  defp valid_initial_events(%{decision: %{verdict: :ask}}, []), do: {:error, :malformed}
-  defp valid_initial_events(_record, []), do: :ok
-  defp valid_initial_events(_, _), do: {:error, :malformed}
+  defp first_pending([], _stream), do: {:ok, nil}
 
-  defp valid_release_transition?(record, prior, resources, approval_state) do
-    case {record.outcome, record.delta, record.approval_events, prior.outcome} do
-      {{:completed, %{revision: revision, response: response}},
-       {resource, old_revision, new_revision, writes}, [{:released, release, nil}],
-       {:approval_pending, %{key: key, requirement: requirement}}} ->
-        owner = approval_owner(prior.identity)
-        {prepared_writes, prepared_response} = prior.prepared
-        decision = prior.decision
-        binding = release.binding
-        evidence = release.evidence
-        approval_view = Approval.inspect_state(approval_state)
-
-        expected_binding = %{
-          action: decision.action,
-          escrowed: decision.escrowed,
-          policy: decision.policy,
-          requirement: decision.requirement
-        }
-
-        open_request =
-          Enum.any?(approval_view.requests, fn request ->
-            request.key == key and request.status == :open and request.binding == expected_binding
-          end)
-
-        record.resource == prior.resource and resource == prior.resource and
-          record.decision == decision and
-          record.expected_revision == prior.expected_revision and
-          old_revision == prior.expected_revision and new_revision == old_revision + 1 and
-          revision == new_revision and response == prepared_response and
-          writes == prepared_writes and release.key == key and
-          release.writes == prepared_writes and binding == expected_binding and
-          binding.requirement == requirement and binding.escrowed == prepared_writes and
-          release.run == owner and release.root == owner and evidence.request == key and
-          evidence.decision == :approve and evidence.scope == :once and
-          open_request and not Enum.any?(approval_view.releases, &(&1.key == key)) and
-          {evidence.verifier, evidence.evidence_id} not in approval_view.consumed
-
-      {{:conflict, :stale_revision}, :none, [], {:approval_pending, _}} ->
-        current = Map.get(resources, record.resource, %{revision: 0, fields: %{}})
-
-        record.decision == prior.decision and record.resource == prior.resource and
-          record.expected_revision == prior.expected_revision and
-          current.revision != prior.expected_revision
-
-      _ ->
-        false
-    end
-  rescue
-    _ -> false
+  defp first_pending([item], stream) do
+    if StoreCodec.item_valid?(item) and item.stream == stream and item.state == :pending,
+      do: {:ok, item.sequence},
+      else: {:error, :malformed}
   end
 
-  defp apply_delta(resources, :none), do: {:ok, resources}
+  defp first_pending(_, _), do: {:error, :malformed}
 
-  defp apply_delta(resources, {resource, old_revision, new_revision, writes}) do
-    current = Map.get(resources, resource, %{revision: 0, fields: %{}})
+  # ------------------------------------------------------------------ time
 
-    with true <- current.revision == old_revision and new_revision == old_revision + 1,
-         {:ok, fields} <- apply_writes(current.fields, writes),
-         :ok <- resource_size(new_revision, fields),
-         true <- Map.has_key?(resources, resource) or map_size(resources) < @max_resources do
-      {:ok, Map.put(resources, resource, %{revision: new_revision, fields: fields})}
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp apply_delta(_, _), do: {:error, :malformed}
-
-  defp receipt(record) do
-    %{
-      identity: record.identity,
-      descriptor: record.descriptor,
-      canonical: record.canonical,
-      canonical_digest: record.canonical_digest,
-      resource: record.resource,
-      expected_revision: record.expected_revision,
-      payload: record.payload,
-      portable_payload: record.portable_payload,
-      facts: record.facts,
-      prepared: record.prepared,
-      mutation_binding: record.mutation_binding,
-      decision: record.decision,
-      outcome: record.outcome
-    }
-  end
-
-  defp valid_prepared(:none, nil, _canonical, _resource), do: :ok
-
-  defp valid_prepared({writes, response}, binding, canonical, resource) do
-    with {:ok, normalized} <- normalize_writes(writes, resource),
-         true <- normalized == writes,
-         {:ok, value} <- portable_value(response),
-         true <- value == response,
-         true <- binding == Codec.mutation_binding(canonical, writes, response),
-         true <-
-           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_prepared(_, _, _, _), do: {:error, :malformed}
-
-  defp valid_decision(:none, _prepared, _identity, _resource, _portable_payload), do: :ok
-
-  defp valid_decision(decision, prepared, identity, resource, portable_payload)
-       when is_map(decision) and not is_struct(decision) do
-    with true <-
-           exact_map_keys?(
-             decision,
-             [:verdict, :reason, :policy, :action, :permitted, :escrowed, :requirement, :rules]
-           ),
-         true <- decision.verdict in [:allow, :ask, :deny],
-         {:ok, _} <- Authorization.validate_identity(decision.policy),
-         {:ok, permitted} <- Authorization.validate_writes(decision.permitted, 0),
-         true <- permitted == decision.permitted,
-         {:ok, escrowed} <- Authorization.validate_writes(decision.escrowed, 0),
-         true <- escrowed == decision.escrowed,
-         :ok <- valid_decision_requirement(decision.requirement),
-         {:ok, _rule_count} <- bounded_list_length(decision.rules, Authorization.bounds().rules),
-         true <-
-           Enum.all?(decision.rules, fn rule ->
-             match?({:ok, _}, Authorization.identity_field(rule, :rule_id, :invalid_input))
-           end),
-         :ok <- valid_decision_action(decision, prepared, identity, resource, portable_payload),
-         :ok <- valid_decision_shape(decision) do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  rescue
-    _ -> {:error, :malformed}
-  end
-
-  defp valid_decision(_, _, _, _, _), do: {:error, :malformed}
-
-  defp valid_decision_requirement(nil), do: :ok
-
-  defp valid_decision_requirement(requirement) do
-    case Authorization.validate_requirement(requirement) do
-      {:ok, ^requirement} -> :ok
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_decision_action(%{action: nil} = decision, _prepared, _identity, _resource, _payload) do
-    if decision.verdict == :deny and match?({:control_field, _}, decision.reason) and
-         decision.permitted == [] and decision.escrowed == [] and decision.requirement == nil and
-         decision.rules == [],
-       do: :ok,
-       else: {:error, :malformed}
-  end
-
-  defp valid_decision_action(decision, prepared, identity, resource, portable_payload) do
-    with {:ok, action} <- Authorization.validate_action(decision.action),
-         {writes, _response} <- prepared,
-         true <- action.tenant == elem(identity, 0),
-         true <- action.proposer == elem(identity, 1),
-         true <- action.action_id == elem(identity, 2),
-         true <- action.resource == resource,
-         true <- action.payload == portable_payload,
-         true <- action.writes == writes do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_decision_shape(%{verdict: :allow} = decision) do
-    if decision.reason == :allowed and decision.requirement == nil and decision.escrowed == [] and
-         is_map(decision.action) and decision.permitted == decision.action.writes,
-       do: :ok,
-       else: {:error, :malformed}
-  end
-
-  defp valid_decision_shape(%{verdict: :ask} = decision) do
-    if decision.reason == {:ask, decision.requirement} and
-         match?(%{scope: :once}, decision.requirement) and is_map(decision.action) and
-         decision.permitted == [] and decision.escrowed == decision.action.writes,
-       do: :ok,
-       else: {:error, :malformed}
-  end
-
-  defp valid_decision_shape(%{verdict: :deny} = decision) do
-    with :ok <- valid_authorization_reason(decision.reason),
-         true <-
-           decision.permitted == [] and decision.escrowed == [] and decision.requirement == nil,
-         true <- decision.action != nil or match?({:control_field, _}, decision.reason) do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_authorization_reason(:no_matching_rule), do: :ok
-  defp valid_authorization_reason(:authority_exceeded), do: :ok
-
-  defp valid_authorization_reason({:rule, rule}) do
-    case Authorization.identity_field(rule, :rule_id, :invalid_input) do
-      {:ok, _} -> :ok
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_authorization_reason({:control_field, key}) do
-    if key in Authorization.control_keys(), do: :ok, else: {:error, :malformed}
-  end
-
-  defp valid_authorization_reason(_), do: {:error, :malformed}
-
-  defp valid_outcome(
-         {:completed, %{revision: revision, response: response} = result},
-         prepared,
-         delta,
-         decision
-       ) do
-    with true <- map_size(result) == 2,
-         true <- uint?(revision, 1, @max_i64),
-         true <- prepared != :none,
-         true <- match?({_, ^response}, prepared),
-         true <- match?({_, _, ^revision, _}, delta),
-         true <- decision_verdict?(decision, [:allow, :ask]),
-         {:ok, portable_response} <- portable_value(response),
-         true <- portable_response == response do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_outcome(
-         {:approval_pending, %{key: key, requirement: req} = pending},
-         prepared,
-         :none,
-         %{verdict: :ask, requirement: req}
-       ) do
-    with true <- prepared != :none,
-         true <- map_size(pending) == 2,
-         {:ok, _} <- approval_key(key),
-         {:ok, req} <- Authorization.validate_requirement(req),
-         true <- req.scope == :once do
-      :ok
-    else
-      _ -> {:error, :malformed}
-    end
-  end
-
-  defp valid_outcome({:denied, {:gate, code}}, _prepared, :none, :none), do: valid_code(code)
-
-  defp valid_outcome(
-         {:denied, {:authorization, reason}},
-         prepared,
-         :none,
-         %{verdict: :deny, reason: reason}
-       )
-       when prepared != :none,
-       do: valid_authorization_reason(reason)
-
-  defp valid_outcome({:conflict, :stale_revision}, _prepared, :none, decision),
+  defp window(descriptor),
     do:
-      if(decision == :none or decision_verdict?(decision, [:ask]),
-        do: :ok,
-        else: {:error, :malformed}
-      )
+      {Map.get(descriptor, :window_ms, @default_window_ms),
+       Map.get(descriptor, :max_skew_ms, @default_max_skew_ms)}
 
-  defp valid_outcome({:conflict, {:domain, code}}, :none, :none, :none), do: valid_code(code)
-  defp valid_outcome({:refused, :domain_failure}, _prepared, :none, :none), do: :ok
-  defp valid_outcome(_, _, _, _), do: {:error, :malformed}
+  defp checkpoint_rows(descriptor),
+    do: Map.get(descriptor, :checkpoint_rows, @default_checkpoint_rows)
 
-  defp decision_verdict?(%{verdict: verdict}, allowed), do: verdict in allowed
-  defp decision_verdict?(_, _), do: false
+  # Before any effect: the stream keeps the window of its first version 2 row,
+  # and a clock more than max_skew_ms behind its watermark is refused.
+  defp clock_checks(descriptor, projection, now) do
+    {_window_ms, max_skew_ms} = descriptor_window = window(descriptor)
 
-  defp valid_delta(:none, _prepared, _resource, _expected), do: :ok
+    cond do
+      projection.window != nil and projection.window != descriptor_window ->
+        {:error, :window_changed}
 
-  defp valid_delta(
-         {delta_resource, old_revision, new_revision, delta_writes},
-         {prepared_writes, _response},
-         resource,
-         expected
-       ) do
-    if delta_resource == resource and delta_writes == prepared_writes and old_revision == expected and
-         new_revision == old_revision + 1 and new_revision <= @max_i64,
-       do: :ok,
-       else: {:error, :malformed}
+      now < projection.watermark - max_skew_ms ->
+        {:error, :clock_behind}
+
+      true ->
+        :ok
+    end
   end
 
-  defp valid_delta(_, _, _, _), do: {:error, :malformed}
+  defp checkpoint_budget({_module, %{limits: %{max_checkpoint_bytes: bytes}}}), do: bytes
+
+  # ------------------------------------------------------------------ callbacks
 
   defp history_error(:storage), do: {:unknown, :storage}
   defp history_error(_), do: {:unknown, :unresolved}
 
-  defp capacity?(history),
-    do: history.operations >= @max_operations or history.revision >= @max_records
-
-  defp snapshot(tenant, resource, history) do
-    current = Map.get(history.resources, resource, %{revision: 0, fields: %{}})
+  defp snapshot(tenant, resource, projection) do
+    current = Projection.resource_view(projection, resource)
     %{tenant: tenant, resource: resource, revision: current.revision, fields: current.fields}
   end
 
@@ -1382,9 +1120,14 @@ defmodule Elzoo.CheckedCommand do
 
     try do
       case descriptor.gate.call.(pattern, frame_context) do
-        :allow -> :allow
-        {:deny, code} -> {:deny, if(valid_code(code) == :ok, do: code, else: "gate_failure")}
-        _ -> {:deny, "gate_failure"}
+        :allow ->
+          :allow
+
+        {:deny, code} ->
+          {:deny, if(Values.valid_code(code) == :ok, do: code, else: "gate_failure")}
+
+        _ ->
+          {:deny, "gate_failure"}
       end
     rescue
       _ -> {:deny, "gate_failure"}
@@ -1393,24 +1136,32 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
-  defp prepare(descriptor, context, request, snapshot) do
+  # The preparer gets exactly the four-field request. A version 2 identity may
+  # return `[{:remove, target}]`, authorized as the reserved removal write.
+  defp prepare(descriptor, context, request, snapshot, origin) do
     facts = %{tenant: context.tenant, actor: context.actor, data: context.facts}
+    dto = Map.take(request, [:operation_id, :resource, :expected_revision, :payload])
 
     try do
-      case descriptor.prepare.(snapshot, request, facts) do
+      case descriptor.prepare.(snapshot, dto, facts) do
+        {:ok, [{:remove, target}], response} when origin == 2 ->
+          with true <- target == request.resource,
+               {:ok, response} <- response_value(response) do
+            {:ok, [Values.removal_write(target)], response}
+          else
+            _ -> :domain_failure
+          end
+
         {:ok, writes, response} ->
-          with {:ok, writes} <- normalize_writes(writes, request.resource),
-               {:ok, response} <- portable_value(response),
-               true <-
-                 byte_size(:erlang.term_to_binary(response, [:deterministic])) <=
-                   @max_response_bytes do
+          with {:ok, writes} <- Values.normalize_writes(writes, request.resource, origin),
+               {:ok, response} <- response_value(response) do
             {:ok, writes, response}
           else
             _ -> :domain_failure
           end
 
         {:refused, code} ->
-          if valid_code(code) == :ok, do: {:refused, code}, else: :domain_failure
+          if Values.valid_code(code) == :ok, do: {:refused, code}, else: :domain_failure
 
         _ ->
           :domain_failure
@@ -1419,6 +1170,16 @@ defmodule Elzoo.CheckedCommand do
       _ -> :domain_failure
     catch
       _, _ -> :domain_failure
+    end
+  end
+
+  defp response_value(response) do
+    with {:ok, response} <- Values.portable_value(response),
+         true <-
+           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
+      {:ok, response}
+    else
+      _ -> {:error, :response}
     end
   end
 
@@ -1450,11 +1211,8 @@ defmodule Elzoo.CheckedCommand do
     }
 
     case PatternStep.decode(frame) do
-      {:ok, checked} ->
-        {:ok, checked}
-
-      _ ->
-        {:error, :invalid_request}
+      {:ok, checked} -> {:ok, checked}
+      _ -> {:error, :invalid_request}
     end
   rescue
     _ -> {:error, :invalid_request}
@@ -1468,7 +1226,7 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
-  defp canonical_request(descriptor, context, request, portable_payload) do
+  defp canonical_request(descriptor, context, request, portable_payload, issued_at_ms) do
     Codec.canonical_request(
       context.tenant,
       context.actor,
@@ -1477,20 +1235,91 @@ defmodule Elzoo.CheckedCommand do
       request.resource,
       request.expected_revision,
       portable_payload,
-      context.facts
+      context.facts,
+      issued_at_ms
     )
   end
+
+  defp outbox_destination(descriptor, delta) do
+    case Map.get(descriptor, :outbox) do
+      destination when is_binary(destination) and delta != :none -> destination
+      _ -> nil
+    end
+  end
+
+  defp outbox_items(%{outbox: destination}, %{delta: delta, identity: identity}, row)
+       when is_binary(destination) and delta != :none do
+    {tenant, actor, operation_id} = identity
+
+    notification =
+      case delta do
+        {:remove, resource, _old_revision, absent_revision} ->
+          %{
+            "type" => "checked_command_removal",
+            "version" => 1,
+            "tenant" => tenant,
+            "actor" => actor,
+            "operation_id" => operation_id,
+            "resource" => resource,
+            "revision" => absent_revision
+          }
+
+        {resource, _old_revision, new_revision, _writes} ->
+          %{
+            "type" => "checked_command",
+            "version" => 1,
+            "tenant" => tenant,
+            "actor" => actor,
+            "operation_id" => operation_id,
+            "resource" => resource,
+            "revision" => new_revision
+          }
+      end
+
+    item = %{
+      stream: row.stream,
+      sequence: row.sequence,
+      position: 1,
+      destination: destination,
+      payload: Jason.encode!(notification),
+      nonce: row.nonce,
+      state: :pending,
+      ack_nonce: nil,
+      ack_digest: nil,
+      idempotency_key: StoreCodec.item_key(row.stream, row.sequence, 1)
+    }
+
+    [Map.put(item, :digest, StoreCodec.hash(StoreCodec.item_bytes(item)))]
+  end
+
+  defp outbox_items(_, _, _), do: []
+
+  defp apply_revocations(state, revoked) do
+    Enum.reduce_while(revoked, {:ok, state}, fn key, {:ok, current} ->
+      case Approval.revoke(current, key) do
+        {:ok, next, _event} -> {:cont, {:ok, next}}
+        {:error, {:invalid_input, {:bound_exceeded, :state}}} -> {:halt, :no_room}
+        _ -> {:halt, {:error, :revocation}}
+      end
+    end)
+  end
+
+  defp descriptor_identity(descriptor),
+    do: {descriptor.id, descriptor.version, descriptor.content_hash}
+
+  # ------------------------------------------------------------------ ingress
 
   defp validate_context(context, descriptor, mode)
        when is_map(context) and not is_struct(context) do
     required =
-      [:tenant, :actor, :policy, :own, :parent, :facts] ++
-        if(mode == :release, do: [:approver, :now, :revoked], else: [])
+      [:tenant, :actor, :policy, :own, :parent, :facts, :now] ++
+        if(mode == :release, do: [:approver, :revoked], else: [])
 
-    with true <- exact_keys?(context, required, []),
-         {:ok, tenant} <- identity(context.tenant),
-         {:ok, actor} <- identity(context.actor),
-         {:ok, facts} <- portable_value(context.facts),
+    with true <- Values.exact_keys?(context, required, []),
+         {:ok, tenant} <- Values.identity(context.tenant),
+         {:ok, actor} <- Values.identity(context.actor),
+         true <- Values.uint?(context.now, 0, @max_i64),
+         {:ok, facts} <- Values.portable_value(context.facts),
          {:ok, policy} <- Authorization.validate_policy(context.policy),
          :ok <- command_approval_requirements(policy),
          {:ok, authority} <-
@@ -1522,7 +1351,7 @@ defmodule Elzoo.CheckedCommand do
   defp command_approval_requirements(%{rules: rules}) do
     if Enum.all?(rules, fn
          %{verdict: :ask, requirement: %{scope: :once, name: name, version: version}} ->
-           match?({:ok, _}, identity(name)) and uint?(version, 1, 2_147_483_647)
+           match?({:ok, _}, Values.identity(name)) and Values.uint?(version, 1, 2_147_483_647)
 
          _ ->
            true
@@ -1539,10 +1368,9 @@ defmodule Elzoo.CheckedCommand do
     approver = context.approver
 
     with true <- is_map(approver) and not is_struct(approver),
-         true <- exact_keys?(approver, [:identity, :authority], []),
-         {:ok, _} <- identity(approver.identity),
+         true <- Values.exact_keys?(approver, [:identity, :authority], []),
+         {:ok, _} <- Values.identity(approver.identity),
          {:ok, _} <- Authorization.validate_authority(approver.authority),
-         true <- uint?(context.now, 0, @max_i64),
          true <- valid_revocations?(context.revoked) do
       :ok
     else
@@ -1551,12 +1379,13 @@ defmodule Elzoo.CheckedCommand do
   end
 
   defp valid_revocations?(list) when is_list(list) do
-    case bounded_list_length(list, 256) do
+    case Values.bounded_list_length(list, 256) do
       {:ok, count} ->
         count == length(Enum.uniq(list)) and
           Enum.all?(list, fn
             {verifier, evidence_id} ->
-              match?({:ok, _}, identity(verifier)) and match?({:ok, _}, identity(evidence_id))
+              match?({:ok, _}, Values.identity(verifier)) and
+                match?({:ok, _}, Values.identity(evidence_id))
 
             _ ->
               false
@@ -1570,21 +1399,27 @@ defmodule Elzoo.CheckedCommand do
   defp valid_revocations?(_), do: false
 
   defp validate_request(request) when is_map(request) and not is_struct(request) do
-    with true <- exact_keys?(request, [:operation_id, :resource, :expected_revision, :payload], []),
-         {:ok, operation_id} <- identity(request.operation_id),
-         {:ok, resource} <- identity(request.resource),
-         true <- uint?(request.expected_revision, 0, @max_expected_revision),
-         {:ok, _portable} <- json_payload(request.payload) do
+    with true <-
+           Values.exact_keys?(
+             request,
+             [:operation_id, :resource, :expected_revision, :payload, :issued_at_ms],
+             []
+           ),
+         {:ok, operation_id} <- Values.identity(request.operation_id),
+         {:ok, resource} <- Values.identity(request.resource),
+         true <- Values.uint?(request.expected_revision, 0, @max_expected_revision),
+         true <- Values.uint?(request.issued_at_ms, 0, @max_i64),
+         {:ok, _portable} <- Values.json_payload(request.payload) do
       {:ok,
        %{
          operation_id: operation_id,
          resource: resource,
          expected_revision: request.expected_revision,
-         payload: request.payload
+         payload: request.payload,
+         issued_at_ms: request.issued_at_ms
        }}
     else
-      _ ->
-        {:error, :invalid_request}
+      _ -> {:error, :invalid_request}
     end
   end
 
@@ -1603,16 +1438,22 @@ defmodule Elzoo.CheckedCommand do
       :approval
     ]
 
-    with true <- exact_keys?(descriptor, required, [:outbox]),
-         {:ok, _} <- identity(descriptor.id),
-         true <- uint?(descriptor.version, 1, 2_147_483_647),
+    optional = [:outbox, :window_ms, :max_skew_ms, :checkpoint_rows]
+
+    with true <- Values.exact_keys?(descriptor, required, optional),
+         {:ok, _} <- Values.identity(descriptor.id),
+         true <- Values.uint?(descriptor.version, 1, 2_147_483_647),
          true <- is_binary(descriptor.content_hash) and byte_size(descriptor.content_hash) == 32,
-         {:ok, _} <- identity(descriptor.effect_class),
+         {:ok, _} <- Values.identity(descriptor.effect_class),
          {:ok, {:Descriptor, _, _, _, _}} <- Elzoo.Port.decode(descriptor.port),
          true <- is_function(descriptor.prepare, 3),
          true <- valid_gate?(descriptor.gate),
          true <- valid_approval?(descriptor.approval),
          true <- valid_outbox?(Map.get(descriptor, :outbox)),
+         {window_ms, max_skew_ms} = window(descriptor),
+         true <- Values.uint?(window_ms, 1, @max_i64),
+         true <- Values.uint?(max_skew_ms, 0, @max_i64),
+         true <- Values.uint?(checkpoint_rows(descriptor), 1, @max_checkpoint_rows),
          true <- schema_boundary?(descriptor.schema, descriptor.port) do
       :ok
     else
@@ -1635,17 +1476,17 @@ defmodule Elzoo.CheckedCommand do
   end
 
   defp valid_gate?(gate) when is_map(gate) and not is_struct(gate),
-    do: exact_keys?(gate, [:call], []) and is_function(gate.call, 2)
+    do: Values.exact_keys?(gate, [:call], []) and is_function(gate.call, 2)
 
   defp valid_gate?(_), do: false
 
   defp valid_approval?(approval) when is_map(approval) and not is_struct(approval) do
-    with true <- exact_keys?(approval, [:verifiers, :max_age], []),
+    with true <- Values.exact_keys?(approval, [:verifiers, :max_age], []),
          true <- is_list(approval.verifiers),
-         {:ok, verifier_count} <- bounded_list_length(approval.verifiers, 64),
+         {:ok, verifier_count} <- Values.bounded_list_length(approval.verifiers, 64),
          true <- verifier_count in 1..64,
-         true <- Enum.all?(approval.verifiers, &match?({:ok, _}, identity(&1))),
-         true <- uint?(approval.max_age, 1, @max_i64) do
+         true <- Enum.all?(approval.verifiers, &match?({:ok, _}, Values.identity(&1))),
+         true <- Values.uint?(approval.max_age, 1, @max_i64) do
       true
     else
       _ -> false
@@ -1657,11 +1498,17 @@ defmodule Elzoo.CheckedCommand do
   defp valid_outbox?(nil), do: true
   defp valid_outbox?(destination), do: StoreCodec.destination?(destination)
 
-  defp validate_store({module, config}) when is_atom(module) and not is_struct(config), do: :ok
+  # The Store's configuration names its checkpoint budget; below the minimum
+  # one maximal operation could not be checkpointed.
+  defp validate_store({module, %{limits: %{max_checkpoint_bytes: bytes}} = config})
+       when is_atom(module) and not is_struct(config) do
+    if Values.uint?(bytes, @min_checkpoint_bytes, @max_i64), do: :ok, else: {:error, :store}
+  end
+
   defp validate_store(_), do: {:error, :store}
 
   defp validate_handle_local(%Handle{store: store, descriptor: descriptor} = handle) do
-    if exact_map_keys?(Map.from_struct(handle), [:store, :descriptor]) and
+    if Values.exact_map_keys?(Map.from_struct(handle), [:store, :descriptor]) and
          validate_store(store) == :ok and validate_descriptor(descriptor) == :ok do
       {:ok, handle}
     else
@@ -1671,22 +1518,10 @@ defmodule Elzoo.CheckedCommand do
 
   defp validate_handle_local(_), do: {:error, :invalid_handle}
 
-  defp validate_identity({tenant, actor, operation_id}) do
-    with {:ok, tenant} <- identity(tenant),
-         {:ok, actor} <- identity(actor),
-         {:ok, operation_id} <- identity(operation_id) do
-      {:ok, {tenant, actor, operation_id}}
-    else
-      _ -> {:error, :invalid_identity}
-    end
-  end
-
-  defp validate_identity(_), do: {:error, :invalid_identity}
-
   defp validate_result_scope(scope) when is_map(scope) and not is_struct(scope) do
-    with true <- exact_keys?(scope, [:tenant, :actor], []),
-         {:ok, tenant} <- identity(scope.tenant),
-         {:ok, actor} <- identity(scope.actor) do
+    with true <- Values.exact_keys?(scope, [:tenant, :actor], []),
+         {:ok, tenant} <- Values.identity(scope.tenant),
+         {:ok, actor} <- Values.identity(scope.actor) do
       {:ok, %{tenant: tenant, actor: actor}}
     else
       _ -> {:error, :scope}
@@ -1696,11 +1531,11 @@ defmodule Elzoo.CheckedCommand do
   defp validate_result_scope(_), do: {:error, :scope}
 
   defp validate_resource_scope(scope) when is_map(scope) and not is_struct(scope) do
-    with true <- exact_keys?(scope, [:tenant, :actor, :resources], []),
-         {:ok, tenant} <- identity(scope.tenant),
-         {:ok, actor} <- identity(scope.actor),
+    with true <- Values.exact_keys?(scope, [:tenant, :actor, :resources], []),
+         {:ok, tenant} <- Values.identity(scope.tenant),
+         {:ok, actor} <- Values.identity(scope.actor),
          true <- is_list(scope.resources),
-         {:ok, count} <- bounded_list_length(scope.resources, @max_resources),
+         {:ok, count} <- Values.bounded_list_length(scope.resources, @max_scope_resources),
          {:ok, resources} <- normalize_id_list(scope.resources),
          true <- count == length(resources) do
       {:ok, %{tenant: tenant, actor: actor, resources: resources}}
@@ -1713,7 +1548,7 @@ defmodule Elzoo.CheckedCommand do
 
   defp normalize_id_list(list) do
     Enum.reduce_while(list, {:ok, []}, fn value, {:ok, acc} ->
-      case identity(value) do
+      case Values.identity(value) do
         {:ok, id} -> {:cont, {:ok, [id | acc]}}
         _ -> {:halt, {:error, :identity}}
       end
@@ -1741,18 +1576,18 @@ defmodule Elzoo.CheckedCommand do
       :expiry
     ]
 
-    with true <- exact_keys?(evidence, required, []),
-         {:ok, tenant} <- identity(tenant),
+    with true <- Values.exact_keys?(evidence, required, []),
+         {:ok, tenant} <- Values.identity(tenant),
          true <- tenant == expected,
-         {:ok, verifier} <- identity(evidence.verifier),
+         {:ok, verifier} <- Values.identity(evidence.verifier),
          true <- verifier in verifiers,
-         {:ok, _} <- identity(evidence.evidence_id),
-         {:ok, _} <- identity(evidence.reviewer),
-         {:ok, _} <- approval_key(evidence.request),
+         {:ok, _} <- Values.identity(evidence.evidence_id),
+         {:ok, _} <- Values.identity(evidence.reviewer),
+         {:ok, _} <- Values.approval_key(evidence.request),
          true <- evidence.decision in [:approve, :reject],
          true <- evidence.scope == :once,
-         true <- uint?(evidence.issued_at, 0, @max_i64),
-         true <- uint?(evidence.expiry, 0, @max_i64) and evidence.expiry > evidence.issued_at do
+         true <- Values.uint?(evidence.issued_at, 0, @max_i64),
+         true <- Values.uint?(evidence.expiry, 0, @max_i64) and evidence.expiry > evidence.issued_at do
       {:ok, evidence}
     else
       _ -> {:error, :evidence}
@@ -1760,306 +1595,4 @@ defmodule Elzoo.CheckedCommand do
   end
 
   defp validate_evidence_envelope(_, _, _), do: {:error, :evidence}
-
-  defp approval_key({owner, action_id, requirement, version, revision}) do
-    with {:ok, owner} <- identity(owner),
-         {:ok, action_id} <- identity(action_id),
-         {:ok, requirement} <- identity(requirement),
-         true <- uint?(version, 1, 2_147_483_647),
-         true <- uint?(revision, 1, 2_147_483_647) do
-      {:ok, {owner, action_id, requirement, version, revision}}
-    else
-      _ -> {:error, :evidence}
-    end
-  end
-
-  defp approval_key(_), do: {:error, :evidence}
-
-  defp apply_revocations(state, revoked) do
-    Enum.reduce_while(revoked, {:ok, state}, fn key, {:ok, current} ->
-      case Approval.revoke(current, key) do
-        {:ok, next, _event} -> {:cont, {:ok, next}}
-        _ -> {:halt, {:error, :revocation}}
-      end
-    end)
-  end
-
-  defp descriptor_identity(descriptor),
-    do: {descriptor.id, descriptor.version, descriptor.content_hash}
-
-  defp approval_owner({tenant, actor, operation_id}) do
-    digest =
-      :crypto.hash(
-        :sha256,
-        :erlang.term_to_binary({:checked_command_owner, 1, tenant, actor, operation_id}, [
-          :deterministic
-        ])
-      )
-
-    "command:" <> Base.encode16(digest, case: :lower)
-  end
-
-  defp outbox_items(%{outbox: destination}, %{delta: delta, identity: identity}, row)
-       when is_binary(destination) and delta != :none do
-    {resource, _old_revision, new_revision, _writes} = delta
-    {tenant, actor, operation_id} = identity
-
-    notification = %{
-      "type" => "checked_command",
-      "version" => 1,
-      "tenant" => tenant,
-      "actor" => actor,
-      "operation_id" => operation_id,
-      "resource" => resource,
-      "revision" => new_revision
-    }
-
-    payload = Jason.encode!(notification)
-
-    item = %{
-      stream: row.stream,
-      sequence: row.sequence,
-      position: 1,
-      destination: destination,
-      payload: payload,
-      nonce: row.nonce,
-      state: :pending,
-      ack_nonce: nil,
-      ack_digest: nil,
-      idempotency_key: StoreCodec.item_key(row.stream, row.sequence, 1)
-    }
-
-    [Map.put(item, :digest, StoreCodec.hash(StoreCodec.item_bytes(item)))]
-  end
-
-  defp outbox_items(_, _, _), do: []
-
-  defp apply_writes(fields, writes) when is_map(fields) and is_list(writes) do
-    next = Enum.reduce(writes, fields, fn write, acc -> Map.put(acc, write.field, write.value) end)
-
-    if map_size(next) <= @max_fields and
-         Enum.all?(Map.keys(next), &match?({:ok, _}, field_name(&1))) do
-      {:ok, next}
-    else
-      {:error, :capacity}
-    end
-  end
-
-  defp apply_writes(_, _), do: {:error, :invalid_writes}
-
-  defp resource_size(revision, fields) do
-    bytes = :erlang.term_to_binary(%{revision: revision, fields: fields}, [:deterministic])
-
-    if map_size(fields) <= @max_fields and byte_size(bytes) <= @max_resource_bytes,
-      do: :ok,
-      else: {:error, :capacity}
-  rescue
-    _ -> {:error, :capacity}
-  end
-
-  defp resource_capacity(resources, resource) do
-    if Map.has_key?(resources, resource) or map_size(resources) < @max_resources,
-      do: :ok,
-      else: {:error, :capacity}
-  end
-
-  defp normalize_writes(writes, resource) when is_list(writes) do
-    with {:ok, _count} <- bounded_list_length(writes, Authorization.bounds().authority),
-         {:ok, normalized} <- Authorization.validate_authority(writes),
-         true <- length(normalized) in 1..@max_writes,
-         {:ok, canonical} <- Authorization.validate_writes(normalized),
-         true <- canonical == normalized,
-         true <- Enum.all?(canonical, &match?({:ok, _}, field_name(&1.field))),
-         true <- Enum.all?(canonical, &(&1.target == resource)) do
-      {:ok, normalized}
-    else
-      _ -> {:error, :writes}
-    end
-  end
-
-  defp normalize_writes(_, _), do: {:error, :writes}
-
-  defp portable_value(value) do
-    with {:ok, _nodes} <- bounded_value(value, 1, 0),
-         {:ok, normalized} <- Authorization.validate_value(value) do
-      {:ok, normalized}
-    else
-      _ -> {:error, :portable}
-    end
-  rescue
-    _ -> {:error, :portable}
-  catch
-    _, _ -> {:error, :portable}
-  end
-
-  defp json_payload(value) do
-    with {:ok, _nodes} <- bounded_value(value, 1, 0),
-         {:ok, portable} <- json_value(value, 1),
-         {:ok, normalized} <- Authorization.validate_value(portable) do
-      {:ok, normalized}
-    else
-      _ -> {:error, :portable}
-    end
-  rescue
-    _ -> {:error, :portable}
-  catch
-    _, _ -> {:error, :portable}
-  end
-
-  defp json_value(_value, depth) when depth > @max_value_depth, do: {:error, :portable}
-
-  defp json_value(value, _depth) when is_nil(value) or is_boolean(value) or is_integer(value),
-    do: {:ok, value}
-
-  defp json_value(value, _depth) when is_binary(value),
-    do: if(String.valid?(value), do: {:ok, {:text, value}}, else: {:error, :portable})
-
-  defp json_value(value, depth)
-       when is_map(value) and not is_struct(value) do
-    pairs = Map.to_list(value)
-
-    if Enum.all?(pairs, fn {key, _} -> is_binary(key) and String.valid?(key) end) do
-      Enum.sort_by(pairs, &elem(&1, 0))
-      |> Enum.reduce_while({:ok, []}, fn {key, child}, {:ok, acc} ->
-        case json_value(child, depth + 1) do
-          {:ok, normalized} -> {:cont, {:ok, [{key, normalized} | acc]}}
-          error -> {:halt, error}
-        end
-      end)
-      |> case do
-        {:ok, fields} -> {:ok, {:record, Enum.reverse(fields)}}
-        error -> error
-      end
-    else
-      {:error, :portable}
-    end
-  end
-
-  defp json_value(value, depth) when is_list(value) do
-    if proper_list?(value) do
-      Enum.reduce_while(value, {:ok, []}, fn child, {:ok, acc} ->
-        case json_value(child, depth + 1) do
-          {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
-          error -> {:halt, error}
-        end
-      end)
-      |> case do
-        {:ok, items} -> {:ok, {:list, Enum.reverse(items)}}
-        error -> error
-      end
-    else
-      {:error, :portable}
-    end
-  end
-
-  defp json_value(_, _), do: {:error, :portable}
-
-  defp bounded_value(_value, depth, _nodes) when depth > @max_value_depth,
-    do: {:error, :portable}
-
-  defp bounded_value(_value, _depth, nodes) when nodes >= @max_value_nodes,
-    do: {:error, :portable}
-
-  defp bounded_value(value, _depth, nodes)
-       when is_nil(value) or is_boolean(value) or is_integer(value) or is_binary(value),
-       do: {:ok, nodes + 1}
-
-  defp bounded_value(value, depth, nodes) when is_map(value) and not is_struct(value) do
-    if map_size(value) > @max_value_nodes - nodes - 1 do
-      {:error, :portable}
-    else
-      bounded_pairs(Map.to_list(value), depth, nodes + 1)
-    end
-  end
-
-  defp bounded_value(value, depth, nodes) when is_list(value),
-    do: bounded_list(value, depth + 1, nodes + 1)
-
-  defp bounded_value({tag, _value}, _depth, nodes) when tag in [:text, :bytes],
-    do: {:ok, nodes + 1}
-
-  defp bounded_value({:list, values}, depth, nodes) when is_list(values),
-    do: bounded_list(values, depth + 1, nodes + 1)
-
-  defp bounded_value({:record, pairs}, depth, nodes) when is_list(pairs),
-    do: bounded_pairs(pairs, depth, nodes + 1)
-
-  defp bounded_value(_, _, _), do: {:error, :portable}
-
-  defp bounded_list([], _depth, nodes), do: {:ok, nodes}
-
-  defp bounded_list([head | tail], depth, nodes) do
-    with {:ok, next} <- bounded_value(head, depth, nodes), do: bounded_list(tail, depth, next)
-  end
-
-  defp bounded_list(_, _, _), do: {:error, :portable}
-
-  defp bounded_pairs([], _depth, nodes), do: {:ok, nodes}
-
-  defp bounded_pairs([{key, value} | rest], depth, nodes) do
-    with {:ok, next} <- bounded_value(key, depth, nodes),
-         {:ok, next} <- bounded_value(value, depth + 1, next),
-         do: bounded_pairs(rest, depth, next)
-  end
-
-  defp bounded_pairs(_, _, _), do: {:error, :portable}
-
-  defp valid_descriptor_identity({id, version, hash}) do
-    with {:ok, id} <- identity(id),
-         true <- uint?(version, 1, 2_147_483_647),
-         true <- is_binary(hash) and byte_size(hash) == 32 do
-      {:ok, {id, version, hash}}
-    else
-      _ -> {:error, :descriptor}
-    end
-  end
-
-  defp valid_descriptor_identity(_), do: {:error, :descriptor}
-
-  defp identity(value) when is_binary(value) do
-    if String.valid?(value) and byte_size(value) in 1..@max_identity_bytes and
-         :binary.match(value, <<0>>) == :nomatch,
-       do: {:ok, value},
-       else: {:error, :identity}
-  end
-
-  defp identity(_), do: {:error, :identity}
-
-  defp field_name(value) when is_binary(value) do
-    if String.valid?(value) and byte_size(value) in 1..@max_field_bytes and
-         :binary.match(value, <<0>>) == :nomatch, do: {:ok, value}, else: {:error, :field}
-  end
-
-  defp field_name(_), do: {:error, :field}
-
-  defp valid_code(code) when is_binary(code) and byte_size(code) in 1..64 do
-    if Regex.match?(~r/\A[a-z0-9_]+\z/, code), do: :ok, else: {:error, :code}
-  end
-
-  defp valid_code(_), do: {:error, :code}
-
-  defp exact_keys?(map, required, optional) when is_map(map) and not is_struct(map) do
-    keys = Map.keys(map)
-    Enum.all?(required, &(&1 in keys)) and Enum.all?(keys, &(&1 in required or &1 in optional))
-  end
-
-  defp exact_keys?(_, _, _), do: false
-
-  defp exact_map_keys?(map, keys), do: MapSet.new(Map.keys(map)) == MapSet.new(keys)
-
-  defp uint?(value, min, max), do: is_integer(value) and value >= min and value <= max
-
-  defp bounded_list_length(list, max) when is_list(list) and is_integer(max) and max >= 0,
-    do: bounded_list_length(list, 0, max)
-
-  defp bounded_list_length([], count, _max), do: {:ok, count}
-
-  defp bounded_list_length([_ | tail], count, max) when count < max,
-    do: bounded_list_length(tail, count + 1, max)
-
-  defp bounded_list_length(_, _count, _max), do: {:error, :bound}
-
-  defp proper_list?([]), do: true
-  defp proper_list?([_ | rest]), do: proper_list?(rest)
-  defp proper_list?(_), do: false
 end

@@ -497,7 +497,9 @@ defmodule Elzoo.KillSwitchTest do
   # ------------------------------------------------------------ 4. composition
 
   @hash :binary.copy(<<9>>, 32)
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
+  # The trusted CheckedCommand clock (Unix ms) and issuance time of every command.
+  @clock 100
   @ks_port %{
     "id" => "kill-switch",
     "direction" => "input",
@@ -528,8 +530,11 @@ defmodule Elzoo.KillSwitchTest do
   defp fold do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations: ["notify"],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -637,9 +642,16 @@ defmodule Elzoo.KillSwitchTest do
         policy: policy("work", :allow),
         own: [%{target: "job-1", field: "state", value: {:text, "done"}}],
         parent: :none,
-        facts: {:record, []}
+        facts: {:record, []},
+        now: @clock
       },
-      %{operation_id: operation_id, resource: "job-1", expected_revision: 0, payload: %{}}
+      %{
+        operation_id: operation_id,
+        resource: "job-1",
+        expected_revision: 0,
+        payload: %{},
+        issued_at_ms: @clock
+      }
     )
   end
 
@@ -669,10 +681,12 @@ defmodule Elzoo.KillSwitchTest do
       policy: policy("kill_switch", verdict),
       own: own,
       parent: :none,
-      facts: facts
+      facts: facts,
+      now: @clock
     }
 
-    {context, request}
+    # The preparer gets the four-field request; execute/3 also takes its issuance.
+    {context, Map.put(request, :issued_at_ms, @clock)}
   end
 
   describe "composition on the Memory Store" do
@@ -748,13 +762,15 @@ defmodule Elzoo.KillSwitchTest do
                    policy: policy("work", :allow),
                    own: [%{target: "job-1", field: "state", value: {:text, "done"}}],
                    parent: :none,
-                   facts: {:record, []}
+                   facts: {:record, []},
+                   now: @clock
                  },
                  %{
                    operation_id: "work-unavailable",
                    resource: "job-1",
                    expected_revision: 0,
-                   payload: %{}
+                   payload: %{},
+                   issued_at_ms: @clock
                  }
                )
     end

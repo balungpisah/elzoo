@@ -20,6 +20,107 @@ defmodule Elzoo.CheckedCommandTest do
   alias Elzoo.{Authorization, CheckedCommand, PayloadSchema}
   alias Elzoo.DurableLog.{Memory, Postgres, PostgresHarness, TestRepo}
   alias Elzoo.DurableLog.Codec, as: LogCodec
+  alias Elzoo.CheckedCommand.{Projection, Values}
+  alias Elzoo.Approval
+
+  defmodule Probe do
+    @moduledoc false
+    # A Store wrapper for the scenarios: it delegates every callback to the
+    # wrapped Memory or PostgreSQL Store and records a summary of each call. It
+    # can run a hook before an operation (a barrier), answer one operation once
+    # with `{:error, :unavailable}` without reaching the Store, and read one
+    # outbox row as absent (a row that the Store lost).
+    @behaviour Elzoo.DurableLog.Store
+    alias Elzoo.DurableLog.{Postgres, PostgresHarness}
+
+    def wrap({_module, config} = inner) do
+      {:ok, agent} =
+        Agent.start_link(fn ->
+          %{calls: [], hooks: %{}, faults: MapSet.new(), hidden: MapSet.new()}
+        end)
+
+      {__MODULE__, %{inner: inner, agent: agent, fold: config.fold, limits: config.limits}}
+    end
+
+    def calls({__MODULE__, config}), do: Agent.get(config.agent, &Enum.reverse(&1.calls))
+    def reset({__MODULE__, config}), do: Agent.update(config.agent, &%{&1 | calls: []})
+
+    def hook({__MODULE__, config}, operation, fun),
+      do: Agent.update(config.agent, &%{&1 | hooks: Map.put(&1.hooks, operation, fun)})
+
+    def unhook({__MODULE__, config}, operation),
+      do: Agent.update(config.agent, &%{&1 | hooks: Map.delete(&1.hooks, operation)})
+
+    def fault({__MODULE__, config}, operation),
+      do: Agent.update(config.agent, &%{&1 | faults: MapSet.put(&1.faults, operation)})
+
+    def hide_ack({__MODULE__, config}, key),
+      do: Agent.update(config.agent, &%{&1 | hidden: MapSet.put(&1.hidden, key)})
+
+    def unhide_ack({__MODULE__, config}, key),
+      do: Agent.update(config.agent, &%{&1 | hidden: MapSet.delete(&1.hidden, key)})
+
+    # The same Store after a restart: PostgreSQL drops every pooled connection;
+    # the Memory process keeps its state.
+    def reopen({__MODULE__, %{inner: {Postgres, _} = inner} = config}),
+      do: {__MODULE__, %{config | inner: PostgresHarness.hook(inner, :reopen, [])}}
+
+    def reopen(store), do: store
+
+    @impl true
+    def capabilities({__MODULE__, %{inner: {module, _} = inner}}), do: module.capabilities(inner)
+
+    for {name, args} <- [
+          head: [:stream],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :sequence],
+          latest_checkpoint: [:stream, :version],
+          read_checkpoint: [:stream, :sequence, :version],
+          pending: [:stream, :limit],
+          read_ack: [:id],
+          read_maintenance: [:stream, :operation],
+          append: [:stream, :expected, :records, :items],
+          put_checkpoint: [:checkpoint],
+          retain: [:stream, :expected, :through, :nonce],
+          ack: [:id, :nonce],
+          repair_torn_tail: [:stream, :expected, :staged, :nonce]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+      @impl true
+      def unquote(name)(store, unquote_splicing(variables)),
+        do: call(store, unquote(name), [unquote_splicing(variables)])
+    end
+
+    defp call({__MODULE__, %{inner: {module, _} = inner} = config}, operation, args) do
+      state = Agent.get(config.agent, & &1)
+      if hook = Map.get(state.hooks, operation), do: hook.(args)
+
+      result =
+        cond do
+          MapSet.member?(state.faults, operation) ->
+            Agent.update(config.agent, &%{&1 | faults: MapSet.delete(&1.faults, operation)})
+            {:error, :unavailable}
+
+          operation == :read_ack and MapSet.member?(state.hidden, hd(args)) ->
+            {:ok, :absent}
+
+          true ->
+            apply(module, operation, [inner | args])
+        end
+
+      Agent.update(config.agent, &%{&1 | calls: [summary(operation, args, result) | &1.calls]})
+      result
+    end
+
+    defp summary(:read, [_stream, from, _limit], {:ok, rows, _head}),
+      do: {:read, from, length(rows)}
+
+    defp summary(operation, _args, result)
+         when operation in [:append, :put_checkpoint, :retain, :ack] and is_tuple(result),
+         do: {operation, elem(result, 0)}
+
+    defp summary(operation, _args, _result), do: {operation}
+  end
 
   @hash :binary.copy(<<7>>, 32)
   @port %{
@@ -28,12 +129,15 @@ defmodule Elzoo.CheckedCommandTest do
     "schema_id" => "command/write",
     "schema_version" => 1
   }
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
   defp fold do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations: ["notify"],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -82,7 +186,8 @@ defmodule Elzoo.CheckedCommandTest do
         policy: policy(),
         own: [%{target: "resource-1", field: "state", value: {:text, "ready"}}],
         parent: :none,
-        facts: {:record, [{"region", {:text, "west"}}]}
+        facts: {:record, [{"region", {:text, "west"}}]},
+        now: 100
       },
       Map.new(opts)
     )
@@ -94,11 +199,27 @@ defmodule Elzoo.CheckedCommandTest do
         operation_id: "operation-1",
         resource: "resource-1",
         expected_revision: 0,
-        payload: %{"value" => "ready"}
+        payload: %{"value" => "ready"},
+        issued_at_ms: 100
       },
       Map.new(opts)
     )
   end
+
+  # Schema version 1 record bytes exactly as the version 1 writer encoded them.
+  defp encode_v1(record) do
+    {:ok,
+     :erlang.term_to_binary(
+       {:checked_command_record, 1, record.identity, record.descriptor, record.canonical,
+        record.canonical_digest, record.resource, record.expected_revision, record.payload,
+        record.portable_payload, record.facts, record.prepared, record.mutation_binding,
+        record.decision, record.outcome, record.delta, record.approval_events},
+       [:deterministic]
+     )}
+  end
+
+  defp encode(%{version: 1} = record), do: encode_v1(record)
+  defp encode(record), do: CheckedCommand.Codec.encode_record(record)
 
   defp descriptor(opts \\ []) do
     {:ok, schema} = PayloadSchema.build(@port, %{})
@@ -335,7 +456,7 @@ defmodule Elzoo.CheckedCommandTest do
       approval_events: []
     }
 
-    {:ok, encoded} = CheckedCommand.Codec.encode_record(record)
+    {:ok, encoded} = encode_v1(record)
 
     row = %Elzoo.DurableLog.Record{
       stream: CheckedCommand.Codec.stream(tenant),
@@ -407,7 +528,7 @@ defmodule Elzoo.CheckedCommandTest do
       approval_events: []
     }
 
-    {:ok, encoded} = CheckedCommand.Codec.encode_record(record)
+    {:ok, encoded} = encode_v1(record)
 
     row = %Elzoo.DurableLog.Record{
       stream: CheckedCommand.Codec.stream(tenant),
@@ -833,7 +954,7 @@ defmodule Elzoo.CheckedCommandTest do
              )
   end
 
-  test "existing identity lookup remains available at the operation limit" do
+  test "a stream of 1,024 version 1 receipts admits more identities: no operation cap" do
     limits = Map.put(@limits, :max_batch_size, 1_024)
     {:ok, pid} = Memory.start_link(fold: fold(), limits: limits, append_visibility: :atomic)
     Process.unlink(pid)
@@ -858,15 +979,20 @@ defmodule Elzoo.CheckedCommandTest do
     assert {:denied, {:gate, "maintenance"}} =
              CheckedCommand.execute(handle, context(), request())
 
-    assert {:refused, :capacity} =
-             CheckedCommand.execute(
-               handle,
-               context(),
-               request(operation_id: "operation-extra")
-             )
-
     refute_receive {:gate, _, _}
     refute_receive {:prepared, _}
+
+    for n <- 1..2 do
+      assert {:completed, %{revision: ^n}} =
+               CheckedCommand.execute(
+                 handle,
+                 context(),
+                 request(operation_id: "operation-extra-#{n}", expected_revision: n - 1)
+               )
+    end
+
+    assert {:denied, {:gate, "maintenance"}} =
+             CheckedCommand.result(handle, scope, {"tenant-1", "actor-1", "operation-1024"})
   end
 
   test "expected-revision maximum is valid while above-bound values are rejected" do
@@ -1071,7 +1197,7 @@ defmodule Elzoo.CheckedCommandTest do
       )
 
     {:ok, record} = CheckedCommand.Codec.decode_record(row.payload)
-    {:ok, payload} = CheckedCommand.Codec.encode_record(%{record | canonical_digest: <<0::256>>})
+    {:ok, payload} = encode(%{record | canonical_digest: <<0::256>>})
     row = %{row | payload: payload}
     row = %{row | digest: Elzoo.DurableLog.digest(row)}
 
@@ -1108,7 +1234,7 @@ defmodule Elzoo.CheckedCommandTest do
         approval_events: []
     }
 
-    {:ok, payload} = CheckedCommand.Codec.encode_record(forged)
+    {:ok, payload} = encode(forged)
     forged_row = %{row | payload: payload}
     forged_row = %{forged_row | digest: Elzoo.DurableLog.digest(forged_row)}
 
@@ -1151,7 +1277,7 @@ defmodule Elzoo.CheckedCommandTest do
       outcome = {:denied, {:authorization, record.decision.reason}}
 
       {:ok, payload} =
-        CheckedCommand.Codec.encode_record(%{record | decision: decision, outcome: outcome})
+        encode(%{record | decision: decision, outcome: outcome})
 
       row = %{row | payload: payload}
       row = %{row | digest: Elzoo.DurableLog.digest(row)}
@@ -1654,7 +1780,8 @@ defmodule Elzoo.CheckedCommandTest do
           "resource-1",
           revision,
           expected_payload,
-          canonical_facts
+          canonical_facts,
+          100
         )
 
       assert byte_size(canonical) < 65_536
@@ -2507,11 +2634,14 @@ defmodule Elzoo.CheckedCommandTest do
     {prepared_writes, response} = pending_record.prepared
     assert writes == prepared_writes
 
+    # The forged release keeps every other replay check: it runs at the
+    # stream's watermark like a live version 2 release.
     malicious_record = %{
       pending_record
       | outcome: {:completed, %{revision: 1, response: response}},
         delta: {"resource-2", 0, 1, writes},
-        approval_events: [release_event]
+        approval_events: [release_event],
+        watermark: 150
     }
 
     {:ok, payload} = CheckedCommand.Codec.encode_record(malicious_record)
@@ -2520,7 +2650,7 @@ defmodule Elzoo.CheckedCommandTest do
       stream: stream,
       sequence: 4,
       kind: "checked_command",
-      schema_version: 1,
+      schema_version: 2,
       payload: payload,
       nonce: :crypto.strong_rand_bytes(16)
     }
@@ -2708,52 +2838,6 @@ defmodule Elzoo.CheckedCommandTest do
   end
 
   @tag :postgres
-  test "resource capacity is enforced before the 65th resource is appended", %{store: store} do
-    own =
-      for index <- 1..65 do
-        %{target: "resource-#{index}", field: "state", value: {:text, "ready"}}
-      end
-
-    prepare = fn _snapshot, command, _facts ->
-      {:ok, [%{target: command.resource, field: "state", value: {:text, "ready"}}],
-       {:record, [{"ok", true}]}}
-    end
-
-    {handle, _} = new_handle(store, prepare: prepare, gate: fn _frame, _context -> :allow end)
-    command_context = context(own: own)
-
-    for index <- 1..64 do
-      assert {:completed, %{revision: 1}} =
-               CheckedCommand.execute(
-                 handle,
-                 command_context,
-                 request(operation_id: "capacity-#{index}", resource: "resource-#{index}")
-               )
-    end
-
-    assert {:refused, :capacity} =
-             CheckedCommand.execute(
-               handle,
-               command_context,
-               request(operation_id: "capacity-65", resource: "resource-65")
-             )
-
-    assert {:ok, %{revision: 0, fields: %{}}} =
-             CheckedCommand.resource(
-               handle,
-               %{tenant: "tenant-1", actor: "actor-1", resources: ["resource-65"]},
-               "resource-65"
-             )
-
-    assert {:completed, %{revision: 1}} =
-             CheckedCommand.result(
-               handle,
-               %{tenant: "tenant-1", actor: "actor-1"},
-               {"tenant-1", "actor-1", "capacity-64"}
-             )
-  end
-
-  @tag :postgres
   test "the 128-byte field and 8,192-byte response limits include their boundaries", %{
     store: store
   } do
@@ -2826,5 +2910,1708 @@ defmodule Elzoo.CheckedCommandTest do
                %{tenant: "tenant-1", actor: "actor-1", resources: ["response-over"]},
                "response-over"
              )
+  end
+
+  # ------------------------------------------------------------------ lifetime, time and retention
+
+  @scenario %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 64, outbox: nil}
+  @large_limits %{@limits | max_checkpoint_bytes: 134_217_728}
+
+  defp probe_memory(limits \\ @limits) do
+    {:ok, pid} = Memory.start_link(fold: fold(), limits: limits, append_visibility: :atomic)
+    Process.unlink(pid)
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    Probe.wrap(Memory.store(pid, %{fold: fold()}))
+  end
+
+  defp probe_postgres(%{prefix: prefix, controller: controller}, limits \\ @limits),
+    do: Probe.wrap(PostgresHarness.attach(TestRepo, prefix, fold(), limits, controller))
+
+  defp stream(tenant \\ "tenant-1"), do: CheckedCommand.Codec.stream(tenant)
+
+  defp store_head(store, tenant \\ "tenant-1") do
+    {:ok, head} = Elzoo.DurableLog.Store.read(store, :head, [stream(tenant)])
+    Map.take(head, [:revision, :low_water])
+  end
+
+  defp stream_rows(store, tenant) do
+    %{revision: revision, low_water: low_water} = store_head(store, tenant)
+
+    if revision == low_water do
+      []
+    else
+      {:ok, rows, _head} =
+        Elzoo.DurableLog.Store.read(store, :read, [
+          stream(tenant),
+          low_water + 1,
+          revision - low_water
+        ])
+
+      rows
+    end
+  end
+
+  defp projection!(store, tenant \\ "tenant-1") do
+    assert {:ok, projection} = Projection.load(store, tenant)
+    projection
+  end
+
+  defp latest_checkpoint(store, tenant \\ "tenant-1") do
+    {:ok, checkpoint} =
+      Elzoo.DurableLog.Store.read(store, :latest_checkpoint, [stream(tenant), 2])
+
+    checkpoint
+  end
+
+  defp checkpoint_at(store, sequence, tenant \\ "tenant-1") do
+    {:ok, checkpoint} =
+      Elzoo.DurableLog.Store.read(store, :read_checkpoint, [stream(tenant), sequence, 2])
+
+    checkpoint
+  end
+
+  defp put_checkpoint!(store, projection, fold_version \\ 2) do
+    checkpoint =
+      projection
+      |> Projection.checkpoint(Projection.model(projection))
+      |> Map.put(:fold_version, fold_version)
+      |> Map.delete(:digest)
+
+    checkpoint = Map.put(checkpoint, :digest, LogCodec.hash(LogCodec.checkpoint_bytes(checkpoint)))
+
+    request = %{
+      operation: :put_checkpoint,
+      stream: checkpoint.stream,
+      expected: checkpoint.sequence,
+      target: checkpoint.sequence,
+      nonce: checkpoint.nonce,
+      digest: checkpoint.digest
+    }
+
+    assert {:committed, sequence} =
+             Elzoo.DurableLog.Store.write(store, :put_checkpoint, [checkpoint], request)
+
+    assert sequence == projection.revision
+    checkpoint
+  end
+
+  defp scenario_writes(resource, %{"remove" => true}), do: [Values.removal_write(resource)]
+
+  defp scenario_writes(resource, %{"fill" => letter} = payload) do
+    for n <- 1..16 do
+      %{
+        target: resource,
+        field: "f-" <> String.pad_leading(Integer.to_string(n), 2, "0"),
+        value: {:text, String.duplicate(letter, Map.get(payload, "width", 4_000))}
+      }
+    end
+  end
+
+  defp scenario_writes(resource, %{"value" => value}),
+    do: [%{target: resource, field: "state", value: {:text, value}}]
+
+  defp scenario_response(%{"pad" => true}),
+    do:
+      {:record,
+       [
+         {"a", {:text, String.duplicate("a", 4_000)}},
+         {"b", {:text, String.duplicate("b", 4_000)}}
+       ]}
+
+  defp scenario_response(_payload), do: {:record, [{"accepted", true}]}
+
+  # Writes field "state" (`"value"`), removes the resource (`"remove"`), or
+  # writes 16 large fields (`"fill"`); `"pad"` answers with an 8 KB response.
+  defp scenario_prepare do
+    fn _snapshot, request, _facts ->
+      case request.payload do
+        %{"remove" => true} ->
+          {:ok, [{:remove, request.resource}], {:record, [{"removed", true}]}}
+
+        payload ->
+          {:ok, scenario_writes(request.resource, payload), scenario_response(payload)}
+      end
+    end
+  end
+
+  defp scenario_handle(store, descriptor, prepare \\ nil) do
+    {handle, _descriptor} =
+      new_handle(store,
+        prepare: prepare || scenario_prepare(),
+        gate: fn _frame, _context -> :allow end,
+        descriptor: Map.merge(@scenario, Map.new(descriptor))
+      )
+
+    handle
+  end
+
+  defp run(handle, operation_id, resource, expected, payload, now, opts \\ []) do
+    tenant = Keyword.get(opts, :tenant, "tenant-1")
+
+    command_context =
+      context(tenant: tenant, own: scenario_writes(resource, payload), now: now)
+      |> Map.merge(Map.new(Keyword.get(opts, :context, [])))
+
+    CheckedCommand.execute(
+      handle,
+      command_context,
+      request(
+        operation_id: operation_id,
+        resource: resource,
+        expected_revision: expected,
+        payload: payload,
+        issued_at_ms: Keyword.get(opts, :issued, now)
+      )
+    )
+  end
+
+  defp ask(handle, operation_id, resource, expected, now, opts \\ []) do
+    command_context = Keyword.merge([policy: policy(:ask)], Keyword.get(opts, :context, []))
+
+    run(
+      handle,
+      operation_id,
+      resource,
+      expected,
+      %{"value" => "ready"},
+      now,
+      Keyword.put(opts, :context, command_context)
+    )
+  end
+
+  defp approve(handle, operation_id, key, resource, now, opts \\ []) do
+    tenant = Keyword.get(opts, :tenant, "tenant-1")
+    own = Keyword.get(opts, :own, scenario_writes(resource, %{"value" => "ready"}))
+
+    release_context =
+      context(tenant: tenant, policy: policy(:ask), own: own, now: now)
+      |> Map.merge(%{approver: %{identity: "human", authority: own}, revoked: []})
+      |> Map.merge(Map.new(Keyword.get(opts, :context, [])))
+
+    evidence = %{
+      verifier: "command-reviewer",
+      evidence_id: "evidence-" <> operation_id,
+      reviewer: "human",
+      request: key,
+      decision: :approve,
+      scope: :once,
+      issued_at: now,
+      expiry: Keyword.get(opts, :expiry, now + 1_000)
+    }
+
+    CheckedCommand.release(handle, release_context, {tenant, "actor-1", operation_id}, %{
+      purpose: :command,
+      tenant: tenant,
+      evidence: evidence
+    })
+  end
+
+  defp result(handle, operation_id, tenant \\ "tenant-1"),
+    do:
+      CheckedCommand.result(
+        handle,
+        %{tenant: tenant, actor: "actor-1"},
+        {tenant, "actor-1", operation_id}
+      )
+
+  defp read_resource(handle, resource, tenant \\ "tenant-1"),
+    do:
+      CheckedCommand.resource(
+        handle,
+        %{tenant: tenant, actor: "actor-1", resources: [resource]},
+        resource
+      )
+
+  defp ack_all(store, tenant \\ "tenant-1") do
+    {:ok, items} = Elzoo.Outbox.pending(store, stream(tenant), 1_000)
+
+    for item <- items,
+        do: assert({:committed, _} = Elzoo.Outbox.ack(store, item.idempotency_key, item.nonce))
+
+    items
+  end
+
+  defp ask_line?(%{outcome: {:approval_pending, _}}), do: true
+  defp ask_line?(%{ask: ask}), do: ask != nil
+
+  defp barrier(store, operation, parent) do
+    Probe.hook(store, operation, fn _args ->
+      send(parent, {:at, operation, self()})
+
+      receive do
+        :go -> :ok
+      after
+        10_000 -> :ok
+      end
+    end)
+  end
+
+  defp arrivals(operation, count) do
+    for _ <- 1..count do
+      assert_receive {:at, ^operation, pid}, 10_000
+      pid
+    end
+  end
+
+  # A schema version 1 record built exactly as the version 1 writer built it.
+  defp v1_record(tenant, operation_id, resource, expected, kind, writes \\ nil) do
+    actor = "actor-1"
+    identity = {tenant, actor, operation_id}
+    portable_payload = {:record, [{"value", {:text, "ready"}}]}
+    facts = {:record, [{"region", {:text, "west"}}]}
+    descriptor = {"checked/write", 1, @hash}
+    writes = writes || [%{target: resource, field: "state", value: {:text, "ready"}}]
+    response = {:record, [{"accepted", true}]}
+
+    {:ok, canonical} =
+      CheckedCommand.Codec.canonical_request(
+        tenant,
+        actor,
+        operation_id,
+        descriptor,
+        resource,
+        expected,
+        portable_payload,
+        facts
+      )
+
+    proposal = %{
+      tenant: tenant,
+      resource: resource,
+      action_id: operation_id,
+      payload: portable_payload,
+      writes: writes,
+      proposer: actor,
+      effect_class: "publish"
+    }
+
+    authority = %{proposer: actor, effect_class: "publish", own: writes, parent: :none}
+
+    base = %{
+      identity: identity,
+      descriptor: descriptor,
+      canonical: canonical,
+      canonical_digest: :crypto.hash(:sha256, canonical),
+      resource: resource,
+      expected_revision: expected,
+      payload: %{"value" => "ready"},
+      portable_payload: portable_payload,
+      facts: facts,
+      prepared: {writes, response},
+      mutation_binding: CheckedCommand.Codec.mutation_binding(canonical, writes, response),
+      delta: :none,
+      approval_events: []
+    }
+
+    case kind do
+      :gate ->
+        Map.merge(base, %{
+          prepared: :none,
+          mutation_binding: nil,
+          decision: :none,
+          outcome: {:denied, {:gate, "maintenance"}}
+        })
+
+      :deny ->
+        {:ok, decision} = Authorization.decide(policy(:deny), proposal, authority)
+
+        Map.merge(base, %{
+          decision: decision,
+          outcome: {:denied, {:authorization, decision.reason}}
+        })
+
+      :write ->
+        {:ok, decision} = Authorization.decide(policy(), proposal, authority)
+
+        Map.merge(base, %{
+          decision: decision,
+          outcome: {:completed, %{revision: expected + 1, response: response}},
+          delta: {resource, expected, expected + 1, writes}
+        })
+
+      :ask ->
+        {:ok, decision} = Authorization.decide(policy(:ask), proposal, authority)
+
+        {:ok, _state, request, event} =
+          Approval.request(Approval.new(), Values.approval_owner(identity), decision)
+
+        Map.merge(base, %{
+          decision: decision,
+          outcome: {:approval_pending, %{key: request.key, requirement: decision.requirement}},
+          approval_events: [event]
+        })
+    end
+  end
+
+  # Appends version 1 rows (and the version 1 notification of a write when
+  # asked) through the Store, as the version 1 writer did.
+  defp append_v1!(store, tenant, records) do
+    Enum.reduce(records, store_head(store, tenant).revision, fn {record, item?}, expected ->
+      {:ok, payload} = encode_v1(record)
+
+      row = %Elzoo.DurableLog.Record{
+        stream: stream(tenant),
+        sequence: expected + 1,
+        kind: "checked_command",
+        schema_version: 1,
+        payload: payload,
+        nonce: :crypto.strong_rand_bytes(16)
+      }
+
+      row = %{row | digest: Elzoo.DurableLog.digest(row)}
+      items = if item?, do: [v1_item(row, record)], else: []
+
+      request = %{
+        operation: :append,
+        stream: row.stream,
+        expected: expected,
+        target: row.sequence,
+        nonce: row.nonce,
+        digest: LogCodec.hash([Elzoo.DurableLog.canonical_bytes(row)])
+      }
+
+      assert {:committed, sequence} =
+               Elzoo.DurableLog.Store.write(
+                 store,
+                 :append,
+                 [row.stream, expected, [row], items],
+                 request
+               )
+
+      sequence
+    end)
+  end
+
+  defp v1_item(row, record) do
+    {tenant, actor, operation_id} = record.identity
+    {resource, _old_revision, revision, _writes} = record.delta
+
+    payload =
+      Jason.encode!(%{
+        "type" => "checked_command",
+        "version" => 1,
+        "tenant" => tenant,
+        "actor" => actor,
+        "operation_id" => operation_id,
+        "resource" => resource,
+        "revision" => revision
+      })
+
+    item = %{
+      stream: row.stream,
+      sequence: row.sequence,
+      position: 1,
+      destination: "notify",
+      payload: payload,
+      nonce: row.nonce,
+      state: :pending,
+      ack_nonce: nil,
+      ack_digest: nil,
+      idempotency_key: LogCodec.item_key(row.stream, row.sequence, 1)
+    }
+
+    Map.put(item, :digest, LogCodec.hash(LogCodec.item_bytes(item)))
+  end
+
+  defp exercise_ten_thousand(store, outbox) do
+    handle =
+      scenario_handle(store, %{
+        window_ms: 50,
+        max_skew_ms: 0,
+        checkpoint_rows: 16,
+        outbox: outbox
+      })
+
+    for n <- 1..10_000 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "op-#{n}", "counter", n - 1, %{"value" => "v"}, 1_000 + n)
+
+      if outbox, do: assert([_item] = ack_all(store))
+      if rem(n, 1_000) == 0, do: Probe.reset(store)
+    end
+
+    Probe.reset(store)
+    assert {:ok, %{revision: 10_000}} = read_resource(handle, "counter")
+    calls = Probe.calls(store)
+    assert Enum.count(calls, &(&1 == {:latest_checkpoint})) == 1
+    assert Enum.count(calls, &match?({:read, _from, _count}, &1)) <= 1
+    tail = for {:read, _from, count} <- calls, reduce: 0, do: (total -> total + count)
+    assert tail <= 16
+    head = store_head(store)
+    assert head.revision == 10_000 and head.low_water >= 10_000 - 16
+    assert map_size(projection!(store).receipts) <= 50 + 16
+  end
+
+  defp line_binding(operation_id) do
+    writes = [%{target: "resource-1", field: "state", value: {:text, "ready"}}]
+
+    %{
+      action: %{
+        proposer: "actor-1",
+        tenant: "tenant-1",
+        resource: "resource-1",
+        action_id: operation_id,
+        effect_class: "publish",
+        payload: {:record, [{"value", {:text, "ready"}}]},
+        writes: writes
+      },
+      escrowed: writes,
+      policy: %{id: "policy", version: 1, content_hash: @hash},
+      requirement: %{name: "human", version: 1, scope: :once}
+    }
+  end
+
+  defp request_entry({run, action_id, name, version, revision}, binding, status) do
+    {:ApprRequest,
+     {:ApprKey, :binary.bin_to_list(run), :binary.bin_to_list(action_id), :binary.bin_to_list(name),
+      version, revision},
+     {:ApprBinding, Authorization.encode_action(binding.action),
+      Authorization.encode_writes(binding.escrowed), Authorization.encode_identity(binding.policy),
+      Authorization.encode_requirement(binding.requirement)}, status}
+  end
+
+  # Terminal version 2 ASK receipts and their request lines, built directly as
+  # the Approval tests build full states: even lines released (their release
+  # records already pruned at the watermark), odd lines stale and still open.
+  defp approval_lines(count, issued) do
+    facts_digest = Values.digest(context().facts)
+
+    entries =
+      for n <- 1..count do
+        operation_id = "line-#{n}"
+        identity = {"tenant-1", "actor-1", operation_id}
+        binding = line_binding(operation_id)
+        key = {Values.approval_owner(identity), operation_id, "human", 1, 1}
+        released = rem(n, 2) == 0
+
+        receipt = %{
+          origin: 2,
+          identity: identity,
+          descriptor: {"checked/write", 1, @hash},
+          canonical_digest: :crypto.hash(:sha256, operation_id),
+          facts_digest: facts_digest,
+          outcome:
+            if(released,
+              do: {:completed, %{revision: 1, response: {:record, [{"accepted", true}]}}},
+              else: {:conflict, :stale_revision}
+            ),
+          issued_at_ms: issued,
+          item: nil,
+          ask: {binding.requirement, Values.digest(binding)}
+        }
+
+        status = if released, do: :ApprReleased, else: :ApprOpen
+        {{identity, receipt}, request_entry(key, binding, status)}
+      end
+
+    {Map.new(entries, &elem(&1, 0)), Enum.map(entries, &elem(&1, 1))}
+  end
+
+  defp exercise_approval_room(store) do
+    descriptor = %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    w = 100_000
+
+    assert {:completed, %{revision: 1}} =
+             run(handle, "setup", "resource-1", 0, %{"value" => "ready"}, w)
+
+    for n <- 1..2 do
+      operation_id = "line-#{n}"
+      binding = line_binding(operation_id)
+
+      key =
+        {Values.approval_owner({"tenant-1", "actor-1", operation_id}), operation_id, "human", 1, 1}
+
+      assert {:ok, state} =
+               Approval.apply_event(
+                 Approval.new(),
+                 {:requested, %{key: key, binding: binding, status: :open}}
+               )
+
+      assert state.cure == {:ApprState, [request_entry(key, binding, :ApprOpen)], [], [], [], []}
+    end
+
+    {receipts, requests} = approval_lines(65_536, w - 1_000)
+    base = projection!(store)
+
+    full = %{
+      base
+      | receipts: Map.merge(base.receipts, receipts),
+        approval: %Approval.State{cure: {:ApprState, requests, [], [], [], []}}
+    }
+
+    put_checkpoint!(store, full)
+    Probe.reset(store)
+
+    # The next ASK would hit the full Approval state: the call compacts first
+    # (a marker gives the compacted checkpoint a new anchor), reloads and admits.
+    assert {:approval_pending, %{key: key}} = ask(handle, "ask-new", "resource-1", 1, w)
+
+    assert [{:append, :committed}, {:append, :committed}] =
+             for({:append, _} = call <- Probe.calls(store), do: call)
+
+    assert store_head(store) == %{revision: 3, low_water: 2}
+    assert checkpoint_at(store, 1) == :absent
+    assert %{sequence: 2} = checkpoint_at(store, 2)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:approval_pending, %{key: ^key}} = result(handle, "ask-new")
+    reopened = projection!(store)
+    assert map_size(reopened.receipts) == 2
+    assert [%{key: ^key, status: :open}] = Approval.inspect_state(reopened.approval).requests
+    assert {:unknown, :not_observed} = result(handle, "line-2")
+    assert {:completed, %{revision: 2}} = approve(handle, "ask-new", key, "resource-1", w + 5)
+  end
+
+  defp exercise_lines_retired(store) do
+    handle = scenario_handle(store, %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 8})
+
+    for n <- 1..60 do
+      now = 1_000 + n * 20
+      resource = "r-#{n}"
+      assert {:approval_pending, %{key: key}} = ask(handle, "ask-#{n}", resource, 0, now)
+
+      if rem(n, 2) == 0 do
+        assert {:completed, %{revision: 1}} = approve(handle, "ask-#{n}", key, resource, now)
+      else
+        assert {:completed, %{revision: 1}} =
+                 run(handle, "write-#{n}", resource, 0, %{"value" => "ready"}, now)
+
+        assert {:conflict, :stale_revision} = approve(handle, "ask-#{n}", key, resource, now)
+      end
+
+      projection = projection!(store)
+      lines = Approval.inspect_state(projection.approval).requests
+      asks = for {identity, receipt} <- projection.receipts, ask_line?(receipt), do: identity
+      assert length(lines) == length(asks)
+      assert length(asks) <= 12
+    end
+
+    assert {:ok, %{checkpoint: checkpoint, low_water: checkpoint}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_000 + 61 * 20 + 100)
+
+    projection = projection!(store)
+    assert projection.receipts == %{}
+
+    assert Approval.inspect_state(projection.approval) ==
+             %{requests: [], consents: [], releases: [], consumed: [], revoked: []}
+  end
+
+  defp exercise_cut(store) do
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 3}
+    handle = scenario_handle(store, descriptor)
+
+    for n <- 1..5 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "op-#{n}", "r", n - 1, %{"value" => "v#{n}"}, 1_000 + n)
+    end
+
+    assert %{sequence: 3} = latest_checkpoint(store)
+
+    # The cut: the sixth command commits, and its cadence cycle cannot write
+    # the checkpoint.
+    Probe.fault(store, :put_checkpoint)
+
+    assert {:completed, %{revision: 6}} =
+             run(handle, "op-6", "r", 5, %{"value" => "v6"}, 1_006)
+
+    assert %{sequence: 3} = latest_checkpoint(store)
+    cut = projection!(store)
+    assert cut.anchor == 3 and cut.revision == 6
+
+    decisions = fn handle ->
+      [
+        read_resource(handle, "r"),
+        run(handle, "op-6", "r", 5, %{"value" => "v6"}, 1_006),
+        run(handle, "op-6", "r", 5, %{"value" => "changed"}, 1_006),
+        run(handle, "ahead", "r", 6, %{"value" => "x"}, 1_006, issued: 1_017)
+        | Enum.map(1..6, &result(handle, "op-#{&1}"))
+      ]
+    end
+
+    before = decisions.(handle)
+
+    assert {:ok, %{checkpoint: 6, low_water: 6}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_006)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    compacted = projection!(store)
+    assert compacted.anchor == 6
+    fields = [:resources, :receipts, :approval, :watermark, :removal, :window, :revision, :digest]
+    assert Map.take(cut, fields) == Map.take(compacted, fields)
+    assert decisions.(handle) == before
+  end
+
+  defp exercise_thousand_resources(store) do
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 64}
+    handle = scenario_handle(store, descriptor)
+    notify = scenario_handle(store, Map.put(descriptor, :outbox, "notify"))
+
+    for n <- 1..1_000 do
+      assert {:completed, %{revision: 1}} =
+               run(handle, "create-#{n}", "r-#{n}", 0, %{"value" => "v#{n}"}, 1_000 + n)
+    end
+
+    assert {:completed, %{revision: 2}} = run(notify, "write-1", "r-1", 1, %{"value" => "w"}, 2_001)
+
+    assert {:completed, %{revision: removal, response: {:record, [{"removed", true}]}}} =
+             run(notify, "remove-500", "r-500", 1, %{"remove" => true}, 2_002)
+
+    assert removal == store_head(store).revision
+    assert {:ok, %{revision: ^removal, fields: %{}}} = read_resource(notify, "r-500")
+
+    assert {:ok, %{revision: 1, fields: %{"state" => {:text, "v499"}}}} =
+             read_resource(notify, "r-499")
+
+    projection = projection!(store)
+    assert map_size(projection.resources) == 999
+    refute Map.has_key?(projection.resources, "r-500")
+    assert projection.removal == removal
+
+    assert {:ok, [write_item, removal_item]} = Elzoo.Outbox.pending(store, stream(), 8)
+
+    assert write_item.payload ==
+             Jason.encode!(%{
+               "type" => "checked_command",
+               "version" => 1,
+               "tenant" => "tenant-1",
+               "actor" => "actor-1",
+               "operation_id" => "write-1",
+               "resource" => "r-1",
+               "revision" => 2
+             })
+
+    assert Jason.decode!(removal_item.payload) == %{
+             "type" => "checked_command_removal",
+             "version" => 1,
+             "tenant" => "tenant-1",
+             "actor" => "actor-1",
+             "operation_id" => "remove-500",
+             "resource" => "r-500",
+             "revision" => removal
+           }
+
+    assert {:ok, %{checkpoint: checkpoint}} = CheckedCommand.maintain(notify, "tenant-1", 2_002)
+    assert checkpoint == removal
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:ok, %{revision: ^removal, fields: %{}}} = read_resource(handle, "r-500")
+    assert map_size(projection!(store).resources) == 999
+  end
+
+  defp exercise_removal_staleness(store) do
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    now = 1_000
+    assert {:completed, %{revision: 1}} = run(handle, "c1", "r1", 0, %{"value" => "a"}, now)
+    assert {:completed, %{revision: 2}} = run(handle, "c2", "r1", 1, %{"value" => "b"}, now)
+    assert {:ok, %{revision: read_before}} = read_resource(handle, "r1")
+    assert {:ok, %{revision: absent_before}} = read_resource(handle, "r2")
+
+    assert {:completed, %{revision: 3}} =
+             run(handle, "rm1", "r1", read_before, %{"remove" => true}, now)
+
+    assert {:ok, %{revision: 3, fields: %{}}} = read_resource(handle, "r1")
+
+    # Revisions read before the removal are stale against the absent resource,
+    # the recreated one and a create of another resource.
+    assert {:conflict, :stale_revision} =
+             run(handle, "s1", "r1", read_before, %{"value" => "x"}, now)
+
+    assert {:completed, %{revision: 4}} = run(handle, "c3", "r1", 3, %{"value" => "c"}, now)
+
+    assert {:conflict, :stale_revision} =
+             run(handle, "s2", "r1", read_before, %{"value" => "y"}, now)
+
+    assert {:conflict, :stale_revision} =
+             run(handle, "s3", "r2", absent_before, %{"value" => "z"}, now)
+
+    assert {:ok, %{revision: 4, fields: %{"state" => {:text, "c"}}}} = read_resource(handle, "r1")
+    assert {:ok, %{revision: 3, fields: %{}}} = read_resource(handle, "r2")
+
+    # A new version 2 identity cannot write the reserved field as an ordinary
+    # field, and a removal names only the requested resource.
+    reserved = fn _snapshot, request, _facts ->
+      {:ok, [Values.removal_write(request.resource)], {:record, [{"accepted", true}]}}
+    end
+
+    elsewhere = fn _snapshot, _request, _facts ->
+      {:ok, [{:remove, "elsewhere"}], {:record, [{"accepted", true}]}}
+    end
+
+    for {name, prepare} <- [{"reserved", reserved}, {"elsewhere", elsewhere}] do
+      variant = scenario_handle(store, descriptor, prepare)
+
+      assert {:refused, :domain_failure} =
+               run(variant, name, "r3", 3, %{"remove" => true}, now)
+
+      assert {:refused, :domain_failure} = result(handle, name)
+    end
+
+    assert {:ok, %{revision: 3, fields: %{}}} = read_resource(handle, "r3")
+
+    # A pending ASK of version 1 origin with that write releases it as a field
+    # write, and replay keeps it a field write.
+    legacy_tenant = "tenant-legacy"
+    writes = [Values.removal_write("doc")]
+    record = v1_record(legacy_tenant, "legacy-ask", "doc", 0, :ask, writes)
+    assert 1 == append_v1!(store, legacy_tenant, [{record, false}])
+    {:approval_pending, %{key: key}} = record.outcome
+    legacy = scenario_handle(store, descriptor, reserved)
+
+    assert {:completed, %{revision: 1}} =
+             approve(legacy, "legacy-ask", key, "doc", now, tenant: legacy_tenant, own: writes)
+
+    field_write = %{revision: 1, fields: %{"$checked_command.remove" => true}}
+    assert {:ok, read} = read_resource(legacy, "doc", legacy_tenant)
+    assert Map.take(read, [:revision, :fields]) == field_write
+    [_ask_row, release_row] = stream_rows(store, legacy_tenant)
+    assert release_row.schema_version == 2
+    {:ok, release} = CheckedCommand.Codec.decode_record(release_row.payload)
+    assert release.delta == {"doc", 0, 1, writes} and release.issued_at_ms == nil
+
+    store = Probe.reopen(store)
+    legacy = scenario_handle(store, descriptor, reserved)
+    assert {:ok, read} = read_resource(legacy, "doc", legacy_tenant)
+    assert Map.take(read, [:revision, :fields]) == field_write
+    assert {:ok, _} = CheckedCommand.maintain(legacy, legacy_tenant, now)
+    assert {:ok, read} = read_resource(legacy, "doc", legacy_tenant)
+    assert Map.take(read, [:revision, :fields]) == field_write
+  end
+
+  defp exercise_retries(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+
+    assert {:completed, %{revision: 1}} =
+             first = run(handle, "retry", "r", 0, %{"value" => "a"}, 1_000)
+
+    assert {:approval_pending, %{key: old_key}} = ask(handle, "old-ask", "ro", 0, 1_000)
+    assert {:completed, %{revision: 1}} = approve(handle, "old-ask", old_key, "ro", 1_005)
+    head = store_head(store)
+
+    # Inside the window: the first result, no second effect; changed bytes
+    # (the issuance included) are an identity conflict.
+    assert first == run(handle, "retry", "r", 0, %{"value" => "a"}, 1_050, issued: 1_000)
+
+    assert {:conflict, :identity} =
+             run(handle, "retry", "r", 0, %{"value" => "b"}, 1_050, issued: 1_000)
+
+    assert {:conflict, :identity} =
+             run(handle, "retry", "r", 0, %{"value" => "a"}, 1_050, issued: 1_001)
+
+    # Issued more than max_skew_ms ahead of E = 1_050; E + max_skew_ms passes.
+    assert {:refused, :issued_in_future} =
+             run(handle, "future", "r", 1, %{"value" => "f"}, 1_050, issued: 1_061)
+
+    assert {:unknown, :not_observed} = result(handle, "future")
+    assert store_head(store) == head
+
+    assert {:completed, %{revision: 2}} =
+             run(handle, "edge", "r", 1, %{"value" => "e"}, 1_050, issued: 1_060)
+
+    assert {:approval_pending, %{key: key}} = ask(handle, "bind", "rb", 0, 1_060)
+    assert {:completed, %{revision: 1}} = released = approve(handle, "bind", key, "rb", 1_060)
+
+    # Time passes: a marker advances W to 1_110 and evicts the receipts issued
+    # at 1_000; retention passes every row, so "bind" is read from the checkpoint.
+    assert {:ok, %{checkpoint: checkpoint, low_water: checkpoint}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_110)
+
+    head = store_head(store)
+    assert head.low_water == head.revision
+    assert {:unknown, :not_observed} = result(handle, "retry")
+
+    assert {:refused, :expired} =
+             run(handle, "retry", "r", 0, %{"value" => "a"}, 1_110, issued: 1_000)
+
+    assert :not_found = approve(handle, "old-ask", old_key, "ro", 1_110)
+
+    assert {:completed, %{revision: 2}} =
+             run(handle, "edge", "r", 1, %{"value" => "e"}, 1_110, issued: 1_060)
+
+    assert store_head(store) == head
+
+    other_descriptor = Map.put(descriptor, :content_hash, :binary.copy(<<8>>, 32))
+    other = scenario_handle(store, other_descriptor)
+    assert {:release_refused, :binding_mismatch} = approve(other, "bind", key, "rb", 1_110)
+    east = {:record, [{"region", {:text, "east"}}]}
+
+    assert {:release_refused, :binding_mismatch} =
+             approve(handle, "bind", key, "rb", 1_110, context: [facts: east])
+
+    assert released == approve(handle, "bind", key, "rb", 1_110)
+    assert store_head(store) == head
+
+    # The skew boundary: W = 200, window_ms = 100, max_skew_ms = 10.
+    tenant = "tenant-skew"
+    assert {:completed, _} = run(handle, "early", "s", 0, %{"value" => "e"}, 99, tenant: tenant)
+
+    assert {:completed, _} =
+             run(handle, "late", "s", 1, %{"value" => "l"}, 200, tenant: tenant, issued: 150)
+
+    assert {:ok, _} = CheckedCommand.maintain(handle, tenant, 200)
+    assert {:unknown, :not_observed} = result(handle, "early", tenant)
+    skew_head = store_head(store, tenant)
+
+    assert {:refused, :expired} =
+             run(handle, "early", "s", 0, %{"value" => "e"}, 190, tenant: tenant, issued: 99)
+
+    assert {:refused, :clock_behind} =
+             run(handle, "early", "s", 0, %{"value" => "e"}, 189, tenant: tenant, issued: 99)
+
+    assert {:error, :clock_behind} = CheckedCommand.maintain(handle, tenant, 189)
+    assert store_head(store, tenant) == skew_head
+  end
+
+  defp exercise_pending_ask_survives(store) do
+    compacting = scenario_handle(store, %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 4})
+    control = scenario_handle(store, %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 1_024})
+
+    [compacted, kept] =
+      for {handle, tenant, compact} <- [
+            {compacting, "tenant-a", true},
+            {control, "tenant-b", false}
+          ] do
+        assert {:approval_pending, %{key: key}} =
+                 ask(handle, "pending", "r-ask", 0, 1_000, tenant: tenant)
+
+        for n <- 1..20 do
+          assert {:completed, _} =
+                   run(handle, "other-#{n}", "r-other", n - 1, %{"value" => "v"}, 1_000 + n * 20,
+                     tenant: tenant
+                   )
+        end
+
+        if compact do
+          assert {:ok, %{low_water: low_water}} = CheckedCommand.maintain(handle, tenant, 1_500)
+          assert low_water > 1
+          assert {:unknown, :not_observed} = result(handle, "other-1", tenant)
+        end
+
+        assert {:approval_pending, %{key: ^key}} = result(handle, "pending", tenant)
+        released = approve(handle, "pending", key, "r-ask", 1_500, tenant: tenant)
+        {:ok, resource} = read_resource(handle, "r-ask", tenant)
+        {released, Map.delete(resource, :tenant)}
+      end
+
+    assert {{:completed, %{revision: 1}}, _resource} = compacted
+    assert compacted == kept
+  end
+
+  defp exercise_pinned_item(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 1_024}
+    plain = scenario_handle(store, descriptor)
+    notify = scenario_handle(store, Map.put(descriptor, :outbox, "notify"))
+
+    for n <- 1..3 do
+      assert {:completed, _} = run(plain, "before-#{n}", "r", n - 1, %{"value" => "v"}, 1_000 + n)
+    end
+
+    assert {:completed, %{revision: 4}} = run(notify, "pinned", "r", 3, %{"value" => "v"}, 1_010)
+
+    for n <- 1..2 do
+      assert {:completed, _} = run(plain, "after-#{n}", "r", 3 + n, %{"value" => "v"}, 1_020 + n)
+    end
+
+    # The pending item at S = 4 stops retention at 3; its expired receipt stays readable.
+    assert {:ok, %{checkpoint: checkpoint, low_water: 3}} =
+             CheckedCommand.maintain(plain, "tenant-1", 2_000)
+
+    assert {:completed, %{revision: 4}} = result(plain, "pinned")
+    assert {:unknown, :not_observed} = result(plain, "before-1")
+
+    # Acknowledged without another command append: the receipt goes and
+    # low_water advances.
+    assert [%{sequence: 4}] = ack_all(store)
+
+    assert {:ok, %{checkpoint: anchor, low_water: anchor}} =
+             CheckedCommand.maintain(plain, "tenant-1", 2_000)
+
+    assert anchor == checkpoint + 1
+    store = Probe.reopen(store)
+    plain = scenario_handle(store, descriptor)
+    assert {:unknown, :not_observed} = result(plain, "pinned")
+    assert store_head(store) == %{revision: anchor, low_water: anchor}
+  end
+
+  defp exercise_ack_retained_item(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 1_024, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+    assert {:completed, %{revision: 1}} = run(handle, "acked", "r", 0, %{"value" => "v"}, 1_000)
+    [item] = ack_all(store)
+
+    # Confirmed retention removes the acknowledged item while its receipt is live.
+    assert {:ok, %{checkpoint: 1, low_water: 1}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_000)
+
+    assert {:ok, :absent} = Elzoo.DurableLog.Store.read(store, :read_ack, [item.idempotency_key])
+    assert {:completed, %{revision: 1}} = result(handle, "acked")
+
+    # An item whose row reads absent above low_water (a lost row) proves nothing.
+    assert {:completed, %{revision: 2}} = run(handle, "lost", "r", 1, %{"value" => "v"}, 1_010)
+    {:ok, [lost]} = Elzoo.Outbox.pending(store, stream(), 8)
+    Probe.hide_ack(store, lost.idempotency_key)
+
+    assert {:ok, %{low_water: 1}} = CheckedCommand.maintain(handle, "tenant-1", 1_200)
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:unknown, :not_observed} = result(handle, "acked")
+    assert {:completed, %{revision: 2}} = result(handle, "lost")
+
+    Probe.unhide_ack(store, lost.idempotency_key)
+    assert [_lost] = ack_all(store)
+
+    assert {:ok, %{checkpoint: anchor, low_water: anchor}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_200)
+
+    assert {:unknown, :not_observed} = result(handle, "lost")
+  end
+
+  defp exercise_window_changed(store) do
+    descriptor = %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    assert {:approval_pending, %{key: key}} = ask(handle, "ask", "r", 0, 1_000)
+    assert {:completed, _} = run(handle, "write", "w", 0, %{"value" => "v"}, 1_000)
+    assert {:ok, _} = CheckedCommand.maintain(handle, "tenant-1", 1_000)
+    head = store_head(store)
+    checkpoint = latest_checkpoint(store)
+
+    for change <- [%{window_ms: 2_000}, %{max_skew_ms: 11}] do
+      other = scenario_handle(store, Map.merge(descriptor, change))
+      Probe.reset(store)
+      assert {:refused, :window_changed} = run(other, "new", "n", 0, %{"value" => "v"}, 1_000)
+      assert {:refused, :window_changed} = run(other, "write", "w", 0, %{"value" => "v"}, 1_000)
+      assert {:release_refused, :window_changed} = approve(other, "ask", key, "r", 1_000)
+      assert {:error, :window_changed} = CheckedCommand.maintain(other, "tenant-1", 1_000)
+      assert store_head(store) == head
+      assert latest_checkpoint(store) == checkpoint
+
+      assert [] =
+               for(
+                 {operation, _} = call <- Probe.calls(store),
+                 operation in [:append, :put_checkpoint, :retain, :ack],
+                 do: call
+               )
+    end
+
+    # A new stream takes the other values.
+    other = scenario_handle(store, Map.put(descriptor, :window_ms, 2_000))
+    assert {:completed, _} = run(other, "new", "n", 0, %{"value" => "v"}, 1_000, tenant: "tenant-2")
+  end
+
+  defp exercise_races(store) do
+    parent = self()
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+
+    prepare = fn _snapshot, request, _facts ->
+      if Process.get(:checked_command_barrier) == nil do
+        Process.put(:checked_command_barrier, true)
+        send(parent, {:prepared, request.operation_id, self()})
+
+        receive do
+          :continue -> :ok
+        after
+          10_000 -> :ok
+        end
+      end
+
+      {:ok, scenario_writes(request.resource, request.payload), {:record, [{"accepted", true}]}}
+    end
+
+    racing = scenario_handle(store, descriptor, prepare)
+    handle = scenario_handle(store, descriptor)
+
+    # At the same expected head exactly one append wins; the loser reloads and
+    # commits a later, separately valid row.
+    tasks =
+      for name <- ["race-a", "race-b"] do
+        Task.async(fn -> run(racing, name, "r-" <> name, 0, %{"value" => "v"}, 1_000) end)
+      end
+
+    pids =
+      for _ <- 1..2 do
+        assert_receive {:prepared, _operation, pid}, 10_000
+        pid
+      end
+
+    Probe.reset(store)
+    Enum.each(pids, &send(&1, :continue))
+
+    assert [{:completed, %{revision: 1}}, {:completed, %{revision: 1}}] =
+             Enum.map(tasks, &Task.await(&1, 20_000))
+
+    assert [:committed, :committed, :conflict] =
+             Enum.sort(for {:append, outcome} <- Probe.calls(store), do: outcome)
+
+    assert store_head(store) == %{revision: 2, low_water: 0}
+
+    # At the same checkpoint key only one insert wins; at the same expected
+    # low_water only one advancing retain wins; the losing cycle is contended.
+    barrier(store, :put_checkpoint, parent)
+
+    tasks =
+      for _ <- 1..2, do: Task.async(fn -> CheckedCommand.maintain(handle, "tenant-1", 1_000) end)
+
+    pids = arrivals(:put_checkpoint, 2)
+    Probe.unhook(store, :put_checkpoint)
+    Probe.reset(store)
+    Enum.each(pids, &send(&1, :go))
+    results = Enum.map(tasks, &Task.await(&1, 20_000))
+
+    assert Enum.sort(results) ==
+             Enum.sort([{:ok, %{checkpoint: 2, low_water: 2}}, {:error, :contended}])
+
+    calls = Probe.calls(store)
+
+    assert Enum.sort(for {:put_checkpoint, outcome} <- calls, do: outcome) == [
+             :committed,
+             :conflict
+           ]
+
+    assert Enum.sort(for {:retain, outcome} <- calls, do: outcome) == [:committed, :conflict]
+
+    # Both cycles reuse one committed checkpoint and race on retention alone.
+    assert {:completed, %{revision: 2}} =
+             run(handle, "after-race", "r-race-a", 1, %{"value" => "w"}, 1_000)
+
+    Probe.fault(store, :retain)
+    assert {:error, :storage} = CheckedCommand.maintain(handle, "tenant-1", 1_000)
+    assert %{sequence: 3} = checkpoint_at(store, 3)
+    assert store_head(store) == %{revision: 3, low_water: 2}
+    barrier(store, :retain, parent)
+
+    tasks =
+      for _ <- 1..2, do: Task.async(fn -> CheckedCommand.maintain(handle, "tenant-1", 1_000) end)
+
+    pids = arrivals(:retain, 2)
+    Probe.unhook(store, :retain)
+    Probe.reset(store)
+    Enum.each(pids, &send(&1, :go))
+    results = Enum.map(tasks, &Task.await(&1, 20_000))
+
+    assert Enum.sort(results) ==
+             Enum.sort([{:ok, %{checkpoint: 3, low_water: 3}}, {:error, :contended}])
+
+    calls = Probe.calls(store)
+    assert [] = for({:put_checkpoint, _} = call <- calls, do: call)
+    assert Enum.sort(for {:retain, outcome} <- calls, do: outcome) == [:committed, :conflict]
+
+    # An append and maintenance on an earlier confirmed anchor both succeed.
+    assert {:completed, %{revision: 3}} =
+             run(handle, "before-anchor", "r-race-a", 2, %{"value" => "x"}, 1_000)
+
+    barrier(store, :put_checkpoint, parent)
+    task = Task.async(fn -> CheckedCommand.maintain(handle, "tenant-1", 1_000) end)
+    [pid] = arrivals(:put_checkpoint, 1)
+    Probe.unhook(store, :put_checkpoint)
+
+    assert {:completed, %{revision: 4}} =
+             run(handle, "beside-anchor", "r-race-a", 3, %{"value" => "y"}, 1_000)
+
+    send(pid, :go)
+    assert {:ok, %{checkpoint: 4, low_water: 4}} = Task.await(task, 20_000)
+
+    # Reopened: every mutation once, none lost.
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert store_head(store) == %{revision: 5, low_water: 4}
+
+    assert {:ok, %{revision: 4, fields: %{"state" => {:text, "y"}}}} =
+             read_resource(handle, "r-race-a")
+
+    assert {:ok, %{revision: 1, fields: %{"state" => {:text, "v"}}}} =
+             read_resource(handle, "r-race-b")
+
+    for {operation, revision} <- [
+          {"race-a", 1},
+          {"race-b", 1},
+          {"after-race", 2},
+          {"before-anchor", 3},
+          {"beside-anchor", 4}
+        ] do
+      assert {:completed, %{revision: ^revision}} = result(handle, operation)
+    end
+
+    assert %{anchor: 4, revision: 5} = projection!(store)
+  end
+
+  defp exercise_budget_after_ack(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 0, checkpoint_rows: 1_024, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+
+    fill = fn name, n, width, now ->
+      run(handle, name, "big-" <> name, 0, %{"fill" => <<?a + rem(n, 26)>>, "width" => width}, now)
+    end
+
+    # Large resources fill the live-state budget; every receipt keeps a pending item.
+    refused_at =
+      Enum.find(1..64, fn n ->
+        case fill.("fill-#{n}", n, 4_000, 1_000 + 50 * n) do
+          {:completed, %{revision: 1}} -> false
+          {:refused, :capacity} -> true
+        end
+      end)
+
+    assert is_integer(refused_at) and refused_at > 4
+    w = 1_000 + 50 * (refused_at - 1)
+    head = store_head(store)
+    assert %{sequence: anchor} = checkpoint_at(store, head.revision)
+    assert anchor == head.revision
+
+    # The ack makes fill-1's expired receipt evictable at the occupied anchor;
+    # the projection changes but still cannot hold a wider resource.
+    {:ok, [first | rest]} = Elzoo.Outbox.pending(store, stream(), 100)
+    assert {:committed, _} = Elzoo.Outbox.ack(store, first.idempotency_key, first.nonce)
+    Probe.reset(store)
+    assert {:refused, :capacity} = fill.("final", 0, 4_060, w)
+    assert [:committed] = for({:append, outcome} <- Probe.calls(store), do: outcome)
+    assert store_head(store).revision == head.revision + 1
+
+    {:ok, marker, _head} =
+      Elzoo.DurableLog.Store.read(store, :read_at, [stream(), head.revision + 1])
+
+    assert marker.kind == "checked_command_maintenance"
+    assert {:ok, ^rest} = Elzoo.Outbox.pending(store, stream(), 100)
+    assert {:ok, %{revision: 0, fields: %{}}} = read_resource(handle, "big-final")
+    assert {:unknown, :not_observed} = result(handle, "final")
+    assert {:unknown, :not_observed} = result(handle, "fill-1")
+    assert {:completed, %{revision: 1}} = result(handle, "fill-2")
+  end
+
+  defp exercise_time_frees_room(store, tenant, via) do
+    descriptor = %{window_ms: 1_000, max_skew_ms: 0, checkpoint_rows: 32}
+    handle = scenario_handle(store, descriptor)
+
+    pad = fn handle, name, revision, now, issued ->
+      run(handle, name, "counter", revision, %{"value" => "v", "pad" => true}, now,
+        tenant: tenant,
+        issued: issued
+      )
+    end
+
+    # Receipts with 8 KB responses fill the budget; none has expired.
+    refused_at =
+      Enum.find(1..1_000, fn n ->
+        case pad.(handle, "pad-#{n}", n - 1, 10_000 + n, 10_000 + n) do
+          {:completed, %{revision: ^n}} -> false
+          {:refused, :capacity} -> true
+        end
+      end)
+
+    assert is_integer(refused_at) and refused_at > 100
+    last = refused_at - 1
+    head = store_head(store, tenant)
+    early = 10_000 + refused_at + 10
+    assert {:refused, :capacity} = pad.(handle, "still-early", last, early, early)
+    assert store_head(store, tenant) == head
+
+    # Once the clock passes their expiry, one marker advances W and evicts them.
+    late = 10_000 + last + 1_000
+    Probe.reset(store)
+
+    if via == :maintain do
+      assert {:ok, %{checkpoint: checkpoint}} = CheckedCommand.maintain(handle, tenant, late)
+      assert checkpoint == head.revision + 1
+    end
+
+    assert {:completed, %{revision: ^refused_at}} = pad.(handle, "after", last, late, late)
+    assert [:committed, :committed] = for({:append, outcome} <- Probe.calls(store), do: outcome)
+    assert store_head(store, tenant).revision == head.revision + 2
+    assert projection!(store, tenant).watermark == late
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:unknown, :not_observed} = result(handle, "pad-1", tenant)
+    assert {:refused, :expired} = pad.(handle, "pad-1", 0, late, 10_001)
+    assert {:completed, %{revision: ^refused_at}} = result(handle, "after", tenant)
+    assert {:completed, %{revision: ^refused_at}} = pad.(handle, "after", last, late, late)
+    assert {:conflict, :stale_revision} = pad.(handle, "stale", last, late, late)
+  end
+
+  defp exercise_pinned_checkpoints(store) do
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    notify = scenario_handle(store, Map.put(descriptor, :outbox, "notify"))
+    assert {:completed, %{revision: 1}} = run(handle, "first", "r", 0, %{"value" => "a"}, 1_000)
+    assert {:completed, %{revision: 2}} = run(notify, "pinned", "r", 1, %{"value" => "b"}, 1_000)
+
+    # Each cycle at its own anchor: a committed command between cycles.
+    anchors =
+      for n <- 1..3 do
+        assert {:completed, _} =
+                 run(handle, "between-#{n}", "r", 1 + n, %{"value" => "c#{n}"}, 1_000)
+
+        assert {:ok, %{checkpoint: checkpoint, low_water: 1}} =
+                 CheckedCommand.maintain(handle, "tenant-1", 1_000)
+
+        assert checkpoint == 2 + n
+        checkpoint
+      end
+
+    for checkpoint <- anchors,
+        do: assert(%{sequence: ^checkpoint} = checkpoint_at(store, checkpoint))
+
+    assert [%{sequence: 2}] = ack_all(store)
+
+    assert {:ok, %{checkpoint: 5, low_water: 5}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_000)
+
+    assert checkpoint_at(store, 3) == :absent
+    assert checkpoint_at(store, 4) == :absent
+    assert %{sequence: 5} = checkpoint_at(store, 5)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:ok, %{revision: 5, fields: %{"state" => {:text, "c3"}}}} = read_resource(handle, "r")
+
+    for {operation, revision} <- [{"first", 1}, {"pinned", 2}, {"between-1", 3}, {"between-3", 5}] do
+      assert {:completed, %{revision: ^revision}} = result(handle, operation)
+    end
+
+    assert {:completed, %{revision: 6}} = run(handle, "next", "r", 5, %{"value" => "d"}, 1_000)
+  end
+
+  defp update_receipt(projection, operation_id, fun) do
+    identity = {"tenant-1", "actor-1", operation_id}
+    %{projection | receipts: Map.update!(projection.receipts, identity, fun)}
+  end
+
+  defp update_cure(projection, fun),
+    do: %{projection | approval: %Approval.State{cure: fun.(projection.approval.cure)}}
+
+  defp update_requests(projection, fun),
+    do:
+      update_cure(projection, fn {:ApprState, requests, consents, releases, consumed, revoked} ->
+        {:ApprState, fun.(requests), consents, releases, consumed, revoked}
+      end)
+
+  defp exercise_checkpoint_use(store) do
+    descriptor = %{window_ms: 1_000_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    notify = scenario_handle(store, Map.put(descriptor, :outbox, "notify"))
+
+    # The pending item at sequence 1 keeps low_water at 0, so a load without a
+    # usable checkpoint replays the whole stream.
+    assert {:completed, _} = run(notify, "pin", "pin", 0, %{"value" => "pin"}, 1_000)
+    assert {:approval_pending, _} = ask(handle, "ask-open", "r-open", 0, 1_000)
+    assert {:approval_pending, %{key: key}} = ask(handle, "ask-done", "r-done", 0, 1_000)
+    assert {:completed, _} = approve(handle, "ask-done", key, "r-done", 1_000)
+    assert {:completed, _} = run(handle, "write", "r", 0, %{"value" => "true"}, 1_000)
+    truth = read_resource(handle, "r")
+    assert {:ok, %{fields: %{"state" => {:text, "true"}}}} = truth
+
+    forge = fn projection ->
+      forged = %{revision: 1, fields: %{"state" => {:text, "forged"}}}
+      %{projection | resources: Map.put(projection.resources, "r", forged)}
+    end
+
+    tampers = [
+      tenant: &%{&1 | tenant: "tenant-2"},
+      witness: &%{&1 | digest: :crypto.hash(:sha256, "another anchor row")},
+      resource_beyond_anchor:
+        &%{
+          &1
+          | resources:
+              Map.put(&1.resources, "x", %{
+                revision: &1.revision + 1,
+                fields: %{"state" => {:text, "x"}}
+              })
+        },
+      removal_beyond_anchor: &%{&1 | removal: &1.revision + 1},
+      pending_key:
+        &update_receipt(&1, "ask-open", fn receipt ->
+          {:approval_pending, pending} = receipt.outcome
+          %{receipt | outcome: {:approval_pending, %{pending | key: put_elem(pending.key, 4, 2)}}}
+        end),
+      terminal_digest:
+        &update_receipt(&1, "write", fn receipt -> %{receipt | canonical_digest: <<0::248>>} end),
+      terminal_ask_digest:
+        &update_receipt(&1, "ask-done", fn %{ask: {requirement, _digest}} = receipt ->
+          %{receipt | ask: {requirement, <<0::256>>}}
+        end),
+      watermark_past_evidence: &%{&1 | watermark: 10_000_000},
+      consent: &update_cure(&1, fn cure -> put_elem(cure, 2, [:consent]) end),
+      revoked:
+        &update_cure(&1, fn cure -> put_elem(cure, 5, [{:ApprEvidenceKey, ~c"v", ~c"e"}]) end),
+      consumed_dropped: &update_cure(&1, fn cure -> put_elem(cure, 4, []) end),
+      release_dropped: &update_cure(&1, fn cure -> put_elem(cure, 3, []) end),
+      released_line_open:
+        &update_requests(&1, fn rs -> Enum.map(rs, fn r -> put_elem(r, 3, :ApprOpen) end) end),
+      open_line_released:
+        &update_requests(&1, fn rs -> Enum.map(rs, fn r -> put_elem(r, 3, :ApprReleased) end) end),
+      missing_line: &update_requests(&1, fn [_first | rest] -> rest end),
+      extra_line:
+        &update_requests(&1, fn [{:ApprRequest, {:ApprKey, run, _aid, n, v, r}, b, s} | _] = rs ->
+          rs ++ [{:ApprRequest, {:ApprKey, run, ~c"ask-other", n, v, r}, b, s}]
+        end),
+      binding_changed:
+        &update_requests(&1, fn rs ->
+          Enum.map(rs, fn {:ApprRequest, k,
+                           {:ApprBinding, a, es, {:AuthPolicyIdentity, _id, v, h}, rq}, s} ->
+            {:ApprRequest, k, {:ApprBinding, a, es, {:AuthPolicyIdentity, ~c"other", v, h}, rq}, s}
+          end)
+        end),
+      non_canonical_entry:
+        &update_requests(&1, fn [{:ApprRequest, {:ApprKey, run, aid, n, v, r}, b, s} | rest] ->
+          [{:ApprRequest, {:ApprKey, :binary.list_to_bin(run), aid, n, v, r}, b, s} | rest]
+        end)
+    ]
+
+    tampers
+    |> Enum.with_index(1)
+    |> Enum.each(fn {{name, tamper}, n} ->
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "advance-#{n}", "advance", n - 1, %{"value" => "#{name}"}, 1_000)
+
+      put_checkpoint!(store, tamper.(forge.(projection!(store))))
+      assert truth == read_resource(handle, "r"), "the #{name} checkpoint was used"
+    end)
+
+    # Another checkpoint version is never read.
+    n = length(tampers) + 1
+
+    assert {:completed, _} =
+             run(handle, "advance-#{n}", "advance", n - 1, %{"value" => "v3"}, 1_000)
+
+    put_checkpoint!(store, forge.(projection!(store)), 3)
+    assert truth == read_resource(handle, "r")
+
+    # Control: the same forgery in a valid checkpoint is used (it is self-contained).
+    assert {:completed, _} =
+             run(handle, "advance-#{n + 1}", "advance", n, %{"value" => "ok"}, 1_000)
+
+    put_checkpoint!(store, forge.(projection!(store)))
+    assert {:ok, %{fields: %{"state" => {:text, "forged"}}}} = read_resource(handle, "r")
+
+    # A pruned stream whose newest checkpoint is not usable fails closed.
+    assert [_pin] = ack_all(store)
+
+    assert {:completed, _} =
+             run(handle, "advance-#{n + 2}", "advance", n + 1, %{"value" => "end"}, 1_000)
+
+    unusable = put_checkpoint!(store, %{projection!(store) | tenant: "tenant-2"})
+    nonce = :crypto.strong_rand_bytes(16)
+    through = unusable.sequence
+
+    assert {:committed, ^through} =
+             Elzoo.DurableLog.Store.write(
+               store,
+               :retain,
+               [stream(), 0, through, nonce],
+               LogCodec.receipt(:retain, stream(), 0, through, nonce)
+             )
+
+    assert {:unknown, :unresolved} = read_resource(handle, "r")
+    assert {:unknown, :unresolved} = result(handle, "write")
+    assert {:unknown, :unresolved} = run(handle, "after-prune", "r", 1, %{"value" => "x"}, 1_000)
+    assert {:error, :unresolved} = CheckedCommand.maintain(handle, "tenant-1", 1_000)
+  end
+
+  defp exercise_v1_migration(store) do
+    records = [
+      {v1_record("tenant-1", "legacy-write", "resource-1", 0, :write), true},
+      {v1_record("tenant-1", "legacy-gate", "resource-1", 1, :gate), false},
+      {v1_record("tenant-1", "legacy-deny", "resource-1", 1, :deny), false},
+      {v1_record("tenant-1", "legacy-ask", "resource-2", 0, :ask), false}
+    ]
+
+    assert 4 == append_v1!(store, "tenant-1", records)
+    [{write, _}, {gate, _}, {deny, _}, {ask_record, _}] = records
+    descriptor = %{window_ms: 100, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+
+    # Exact retries return the version 1 results whatever the issuance: a
+    # version 1 identity compares its version 1 canonical bytes.
+    legacy = fn name, resource, expected, issued ->
+      run(handle, name, resource, expected, %{"value" => "ready"}, 1_000, issued: issued)
+    end
+
+    assert legacy.("legacy-write", "resource-1", 0, 5) == write.outcome
+    assert legacy.("legacy-gate", "resource-1", 1, 900) == gate.outcome
+    assert legacy.("legacy-deny", "resource-1", 1, 1_000) == deny.outcome
+
+    assert {:conflict, :identity} =
+             run(handle, "legacy-write", "resource-1", 0, %{"value" => "changed"}, 1_000)
+
+    # The pending ASK releases with a version 2 row; the item acknowledges;
+    # version 2 commands follow.
+    {:approval_pending, %{key: key}} = ask_record.outcome
+    assert {:approval_pending, %{key: ^key}} = result(handle, "legacy-ask")
+
+    assert {:completed, %{revision: 1}} =
+             released = approve(handle, "legacy-ask", key, "resource-2", 1_000)
+
+    assert [%{sequence: 1}] = ack_all(store)
+
+    assert {:completed, %{revision: 2}} =
+             run(handle, "v2-write", "resource-1", 1, %{"value" => "next"}, 1_000)
+
+    # Long after the window: version 1 receipts (the ASK released by a
+    # version 2 row included) are never evicted.
+    assert {:ok, _} = CheckedCommand.maintain(handle, "tenant-1", 1_000_000)
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert result(handle, "legacy-write") == write.outcome
+    assert result(handle, "legacy-gate") == gate.outcome
+    assert result(handle, "legacy-deny") == deny.outcome
+    assert result(handle, "legacy-ask") == released
+    assert {:unknown, :not_observed} = result(handle, "v2-write")
+
+    assert released ==
+             run(handle, "legacy-ask", "resource-2", 0, %{"value" => "ready"}, 1_000_000,
+               issued: 1,
+               context: [policy: policy(:ask)]
+             )
+
+    assert {:conflict, :identity} =
+             run(handle, "legacy-ask", "resource-2", 1, %{"value" => "ready"}, 1_000_000)
+
+    assert {:ok, %{revision: 2}} = read_resource(handle, "resource-1")
+  end
+
+  test "issuance, clock and time bounds of the descriptor and Store are enforced at the ingress" do
+    {store, pid} = memory_store()
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    base = descriptor()
+
+    for {key, value} <- [
+          window_ms: 0,
+          window_ms: 9_223_372_036_854_775_808,
+          max_skew_ms: -1,
+          checkpoint_rows: 0,
+          checkpoint_rows: 1_025
+        ] do
+      assert {:error, :invalid_descriptor} = CheckedCommand.new(store, Map.put(base, key, value))
+    end
+
+    assert {:ok, _} =
+             CheckedCommand.new(
+               store,
+               Map.merge(base, %{window_ms: 1, max_skew_ms: 0, checkpoint_rows: 1_024})
+             )
+
+    for {bytes, outcome} <- [{2_097_151, :error}, {2_097_152, :ok}] do
+      limits = %{@limits | max_checkpoint_bytes: bytes}
+      {:ok, small} = Memory.start_link(fold: fold(), limits: limits, append_visibility: :atomic)
+      assert {^outcome, _} = CheckedCommand.new(Memory.store(small, %{fold: fold()}), base)
+      GenServer.stop(small)
+    end
+
+    parent = self()
+
+    prepare = fn _snapshot, request, _facts ->
+      send(parent, {:prepare_request, request})
+
+      {:ok, [%{target: request.resource, field: "state", value: {:text, "ready"}}],
+       {:record, [{"accepted", true}]}}
+    end
+
+    {handle, _} = new_handle(store, prepare: prepare)
+    max = 9_223_372_036_854_775_807
+
+    for bad <- [Map.delete(context(), :now), context(now: -1), context(now: max + 1)] do
+      assert {:unavailable, :context} = CheckedCommand.execute(handle, bad, request())
+    end
+
+    for bad <- [
+          Map.delete(request(), :issued_at_ms),
+          request(issued_at_ms: -1),
+          request(issued_at_ms: max + 1)
+        ] do
+      assert {:refused, :invalid_request} = CheckedCommand.execute(handle, context(), bad)
+    end
+
+    assert {:refused, :issued_in_future} =
+             CheckedCommand.execute(handle, context(), request(issued_at_ms: max))
+
+    refute_receive {:prepare_request, _}
+    assert {:completed, %{revision: 1}} = CheckedCommand.execute(handle, context(), request())
+    assert_receive {:prepare_request, prepared}
+
+    assert prepared == %{
+             operation_id: "operation-1",
+             resource: "resource-1",
+             expected_revision: 0,
+             payload: %{"value" => "ready"}
+           }
+
+    assert {:error, :invalid_request} = CheckedCommand.maintain(handle, "", 1)
+    assert {:error, :invalid_request} = CheckedCommand.maintain(handle, "tenant-1", -1)
+    assert {:error, :invalid_request} = CheckedCommand.maintain(:handle, "tenant-1", 1)
+    assert {:ok, %{checkpoint: 0, low_water: 0}} = CheckedCommand.maintain(handle, "tenant-2", 1)
+  end
+
+  @tag timeout: 1_800_000
+  test "Memory: 10,000 operations with expiring receipts and acknowledged items, then a bounded load" do
+    exercise_ten_thousand(probe_memory(), "notify")
+  end
+
+  @tag :postgres
+  @tag timeout: 1_800_000
+  test "PostgreSQL: 10,000 operations with expiring receipts and no outbox, then a bounded load",
+       ctx do
+    exercise_ten_thousand(probe_postgres(ctx), nil)
+  end
+
+  @tag timeout: 900_000
+  test "Memory: a checkpoint of 65,536 evictable ASK lines compacts before the next ASK" do
+    exercise_approval_room(probe_memory(@large_limits))
+  end
+
+  @tag :postgres
+  @tag timeout: 900_000
+  test "PostgreSQL: a checkpoint of 65,536 evictable ASK lines compacts before the next ASK",
+       ctx do
+    exercise_approval_room(probe_postgres(ctx, @large_limits))
+  end
+
+  test "Memory: released and stale ASK lines are retired by each cycle" do
+    exercise_lines_retired(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: released and stale ASK lines are retired by each cycle", ctx do
+    exercise_lines_retired(probe_postgres(ctx))
+  end
+
+  test "Memory: a cut before the checkpoint replays to the same projection and decisions" do
+    exercise_cut(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: a cut before the checkpoint replays to the same projection and decisions",
+       ctx do
+    exercise_cut(probe_postgres(ctx))
+  end
+
+  @tag timeout: 600_000
+  test "Memory: 1,000 resources and a removal that reports the absent revision" do
+    exercise_thousand_resources(probe_memory())
+  end
+
+  @tag :postgres
+  @tag timeout: 600_000
+  test "PostgreSQL: 1,000 resources and a removal that reports the absent revision", ctx do
+    exercise_thousand_resources(probe_postgres(ctx))
+  end
+
+  test "Memory: removal staleness, the reserved field and a version 1 ASK field write" do
+    exercise_removal_staleness(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: removal staleness, the reserved field and a version 1 ASK field write", ctx do
+    exercise_removal_staleness(probe_postgres(ctx))
+  end
+
+  test "Memory: retries, eviction, binding checks from a checkpoint and the skew boundary" do
+    exercise_retries(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: retries, eviction, binding checks from a checkpoint and the skew boundary",
+       ctx do
+    exercise_retries(probe_postgres(ctx))
+  end
+
+  test "Memory: a pending ASK survives checkpoints, eviction and retention" do
+    exercise_pending_ask_survives(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: a pending ASK survives checkpoints, eviction and retention", ctx do
+    exercise_pending_ask_survives(probe_postgres(ctx))
+  end
+
+  test "Memory: a pending item pins retention until its acknowledgement" do
+    exercise_pinned_item(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: a pending item pins retention until its acknowledgement", ctx do
+    exercise_pinned_item(probe_postgres(ctx))
+  end
+
+  test "Memory: retention of an acknowledged item while its receipt is live" do
+    exercise_ack_retained_item(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: retention of an acknowledged item while its receipt is live", ctx do
+    exercise_ack_retained_item(probe_postgres(ctx))
+  end
+
+  test "Memory: a changed window or skew is refused before any effect" do
+    exercise_window_changed(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: a changed window or skew is refused before any effect", ctx do
+    exercise_window_changed(probe_postgres(ctx))
+  end
+
+  test "Memory: append, checkpoint and retention races" do
+    exercise_races(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: append, checkpoint and retention races", ctx do
+    exercise_races(probe_postgres(ctx))
+  end
+
+  test "Memory: the live-state budget refuses after an ack at an occupied anchor" do
+    exercise_budget_after_ack(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: the live-state budget refuses after an ack at an occupied anchor", ctx do
+    exercise_budget_after_ack(probe_postgres(ctx))
+  end
+
+  @tag timeout: 600_000
+  test "Memory: time alone frees room, through maintain/3 and through the next command" do
+    store = probe_memory()
+    exercise_time_frees_room(store, "tenant-maintain", :maintain)
+    exercise_time_frees_room(store, "tenant-command", :command)
+  end
+
+  @tag :postgres
+  @tag timeout: 600_000
+  test "PostgreSQL: time alone frees room, through maintain/3 and through the next command",
+       ctx do
+    store = probe_postgres(ctx)
+    exercise_time_frees_room(store, "tenant-maintain", :maintain)
+    exercise_time_frees_room(store, "tenant-command", :command)
+  end
+
+  test "Memory: checkpoints above a pinned floor remain until retention advances" do
+    exercise_pinned_checkpoints(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: checkpoints above a pinned floor remain until retention advances", ctx do
+    exercise_pinned_checkpoints(probe_postgres(ctx))
+  end
+
+  test "Memory: an invalid or other-version checkpoint is never used" do
+    exercise_checkpoint_use(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: an invalid or other-version checkpoint is never used", ctx do
+    exercise_checkpoint_use(probe_postgres(ctx))
+  end
+
+  test "Memory: a version 1 stream loads, retries, releases and continues with version 2" do
+    exercise_v1_migration(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: a version 1 stream loads, retries, releases and continues with version 2",
+       ctx do
+    exercise_v1_migration(probe_postgres(ctx))
   end
 end

@@ -105,7 +105,7 @@ defmodule Elzoo.Wave5.TenancyHelper do
   @now 1_800_000_000
   @recipe "recipe-1"
   @resource "control"
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
   @hash :crypto.hash(:sha256, "wave5-tenancy-descriptors-v1")
 
   def now, do: @now
@@ -301,8 +301,11 @@ defmodule Elzoo.Wave5.TenancyHelper do
   defp fold do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations: [],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -620,10 +623,12 @@ defmodule Elzoo.Wave5.TenancyHelper do
       policy: policy(class),
       own: own,
       parent: :none,
-      facts: data
+      facts: data,
+      now: @now * 1_000
     }
 
-    {handle_fun.(read), context, request}
+    # The preparer gets the four-field request; execute/3 also takes its issuance.
+    {handle_fun.(read), context, Map.put(request, :issued_at_ms, @now * 1_000)}
   end
 
   def run({handle, context, request}), do: CheckedCommand.execute(handle, context, request)
