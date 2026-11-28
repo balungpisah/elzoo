@@ -42,10 +42,11 @@ Required options, with no defaults:
 | `spec` | `fn run_ref -> {:ok, spec} \| {:error, reason} end`, building a Run's spec again from the caller's durable facts |
 
 Optional: `fencing_proof` (`fn run_ref -> :fenced \| :unproven end`, Recovery),
-`on_terminal` (`fn run_ref, outcome -> _ end`), `on_lost` (`fn run_ref, reason -> _
-end`), `allow_volatile` (`true` passes EffectIntent's explicit `allow_volatile: true`
-for a Memory namespace) and `name`. Anything else, a list that is not a keyword list,
-or a missing or out-of-range option is `{:error, :invalid_options}`.
+`on_terminal` (`fn run_ref, outcome -> _ end` or `fn run_ref, outcome, incarnation -> _ end`),
+`on_lost` (`fn run_ref, reason -> _ end`), `allow_volatile` (`true` passes EffectIntent's
+explicit `allow_volatile: true` for a Memory namespace) and `name`. Anything else, a list
+that is not a keyword list, or a missing or out-of-range option is
+`{:error, :invalid_options}`. Callback delivery is not durable.
 
 The host starts two Registries (the Unit directory's and one for the engine names: an
 engine is the AsyncWork owner of its Run, which takes a Registry name), its
@@ -125,9 +126,14 @@ predecessor check (Recovery) before any engine starts. A lease that another owne
 gives `{:error, {:lease_refused, refusal}}` (the refusal of `Elzoo.Lease.claim/4`) and no
 engine starts.
 
-`input/5`, `control/5`, `status/2`, `deadlines/2`, `result/4` and `transcript/4` take the
-host and the `run_ref` before the engine's operands and give the engine's own results;
-a Run that is not live on this host gives `{:error, :not_running}`. Inputs and controls
+`input/5`, `control/5`, `status/2`, `status/3`, `deadlines/2`, `result/4` and
+`transcript/4` take the host and the `run_ref` before the engine's operands and give the
+engine's own results; a Run that is not live on this host gives `{:error, :not_running}`.
+`status(host, run_ref, :with_incarnation)` returns `{:ok, status, incarnation}` whenever
+the engine returns `{:ok, status}` (including terminal and halted status), and follows
+`status/2` for errors and exits: the host selects the engine PID and its incarnation
+together in one host turn and reads only from that PID (if that engine goes away, the
+read never retries against or pairs with a replacement). Inputs and controls
 are admitted by a sample of the lease clock taken for each of them (Leases: an expired
 or lost lease gives `{:error, :lease_lost}`, a lease clock that cannot be read, or a
 reading that the host does not accept, `{:error, :unavailable}`), then go through the
@@ -144,17 +150,41 @@ that ends by the engine's call limit gives the caller the same exit. Reads go to
 engine directly.
 
 On a terminal outcome the host stops business input (`input/5` and `control/5` give
-`{:error, :terminal}`) and calls `on_terminal.(run_ref, outcome)`, once per incarnation
-of the Run. The engine stays live with its scoped result reader until
-`reap(host, run_ref)`, which stops every per-Run process, confirms that each is gone,
-releases the lease and frees the reservation, then returns `:ok`. When the release can
-be confirmed neither by the Lease (`{:free, _}`) nor by a reading that shows the key
-free or held by another owner, `reap/2` returns `{:error, :release_unconfirmed}` and
-the Run keeps its reservation; a later `reap/2` tries the release again. A start that
-fails after its claim (other than by a loss of its lease, below) releases the lease the
-same way; when that release is not confirmed, the start's caller gets its start error
-(and a reap that joined the wait `{:error, :release_unconfirmed}`) and the Run keeps its
-reservation, and with it the
+`{:error, :terminal}`) and calls `on_terminal` once per terminal notification of that
+Run's incarnation (`on_terminal.(run_ref, outcome)` or
+`on_terminal.(run_ref, outcome, incarnation)`, passed the incarnation of the Run that
+produced the outcome, not a later lookup; delivery is not durable). Both
+`status(host, run_ref, :with_incarnation)` and the three-argument `on_terminal` return
+the same opaque local observation reference (`incarnation`), distinct from the host's
+private worker-control token, stable from reservation through removal (including through
+lease renewals), and distinct at each new reservation. It is not a lease revision, Attempt
+ID, `run_ref`, authority credential, durable identity, or evidence about an in-flight
+external effect (and a halted status is not proof of whether an external effect occurred).
+
+The engine stays live with its scoped result reader until `reap(host, run_ref)` (or
+conditional `reap(host, run_ref, incarnation)`), which stops every per-Run process,
+confirms that each is gone, releases the lease and frees the reservation, then returns
+`:ok`. `reap(host, run_ref, incarnation)` compares `incarnation` with the current
+reservation for `run_ref` in the single host turn that admits the reap (with no extra
+Store reads or writes): on a match it runs the existing reap with its existing outcomes,
+phase, release and teardown rules; on no reservation or any mismatch (an old reference for
+the same ref, another ref's reference, a private control token, or any unrelated or
+malformed value) it returns `{:error, :not_running}` and changes nothing (it does not join
+teardown, stop a process, change a lease-release decision, free a slot or defer a reap
+for a later reservation). When the release can be confirmed neither by the Lease
+(`{:free, _}`) nor by a reading that shows the key free or held by another owner, `reap/2`
+and matching `reap/3` return `{:error, :release_unconfirmed}` and the Run keeps its
+reservation (and its `incarnation`). A conditional reap can be retried with that same
+previously saved `incarnation` while that reservation still exists (including after the
+engine is gone, until the reservation is removed or handed over). A delayed observer whose
+`reap(host, run_ref, incarnation)` returns `{:error, :not_running}` must **not** fall back
+to unconditional `reap(host, run_ref)`: the observed incarnation is already gone, and an
+unconditional reap can reach and tear down a replacement reservation for the same `run_ref`.
+Keep `reap(host, run_ref)` only for callers that intentionally mean whatever reservation
+is currently held. A start that fails after its claim (other than by a loss of its lease,
+below) releases the lease the same way; when that release is not confirmed, the start's
+caller gets its start error (and a reap that joined the wait
+`{:error, :release_unconfirmed}`) and the Run keeps its reservation, and with it the
 responsibility for the lease: the host tries the release again every second until it is
 confirmed, whoever joined the wait. A `start_run/3` or `wake/2` of the Run, also one
 that was waiting on the release, takes the key over instead: the request goes on at
@@ -729,7 +759,25 @@ clock measurement.
   Unit identities that would name another Run's streams; a Registry exit stopping the
   host; the Registry names of a host without `name`; a Run's group leader gone after its
   reap and after a normal stop of its host; a killed host whose link ends the Run's worker
-  with the host's own exit reason, after which every process of the Run ends.
+  with the host's own exit reason, after which every process of the Run ends. In
+  `incarnation_and_conditional_reap`: `status(host, ref, :with_incarnation)` and
+  arity-3 `on_terminal` return the Run's opaque observation reference (distinct from the
+  private control token, rejected by the internal terminal notification check, preserved
+  across a confirmed renewal and on a halted engine, and distinct per reservation);
+  conditional `reap(host, ref, incarnation)` from a separate process frees the reservation
+  and a second conditional reap gives `{:error, :not_running}`; after removal and a fenced
+  replacement on PostgreSQL and on one shared Memory namespace and Lease backend, the
+  stale reference, another live ref's reference, a private token and malformed tokens give
+  `{:error, :not_running}` without reaping or altering the replacement until its own
+  conditional reap succeeds; at a lost start's `on_lost` barrier, the predecessor's
+  observation reference is refused `{:error, :not_running}` without joining teardown or
+  releasing the newer claim; an ordinary tagged reap returning
+  `{:error, :release_unconfirmed}` retries with its saved reference while the reservation
+  exists without the engine and frees the lease; and for tagged status concurrency (with
+  positive mailbox and process ordering), a reader held after engine selection with the
+  old engine's reply queued returns the old status with the old reference even after a
+  fenced replacement is live, whereas a reader whose selected engine dies before replying
+  gives `{:error, :not_running}` without restarting on the replacement.
 - `test/elzoo/run_host_ai_test.exs`: an image part refused with no intent and no stub
   call; the key derivation, the input ID and context, and a duplicate delivery giving no
   second input; the same under `budget_rule: :pause` after the context would give another
@@ -1012,3 +1060,20 @@ Cure outcome table and the engine's results.
 - A Run waits until a deadline on the node's timers; the engine clock must run in real
   time for the wake to come on time.
 - Telemetry is OTP diagnostics and the Logger warnings above; no event, no payload.
+- Observation references from `status(host, run_ref, :with_incarnation)` and arity-3
+  `on_terminal` are local and volatile (not durable; callback delivery is not durable),
+  and are not lease revisions, Attempt IDs, `run_ref`, authority credentials, transport or
+  write fences, or evidence about an in-flight external effect (nor does a halted status
+  prove whether an external effect occurred).
+
+## Changes
+
+- ELZ-438 (2026-11-29): added `status(host, run_ref, :with_incarnation)`, optional
+  arity-3 `on_terminal.(run_ref, outcome, incarnation)`, and conditional
+  `reap(host, run_ref, incarnation)` using a per-reservation opaque local observation
+  reference distinct from the private worker-control token. What breaks: nothing
+  (`status/2`, `reap/2`, arity-2 `on_terminal`, `start_run/3`, `wake/2`, `on_lost`, and
+  existing deferred-release and reconciliation keys are unchanged). How to move: pass an
+  arity-3 `on_terminal` callback or call `status(host, run_ref, :with_incarnation)` and
+  pass the returned reference to `reap(host, run_ref, incarnation)` when reaping from a
+  delayed observer instead of falling back to unconditional `reap/2`.
