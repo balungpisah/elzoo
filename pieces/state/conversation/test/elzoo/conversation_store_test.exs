@@ -680,6 +680,194 @@ defmodule Elzoo.ConversationStoreTest do
              )
   end
 
+  test "65,536-byte input and answer texts round-trip through page, tail and owner restart; 65,537 is refused" do
+    chunk = IO.iodata_to_binary([Enum.to_list(0..127), "é漢😀"])
+    input_prefix = chunk |> String.duplicate(500) |> binary_part(0, 65_536) |> trim_utf8()
+    input_text = input_prefix <> String.duplicate("a", 65_536 - byte_size(input_prefix))
+    assert byte_size(input_text) == 65_536
+    assert String.valid?(input_text)
+
+    answer_prefix =
+      (<<0>> <> String.reverse(chunk))
+      |> String.duplicate(500)
+      |> binary_part(0, 65_536)
+      |> trim_utf8()
+
+    answer_text = answer_prefix <> String.duplicate(<<0>>, 65_536 - byte_size(answer_prefix))
+    assert byte_size(answer_text) == 65_536
+    assert String.valid?(answer_text)
+
+    over_text = String.duplicate("x", 65_537)
+
+    H.each_store(fn _kind, store ->
+      owner = H.owner!(store)
+
+      assert {:ok, %{sequence: 1}} =
+               Conversation.append_input(owner, H.input("i-max", text: input_text))
+
+      assert {:ok, %{sequence: 2}} =
+               Conversation.associate_run(owner, H.association("i-max", "run-max"))
+
+      assert {:ok, %{sequence: 3}} =
+               Conversation.append_answer(
+                 owner,
+                 H.answer("a-max", "i-max", "run-max", text: answer_text)
+               )
+
+      assert {:refused, "invalid_request"} =
+               Conversation.append_input(owner, H.input("i-over", text: over_text))
+
+      assert {:refused, "invalid_request"} =
+               Conversation.append_answer(
+                 owner,
+                 H.answer("a-over", "i-max", "run-max", text: over_text)
+               )
+
+      assert {:ok, [{:refused, "invalid_request"}, {:refused, "invalid_request"}]} =
+               Conversation.check(owner, [
+                 {:input, H.input("i-over", text: over_text)},
+                 {:answer, H.answer("a-over", "i-max", "run-max", text: over_text)}
+               ])
+
+      assert H.head!(store).revision == 3
+
+      assert {:ok, %{revision: 3, entries: page_entries}} =
+               Conversation.page(store, H.scope(), H.reference(), 1, 10)
+
+      assert [
+               %{sequence: 1, kind: :input, message_id: "i-max", text: ^input_text},
+               %{sequence: 2, kind: :association, input_message_id: "i-max", run_id: "run-max"},
+               %{sequence: 3, kind: :answer, message_id: "a-max", text: ^answer_text}
+             ] = page_entries
+
+      assert {:ok, %{revision: 3, entries: tail_entries}} =
+               Conversation.tail(store, H.scope(), H.reference(), 3)
+
+      assert tail_entries == page_entries
+
+      GenServer.stop(owner)
+      assert {:ok, restarted} = start(store, H.conversation())
+
+      assert {:ok, :already_present} =
+               Conversation.append_input(restarted, H.input("i-max", text: input_text))
+
+      assert {:ok, :already_present} =
+               Conversation.append_answer(
+                 restarted,
+                 H.answer("a-max", "i-max", "run-max", text: answer_text)
+               )
+
+      assert {:refused, "duplicate_message_id"} =
+               Conversation.append_input(restarted, H.input("i-max", text: "other"))
+
+      assert {:ok, %{sequence: 4}} = Conversation.append_input(restarted, H.input("after-restart"))
+    end)
+  end
+
+  test "the worst-case 396,360-byte answer payload encodes and appends with distinct control-byte IDs" do
+    id01 = String.duplicate(<<1>>, 128)
+    id02 = String.duplicate(<<2>>, 128)
+    id03 = String.duplicate(<<3>>, 128)
+    nul65536 = String.duplicate(<<0>>, 65_536)
+
+    canonical_worst =
+      H.entry!(:answer, H.answer(id01, id01, id01, actor: id01, text: nul65536))
+
+    assert byte_size(Record.payload(canonical_worst)) == Record.max_payload_bytes()
+    assert Record.max_payload_bytes() == 396_360
+
+    answer_dto = H.answer(id02, id01, id01, actor: id03, text: nul65536)
+    assert byte_size(Record.payload(H.entry!(:answer, answer_dto))) == Record.max_payload_bytes()
+
+    H.each_store(fn _kind, store ->
+      owner = H.owner!(store)
+
+      assert {:ok, %{sequence: 1}} =
+               Conversation.append_input(owner, H.input(id01, actor: id03, text: nul65536))
+
+      assert {:ok, %{sequence: 2}} =
+               Conversation.associate_run(owner, H.association(id01, id01))
+
+      assert {:ok, %{sequence: 3}} = Conversation.append_answer(owner, answer_dto)
+
+      [_, _, stored_answer] = H.rows!(store)
+      assert byte_size(stored_answer.payload) == Record.max_payload_bytes()
+
+      assert {:ok, %{revision: 3, entries: [%{text: ^nul65536, message_id: ^id02}]}} =
+               Conversation.tail(store, H.scope(), H.reference(), 1)
+
+      assert {:ok, %{revision: 3, entries: [_, _, %{text: ^nul65536, message_id: ^id02}]}} =
+               Conversation.page(store, H.scope(), H.reference(), 1, 3)
+
+      GenServer.stop(owner)
+      assert {:ok, restarted} = start(store, H.conversation())
+      assert {:ok, :already_present} = Conversation.append_answer(restarted, answer_dto)
+    end)
+  end
+
+  test "a Store limit one byte below the worst case is refused on an empty stream by start, import_v1, page and tail" do
+    empty_v1 = %{tenant: "t", resource: "r", revision: 0, fields: %{}}
+
+    H.each_store([limits: H.limits(Record.max_payload_bytes() - 1)], fn _kind, store ->
+      assert H.head!(store).revision == 0
+
+      assert {:error, :unsupported_store} = start(store, H.conversation())
+
+      assert {:error, :unsupported_store} =
+               Conversation.import_v1(store, H.reference(), empty_v1)
+
+      assert {:error, :invalid_request} =
+               Conversation.page(store, H.scope(), H.reference(), 1, 10)
+
+      assert {:error, :invalid_request} =
+               Conversation.tail(store, H.scope(), H.reference(), 10)
+    end)
+  end
+
+  test "owner start and catch-up over more than 169 rows read at most 169 rows per Store read" do
+    H.each_store(fn _kind, inner ->
+      initial_entries = for n <- 1..350, do: H.entry!(:input, H.input("init-#{n}"))
+      H.append_raw!(inner, H.stream(), initial_entries)
+
+      {store, probe} = ProbeStore.wrap(inner)
+      owner = H.owner!(store)
+
+      start_reads =
+        for {:read, [_stream, from, limit]} <- ProbeStore.calls(probe), do: {from, limit}
+
+      assert start_reads == [{1, 169}, {170, 169}, {339, 12}]
+      assert Enum.all?(start_reads, fn {_from, limit} -> limit <= 169 end)
+
+      assert {:refused, "duplicate_message_id"} =
+               Conversation.append_input(owner, H.input("init-1", text: "other"))
+
+      # Catch-up before a refusal when another writer appended > 169 rows.
+      catchup_entries = for n <- 1..350, do: H.entry!(:input, H.input("ext-#{n}"))
+      H.append_raw!(inner, H.stream(), catchup_entries)
+      ProbeStore.reset(probe)
+
+      assert {:refused, "duplicate_message_id"} =
+               Conversation.append_input(owner, H.input("ext-350", text: "other"))
+
+      refusal_reads =
+        for {:read, [_stream, from, limit]} <- ProbeStore.calls(probe), do: {from, limit}
+
+      assert refusal_reads == [{351, 169}, {520, 169}, {689, 12}]
+      assert Enum.all?(refusal_reads, fn {_from, limit} -> limit <= 169 end)
+
+      # Catch-up after a lost compare-and-set when another writer appended > 169 rows.
+      cas_entries = for n <- 1..200, do: H.entry!(:input, H.input("cas-#{n}"))
+      H.append_raw!(inner, H.stream(), cas_entries)
+      ProbeStore.reset(probe)
+
+      assert {:ok, %{sequence: 901}} = Conversation.append_input(owner, H.input("after-cas"))
+
+      cas_reads = for {:read, [_stream, from, limit]} <- ProbeStore.calls(probe), do: {from, limit}
+      assert cas_reads == [{701, 169}, {870, 31}]
+      assert Enum.all?(cas_reads, fn {_from, limit} -> limit <= 169 end)
+    end)
+  end
+
   defp hundred_thousand(kind, store) do
     owner = H.owner!(store)
 
@@ -767,5 +955,11 @@ defmodule Elzoo.ConversationStoreTest do
       {:error, :contended} -> settle(append)
       result -> result
     end
+  end
+
+  defp trim_utf8(binary) do
+    if String.valid?(binary),
+      do: binary,
+      else: trim_utf8(binary_part(binary, 0, byte_size(binary) - 1))
   end
 end
