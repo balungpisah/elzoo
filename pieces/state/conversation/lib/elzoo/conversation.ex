@@ -21,7 +21,7 @@ defmodule Elzoo.Conversation do
 
   @call_timeout 30_000
   @max_conflicts 8
-  @read_page 1_000
+  @read_page 169
   @max_count 1_000
   @max_resources 64
   @max_sequence 9_223_372_036_854_775_807

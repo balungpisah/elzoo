@@ -123,22 +123,30 @@ with its default escaping (control characters as `\u00XX`, no escaped `/`, no
 whitespace). A stored payload is valid only when it decodes to exactly these
 keys, its values satisfy the bounds and it re-encodes to the same bytes.
 `actor`, message IDs and Run IDs are 1–128 valid UTF-8 bytes without NUL;
-`text` is 1–4,096 valid UTF-8 bytes, NUL allowed, kept byte for byte.
+`text` is 1–65,536 valid UTF-8 bytes, NUL allowed, kept byte for byte.
 
 The worst-case payload is an answer with four 128-byte IDs of the byte
-`0x01` and a text of 4,096 NUL bytes: **27,720 bytes**. The owner and
-`import_v1/3` refuse a Store whose `limits.max_record_bytes` is below it. The
-Store term's fold must declare the three kinds (either role; this Piece does
-not use `Elzoo.DurableLog.replay/3`) and version 1.
+`0x01` and a text of 65,536 NUL bytes (`72 + 6 × (4 × 128 + 65,536)`):
+**396,360 bytes**. The owner, `import_v1/3`, `page/5` and `tail/4` refuse a Store
+whose `limits.max_record_bytes` is below it (`{:error, :unsupported_store}` at
+owner start and `import_v1/3`; `{:error, :invalid_request}` from `page/5` and
+`tail/4`), including on an empty stream. The Store term's fold must declare
+the three kinds (either role; this Piece does not use `Elzoo.DurableLog.replay/3`)
+and version 1.
 
 ## Owner
 
 At start the owner checks the options, that the Store term carries a fold and
 limits as above and that the Store reports `append_visibility: :atomic`
 (otherwise `{:error, :invalid_options}` or `{:error, :unsupported_store}`).
-It then reads the whole stream once in pages of 1,000 rows and validates every
+It then reads the whole stream once in pages of at most 169 rows (and reads at
+most 169 rows per Store read when catching up after another writer) and validates every
 row: contiguous from sequence 1, stream, kind, schema version, the Store's row
-checks (nonce, size, digest) and the exact payload. It folds the rows with the
+checks (nonce, size, digest) and the exact payload. The 169-row read page bounds
+the valid encoded payloads of one Store read to at most 66,984,840 bytes, within
+67,108,864 (170 worst-case rows would be 67,381,200); it does not bound Store
+framing, decoding allocations, or the owner's message-ID index, which grows with
+the conversation. It folds the rows with the
 write decisions: every stored row must be a new admissible record, so a
 duplicate ID, a reference before its definition, a second association, a
 second answer or a repeated identical row is damage. A stream with
@@ -148,8 +156,9 @@ second answer or a repeated identical row is damage. A stream with
 The owner keeps, while it lives, each message ID with its kind and the SHA-256
 of its payload, and each input with its Run and whether it is answered. Its
 memory and its start time grow with the conversation. Measured on one local
-development machine (OTP 29.1.3, PostgreSQL 19.0) with 100,000 input messages
-written through one owner, in three runs of `test/elzoo/conversation_store_test.exs`
+development machine (OTP 29.1.3, PostgreSQL 19.0) at ELZ-419 with 1,000-row owner
+pages and 100,000 input messages written through one owner, in three runs of
+`test/elzoo/conversation_store_test.exs`
 (each run prints its numbers; the slowest PostgreSQL run shared the database
 server with other test runs):
 
@@ -191,8 +200,9 @@ returned row is checked for contiguity, stream, kind, exact payload and digest;
 the cross-history rules are the owner's fold. A missing expected row, an
 invalid row, a nonzero `low_water` in an observed head or a pruned read is
 `{:error, :damaged}`; a Store read failure is `{:error, :unavailable}`. Each
-call returns at most `limit` or `count` rows; provider work inside the Store
-is not claimed bounded (the Memory Store scans its map).
+call returns at most `limit` or `count` rows (the worst-case payload of one row
+is 396,360 bytes, so a caller can choose its `limit` or `count`); provider work
+inside the Store is not claimed bounded (the Memory Store scans its map).
 
 ## Needs
 
@@ -203,7 +213,9 @@ is not claimed bounded (the Memory Store scans its map).
   compare-and-set checks the head revision, and retention moves `low_water`
   without moving it. A pruned prefix is damage.
 - The host authenticates the principal, vouches for every DTO field and read
-  grant, allocates stable Run IDs and attests Run completion.
+  grant, allocates stable Run IDs and attests Run completion. A host may keep a
+  stricter text bound of its own (the wave 4 channel example keeps its 4,096-byte
+  check).
 - Wave 4: the signed channel is the sole writer of the conversation streams
   that it delivers to, and the only party that acknowledges its own outbox
   items: each with that item's own nonce, and only after that item's
@@ -305,7 +317,8 @@ The offline step, in this order:
 - `cure/elzoo/conversation.cure`: the pinned Cure checks the types and the
   declared totality of `decide/2`; the identical record is matched first.
 - `test/elzoo/conversation_test.exs`: pure scenarios: the codec (exact keys
-  and bounds, NUL kept, the worst case, malformed rows failing closed), the
+  and bounds including 1–65,536-byte text, NUL kept, the 396,360-byte worst
+  case, malformed rows failing closed), the
   fold over generated histories and its damage cases, the decision precedence
   including the identical-record exception, the compiled table against the
   stated precedence for all 1,536 combinations of checks, ordered `check`
@@ -313,14 +326,19 @@ The offline step, in this order:
 - `test/elzoo/conversation_store_test.exs`: every scenario on the Memory Store
   and on a disposable PostgreSQL database through `integration/sql`
   (`ELZOO_TEST_DATABASE_URL`, fail closed): 100,000 messages with a deep page,
-  a tail window and the measured start; identical retries; two owners racing
-  one ID with other content; four concurrent owners; `already_answered` and
-  `missing_input`; committed and unresolved lost replies of an append and an
-  association; `check` parity with the write, refresh, chains, conflicts and
-  both timeouts including an append that commits after its caller timed out;
-  refresh errors; refused reads with zero Store calls; the row checks of
-  `page` and `tail`; a pruned prefix; start refusals; the contention bound;
-  and `import_v1/3` with a cut import.
+  a tail window and the measured start; 65,536-byte input and answer texts
+  round-tripping through `page/5`, `tail/4` and owner restart; 65,537-byte
+  refusal; the 396,360-byte worst-case payload appended with distinct
+  control-byte IDs; Store limit one byte below worst case refused on an empty
+  stream by start, `import_v1/3`, `page/5` and `tail/4`; owner start and
+  catch-up over > 169 rows reading at most 169 rows per Store read; identical
+  retries; two owners racing one ID with other content; four concurrent owners;
+  `already_answered` and `missing_input`; committed and unresolved lost replies
+  of an append and an association; `check` parity with the write, refresh,
+  chains, conflicts and both timeouts including an append that commits after its
+  caller timed out; refresh errors; refused reads with zero Store calls; the row
+  checks of `page` and `tail`; a pruned prefix; start refusals; the contention
+  bound; and `import_v1/3` with a cut import.
 - `examples/conversation.exs`: one owner on the Memory Store.
 
 These are finite scenarios and selected checks, not proofs of production
@@ -352,3 +370,17 @@ consumer's.
   channel's outbox items, let their in-flight acknowledgements finish, and
   give the channel sole authority. A reopen is not permission to append an
   acknowledged item whose row is missing.
+- ELZ-436: `text` is raised from 1–4,096 to 1–65,536 valid UTF-8 bytes for every
+  record kind (`schema_version` remains 1, so every previously valid row remains
+  valid); worst-case payload is now 396,360 bytes, and owner start and catch-up
+  reads are capped at 169 rows per Store read. What breaks: (1) a Store whose
+  `limits.max_record_bytes` lies between the old (27,720) and new (396,360)
+  worst case is now refused, also on an empty stream: owner start and
+  `import_v1/3` return `{:error, :unsupported_store}`, and `page/5` and
+  `tail/4` return `{:error, :invalid_request}` (to move, raise the Store
+  limit); (2) a copy taken before this change refuses a stream that holds a
+  text above 4,096 bytes: its owner at start as damaged, and its `page/5` and
+  `tail/4` with `{:error, :damaged}` when the range they read holds such a row
+  (to move, give every node that writes or reads a stream the new copy before
+  any node writes a longer text). A host may keep a stricter bound of its own
+  (the wave 4 channel keeps its 4,096-byte check).

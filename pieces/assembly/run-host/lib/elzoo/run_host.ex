@@ -61,6 +61,14 @@ defmodule Elzoo.RunHost do
   """
   def reap(host, run_ref), do: GenServer.call(host, {:reap, run_ref}, :infinity)
 
+  @doc """
+  Conditional reap: compares `incarnation` with the current reservation for
+  `run_ref` in the admission turn. On a match, runs `reap/2`; on absence or
+  mismatch, returns `{:error, :not_running}` without changing host state.
+  """
+  def reap(host, run_ref, incarnation),
+    do: GenServer.call(host, {:reap, run_ref, incarnation}, :infinity)
+
   def input(host, run_ref, id, input, context),
     do: business(host, run_ref, {:input, id, input, context})
 
@@ -68,6 +76,22 @@ defmodule Elzoo.RunHost do
     do: business(host, run_ref, {:control, id, command, context})
 
   def status(host, run_ref), do: read(host, run_ref, &RunEngine.status/1)
+
+  @doc """
+  Reads the Run's status together with the current reservation's opaque local
+  observation reference (`{:ok, status, incarnation}` when the engine returns
+  `{:ok, status}`). Selects the engine PID and incarnation in one host turn and
+  reads only from that PID.
+  """
+  def status(host, run_ref, :with_incarnation) do
+    with {:ok, engine, incarnation} <- GenServer.call(host, {:engine, run_ref, :with_incarnation}) do
+      case call_engine(engine, &RunEngine.status/1) do
+        {:ok, status} -> {:ok, status, incarnation}
+        other -> other
+      end
+    end
+  end
+
   def deadlines(host, run_ref), do: read(host, run_ref, &RunEngine.deadlines/1)
 
   def result(host, run_ref, scope, limits),
@@ -214,14 +238,15 @@ defmodule Elzoo.RunHost do
   # Reads go to the live engine directly; an engine that is gone is a Run that is not
   # live on this host.
   defp read(host, run_ref, fun) do
-    with {:ok, engine} <- GenServer.call(host, {:engine, run_ref}) do
-      try do
-        fun.(engine)
-      catch
-        :exit, reason ->
-          if Process.alive?(engine), do: exit(reason), else: {:error, :not_running}
-      end
-    end
+    with {:ok, engine} <- GenServer.call(host, {:engine, run_ref}),
+         do: call_engine(engine, fun)
+  end
+
+  defp call_engine(engine, fun) do
+    fun.(engine)
+  catch
+    :exit, reason ->
+      if Process.alive?(engine), do: exit(reason), else: {:error, :not_running}
   end
 
   ## Host process
@@ -288,7 +313,7 @@ defmodule Elzoo.RunHost do
          true <- is_function(c.clock, 0) and is_function(c.spec, 1),
          true <- is_integer(c.lease_ttl_ms) and c.lease_ttl_ms in 1..86_400_000,
          true <- optional_fun?(c[:fencing_proof], 1),
-         true <- optional_fun?(c[:on_terminal], 2) and optional_fun?(c[:on_lost], 2),
+         true <- on_terminal?(c[:on_terminal]) and optional_fun?(c[:on_lost], 2),
          true <- Map.get(c, :allow_volatile, false) in [true, false],
          true <- is_atom(Map.get(c, :name)) do
       defaults = %{fencing_proof: nil, on_terminal: nil, on_lost: nil, allow_volatile: false}
@@ -318,6 +343,9 @@ defmodule Elzoo.RunHost do
 
   defp optional_fun?(nil, _), do: true
   defp optional_fun?(fun, arity), do: is_function(fun, arity)
+
+  defp on_terminal?(nil), do: true
+  defp on_terminal?(fun), do: is_function(fun, 2) or is_function(fun, 3)
 
   # The Unit options of the directory: the engine's Operator, the retention of the Run
   # that the Unit hosts, and an offer that only sends each Outbox item to the engine
@@ -358,34 +386,13 @@ defmodule Elzoo.RunHost do
     {:noreply, complete(s, id)}
   end
 
-  def handle_call({:reap, run_ref}, from, s) do
+  def handle_call({:reap, run_ref}, from, s),
+    do: admit_reap(s, run_ref, s.runs[run_ref], from)
+
+  def handle_call({:reap, run_ref, incarnation}, from, s) do
     case s.runs[run_ref] do
-      %{phase: :live} = run ->
-        run = %{run | waiters: run.waiters ++ [{:reap, from}], release: true, reap: true}
-        {:noreply, teardown(s, run_ref, run)}
-
-      %{phase: :tearing_down} = run ->
-        run = %{
-          run
-          | waiters: run.waiters ++ [{:reap, from}],
-            release: release_key(run) != nil,
-            reap: true
-        }
-
-        {:noreply, put_in(s.runs[run_ref], run)}
-
-      %{phase: phase} = run when phase in [:awaiting, :releasing] ->
-        run = %{
-          run
-          | waiters: run.waiters ++ [{:reap, from}],
-            release: release_key(run) != nil,
-            reap: true
-        }
-
-        {:noreply, if(run.busy, do: put_in(s.runs[run_ref], run), else: finish(s, run_ref, run))}
-
-      _ ->
-        {:reply, {:error, :not_running}, s}
+      %{incarnation: ^incarnation} = run -> admit_reap(s, run_ref, run, from)
+      _ -> {:reply, {:error, :not_running}, s}
     end
   end
 
@@ -433,6 +440,16 @@ defmodule Elzoo.RunHost do
     case s.runs[run_ref] do
       %{phase: :live, pids: %{engine: engine}} -> {:reply, {:ok, engine}, s}
       _ -> {:reply, {:error, :not_running}, s}
+    end
+  end
+
+  def handle_call({:engine, run_ref, :with_incarnation}, _, s) do
+    case s.runs[run_ref] do
+      %{phase: :live, pids: %{engine: engine}, incarnation: incarnation} ->
+        {:reply, {:ok, engine, incarnation}, s}
+
+      _ ->
+        {:reply, {:error, :not_running}, s}
     end
   end
 
@@ -525,6 +542,36 @@ defmodule Elzoo.RunHost do
     end
   end
 
+  defp admit_reap(s, run_ref, %{phase: :live} = run, from) do
+    run = %{run | waiters: run.waiters ++ [{:reap, from}], release: true, reap: true}
+    {:noreply, teardown(s, run_ref, run)}
+  end
+
+  defp admit_reap(s, run_ref, %{phase: :tearing_down} = run, from) do
+    run = %{
+      run
+      | waiters: run.waiters ++ [{:reap, from}],
+        release: release_key(run) != nil,
+        reap: true
+    }
+
+    {:noreply, put_in(s.runs[run_ref], run)}
+  end
+
+  defp admit_reap(s, run_ref, %{phase: phase} = run, from)
+       when phase in [:awaiting, :releasing] do
+    run = %{
+      run
+      | waiters: run.waiters ++ [{:reap, from}],
+        release: release_key(run) != nil,
+        reap: true
+    }
+
+    {:noreply, if(run.busy, do: put_in(s.runs[run_ref], run), else: finish(s, run_ref, run))}
+  end
+
+  defp admit_reap(s, _run_ref, _run, _from), do: {:reply, {:error, :not_running}, s}
+
   # A Unit identity is in use while another Run of this host has it, or owes or holds the
   # lease key of its stream: a tenure that took an old lease over at a handover owes its
   # release before its own Unit is known (its spec callback can still run).
@@ -612,7 +659,12 @@ defmodule Elzoo.RunHost do
   def handle_info({:terminal, run_ref, token, outcome}, s) do
     case s.runs[run_ref] do
       %{token: ^token, phase: :live, admission: :open} = run ->
-        {s, run} = callback(s, run_ref, run, s.c.on_terminal, [run_ref, outcome])
+        args =
+          if is_function(s.c.on_terminal, 3),
+            do: [run_ref, outcome, run.incarnation],
+            else: [run_ref, outcome]
+
+        {s, run} = callback(s, run_ref, run, s.c.on_terminal, args)
         {:noreply, put_in(s.runs[run_ref], %{run | admission: :terminal})}
 
       _ ->
@@ -871,6 +923,7 @@ defmodule Elzoo.RunHost do
 
   defp start(s, run_ref, mode, waiter) do
     token = make_ref()
+    incarnation = make_ref()
     leader = Process.group_leader()
     gl = spawn_link(fn -> relay(leader) end)
 
@@ -889,6 +942,7 @@ defmodule Elzoo.RunHost do
 
     run = %{
       token: token,
+      incarnation: incarnation,
       phase: :starting,
       admission: nil,
       worker: worker,
