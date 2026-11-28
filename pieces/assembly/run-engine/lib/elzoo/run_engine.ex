@@ -1963,7 +1963,10 @@ defmodule Elzoo.RunEngine do
         intents: %{},
         state: nil,
         appended: false,
-        decoded: %{}
+        decoded: %{},
+        recovering: nil,
+        released: MapSet.new(),
+        pending_local: []
       }
 
       snapshot = DurableUnit.snapshot(pid)
@@ -2125,32 +2128,15 @@ defmodule Elzoo.RunEngine do
   def handle_info({:durable_unit_input, id, %{version: 1, kind: :protocol} = record}, s) do
     case current(s) do
       {:ok, s} ->
-        record = local_outcome_context(s, record)
+        deliver_local_work_input(s, id, record)
 
-        case checked_ingress(s, record.input, Map.merge(record.context, record.correlation)) do
-          {:ok, input, correlation, s} ->
-            record = %{record | input: input, correlation: correlation}
-            {before, s} = read_state(s)
+      {:error, _, %{halted: reason} = halted} when not is_nil(reason) ->
+        {:noreply, halted}
 
-            result =
-              with :ok <- actual_room(before, record),
-                   {:ok, _, s} <- commit(s, id, record),
-                   do: drain(s)
-
-            # A refused outcome writes nothing; what current/1 committed before it (a stop
-            # that a Resource outcome set, for one) is drained all the same.
-            case result do
-              {:ok, s} -> {:noreply, s}
-              {:error, _, s} -> {:noreply, s}
-              {:error, :record_size} -> {:noreply, serve_committed(s)}
-            end
-
-          {:error, _} ->
-            {:noreply, serve_committed(s)}
-        end
-
-      {:error, _, s} ->
-        {:noreply, s}
+      {:error, _, recovered_s} ->
+        if local_work_protocol_record?(id, record),
+          do: {:noreply, queue_local_work(recovered_s, id, record)},
+          else: {:noreply, recovered_s}
     end
   end
 
@@ -2179,23 +2165,45 @@ defmodule Elzoo.RunEngine do
 
   # The commit of a v2 input that the engine takes from its mailbox, after the Unit check
   # (and its recovery) of current_unit/1. Everything after that check runs at the
-  # reconciled-state boundary (after_current/2): an exit there halts the engine with its
-  # cache cleared, never returns the state from before the check.
+  # reconciled-state boundary (commit_fenced_input/3): an exit there halts the engine with
+  # its cache cleared, never returns the state from before the check.
   defp commit_and_drain_input(s, id, record) do
     with_current_unit(s, fn s ->
-      after_current(s, fn s ->
-        {before, s} = read_state(s)
-
-        with :ok <- actual_room(before, record),
-             {:ok, _, s} <- commit(s, id, record),
-             {:ok, s} <- drain(s) do
-          {:noreply, s}
-        else
-          {:error, :record_size} -> {:noreply, serve_committed(s)}
-          {:error, _, s} -> {:noreply, s}
-        end
-      end)
+      case commit_fenced_input(s, id, record) do
+        {:ok, s} -> {:noreply, s}
+        {:error, _, s} -> {:noreply, s}
+      end
     end)
+  end
+
+  defp commit_fenced_input(s, id, record) do
+    do_commit_fenced_input = fn s ->
+      {before, s} = read_state(s)
+
+      with :ok <- actual_room(before, record),
+           {:ok, _, s} <- commit(s, id, record),
+           {:ok, s} <- drain(s) do
+        {:ok, s}
+      else
+        {:error, :record_size} ->
+          s = serve_committed(s)
+          if s.halted, do: {:error, s.halted, s}, else: {:ok, s}
+
+        {:error, reason, s} ->
+          {:error, reason, s}
+      end
+    end
+
+    if protocol_version(s) == 2 do
+      try do
+        do_commit_fenced_input.(s)
+      catch
+        _, _ ->
+          {:error, :delivery_unknown, %{s | halted: :delivery_unknown, state: nil, decoded: %{}}}
+      end
+    else
+      do_commit_fenced_input.(s)
+    end
   end
 
   # After an ingress refusal that follows current/1 (the refused record wrote nothing),
@@ -2216,61 +2224,123 @@ defmodule Elzoo.RunEngine do
 
   defp refused(s, reason), do: {{:error, reason}, serve_committed(s)}
 
-  # The part of a mailbox delivery after current/1 or current_unit/1 reconciled the state:
-  # an exit or a raise halts the engine `:delivery_unknown` with its cache cleared (rows
-  # may have committed), so status/1 never shows the state from before the reconciliation.
-  defp after_current(s, fun) do
-    fun.(s)
-  catch
-    _, _ -> {:noreply, %{s | halted: :delivery_unknown, state: nil, decoded: %{}}}
-  end
-
   # A drain that no public call starts runs the Unit check of current/1 first
-  # (current_unit/1). A halt of that check stays; without one the state before the check
-  # stays, so the next call runs the recovery of a replacement Unit again.
+  # (current_unit/1). Any returned error state (a halt, or a live replacement with
+  # unfinished recovery) is kept.
   defp with_current_unit(s, fun) do
     case current_unit(s) do
       {:ok, checked} -> fun.(checked)
-      {:error, _, %{halted: reason} = halted} when not is_nil(reason) -> {:noreply, halted}
-      _ -> {:noreply, s}
+      {:error, _, error_s} -> {:noreply, error_s}
     end
   end
 
   defp accept_local_work_input(s, id, record) do
     case current(s) do
       {:ok, s} ->
-        after_current(s, fn s ->
-          record = local_outcome_context(s, record)
-
-          case checked_ingress(s, record.input, Map.merge(record.context, record.correlation)) do
-            {:ok, input, correlation, s} ->
-              record = %{record | input: input, correlation: correlation}
-              commit_and_drain_input(s, id, record)
-
-            _ ->
-              {:noreply, serve_committed(s)}
-          end
-        end)
+        deliver_local_work_input(s, id, record)
 
       # A halt of current/1 (a failed winner read included) stays: status/1 shows it.
       {:error, _, %{halted: reason} = halted} when not is_nil(reason) ->
         {:noreply, halted}
 
-      # Without a halt the pre-call state stays, so the next call runs the recovery of a
-      # replacement Unit again, before its own input is taken.
-      _ ->
-        {:noreply, s}
+      # Without a halt, keep the returned state (live replacement PID, committed recovery
+      # records, unfinished-recovery marker) and keep the local-work outcome for delivery
+      # once recovery finishes.
+      {:error, _, recovered_s} ->
+        {:noreply, queue_local_work(recovered_s, id, record)}
+    end
+  end
+
+  defp deliver_local_work_input(s, id, record) do
+    case commit_local_work(s, id, record) do
+      {:ok, s} -> {:noreply, s}
+      {:error, _, s} -> {:noreply, s}
+    end
+  end
+
+  defp commit_local_work(s, id, record) do
+    do_commit_local_work = fn s ->
+      record = local_outcome_context(s, record)
+
+      case checked_ingress(s, record.input, Map.merge(record.context, record.correlation)) do
+        {:ok, input, correlation, s} ->
+          record = %{record | input: input, correlation: correlation}
+          commit_fenced_input(s, id, record)
+
+        {:error, _} ->
+          s = serve_committed(s)
+          if s.halted, do: {:error, s.halted, s}, else: {:ok, s}
+      end
+    end
+
+    if protocol_version(s) == 2 do
+      try do
+        do_commit_local_work.(s)
+      catch
+        _, _ ->
+          {:error, :delivery_unknown, %{s | halted: :delivery_unknown, state: nil, decoded: %{}}}
+      end
+    else
+      do_commit_local_work.(s)
+    end
+  end
+
+  defp queue_local_work(s, id, record) do
+    if Enum.any?(s.pending_local, fn {existing_id, _} -> existing_id == id end),
+      do: s,
+      else: %{s | pending_local: s.pending_local ++ [{id, record}]}
+  end
+
+  defp flush_pending_local(%{pending_local: []} = s), do: {:ok, s}
+
+  defp flush_pending_local(%{halted: reason} = s) when not is_nil(reason),
+    do: {:error, reason, s}
+
+  defp flush_pending_local(%{pending_local: [{id, record} | rest]} = s) do
+    result =
+      if protocol_version(s) == 2 do
+        try do
+          case find_input_fenced(s, id) do
+            {:ok, ^record, pairing} ->
+              popped = %{s | pending_local: rest}
+
+              if record.input["kind"] == "outside_event" and pairing in [:paired, :unpaired],
+                do: {:ok, popped},
+                else: commit_fenced_input(popped, id, record)
+
+            {:ok, _other, _pairing} ->
+              {:ok, %{s | pending_local: rest}}
+
+            :absent ->
+              commit_local_work(%{s | pending_local: rest}, id, record)
+
+            {:error, reason} ->
+              {:error, reason, s}
+          end
+        rescue
+          _ -> {:error, :source_unavailable, s}
+        catch
+          _, _ -> {:error, :source_unavailable, s}
+        end
+      else
+        commit_local_work(%{s | pending_local: rest}, id, record)
+      end
+
+    case result do
+      {:ok, s} -> flush_pending_local(s)
+      {:error, reason, s} -> {:error, reason, s}
     end
   end
 
   defp local_work_protocol_record?(id, %{
-         version: 2,
+         version: version,
          kind: :protocol,
          id: id,
          input: %{"kind" => "action_outcome"},
          context: context,
          correlation: correlation
-       }) do
+       })
+       when version in [1, 2] do
     is_binary(id) and String.starts_with?(id, "local:") and is_map(context) and
       is_map(correlation) and is_tuple(Map.get(correlation, :occurrence))
   end
@@ -3285,8 +3355,13 @@ defmodule Elzoo.RunEngine do
 
   defp current(s) do
     case checked_unit(s) do
-      {:same, s} -> with {:ok, s} <- sync_run(s), do: consume_resources(s)
-      replaced -> replaced
+      {:same, s} ->
+        with {:ok, s} <- sync_run(s),
+             {:ok, s} <- consume_resources(s),
+             do: flush_pending_local(s)
+
+      replaced ->
+        replaced
     end
   catch
     :exit, _ ->
@@ -3299,7 +3374,7 @@ defmodule Elzoo.RunEngine do
 
   defp current_unit(s) do
     case checked_unit(s) do
-      {:same, s} -> {:ok, s}
+      {:same, s} -> flush_pending_local(s)
       replaced -> replaced
     end
   catch
@@ -3310,32 +3385,88 @@ defmodule Elzoo.RunEngine do
   # Every path that can drain checks the engine's Unit first. A replacement Unit (one that
   # started after the engine's Unit stopped) is recovered in the order of a start: the
   # decision on a pending stop (recover_stop/1), the owner's Run view (sync_run/1), then
-  # the loss of running local work (recover_local/1), before anything is delivered.
+  # the loss of running local work (recover_local/1), before anything is delivered. When a
+  # recovery step fails without a halt, the returned state keeps the live replacement PID,
+  # committed recovery records and the unfinished stage (`recovering`), so the next call
+  # resumes from that stage without re-running `recover_local/1` or `recover_intents/1`
+  # against the live replacement.
   defp checked_unit(s) do
     case start_unit(s.opts.directory, s.opts.identity) do
       {:ok, pid} when pid == s.unit ->
-        {:same, s}
+        if s.recovering != nil,
+          do: resume_recovery(s),
+          else: {:same, s}
 
       {:ok, pid} ->
-        with {:ok, s} <-
-               recover_stop(%{
-                 s
-                 | unit: pid,
-                   work: %{},
-                   lost: %{},
-                   state: nil,
-                   decoded: %{}
-               }),
-             {:ok, s} <- sync_run(s),
-             {:ok, s} <- recover_local(s),
-             {:ok, s} <- recover_intents(s),
-             {:ok, s} <- release_waiting(s, "replacement", %{}),
-             {:ok, s} <- consume_resources(s),
-             do: drain(s)
+        %{
+          s
+          | unit: pid,
+            work: %{},
+            lost: %{},
+            state: nil,
+            decoded: %{},
+            recovering: :stop,
+            released: MapSet.new(),
+            pending_local: []
+        }
+        |> resume_recovery()
 
       other ->
         storage_failure(s, other)
     end
+  end
+
+  defp resume_recovery(s), do: do_resume_recovery(s, false)
+
+  defp do_resume_recovery(%{recovering: :stop} = s, _synced) do
+    with {:ok, s} <- recover_stop(s),
+         do: do_resume_recovery(%{s | recovering: :sync}, false)
+  end
+
+  defp do_resume_recovery(%{recovering: :sync} = s, _synced) do
+    with {:ok, s} <- sync_run(s),
+         do: do_resume_recovery(%{s | recovering: :local}, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :local} = s, synced) do
+    with {:ok, s} <- recover_local(s),
+         do: do_resume_recovery(%{s | recovering: :intents}, synced)
+  end
+
+  defp do_resume_recovery(%{recovering: :intents} = s, synced) do
+    with {:ok, s} <- recover_intents(s),
+         do: do_resume_recovery(%{s | recovering: :release}, synced)
+  end
+
+  defp do_resume_recovery(%{recovering: :release} = s, false) do
+    with {:ok, s} <- sync_run(s),
+         do: do_resume_recovery(s, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :release} = s, true) do
+    with {:ok, s} <- release_waiting(s, "replacement", %{}),
+         do: do_resume_recovery(%{s | recovering: :resources}, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :resources} = s, false) do
+    with {:ok, s} <- sync_run(s),
+         do: do_resume_recovery(s, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :resources} = s, true) do
+    with {:ok, s} <- consume_resources(s),
+         do: do_resume_recovery(%{s | recovering: :drain}, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :drain} = s, false) do
+    with {:ok, s} <- sync_run(s),
+         {:ok, s} <- consume_resources(s),
+         do: do_resume_recovery(s, true)
+  end
+
+  defp do_resume_recovery(%{recovering: :drain} = s, true) do
+    with {:ok, s} <- drain(s),
+         do: flush_pending_local(%{s | recovering: nil, released: MapSet.new()})
   end
 
   # A view whose revision differs from the recorded one is a Run transition and is
@@ -4939,6 +5070,7 @@ defmodule Elzoo.RunEngine do
       # released again, so its work is not dispatched a second time.
       recovering =
         slot.phase in [:running, :reconcile] and not Map.has_key?(acc.lost, key) and
+          not MapSet.member?(acc.released, key) and
           (id in ["startup", "replacement"] or
              slot.kind in ["resource_open", "resource_use", "resource_close"])
 
@@ -4980,8 +5112,11 @@ defmodule Elzoo.RunEngine do
                        )
 
                 case result do
-                  {:ok, acc} -> {:cont, {:ok, acc}}
-                  other -> {:halt, other}
+                  {:ok, acc} ->
+                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
+
+                  other ->
+                    {:halt, other}
                 end
 
               {:ok, _, %{approval: :waiting}} ->
@@ -5035,8 +5170,11 @@ defmodule Elzoo.RunEngine do
                   end
 
                 case result do
-                  {:ok, acc} -> {:cont, {:ok, acc}}
-                  error -> {:halt, error}
+                  {:ok, acc} ->
+                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
+
+                  error ->
+                    {:halt, error}
                 end
 
               {:error, :changed_binding} ->
@@ -5056,6 +5194,13 @@ defmodule Elzoo.RunEngine do
       end
     end)
   end
+
+  defp mark_released(%{recovering: recovering} = s, "replacement", %{kind: kind}, key)
+       when not is_nil(recovering) and
+              kind not in ["resource_open", "resource_use", "resource_close"],
+       do: %{s | released: MapSet.put(s.released, key)}
+
+  defp mark_released(s, _id, _slot, _key), do: s
 
   # A :reconcile Resource slot that carried reconciliation :read_only while its
   # intent was inactive carries :active once the intent is active again, so the
