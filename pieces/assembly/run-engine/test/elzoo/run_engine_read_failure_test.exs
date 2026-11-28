@@ -8,9 +8,9 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
   # plain Store, so only the engine's journal lookups meet the fault.
   @behaviour Elzoo.DurableLog.Store
 
-  def new(store) do
+  def new({_, %{fold: fold}} = store) do
     control = ExUnit.Callbacks.start_supervised!({Agent, fn -> nil end}, id: make_ref())
-    {__MODULE__, %{store: store, control: control}}
+    {__MODULE__, %{store: store, control: control, fold: fold}}
   end
 
   def fail_next_scan({__MODULE__, %{control: control}}, fault, skip \\ 0),
@@ -538,6 +538,634 @@ defmodule Elzoo.RunEngineReadFailureTest do
         assert view(engine).reconciliation == :integrity_failure
       end
     end
+  end
+
+  describe "unfinished_replacement_recovery" do
+    test "v2 ready wait_event fault: all four callers and accept_local_work_input resume recovery before taking their own input, without repeating recovery records" do
+      for caller <- [:input, :control, :outside_event, :accept_local_work] do
+        run_v2_recovery_caller(caller)
+      end
+    end
+
+    test "v1 pending resource fault: input, control and v1 local_work delivery resume recovery before taking their own input, without repeating recovery records" do
+      for caller <- [:input, :control, :v1_local_work] do
+        run_v1_recovery_caller(caller)
+      end
+    end
+
+    test "between failed recovery and the next call, a pending outbox item resumes recovery first without halting delivery_unknown" do
+      for clear_before_outbox <- [false, true] do
+        {c, engine, head_fault} = start_v2_faulty([action("w2", "wait_event")])
+
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "start", start_input_v2(), verified())
+
+        {:ok, [pending | _]} = Elzoo.Outbox.pending(c.store, c.prefix, 64)
+        item = struct(Elzoo.Outbox.Item, pending)
+
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "fail-call", Map.put(wake(), "version", 2), verified())
+
+        refute "fail-call" in input_ids(c)
+
+        if clear_before_outbox, do: Agent.update(head_fault, fn _ -> :ok end)
+        send(engine, item)
+        _ = view(engine)
+        assert view(engine).reconciliation == nil
+
+        if clear_before_outbox do
+          assert wait_for(engine, &(&1.slots[{1, 0}].phase == :waiting)).reconciliation == nil
+          assert {:ok, []} = Elzoo.Outbox.pending(c.store, c.prefix, 64)
+          assert [_] = event_activations(c)
+        else
+          assert [_ | _] = elem(Elzoo.Outbox.pending(c.store, c.prefix, 64), 1)
+          Agent.update(head_fault, fn _ -> :ok end)
+        end
+
+        assert {:ok, :applied} =
+                 RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
+
+        assert [_] = event_activations(c)
+        assert "next-call" in input_ids(c)
+        assert activation_sequence(c) < input_sequence(c, "next-call")
+        assert view(engine).reconciliation == nil
+      end
+    end
+
+    test "outbox item hitting a replacement recovery failure keeps the live replacement PID and unfinished recovery" do
+      {c, engine, head_fault} =
+        start_v2_faulty([action("slow", "local_work"), action("w2", "wait_event")])
+
+      parent = self()
+
+      bindings =
+        Map.update!(
+          c.opts[:bindings],
+          "local_work",
+          &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+        )
+
+      GenServer.stop(engine)
+
+      c2 =
+        fixture(
+          protocol_version: 2,
+          event_source: c.opts[:event_source],
+          pattern: c.opts[:pattern],
+          bindings: bindings
+        )
+
+      engine = start(c2)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "start", start_input_v2(), verified())
+
+      assert_receive {:local_started, _}, 5_000
+      {:ok, [pending | _]} = Elzoo.Outbox.pending(c2.store, c2.prefix, 64)
+      item = struct(Elzoo.Outbox.Item, pending)
+
+      assert :ok = DynamicUnits.stop(c2.directory, c2.prefix)
+      send(engine, item)
+      assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).reconciliation == nil
+      {:ok, replacement_pid} = DynamicUnits.find(c2.directory, c2.prefix)
+      assert Process.alive?(replacement_pid)
+      assert :sys.get_state(engine).unit == replacement_pid
+
+      Agent.update(head_fault, fn _ -> :ok end)
+
+      assert {:ok, :applied} =
+               RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
+
+      assert [_] = event_activations(c2)
+      assert [_] = local_restart_ids(c2)
+      assert activation_sequence(c2) < input_sequence(c2, "next-call")
+    end
+
+    test "a local_work task started by the replacement Unit before the failure settles by its actual outcome both after recovery and when arriving while the fault persists" do
+      unless Process.whereis(:run_engine_observer) == self(),
+        do: Process.register(self(), :run_engine_observer)
+
+      for arrive_while_fault_persists <- [false, true] do
+        parent = self()
+        payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+
+        head_fault = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+        source = %{
+          id: "events",
+          version: 1,
+          head: fn _ ->
+            case Agent.get(head_fault, & &1) do
+              :ok -> {:ok, %{revision: 0, low_water: 0}}
+              :fail -> {:error, :unavailable}
+            end
+          end,
+          read: fn _, _ -> {:error, :not_found} end
+        }
+
+        script = [
+          request_v2([action("open", "resource_open", payload)]),
+          request_v2([action("slow", "local_work"), action("w2", "wait_event")])
+        ]
+
+        c =
+          fixture(
+            protocol_version: 2,
+            event_source: source,
+            pattern: {TestPattern, :scripted, %{name: "root", script: script}}
+          )
+
+        {owner, bindings} = resource(c)
+
+        bindings =
+          Map.update!(
+            bindings,
+            "local_work",
+            &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+          )
+
+        engine = start(c, resources: %{"document" => owner}, bindings: bindings)
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+        assert_receive {:effect_started, opening, _}, 5_000
+
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+        assert {:ok, _} =
+                 Elzoo.RunResource.command(owner, %{
+                   id: "opened",
+                   at_ms: 2_000,
+                   body:
+                     {:observed, ["tenant", "account", "effect", "publish", "open"],
+                      {:completed, %{opened_at_ms: 2_000}}}
+                 })
+
+        Agent.update(head_fault, fn _ -> :fail end)
+
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
+
+        assert_receive {:local_started, task}, 5_000
+        refute "trig" in input_ids(c)
+        assert view(engine).slots[{2, 0}].phase == :running
+        assert view(engine).reconciliation == nil
+
+        local_id = stable_id("local:", {1, "run", {2, 0}})
+
+        if arrive_while_fault_persists do
+          send(task, :finish)
+          _ = view(engine)
+          assert view(engine).reconciliation == nil
+          assert view(engine).slots[{2, 0}].phase == :running
+          refute local_id in input_ids(c)
+
+          Agent.update(head_fault, fn _ -> :ok end)
+
+          assert {:ok, :applied} =
+                   RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
+
+          assert view(engine).slots[{2, 0}].phase == :settled
+          assert view(engine).slots[{2, 0}].outcome == "completed"
+          assert local_id in input_ids(c)
+          assert activation_sequence(c) < input_sequence(c, local_id)
+          assert input_sequence(c, local_id) < input_sequence(c, "next-call")
+        else
+          Agent.update(head_fault, fn _ -> :ok end)
+
+          assert {:ok, :applied} =
+                   RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
+
+          assert view(engine).slots[{2, 0}].phase == :running
+          send(task, :finish)
+          slot = wait_for(engine, &(&1.slots[{2, 0}].phase == :settled)).slots[{2, 0}]
+          assert slot.outcome == "completed"
+          assert local_id in input_ids(c)
+        end
+
+        send(opening, {:result, %{}})
+      end
+    end
+
+    test "same-Unit non-halting failure after a committed Run view keeps status/1 showing the committed view, and a halt in the same position shows the halt" do
+      payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+
+      c =
+        fixture(
+          budget_rule: :pause,
+          pattern:
+            {TestPattern, :step, %{requests: [request([action("open", "resource_open", payload)])]}}
+        )
+
+      {owner, bindings} = resource(c)
+      engine = start(c, resources: %{"document" => owner}, bindings: bindings)
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:effect_started, opening, _}, 5_000
+      assert view(engine).attempt_id == "attempt"
+
+      {:ok, run_view_status} = Run.status(c.run, "run")
+
+      assert {:ok, rev, _} =
+               Run.command(c.run, %{
+                 kind: :begin_attempt,
+                 run_id: "run",
+                 attempt_id: "second",
+                 expected_revision: run_view_status.revision
+               })
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "opened",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      Agent.update(c.context, &Map.put(&1, :pause_deadline, 1_000))
+
+      assert {:error, :pause_deadline_required} =
+               RunEngine.input(engine, "wake-fail", wake(), verified(%{attempt_id: "second"}))
+
+      assert "run:#{rev}" in input_ids(c)
+      refute "wake-fail" in input_ids(c)
+      assert %{attempt_id: "second", reconciliation: nil} = view(engine)
+      send(opening, {:result, %{}})
+
+      # Halt in the same position (winner read fails after input_id_conflict in sync_run/1).
+      {_, engine2, _store2} = conflict(&earlier_view/2, :unavailable)
+      assert {:error, :unavailable} = RunEngine.input(engine2, "wake-halt", wake(), verified())
+      assert %{reconciliation: :unavailable} = view(engine2)
+    end
+  end
+
+  defp run_v2_recovery_caller(caller) do
+    parent = self()
+    head_fault = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+    {requests, work_override} =
+      case caller do
+        :input ->
+          {[request_v2([action("w2", "wait_event")])], nil}
+
+        :control ->
+          {[request_v2([action("ask", "ask_person"), action("w2", "wait_event")])], nil}
+
+        :outside_event ->
+          {[request_v2([action("w1", "wait_event"), action("w2", "wait_event")])], nil}
+
+        :accept_local_work ->
+          {[request_v2([action("slow", "local_work"), action("w2", "wait_event")])],
+           fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end}
+      end
+
+    read = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+
+    source = %{
+      id: "events",
+      version: 1,
+      head: fn _ ->
+        case Agent.get_and_update(head_fault, fn
+               :ok -> {:ok, :ok}
+               :fail -> {{:error, :unavailable}, :fail}
+               {:fail_after, 0} -> {{:error, :unavailable}, :fail}
+               {:fail_after, n} -> {:ok, {:fail_after, n - 1}}
+             end) do
+          :ok -> {:ok, %{revision: 1, low_water: 0}}
+          err -> err
+        end
+      end,
+      read: fn _, _ -> Agent.get(read, & &1) || {:error, :not_found} end
+    }
+
+    c =
+      fixture(
+        protocol_version: 2,
+        event_source: source,
+        pattern: {TestPattern, :step, %{requests: requests}}
+      )
+
+    store = ReadFaultStore.new(c.store)
+
+    bindings =
+      if work_override,
+        do: Map.update!(c.opts[:bindings], "local_work", &Map.put(&1, :work, work_override)),
+        else: c.opts[:bindings]
+
+    engine = start(c, store: store, bindings: bindings)
+
+    case caller do
+      :outside_event ->
+        Agent.update(head_fault, fn _ -> {:fail_after, 1} end)
+
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "start", start_input_v2(), verified())
+
+        assert view(engine).slots[{1, 0}].phase == :waiting
+        assert view(engine).slots[{1, 1}].phase == :ready
+
+      _ ->
+        Agent.update(head_fault, fn _ -> :fail end)
+
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "start", start_input_v2(), verified())
+    end
+
+    task =
+      if caller == :accept_local_work do
+        assert_receive {:local_started, task}, 5_000
+        task
+      end
+
+    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+    {fail_id, next_id} =
+      case caller do
+        :input ->
+          assert {:error, :source_unavailable} =
+                   RunEngine.input(engine, "fail-in", Map.put(wake(), "version", 2), verified())
+
+          {"fail-in", "next-in"}
+
+        :control ->
+          assert {:error, :source_unavailable} =
+                   RunEngine.control(
+                     engine,
+                     "fail-ctrl",
+                     %{kind: :pause, pause_deadline: 50_000},
+                     verified()
+                   )
+
+          {"fail-ctrl", "next-ctrl"}
+
+        :outside_event ->
+          scope = %{tenant: "tenant", principal: "principal", run_id: "run"}
+          limits = %{max_records: 65_536, max_bytes: 536_870_912}
+          {:ok, %{waits: [wait | _]}} = RunEngine.event_waits(engine, scope, limits)
+          payload = %{"accepted" => true}
+
+          event = %{
+            id: "event-1",
+            source_id: wait.source_id,
+            correlation_id: wait.correlation_id,
+            sequence: 2,
+            schema_id: "result",
+            schema_version: 1,
+            payload: payload
+          }
+
+          Agent.update(read, fn _ -> {:ok, %{head: %{revision: 2, low_water: 0}, event: event}} end)
+
+          outside_input = %{
+            "type" => "input",
+            "version" => 2,
+            "kind" => "outside_event",
+            "action_id" => wait.action_id,
+            "source_id" => wait.source_id,
+            "correlation_id" => wait.correlation_id,
+            "event_id" => "event-1",
+            "schema_id" => "result",
+            "schema_version" => 1,
+            "payload" => payload
+          }
+
+          outside_context =
+            verified(%{occurrence: wait.occurrence, actual: 0, dispatch: "not_dispatched"})
+
+          assert {:error, :source_unavailable} =
+                   RunEngine.input(engine, "fail-ev", outside_input, outside_context)
+
+          {"fail-ev", {"next-ev", outside_input, outside_context}}
+
+        :accept_local_work ->
+          send(task, :finish)
+          assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).reconciliation == nil
+          {stable_id("local:", {1, "run", {1, 0}}), "next-after-local"}
+      end
+
+    refute fail_id in input_ids(c)
+    assert view(engine).reconciliation == nil
+
+    Agent.update(head_fault, fn _ -> :ok end)
+
+    case caller do
+      :control ->
+        assert {:ok, :applied} =
+                 RunEngine.control(
+                   engine,
+                   next_id,
+                   %{kind: :pause, pause_deadline: 50_000},
+                   verified()
+                 )
+
+        assert next_id in input_ids(c)
+        assert activation_sequence(c) < input_sequence(c, next_id)
+
+      :outside_event ->
+        {ev_id, outside_input, outside_context} = next_id
+        assert {:ok, :applied} = RunEngine.input(engine, ev_id, outside_input, outside_context)
+        assert ev_id in input_ids(c)
+        assert Enum.count(event_activations(c)) == 2
+        assert List.last(event_activations(c)).sequence < input_sequence(c, ev_id)
+
+      _ ->
+        assert {:ok, :applied} =
+                 RunEngine.input(engine, next_id, Map.put(wake(), "version", 2), verified())
+
+        assert next_id in input_ids(c)
+        assert [_] = event_activations(c)
+        assert activation_sequence(c) < input_sequence(c, next_id)
+    end
+
+    if caller == :accept_local_work do
+      assert [_] = local_restart_ids(c)
+    end
+
+    assert view(engine).reconciliation == nil
+  end
+
+  defp run_v1_recovery_caller(caller) do
+    parent = self()
+    payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+
+    actions =
+      case caller do
+        :input -> [action("open", "resource_open", payload)]
+        :control -> [action("open", "resource_open", payload), action("ask", "ask_person")]
+        :v1_local_work -> [action("open", "resource_open", payload), action("slow", "local_work")]
+      end
+
+    c =
+      fixture(
+        budget_rule: :pause,
+        pattern: {TestPattern, :step, %{requests: [request(actions)]}}
+      )
+
+    {owner, bindings} = resource(c)
+
+    bindings =
+      if caller == :v1_local_work do
+        Map.update!(
+          bindings,
+          "local_work",
+          &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+        )
+      else
+        bindings
+      end
+
+    engine = start(c, resources: %{"document" => owner}, bindings: bindings)
+    assert {:ok, :applied} = send_input(engine)
+    assert_receive {:effect_started, opening, _}, 5_000
+
+    task =
+      if caller == :v1_local_work do
+        assert_receive {:local_started, task}, 5_000
+        task
+      end
+
+    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+    assert {:ok, _} =
+             Elzoo.RunResource.command(owner, %{
+               id: "opened",
+               at_ms: 2_000,
+               body:
+                 {:observed, ["tenant", "account", "effect", "publish", "open"],
+                  {:completed, %{opened_at_ms: 2_000}}}
+             })
+
+    Agent.update(c.context, &Map.put(&1, :pause_deadline, 1_000))
+
+    {fail_id, next_id} =
+      case caller do
+        :input ->
+          assert {:error, :pause_deadline_required} =
+                   RunEngine.input(engine, "fail-v1-in", wake(), verified())
+
+          {"fail-v1-in", "next-v1-in"}
+
+        :control ->
+          assert {:error, :pause_deadline_required} =
+                   RunEngine.control(
+                     engine,
+                     "fail-v1-ctrl",
+                     %{kind: :pause, pause_deadline: 50_000},
+                     verified()
+                   )
+
+          {"fail-v1-ctrl", "next-v1-ctrl"}
+
+        :v1_local_work ->
+          send(task, :finish)
+          assert wait_for(engine, &(&1.slots[{1, 1}].phase == :settled)).reconciliation == nil
+          {stable_id("local:", {1, "run", {1, 1}}), "next-v1-after-local"}
+      end
+
+    refute fail_id in input_ids(c)
+    during_fail_cursors = length(resource_cursor_rows(c))
+    assert view(engine).reconciliation == nil
+
+    Agent.update(c.context, &Map.put(&1, :pause_deadline, 50_000))
+
+    case caller do
+      :control ->
+        assert {:ok, :applied} =
+                 RunEngine.control(
+                   engine,
+                   next_id,
+                   %{kind: :pause, pause_deadline: 50_000},
+                   verified()
+                 )
+
+      _ ->
+        assert {:ok, :applied} = RunEngine.input(engine, next_id, wake(), verified())
+    end
+
+    assert next_id in input_ids(c)
+    cursors = resource_cursor_rows(c)
+    assert length(cursors) > during_fail_cursors
+    cursor_seqs = Enum.map(cursors, &decode_cursor_sequence/1)
+    assert Enum.uniq(cursor_seqs) == cursor_seqs
+    assert Enum.at(cursors, during_fail_cursors).sequence < input_sequence(c, next_id)
+
+    if caller == :v1_local_work do
+      assert [_] = local_restart_ids(c)
+    end
+
+    send(opening, {:result, %{}})
+  end
+
+  defp start_v2_faulty(actions) do
+    head_fault = start_supervised!({Agent, fn -> :fail end}, id: make_ref())
+
+    source = %{
+      id: "events",
+      version: 1,
+      head: fn _ ->
+        case Agent.get(head_fault, & &1) do
+          :ok -> {:ok, %{revision: 0, low_water: 0}}
+          :fail -> {:error, :unavailable}
+        end
+      end,
+      read: fn _, _ -> {:error, :not_found} end
+    }
+
+    c =
+      fixture(
+        protocol_version: 2,
+        event_source: source,
+        pattern: {TestPattern, :step, %{requests: [request_v2(actions)]}}
+      )
+
+    engine = start(c)
+    {c, engine, head_fault}
+  end
+
+  defp event_activations(c) do
+    for row <- rows(c), row.kind == "input" do
+      {1, {_id, record}} = :erlang.binary_to_term(row.payload, [:safe])
+      if is_map(record) and Map.get(record, :kind) == :event_activation, do: row
+    end
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp activation_sequence(c), do: List.last(event_activations(c)).sequence
+
+  defp resource_cursor_rows(c) do
+    for row <- rows(c), row.kind == "input" do
+      {1, {_id, record}} = :erlang.binary_to_term(row.payload, [:safe])
+      if is_map(record) and Map.get(record, :kind) == :resource_cursor, do: row
+    end
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp decode_cursor_sequence(row) do
+    {1, {_id, %{kind: :resource_cursor, sequence: seq}}} =
+      :erlang.binary_to_term(row.payload, [:safe])
+
+    seq
+  end
+
+  defp local_restart_ids(c) do
+    for row <- rows(c), row.kind == "input" do
+      {1, {id, record}} = :erlang.binary_to_term(row.payload, [:safe])
+
+      if is_binary(id) and String.starts_with?(id, "out:") and is_map(record) and
+           Map.get(record, :kind) == :protocol and
+           get_in(record, [:input, "payload", "reason"]) == "local_restart",
+         do: id
+    end
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp input_sequence(c, target_id) do
+    Enum.find_value(rows(c), fn row ->
+      if row.kind == "input" do
+        {1, {id, _}} = :erlang.binary_to_term(row.payload, [:safe])
+        if id == target_id, do: row.sequence
+      end
+    end)
   end
 
   # The engine reads its journal through the fault Store; the Unit writes through the

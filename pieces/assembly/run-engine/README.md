@@ -1248,10 +1248,22 @@ drain after the call's own input committed: `input/4` then returns the halt
 reason, so `{:error, :unavailable}` there comes with
 `reconciliation: :unavailable`, and a cancel returns `{:error, :cancel_unknown}`
 with its record kept. A v2 local-work outcome whose delivery meets a halt in
-`current/1` is not committed, and the halt stays in `reconciliation`; one whose
-delivery meets an error of `current/1` without a halt is not committed either,
-and the engine keeps its state from before the delivery, so the next call
-recovers the replacement Unit again before it takes its own input. A halted
+`current/1` is not committed, and the halt stays in `reconciliation`. When any
+replacement recovery in `current/1` (for `input/4`, `control/4`, the v1 or v2
+local-work delivery path, the v2 outside-event path, or the `%Outbox.Item{}`
+unit check) fails without a halt, the engine keeps the returned state—the live
+replacement Unit PID, every recovery record committed so far, and the unfinished
+recovery stage—and records that replacement recovery is unfinished. While
+recovery is unfinished, every path that would take input or drain first resumes
+the unfinished recovery steps without re-running `recover_local/1` or
+`recover_intents/1` against the live replacement (so work started by the
+replacement, such as a `local_work` task whose `:running` continuation
+committed, is not reclassified as `local_restart`). If a `local_work` task's
+result arrives while a non-halting fault persists and recovery is unfinished,
+the engine keeps it and settles it by its actual outcome once recovery finishes,
+before taking the next call's input. A non-halting error on the same-Unit branch
+keeps the returned state, so a Run view committed by `sync_run/1` stays visible
+in `status/1`. A halted
 engine answers later `input/4` and `control/4` calls with its halt, with one
 exception: a halted v2 engine still looks an outside-event input up in its
 journal. A paired replay of a recorded event answers `{:ok, :unchanged}` and a
@@ -2636,7 +2648,7 @@ committed), `local_work_delivery_without_halt` (a v2 local-work outcome
 delivered after the Unit was stopped: its `current/1` recovers a replacement
 Unit, settles the running local work `local_restart` and ends at a `wait_event`
 whose source head fails, with no halt; the outcome is not committed, and the next
-input runs that recovery again and is not committed), `fresh_event_lookup_fails`
+input resumes that recovery first and is not committed), `fresh_event_lookup_fails`
 (the v2 source read arms the fault, so it meets the lookup after the read: for
 each fault the outside event returns
 `{:error, :unavailable}`, the journal gains only the Run view that `current/1`
@@ -2654,16 +2666,39 @@ Run view already holds another Run view: a failed read of the winner halts with
 the winner is taken and the input applies) and `winner_contradicts` (the whole
 page and head that the Store gave just before the winner was committed, a
 protocol input under the Run view's ID, a gate record naming another request
-and an admission naming another occurrence each halt with `:integrity_failure`).
+and an admission naming another occurrence each halt with `:integrity_failure`),
+and `unfinished_replacement_recovery` (ELZ-434: for both the v2 ready
+`wait_event` source-head fault across `input/4`, `control/4`, the v2
+outside-event path with `ReadFaultStore` exposing `:fold`, and
+`accept_local_work_input/3`, and the v1 pending resource `pause_deadline` fault
+across `input/4`, `control/4`, and v1 `:durable_unit_input` delivery, a
+non-halting replacement recovery failure commits no record for the failed call's
+own ID and records the unfinished recovery stage, and clearing the fault and
+sending the next call resumes and finishes recovery before committing the next
+call's input without repeating recovery records; a pending `%Outbox.Item{}`
+delivered between the failed recovery and the next call or hitting a replacement
+recovery failure resumes recovery first without halting `:delivery_unknown` and
+keeps the live replacement PID; a `local_work` task started by the replacement
+Unit settles by its actual outcome both when completing after recovery and when
+arriving while the fault persists; a same-Unit non-halting failure after a
+committed Run view keeps `status/1` showing the committed view, and a halt in
+the same position shows the halt).
 Temporary edits are negative controls: the bare match restored (seven tests
 fail: the engine process exits, or the local-work delivery leaves no halt), the
 control error left to the existing else clause (`{:error, :invalid_control}`),
 the cancel error left to `:cancel_unknown` (`control_lookup_fails` fails), the
 cancel's `halted: nil` guard removed (`cancel_halts_after_commit` gets
 `{:error, :unavailable}`), the halted state of a local-work delivery dropped
-(`local_work_delivery_halts` sees no halt), the state that `current/1` returns
-kept for a delivery error without a halt (`local_work_delivery_without_halt`:
-the next input is committed), the failed admission read taken as
+(`local_work_delivery_halts` sees no halt), the unfinished-recovery marker
+dropped (five tests fail: `local_work_delivery_without_halt` commits its outcome
+and four `unfinished_replacement_recovery` tests commit the next call's input
+before recovery), `recover_local/1` run again on the live replacement (the
+replacement-started `local_work` test fails: the task becomes `local_restart`),
+the pre-call state restored on a replacement failure in `with_current_unit/2`
+(two tests fail: the outbox-item case observes the restored stopped PID and the
+replacement-started `local_work` task becomes `local_restart`), the pre-call
+state restored on a same-Unit failure (the same-Unit test fails: `status/1`
+shows the previous view), the failed admission read taken as
 no admission, in its lookup or in the recheck (`{:error, :input_id_conflict}`),
 a failed winner read taken as `:integrity_failure`, and a page whose head has
 low-water above zero taken as whole (seven tests fail: the `:low_water` case
@@ -2745,6 +2780,22 @@ fail). Listed finite scenarios, not a proof.
   a finish that names no action, with no host cancel; a caller of `result/3`
   matches `{:failed, record}`; a host that fails the owner itself sends the engine
   an input of the current Attempt first. Recorded journals replay as recorded.
+- ELZ-434 (2026-11-29): breaking. When replacement recovery in `current/1` or
+  `current_unit/1` fails without a halt (for example `{:error, :source_unavailable}`
+  on a ready `wait_event` or `{:error, :pause_deadline_required}` on a pending
+  resource input), the engine now keeps the live replacement Unit PID, every
+  recovery record committed so far, and an unfinished-recovery marker instead of
+  keeping a finished-looking replacement state or restoring the stopped pre-call
+  PID in `accept_local_work_input/3` / `with_current_unit/2`. While recovery is
+  unfinished, every path that would take input or drain (`input/4`, `control/4`,
+  v1 and v2 local-work delivery, v2 `outside_event`, and `%Outbox.Item{}`)
+  resumes the unfinished recovery steps before committing its own input or
+  acking, without re-running `recover_local/1` or `recover_intents/1` against
+  the live replacement; a `local_work` outcome arriving while recovery is still
+  unfinished is held and delivered by its actual outcome once recovery finishes.
+  Same-Unit non-halting failures keep the returned state (`sync_run/1` views
+  stay visible in `status/1`), and halts stay in `status/1`. No stored format or
+  fingerprint changes; recorded journals replay as recorded.
 - ELZ-433 (2026-11-27): breaking. A journal lookup of the engine that cannot read
   the whole history (an unavailable or malformed read, a pruned history, or a page
   whose head has low-water above zero) no longer stops the engine process with a
