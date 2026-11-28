@@ -12622,7 +12622,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/conversation/piece.json",
-      "manifest_sha256": "472d0083381aaa17f142fa6d8e9f461b90675e85b88e4f2e46c48b585cde51b4"
+      "manifest_sha256": "3f2e9ccf7d43ce3215dcda444cc9eba6f888bda9470c3ba92abdc9fce35afa57"
     },
     {
       "id": "state/crdt",
