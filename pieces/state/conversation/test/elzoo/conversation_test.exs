@@ -18,13 +18,16 @@ defmodule Elzoo.ConversationTest do
   describe "codec" do
     test "DTOs and payloads accept exactly the declared keys and bounds" do
       id128 = String.duplicate("i", 128)
-      text4096 = String.duplicate("t", 4096)
+      text4096 = String.duplicate("t", 4_096)
+      text65536 = String.duplicate("t", 65_536)
 
       accepted = [
         {:input, H.input("m", text: "x")},
         {:input, H.input(id128, role: "source", actor: id128, text: text4096)},
+        {:input, H.input(id128, role: "source", actor: id128, text: text65536)},
         {:association, H.association(id128, id128)},
         {:answer, H.answer(id128, id128, id128, actor: id128, text: text4096)},
+        {:answer, H.answer(id128, id128, id128, actor: id128, text: text65536)},
         {:answer, H.answer("a", "m", "r", completed: false)}
       ]
 
@@ -44,7 +47,7 @@ defmodule Elzoo.ConversationTest do
         {:input, H.input("m", role: "assistant")},
         {:input, H.input("m", actor: String.duplicate("a", 129))},
         {:input, H.input("m", text: "")},
-        {:input, H.input("m", text: String.duplicate("t", 4097))},
+        {:input, H.input("m", text: String.duplicate("t", 65_537))},
         {:input, H.input("m", text: <<0xC3>>)},
         {:input, %{H.input("m") | text: :text}},
         {:input, struct(Elzoo.ConversationTest.DtoStruct, H.input("m"))},
@@ -55,7 +58,7 @@ defmodule Elzoo.ConversationTest do
         {:answer, %{H.answer("a", "m", "r") | completed: "true"}},
         {:answer, Map.delete(H.answer("a", "m", "r"), :completed)},
         {:answer, H.answer("a", "m", "r\0")},
-        {:answer, H.answer("a", "m", "r", text: String.duplicate("t", 4097))},
+        {:answer, H.answer("a", "m", "r", text: String.duplicate("t", 65_537))},
         {:other, H.input("m")}
       ]
 
@@ -66,7 +69,7 @@ defmodule Elzoo.ConversationTest do
 
     test "text keeps NUL and every other byte; the payload is exact JSON in declared key order" do
       chunk = IO.iodata_to_binary([Enum.to_list(0..127), "é漢😀"])
-      text = chunk |> String.duplicate(30) |> binary_part(0, 4096) |> trim_utf8()
+      text = chunk |> String.duplicate(500) |> binary_part(0, 65_536) |> trim_utf8()
       entry = H.entry!(:input, H.input("m", text: text))
 
       assert Record.payload(entry) ==
@@ -85,34 +88,34 @@ defmodule Elzoo.ConversationTest do
       assert :binary.match(decoded.text, <<0>>) != :nomatch
     end
 
-    test "the worst-case payload is an answer of 27,720 bytes" do
+    test "the worst-case payload is an answer of 396,360 bytes" do
       id = String.duplicate(<<1>>, 128)
 
       worst =
-        H.entry!(:answer, H.answer(id, id, id, actor: id, text: String.duplicate(<<0>>, 4096)))
+        H.entry!(:answer, H.answer(id, id, id, actor: id, text: String.duplicate(<<0>>, 65_536)))
 
-      assert byte_size(Record.payload(worst)) == 27_720
-      assert Record.max_payload_bytes() == 27_720
+      assert byte_size(Record.payload(worst)) == 396_360
+      assert Record.max_payload_bytes() == 396_360
 
       input =
         H.entry!(
           :input,
-          H.input(id, role: "source", actor: id, text: String.duplicate(<<0>>, 4096))
+          H.input(id, role: "source", actor: id, text: String.duplicate(<<0>>, 65_536))
         )
 
       association = H.entry!(:association, H.association(id, id))
 
       shorter =
-        H.entry!(:answer, H.answer(id, id, id, actor: id, text: String.duplicate(<<0>>, 4095)))
+        H.entry!(:answer, H.answer(id, id, id, actor: id, text: String.duplicate(<<0>>, 65_535)))
 
       for smaller <- [input, association, shorter] do
-        assert byte_size(Record.payload(smaller)) < 27_720
+        assert byte_size(Record.payload(smaller)) < 396_360
       end
 
       for character <- [<<0x22>>, <<0x5C>>, <<0x1F>>, "é", <<0x7F>>] do
-        text = String.duplicate(character, div(4096, byte_size(character)))
+        text = String.duplicate(character, div(65_536, byte_size(character)))
         entry = H.entry!(:answer, H.answer(id, id, id, actor: id, text: text))
-        assert byte_size(Record.payload(entry)) <= 27_720
+        assert byte_size(Record.payload(entry)) <= 396_360
       end
     end
 
@@ -140,7 +143,7 @@ defmodule Elzoo.ConversationTest do
         ~s({"message_id":"m","role":"assistant","actor":"host","text":"abc"}),
         ~s({"message_id":"m","role":"user","actor":"host","text":""}),
         ~s({"message_id":"m","role":"user","actor":"host","text":") <>
-          String.duplicate("t", 4097) <> ~s("}),
+          String.duplicate("t", 65_537) <> ~s("}),
         ~s({"message_id":"m","role":"user","actor":"host","text":") <> <<0xFF>> <> ~s("})
       ]
 
