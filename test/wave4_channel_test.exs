@@ -6,7 +6,15 @@ defmodule Elzoo.Wave4ChannelTest.ReadProbe do
   def attach({_module, inner} = store) do
     {:ok, observer} =
       Agent.start_link(fn ->
-        %{calls: [], counts: %{}, transforms: %{}, faults: %{}, rollbacks: [], acks: []}
+        %{
+          calls: [],
+          read_froms: [],
+          counts: %{},
+          transforms: %{},
+          faults: %{},
+          rollbacks: [],
+          acks: []
+        }
       end)
 
     # A transparent wrapper presents the wrapped store's declared fold and
@@ -17,12 +25,22 @@ defmodule Elzoo.Wave4ChannelTest.ReadProbe do
   end
 
   def calls(observer), do: Agent.get(observer, &Enum.reverse(&1.calls))
+  def read_froms(observer), do: Agent.get(observer, &Enum.reverse(&1.read_froms))
 
   def reset(observer),
     do:
       Agent.update(
         observer,
-        &%{&1 | calls: [], counts: %{}, transforms: %{}, faults: %{}, rollbacks: [], acks: []}
+        &%{
+          &1
+          | calls: [],
+            read_froms: [],
+            counts: %{},
+            transforms: %{},
+            faults: %{},
+            rollbacks: [],
+            acks: []
+        }
       )
 
   def transform(observer, operation, fun),
@@ -71,6 +89,7 @@ defmodule Elzoo.Wave4ChannelTest.ReadProbe do
 
   def read({__MODULE__, state}, stream, from, limit) do
     count = record(state.observer, :read)
+    Agent.update(state.observer, &%{&1 | read_froms: [from | &1.read_froms]})
     result = Store.read(state.store, :read, [stream, from, limit])
     apply_transform(state.observer, :read, count, result)
   end
@@ -115,7 +134,9 @@ defmodule Elzoo.Wave4ChannelTest.ReadProbe do
   end
 
   def latest_checkpoint({__MODULE__, state}, stream, position) do
-    Store.read(state.store, :latest_checkpoint, [stream, position])
+    count = record(state.observer, :latest_checkpoint)
+    result = Store.read(state.store, :latest_checkpoint, [stream, position])
+    apply_transform(state.observer, :latest_checkpoint, count, result)
   end
 
   def append({__MODULE__, state}, stream, revision, records, checkpoints) do
@@ -895,7 +916,7 @@ defmodule Elzoo.Wave4ChannelTest do
       {:error, :unavailable}
     end)
 
-    assert {:unknown, :unresolved} =
+    assert {:unknown, :storage} =
              CheckedCommand.result(probe_handles.reply_input, result_scope, reply_command_identity)
 
     assert :read in Elzoo.Wave4ChannelTest.ReadProbe.calls(read_probe)
@@ -1073,8 +1094,11 @@ defmodule Elzoo.Wave4ChannelTest do
 
     fold = %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       reduce: fn model, _, _, _ -> model end
     }
 
@@ -1128,10 +1152,11 @@ defmodule Elzoo.Wave4ChannelTest do
       policy: Elzoo.Wave4ChannelTestHelper.policy(),
       own: writes,
       parent: :none,
-      facts: data
+      facts: data,
+      now: System.system_time(:millisecond)
     }
 
-    CheckedCommand.execute(handle, context, request)
+    CheckedCommand.execute(handle, context, Map.put_new(request, :issued_at_ms, 0))
   end
 
   test "startup requires a unique compatible binding and the fixed ASCII profile", %{
@@ -4500,14 +4525,13 @@ defmodule Elzoo.Wave4ChannelTest do
     outbox_before = Elzoo.Wave4ChannelTestHelper.pending_outbox(fixture)
 
     # Admission reads the identity's retained result twice: to classify the
-    # request, then for its freshness. Each read starts with the Store's
-    # capabilities and head; the first read pages the history, which checks
-    # the capabilities once more. So the freshness read is the third
-    # capabilities and the third head call. It fails, once as an unreadable
+    # request, then for its freshness. The first read calls capabilities twice
+    # (Projection.load then Log.read) and head once; the freshness read calls
+    # capabilities (3rd) and head (2nd). It fails, once as an unreadable
     # history head and once as a history whose Store is not atomic. Neither is
     # a retained outcome, so neither exempts the operation from admission.
     faults = [
-      {:head, fn result, count -> if count == 3, do: {:error, :unavailable}, else: result end},
+      {:head, fn result, count -> if count == 2, do: {:error, :unavailable}, else: result end},
       {:capabilities,
        fn result, count ->
          if count == 3, do: %{append_visibility: :staged_uncommitted_tail}, else: result
@@ -4520,7 +4544,7 @@ defmodule Elzoo.Wave4ChannelTest do
 
       assert {:ok, {{_, 503, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(listener, reused)
 
-      assert [:capabilities, :head, :capabilities, :read, :head, :capabilities | _] =
+      assert [:capabilities, :head, :latest_checkpoint, :capabilities, :read, :capabilities | _] =
                Elzoo.Wave4ChannelTest.ReadProbe.calls(probe)
 
       assert Elzoo.Wave4ChannelTestHelper.command_head(fixture) == head_before
@@ -13133,7 +13157,8 @@ defmodule Elzoo.Wave4ChannelTest do
           operation_id: Elzoo.Wave4ChannelTestHelper.input_operation(profile, event_id),
           resource: profile.conversation_id,
           expected_revision: snapshot.revision,
-          payload: %{"message_id" => "message-#{event_id}", "text" => "retained refusal"}
+          payload: %{"message_id" => "message-#{event_id}", "text" => "retained refusal"},
+          issued_at_ms: 0
         }
 
         assert {:ok, writes, _} =
@@ -13153,7 +13178,8 @@ defmodule Elzoo.Wave4ChannelTest do
           policy: Elzoo.Wave4ChannelTestHelper.policy(:deny),
           own: writes,
           parent: :none,
-          facts: facts
+          facts: facts,
+          now: fixture.clock.()
         }
 
         outcome = CheckedCommand.execute(handle, context, request)
@@ -13201,7 +13227,8 @@ defmodule Elzoo.Wave4ChannelTest do
       operation_id: Elzoo.Wave4ChannelTestHelper.input_operation(profile, event["event_id"]),
       resource: resource,
       expected_revision: event["expected_revision"],
-      payload: %{"message_id" => event["input_id"], "text" => event["text"]}
+      payload: %{"message_id" => event["input_id"], "text" => event["text"]},
+      issued_at_ms: 0
     }
 
     facts = {:record, [{"input_role", {:text, "source"}}, {"mode", {:text, "append_input"}}]}
@@ -13216,7 +13243,8 @@ defmodule Elzoo.Wave4ChannelTest do
       policy: Elzoo.Wave4ChannelTestHelper.policy(verdict),
       own: writes,
       parent: :none,
-      facts: facts
+      facts: facts,
+      now: fixture.clock.()
     }
 
     {CheckedCommand.execute(fixture.handles.input, context, request), writes}
@@ -13236,7 +13264,8 @@ defmodule Elzoo.Wave4ChannelTest do
       operation_id: Elzoo.Wave4ChannelTestHelper.input_operation(profile, event_id),
       resource: profile.conversation_id,
       expected_revision: snapshot.revision,
-      payload: %{"message_id" => message_id, "text" => text}
+      payload: %{"message_id" => message_id, "text" => text},
+      issued_at_ms: 0
     }
 
     facts = {:record, [{"input_role", {:text, "source"}}, {"mode", {:text, "append_input"}}]}
@@ -13249,7 +13278,8 @@ defmodule Elzoo.Wave4ChannelTest do
       policy: Elzoo.Wave4ChannelTestHelper.policy(),
       own: writes,
       parent: :none,
-      facts: facts
+      facts: facts,
+      now: fixture.clock.()
     }
 
     result = CheckedCommand.execute(fixture.handles.input, context, request)
@@ -16594,6 +16624,7 @@ defmodule Elzoo.Wave4ChannelTest do
              operation_id: reply_operation,
              resource: fixture.profile.conversation_id,
              expected_revision: reply.expected_revision,
+             issued_at_ms: 0,
              payload: %{"message_id" => reply.input_id, "text" => reply.text}
            }
 
@@ -17934,7 +17965,8 @@ defmodule Elzoo.Wave4ChannelTest do
       operation_id: unrelated_operation,
       resource: fixture.profile.conversation_id,
       expected_revision: resource_before.revision,
-      payload: %{"message_id" => unrelated_message_id, "text" => "unrelated"}
+      payload: %{"message_id" => unrelated_message_id, "text" => "unrelated"},
+      issued_at_ms: 0
     }
 
     facts = {:record, [{"input_role", {:text, "source"}}, {"mode", {:text, "append_input"}}]}
@@ -17958,7 +17990,8 @@ defmodule Elzoo.Wave4ChannelTest do
       policy: Elzoo.Wave4ChannelTestHelper.policy(),
       own: writes,
       parent: :none,
-      facts: facts
+      facts: facts,
+      now: fixture.clock.()
     }
 
     assert {:completed, _} = CheckedCommand.execute(fixture.handles.input, context, request)
@@ -18838,7 +18871,8 @@ defmodule Elzoo.Wave4ChannelTest do
         operation_id: Elzoo.Wave4ChannelTestHelper.reply_operation(profile, event_id),
         resource: resource,
         expected_revision: snapshot.revision,
-        payload: %{"message_id" => "reply-#{event_id}", "text" => "foreign notice"}
+        payload: %{"message_id" => "reply-#{event_id}", "text" => "foreign notice"},
+        issued_at_ms: 0
       }
 
       prepared_facts = %{tenant: profile.tenant, actor: profile.actor, data: facts}
@@ -18856,7 +18890,8 @@ defmodule Elzoo.Wave4ChannelTest do
         policy: Elzoo.Wave4ChannelTestHelper.policy(),
         own: writes,
         parent: :none,
-        facts: facts
+        facts: facts,
+        now: fixture.clock.()
       }
 
       assert {:completed, %{revision: ^index}} =
@@ -19425,7 +19460,8 @@ defmodule Elzoo.Wave4ChannelTest do
         operation_id: Elzoo.Wave4ChannelTestHelper.input_operation(profile, "#{prefix}-#{index}"),
         resource: conversation,
         expected_revision: index - 1,
-        payload: %{"message_id" => "#{prefix}-input-#{index}"}
+        payload: %{"message_id" => "#{prefix}-input-#{index}"},
+        issued_at_ms: 0
       }
 
       assert {:ok, snapshot} =
@@ -19442,7 +19478,8 @@ defmodule Elzoo.Wave4ChannelTest do
         policy: Elzoo.Wave4ChannelTestHelper.policy(),
         own: writes,
         parent: :none,
-        facts: facts
+        facts: facts,
+        now: fixture.clock.()
       }
 
       assert {:completed, %{revision: ^index}} =
@@ -19702,7 +19739,8 @@ defmodule Elzoo.Wave4ChannelTest do
         Elzoo.Wave4ChannelTestHelper.input_operation_for("foreign-reply-source", "foreign-reply"),
       resource: resource,
       expected_revision: snapshot.revision,
-      payload: %{"message_id" => "foreign-reply-message", "text" => "foreign notice"}
+      payload: %{"message_id" => "foreign-reply-message", "text" => "foreign notice"},
+      issued_at_ms: 0
     }
 
     assert {:ok, writes, _response} =
@@ -19718,7 +19756,8 @@ defmodule Elzoo.Wave4ChannelTest do
       policy: Elzoo.Wave4ChannelTestHelper.policy(),
       own: writes,
       parent: :none,
-      facts: facts
+      facts: facts,
+      now: fixture.clock.()
     }
 
     assert {:completed, _} = CheckedCommand.execute(handles.reply_input, context, request)
@@ -19781,5 +19820,231 @@ defmodule Elzoo.Wave4ChannelTest do
              )
 
     request
+  end
+
+  @tag :checkpoint_without_retention
+  test "PostgreSQL: crossing checkpoint_rows writes a version 2 checkpoint with zero floor and no marker, and fenced reopen reads it" do
+    fixture = Elzoo.Wave4ChannelTestHelper.reply_fixture(checkpoint_rows: 4)
+    {primary_listener, reply_listener} = Elzoo.Wave4ChannelTestHelper.reply_listeners!(fixture)
+    stream = Elzoo.Wave4ChannelTestHelper.command_stream(fixture.profile.tenant)
+    scope = Elzoo.Wave4ChannelTestHelper.scope(fixture.profile)
+
+    drive_reply_round = fn round, p_listener, r_listener, expected_rev ->
+      p_event =
+        Elzoo.Wave4ChannelTestHelper.event(%{
+          "event_id" => "cp-primary-#{round}",
+          "input_id" => "cp-input-#{round}",
+          "expected_revision" => expected_rev,
+          "text" => "primary round #{round}"
+        })
+
+      assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(p_listener, p_event)
+      assert {:observed, _} = Wave4ChannelExample.advance(fixture.host)
+      Enum.each(1..11, fn _ -> Wave4ChannelExample.advance(fixture.host) end)
+
+      assert {:ok, %{event_waits: %{waits: [wait]}}} = Wave4ChannelExample.view(fixture.host, scope)
+      assert wait.status == :waiting
+
+      r_event =
+        Elzoo.Wave4ChannelTestHelper.event(%{
+          "event_id" => "cp-reply-#{round}",
+          "input_id" => wait.correlation_id,
+          "expected_revision" => expected_rev + 2,
+          "text" => "reply round #{round}"
+        })
+
+      assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(r_listener, r_event)
+
+      steps =
+        Enum.reduce_while(1..20, [], fn _, acc ->
+          step = Wave4ChannelExample.advance(fixture.host)
+
+          case step do
+            {:acknowledged, "cp-input-" <> _} -> {:halt, [step | acc]}
+            _ -> {:cont, [step | acc]}
+          end
+        end)
+
+      assert match?([{:acknowledged, _} | _], steps)
+    end
+
+    # Round 1 (rows 1..5, all acked) crosses checkpoint_rows=4; Round 2 (rows 6..10)
+    # crosses again AFTER an earlier acknowledged prefix exists.
+    drive_reply_round.(1, primary_listener, reply_listener, 0)
+    assert {:ok, []} = Elzoo.Wave4ChannelTestHelper.pending_outbox(fixture)
+    drive_reply_round.(2, primary_listener, reply_listener, 5)
+    assert {:ok, []} = Elzoo.Wave4ChannelTestHelper.pending_outbox(fixture)
+
+    assert {:ok, %{revision: 10, low_water: 0}} =
+             Elzoo.Wave4ChannelTestHelper.command_head(fixture)
+
+    assert {:ok, checkpoint} =
+             Elzoo.DurableLog.Store.read(fixture.command_store, :latest_checkpoint, [stream, 2])
+
+    assert is_map(checkpoint) and checkpoint.fold_version == 2 and checkpoint.sequence >= 4
+    assert {:ok, rows, _head} = Elzoo.DurableLog.read(fixture.command_store, stream, 1, 10)
+    assert length(rows) == 10
+    assert Enum.all?(rows, &(&1.kind == "checked_command"))
+
+    assert {:ok, fixture} =
+             Elzoo.Wave4ChannelTestHelper.fence_and_reopen!(fixture, [
+               primary_listener,
+               reply_listener
+             ])
+
+    {probed_store, probe} = Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture.command_store)
+    on_exit(fn -> if Process.alive?(probe), do: Agent.stop(probe) end)
+
+    {:ok, probed_handles} =
+      Wave4ChannelExample.CommandBindings.build_reply(
+        probed_store,
+        fixture.gates,
+        fixture.command_options
+      )
+
+    :sys.replace_state(fixture.host, &%{&1 | handles: probed_handles})
+    fixture = %{fixture | handles: probed_handles}
+    {primary_listener, reply_listener} = Elzoo.Wave4ChannelTestHelper.reply_listeners!(fixture)
+    Elzoo.Wave4ChannelTest.ReadProbe.reset(probe)
+
+    p3 =
+      Elzoo.Wave4ChannelTestHelper.event(%{
+        "event_id" => "cp-primary-3",
+        "input_id" => "cp-input-3",
+        "expected_revision" => 10,
+        "text" => "primary round 3"
+      })
+
+    assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(primary_listener, p3)
+
+    observed3 =
+      Enum.reduce_while(1..20, nil, fn _, _ ->
+        case Wave4ChannelExample.advance(fixture.host) do
+          {:observed, "cp-input-3"} = step -> {:halt, step}
+          _ -> {:cont, nil}
+        end
+      end)
+
+    assert observed3 == {:observed, "cp-input-3"}
+    Enum.each(1..11, fn _ -> Wave4ChannelExample.advance(fixture.host) end)
+    assert {:ok, %{event_waits: %{waits: [wait3]}}} = Wave4ChannelExample.view(fixture.host, scope)
+
+    r3 =
+      Elzoo.Wave4ChannelTestHelper.event(%{
+        "event_id" => "cp-reply-3",
+        "input_id" => wait3.correlation_id,
+        "expected_revision" => 12,
+        "text" => "reply round 3"
+      })
+
+    assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(reply_listener, r3)
+
+    acknowledged =
+      Enum.reduce_while(1..20, nil, fn _, _ ->
+        case Wave4ChannelExample.advance(fixture.host) do
+          {:acknowledged, "cp-input-3"} = step -> {:halt, step}
+          _ -> {:cont, nil}
+        end
+      end)
+
+    assert acknowledged == {:acknowledged, "cp-input-3"}
+    assert :latest_checkpoint in Elzoo.Wave4ChannelTest.ReadProbe.calls(probe)
+    read_froms = Elzoo.Wave4ChannelTest.ReadProbe.read_froms(probe)
+    assert read_froms != []
+    refute 1 in read_froms
+    assert Enum.all?(read_froms, &(&1 >= checkpoint.sequence))
+
+    assert {:ok, %{revision: 15, low_water: 0}} =
+             Elzoo.Wave4ChannelTestHelper.command_head(fixture)
+  end
+
+  @tag :capacity_headroom
+  test "v1 immediate profile reaches highest head 1,025 with its checkpoint budget" do
+    now = System.system_time(:millisecond)
+
+    policy = fn mode, _event, _now ->
+      Elzoo.Wave4ChannelTestHelper.policy(if(mode in [:input, :release], do: :ask, else: :allow))
+    end
+
+    authority_holder = :erlang.make_ref()
+    {:ok, holder} = Agent.start_link(fn -> nil end)
+    on_exit(fn -> if Process.alive?(holder), do: Agent.stop(holder) end)
+    _ = authority_holder
+
+    authority = fn mode, _event, request, facts ->
+      if mode == :release do
+        {profile, handles} = Agent.get(holder, & &1)
+        scope = Elzoo.Wave4ChannelTestHelper.scope(profile)
+        prepared_facts = %{tenant: profile.tenant, actor: profile.actor, data: facts}
+
+        with {:ok, snapshot} <-
+               CheckedCommand.resource(handles.input, scope, profile.conversation_id),
+             {:ok, writes, _} <-
+               Wave4ChannelExample.Intents.prepare(snapshot, request, prepared_facts) do
+          %{approver: %{identity: "reviewer", authority: writes}, now: now, revoked: []}
+        else
+          _ -> %{}
+        end
+      else
+        %{}
+      end
+    end
+
+    fixture =
+      Elzoo.Wave4ChannelTestHelper.fixture(
+        clock: fn -> now end,
+        deadline_ms: now + 600_000,
+        policy: policy,
+        authority: authority
+      )
+
+    Agent.update(holder, fn _ -> {fixture.profile, fixture.handles} end)
+    listener = Elzoo.Wave4ChannelTestHelper.listener!(fixture)
+    seed_refusals_to_head!(fixture, 1021, "immediate-max")
+
+    event =
+      Elzoo.Wave4ChannelTestHelper.event(%{
+        "event_id" => "immediate-max-event",
+        "input_id" => "immediate-max-input",
+        "text" => String.duplicate("m", 4_096)
+      })
+
+    normalized = normalized_event(event)
+    operation = Elzoo.Wave4ChannelTestHelper.input_operation(fixture.profile, event["event_id"])
+    identity = {fixture.profile.tenant, fixture.profile.actor, operation}
+    scope = Elzoo.Wave4ChannelTestHelper.scope(fixture.profile)
+
+    assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(listener, event)
+
+    assert {:approval_pending, %{key: key}} =
+             CheckedCommand.result(
+               fixture.handles.input,
+               %{tenant: fixture.profile.tenant, actor: fixture.profile.actor},
+               identity
+             )
+
+    assert {:ok, %{revision: 1022, low_water: 0}} =
+             Elzoo.Wave4ChannelTestHelper.command_head(fixture)
+
+    evidence = release_envelope(fixture.profile, key, now, "immediate-max-release")
+    assert {:committed, 1} = Wave4ChannelExample.release(fixture.host, normalized, scope, evidence)
+
+    assert {:ok, %{revision: 1023, low_water: 0}} =
+             Elzoo.Wave4ChannelTestHelper.command_head(fixture)
+
+    acknowledged =
+      Enum.reduce_while(1..20, nil, fn _, _ ->
+        case Wave4ChannelExample.advance(fixture.host) do
+          {:acknowledged, "immediate-max-input"} = step -> {:halt, step}
+          _ -> {:cont, nil}
+        end
+      end)
+
+    assert acknowledged == {:acknowledged, "immediate-max-input"}
+
+    assert {:ok, %{revision: 1025, low_water: 0}} =
+             Elzoo.Wave4ChannelTestHelper.command_head(fixture)
+
+    assert {:ok, %{revision: 3}} = checked_resource!(fixture)
   end
 end

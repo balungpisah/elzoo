@@ -63,10 +63,13 @@ defmodule Elzoo.Wave4ChannelTestHelper do
       initial: %{},
       kinds:
         Map.merge(
-          %{"checked_command" => :state_bearing},
+          %{
+            "checked_command" => :state_bearing,
+            "checked_command_maintenance" => :state_bearing
+          },
           Map.new(Conversation.Record.kinds(), &{&1, :non_state_bearing})
         ),
-      versions: [1],
+      versions: [1, 2],
       destinations:
         if(reply_profile?,
           do: ["wave4-channel-input", "wave4-channel-reply", "wave4-channel-delivery"],
@@ -78,7 +81,7 @@ defmodule Elzoo.Wave4ChannelTestHelper do
     command_limits = %{
       max_record_bytes: 1_048_576,
       max_batch_size: 1,
-      max_checkpoint_bytes: 1_048_576
+      max_checkpoint_bytes: 33_554_432
     }
 
     command_store =
@@ -114,10 +117,17 @@ defmodule Elzoo.Wave4ChannelTestHelper do
         do: Map.put(gates, :reply, fn _frame, _context -> :allow end),
         else: gates
 
+    command_options = Keyword.take(options, [:max_skew_ms, :checkpoint_rows])
+
     {:ok, handles} =
       if reply_profile?,
-        do: Elzoo.Wave4ChannelExample.CommandBindings.build_reply(command_store, gates),
-        else: Elzoo.Wave4ChannelExample.CommandBindings.build(command_store, gates)
+        do:
+          Elzoo.Wave4ChannelExample.CommandBindings.build_reply(
+            command_store,
+            gates,
+            command_options
+          ),
+        else: Elzoo.Wave4ChannelExample.CommandBindings.build(command_store, gates, command_options)
 
     run_store =
       PostgresHarness.attach(
@@ -288,6 +298,7 @@ defmodule Elzoo.Wave4ChannelTestHelper do
       host_options: host_options,
       default_authority?: default_authority?,
       gates: gates,
+      command_options: command_options,
       run_store: run_store,
       unit_supervisor: unit_supervisor,
       unit_supervisor_id: unit_supervisor_id,
@@ -540,11 +551,21 @@ defmodule Elzoo.Wave4ChannelTestHelper do
         id: directory_id
       )
 
+    command_options = Map.get(fixture, :command_options, [])
+
     handles_result =
       if is_binary(Map.get(fixture.profile, :reply_source_id)) do
-        Elzoo.Wave4ChannelExample.CommandBindings.build_reply(command_store, fixture.gates)
+        Elzoo.Wave4ChannelExample.CommandBindings.build_reply(
+          command_store,
+          fixture.gates,
+          command_options
+        )
       else
-        Elzoo.Wave4ChannelExample.CommandBindings.build(command_store, fixture.gates)
+        Elzoo.Wave4ChannelExample.CommandBindings.build(
+          command_store,
+          fixture.gates,
+          command_options
+        )
       end
 
     {:ok, handles} = handles_result

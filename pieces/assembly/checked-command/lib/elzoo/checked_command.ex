@@ -687,7 +687,7 @@ defmodule Elzoo.CheckedCommand do
   defp no_room(_handle, _context, _projection, _again, true, mode), do: capacity(mode)
 
   defp no_room(handle, context, projection, again, false, _mode) do
-    _ = cycle_with(handle, projection, context.now)
+    _ = cycle_with(handle, projection, context.now, false)
     again.(0, true)
   end
 
@@ -740,7 +740,7 @@ defmodule Elzoo.CheckedCommand do
         contended(mode)
 
       {:indeterminate, _} ->
-        confirm_record(handle.store, row, expected, outcome)
+        confirm_record(handle, context, row, expected, next, outcome)
 
       {:rejected, _} ->
         {:unknown, :storage}
@@ -754,11 +754,11 @@ defmodule Elzoo.CheckedCommand do
   defp contended(_mode), do: {:refused, :contended}
 
   # The cadence: once the tail since the loaded checkpoint reaches
-  # `checkpoint_rows`, run one cycle on the committed projection. Its failure
-  # leaves the committed result.
+  # `checkpoint_rows`, run steps 1–4 on the committed projection without
+  # retaining. Its failure leaves the committed result.
   defp after_commit(handle, context, next) do
     if next.revision - next.anchor >= checkpoint_rows(handle.descriptor),
-      do: cycle_with(handle, next, context.now)
+      do: cycle_with(handle, next, context.now, false)
 
     :ok
   rescue
@@ -767,12 +767,22 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> :ok
   end
 
-  defp confirm_record(store, row, expected, outcome) do
-    case Log.confirm(store, row.stream, expected, row.nonce, [row]) do
-      {:committed, _} -> outcome
-      :superseded -> {:unknown, :not_observed}
-      {:unknown, _} -> {:unknown, :unresolved}
-      _ -> {:unknown, :storage}
+  defp confirm_record(handle, context, row, expected, next, outcome) do
+    expected_sequence = row.sequence
+
+    case Log.confirm(handle.store, row.stream, expected, row.nonce, [row]) do
+      {:committed, ^expected_sequence} ->
+        after_commit(handle, context, next)
+        outcome
+
+      :superseded ->
+        {:unknown, :not_observed}
+
+      {:unknown, _} ->
+        {:unknown, :unresolved}
+
+      _ ->
+        {:unknown, :storage}
     end
   rescue
     _ -> {:unknown, :storage}
@@ -791,18 +801,18 @@ defmodule Elzoo.CheckedCommand do
 
   defp cycle(handle, tenant, now) do
     with {:ok, projection} <- cycle_load(handle.store, tenant, 0),
-         do: cycle_with(handle, projection, now)
+         do: cycle_with(handle, projection, now, true)
   rescue
     _ -> {:error, :storage}
   catch
     _, _ -> {:error, :storage}
   end
 
-  defp cycle_with(handle, projection, now) do
+  defp cycle_with(handle, projection, now, retain?) do
     with :ok <- clock_checks(handle.descriptor, projection, now) do
       if projection.revision == 0,
         do: {:ok, %{checkpoint: 0, low_water: projection.low_water}},
-        else: compact_and_retain(handle.store, projection, now)
+        else: compact_and_retain(handle.store, projection, now, retain?)
     end
   rescue
     _ -> {:error, :storage}
@@ -810,17 +820,20 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:error, :storage}
   end
 
-  defp compact_and_retain(store, projection, now) do
+  defp compact_and_retain(store, projection, now, retain?) do
     with {:ok, projection, marked, items} <- advance(store, projection, now),
          {evicted, _items} = evictable(store, projection, projection.watermark, items),
          {:ok, compacted} <- compact(projection, evicted),
          model = Projection.model(compacted),
          :ok <- within_budget(store, compacted, model),
          {:ok, anchored} <- anchor(store, compacted, model, marked),
-         {:ok, low_water} <- retain(store, anchored) do
+         {:ok, low_water} <- maybe_retain(store, anchored, retain?) do
       {:ok, %{checkpoint: anchored.revision, low_water: low_water}}
     end
   end
+
+  defp maybe_retain(store, projection, true), do: retain(store, projection)
+  defp maybe_retain(_store, projection, false), do: {:ok, projection.low_water}
 
   defp cycle_load(store, tenant, reloads) do
     case Projection.load(store, tenant) do

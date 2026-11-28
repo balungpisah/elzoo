@@ -396,8 +396,11 @@ defmodule Elzoo.Wave4ChannelDemo do
   defp command_fold(mode) do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations:
         if(mode == :reply_v2,
           do: ["wave4-channel-input", "wave4-channel-reply", "wave4-channel-delivery"],
@@ -408,7 +411,7 @@ defmodule Elzoo.Wave4ChannelDemo do
   end
 
   defp command_limits,
-    do: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+    do: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 33_554_432}
 
   defp conversation_fold do
     %{

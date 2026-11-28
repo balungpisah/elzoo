@@ -293,11 +293,15 @@ is never used. With no usable checkpoint, a stream whose `low_water` is 0
 replays from sequence 1, and a pruned stream fails closed with
 `{:unknown, :unresolved}`.
 
-A maintenance cycle runs after a committed append once the tail since the
-loaded checkpoint reaches `checkpoint_rows`, before a transition that needs
-room, and when the host calls `maintain(handle, tenant, now)` (for example
-after acknowledging outbox items; `Elzoo.Outbox.ack/3` does not retain). A
-cycle:
+The Piece runs steps 1–4 below after a committed append once the tail since
+the loaded checkpoint reaches `checkpoint_rows`, and before a transition that
+needs room. Step 5, retention, runs only when the host calls
+`maintain(handle, tenant, now)` (for example after acknowledging outbox items;
+`Elzoo.Outbox.ack/3` does not retain). Retention deletes rows that readers
+outside this Piece may still need (an event source, an audit reader, an ack
+confirmation), so the host that owns those readers decides when it runs. A host
+that never calls `maintain/3` keeps every row and every checkpoint, so unretained
+rows and checkpoints accumulate. A cycle:
 
 1. loads the projection from the newest checkpoint plus the tail;
 2. when `now > W` and `W := now` makes at least one more receipt evictable,
@@ -310,9 +314,10 @@ cycle:
    the head's checkpoint holds another one (for example after an ack), appends
    a marker with the unchanged `W` for a new anchor; then writes and confirms
    the checkpoint;
-5. retains through `min(checkpoint, first pending outbox item - 1)` when that
-   is above `low_water`, with the observed `low_water` and a fresh nonce.
-   Retention deletes the rows, acknowledged items and checkpoints below it.
+5. (`maintain/3` only) retains through
+   `min(checkpoint, first pending outbox item - 1)` when that is above
+   `low_water`, with the observed `low_water` and a fresh nonce. Retention
+   deletes the rows, acknowledged items and checkpoints below it.
 
 `maintain/3` returns `{:ok, %{checkpoint: sequence, low_water: low_water}}`
 or `{:error, reason}`: `:invalid_request` (handle, tenant or time),
@@ -439,7 +444,10 @@ its maps).
 - The host authenticates tenant, actor, approver and scopes, supplies current
   authority, policy and revocations, rejects duplicate JSON keys, keeps
   descriptors immutable, acknowledges outbox items, calls `maintain/3` after
-  acknowledgements, and reconciles unknown outcomes within `window_ms`.
+  acknowledgements only when external readers no longer require the covered
+  prefix (hosts with unretained event-source readers such as the wave 4
+  channel never call `maintain/3`), and reconciles unknown outcomes within
+  `window_ms`.
 
 ## Migration from version 1 rows
 
@@ -501,7 +509,7 @@ substitute Memory for those SQL checks.
 ## Evidence
 
 With the SQL test helper available, `mix test
-pieces/assembly/checked-command/test` runs 77 finite Piece tests, including 33
+pieces/assembly/checked-command/test` runs 79 finite Piece tests, including 34
 against real PostgreSQL. The scenarios cover message duplicate refusal,
 identity and revision races, ASK key bounds and self-approval refusal, Store
 response-loss and paused-transaction boundaries, 10,000 operations with
@@ -544,7 +552,8 @@ external effects or universally exactly-once behavior.
     `"$checked_command.remove"` by a version 2 identity is refused, and a
     removal emits the `checked_command_removal` notification.
   - Recovery uses this Piece's checkpoints and accepts a pruned prefix behind a
-    valid checkpoint; `maintain/3` is new.
+    valid checkpoint; `maintain/3` is new and is the only path that retains
+    rows and old checkpoints (automatic cycles compact and checkpoint only).
   To move: follow [Migration](#migration-from-version-1-rows). The preparer
   still receives the four-field request; the stream name, outbox item key and
   write notification are unchanged.

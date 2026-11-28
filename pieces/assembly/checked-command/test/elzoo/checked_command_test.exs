@@ -36,7 +36,13 @@ defmodule Elzoo.CheckedCommandTest do
     def wrap({_module, config} = inner) do
       {:ok, agent} =
         Agent.start_link(fn ->
-          %{calls: [], hooks: %{}, faults: MapSet.new(), hidden: MapSet.new()}
+          %{
+            calls: [],
+            hooks: %{},
+            faults: MapSet.new(),
+            reply_losses: MapSet.new(),
+            hidden: MapSet.new()
+          }
         end)
 
       {__MODULE__, %{inner: inner, agent: agent, fold: config.fold, limits: config.limits}}
@@ -53,6 +59,9 @@ defmodule Elzoo.CheckedCommandTest do
 
     def fault({__MODULE__, config}, operation),
       do: Agent.update(config.agent, &%{&1 | faults: MapSet.put(&1.faults, operation)})
+
+    def reply_loss({__MODULE__, config}, operation),
+      do: Agent.update(config.agent, &%{&1 | reply_losses: MapSet.put(&1.reply_losses, operation)})
 
     def hide_ack({__MODULE__, config}, key),
       do: Agent.update(config.agent, &%{&1 | hidden: MapSet.put(&1.hidden, key)})
@@ -94,12 +103,22 @@ defmodule Elzoo.CheckedCommandTest do
     defp call({__MODULE__, %{inner: {module, _} = inner} = config}, operation, args) do
       state = Agent.get(config.agent, & &1)
       if hook = Map.get(state.hooks, operation), do: hook.(args)
+      state = Agent.get(config.agent, & &1)
 
       result =
         cond do
           MapSet.member?(state.faults, operation) ->
             Agent.update(config.agent, &%{&1 | faults: MapSet.delete(&1.faults, operation)})
             {:error, :unavailable}
+
+          MapSet.member?(state.reply_losses, operation) ->
+            Agent.update(
+              config.agent,
+              &%{&1 | reply_losses: MapSet.delete(&1.reply_losses, operation)}
+            )
+
+            _committed = apply(module, operation, [inner | args])
+            {:indeterminate, %{cause: :unavailable}}
 
           operation == :read_ack and MapSet.member?(state.hidden, hd(args)) ->
             {:ok, :absent}
@@ -3338,8 +3357,11 @@ defmodule Elzoo.CheckedCommandTest do
     tail = for {:read, _from, count} <- calls, reduce: 0, do: (total -> total + count)
     assert tail <= 16
     head = store_head(store)
-    assert head.revision == 10_000 and head.low_water >= 10_000 - 16
+    assert head.revision == 10_000 and head.low_water == 0
     assert map_size(projection!(store).receipts) <= 50 + 16
+
+    assert {:ok, %{checkpoint: 10_000, low_water: 10_000}} =
+             CheckedCommand.maintain(handle, "tenant-1", 11_000)
   end
 
   defp line_binding(operation_id) do
@@ -3450,9 +3472,13 @@ defmodule Elzoo.CheckedCommandTest do
     assert [{:append, :committed}, {:append, :committed}] =
              for({:append, _} = call <- Probe.calls(store), do: call)
 
-    assert store_head(store) == %{revision: 3, low_water: 2}
-    assert checkpoint_at(store, 1) == :absent
+    assert store_head(store) == %{revision: 3, low_water: 0}
+    assert %{sequence: 1} = checkpoint_at(store, 1)
     assert %{sequence: 2} = checkpoint_at(store, 2)
+    assert {:ok, %{checkpoint: 3, low_water: 3}} = CheckedCommand.maintain(handle, "tenant-1", w)
+    assert checkpoint_at(store, 1) == :absent
+    assert checkpoint_at(store, 2) == :absent
+    assert %{sequence: 3} = checkpoint_at(store, 3)
 
     store = Probe.reopen(store)
     handle = scenario_handle(store, descriptor)
@@ -4372,6 +4398,192 @@ defmodule Elzoo.CheckedCommandTest do
     assert {:ok, %{revision: 2}} = read_resource(handle, "resource-1")
   end
 
+  defp exercise_explicit_retention(store) do
+    # 1. Direct cadence crossing: steps 1-4 only, low_water stays 0 until maintain/3.
+    direct = "tenant-explicit-direct"
+    descriptor = %{window_ms: 100, max_skew_ms: 10, checkpoint_rows: 4, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+
+    for n <- 1..2 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "d-#{n}", "r", n - 1, %{"value" => "v#{n}"}, 99, tenant: direct)
+
+      assert [_] = ack_all(store, direct)
+    end
+
+    assert {:completed, %{revision: 3}} =
+             run(handle, "d-3", "r", 2, %{"value" => "v3"}, 200, tenant: direct)
+
+    assert [_] = ack_all(store, direct)
+    assert store_head(store, direct) == %{revision: 3, low_water: 0}
+
+    assert {:completed, %{revision: 4}} =
+             run(handle, "d-4", "r", 3, %{"value" => "v4"}, 200, tenant: direct)
+
+    assert %{sequence: 4} = latest_checkpoint(store, direct)
+    assert store_head(store, direct) == %{revision: 4, low_water: 0}
+    assert {:unknown, :not_observed} = result(handle, "d-1", direct)
+    assert {:unknown, :not_observed} = result(handle, "d-2", direct)
+    assert {:completed, %{revision: 3}} = result(handle, "d-3", direct)
+    assert {:completed, %{revision: 4}} = result(handle, "d-4", direct)
+
+    assert {:refused, :expired} =
+             run(handle, "d-1", "r", 0, %{"value" => "v1"}, 190, tenant: direct, issued: 99)
+
+    assert :not_found =
+             approve(
+               handle,
+               "d-1",
+               {Values.approval_owner({direct, "actor-1", "d-1"}), "d-1", "human", 1, 1},
+               "r",
+               190,
+               tenant: direct
+             )
+
+    assert {:refused, :clock_behind} =
+             run(handle, "d-1", "r", 0, %{"value" => "v1"}, 189, tenant: direct, issued: 99)
+
+    assert [_] = ack_all(store, direct)
+
+    assert {:ok, %{checkpoint: 4, low_water: 4}} =
+             CheckedCommand.maintain(handle, direct, 200)
+
+    reopened_direct = scenario_handle(Probe.reopen(store), descriptor)
+
+    assert {:ok, %{revision: 4, fields: %{"state" => {:text, "v4"}}}} =
+             read_resource(reopened_direct, "r", direct)
+
+    assert {:completed, %{revision: 4}} = result(reopened_direct, "d-4", direct)
+
+    # 2. Lost first reply -> exact positive confirmation runs the same cadence
+    # without retention; unconfirmed/superseded outcomes never trigger cadence.
+    confirm_tenant = "tenant-explicit-confirm"
+
+    for n <- 1..2 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "c-#{n}", "r", n - 1, %{"value" => "v#{n}"}, 99, tenant: confirm_tenant)
+
+      assert [_] = ack_all(store, confirm_tenant)
+    end
+
+    assert {:completed, %{revision: 3}} =
+             run(handle, "c-3", "r", 2, %{"value" => "v3"}, 200, tenant: confirm_tenant)
+
+    assert [_] = ack_all(store, confirm_tenant)
+    Probe.reset(store)
+    Probe.reply_loss(store, :append)
+
+    assert {:completed, %{revision: 4}} =
+             run(handle, "c-4", "r", 3, %{"value" => "v4"}, 200, tenant: confirm_tenant)
+
+    assert [{:append, :indeterminate}] =
+             for({:append, _} = call <- Probe.calls(store), do: call)
+
+    assert %{sequence: 4} = latest_checkpoint(store, confirm_tenant)
+    assert store_head(store, confirm_tenant) == %{revision: 4, low_water: 0}
+    assert {:unknown, :not_observed} = result(handle, "c-1", confirm_tenant)
+    assert {:unknown, :not_observed} = result(handle, "c-2", confirm_tenant)
+    assert {:completed, %{revision: 3}} = result(handle, "c-3", confirm_tenant)
+    assert {:completed, %{revision: 4}} = result(handle, "c-4", confirm_tenant)
+    assert [_] = ack_all(store, confirm_tenant)
+
+    assert {:ok, %{checkpoint: 4, low_water: 4}} =
+             CheckedCommand.maintain(handle, confirm_tenant, 200)
+
+    reopened_confirm = scenario_handle(Probe.reopen(store), descriptor)
+    assert {:ok, %{revision: 4}} = read_resource(reopened_confirm, "r", confirm_tenant)
+
+    # Unconfirmed (:unknown) and :superseded confirmation results do not run cadence.
+    unknown_tenant = "tenant-explicit-unknown"
+    small_handle = scenario_handle(store, Map.put(descriptor, :checkpoint_rows, 1))
+    Probe.reset(store)
+    Probe.fault(store, :append)
+    Probe.fault(store, :read_at)
+
+    assert {:unknown, :unresolved} =
+             run(small_handle, "u-1", "r", 0, %{"value" => "u"}, 100, tenant: unknown_tenant)
+
+    assert [] = for({:put_checkpoint, _} = call <- Probe.calls(store), do: call)
+
+    superseded_tenant = "tenant-explicit-superseded"
+    no_cp_handle = scenario_handle(store, Map.put(descriptor, :checkpoint_rows, 1_024))
+    Probe.reset(store)
+
+    Probe.hook(store, :append, fn _args ->
+      Probe.unhook(store, :append)
+
+      assert {:completed, %{revision: 1}} =
+               run(no_cp_handle, "winner", "r", 0, %{"value" => "w"}, 100,
+                 tenant: superseded_tenant
+               )
+
+      Probe.fault(store, :append)
+    end)
+
+    assert {:unknown, :not_observed} =
+             run(small_handle, "loser", "r", 0, %{"value" => "l"}, 100, tenant: superseded_tenant)
+
+    assert store_head(store, superseded_tenant) == %{revision: 1, low_water: 0}
+    assert latest_checkpoint(store, superseded_tenant) == :none
+
+    # 3. Pre-append room-making (no_room/6) runs steps 1-4 only (no retention).
+    room_tenant = "tenant-explicit-room"
+
+    room_handle =
+      scenario_handle(store, %{
+        window_ms: 100,
+        max_skew_ms: 10,
+        checkpoint_rows: 1_024,
+        outbox: "notify"
+      })
+
+    pad = fn name, rev, now, issued ->
+      run(room_handle, name, "counter", rev, %{"value" => "v", "pad" => true}, now,
+        tenant: room_tenant,
+        issued: issued
+      )
+    end
+
+    refused_at =
+      Enum.find(1..1_000, fn n ->
+        case pad.("r-#{n}", n - 1, 99, 99) do
+          {:completed, %{revision: ^n}} ->
+            assert [_] = ack_all(store, room_tenant)
+            false
+
+          {:refused, :capacity} ->
+            true
+        end
+      end)
+
+    assert is_integer(refused_at) and refused_at > 100
+    last = refused_at - 1
+    assert store_head(store, room_tenant) == %{revision: last, low_water: 0}
+
+    assert {:completed, %{revision: ^refused_at}} = pad.("r-after", last, 200, 200)
+    assert %{sequence: anchor} = latest_checkpoint(store, room_tenant)
+    assert anchor == last + 1
+    assert store_head(store, room_tenant) == %{revision: refused_at + 1, low_water: 0}
+    assert {:unknown, :not_observed} = result(room_handle, "r-1", room_tenant)
+    assert {:completed, %{revision: ^refused_at}} = result(room_handle, "r-after", room_tenant)
+    assert [_] = ack_all(store, room_tenant)
+
+    expected_head = refused_at + 1
+
+    assert {:ok, %{checkpoint: ^expected_head, low_water: ^expected_head}} =
+             CheckedCommand.maintain(room_handle, room_tenant, 200)
+
+    reopened_room =
+      scenario_handle(Probe.reopen(store), %{
+        window_ms: 100,
+        max_skew_ms: 10,
+        checkpoint_rows: 1_024,
+        outbox: "notify"
+      })
+
+    assert {:ok, %{revision: ^refused_at}} = read_resource(reopened_room, "counter", room_tenant)
+  end
+
   test "issuance, clock and time bounds of the descriptor and Store are enforced at the ingress" do
     {store, pid} = memory_store()
     on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
@@ -4613,5 +4825,17 @@ defmodule Elzoo.CheckedCommandTest do
   test "PostgreSQL: a version 1 stream loads, retries, releases and continues with version 2",
        ctx do
     exercise_v1_migration(probe_postgres(ctx))
+  end
+
+  @tag timeout: 600_000
+  test "Memory: retention is explicit in maintain/3 across direct, confirmed and room cycles" do
+    exercise_explicit_retention(probe_memory())
+  end
+
+  @tag :postgres
+  @tag timeout: 600_000
+  test "PostgreSQL: retention is explicit in maintain/3 across direct, confirmed and room cycles",
+       ctx do
+    exercise_explicit_retention(probe_postgres(ctx))
   end
 end
