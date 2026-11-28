@@ -20,8 +20,9 @@ actual public RunEngine.
 A tenant has no lifetime cap: no limit on its operations, rows or resources.
 Terminal receipts are kept for a fixed window of trusted time and then evicted;
 the live state (resources, retained receipts and the Approval state) is bounded
-by the Store's checkpoint budget. A self-contained checkpoint and confirmed
-retention keep each load to one checkpoint read plus a short tail of rows.
+by the Store's checkpoint budget. Retention is optional; when `maintain/3` runs
+with a self-contained checkpoint, confirmed retention keeps each load to one
+checkpoint read plus a short tail of rows on a healthy sequential run.
 
 ## Bind a command
 
@@ -63,9 +64,13 @@ configuration in command records.
 
 The Store's `limits.max_checkpoint_bytes` is the live-state budget, framing
 included; `new/2` refuses a Store whose budget is below 2,097,152 bytes (twice
-the 1,048,576-byte record bound). Every Store fold that reads a tenant stream
-admits the kinds `checked_command` (schema versions 1 and 2) and
-`checked_command_maintenance` (version 1), both state-bearing:
+the 1,048,576-byte record bound). Size `max_checkpoint_bytes` to hold the
+maximum live resources, receipts still within `window_ms`, receipts pinned by
+unacknowledged outbox items, non-evictable version 1 receipts, pending ASKs
+and the `Approval` state (request, release and consumed keys), plus headroom
+for the next transition and Store checkpoint framing. Every Store fold that
+reads a tenant stream admits the kinds `checked_command` (schema versions 1
+and 2) and `checked_command_maintenance` (version 1), both state-bearing:
 
 ```elixir
 %{kinds: %{"checked_command" => :state_bearing,
@@ -312,20 +317,23 @@ rows and checkpoints accumulate. A cycle:
    Approval state at `W` (`Approval.prune/2`); a pending ASK is never retired;
 4. reuses a checkpoint at the head when it already holds this projection; when
    the head's checkpoint holds another one (for example after an ack), appends
-   a marker with the unchanged `W` for a new anchor; then writes and confirms
-   the checkpoint;
+   a marker with the unchanged `W` for a new anchor (returning `:contended` if
+   step 2 already appended a marker and another writer checkpointed that head);
+   then validates and confirms the checkpoint;
 5. (`maintain/3` only) retains through
    `min(checkpoint, first pending outbox item - 1)` when that is above
-   `low_water`, with the observed `low_water` and a fresh nonce. Retention
-   deletes the rows, acknowledged items and checkpoints below it.
+   `low_water`, with the observed `low_water` and a fresh nonce (`first_needed_original_row`
+   is none because the checkpoint is self-contained). Retention deletes the
+   rows, acknowledged items and checkpoints below it.
 
 `maintain/3` returns `{:ok, %{checkpoint: sequence, low_water: low_water}}`
-or `{:error, reason}`: `:invalid_request` (handle, tenant or time),
-`:window_changed`, `:clock_behind`, `:contended` (another append, checkpoint
-or retention won), `:capacity` (the compacted projection exceeds the budget),
-`:storage` or `:unresolved`. A failed cycle leaves the stream valid; it is
-retried by the next call while the threshold remains exceeded. A pending item
-pins retention, so newer checkpoints accumulate until it is acknowledged.
+(`%{checkpoint: 0, low_water: 0}` on an empty stream) or `{:error, reason}`:
+`:invalid_request` (handle, tenant or time), `:window_changed`, `:clock_behind`,
+`:contended` (another append, checkpoint or retention won), `:capacity` (the
+compacted projection exceeds the budget), `:storage` or `:unresolved`. A
+failed cycle leaves the stream valid; it is retried by the next call while the
+threshold remains exceeded. A pending item pins retention, so newer checkpoints
+accumulate until it is acknowledged.
 
 Before an append, the projection after the row must fit the checkpoint budget
 and the Approval state must have room. Otherwise the call runs one cycle,
@@ -336,8 +344,9 @@ marker may already have committed). No admission depends on a reclamation that
 exists only in process memory.
 
 Races: at the same expected head exactly one append wins, and a losing call
-reloads (at most three times) and may commit a later, separately valid row; at
-the same checkpoint key only one insert wins; at the same expected `low_water`
+reloads (at most three times) and may commit a later, separately valid row (a
+lost CAS returns `{:refused, :contended}` on both `execute/3` and `release/4`);
+at the same checkpoint key only one insert wins; at the same expected `low_water`
 only one retain wins; an append and a cycle on an earlier anchor may both
 succeed. An indeterminate append is checked with the nonce/record confirmation
 API. Unresolved, superseded or unavailable append status returns
@@ -424,6 +433,15 @@ bounds the checkpoint calls and tail rows of each load, not the tenant's age;
 provider work inside the Store is not claimed bounded (the Memory Store scans
 its maps).
 
+**Clock bound:** Hosts calling one tenant stream must keep their trusted
+clocks within `max_skew_ms` of each other. `max_skew_ms` refuses a clock that
+trails `W` by more than `max_skew_ms` (`:clock_behind`), but it cannot cap a
+clock that runs ahead; an accepted ahead clock advances `W` and shortens every
+caller's retention window. Safety does not rest on that bound, because once a
+receipt is evicted the identity receives `{:refused, :expired}` on `execute/3`
+or `{:release_refused, :clock_behind}` / `:not_found` on `release/4` instead
+of re-executing as fresh.
+
 ## Needs
 
 - **Issuing Need:** the trusted boundary that assigns an operation ID assigns
@@ -465,10 +483,11 @@ pending until it is acknowledged, and retention never passes it. To move:
    above (`checked_command` versions 1 and 2, `checked_command_maintenance`
    version 1); supplying the new request and context fields alone is not
    enough.
-3. Raise the Store's `max_checkpoint_bytes` to at least 2,097,152 and confirm
-   that it holds the non-evictable legacy projection (version 1 receipts,
-   their Approval lines and the resources) before enabling version 2 writers
-   and `maintain/3`.
+3. Raise the Store's `max_checkpoint_bytes` to at least 2,097,152 and size it
+   for the stream's maximum live resources, receipts within `window_ms` or
+   pinned by unacknowledged outbox items, non-evictable version 1 receipts,
+   pending ASKs, `Approval` state, next-transition room and checkpoint framing
+   before enabling version 2 writers and `maintain/3`.
 4. Add `now` to every context and `issued_at_ms` to every request, assigned by
    the issuing boundary (Issuing Need).
 
@@ -523,7 +542,7 @@ or Approval state, a wrong witness) and a version 1 stream migration. The
 copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 33 tagged PostgreSQL cases against the disposable
+load that helper and run all 34 tagged PostgreSQL cases against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations
@@ -554,6 +573,9 @@ external effects or universally exactly-once behavior.
   - Recovery uses this Piece's checkpoints and accepts a pruned prefix behind a
     valid checkpoint; `maintain/3` is new and is the only path that retains
     rows and old checkpoints (automatic cycles compact and checkpoint only).
+  - `result/3` and `resource/3` on a Store read failure now return
+    `{:unknown, :storage}` (where earlier code returned
+    `{:unknown, :unresolved}`).
   To move: follow [Migration](#migration-from-version-1-rows). The preparer
   still receives the four-field request; the stream name, outbox item key and
   write notification are unchanged.

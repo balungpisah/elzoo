@@ -30,27 +30,35 @@ defmodule Elzoo.Wave4ChannelExample do
 
   **Headroom and checkpoint budget (`max_checkpoint_bytes: 33_554_432`):**
   Preflights gate fresh primary admission at head `1,017` (reply profile) or
-  `1,021` (immediate profile), reply admission at `1,020`, reply release at
-  `1,021`, and reply answer at `1,023`. Under sequential channel execution:
-  - Reply profile reaches head `1,024` (`answer_projection_head?` caps the
-    answer at `0..1023`, and `record_reply_custody` only runs on terminal
-    replies without a reply association).
-  - Immediate profile reaches head `1,025` (from head `1,021`: primary ASK at
-    `1,022`, primary release at `1,023`, association at `1,024`, answer at
-    `1,025`, since immediate `release_plan` and `answer_command` do not
-    re-check the reply profile's `1,023` answer cap).
+  `1,021` (immediate profile), primary release at `1,018` (`primary_release_capacity`),
+  reply admission at `1,020`, reply release at `1,021`, and reply answer at
+  `1,023`. Sequential head bounds:
+  - Reply profile reaches head `1,024` in the named `capacity_headroom` test
+    (`answer_projection_head?` caps the answer at `0..1023`, and
+    `record_reply_custody` only runs on terminal replies without a reply
+    association); maximality is by source reading.
+  - Immediate profile reaches head `1,025` in the named `capacity_headroom`
+    test (from head `1,021`: primary ASK at `1,022`, primary release at `1,023`,
+    association at `1,024`, answer at `1,025`, since immediate `release_plan`
+    and `answer_command` do not re-check the reply profile's `1,023` answer
+    cap); maximality is by source reading.
 
-  Each `CommandBindings` schema permits only `message_id` and `text`, whose
-  portable values are capped at `4,096` bytes by `Authorization` (`value_bytes`),
-  and `Intents.prepare/3` writes only the 32-byte `"wave4_intent"` digest plus
-  the bounded `"wave4_reply"` custody map, with responses bounded below `8,192`
-  bytes. At head `1,025`, even 1,025 maximal `4,096`-byte pending ASK receipts
-  plus their `Approval` lines and resources stay below `32_000_000` bytes
-  (under ~30 KiB per pending ASK + ~0.5 KiB per resource), and 1,025 completed
-  rounds stay below `6_000_000` bytes. Setting the command Store's
-  `max_checkpoint_bytes` to `33_554_432` (32 MiB, above the Piece minimum
-  `2_097_152` and well within PostgreSQL limits) ensures no checkpoint refuses
-  the channel before its own preflight bounds do.
+  Each `CommandBindings` schema permits only `message_id` (`1..128` bytes per
+  `Conversation.Record.intent/2`) and `text` (`1..4,096` bytes per
+  `Authorization` / `Record`), and `Intents.prepare/3` writes only the 32-byte
+  `"wave4_intent"` digest plus the bounded `"wave4_reply"` custody map, with
+  responses bounded below `8,192` bytes. On the named worst-case Memory
+  fixture of `1,025` maximal pending ASK rows (`128`-byte `message_id`,
+  `4,096`-byte `text`, `Approval` request lines, Store framing) built through
+  `CommandBindings` and `CheckedCommand` in `Elzoo.Wave4ChannelTest`, the
+  Store-counted checkpoint at head `1,025` measures `29,246,654` bytes
+  (`4,307,778` bytes below `33_554_432`). At most `341` completed rounds fit
+  before head `1,025` (`3` rows per round; completed receipts hold digests
+  without full request payloads and are smaller than pending ASKs). Setting
+  the channel command Store's `max_checkpoint_bytes` to `33_554_432` (above
+  the Piece minimum `2,097,152`) is a Wave 4 sizing choice for this profile
+  and does not narrow `Elzoo.CheckedCommand`'s shared-stream capacity
+  guarantee.
   """
   use GenServer
 

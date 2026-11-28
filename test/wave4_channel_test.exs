@@ -19881,7 +19881,7 @@ defmodule Elzoo.Wave4ChannelTest do
     assert {:ok, checkpoint} =
              Elzoo.DurableLog.Store.read(fixture.command_store, :latest_checkpoint, [stream, 2])
 
-    assert is_map(checkpoint) and checkpoint.fold_version == 2 and checkpoint.sequence >= 4
+    assert is_map(checkpoint) and checkpoint.fold_version == 2 and checkpoint.sequence >= 8
     assert {:ok, rows, _head} = Elzoo.DurableLog.read(fixture.command_store, stream, 1, 10)
     assert length(rows) == 10
     assert Enum.all?(rows, &(&1.kind == "checked_command"))
@@ -20046,5 +20046,196 @@ defmodule Elzoo.Wave4ChannelTest do
              Elzoo.Wave4ChannelTestHelper.command_head(fixture)
 
     assert {:ok, %{revision: 3}} = checked_resource!(fixture)
+  end
+
+  @tag :capacity_headroom
+  test "worst-case 1,025 maximal 4,096-byte pending ASK fixture checkpoint size fits 33_554_432 bytes" do
+    fold = %{
+      initial: %{},
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
+      destinations: [
+        Wave4ChannelExample.CommandBindings.destination(),
+        Wave4ChannelExample.CommandBindings.reply_destination(),
+        Wave4ChannelExample.CommandBindings.delivery_destination()
+      ],
+      reduce: fn model, _seq, _kind, _payload -> model end
+    }
+
+    limits = %{max_record_bytes: 1_048_576, max_batch_size: 1_024, max_checkpoint_bytes: 33_554_432}
+
+    {:ok, mem_pid} =
+      Elzoo.DurableLog.Memory.start_link(fold: fold, limits: limits, append_visibility: :atomic)
+
+    Process.unlink(mem_pid)
+    on_exit(fn -> if Process.alive?(mem_pid), do: GenServer.stop(mem_pid) end)
+    store = Elzoo.DurableLog.Memory.store(mem_pid, %{fold: fold})
+
+    gates = %{input: fn _, _ -> :allow end, reply: fn _, _ -> :allow end}
+
+    assert {:ok, handles} =
+             Wave4ChannelExample.CommandBindings.build_reply(store, gates, checkpoint_rows: 1_024)
+
+    tenant = "channel-tenant"
+    actor = "channel-ingress"
+    resource = "channel-conversation"
+    policy = Elzoo.Wave4ChannelTestHelper.policy(:ask)
+    facts = {:record, [{"input_role", {:text, "user"}}, {"mode", {:text, "append_input"}}]}
+    stream = Elzoo.Wave4ChannelTestHelper.command_stream(tenant)
+    descriptor_id = {"wave4/input", 2, :crypto.hash(:sha256, "wave4/input")}
+    snapshot = %{tenant: tenant, resource: resource, revision: 0, fields: %{}}
+    nonce = :crypto.strong_rand_bytes(16)
+    max_text = String.duplicate("x", 4_096)
+
+    make_payload = fn idx ->
+      tag = String.pad_leading(Integer.to_string(idx), 5, "0")
+      msg_id = String.duplicate("m", 128 - 5) <> tag
+      {"op-" <> tag, %{"message_id" => msg_id, "text" => max_text}}
+    end
+
+    # Seed 1..1_024 maximal 4,096-byte pending ASK v2 rows in one batch so we do
+    # not pay quadratic replay per row, then execute row 1_025 and maintain/3
+    # through the public CheckedCommand boundary.
+    rows =
+      for idx <- 1..1_024 do
+        {op_id, payload} = make_payload.(idx)
+        identity = {tenant, actor, op_id}
+
+        portable_payload =
+          {:record, [{"message_id", {:text, payload["message_id"]}}, {"text", {:text, max_text}}]}
+
+        {:ok, canonical} =
+          CheckedCommand.Codec.canonical_request(
+            tenant,
+            actor,
+            op_id,
+            descriptor_id,
+            resource,
+            0,
+            portable_payload,
+            facts,
+            0
+          )
+
+        request4 = %{
+          operation_id: op_id,
+          resource: resource,
+          expected_revision: 0,
+          payload: payload
+        }
+
+        {:ok, writes, response} =
+          Wave4ChannelExample.Intents.prepare(snapshot, request4, %{
+            tenant: tenant,
+            actor: actor,
+            data: facts
+          })
+
+        proposal = %{
+          tenant: tenant,
+          resource: resource,
+          action_id: op_id,
+          payload: portable_payload,
+          writes: writes,
+          proposer: actor,
+          effect_class: "conversation.write"
+        }
+
+        authority = %{
+          proposer: actor,
+          effect_class: "conversation.write",
+          own: writes,
+          parent: :none
+        }
+
+        {:ok, decision} = Elzoo.Authorization.decide(policy, proposal, authority)
+
+        {:ok, _state, appr_req, event} =
+          Elzoo.Approval.request(
+            Elzoo.Approval.new(),
+            Elzoo.CheckedCommand.Values.approval_owner(identity),
+            decision
+          )
+
+        record = %{
+          identity: identity,
+          descriptor: descriptor_id,
+          canonical: canonical,
+          canonical_digest: :crypto.hash(:sha256, canonical),
+          resource: resource,
+          expected_revision: 0,
+          payload: payload,
+          portable_payload: portable_payload,
+          facts: facts,
+          prepared: {writes, response},
+          mutation_binding: CheckedCommand.Codec.mutation_binding(canonical, writes, response),
+          decision: decision,
+          outcome: {:approval_pending, %{key: appr_req.key, requirement: decision.requirement}},
+          delta: :none,
+          approval_events: [event],
+          issued_at_ms: 0,
+          watermark: 0,
+          window: {9_223_372_036_854_775_807, 60_000},
+          outbox: nil
+        }
+
+        {:ok, encoded} = CheckedCommand.Codec.encode_record(record)
+
+        row = %Elzoo.DurableLog.Record{
+          stream: stream,
+          sequence: idx,
+          kind: "checked_command",
+          schema_version: 2,
+          payload: encoded,
+          nonce: nonce
+        }
+
+        %{row | digest: Elzoo.DurableLog.digest(row)}
+      end
+
+    assert {:committed, 1_024} = Elzoo.DurableLog.Memory.append(store, stream, 0, rows, [])
+
+    {op_1025, payload_1025} = make_payload.(1_025)
+
+    request_1025 = %{
+      operation_id: op_1025,
+      resource: resource,
+      expected_revision: 0,
+      issued_at_ms: 0,
+      payload: payload_1025
+    }
+
+    {:ok, writes_1025, _resp} =
+      Wave4ChannelExample.Intents.prepare(snapshot, Map.delete(request_1025, :issued_at_ms), %{
+        tenant: tenant,
+        actor: actor,
+        data: facts
+      })
+
+    context = %{
+      tenant: tenant,
+      actor: actor,
+      policy: policy,
+      own: writes_1025,
+      parent: :none,
+      facts: facts,
+      now: 0
+    }
+
+    assert {:approval_pending, _} = CheckedCommand.execute(handles.input, context, request_1025)
+
+    assert {:ok, %{revision: 1_025, low_water: 0}} =
+             Elzoo.DurableLog.Store.read(store, :head, [stream])
+
+    assert {:ok, checkpoint} =
+             Elzoo.DurableLog.Store.read(store, :latest_checkpoint, [stream, 2])
+
+    assert checkpoint.sequence == 1_025
+    measured_bytes = byte_size(Elzoo.DurableLog.Codec.checkpoint_bytes(checkpoint)) + 32
+    assert measured_bytes == 29_246_654
+    assert measured_bytes <= 33_554_432
   end
 end

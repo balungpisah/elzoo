@@ -860,6 +860,20 @@ defmodule Elzoo.CheckedCommand.Projection do
     Map.put(checkpoint, :digest, StoreCodec.hash(StoreCodec.checkpoint_bytes(checkpoint)))
   end
 
+  @doc "True when `model` decodes and passes the loader's model checks at `projection`'s anchor."
+  def valid_model?(model, projection) do
+    with {:ok, decoded} <- Codec.decode_model(model),
+         {:ok, _} <- from_model(decoded, projection.tenant, projection.revision) do
+      true
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
   @doc "True when `checkpoint` is a valid checkpoint of exactly this projection at its head."
   def represents?(checkpoint, projection, model) do
     is_map(checkpoint) and StoreCodec.checkpoint_valid?(checkpoint) and
@@ -1176,7 +1190,7 @@ defmodule Elzoo.CheckedCommand.Projection do
              true <- line_binding?(release.binding, receipt),
              {run, _action_id, _name, _version, _revision} = release.key,
              true <- release.run == run and release.root == run,
-             true <- release_times?(release, watermark),
+             true <- release_times?(release, receipt.origin, watermark),
              {:ok, open} <- apply_line(Approval.new(), {:requested, open_request(release)}),
              {:ok, done} <- apply_line(open, {:released, release, nil}),
              {:ApprState, [request_entry], [], [^entry], [^consumed_entry], []} <- done.cure do
@@ -1192,11 +1206,12 @@ defmodule Elzoo.CheckedCommand.Projection do
 
   defp open_request(release), do: %{key: release.key, binding: release.binding, status: :open}
 
-  defp release_times?(release, watermark) do
+  defp release_times?(release, origin, watermark) do
     evidence = release.evidence
+    max_released = if origin == 2, do: watermark, else: Values.max_i64()
 
     evidence.scope == :once and evidence.decision == :approve and
-      Values.uint?(release.released_at, 0, watermark) and
+      Values.uint?(release.released_at, 0, max_released) and
       evidence.issued_at <= release.released_at and evidence.expiry > watermark
   end
 

@@ -3262,6 +3262,58 @@ defmodule Elzoo.CheckedCommandTest do
     end
   end
 
+  defp v1_release_record(ask_record, resource, expected, now, opts \\ []) do
+    [request_event] = ask_record.approval_events
+    {:ok, state} = Approval.apply_event(Approval.new(), request_event)
+    {:approval_pending, %{key: key}} = ask_record.outcome
+    {writes, response} = ask_record.prepared
+    {_tenant, actor, operation_id} = ask_record.identity
+    owner = Values.approval_owner(ask_record.identity)
+
+    authority = %{proposer: actor, effect_class: "publish", own: writes, parent: :none}
+
+    proposal = %{
+      tenant: elem(ask_record.identity, 0),
+      resource: resource,
+      action_id: operation_id,
+      payload: ask_record.portable_payload,
+      writes: writes,
+      proposer: actor,
+      effect_class: "publish"
+    }
+
+    evidence = %{
+      verifier: "command-reviewer",
+      evidence_id: "v1-evidence-" <> operation_id,
+      reviewer: "human",
+      request: key,
+      decision: :approve,
+      scope: :once,
+      issued_at: now,
+      expiry: Keyword.get(opts, :expiry, now + 100_000)
+    }
+
+    approval_context = %{
+      now: now,
+      max_age: 60_000,
+      verifiers: ["command-reviewer"],
+      run: %{id: owner, root: owner, ancestry: []},
+      policy: policy(:ask),
+      proposal: proposal,
+      authority: authority,
+      approver: %{identity: "human", authority: writes}
+    }
+
+    {:released, _next, ^writes, release_event} =
+      Approval.release(state, key, evidence, approval_context)
+
+    Map.merge(ask_record, %{
+      outcome: {:completed, %{revision: expected + 1, response: response}},
+      delta: {resource, expected, expected + 1, writes},
+      approval_events: [release_event]
+    })
+  end
+
   # Appends version 1 rows (and the version 1 notification of a write when
   # asked) through the Store, as the version 1 writer did.
   defp append_v1!(store, tenant, records) do
@@ -4396,6 +4448,51 @@ defmodule Elzoo.CheckedCommandTest do
              run(handle, "legacy-ask", "resource-2", 1, %{"value" => "ready"}, 1_000_000)
 
     assert {:ok, %{revision: 2}} = read_resource(handle, "resource-1")
+
+    # A version 1 ASK released by version 1 code has released_at = context.now
+    # while version 1 rows keep W = 0. Maintaining before any version 2 row
+    # (W = 0 < released_at) writes a valid checkpoint and retains through head 2.
+    v1_rel_tenant = "tenant-v1-released"
+    v1_ask = v1_record(v1_rel_tenant, "legacy-released-ask", "resource-1", 0, :ask)
+    v1_rel = v1_release_record(v1_ask, "resource-1", 0, 5_000)
+    assert 2 == append_v1!(store, v1_rel_tenant, [{v1_ask, false}, {v1_rel, true}])
+    assert [%{sequence: 2}] = ack_all(store, v1_rel_tenant)
+
+    assert {:ok, %{checkpoint: 2, low_water: 2}} =
+             CheckedCommand.maintain(handle, v1_rel_tenant, 100)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert result(handle, "legacy-released-ask", v1_rel_tenant) == v1_rel.outcome
+
+    assert {:ok, %{revision: 1, fields: %{"state" => {:text, "ready"}}}} =
+             read_resource(handle, "resource-1", v1_rel_tenant)
+
+    # Mixed stream: a version 1 ASK released at 5_000 followed by a version 2
+    # write whose now (1_000) is below the version 1 released_at keeps a valid
+    # checkpoint across maintenance, retention, and reopen.
+    mixed_tenant = "tenant-v1-mixed"
+    mixed_ask = v1_record(mixed_tenant, "legacy-mixed-ask", "resource-1", 0, :ask)
+    mixed_rel = v1_release_record(mixed_ask, "resource-1", 0, 5_000)
+    assert 2 == append_v1!(store, mixed_tenant, [{mixed_ask, false}, {mixed_rel, true}])
+    assert [%{sequence: 2}] = ack_all(store, mixed_tenant)
+
+    assert {:completed, %{revision: 2}} =
+             mixed_v2 =
+             run(handle, "mixed-v2-write", "resource-1", 1, %{"value" => "next"}, 1_000,
+               tenant: mixed_tenant
+             )
+
+    assert {:ok, %{checkpoint: 3, low_water: 3}} =
+             CheckedCommand.maintain(handle, mixed_tenant, 1_000)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert result(handle, "legacy-mixed-ask", mixed_tenant) == mixed_rel.outcome
+    assert result(handle, "mixed-v2-write", mixed_tenant) == mixed_v2
+
+    assert {:ok, %{revision: 2, fields: %{"state" => {:text, "next"}}}} =
+             read_resource(handle, "resource-1", mixed_tenant)
   end
 
   defp exercise_explicit_retention(store) do

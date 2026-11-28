@@ -930,77 +930,87 @@ defmodule Elzoo.CheckedCommand do
   end
 
   # Step 4: reuse a confirmed checkpoint at the head only when it holds exactly
-  # this projection; an occupied head that does not gets a new anchor.
+  # this projection; an occupied head that does not gets a new anchor. The model
+  # is validated through the loader's checks before any checkpoint write or
+  # retention authorization.
   defp anchor(store, projection, model, marked) do
-    case Store.read(store, :read_checkpoint, [
-           projection.stream,
-           projection.revision,
-           Codec.checkpoint_version()
-         ]) do
-      {:ok, :absent} ->
-        put_checkpoint(store, projection, model)
+    if Projection.valid_model?(model, projection) do
+      case Store.read(store, :read_checkpoint, [
+             projection.stream,
+             projection.revision,
+             Codec.checkpoint_version()
+           ]) do
+        {:ok, :absent} ->
+          put_checkpoint(store, projection, model)
 
-      {:ok, existing} ->
-        cond do
-          Projection.represents?(existing, projection, model) ->
-            {:ok, projection}
+        {:ok, existing} ->
+          cond do
+            Projection.represents?(existing, projection, model) ->
+              {:ok, projection}
 
-          marked ->
-            {:error, :contended}
+            marked ->
+              {:error, :contended}
 
-          true ->
-            with {:ok, next} <- append_marker(store, projection, projection.watermark),
-                 do: put_checkpoint(store, next, model)
-        end
+            true ->
+              with {:ok, next} <- append_marker(store, projection, projection.watermark),
+                   do: put_checkpoint(store, next, model)
+          end
 
-      _ ->
-        {:error, :storage}
+        _ ->
+          {:error, :storage}
+      end
+    else
+      {:error, :unresolved}
     end
   end
 
   defp put_checkpoint(store, projection, model) do
-    checkpoint = Projection.checkpoint(projection, model)
-    sequence = checkpoint.sequence
+    if Projection.valid_model?(model, projection) do
+      checkpoint = Projection.checkpoint(projection, model)
+      sequence = checkpoint.sequence
 
-    request = %{
-      operation: :put_checkpoint,
-      stream: checkpoint.stream,
-      expected: sequence,
-      target: sequence,
-      nonce: checkpoint.nonce,
-      digest: checkpoint.digest
-    }
+      request = %{
+        operation: :put_checkpoint,
+        stream: checkpoint.stream,
+        expected: sequence,
+        target: sequence,
+        nonce: checkpoint.nonce,
+        digest: checkpoint.digest
+      }
 
-    case Store.write(store, :put_checkpoint, [checkpoint], request) do
-      {:committed, ^sequence} ->
-        {:ok, projection}
+      case Store.write(store, :put_checkpoint, [checkpoint], request) do
+        {:committed, ^sequence} ->
+          {:ok, projection}
 
-      {:indeterminate, _} ->
-        case Log.confirm_checkpoint(store, checkpoint) do
-          {:committed, ^sequence} -> {:ok, projection}
-          _ -> {:error, :storage}
-        end
+        {:indeterminate, _} ->
+          case Log.confirm_checkpoint(store, checkpoint) do
+            {:committed, ^sequence} -> {:ok, projection}
+            _ -> {:error, :storage}
+          end
 
-      {:conflict, _} ->
-        case Store.read(store, :read_checkpoint, [
-               checkpoint.stream,
-               sequence,
-               Codec.checkpoint_version()
-             ]) do
-          {:ok, existing} ->
-            if Projection.represents?(existing, projection, model),
-              do: {:ok, projection},
-              else: {:error, :contended}
+        {:conflict, _} ->
+          case Store.read(store, :read_checkpoint, [
+                 checkpoint.stream,
+                 sequence,
+                 Codec.checkpoint_version()
+               ]) do
+            {:ok, existing} ->
+              if Projection.represents?(existing, projection, model),
+                do: {:ok, projection},
+                else: {:error, :contended}
 
-          _ ->
-            {:error, :storage}
-        end
+            _ ->
+              {:error, :storage}
+          end
 
-      {:rejected, :checkpoint_too_large} ->
-        {:error, :capacity}
+        {:rejected, :checkpoint_too_large} ->
+          {:error, :capacity}
 
-      _ ->
-        {:error, :contended}
+        _ ->
+          {:error, :contended}
+      end
+    else
+      {:error, :unresolved}
     end
   end
 
