@@ -38,9 +38,9 @@ defmodule Elzoo.Conversation.Record do
   }
   @roles ["user", "source"]
   @max_id_bytes 128
-  @max_text_bytes 4_096
+  @max_text_bytes 65_536
   @max_segment_bytes 64
-  @max_payload_bytes 27_720
+  @max_payload_bytes 396_360
   @segment ~r/\A[A-Za-z0-9._-]+\z/
 
   @doc "The row `schema_version` of every conversation record."
@@ -52,7 +52,7 @@ defmodule Elzoo.Conversation.Record do
   @doc "The kind name of a mode (`:input`, `:association` or `:answer`)."
   def kind(mode), do: Map.fetch!(@kinds, mode)
 
-  @doc "The largest encoded payload: an answer with four 128-byte IDs and a 4,096-byte text."
+  @doc "The largest encoded payload: an answer with four 128-byte IDs and a 65,536-byte text."
   def max_payload_bytes, do: @max_payload_bytes
 
   @doc """
@@ -75,7 +75,7 @@ defmodule Elzoo.Conversation.Record do
       is_binary(value) and byte_size(value) in 1..@max_id_bytes and String.valid?(value) and
         not String.contains?(value, <<0>>)
 
-  @doc "A message text: 1..4,096 valid UTF-8 bytes; NUL is allowed."
+  @doc "A message text: 1..65,536 valid UTF-8 bytes; NUL is allowed."
   def text?(value),
     do: is_binary(value) and byte_size(value) in 1..@max_text_bytes and String.valid?(value)
 
