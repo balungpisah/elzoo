@@ -155,23 +155,33 @@ defmodule Elzoo.RunHostTimeTest do
       env = postgres()
       {host, _} = host(env, notify())
       {:ok, mode} = Agent.start_link(fn -> :short end)
+      {:ok, hold} = Agent.start_link(fn -> nil end)
       deadline = clock() + 600
 
       spec =
         spec("refused", stub([]),
           budget_rule: :pause,
-          context: pause_context(mode),
+          context: pause_context(mode, hold),
           run_deadline: deadline
         )
 
+      trace([{RunEngine, :input, 4}])
       assert :ok = RunHost.start_run(host, :refused, spec)
+      %{worker: worker, pids: %{engine: engine}} = run(host, :refused)
+      Agent.update(hold, fn _ -> engine end)
 
-      # The wake waits in the engine for the Run owner, past its pause operand.
-      owner = run(host, :refused).pids.owner
-      :sys.suspend(owner)
-      Process.sleep(1_000)
+      # The wake waits at the suspended engine past its pause operand.
+      assert_receive {:trace, ^worker, :call, {RunEngine, :input, [_, "wake:" <> _, _, _]}},
+                     5_000
+
+      Process.sleep(200)
       Agent.update(mode, fn _ -> :long end)
-      :sys.resume(owner)
+      :sys.resume(engine)
+
+      assert_receive {:trace, ^worker, :return_from, {RunEngine, :input, 4},
+                      {:error, :pause_deadline_required}},
+                     5_000
+
       assert_receive {:terminal, :refused, :out_of_time}, 5_000
       assert [wake] = wakes(transcript(host, :refused, spec))
       assert wake.input_id == wake_id(spec, deadline)
@@ -180,29 +190,29 @@ defmodule Elzoo.RunHostTimeTest do
     test "a wake that the engine refused for a passed pause operand takes its fresh one at its next submission, with a context whose window is always short" do
       env = postgres()
       {host, _} = host(env, notify())
+      {:ok, hold} = Agent.start_link(fn -> nil end)
       deadline = clock() + 600
 
       # Every sample is a future pause deadline, 250 ms ahead of the sample.
       spec =
         spec("resampled", stub([]),
           budget_rule: :pause,
-          context: window_context(250),
+          context: window_context(250, hold),
           run_deadline: deadline
         )
 
       trace([{RunEngine, :input, 4}])
       assert :ok = RunHost.start_run(host, :resampled, spec)
-      %{worker: worker, pids: %{owner: owner}} = run(host, :resampled)
+      %{worker: worker, pids: %{engine: engine}} = run(host, :resampled)
+      Agent.update(hold, fn _ -> engine end)
 
-      # The first submission waits in the engine for the Run owner, past its operand.
-      :sys.suspend(owner)
-
+      # The first submission waits at the suspended engine past its operand.
       assert_receive {:trace, ^worker, :call,
                       {RunEngine, :input, [_, "wake:" <> _ = id, _, first]}},
                      5_000
 
       Process.sleep(500)
-      :sys.resume(owner)
+      :sys.resume(engine)
 
       assert_receive {:trace, ^worker, :return_from, {RunEngine, :input, 4},
                       {:error, :pause_deadline_required}},
@@ -228,23 +238,23 @@ defmodule Elzoo.RunHostTimeTest do
       env = postgres()
       {host, _} = host(env, notify())
       {:ok, mode} = Agent.start_link(fn -> :short end)
+      {:ok, hold} = Agent.start_link(fn -> nil end)
       deadline = clock() + 600
 
       spec =
         spec("rewoken", stub([]),
           budget_rule: :pause,
-          context: pause_context(mode),
+          context: pause_context(mode, hold),
           run_deadline: deadline
         )
 
       trace([{RunEngine, :input, 4}])
       assert :ok = RunHost.start_run(host, :rewoken, spec)
-      %{worker: worker, pids: %{owner: owner}} = run(host, :rewoken)
+      %{worker: worker, pids: %{engine: engine}} = run(host, :rewoken)
+      Agent.update(hold, fn _ -> engine end)
 
-      # The wake waits in the engine for the Run owner, past its pause operand, while a
+      # The wake waits at the suspended engine past its pause operand, while a
       # begin_attempt waits behind it in the worker.
-      :sys.suspend(owner)
-
       assert_receive {:trace, ^worker, :call, {RunEngine, :input, [_, "wake:" <> _ = old, _, _]}},
                      5_000
 
@@ -266,7 +276,7 @@ defmodule Elzoo.RunHostTimeTest do
 
       Process.sleep(200)
       Agent.update(mode, fn _ -> :long end)
-      :sys.resume(owner)
+      :sys.resume(engine)
 
       assert_receive {:trace, ^worker, :return_from, {RunEngine, :input, 4},
                       {:error, :pause_deadline_required}},
@@ -3676,16 +3686,23 @@ defmodule Elzoo.RunHostTimeTest do
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 
-  defp pause_context(mode) do
+  defp pause_context(mode, hold) do
     fn ->
       margin = if Agent.get(mode, & &1) == :short, do: 100, else: 600_000
-      window_context(margin).()
+      window_context(margin, hold).()
     end
   end
 
   # A trusted context whose pause deadline is always `margin` ms after the sample.
-  defp window_context(margin) do
+  # When `hold` holds an engine PID, the first sample suspends that engine before
+  # RunEngine.input/4 runs, so the engine's input_time/3 reads past `pause_deadline`.
+  defp window_context(margin, hold) do
     fn ->
+      case Agent.get_and_update(hold, &{&1, nil}) do
+        engine when is_pid(engine) -> :sys.suspend(engine)
+        nil -> :ok
+      end
+
       %{
         policy: policy(),
         authority: [%{target: "document", field: "published", value: true}],
