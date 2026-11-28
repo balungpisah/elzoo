@@ -1125,18 +1125,29 @@ defmodule Elzoo.RunHost do
     end
   end
 
-  # The renewal of a confirmed generation, half the TTL before the Run's deadline, never
-  # before the `floor` that a renewal that failed with no write set. A renewal that has not
+  # The renewal of a confirmed generation, due at renewal_due/3: half the TTL (at least
+  # 1 ms) before the Run's deadline, never before the `floor` that a renewal that failed
+  # with no write set. A renewal that has not
   # started yet moves earlier when that moment does (a newer reading shortened the
   # deadline): its old timer is cancelled and, if it still comes, starts nothing. A reading
   # that does not shorten the deadline never brings a retry before its `floor`.
   defp schedule(run, run_ref, ttl) do
     %{generation: generation, deadline: deadline, due: due, floor: floor} = l = run.lease
-    at = max(deadline - div(ttl, 2), floor || deadline - div(ttl, 2))
+    at = renewal_due(deadline, ttl, floor)
 
     if generation != nil and not l.renewing and l.pending == nil and (due == nil or at < due),
       do: renew_at(run, run_ref, at),
       else: run
+  end
+
+  @doc false
+  # The node time at which a renewal is due: half the TTL before the deadline, and at
+  # least 1 ms before it, so that even the minimum TTL leaves a moment before the deadline
+  # at which a renewal may start (its message is handled only before the deadline); never
+  # before `floor`, which may put it at or past the deadline, where it starts nothing.
+  def renewal_due(deadline, ttl, floor) do
+    at = deadline - max(div(ttl, 2), 1)
+    if floor, do: max(at, floor), else: at
   end
 
   defp renew_at(run, run_ref, at) do

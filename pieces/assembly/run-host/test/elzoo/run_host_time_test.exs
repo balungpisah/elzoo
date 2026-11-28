@@ -177,6 +177,53 @@ defmodule Elzoo.RunHostTimeTest do
       assert wake.input_id == wake_id(spec, deadline)
     end
 
+    test "a wake that the engine refused for a passed pause operand takes its fresh one at its next submission, with a context whose window is always short" do
+      env = postgres()
+      {host, _} = host(env, notify())
+      deadline = clock() + 600
+
+      # Every sample is a future pause deadline, 250 ms ahead of the sample.
+      spec =
+        spec("resampled", stub([]),
+          budget_rule: :pause,
+          context: window_context(250),
+          run_deadline: deadline
+        )
+
+      trace([{RunEngine, :input, 4}])
+      assert :ok = RunHost.start_run(host, :resampled, spec)
+      %{worker: worker, pids: %{owner: owner}} = run(host, :resampled)
+
+      # The first submission waits in the engine for the Run owner, past its operand.
+      :sys.suspend(owner)
+
+      assert_receive {:trace, ^worker, :call,
+                      {RunEngine, :input, [_, "wake:" <> _ = id, _, first]}},
+                     5_000
+
+      Process.sleep(500)
+      :sys.resume(owner)
+
+      assert_receive {:trace, ^worker, :return_from, {RunEngine, :input, 4},
+                      {:error, :pause_deadline_required}},
+                     5_000
+
+      refused = now_ms()
+
+      # The same wake, sent again only by its timer, carries an operand that was sampled
+      # at that submission: not the one that the engine refused, and not one that was
+      # sampled when the refusal was handled, a second earlier.
+      assert_receive {:trace, ^worker, :call, {RunEngine, :input, [_, ^id, _, second]}}, 5_000
+      assert now_ms() - refused >= 950
+      assert second.pause_deadline - first.pause_deadline >= 950
+
+      assert_receive {:terminal, :resampled, :out_of_time}, 5_000
+      assert [wake] = wakes(transcript(host, :resampled, spec))
+      assert wake.input_id == id
+      assert id == wake_id(spec, deadline)
+      assert wake.at_ms >= deadline
+    end
+
     test "a wake refused before it was taken is sent again only by its timer, a second later, for the current Attempt" do
       env = postgres()
       {host, _} = host(env, notify())
@@ -571,6 +618,24 @@ defmodule Elzoo.RunHostTimeTest do
       send(stub_task, :release)
       assert_receive {:terminal, :renewed, :completed}, 5_000
       refute_received {:lost, :renewed, _}
+    end
+
+    test "a renewal is due half the TTL before the deadline and at least 1 ms before it, never before the floor of a retry" do
+      # The scheduling boundary only: whether a Store answers a renewal within the
+      # minimum TTL is not shown. The host's renewal handler starts nothing at or after
+      # the deadline, so a renewal due at the deadline could never start.
+      assert RunHost.renewal_due(101, 1, nil) == 100
+      assert RunHost.renewal_due(101, 2, nil) == 100
+      assert RunHost.renewal_due(101, 3, nil) == 100
+      assert RunHost.renewal_due(1_000, 1_000, nil) == 500
+      assert RunHost.renewal_due(1_000, 999, nil) == 1_000 - 499
+
+      # A retry after a no-write error is never due before its floor, which may be at
+      # or past the deadline (it then starts nothing).
+      assert RunHost.renewal_due(101, 1, 90) == 100
+      assert RunHost.renewal_due(101, 1, 100) == 100
+      assert RunHost.renewal_due(101, 1, 101) == 101
+      assert RunHost.renewal_due(1_000, 1_000, 700) == 700
     end
 
     test "a lost renewal stops admission for the Run and fences its processes" do
@@ -3614,7 +3679,13 @@ defmodule Elzoo.RunHostTimeTest do
   defp pause_context(mode) do
     fn ->
       margin = if Agent.get(mode, & &1) == :short, do: 100, else: 600_000
+      window_context(margin).()
+    end
+  end
 
+  # A trusted context whose pause deadline is always `margin` ms after the sample.
+  defp window_context(margin) do
+    fn ->
       %{
         policy: policy(),
         authority: [%{target: "document", field: "published", value: true}],

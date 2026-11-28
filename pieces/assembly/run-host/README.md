@@ -253,6 +253,17 @@ calls `reap/2` for its own Run is stopped by that reap (it gets no reply, and no
 waits on it). After a teardown that is not a reap, the reservation is freed when the
 Run's callbacks have ended.
 
+So recovery after a loss starts outside `on_lost`. A callback that calls `wake/2` or
+`start_run/3` for its own Run waits on itself: the request is deferred until the teardown
+frees the reservation, and the teardown waits for that callback to end; neither goes on
+(both calls have no timeout) until a reap stops the callback, after which the deferred
+request runs with no caller to answer. A callback instead hands the recovery off and
+returns: it sends the Run reference to an independent consumer (a process that it does not
+link to, for example one of the caller's own processes, which a reap or the teardown does
+not stop) and does not wait for it. The consumer's `wake/2` is deferred until the
+callback has ended and the reservation is freed, then runs as any wake (a predecessor
+check first, Recovery).
+
 ## AI model calls
 
 An AI binding descriptor has exactly `id` and `version` (the engine binding's identity,
@@ -310,7 +321,9 @@ model call); the binding's result is `elzoo.ai-text.result` version 1.
   (the engine's `{:error, :unavailable}` or an exit, at most 20 times, 200 ms times the
   attempt) sends them again. Only when the engine refuses the input before appending
   anything for its passed pause operand (`{:error, :pause_deadline_required}`) is a fresh
-  operand taken for the next try. The worker keeps the IDs that the engine acknowledged
+  operand taken, right before the next try is submitted (not when that try is scheduled),
+  and that try's frame and context are then fixed in turn. The worker keeps the IDs that
+  the engine acknowledged
   (`{:ok, _}`): a later delivery of the same outcome, and a retry that was already due,
   give no input at all (also after the ID has left the Unit's retention). A context with
   no future pause deadline is outside the engine's Need: the host reports it and submits
@@ -455,7 +468,9 @@ under `"wake:"` and the hex SHA-256 of the ETF of `{run_id, attempt_id, deadline
 current Attempt), with the context `%{run_id, attempt_id}` and, under
 `budget_rule: :pause`, a future `pause_deadline` from the spec's trusted context (with
 none the wake is reported and tried again a second later; when the engine refuses it for
-a pause operand that passed before it took the input, a fresh operand is taken). A wake
+a pause operand that passed before it took the input, a fresh operand is taken right
+before the wake is submitted again, so its pause window starts at that submission, not a
+second earlier; another refusal takes another). A wake
 that the engine did not take (refused, or with no answer) is never sent again by the
 input retry: only its timer sends a wake again, no sooner than a second later and after
 it read the committed deadline and the current Attempt again, so a wake is sent only for
@@ -534,7 +549,10 @@ cannot move it (the newer one stays the newest), grant nothing:
 An admission's loss counts only while its snapshot's renewal generation is the Run's
 (Runs).
 
-**The renewal starts half the TTL before the deadline**, once for each confirmed record,
+**The renewal starts half the TTL before the deadline** (at least 1 ms before it, so that
+the minimum TTL of 1 ms still leaves a moment before the deadline at which a renewal may
+start; whether it then completes in time depends on the Store), once for each confirmed
+record,
 through the live owner with `Elzoo.RunApprovalRelease.renew/2`, in a host task, so that a
 renewal that waits the whole 5,000 ms caller limit of `renew/2` still ends before it for a
 TTL of 10 s or more. A renewal that has not started yet moves earlier when a newer reading
@@ -704,8 +722,10 @@ clock measurement.
   and the same with a callback's `:DOWN` that the host takes after that result and before
   the task's exit (a deterministic mailbox ordering: a monitor entry of the Run's tenure
   put into the host's state by the test, not a reproduced field race);
-  callbacks stopped at reap and a callback that reaps its own Run; options and profile
-  refusals;
+  callbacks stopped at reap and a callback that reaps its own Run; after a seized lease, an
+  `on_lost` callback that calls `wake/2` for its own Run (it waits on its own teardown
+  until a reap stops it) and one whose caller's process wakes the Run (deferred until the
+  callback has ended, then answered); options and profile refusals;
   Unit identities that would name another Run's streams; a Registry exit stopping the
   host; the Registry names of a host without `name`; a Run's group leader gone after its
   reap and after a normal stop of its host; a killed host whose link ends the Run's worker
@@ -718,7 +738,10 @@ clock measurement.
   small one whose tool arguments reach 32 levels, each refused `too_large`, dispatched,
   with no actual (each with its estimate still reserved and nothing committed), and the
   same deep completion one level shallower settled completed with its actual; a sink
-  failure with no input and no settlement; an outcome kept across a failed route read; a
+  failure with no input and no settlement; an outcome that the engine did not take (a
+  failed Unit read), sent
+  again with its first context although the trusted context gives another pause deadline;
+  an outcome kept across a failed route read; a
   call held past `idle_ms`; a `:begin_attempt` in the middle of a Run; with an `idle_ms`
   of 300 ms and no warm-up, a first model call that waits for the catalog load, and a
   transcript read that holds the worker past `idle_ms` with a call in flight, each keeping
@@ -748,7 +771,9 @@ clock measurement.
   on PostgreSQL and, with one shared Lease backend, on Memory.
 - `test/elzoo/run_host_time_test.exs`: the deadline wakes (idle Run, both paused
   orderings, a continue that moves the timer, a wake refused for its passed pause
-  operand, a refused wake sent again only by its timer for the current Attempt); engine
+  operand and sent again with an operand sampled at that submission (a context whose
+  window is always short), a refused wake sent again only by its timer for the current
+  Attempt); engine
   reads that end by the engine's 60 s call limit (no wake until the deadline is read, no
   input after a `:begin_attempt` until its Attempt is read, a control and an input queued
   behind a cancel refused `:terminal` with no engine call, and an input, and separately a
@@ -757,7 +782,8 @@ clock measurement.
   waits a TTL before its sample, a caller whose reading is older than a confirmed
   renewal) and lease renewal (on PostgreSQL, a Run through several TTLs of 1 s with six
   different messages 500 ms apart, each applied, at least four committed renewals and four
-  host-confirmed generations, and the Run completed with no loss; a step that is not
+  host-confirmed generations, and the Run completed with no loss; the due moment of a
+  renewal (half the TTL, and at least 1 ms, before the deadline: scheduling only); a step that is not
   applied fails the test with the reply, the exits of the Run's processes, the callbacks,
   the host's lease state and the count of committed renewals, and no Store data; a seized
   lease, a renewal that commits but

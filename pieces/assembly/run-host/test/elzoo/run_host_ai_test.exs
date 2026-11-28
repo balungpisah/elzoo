@@ -173,6 +173,71 @@ defmodule Elzoo.RunHostAiTest do
       assert [%{outcome: "completed"}] = settlements(transcript(host, :pause, spec), "bot:m:1")
     end
 
+    test "under budget_rule :pause an outcome that the engine did not take is sent again with the context of its first submission, whatever the context gives now" do
+      env = postgres(harness: true)
+
+      stub =
+        stub(fn
+          "call a" -> answer("a")
+          "call b" -> {:block, answer("b")}
+        end)
+
+      {host, _} = host(env, notify())
+      {:ok, samples} = Agent.start_link(fn -> 0 end)
+
+      # Every sample gives another future pause deadline.
+      context = fn ->
+        n = Agent.get_and_update(samples, &{&1, &1 + 1})
+
+        %{
+          policy: policy(),
+          authority: [%{target: "document", field: "published", value: true}],
+          resource_names: ["document"],
+          pause_deadline: clock() + 600_000 + 1_000 * n
+        }
+      end
+
+      spec =
+        spec("kept", stub,
+          pattern: two_calls(),
+          retention: 1,
+          budget_rule: :pause,
+          context: context
+        )
+
+      trace([{RunEngine, :input, 4}])
+
+      assert :ok = RunHost.start_run(host, :kept, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(
+                 host,
+                 :kept,
+                 "start",
+                 start_input(),
+                 verified(spec, %{pause_deadline: clock() + 600_000})
+               )
+
+      assert_receive {:stub_entered, blocked}, 5_000
+      _a = engine_input(&ai_input?/1)
+      eventually(fn -> length(settlements(transcript(host, :kept, spec), "a")) == 1 end)
+
+      # The next Unit read fails: the outcome of b is not taken (nothing is known about it)
+      # and is sent again with its first context.
+      PostgresHarness.hook(env.stores[:unit_store], :inject, [:read, :unavailable])
+      send(blocked, :release)
+
+      first = engine_input(&ai_input?/1)
+      assert first.reply == {:error, :unavailable}
+      second = engine_input(&ai_input?/1)
+      assert second.id == first.id
+      assert second.reply == {:ok, :applied}
+      assert second.frame == first.frame
+      assert second.context == first.context
+      assert_receive {:terminal, :kept, :completed}, 5_000
+      assert context.().pause_deadline != first.context.pause_deadline
+    end
+
     test "acknowledged inputs: no second journal input after Unit dedup eviction, no submission by a retry after success" do
       env = postgres(harness: true)
 

@@ -554,6 +554,78 @@ defmodule Elzoo.RunHostTest do
       refute Process.alive?(reaper)
       assert :ok = RunHost.start_run(host, :after, spec("after", stub))
     end
+
+    test "a loss callback that hands the Run reference to an independent consumer: the consumer's wake waits until the callback has ended, then gets its disposition" do
+      env = postgres()
+      test = self()
+
+      # The callback hands the reference to the test (a process that the Run does not
+      # own), then goes on with work of its own until the test lets it end.
+      on_lost = fn ref, _reason ->
+        send(test, {:lost, ref, self()})
+        receive do: (:end -> :ok)
+      end
+
+      {host, specs} = host(env, on_lost: on_lost, lease_ttl_ms: 1_000)
+      spec = spec("handoff", stub([]))
+      remember(specs, :handoff, spec)
+
+      assert :ok = RunHost.start_run(host, :handoff, spec)
+
+      {:held, _} =
+        Lease.seize(env.lease, "run/" <> spec.unit, "operator", 60_000, :operator_takeover)
+
+      assert_receive {:lost, :handoff, callback}, 3_000
+
+      # The Run is being torn down and waits for its callback: the wake is deferred.
+      consumer = Task.async(fn -> RunHost.wake(host, [:handoff]) end)
+      eventually(fn -> match?(%{deferred: [_]}, run(host, :handoff)) end)
+      assert Task.yield(consumer, 300) == nil
+      assert Process.alive?(callback)
+
+      send(callback, :end)
+
+      assert [handoff: {:error, {:lease_refused, %{reason: :active}}}] =
+               Task.await(consumer, 5_000)
+
+      eventually(fn -> run(host, :handoff) == nil end)
+    end
+
+    test "a loss callback that calls wake/2 for its own Run waits on its own teardown until a reap stops it" do
+      env = postgres()
+      test = self()
+      {:ok, cell} = Agent.start_link(fn -> nil end)
+
+      on_lost = fn ref, _reason ->
+        send(test, {:lost, ref, self()})
+        send(test, {:callback_wake, RunHost.wake(Agent.get(cell, & &1), [ref])})
+      end
+
+      {host, specs} = host(env, on_lost: on_lost, lease_ttl_ms: 1_000)
+      Agent.update(cell, fn _ -> host end)
+      spec = spec("selfwait", stub([]))
+      remember(specs, :selfwait, spec)
+
+      assert :ok = RunHost.start_run(host, :selfwait, spec)
+
+      {:held, _} =
+        Lease.seize(env.lease, "run/" <> spec.unit, "operator", 60_000, :operator_takeover)
+
+      assert_receive {:lost, :selfwait, callback}, 3_000
+
+      # The wake is deferred until the teardown frees the reservation, and the teardown
+      # waits for the callback that made the wake: neither goes on.
+      eventually(fn -> match?(%{deferred: [_]}, run(host, :selfwait)) end)
+      refute_receive {:callback_wake, _}, 500
+      assert Process.alive?(callback)
+      assert %{deferred: [_]} = run(host, :selfwait)
+
+      # A reap stops the callback; the deferred wake then has no caller to answer.
+      assert :ok = RunHost.reap(host, :selfwait)
+      refute Process.alive?(callback)
+      eventually(fn -> run(host, :selfwait) == nil end)
+      refute_received {:callback_wake, _}
+    end
   end
 
   describe "options_and_profile" do

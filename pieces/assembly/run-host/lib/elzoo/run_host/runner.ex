@@ -829,7 +829,9 @@ defmodule Elzoo.RunHost.Runner do
   defp bounded(_s, class, dispatch, actual, payload), do: {class, dispatch, actual, payload}
 
   # Under budget_rule :pause the engine refuses an input without a future pause
-  # deadline: it comes from the spec's trusted context, sampled once per entry.
+  # deadline: it comes from the spec's trusted context, sampled once per entry, and
+  # sampled again only at the next submission after the engine refused the entry for a
+  # passed one (`resample`, submit/3).
   defp entry(s, frame, base) do
     case pause(s) do
       {:ok, operand} -> %{frame: frame, base: base, context: Map.merge(base, operand)}
@@ -853,6 +855,23 @@ defmodule Elzoo.RunHost.Runner do
     _, _ -> :error
   end
 
+  # An entry that the engine refused for its passed pause operand
+  # (`:pause_deadline_required`, refused before anything was appended) takes a fresh one
+  # right before it is submitted again, however late that is (a wake's timer, an outcome's
+  # retry); while no future one can be sampled it is not submitted. Any other entry keeps
+  # its frame and context exactly as first submitted.
+  defp submit(s, id, %{resample: true} = entry) do
+    case pause(s) do
+      {:ok, operand} ->
+        entry = Map.delete(entry, :resample)
+        submit(s, id, %{entry | context: Map.merge(entry.base, operand)})
+
+      :error ->
+        s = report(put_in(s.inputs[id], entry), "no future pause deadline for an input", id)
+        again(s, id)
+    end
+  end
+
   defp submit(s, id, entry) do
     s = put_in(s.inputs[id], entry)
 
@@ -872,15 +891,10 @@ defmodule Elzoo.RunHost.Runner do
             done: MapSet.put(s.done, id)
         })
 
-      # Refused before the engine appended anything: a fresh pause operand is taken.
+      # Refused before the engine appended anything: a fresh pause operand is taken at the
+      # next submission.
       {:error, :pause_deadline_required} ->
-        entry =
-          case pause(s) do
-            {:ok, operand} -> %{entry | context: Map.merge(entry.base, operand)}
-            :error -> entry
-          end
-
-        again(put_in(s.inputs[id], entry), id)
+        again(put_in(s.inputs[id], Map.put(entry, :resample, true)), id)
 
       # Nothing is known about the input: it is sent again with the same frame and context.
       reply when reply in [{:error, :unavailable}, :exit] ->
