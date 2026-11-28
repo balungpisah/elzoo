@@ -2297,30 +2297,33 @@ defmodule Elzoo.RunEngine do
     do: {:error, reason, s}
 
   defp flush_pending_local(%{pending_local: [{id, record} | rest]} = s) do
-    s = %{s | pending_local: rest}
-
     result =
       if protocol_version(s) == 2 do
         try do
           case find_input_fenced(s, id) do
             {:ok, ^record, pairing} ->
+              popped = %{s | pending_local: rest}
+
               if record.input["kind"] == "outside_event" and pairing in [:paired, :unpaired],
-                do: {:ok, s},
-                else: commit_fenced_input(s, id, record)
+                do: {:ok, popped},
+                else: commit_fenced_input(popped, id, record)
+
+            {:ok, _other, _pairing} ->
+              {:ok, %{s | pending_local: rest}}
 
             :absent ->
-              commit_local_work(s, id, record)
+              commit_local_work(%{s | pending_local: rest}, id, record)
 
-            _ ->
-              {:ok, s}
+            {:error, reason} ->
+              {:error, reason, s}
           end
         rescue
-          _ -> {:ok, s}
+          _ -> {:error, :source_unavailable, s}
         catch
-          _, _ -> {:ok, s}
+          _, _ -> {:error, :source_unavailable, s}
         end
       else
-        commit_local_work(s, id, record)
+        commit_local_work(%{s | pending_local: rest}, id, record)
       end
 
     case result do
@@ -5110,7 +5113,7 @@ defmodule Elzoo.RunEngine do
 
                 case result do
                   {:ok, acc} ->
-                    {:cont, {:ok, mark_released(acc, id, key)}}
+                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
 
                   other ->
                     {:halt, other}
@@ -5168,7 +5171,7 @@ defmodule Elzoo.RunEngine do
 
                 case result do
                   {:ok, acc} ->
-                    {:cont, {:ok, mark_released(acc, id, key)}}
+                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
 
                   error ->
                     {:halt, error}
@@ -5192,10 +5195,12 @@ defmodule Elzoo.RunEngine do
     end)
   end
 
-  defp mark_released(s, id, key) when id in ["startup", "replacement"],
-    do: %{s | released: MapSet.put(s.released, key)}
+  defp mark_released(%{recovering: recovering} = s, "replacement", %{kind: kind}, key)
+       when not is_nil(recovering) and
+              kind not in ["resource_open", "resource_use", "resource_close"],
+       do: %{s | released: MapSet.put(s.released, key)}
 
-  defp mark_released(s, _id, _key), do: s
+  defp mark_released(s, _id, _slot, _key), do: s
 
   # A :reconcile Resource slot that carried reconciliation :read_only while its
   # intent was inactive carries :active once the intent is active again, so the

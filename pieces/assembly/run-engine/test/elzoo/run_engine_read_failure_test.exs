@@ -16,12 +16,18 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
   def fail_next_scan({__MODULE__, %{control: control}}, fault, skip \\ 0),
     do: Agent.update(control, fn _ -> %{fault: fault, skip: skip} end)
 
+  def fail_all_scans({__MODULE__, %{control: control}}, fault),
+    do: Agent.update(control, fn _ -> %{fault: fault, persistent: true} end)
+
+  def clear_fault({__MODULE__, %{control: control}}), do: Agent.update(control, fn _ -> nil end)
+
   def armed?({__MODULE__, %{control: control}}), do: Agent.get(control, & &1) != nil
 
   def read({__MODULE__, %{control: control}} = adapter, stream, from, limit) do
     fault =
       if from == 1 and limit == 1_000 do
         Agent.get_and_update(control, fn
+          %{persistent: true, fault: fault} = armed -> {fault, armed}
           %{skip: 0, fault: fault} -> {fault, nil}
           %{skip: skip} = armed -> {nil, %{armed | skip: skip - 1}}
           nil -> {nil, nil}
@@ -714,8 +720,10 @@ defmodule Elzoo.RunEngineReadFailureTest do
         local_id = stable_id("local:", {1, "run", {2, 0}})
 
         if arrive_while_fault_persists do
+          task_ref = Process.monitor(task)
           send(task, :finish)
-          _ = view(engine)
+          assert_receive {:DOWN, ^task_ref, :process, ^task, :normal}, 5_000
+          wait_for_buffered_local(engine, local_id)
           assert view(engine).reconciliation == nil
           assert view(engine).slots[{2, 0}].phase == :running
           refute local_id in input_ids(c)
@@ -796,6 +804,290 @@ defmodule Elzoo.RunEngineReadFailureTest do
       {_, engine2, _store2} = conflict(&earlier_view/2, :unavailable)
       assert {:error, :unavailable} = RunEngine.input(engine2, "wake-halt", wake(), verified())
       assert %{reconciliation: :unavailable} = view(engine2)
+    end
+
+    test "buffered local_work result is preserved when flush_pending_local hits a one-shot journal read failure after recovery drain" do
+      unless Process.whereis(:run_engine_observer) == self(),
+        do: Process.register(self(), :run_engine_observer)
+
+      parent = self()
+      payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+      head_fault = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+      script = [
+        request_v2([action("open", "resource_open", payload)]),
+        request_v2([action("slow", "local_work"), action("w2", "wait_event")])
+      ]
+
+      c =
+        fixture(
+          protocol_version: 2,
+          pattern: {TestPattern, :scripted, %{name: "root", script: script}}
+        )
+
+      store = ReadFaultStore.new(c.store)
+
+      source = %{
+        id: "events",
+        version: 1,
+        head: fn _ ->
+          case Agent.get_and_update(head_fault, fn
+                 :arm_flush_unavailable -> {:arm_flush_unavailable, :ok}
+                 other -> {other, other}
+               end) do
+            :ok ->
+              {:ok, %{revision: 0, low_water: 0}}
+
+            :arm_flush_unavailable ->
+              ReadFaultStore.fail_all_scans(store, :unavailable)
+              {:ok, %{revision: 0, low_water: 0}}
+
+            :fail ->
+              {:error, :unavailable}
+          end
+        end,
+        read: fn _, _ -> {:error, :not_found} end
+      }
+
+      {owner, bindings} = resource(c)
+
+      bindings =
+        Map.update!(
+          bindings,
+          "local_work",
+          &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+        )
+
+      engine =
+        start(c,
+          store: store,
+          event_source: source,
+          resources: %{"document" => owner},
+          bindings: bindings
+        )
+
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+      assert_receive {:effect_started, opening, _}, 5_000
+
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "opened",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      Agent.update(head_fault, fn _ -> :fail end)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
+
+      assert_receive {:local_started, task}, 5_000
+      local_id = stable_id("local:", {1, "run", {2, 0}})
+
+      task_ref = Process.monitor(task)
+      send(task, :finish)
+      assert_receive {:DOWN, ^task_ref, :process, ^task, :normal}, 5_000
+      wait_for_buffered_local(engine, local_id)
+
+      # Recovery drain succeeds (activating w2), then source.head arms a one-shot read
+      # failure that hits flush_pending_local's find_input_fenced lookup.
+      Agent.update(head_fault, fn _ -> :arm_flush_unavailable end)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "next-1", Map.put(wake(), "version", 2), verified())
+
+      assert ReadFaultStore.armed?(store)
+      refute "next-1" in input_ids(c)
+      refute local_id in input_ids(c)
+      assert [_] = event_activations(c)
+      assert view(engine).reconciliation == nil
+      assert view(engine).slots[{2, 0}].phase == :running
+      assert Enum.any?(:sys.get_state(engine).pending_local, fn {id, _} -> id == local_id end)
+
+      ReadFaultStore.clear_fault(store)
+
+      assert {:ok, :applied} =
+               RunEngine.input(engine, "next-1", Map.put(wake(), "version", 2), verified())
+
+      assert view(engine).slots[{2, 0}].phase == :settled
+      assert view(engine).slots[{2, 0}].outcome == "completed"
+      assert local_id in input_ids(c)
+      assert "next-1" in input_ids(c)
+      assert input_sequence(c, local_id) < input_sequence(c, "next-1")
+      send(opening, {:result, %{}})
+    end
+
+    test "unfinished_replacement_recovery with an approved queued resource_use behind an active predecessor dispatches the queued use once the predecessor completes" do
+      unless Process.whereis(:run_engine_observer) == self(),
+        do: Process.register(self(), :run_engine_observer)
+
+      open_payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+      use_payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{"step" => 2}}
+      queued_payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{"step" => 3}}
+      open_act = action("open", "resource_open", open_payload)
+      using_act = action("using", "resource_use", use_payload)
+      queued_act = action("queued", "resource_use", queued_payload)
+      wait_act = action("w2", "wait_event")
+      head_fault = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+      source = %{
+        id: "events",
+        version: 1,
+        head: fn _ ->
+          case Agent.get(head_fault, & &1) do
+            :ok -> {:ok, %{revision: 0, low_water: 0}}
+            :fail -> {:error, :unavailable}
+          end
+        end,
+        read: fn _, _ -> {:error, :not_found} end
+      }
+
+      c =
+        fixture(
+          protocol_version: 2,
+          event_source: source,
+          pattern:
+            {TestPattern, :step,
+             %{
+               requests: [
+                 request_v2([open_act]),
+                 request_v2([using_act, queued_act, wait_act])
+               ]
+             }}
+        )
+
+      require_approval(c)
+      {owner, bindings} = resource(c)
+      bindings = Map.update!(bindings, "wait_event", &%{&1 | effect_class: "publish"})
+      engine = start(c, resources: %{"document" => owner}, bindings: bindings)
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+
+      {:ok, run} = Run.status(c.run, "run")
+      open_req = Enum.find(run.approvals, &(elem(&1.request_key, 1) == "open")).request_key
+
+      assert {:ok, :applied} =
+               RunEngine.control(
+                 engine,
+                 "consent-open",
+                 %{
+                   kind: :approval_evidence,
+                   request_key: open_req,
+                   evidence: Map.put(consent(open_req), :evidence_id, "consent-open")
+                 },
+                 verified()
+               )
+
+      assert_receive {:effect_started, opening, _}, 5_000
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "opened",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      assert {:ok, :applied} =
+               RunEngine.input(engine, "opened", Map.put(wake(), "version", 2), verified())
+
+      {:ok, run2} = Run.status(c.run, "run")
+      using_req = Enum.find(run2.approvals, &(elem(&1.request_key, 1) == "using")).request_key
+      queued_req = Enum.find(run2.approvals, &(elem(&1.request_key, 1) == "queued")).request_key
+      w2_req = Enum.find(run2.approvals, &(elem(&1.request_key, 1) == "w2")).request_key
+
+      assert {:ok, :applied} =
+               RunEngine.control(
+                 engine,
+                 "consent-using",
+                 %{
+                   kind: :approval_evidence,
+                   request_key: using_req,
+                   evidence: Map.put(consent(using_req), :evidence_id, "consent-using")
+                 },
+                 verified()
+               )
+
+      assert_receive {:effect_started, using, _}, 5_000
+
+      assert {:ok, :applied} =
+               RunEngine.control(
+                 engine,
+                 "consent-queued",
+                 %{
+                   kind: :approval_evidence,
+                   request_key: queued_req,
+                   evidence: Map.put(consent(queued_req), :evidence_id, "consent-queued")
+                 },
+                 verified()
+               )
+
+      refute_receive {:effect_started, _, _}
+      assert view(engine).slots[{2, 1}].phase == :running
+
+      Agent.update(head_fault, fn _ -> :fail end)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.control(
+                 engine,
+                 "consent-w2",
+                 %{
+                   kind: :approval_evidence,
+                   request_key: w2_req,
+                   evidence: Map.put(consent(w2_req), :evidence_id, "consent-w2")
+                 },
+                 verified()
+               )
+
+      # Stop Unit so the next call runs replacement recovery and hits :drain failure while
+      # "queued" is approved and queued behind "using".
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
+
+      assert view(engine).reconciliation == nil
+
+      # Complete predecessor "using" on RunResource while recovery is unfinished, then heal source.
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "used",
+                 at_ms: 2_001,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "using"],
+                    {:completed, %{}}}
+               })
+
+      Agent.update(head_fault, fn _ -> :ok end)
+
+      assert {:ok, :applied} =
+               RunEngine.input(engine, "after-used", Map.put(wake(), "version", 2), verified())
+
+      assert_receive {:effect_started, queued, %{arguments: args}}, 5_000
+      assert Jason.decode!(args)["data"]["step"] == 3
+      refute_receive {:effect_started, _, _}
+
+      send(opening, {:result, %{}})
+      send(using, {:result, %{}})
+      send(queued, {:result, %{}})
+    end
+  end
+
+  defp wait_for_buffered_local(engine, local_id, left \\ 200)
+
+  defp wait_for_buffered_local(_engine, local_id, 0),
+    do: flunk("local_work #{local_id} was not buffered")
+
+  defp wait_for_buffered_local(engine, local_id, left) do
+    if Enum.any?(:sys.get_state(engine).pending_local, fn {id, _} -> id == local_id end) do
+      :ok
+    else
+      Process.sleep(5)
+      wait_for_buffered_local(engine, local_id, left - 1)
     end
   end
 
