@@ -2794,7 +2794,18 @@ fail). Listed finite scenarios, not a proof.
   the live replacement; a `local_work` outcome arriving while recovery is still
   unfinished is held and delivered by its actual outcome once recovery finishes.
   Same-Unit non-halting failures keep the returned state (`sync_run/1` views
-  stay visible in `status/1`), and halts stay in `status/1`. No stored format or
+  stay visible in `status/1`), and halts stay in `status/1`. What breaks: after
+  a replacement recovery fails without a halt, the next `input/4`, `control/4`,
+  or outside event no longer commits its own input first; it returns the
+  recovery's error again (for example `{:error, :source_unavailable}` or
+  `{:error, :pause_deadline_required}`) until the fault clears, where it used to
+  proceed with the recovery unfinished (and `accept_local_work_input/3` /
+  `with_current_unit/2` no longer restore the stopped pre-call Unit PID). How
+  to move: no host action; the failed call wrote no record for its ID, so the
+  caller sends the same ID again later, and the engine finishes the recovery
+  before it takes the input. A `local_work` outcome that arrives meanwhile is
+  kept, not dropped, and delivered once recovery finishes. After a halt the
+  reply is unchanged and `status/1` shows the halt. No stored format or
   fingerprint changes; recorded journals replay as recorded.
 - ELZ-433 (2026-11-27): breaking. A journal lookup of the engine that cannot read
   the whole history (an unavailable or malformed read, a pruned history, or a page
