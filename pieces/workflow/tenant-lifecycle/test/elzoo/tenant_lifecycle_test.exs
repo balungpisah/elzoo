@@ -660,7 +660,9 @@ defmodule Elzoo.TenantLifecycleTest do
   # ------------------------------------------------------------ 3. composition
 
   @hash :binary.copy(<<7>>, 32)
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
+  # The trusted CheckedCommand clock (Unix ms) and issuance time of every command.
+  @clock 100
   @tl_port %{
     "id" => "tenant-lifecycle",
     "direction" => "input",
@@ -701,8 +703,11 @@ defmodule Elzoo.TenantLifecycleTest do
   defp fold do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations: ["notify"],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -809,10 +814,12 @@ defmodule Elzoo.TenantLifecycleTest do
       policy: policy("tenant_lifecycle", Keyword.get(opts, :verdict, :allow)),
       own: own,
       parent: :none,
-      facts: data
+      facts: data,
+      now: @clock
     }
 
-    {tl_handle(store, read), context, request}
+    # The preparer gets the four-field request; execute/3 also takes its issuance.
+    {tl_handle(store, read), context, Map.put(request, :issued_at_ms, @clock)}
   end
 
   defp run(store, operation_id, payload, data, opts \\ []),
@@ -832,10 +839,12 @@ defmodule Elzoo.TenantLifecycleTest do
       policy: policy("kill_switch", :allow),
       own: own,
       parent: :none,
-      facts: data
+      facts: data,
+      now: @clock
     }
 
-    assert {:completed, _} = CheckedCommand.execute(ks, context, request)
+    assert {:completed, _} =
+             CheckedCommand.execute(ks, context, Map.put(request, :issued_at_ms, @clock))
   end
 
   defp active_store do

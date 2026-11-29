@@ -4,23 +4,66 @@ defmodule Elzoo.CheckedCommand.Codec do
   @record_tag :checked_command_record
   @request_tag :checked_command_request
   @mutation_tag :checked_command_mutation
+  @marker_tag :checked_command_maintenance
+  @checkpoint_tag :checked_command_checkpoint
   @stream_prefix "cc1:"
   @max_request_bytes 65_536
   @max_record_bytes 1_048_576
+
+  @doc "The checkpoint fold version of this Piece (Store key and model tag)."
+  def checkpoint_version, do: 2
 
   def stream(tenant) when is_binary(tenant) do
     encoded = :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic])
     @stream_prefix <> Base.url_encode64(encoded, padding: false)
   end
 
-  def canonical_request(tenant, actor, operation_id, descriptor, resource, revision, payload, facts) do
-    bytes =
-      :erlang.term_to_binary(
-        {@request_tag, 1, tenant, actor, operation_id, descriptor, resource, revision, payload,
-         facts},
-        [:deterministic]
-      )
+  @doc "Version 1 canonical request bytes (no issuance)."
+  def canonical_request(
+        tenant,
+        actor,
+        operation_id,
+        descriptor,
+        resource,
+        revision,
+        payload,
+        facts
+      ),
+      do:
+        canonical_request(
+          tenant,
+          actor,
+          operation_id,
+          descriptor,
+          resource,
+          revision,
+          payload,
+          facts,
+          nil
+        )
 
+  @doc "Canonical request bytes: version 1 without issuance, version 2 with it."
+  def canonical_request(
+        tenant,
+        actor,
+        operation_id,
+        descriptor,
+        resource,
+        revision,
+        payload,
+        facts,
+        issued_at_ms
+      ) do
+    term =
+      if issued_at_ms == nil,
+        do:
+          {@request_tag, 1, tenant, actor, operation_id, descriptor, resource, revision, payload,
+           facts},
+        else:
+          {@request_tag, 2, tenant, actor, operation_id, descriptor, resource, revision, payload,
+           facts, issued_at_ms}
+
+    bytes = :erlang.term_to_binary(term, [:deterministic])
     if byte_size(bytes) <= @max_request_bytes, do: {:ok, bytes}, else: {:error, :too_large}
   rescue
     _ -> {:error, :invalid}
@@ -35,12 +78,14 @@ defmodule Elzoo.CheckedCommand.Codec do
     _ -> nil
   end
 
+  @doc "Encode a schema version 2 command record (every new command row)."
   def encode_record(record) when is_map(record) do
     tuple =
-      {@record_tag, 1, record.identity, record.descriptor, record.canonical,
+      {@record_tag, 2, record.identity, record.descriptor, record.canonical,
        record.canonical_digest, record.resource, record.expected_revision, record.payload,
        record.portable_payload, record.facts, record.prepared, record.mutation_binding,
-       record.decision, record.outcome, record.delta, record.approval_events}
+       record.decision, record.outcome, record.delta, record.approval_events, record.issued_at_ms,
+       record.watermark, record.window, record.outbox}
 
     bytes = :erlang.term_to_binary(tuple, [:deterministic])
     if byte_size(bytes) <= @max_record_bytes, do: {:ok, bytes}, else: {:error, :too_large}
@@ -48,10 +93,190 @@ defmodule Elzoo.CheckedCommand.Codec do
     _ -> {:error, :invalid}
   end
 
-  def decode_record(bytes) when is_binary(bytes) and byte_size(bytes) in 3..@max_record_bytes do
-    case bytes do
-      <<131, 104, _::binary>> -> decode_record_term(bytes)
+  @doc """
+  Decode a command record of schema version 1 or 2. Version 1 records read
+  with `issued_at_ms`, `watermark`, `window` and `outbox` set to nil.
+  """
+  def decode_record(bytes) do
+    case decode_term(bytes, @max_record_bytes) do
+      {:ok,
+       {@record_tag, 1, identity, descriptor, canonical, canonical_digest, resource,
+        expected_revision, payload, portable_payload, facts, prepared, binding, decision, outcome,
+        delta, approval_events}} ->
+        {:ok,
+         record(
+           1,
+           [
+             identity,
+             descriptor,
+             canonical,
+             canonical_digest,
+             resource,
+             expected_revision,
+             payload,
+             portable_payload,
+             facts,
+             prepared,
+             binding,
+             decision,
+             outcome,
+             delta,
+             approval_events
+           ],
+           [nil, nil, nil, nil]
+         )}
+
+      {:ok,
+       {@record_tag, 2, identity, descriptor, canonical, canonical_digest, resource,
+        expected_revision, payload, portable_payload, facts, prepared, binding, decision, outcome,
+        delta, approval_events, issued_at_ms, watermark, window, outbox}} ->
+        {:ok,
+         record(
+           2,
+           [
+             identity,
+             descriptor,
+             canonical,
+             canonical_digest,
+             resource,
+             expected_revision,
+             payload,
+             portable_payload,
+             facts,
+             prepared,
+             binding,
+             decision,
+             outcome,
+             delta,
+             approval_events
+           ],
+           [issued_at_ms, watermark, window, outbox]
+         )}
+
+      _ ->
+        {:error, :invalid}
+    end
+  end
+
+  defp record(version, common, [issued_at_ms, watermark, window, outbox]) do
+    [
+      identity,
+      descriptor,
+      canonical,
+      canonical_digest,
+      resource,
+      expected_revision,
+      payload,
+      portable_payload,
+      facts,
+      prepared,
+      binding,
+      decision,
+      outcome,
+      delta,
+      approval_events
+    ] = common
+
+    %{
+      version: version,
+      identity: identity,
+      descriptor: descriptor,
+      canonical: canonical,
+      canonical_digest: canonical_digest,
+      resource: resource,
+      expected_revision: expected_revision,
+      payload: payload,
+      portable_payload: portable_payload,
+      facts: facts,
+      prepared: prepared,
+      mutation_binding: binding,
+      decision: decision,
+      outcome: outcome,
+      delta: delta,
+      approval_events: approval_events,
+      issued_at_ms: issued_at_ms,
+      watermark: watermark,
+      window: window,
+      outbox: outbox
+    }
+  end
+
+  @doc "Maintenance marker (row kind `checked_command_maintenance`, version 1)."
+  def encode_marker(watermark),
+    do: :erlang.term_to_binary({@marker_tag, 1, watermark}, [:deterministic])
+
+  def decode_marker(bytes) do
+    case decode_term(bytes, 256) do
+      {:ok, {@marker_tag, 1, watermark}} -> {:ok, watermark}
       _ -> {:error, :invalid}
+    end
+  end
+
+  @doc "Deterministic checkpoint model bytes."
+  def encode_model(tenant, removal, watermark, window, resources, receipts, approval) do
+    :erlang.term_to_binary(
+      {@checkpoint_tag, checkpoint_version(), tenant, removal, watermark, window, resources,
+       receipts, approval},
+      [:deterministic]
+    )
+  end
+
+  def decode_model(bytes) do
+    version = checkpoint_version()
+
+    case decode_term(bytes, :infinity) do
+      {:ok,
+       {@checkpoint_tag, ^version, tenant, removal, watermark, window, resources, receipts,
+        approval}} ->
+        {:ok,
+         %{
+           tenant: tenant,
+           removal: removal,
+           watermark: watermark,
+           window: window,
+           resources: resources,
+           receipts: receipts,
+           approval: approval
+         }}
+
+      _ ->
+        {:error, :invalid}
+    end
+  end
+
+  # Safe decode of one canonical deterministic term: preload persisted atom
+  # vocabularies (Approval/Authorization/Cure modules), forbid arbitrary new
+  # atoms, and require exact deterministic round-trip bytes.
+  @vocabulary_modules [
+    Elzoo.Approval,
+    Elzoo.Approval.State,
+    :"Cure.Elzoo.Approval",
+    Elzoo.Authorization,
+    :"Cure.Elzoo.Authorization",
+    Elzoo.PayloadSchema,
+    Elzoo.PatternStep,
+    Elzoo.CheckedCommand.Values,
+    Elzoo.CheckedCommand.Projection
+  ]
+
+  defp ensure_vocabularies_loaded do
+    Enum.each(@vocabulary_modules, &Code.ensure_loaded/1)
+  end
+
+  defp decode_term(bytes, max)
+       when is_binary(bytes) and byte_size(bytes) >= 3 and
+              (max == :infinity or byte_size(bytes) <= max) do
+    case bytes do
+      <<131, tag, _::binary>> when tag in [104, 105] ->
+        ensure_vocabularies_loaded()
+        term = :erlang.binary_to_term(bytes, [:safe])
+
+        if :erlang.term_to_binary(term, [:deterministic]) == bytes,
+          do: {:ok, term},
+          else: {:error, :invalid}
+
+      _ ->
+        {:error, :invalid}
     end
   rescue
     _ -> {:error, :invalid}
@@ -59,38 +284,5 @@ defmodule Elzoo.CheckedCommand.Codec do
     _, _ -> {:error, :invalid}
   end
 
-  def decode_record(_), do: {:error, :invalid}
-
-  defp decode_record_term(bytes) do
-    case :erlang.binary_to_term(bytes, [:safe]) do
-      {@record_tag, 1, identity, descriptor, canonical, canonical_digest, resource,
-       expected_revision, payload, portable_payload, facts, prepared, binding, decision, outcome,
-       delta, approval_events} = term ->
-        if :erlang.term_to_binary(term, [:deterministic]) == bytes do
-          {:ok,
-           %{
-             identity: identity,
-             descriptor: descriptor,
-             canonical: canonical,
-             canonical_digest: canonical_digest,
-             resource: resource,
-             expected_revision: expected_revision,
-             payload: payload,
-             portable_payload: portable_payload,
-             facts: facts,
-             prepared: prepared,
-             mutation_binding: binding,
-             decision: decision,
-             outcome: outcome,
-             delta: delta,
-             approval_events: approval_events
-           }}
-        else
-          {:error, :invalid}
-        end
-
-      _ ->
-        {:error, :invalid}
-    end
-  end
+  defp decode_term(_, _), do: {:error, :invalid}
 end

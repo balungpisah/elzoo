@@ -43,11 +43,14 @@ defmodule Elzoo.CheckedCommandExample do
         Postgres.store(Elzoo.CheckedCommandExample.Repo,
           prefix: prefix,
           fold: %{
-            kinds: %{"checked_command" => :state_bearing},
-            versions: [1],
+            kinds: %{
+              "checked_command" => :state_bearing,
+              "checked_command_maintenance" => :state_bearing
+            },
+            versions: [1, 2],
             destinations: ["trigger-binding-notifications"]
           },
-          limits: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+          limits: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
         )
 
       port = %{
@@ -113,9 +116,13 @@ defmodule Elzoo.CheckedCommandExample do
         },
         own: own,
         parent: :none,
-        facts: {:record, [{"source", {:text, source}}]}
+        facts: {:record, [{"source", {:text, source}}]},
+        # The host's trusted clock, Unix ms.
+        now: 1_000
       }
 
+      # The trusted boundary that assigned the operation ID assigned its issue
+      # time once; a retry repeats both.
       request = %{
         operation_id: "install-trigger-example",
         resource: resource,
@@ -124,7 +131,8 @@ defmodule Elzoo.CheckedCommandExample do
           "tenant" => "payload-tenant-is-not-trusted",
           "source" => "payload-source-is-not-trusted",
           "declaration" => declaration
-        }
+        },
+        issued_at_ms: 1_000
       }
 
       {:completed, %{revision: 1}} = CheckedCommand.execute(handle, context, request)
@@ -156,7 +164,8 @@ defmodule Elzoo.CheckedCommandExample do
         operation_id: "update-trigger-example",
         resource: resource,
         expected_revision: 1,
-        payload: Map.put(request.payload, "declaration", updated_declaration)
+        payload: Map.put(request.payload, "declaration", updated_declaration),
+        issued_at_ms: 1_000
       }
 
       {:completed, %{revision: 2}} = CheckedCommand.execute(handle, update_context, update_request)
@@ -254,7 +263,8 @@ defmodule Elzoo.CheckedCommandExample do
         operation_id: "approve-trigger-example",
         resource: resource,
         expected_revision: 2,
-        payload: Map.put(request.payload, "declaration", approval_declaration)
+        payload: Map.put(request.payload, "declaration", approval_declaration),
+        issued_at_ms: 1_000
       }
 
       {:approval_pending, %{key: key}} = CheckedCommand.execute(handle, ask_context, ask_request)

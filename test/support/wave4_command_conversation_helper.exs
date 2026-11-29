@@ -25,7 +25,7 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
     "schema_id" => "conversation-command/v1",
     "schema_version" => 1
   }
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 33_554_432}
 
   def resource, do: @resource
   def tenant, do: @tenant
@@ -178,10 +178,13 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
       initial: %{},
       kinds:
         Map.merge(
-          %{"checked_command" => :state_bearing},
+          %{
+            "checked_command" => :state_bearing,
+            "checked_command_maintenance" => :state_bearing
+          },
           Map.new(Conversation.Record.kinds(), &{&1, :non_state_bearing})
         ),
-      versions: [1],
+      versions: [1, 2],
       destinations: ["conversation-notify"],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -215,7 +218,9 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
       prepare: &Intents.prepare/3,
       gate: %{call: gate},
       approval: %{verifiers: ["command-reviewer"], max_age: 3_600_000},
-      outbox: "conversation-notify"
+      outbox: "conversation-notify",
+      window_ms: 9_223_372_036_854_775_807,
+      max_skew_ms: Keyword.get(opts, :max_skew_ms, 60_000)
     }
     |> Map.merge(Keyword.get(opts, :descriptor, %{}))
   end
@@ -230,7 +235,7 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
     {:record, Enum.sort_by(data, &elem(&1, 0))}
   end
 
-  def request(operation_id, revision, message_id, text \\ nil) do
+  def request(operation_id, revision, message_id, text \\ nil, issued_at_ms \\ 0) do
     payload =
       if is_nil(text),
         do: %{"message_id" => message_id},
@@ -240,7 +245,8 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
       operation_id: operation_id,
       resource: @resource,
       expected_revision: revision,
-      payload: payload
+      payload: payload,
+      issued_at_ms: issued_at_ms
     }
   end
 
@@ -259,7 +265,8 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
         policy: policy(Keyword.get(opts, :verdict, :allow)),
         own: writes,
         parent: Keyword.get(opts, :parent, :none),
-        facts: facts
+        facts: facts,
+        now: Keyword.get(opts, :now, 0)
       }
     end)
   end

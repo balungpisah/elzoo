@@ -68,7 +68,7 @@ defmodule Elzoo.Wave6.CountHelper do
   @unit "output_tokens"
   @call_estimate 20_000
   @nested_estimate 25_000
-  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
+  @limits %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
   @units [:input_uncached_tokens, :output_tokens]
 
   def now, do: @now
@@ -357,8 +357,11 @@ defmodule Elzoo.Wave6.CountHelper do
   defp command_fold do
     %{
       initial: %{},
-      kinds: %{"checked_command" => :state_bearing},
-      versions: [1],
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
       destinations: ["journal-credits", "spend-alerts"],
       reduce: fn model, _sequence, _kind, _payload -> model end
     }
@@ -1215,10 +1218,12 @@ defmodule Elzoo.Wave6.CountHelper do
       policy: policy(descriptor.effect_class, Keyword.get(opts, :verdict, :allow)),
       own: own,
       parent: :none,
-      facts: {:record, []}
+      facts: {:record, []},
+      now: @now
     }
 
-    CheckedCommand.execute(handle, context, request)
+    # The preparer gets the four-field request; execute/3 also takes its issuance.
+    CheckedCommand.execute(handle, context, Map.put(request, :issued_at_ms, @now))
   end
 
   def resource(fx, descriptor, tenant, actor, id) do

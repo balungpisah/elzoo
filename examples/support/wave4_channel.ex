@@ -13,6 +13,52 @@ defmodule Elzoo.Wave4ChannelExample do
   `state/conversation` stream-name segments (1–64 bytes of `[A-Za-z0-9._-]`,
   never `.` or `..`); the earlier 128-byte allowance for `conversation_id` is
   gone.
+
+  ## Version 2 CheckedCommand contract and no-retention Need
+
+  Every command on the tenant stream uses CheckedCommand schema version 2 with
+  `window_ms: 9_223_372_036_854_775_807` (`2^63 - 1`), one uniform
+  `max_skew_ms` on every descriptor, `issued_at_ms: 0` on every first and
+  replayed request, and `now` from the channel's trusted `clock`.
+
+  **No-retention Need:** No participant calls `CheckedCommand.maintain/3` on
+  the channel's tenant command stream, and no other Store user retains it. The
+  channel's `ReplySource` reads the tenant stream as an unpruned event source
+  (`low_water == 0`) with contiguous command rows (`1..head`); because
+  `window_ms` is `2^63 - 1` and `issued_at_ms` is `0`, no receipt expires at a
+  real clock and automatic checkpoint cycles write no maintenance marker.
+
+  **Headroom and checkpoint budget (`max_checkpoint_bytes: 33_554_432`):**
+  Preflights gate fresh primary admission at head `1,017` (reply profile) or
+  `1,021` (immediate profile), primary release at `1,018` (`primary_release_capacity`),
+  reply admission at `1,020`, reply release at `1,021`, and reply answer at
+  `1,023`. Sequential head bounds:
+  - Reply profile reaches head `1,024` in the named `capacity_headroom` test
+    (`answer_projection_head?` caps the answer at `0..1023`, and
+    `record_reply_custody` only runs on terminal replies without a reply
+    association); maximality is by source reading.
+  - Immediate profile reaches head `1,025` in the named `capacity_headroom`
+    test (from head `1,021`: primary ASK at `1,022`, primary release at `1,023`,
+    association at `1,024`, answer at `1,025`, since immediate `release_plan`
+    and `answer_command` do not re-check the reply profile's `1,023` answer
+    cap); maximality is by source reading.
+
+  Each `CommandBindings` schema permits only `message_id` (`1..128` bytes per
+  `Conversation.Record.intent/2`) and `text` (`1..4,096` bytes per
+  `Authorization` / `Record`), and `Intents.prepare/3` writes only the 32-byte
+  `"wave4_intent"` digest plus the bounded `"wave4_reply"` custody map, with
+  responses bounded below `8,192` bytes. On the named worst-case Memory
+  fixture of `1,025` maximal pending ASK rows (`128`-byte `message_id`,
+  `4,096`-byte `text`, `Approval` request lines, Store framing) built through
+  `CommandBindings` and `CheckedCommand` in `Elzoo.Wave4ChannelTest`, the
+  Store-counted checkpoint at head `1,025` measures `29,246,654` bytes
+  (`4,307,778` bytes below `33_554_432`). At most `341` completed rounds fit
+  before head `1,025` (`3` rows per round; completed receipts hold digests
+  without full request payloads and are smaller than pending ASKs). Setting
+  the channel command Store's `max_checkpoint_bytes` to `33_554_432` (above
+  the Piece minimum `2,097,152`) is a Wave 4 sizing choice for this profile
+  and does not narrow `Elzoo.CheckedCommand`'s shared-stream capacity
+  guarantee.
   """
   use GenServer
 
@@ -7093,13 +7139,16 @@ defmodule Elzoo.Wave4ChannelExample do
           _ -> []
         end
 
+      now = state.clock.()
+
       base = %{
         tenant: state.profile.tenant,
         actor: state.profile.actor,
-        policy: state.policy.(mode, event, state.clock.()),
+        policy: state.policy.(mode, event, now),
         own: writes,
         parent: :none,
-        facts: facts
+        facts: facts,
+        now: now
       }
 
       {:ok, Map.merge(base, state.authority.(mode, event, request, facts))}
@@ -8072,7 +8121,8 @@ defmodule Elzoo.Wave4ChannelExample do
       operation_id: operation_id,
       resource: event.conversation_id,
       expected_revision: event.expected_revision,
-      payload: payload
+      payload: payload,
+      issued_at_ms: 0
     }
 
   defp command_request(_profile, resource, revision, operation_id, payload),
@@ -8080,7 +8130,8 @@ defmodule Elzoo.Wave4ChannelExample do
       operation_id: operation_id,
       resource: resource,
       expected_revision: revision,
-      payload: payload
+      payload: payload,
+      issued_at_ms: 0
     }
 
   defp input_facts,
@@ -9683,12 +9734,17 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
   @destination "wave4-channel-input"
   @reply_destination "wave4-channel-reply"
   @delivery_destination "wave4-channel-delivery"
+  @window_ms 9_223_372_036_854_775_807
+  @default_max_skew_ms 60_000
+  @default_checkpoint_rows 64
 
   def destination, do: @destination
   def reply_destination, do: @reply_destination
   def delivery_destination, do: @delivery_destination
 
-  def build(store, gates) when is_map(gates) do
+  def build(store, gates, options \\ [])
+
+  def build(store, gates, options) when is_map(gates) and is_list(options) do
     with input_gate when is_function(input_gate, 2) <- Map.get(gates, :input),
          association_gate when is_function(association_gate, 2) <- Map.get(gates, :association),
          answer_gate when is_function(answer_gate, 2) <- Map.get(gates, :answer),
@@ -9698,7 +9754,7 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
          {:ok, input} <-
            CheckedCommand.new(
              store,
-             descriptor("wave4/input", input_schema, @destination, input_gate)
+             descriptor("wave4/input", input_schema, @destination, input_gate, options)
            ),
          {:ok, association} <-
            CheckedCommand.new(
@@ -9707,13 +9763,14 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
                "wave4/association",
                association_schema,
                @delivery_destination,
-               association_gate
+               association_gate,
+               options
              )
            ),
          {:ok, answer} <-
            CheckedCommand.new(
              store,
-             descriptor("wave4/answer", answer_schema, @delivery_destination, answer_gate)
+             descriptor("wave4/answer", answer_schema, @delivery_destination, answer_gate, options)
            ) do
       {:ok, %{input: input, association: association, answer: answer}}
     else
@@ -9721,9 +9778,11 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
     end
   end
 
-  def build(_, _), do: {:error, :commands}
+  def build(_, _, _), do: {:error, :commands}
 
-  def build_reply(store, gates) when is_map(gates) do
+  def build_reply(store, gates, options \\ [])
+
+  def build_reply(store, gates, options) when is_map(gates) and is_list(options) do
     with input_gate when is_function(input_gate, 2) <- Map.get(gates, :input),
          reply_gate when is_function(reply_gate, 2) <- Map.get(gates, :reply),
          {:ok, input_schema} <- command_schema("wave4/channel-input", ["message_id", "text"]),
@@ -9737,12 +9796,12 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
          {:ok, input} <-
            CheckedCommand.new(
              store,
-             descriptor("wave4/input", input_schema, @destination, input_gate)
+             descriptor("wave4/input", input_schema, @destination, input_gate, options)
            ),
          {:ok, reply_input} <-
            CheckedCommand.new(
              store,
-             descriptor("wave4/reply", reply_schema, @reply_destination, reply_gate)
+             descriptor("wave4/reply", reply_schema, @reply_destination, reply_gate, options)
            ),
          always_allow <- fn _, _ -> :allow end,
          {:ok, association} <-
@@ -9752,7 +9811,8 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
                "wave4/association",
                association_schema,
                @delivery_destination,
-               always_allow
+               always_allow,
+               options
              )
            ),
          {:ok, reply_association} <-
@@ -9762,13 +9822,14 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
                "wave4/reply-association",
                reply_association_schema,
                @delivery_destination,
-               always_allow
+               always_allow,
+               options
              )
            ),
          {:ok, answer} <-
            CheckedCommand.new(
              store,
-             descriptor("wave4/answer", answer_schema, @delivery_destination, always_allow)
+             descriptor("wave4/answer", answer_schema, @delivery_destination, always_allow, options)
            ),
          {:ok, reply_custody} <-
            CheckedCommand.new(
@@ -9778,6 +9839,7 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
                reply_custody_schema,
                nil,
                always_allow,
+               options,
                &Intents.prepare_custody/3
              )
            ) do
@@ -9795,7 +9857,7 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
     end
   end
 
-  def build_reply(_, _), do: {:error, :commands}
+  def build_reply(_, _, _), do: {:error, :commands}
 
   defp command_schema(id, required) do
     port = %{"id" => id, "direction" => "input", "schema_id" => id, "schema_version" => 1}
@@ -9814,12 +9876,12 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
          do: {:ok, %{port: port, compiled: compiled}}
   end
 
-  # Version 2: the preparation now binds an intent instead of rewriting a
-  # conversation field, and the descriptor identity changes with it.
-  defp descriptor(id, schema, outbox, gate),
-    do: descriptor(id, schema, outbox, gate, &Intents.prepare/3)
+  # Version 2: every descriptor shares the channel's never-expiring window
+  # and uniform max_skew_ms.
+  defp descriptor(id, schema, outbox, gate, options),
+    do: descriptor(id, schema, outbox, gate, options, &Intents.prepare/3)
 
-  defp descriptor(id, %{port: port, compiled: schema}, outbox, gate, prepare) do
+  defp descriptor(id, %{port: port, compiled: schema}, outbox, gate, options, prepare) do
     %{
       id: id,
       version: 2,
@@ -9830,7 +9892,10 @@ defmodule Elzoo.Wave4ChannelExample.CommandBindings do
       prepare: prepare,
       gate: %{call: gate},
       approval: %{verifiers: ["wave4-command-approver"], max_age: 60_000},
-      outbox: outbox
+      outbox: outbox,
+      window_ms: @window_ms,
+      max_skew_ms: Keyword.get(options, :max_skew_ms, @default_max_skew_ms),
+      checkpoint_rows: Keyword.get(options, :checkpoint_rows, @default_checkpoint_rows)
     }
   end
 end

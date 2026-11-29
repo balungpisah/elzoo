@@ -42,7 +42,7 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
         )
 
       assert output =~ "REAL_SHARED_HELPER=true"
-      assert output =~ "POSTGRES_CASES=17 ENABLED=true"
+      assert output =~ "POSTGRES_CASES=37 ENABLED=true"
     end
   end
 
@@ -115,7 +115,7 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
 
     unless Elzoo.DurableLog.PostgresHarness.database_url!() == System.get_env("ELZOO_TEST_DATABASE_URL") and
              Elzoo.DurableLog.TestRepo.__adapter__() == Ecto.Adapters.Postgres and
-             length(postgres_tests) == 17 and enabled do
+             length(postgres_tests) == 37 and enabled do
       raise "copied SQL support was replaced or PostgreSQL cases were disabled"
     end
 

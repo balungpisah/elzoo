@@ -25,18 +25,20 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Caller-held CheckedCommand Assembly that preflights a host-provided command, checks its exact PatternStep gate frame, delegates decisions to Authorization/Approval, and appends one retained outcome and optional resource mutation/outbox notification to an atomic DurableLog Store without creating a Run.",
+  "contract": "Caller-held CheckedCommand Assembly that preflights a host-provided command with its trusted issue time, checks its exact PatternStep gate frame, delegates decisions to Authorization/Approval, and appends one retained outcome and optional resource write or removal with an outbox notification to an atomic DurableLog Store without creating a Run. Terminal receipts are kept for a fixed window of trusted time and then evicted; a validated self-contained checkpoint and confirmed retention bound a tenant's live state by the Store's checkpoint budget, not by its age.",
   "limits": [
-    "The host owns authenticated tenant/actor and read scopes, trusted current authority and revocations, duplicate-JSON-key rejection, compatible descriptor/preparer identity, pure preparation callbacks, authenticated command-verifier provenance, Repo/schema deployment, database permissions/settings, backup, and reconciliation of unknown attempts.",
-    "Recovery requires low_water == 0 and the complete contiguous history from sequence 1 through the observed head. The Assembly does not create or load checkpoints; unused checkpoint metadata cannot authorize skipped/missing/pruned history, identity reset or receipt eviction. No TTL, compaction, deletion or reset API is provided.",
-    "Bounds: identities and fields 1..128 UTF-8 bytes without NUL; descriptor version 1..2^31-1; expected resource revision 0..2^63-2; at most 64 resources and fields per resource; canonical request and encoded resource 65,536 bytes; response 8,192 encoded bytes; record 1,048,576 bytes; 1,024 retained operations and 4,096 stream records. Existing Authorization/Approval bounds also apply. Inputs are refused, never truncated or evicted.",
+    "The host owns authenticated tenant/actor and read scopes, trusted current authority and revocations, the trusted clock and the issue time of each operation ID (assigned once and repeated by every retry), duplicate-JSON-key rejection, compatible descriptor/preparer identity, pure preparation callbacks, authenticated command-verifier provenance, Repo/schema deployment, database permissions/settings, backup, outbox acknowledgement, and reconciliation of unknown attempts within window_ms of their issue.",
+    "Recovery loads the newest valid checkpoint of this Piece's version at or above low_water and replays the rows after it; with none, a stream whose low_water is 0 replays from sequence 1 and a pruned stream fails closed. A terminal version 2 receipt is evicted once its issue time is window_ms before the stream watermark and its outbox item is acknowledged or retained; after that a retry is refused as expired, release/4 is not_found and result/3 is unknown. Pending ASKs and receipts first written by version 1 rows are never evicted. window_ms and max_skew_ms are fixed per stream by its first version 2 row.",
+    "Bounds: identities and fields 1..128 UTF-8 bytes without NUL; descriptor version 1..2^31-1; expected resource revision 0..2^63-2; issue and clock times 0..2^63-1; 64 fields and 65,536 encoded bytes per resource; 64 resources per read scope; canonical request 65,536 bytes; response 8,192 encoded bytes; record 1,048,576 bytes; live resources, retained receipts and the Approval state within the Store's max_checkpoint_bytes (at least 2,097,152). Existing Authorization/Approval bounds also apply. Inputs are refused, never truncated; only expired terminal receipts are evicted.",
     "Only once-scoped command Approval is supported. Evidence envelopes are host-vouched maps, not authentication. Hosts must verify command purpose/owner/key/tenant and separate command verifier IDs from Run verifiers.",
     "Outbox notifications are committed pending data only. This Piece does not dispatch remote effects, claim exactly-once delivery or create a Run; native RunEngine parity is a separate root-consumer task.",
-    "Finite Memory and disposable PostgreSQL scenarios do not prove production durability, hostile callback allocation safety, universal scalability or provider behavior beyond cited upstream contracts."
+    "Finite Memory and disposable PostgreSQL scenarios do not prove production durability, hostile callback allocation safety, universal scalability or provider behavior beyond cited upstream contracts. The cadence bounds checkpoint calls and tail rows per load on a healthy sequential run, not provider work inside the Store."
   ],
   "files": [
     "lib/elzoo/checked_command.ex",
     "lib/elzoo/checked_command/codec.ex",
+    "lib/elzoo/checked_command/projection.ex",
+    "lib/elzoo/checked_command/values.ex",
     "examples/elzoo/postgres_trigger_binding.exs",
     "test/elzoo/checked_command_test.exs"
   ],
@@ -44,7 +46,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/checked_command_test.exs",
-      "claim": "Finite Memory and real disposable PostgreSQL cases cover successful mutation/replay, changed-verdict replay, gate denial, global identity conflicts, public bounds/scopes, command-purpose Approval, atomic response-loss confirmation, unresolved paused append without automatic retry, and complete-history recovery with unused checkpoint/pruning fixtures. These scenarios are not proofs of production behavior."
+      "claim": "Finite Memory and real disposable PostgreSQL cases cover mutation/replay, gate and Authorization denial, identity conflicts, public bounds/scopes, command-purpose Approval, response-loss confirmation, unresolved paused append, 10,000 operations with expiring receipts and a bounded load, compaction of a checkpoint of 65,536 ASK lines, a full 65,535-pending-ASK queue leaving release room, a cut before a checkpoint, 1,000 resources and removal staleness, retries/eviction/skew, a pending ASK through retention, pinned and acknowledged outbox items, window changes, append/checkpoint/retention races, concurrent maintain/3 vs automatic checkpoint barrier, the live-state budget, time freeing room, checkpoint retention, explicit maintain/3-only retention across direct, confirmed and room cycles, rejected checkpoints including a tampered Approval state, a version 1 stream migration (with max-size legacy retries and v1-released ASKs), and cold-BEAM PostgreSQL recovery without preloading Approval. These scenarios are not proofs of production behavior."
     },
     {
       "kind": "upstream",
@@ -84,7 +86,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "The host supplies authenticated principals, current policy/authority/revocations, compatible immutable descriptors and pure preparers, rejects duplicate JSON keys, owns PostgreSQL configuration and fences/reconciles unknown outcomes. Local scenarios do not establish those host properties or external effects."
+      "claim": "The host supplies authenticated principals, current policy/authority/revocations, a trusted clock, one issue time per operation ID, compatible immutable descriptors and pure preparers, rejects duplicate JSON keys, owns PostgreSQL configuration and fences/reconciles unknown outcomes. Local scenarios do not establish those host properties or external effects."
     }
   ],
   "operations": {
@@ -94,14 +96,17 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Caller supplies one validated handle, atomic Store, immutable descriptor, checked schema/gate/preparer and command verifier allowlist; no hot replacement or global configuration is supplied.",
+      "contract": "Construction-time only: one validated handle over an atomic Store whose max_checkpoint_bytes (at least 2,097,152) is the live-state budget, and an immutable descriptor with checked schema/gate/preparer, command verifier allowlist and optional window_ms (default 86,400,000), max_skew_ms (default 60,000) and checkpoint_rows (default 64, 1..1,024). The first version 2 row of a stream fixes window_ms and max_skew_ms; a handle with other values is refused for that stream before any effect. No hot replacement or global configuration is supplied.",
       "evidence": [
         "test/elzoo/checked_command_test.exs"
       ]
     },
     "control": {
-      "status": "not_applicable",
-      "contract": "No Assembly process lifecycle, dispatcher or control API is supplied."
+      "status": "supported",
+      "contract": "maintain(handle, tenant, now) runs steps 1–5 at the trusted time now: an optional maintenance marker, eviction with Approval retirement and prune, a confirmed checkpoint, and explicit retention through the first pending outbox item. Automatic cadence and pre-append room cycles run steps 1–4 only and never retain. maintain/3 returns {:ok, %{checkpoint, low_water}} or {:error, reason} with reason invalid_request, window_changed, clock_behind, contended, capacity, storage or unresolved; a failed or contended cycle leaves the stream valid and can be repeated. The host authenticates the caller and tenant. No pause, drain, dispatcher or process lifecycle is supplied.",
+      "evidence": [
+        "test/elzoo/checked_command_test.exs"
+      ]
     }
   }
 }

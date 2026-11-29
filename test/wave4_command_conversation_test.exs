@@ -641,7 +641,7 @@ defmodule Elzoo.Wave4.CommandConversationTest do
     assert_receive {:prepared_after_read, "reply-loss"}
     PostgresHarness.hook(pg.store, :inject, [:read, :unavailable])
 
-    assert {:unknown, :unresolved} =
+    assert {:unknown, :storage} =
              CheckedCommand.result(
                handle,
                %{tenant: Fixture.tenant(), actor: Fixture.actor()},

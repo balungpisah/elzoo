@@ -11564,11 +11564,11 @@
     {
       "id": "assembly/checked-command",
       "job": "ELZ-249",
-      "note": "Caller-held CheckedCommand Assembly that preflights a host-provided command, checks its exact PatternStep gate frame, delegates decisions to Authorization/Approval, and appends one retained outcome and optional resource mutation/outbox notification to an atomic DurableLog Store without creating a Run.",
+      "note": "Caller-held CheckedCommand Assembly that preflights a host-provided command with its trusted issue time, checks its exact PatternStep gate frame, delegates decisions to Authorization/Approval, and appends one retained outcome and optional resource write or removal with an outbox notification to an atomic DurableLog Store without creating a Run. Terminal receipts are kept for a fixed window of trusted time and then evicted; a validated self-contained checkpoint and confirmed retention bound a tenant's live state by the Store's checkpoint budget, not by its age.",
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/checked-command/piece.json",
-      "manifest_sha256": "6c8f5dd71f2c476134ed54c341d3499e33f2f9b912ee1d1129a689ac6cad4fb2",
+      "manifest_sha256": "79eff3ffa49bdf638e3f768e7260ced74ddcaf93efad6d86d27d75671ff34fea",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
