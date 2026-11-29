@@ -59,6 +59,51 @@ defmodule Elzoo.Wave4ChannelExample do
   the Piece minimum `2,097,152`) is a Wave 4 sizing choice for this profile
   and does not narrow `Elzoo.CheckedCommand`'s shared-stream capacity
   guarantee.
+
+  ## Restored wait cursor scan, Need and limits
+
+  When a fenced reopen restores a waiting round with no recovered reply, the
+  host decides cursor ambiguity by scanning the tenant command stream from
+  `wait.cursor + 1` through `head` as one contiguous `Elzoo.DurableLog.read/4`
+  within this module's existing read bounds (`4,096` rows, `1,048,576` bytes
+  per row, `4,096 * 1,048,576` total payload bytes) between two equal `:head`
+  reads. If the head moves during the scan, the scan restarts at most `4`
+  times (`5` total attempts); after exhausting restarts it returns
+  `{:error, :unavailable}` and retries on the next call.
+
+  **Store-view Need:** The channel's Store view reads every destination that
+  the tenant's supported participants write.
+
+  For each row in `(wait.cursor + 1)..head`, the host reads that row's outbox
+  item at position `1` (`Codec.item_key(stream, sequence, 1)`) and validates
+  its requested key, stream, sequence, position, digest (`Codec.item_valid?/1`),
+  and notice shape (including integer version `1`, never `1.0`). A validated
+  item clears its row as unrelated only when:
+  - it has another destination that the channel's Store view reads;
+  - it is a reply item whose notice names another actor or conversation; or
+  - it is a reply item of this actor and conversation whose named command's
+    `CheckedCommand.result/3` is a verified completed reply input of another
+    ticket (`ticket != wait.correlation_id`).
+
+  **Cursor-scan limits (kept ambiguous and fenced):**
+  - a committed reply of the wait's own ticket that recovery did not restore;
+  - a row with no item (`{:ok, :absent}`): a pending ASK writes no item and
+    `CheckedCommand` lists no ASKs, so such a row may be a pending reply ASK
+    of this wait (or a no-item command of another conversation); while the Run
+    waits and the host is not fenced, an exact signed replay of that ASK
+    restores its custody, whereas once expiry meets the ambiguity and fences
+    the host (`{:reply_ambiguity, :expiry}`), every intake returns
+    `{:error, :unavailable}` until a fenced reopen;
+  - an item that fails validation or that the channel's Store view returns as
+    `{:error, :malformed}` (damaged item or destination outside the view's
+    fold);
+  - a named command whose `result/3` is `{:unknown, :not_observed}` or not a
+    verified completed reply input.
+
+  A read failure at an item read or `result/3` (`{:unknown, :storage}` or
+  `{:unknown, :unresolved}`) returns `{:error, :unavailable}` without clearing
+  custody, acknowledging, or setting a permanent fence, and retries on the next
+  call.
   """
   use GenServer
 
@@ -85,6 +130,10 @@ defmodule Elzoo.Wave4ChannelExample do
   @view_entries 32
   @outbox_limit 64
   @result_limits %{max_records: 2_048, max_bytes: 16_777_216}
+  @cursor_scan_restarts 4
+  @cursor_max_records 4_096
+  @cursor_max_record_bytes 1_048_576
+  @cursor_max_bytes @cursor_max_records * @cursor_max_record_bytes
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -143,6 +192,7 @@ defmodule Elzoo.Wave4ChannelExample do
          latest_run: nil,
          completed_pair: nil,
          ambiguous_reply: false,
+         reply_cursor_restored: false,
          approval: nil,
          engine: nil,
          engine_ref: nil,
@@ -252,13 +302,6 @@ defmodule Elzoo.Wave4ChannelExample do
     end
   end
 
-  defp existing_reply_or_capacity(%{ambiguous_reply: ambiguous} = state, _event, _operation_id, {
-         :unknown,
-         :not_observed
-       })
-       when ambiguous in [:check, true],
-       do: {{:error, :ambiguous}, state}
-
   # A fresh reply executes against the event's resource, so the event must
   # name this host's conversation before any check runs on that conversation:
   # the same fixed-target rule as primary admission and reply release.
@@ -270,9 +313,21 @@ defmodule Elzoo.Wave4ChannelExample do
          :result <- state.phase,
          true <- is_nil(state.approval) and is_nil(state.poison),
          {:ok, wait} <- live_reply_wait(state, event, run_id) do
-      case primary_reply_pending?(state) do
-        {:ok, state} -> fresh_reply_admission(state, event, operation_id, run_id, wait)
-        {refusal, state} -> {reply_refusal(refusal), state}
+      case resolve_reply_cursor_ambiguity(state, current, wait) do
+        {:ok, %{ambiguous_reply: true} = next_state} ->
+          {{:error, :ambiguous}, next_state}
+
+        {:ok, next_state} ->
+          case primary_reply_pending?(next_state) do
+            {:ok, next_state} ->
+              fresh_reply_admission(next_state, event, operation_id, run_id, wait)
+
+            {refusal, next_state} ->
+              {reply_refusal(refusal), next_state}
+          end
+
+        {:error, :unavailable, next_state} ->
+          {{:error, :unknown}, next_state}
       end
     else
       refusal -> {reply_refusal(refusal), state}
@@ -473,7 +528,8 @@ defmodule Elzoo.Wave4ChannelExample do
             association_revision: nil
           }
 
-          {{:committed, revision}, %{state | reply: reply, phase: :reply_observe}}
+          {{:committed, revision},
+           %{state | reply: reply, phase: :reply_observe, reply_cursor_restored: false}}
         else
           _ -> {{:unknown, :reply_identity}, %{state | poison: {:reply_input, operation_id}}}
         end
@@ -491,7 +547,7 @@ defmodule Elzoo.Wave4ChannelExample do
           release_state: :pending
         }
 
-        {{:pending, :approval}, %{state | reply: reply}}
+        {{:pending, :approval}, %{state | reply: reply, reply_cursor_restored: false}}
 
       {{:fresh, _wait}, {:denied, {:authorization, _}}} ->
         {{:rejected, :forbidden}, state}
@@ -515,7 +571,13 @@ defmodule Elzoo.Wave4ChannelExample do
           release_state: :unknown
         }
 
-        {{:unknown, :reply_input}, %{state | reply: reply, poison: {:reply_input, operation_id}}}
+        {{:unknown, :reply_input},
+         %{
+           state
+           | reply: reply,
+             poison: {:reply_input, operation_id},
+             reply_cursor_restored: false
+         }}
 
       {_, {:unavailable, _}} ->
         {{:error, :unavailable}, state}
@@ -547,7 +609,14 @@ defmodule Elzoo.Wave4ChannelExample do
         release_state: :pending
       }
 
-      {{:pending, :approval}, %{state | reply: reply, native_wait: wait, ambiguous_reply: false}}
+      {{:pending, :approval},
+       %{
+         state
+         | reply: reply,
+           native_wait: wait,
+           ambiguous_reply: false,
+           reply_cursor_restored: false
+       }}
     else
       _ -> {{:error, :unavailable}, state}
     end
@@ -3204,7 +3273,8 @@ defmodule Elzoo.Wave4ChannelExample do
                phase: :create_run,
                approval: nil,
                poison: nil,
-               ambiguous_reply: if(is_nil(reply), do: :check, else: false)
+               ambiguous_reply: if(is_nil(reply), do: :check, else: false),
+               reply_cursor_restored: is_nil(reply)
            }}
 
         :unknown ->
@@ -4519,6 +4589,9 @@ defmodule Elzoo.Wave4ChannelExample do
       {:unavailable, _} ->
         {{:error, :unavailable}, state}
 
+      {:refused, :contended} ->
+        {{:error, :unavailable}, state}
+
       {:intent_conflict, code} ->
         {{:blocked, {:intent, code}}, %{state | poison: {:intent, :reply_association, code}}}
 
@@ -4551,8 +4624,9 @@ defmodule Elzoo.Wave4ChannelExample do
            %{state | poison: {:reply_association, reply.association_operation, :identity}}}
         end
 
-      {:unknown, :not_observed} ->
-        {{:reconciled, :not_observed}, %{state | phase: :reply_association, poison: nil}}
+      outcome
+      when tuple_size(outcome) == 2 and elem(outcome, 0) in [:denied, :conflict, :refused] ->
+        {{:blocked, :reply_association}, %{state | poison: {:reply_association, :conflict}}}
 
       other ->
         {{:unknown, :reply_association},
@@ -4850,11 +4924,15 @@ defmodule Elzoo.Wave4ChannelExample do
                       {{:unknown, :native_event}, %{state | poison: {:native_event, reason}}}
                   end
                 else
-                  next_state =
-                    %{state | native_wait: wait}
-                    |> recover_ambiguous_reply_cursor(c, wait)
+                  next_state = %{state | native_wait: wait}
 
-                  pending_v2_wait(next_state, wait, reason)
+                  case resolve_reply_cursor_ambiguity(next_state, c, wait) do
+                    {:ok, resolved_state} ->
+                      pending_v2_wait(resolved_state, wait, reason)
+
+                    {:error, :unavailable, retry_state} ->
+                      {{:error, :unavailable}, retry_state}
+                  end
                 end
               else
                 {{:pending, reason}, state}
@@ -4873,6 +4951,9 @@ defmodule Elzoo.Wave4ChannelExample do
             current = Map.put(c, :terminal, outcome)
 
             terminal_ack_phase(%{state | current: current})
+
+          {:error, :unavailable, state} ->
+            {{:error, :unavailable}, state}
 
           {:error, reason} ->
             {{:unknown, :native_event}, %{state | poison: {:native_event, reason}}}
@@ -4904,10 +4985,17 @@ defmodule Elzoo.Wave4ChannelExample do
   # The expiry wake is a native input: an ambiguous reply cursor keeps main's
   # fence, and otherwise each held item is checked before the wake is
   # dispatched (`held_then/2`).
-  defp expire_v2_wait(state, wait) do
-    if state.ambiguous_reply in [true, :check],
-      do: {{:blocked, :reply_ambiguous}, %{state | poison: {:reply_ambiguity, :expiry}}},
-      else: held_then(state, &dispatch_expiry_wake(&1, wait))
+  defp expire_v2_wait(%{current: current} = state, wait) do
+    case resolve_reply_cursor_ambiguity(state, current, wait) do
+      {:ok, %{ambiguous_reply: true} = next_state} ->
+        {{:blocked, :reply_ambiguous}, %{next_state | poison: {:reply_ambiguity, :expiry}}}
+
+      {:ok, next_state} ->
+        held_then(next_state, &dispatch_expiry_wake(&1, wait))
+
+      {:error, :unavailable, next_state} ->
+        {{:error, :unavailable}, next_state}
+    end
   end
 
   defp dispatch_expiry_wake(%{current: current} = state, wait) do
@@ -5028,40 +5116,290 @@ defmodule Elzoo.Wave4ChannelExample do
     end
   end
 
-  defp recover_ambiguous_reply_cursor(%{ambiguous_reply: :check} = state, current, wait) do
-    scope = %{
-      tenant: state.profile.tenant,
-      principal: state.profile.actor,
-      run_id: current.run_id
-    }
+  defp resolve_reply_cursor_ambiguity(%{reply: reply} = state, _current, _wait)
+       when is_map(reply),
+       do: {:ok, %{state | ambiguous_reply: false, reply_cursor_restored: false}}
 
-    heads =
-      Enum.map(1..2, fn _ ->
-        Elzoo.Wave4ChannelExample.ReplySource.head(
-          scope,
-          state.profile,
-          current.run_id,
-          state.command_store
-        )
-      end)
+  defp resolve_reply_cursor_ambiguity(%{ambiguous_reply: true} = state, _current, _wait),
+    do: {:ok, state}
 
-    ambiguous =
-      case heads do
-        [{:ok, first}, {:ok, second}] when first == second ->
-          first.revision != Map.get(wait, :cursor)
-
-        _ ->
-          true
+  defp resolve_reply_cursor_ambiguity(state, current, wait) do
+    if state.ambiguous_reply == :check or state.reply_cursor_restored do
+      case scan_reply_cursor(state, current, wait, @cursor_scan_restarts) do
+        {:ok, ambiguous} -> {:ok, %{state | ambiguous_reply: ambiguous}}
+        {:error, :unavailable} -> {:error, :unavailable, state}
       end
-
-    %{state | ambiguous_reply: ambiguous}
-  rescue
-    _ -> %{state | ambiguous_reply: true}
-  catch
-    _, _ -> %{state | ambiguous_reply: true}
+    else
+      {:ok, state}
+    end
   end
 
-  defp recover_ambiguous_reply_cursor(state, _current, _wait), do: state
+  defp scan_reply_cursor(state, current, wait, restarts_left) do
+    cursor = Map.get(wait, :cursor)
+    ticket = Map.get(wait, :correlation_id)
+    stream = checked_stream(state.profile.tenant)
+
+    if is_integer(cursor) and cursor in 0..@cursor_max_records and is_binary(ticket) do
+      case DurableLog.Store.read(state.command_store, :head, [stream]) do
+        {:ok, before} ->
+          if valid_cursor_head?(before, stream) do
+            scan_reply_cursor_at_head(
+              state,
+              current,
+              wait,
+              stream,
+              cursor,
+              ticket,
+              before,
+              restarts_left
+            )
+          else
+            {:error, :unavailable}
+          end
+
+        _ ->
+          {:error, :unavailable}
+      end
+    else
+      {:ok, true}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp scan_reply_cursor_at_head(
+         state,
+         current,
+         wait,
+         stream,
+         cursor,
+         ticket,
+         before,
+         restarts_left
+       ) do
+    scan_result =
+      cond do
+        before.low_water > 0 or before.revision < cursor ->
+          {:ok, true}
+
+        before.revision == cursor ->
+          {:ok, false}
+
+        true ->
+          read_and_classify_cursor_range(
+            state,
+            stream,
+            cursor + 1,
+            before.revision,
+            before,
+            ticket
+          )
+      end
+
+    case scan_result do
+      :restart ->
+        restart_cursor_scan(state, current, wait, restarts_left)
+
+      {:error, :unavailable} ->
+        {:error, :unavailable}
+
+      {:ok, ambiguous} ->
+        case DurableLog.Store.read(state.command_store, :head, [stream]) do
+          {:ok, ^before} ->
+            {:ok, ambiguous}
+
+          {:ok, moved} when is_map(moved) ->
+            restart_cursor_scan(state, current, wait, restarts_left)
+
+          _ ->
+            {:error, :unavailable}
+        end
+    end
+  end
+
+  defp restart_cursor_scan(state, current, wait, restarts_left) when restarts_left > 0,
+    do: scan_reply_cursor(state, current, wait, restarts_left - 1)
+
+  defp restart_cursor_scan(_state, _current, _wait, _restarts_left),
+    do: {:error, :unavailable}
+
+  defp read_and_classify_cursor_range(state, stream, from, through, before, ticket) do
+    count = through - from + 1
+
+    case DurableLog.read(state.command_store, stream, from, count) do
+      {:ok, records, read_head} ->
+        cond do
+          Map.delete(read_head, :capabilities) != before ->
+            :restart
+
+          not contiguous_cursor_range?(records, from, through) ->
+            {:error, :unavailable}
+
+          true ->
+            classify_cursor_rows(state, stream, records, ticket)
+        end
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp classify_cursor_rows(state, stream, records, wait_ticket) do
+    Enum.reduce_while(records, {:ok, false}, fn row, {:ok, false} ->
+      case classify_cursor_row(state, stream, row, wait_ticket) do
+        :unrelated -> {:cont, {:ok, false}}
+        :ambiguous -> {:halt, {:ok, true}}
+        {:error, :unavailable} -> {:halt, {:error, :unavailable}}
+      end
+    end)
+  end
+
+  defp classify_cursor_row(state, stream, row, wait_ticket) do
+    key = Elzoo.DurableLog.Codec.item_key(stream, row.sequence, 1)
+
+    case DurableLog.Store.read(state.command_store, :read_ack, [key]) do
+      {:ok, :absent} ->
+        :ambiguous
+
+      {:error, :malformed} ->
+        :ambiguous
+
+      {:error, _reason} ->
+        {:error, :unavailable}
+
+      {:ok, item} when is_map(item) ->
+        with {:ok, validated} <- validated_cursor_item(state, key, row.sequence, item),
+             {:ok, notice_kind, notice} <- cursor_item_notice(validated, state.profile) do
+          classify_validated_cursor_item(state, validated, notice_kind, notice, wait_ticket)
+        else
+          _ -> :ambiguous
+        end
+
+      _ ->
+        {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp validated_cursor_item(state, key, sequence, item) do
+    with true <- is_binary(Map.get(item, :destination)) and is_binary(Map.get(item, :payload)),
+         {:ok, item} <- original_item(state, key, item.destination, item),
+         true <- item.sequence == sequence do
+      {:ok, item}
+    else
+      _ -> {:error, :invalid}
+    end
+  rescue
+    _ -> {:error, :invalid}
+  end
+
+  defp cursor_item_notice(item, profile) do
+    case delivery_notice(item, profile) do
+      {:ok, notice} -> {:ok, :local, notice}
+      {:error, :foreign} -> {:ok, :foreign, nil}
+      {:error, _} -> {:error, :notice}
+    end
+  end
+
+  defp classify_validated_cursor_item(
+         _state,
+         %{destination: destination},
+         _notice_kind,
+         _notice,
+         _wait_ticket
+       )
+       when destination != @reply_destination,
+       do: :unrelated
+
+  defp classify_validated_cursor_item(_state, _item, :foreign, _notice, _wait_ticket),
+    do: :unrelated
+
+  defp classify_validated_cursor_item(state, _item, :local, notice, wait_ticket) do
+    case CheckedCommand.result(
+           state.handles.reply_input,
+           result_scope(state.profile),
+           {state.profile.tenant, state.profile.actor, notice["operation_id"]}
+         ) do
+      {:completed, %{revision: revision, response: response}} ->
+        with true <- revision == notice["revision"],
+             {:ok, ticket, ^revision} <- receipt_input(response),
+             {:ok, :input, intent} <- Intents.delivery(response),
+             true <-
+               intent.message_id == ticket and intent.role == "source" and
+                 intent.actor == state.profile.actor and ticket != wait_ticket do
+          :unrelated
+        else
+          _ -> :ambiguous
+        end
+
+      {:unknown, :not_observed} ->
+        :ambiguous
+
+      {:unknown, _reason} ->
+        {:error, :unavailable}
+
+      {:unavailable, _reason} ->
+        {:error, :unavailable}
+
+      _other ->
+        :ambiguous
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp valid_cursor_head?(%{revision: revision, low_water: low_water} = head, expected_stream)
+       when is_integer(revision) and revision in 0..@cursor_max_records and
+              is_integer(low_water) and low_water in 0..@cursor_max_records do
+    valid_retention =
+      case Map.fetch(head, :last_retention) do
+        :error ->
+          Enum.sort(Map.keys(head)) == [:low_water, :revision]
+
+        {:ok, receipt} ->
+          Enum.sort(Map.keys(head)) == [:last_retention, :low_water, :revision] and
+            Elzoo.DurableLog.Codec.receipt_valid?(receipt) and receipt.operation == :retain and
+            receipt.stream == expected_stream and receipt.target == low_water and
+            receipt.expected <= receipt.target
+      end
+
+    valid_retention and low_water <= revision
+  end
+
+  defp valid_cursor_head?(_, _), do: false
+
+  defp contiguous_cursor_range?(records, from, through)
+       when is_list(records) and is_integer(from) and is_integer(through) and from <= through do
+    expected = Enum.to_list(from..through)
+
+    bytes =
+      Enum.reduce_while(records, 0, fn row, total ->
+        size =
+          if is_binary(Map.get(row, :payload)),
+            do: byte_size(row.payload),
+            else: @cursor_max_record_bytes + 1
+
+        next = total + size
+
+        if size <= @cursor_max_record_bytes and next <= @cursor_max_bytes,
+          do: {:cont, next},
+          else: {:halt, @cursor_max_bytes + 1}
+      end)
+
+    Enum.map(records, &Map.get(&1, :sequence)) == expected and
+      length(records) <= @cursor_max_records and bytes <= @cursor_max_bytes
+  rescue
+    _ -> false
+  end
+
+  defp contiguous_cursor_range?(_, _, _), do: false
 
   defp valid_native_reply_wait?(state, _current, wait) do
     expected_ticket =
@@ -5132,7 +5470,42 @@ defmodule Elzoo.Wave4ChannelExample do
     end
   end
 
-  defp recover_terminal_reply_wait(state, _current), do: {:ok, state}
+  defp recover_terminal_reply_wait(%{profile: profile} = state, current) do
+    if reply_profile?(profile) and (state.ambiguous_reply == :check or state.reply_cursor_restored) and
+         state.ambiguous_reply != true do
+      case terminal_reply_wait(state, current) do
+        {:ok, nil} ->
+          {:ok, %{state | ambiguous_reply: false, reply_cursor_restored: false}}
+
+        {:ok, wait} ->
+          resolve_reply_cursor_ambiguity(%{state | native_wait: wait}, current, wait)
+
+        {:error, :unavailable} ->
+          {:error, :unavailable, state}
+      end
+    else
+      {:ok, state}
+    end
+  end
+
+  defp terminal_reply_wait(state, current) do
+    if is_map(state.native_wait) and valid_native_reply_wait?(state, current, state.native_wait) do
+      {:ok, state.native_wait}
+    else
+      case native_event_waits(state) do
+        {:ok, %{waits: []}} ->
+          {:ok, nil}
+
+        {:ok, %{waits: [wait]}} when is_map(wait) ->
+          if valid_native_reply_wait?(state, current, wait),
+            do: {:ok, wait},
+            else: {:error, :unavailable}
+
+        _ ->
+          {:error, :unavailable}
+      end
+    end
+  end
 
   defp accepted_reply_native_input_id(reply, current, wait) do
     case Map.get(wait, :accepted_event) do
@@ -6609,6 +6982,7 @@ defmodule Elzoo.Wave4ChannelExample do
          completed_pair: pair,
          latest_native: latest_native,
          reply: if(pair.reply_committed, do: nil, else: state.reply),
+         reply_cursor_restored: false,
          poison: nil
      }}
   end
@@ -6857,14 +7231,8 @@ defmodule Elzoo.Wave4ChannelExample do
               {{:unknown, :release}, state}
           end
 
-        {:approval_pending, pending} ->
-          if v2_pending_matches?(record, pending) do
-            record = Map.merge(record, %{release_state: :pending, pending: pending})
-            state = put_v2_release_record(%{state | poison: nil}, kind, record)
-            {{:reconciled, :approval_pending}, state}
-          else
-            {{:unknown, :release}, state}
-          end
+        {:approval_pending, _pending} ->
+          {{:unknown, :release}, state}
 
         {:conflict, :stale_revision} ->
           record = Map.put(record, :release_state, :conflict)
