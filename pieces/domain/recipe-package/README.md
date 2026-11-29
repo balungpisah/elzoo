@@ -2,7 +2,10 @@
 
 `Elzoo.RecipePackage.decode(map)` checks decoded package declarations and returns
 `{:ok, checked}` or `{:error, reason}`. `encode(checked)` returns the exact original
-neutral map, never serialized JSON. Checked values are opaque and caller-held;
+neutral map, never serialized JSON. `identity(map)` computes the canonical content
+identity for a bounded plain JSON-compatible map (excluding `identity`) and
+returns `{:ok, "recipe-package-v1:sha256:<64 lowercase hex>"}` or
+`{:error, :invalid_shape | :too_large}`. Checked values are opaque and caller-held;
 only decode results belong in encode. No resolver, loader or side effect.
 
 ## v1 declarations and identity
@@ -21,7 +24,12 @@ Integers must fit signed 64 bits and floats must be finite. The BEAM cannot
 represent IEEE NaN/infinity as ordinary float terms. Every declaration, schema,
 rule, permission, tool, skill version and body participates; renaming or changing
 version cannot preserve an old digest. Reordering object keys preserves identity;
-reordering lists changes it. The checked example shows publisher-side computation.
+reordering lists changes it. `identity/1` reuses the same `plain/3` bounds check
+(2,097,152 compact JSON bytes and 32 container levels on the map excluding
+`identity`) and `canonical/1` encoder as `decode/1`; because `decode/1` enforces
+the 2,097,152-byte cap on the full map including `"identity"`, a package near
+the cap must leave 103 bytes of headroom for `,"identity":"recipe-package-v1:sha256:<64 hex>"`.
+The checked example shows publisher-side computation using `identity/1`.
 
 A matching digest proves content equality only, **never trusted origin**. The host
 must independently resolve and pin a trusted source. Schema checking is not

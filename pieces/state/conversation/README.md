@@ -10,9 +10,12 @@ writer exclusivity.
 ## Interface
 
 ```elixir
+fold = Elzoo.Conversation.fold()     # declares Conversation.kinds() (:non_state_bearing), version 1
+limits = Elzoo.Conversation.limits() # max_record_bytes: 396_360, max_batch_size: 1, max_checkpoint_bytes: 65_536
+
 {:ok, owner} =
   Elzoo.Conversation.start_link(
-    store: store,                  # a ready Store term, e.g. the integration/sql Store
+    store: store,                  # a ready Store term configured with fold and limits
     target_tenant: "tenant-1",     # stream-name segments, see Records
     conversation_id: "conversation-1"
   )

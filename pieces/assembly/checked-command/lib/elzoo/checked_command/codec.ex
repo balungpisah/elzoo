@@ -18,6 +18,20 @@ defmodule Elzoo.CheckedCommand.Codec do
     @stream_prefix <> Base.url_encode64(encoded, padding: false)
   end
 
+  def decode_stream(<<@stream_prefix, encoded::binary>> = stream_name)
+      when byte_size(stream_name) <= 200 do
+    with {:ok, bytes} <- Base.url_decode64(encoded, padding: false),
+         true <- Base.url_encode64(bytes, padding: false) == encoded,
+         {:ok, {:cc, 1, tenant}} <- decode_term(bytes, 256),
+         true <- is_binary(tenant) and stream(tenant) == stream_name do
+      {:ok, tenant}
+    else
+      _ -> :error
+    end
+  end
+
+  def decode_stream(_), do: :error
+
   @doc "Version 1 canonical request bytes (no issuance)."
   def canonical_request(
         tenant,
@@ -245,8 +259,9 @@ defmodule Elzoo.CheckedCommand.Codec do
   end
 
   # Safe decode of one canonical deterministic term: preload persisted atom
-  # vocabularies (Approval/Authorization/Cure modules), forbid arbitrary new
-  # atoms, and require exact deterministic round-trip bytes.
+  # vocabularies (Approval/Authorization/Cure modules) and intern this Piece's
+  # own persisted atoms directly in Codec bytecode, forbid arbitrary new atoms,
+  # and require exact deterministic round-trip bytes.
   @vocabulary_modules [
     Elzoo.Approval,
     Elzoo.Approval.State,
@@ -255,11 +270,105 @@ defmodule Elzoo.CheckedCommand.Codec do
     :"Cure.Elzoo.Authorization",
     Elzoo.PayloadSchema,
     Elzoo.PatternStep,
-    Elzoo.CheckedCommand.Values,
-    Elzoo.CheckedCommand.Projection
+    Elzoo.CheckedCommand.Values
   ]
 
+  @persisted_atoms [
+    :absent,
+    :action,
+    :allow,
+    :allowed,
+    :approval_pending,
+    :approve,
+    :ask,
+    :authority_exceeded,
+    :authorization,
+    :bound_exceeded,
+    :canonical,
+    :canonical_digest,
+    :completed,
+    :conflict,
+    :control_field,
+    :decision,
+    :delta,
+    :denied,
+    :deny,
+    :descriptor,
+    :digest,
+    :domain,
+    :domain_failure,
+    :escrowed,
+    :evidence,
+    :evidence_id,
+    :expected_revision,
+    :expiry,
+    :facts,
+    :facts_digest,
+    :fields,
+    :gate,
+    :identity,
+    :invalid,
+    :invalid_input,
+    :issued_at,
+    :issued_at_ms,
+    :item,
+    :key,
+    :kind,
+    :leave,
+    :malformed,
+    :mutation_binding,
+    :no_matching_rule,
+    :nonce,
+    :none,
+    :ok,
+    :once,
+    :open,
+    :origin,
+    :outcome,
+    :payload,
+    :permitted,
+    :policy,
+    :portable_payload,
+    :prepared,
+    :read,
+    :reason,
+    :receipts,
+    :refused,
+    :released,
+    :released_at,
+    :removal,
+    :remove,
+    :request,
+    :requested,
+    :requirement,
+    :resource,
+    :resources,
+    :response,
+    :reviewer,
+    :revision,
+    :root,
+    :rule,
+    :rule_id,
+    :rules,
+    :run,
+    :scope,
+    :stale_revision,
+    :state,
+    :status,
+    :tenant,
+    :verdict,
+    :verifier,
+    :version,
+    :watermark,
+    :window,
+    :writes
+  ]
+
+  @doc false
+  def persisted_atoms, do: @persisted_atoms
+
   defp ensure_vocabularies_loaded do
+    _ = persisted_atoms()
     Enum.each(@vocabulary_modules, &Code.ensure_loaded/1)
   end
 
