@@ -1142,6 +1142,9 @@ defmodule Elzoo.Wave4ChannelExample do
       {:release_refused, reason} ->
         {{:rejected, if(reason == :invalid_request, do: :invalid, else: :forbidden)}, state}
 
+      {:refused, :contended} ->
+        {{:error, :unavailable}, state}
+
       {:conflict, :stale_revision} ->
         {{:rejected, :conflict}, %{state | approval: nil}}
 
@@ -1261,8 +1264,8 @@ defmodule Elzoo.Wave4ChannelExample do
       {:unknown, :not_observed} ->
         {{:rejected, :conflict}, state}
 
-      {:unknown, _reason} = unknown ->
-        v2_release_unknown(state, kind, operation_id, record, unknown)
+      {:unknown, _reason} ->
+        {{:error, :unavailable}, state}
 
       {:conflict, :stale_revision} ->
         {{:rejected, :conflict}, state}
@@ -1344,6 +1347,9 @@ defmodule Elzoo.Wave4ChannelExample do
 
       {:release_refused, reason} ->
         {{:rejected, if(reason == :invalid_request, do: :invalid, else: :forbidden)}, state}
+
+      {:refused, :contended} ->
+        {{:error, :unavailable}, state}
 
       {:conflict, :stale_revision} ->
         {{:rejected, :conflict}, state}
@@ -5021,7 +5027,8 @@ defmodule Elzoo.Wave4ChannelExample do
 
         case safe_native_input(state.engine, id, input, context) do
           {:ok, {:ok, result}} when result in [:applied, :duplicate] ->
-            {{:native_expiry_wake, result}, %{state | phase: :result, native_wait: wait}}
+            {{:native_expiry_wake, result},
+             %{state | phase: :result, native_wait: wait, reply_cursor_restored: false}}
 
           {:ok, {:error, reason}} ->
             native_input_unknown(state, {:expiry_wake, reason})
@@ -5034,7 +5041,8 @@ defmodule Elzoo.Wave4ChannelExample do
         end
 
       {:ok, %{operation_id: ^operation_id, current_attempt: ^expected_attempt}} ->
-        {{:pending, :result_reconciliation}, state}
+        {{:pending, :result_reconciliation},
+         %{state | native_wait: wait, reply_cursor_restored: false}}
 
       _ ->
         native_input_unknown(state, :expiry_owner)

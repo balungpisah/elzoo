@@ -149,6 +149,13 @@ defmodule Elzoo.Wave4ChannelTest.ReadProbe do
           count
         )
 
+      fun when is_function(fun, 3) ->
+        fun.(
+          revision,
+          fn -> store_write(state.store, :append, [stream, revision, records, checkpoints]) end,
+          count
+        )
+
       fun when is_function(fun, 4) ->
         {new_records, new_items} = fun.(stream, revision, records, checkpoints)
         store_write(state.store, :append, [stream, revision, new_records, new_items])
@@ -21475,7 +21482,9 @@ defmodule Elzoo.Wave4ChannelTest do
 
     assert is_nil(:sys.get_state(fixture.host).poison)
 
-    # Fault result/3 on handles.reply_input once at fresh admission -> {:error, :unavailable}, no poison
+    # Fault result/3 on handles.reply_input once during cursor scan (after admit_reply_event succeeds and read_ack runs) -> {:error, :unavailable}, no poison
+    Elzoo.Wave4ChannelTest.ReadProbe.reset(probe)
+
     {ri_probe_store, ri_probe} =
       Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture.handles.reply_input.store)
 
@@ -21483,12 +21492,16 @@ defmodule Elzoo.Wave4ChannelTest do
     :sys.replace_state(fixture.host, &put_in(&1.handles.reply_input.store, ri_probe_store))
 
     Elzoo.Wave4ChannelTest.ReadProbe.transform(ri_probe, :read, fn result, count ->
-      if count == 1, do: {:error, :unavailable}, else: result
+      if :read_ack in Elzoo.Wave4ChannelTest.ReadProbe.calls(probe) and count == 2,
+        do: {:error, :unavailable},
+        else: result
     end)
 
     assert {:error, :unavailable} =
              Wave4ChannelExample.admit_reply(fixture.host, reply_event, scope)
 
+    assert :read_ack in Elzoo.Wave4ChannelTest.ReadProbe.calls(probe)
+    assert Enum.count(Elzoo.Wave4ChannelTest.ReadProbe.calls(ri_probe), &(&1 == :read)) == 2
     assert is_nil(:sys.get_state(fixture.host).poison)
 
     # Simulate head moving during scan once -> restarts scan and succeeds!
@@ -21574,5 +21587,208 @@ defmodule Elzoo.Wave4ChannelTest do
 
     assert {:terminal, ^outcome2} = Wave4ChannelExample.advance(fixture2.host)
     assert {:acknowledged, ^pid2} = Wave4ChannelExample.advance(fixture2.host)
+  end
+
+  test "v2 release pre-dispatch lookup failure and append contention stay retryable without fencing intake" do
+    # 1) Primary ASK: pre-dispatch lookup {:unknown, :storage} and :append {:refused, :contended}
+    primary_policy = fn mode, _event, _now ->
+      Elzoo.Wave4ChannelTestHelper.policy(if(mode in [:input, :release], do: :ask, else: :allow))
+    end
+
+    fixture = Elzoo.Wave4ChannelTestHelper.reply_fixture(policy: primary_policy)
+    {primary_listener, _reply_listener} = Elzoo.Wave4ChannelTestHelper.reply_listeners!(fixture)
+    scope = Elzoo.Wave4ChannelTestHelper.scope(fixture.profile)
+    event = Elzoo.Wave4ChannelTestHelper.event(%{"event_id" => "rel-nodispatch-primary"})
+    input_id = event["input_id"]
+    normalized = normalized_event(event)
+    operation = Elzoo.Wave4ChannelTestHelper.input_operation(fixture.profile, event["event_id"])
+    identity = {fixture.profile.tenant, fixture.profile.actor, operation}
+
+    assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(primary_listener, event)
+
+    assert {:approval_pending, %{key: key}} =
+             CheckedCommand.result(
+               fixture.handles.input,
+               %{tenant: fixture.profile.tenant, actor: fixture.profile.actor},
+               identity
+             )
+
+    {p_store, p_probe} = Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture.handles.input.store)
+    on_exit(fn -> if Process.alive?(p_probe), do: Agent.stop(p_probe) end)
+    :sys.replace_state(fixture.host, &put_in(&1.handles.input.store, p_store))
+
+    # Fault pre-dispatch CheckedCommand.result/3 lookup once -> {:error, :unavailable}, no poison
+    Elzoo.Wave4ChannelTest.ReadProbe.transform(p_probe, :read, fn result, count ->
+      if count == 1, do: {:error, :unavailable}, else: result
+    end)
+
+    evidence = release_envelope(fixture.profile, key, System.system_time(:millisecond), "nd-p-1")
+
+    assert {:error, :unavailable} =
+             Wave4ChannelExample.release(fixture.host, normalized, scope, evidence)
+
+    assert is_nil(:sys.get_state(fixture.host).poison)
+
+    # Now fault all 4 append CAS attempts -> {:refused, :contended} -> {:error, :unavailable}, no poison
+    Elzoo.Wave4ChannelTest.ReadProbe.reset(p_probe)
+
+    Elzoo.Wave4ChannelTest.ReadProbe.transform(p_probe, :append, fn revision, proceed, count ->
+      if count <= 4,
+        do: {:conflict, %{expected: revision, observed: :unknown}},
+        else: proceed.()
+    end)
+
+    assert {:error, :unavailable} =
+             Wave4ChannelExample.release(fixture.host, normalized, scope, evidence)
+
+    assert is_nil(:sys.get_state(fixture.host).poison)
+    assert Enum.count(Elzoo.Wave4ChannelTest.ReadProbe.calls(p_probe), &(&1 == :append)) == 4
+
+    # Subsequent retry without fault succeeds and completes round cleanly
+    assert {:committed, 1} =
+             Wave4ChannelExample.release(fixture.host, normalized, scope, evidence)
+
+    assert {:observed, ^input_id} = Wave4ChannelExample.advance(fixture.host)
+
+    # 2) Reply ASK: pre-dispatch lookup {:unknown, :storage} and :append {:refused, :contended}
+    reply_policy = fn mode, _event, _now ->
+      Elzoo.Wave4ChannelTestHelper.policy(
+        if(mode in [:reply_input, :reply_release], do: :ask, else: :allow)
+      )
+    end
+
+    fixture2 = Elzoo.Wave4ChannelTestHelper.reply_fixture(policy: reply_policy)
+    {primary_listener2, reply_listener2} = Elzoo.Wave4ChannelTestHelper.reply_listeners!(fixture2)
+    {primary_event2, wait2} = await_reply_wait!(fixture2, primary_listener2, "rel-nodispatch-reply")
+    primary_id2 = primary_event2["input_id"]
+    scope2 = Elzoo.Wave4ChannelTestHelper.scope(fixture2.profile)
+
+    {:ok, res2} =
+      CheckedCommand.resource(fixture2.handles.input, scope2, fixture2.profile.conversation_id)
+
+    reply_event2 =
+      Elzoo.Wave4ChannelTestHelper.event(%{
+        "event_id" => "rel-nodispatch-reply-ev",
+        "input_id" => wait2.correlation_id,
+        "expected_revision" => res2.revision,
+        "text" => "reply release retryable"
+      })
+
+    normalized_reply2 = normalized_event(reply_event2)
+
+    reply_op2 =
+      Elzoo.Wave4ChannelTestHelper.reply_operation(fixture2.profile, reply_event2["event_id"])
+
+    reply_id2 = {fixture2.profile.tenant, fixture2.profile.actor, reply_op2}
+
+    assert {:ok, {{_, 202, _}, _, _}} =
+             Elzoo.Wave4ChannelTestHelper.post(reply_listener2, reply_event2)
+
+    assert {:approval_pending, %{key: reply_key2_ask}} =
+             CheckedCommand.result(
+               fixture2.handles.reply_input,
+               %{tenant: fixture2.profile.tenant, actor: fixture2.profile.actor},
+               reply_id2
+             )
+
+    {r_store, r_probe} = Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture2.handles.reply_input.store)
+    on_exit(fn -> if Process.alive?(r_probe), do: Agent.stop(r_probe) end)
+    :sys.replace_state(fixture2.host, &put_in(&1.handles.reply_input.store, r_store))
+
+    Elzoo.Wave4ChannelTest.ReadProbe.transform(r_probe, :read, fn result, count ->
+      if count == 1, do: {:error, :unavailable}, else: result
+    end)
+
+    evidence2 =
+      release_envelope(
+        fixture2.profile,
+        reply_key2_ask,
+        System.system_time(:millisecond),
+        "nd-r-1"
+      )
+
+    assert {:error, :unavailable} =
+             Wave4ChannelExample.release_reply(fixture2.host, normalized_reply2, scope2, evidence2)
+
+    assert is_nil(:sys.get_state(fixture2.host).poison)
+
+    Elzoo.Wave4ChannelTest.ReadProbe.reset(r_probe)
+
+    Elzoo.Wave4ChannelTest.ReadProbe.transform(r_probe, :append, fn revision, proceed, count ->
+      if count <= 4,
+        do: {:conflict, %{expected: revision, observed: :unknown}},
+        else: proceed.()
+    end)
+
+    assert {:error, :unavailable} =
+             Wave4ChannelExample.release_reply(fixture2.host, normalized_reply2, scope2, evidence2)
+
+    assert is_nil(:sys.get_state(fixture2.host).poison)
+    assert Enum.count(Elzoo.Wave4ChannelTest.ReadProbe.calls(r_probe), &(&1 == :append)) == 4
+
+    expected_reply_rev = res2.revision + 1
+    expected_assoc_rev = expected_reply_rev + 1
+
+    assert {:committed, ^expected_reply_rev} =
+             Wave4ChannelExample.release_reply(fixture2.host, normalized_reply2, scope2, evidence2)
+
+    assert {:reply_observed, reply_key2} = Wave4ChannelExample.advance(fixture2.host)
+    assert {:reply_associated, ^expected_assoc_rev} = Wave4ChannelExample.advance(fixture2.host)
+    assert {:native_reply, :applied} = Wave4ChannelExample.advance(fixture2.host)
+    complete_reply_round!(fixture2, primary_id2, reply_key2)
+  end
+
+  test "expired restored wait ignores pending ASK added in another conversation after run ends" do
+    {:ok, clock_state} = Agent.start_link(fn -> System.system_time(:millisecond) end)
+    on_exit(fn -> if Process.alive?(clock_state), do: Agent.stop(clock_state) end)
+    clock = fn -> Agent.get(clock_state, & &1) end
+    deadline = clock.() + 120_000
+
+    fixture = Elzoo.Wave4ChannelTestHelper.reply_fixture(clock: clock, deadline_ms: deadline)
+    {primary_listener, reply_listener} = Elzoo.Wave4ChannelTestHelper.reply_listeners!(fixture)
+    {primary_event, _wait} = await_reply_wait!(fixture, primary_listener, "expiry-post-ask-primary")
+    primary_id = primary_event["input_id"]
+
+    assert {:ok, fixture} =
+             Elzoo.Wave4ChannelTestHelper.fence_and_reopen!(fixture, [
+               primary_listener,
+               reply_listener
+             ])
+
+    assert {:observed, ^primary_id} = Wave4ChannelExample.advance(fixture.host)
+    Enum.each(1..10, fn _ -> Wave4ChannelExample.advance(fixture.host) end)
+    restored = :sys.get_state(fixture.host)
+    assert restored.reply_cursor_restored == true
+
+    # Expire the restored wait and apply the expiry wake (cursor scan passes)
+    Agent.update(clock_state, fn _ -> deadline + 1 end)
+    assert {:native_expiry_wake, :applied} = Wave4ChannelExample.advance(fixture.host)
+
+    assert {:terminal, :out_of_time} =
+             wait_public_result(
+               restored.engine,
+               %{
+                 tenant: fixture.profile.tenant,
+                 principal: fixture.profile.actor,
+                 run_id: restored.current.run_id
+               },
+               System.monotonic_time(:millisecond) + 10_000
+             )
+
+    # After the run ended, another conversation in the tenant opens a pending ASK (itemless row)
+    foreign_ask_event =
+      Elzoo.Wave4ChannelTestHelper.event(%{
+        "event_id" => "post-expiry-foreign-ask",
+        "input_id" => "post-expiry-foreign-ask-msg",
+        "conversation_id" => "post-expiry-foreign-conv",
+        "expected_revision" => 0
+      })
+
+    assert {{:approval_pending, _}, _} = seed_input_command!(fixture, foreign_ask_event, :ask)
+
+    # Terminal reconciliation preserves the successful expiry proof and acknowledges cleanly
+    assert {:terminal, :out_of_time} = Wave4ChannelExample.advance(fixture.host)
+    assert {:acknowledged, ^primary_id} = Wave4ChannelExample.advance(fixture.host)
+    assert is_nil(:sys.get_state(fixture.host).poison)
   end
 end
