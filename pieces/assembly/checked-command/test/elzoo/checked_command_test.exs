@@ -5338,4 +5338,210 @@ defmodule Elzoo.CheckedCommandTest do
        ctx do
     exercise_cold_beam_postgres(ctx)
   end
+
+  test "stream/1 and decode_stream/1 round-trip valid tenants and reject malformed/non-canonical inputs" do
+    tenants = [
+      "a",
+      "tenant-1",
+      String.duplicate("t", 128),
+      "ténant-αβγ-✓"
+    ]
+
+    for tenant <- tenants do
+      assert {:ok, stream} = CheckedCommand.stream(tenant)
+      assert String.starts_with?(stream, "cc1:")
+      assert byte_size(stream) <= 200
+      assert {:ok, ^tenant} = CheckedCommand.decode_stream(stream)
+    end
+
+    for invalid_tenant <- [
+          nil,
+          123,
+          :tenant,
+          "",
+          String.duplicate("x", 129),
+          "bad\0tenant",
+          <<0xFF, 0xFE>>
+        ] do
+      assert {:error, :invalid_request} = CheckedCommand.stream(invalid_tenant)
+    end
+
+    {:ok, valid_stream} = CheckedCommand.stream("tenant-1")
+    "cc1:" <> valid_b64 = valid_stream
+
+    # Padded Base64 of the exact same bytes must be rejected
+    raw_bytes = Base.url_decode64!(valid_b64, padding: false)
+    padded_b64 = Base.url_encode64(raw_bytes, padding: true)
+    assert padded_b64 != valid_b64
+
+    # Non-canonical trailing bits in the last Base64 sextet (for a length mod 3 != 0)
+    {:ok, s_mod} = CheckedCommand.stream("ab")
+    "cc1:" <> b64_mod = s_mod
+    raw_mod = Base.url_decode64!(b64_mod, padding: false)
+    assert rem(byte_size(raw_mod), 3) != 0
+    last_char = binary_part(b64_mod, byte_size(b64_mod) - 1, 1)
+    prefix_b64 = binary_part(b64_mod, 0, byte_size(b64_mod) - 1)
+    # Flip the lowest unused bit in Base64url alphabet ("A" -> "B", etc.)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    {idx, 1} = :binary.match(alphabet, last_char)
+    tweaked_char = binary_part(alphabet, Bitwise.bxor(idx, 1), 1)
+    non_canonical_b64 = "cc1:" <> prefix_b64 <> tweaked_char
+    assert non_canonical_b64 != s_mod
+
+    # Wrong tuple shape, version, tag, unknown atom, oversized, non-deterministic ETF, invalid tenant
+    encode_raw = fn term ->
+      "cc1:" <> Base.url_encode64(:erlang.term_to_binary(term, [:deterministic]), padding: false)
+    end
+
+    # Unknown atom ETF (131, 104, 3, 119, len, atom, ...) crafted without creating an atom
+    unknown_atom_etf =
+      <<131, 104, 3, 119, 25, "elzoo_nonexistent_atom_99", 97, 1, 109, 0, 0, 0, 1, "a">>
+
+    # Non-canonical ETF: using large tuple (105) for a 3-element tuple instead of small tuple (104)
+    large_tuple_etf =
+      <<131, 105, 0, 0, 0, 3, 119, 2, "cc", 97, 1, 109, 0, 0, 0, 1, "a">>
+
+    # Standard Base64 (+ or /) instead of url-safe (- or _)
+    std_b64_bytes = <<131, 104, 3, 119, 2, "cc", 97, 1, 109, 0, 0, 0, 2, 0xFB, 0xFF>>
+    std_b64_stream = "cc1:" <> Base.encode64(std_b64_bytes, padding: false)
+
+    malformed = [
+      nil,
+      123,
+      :stream,
+      "",
+      "cc1:",
+      "cc2:" <> valid_b64,
+      "other-stream",
+      "cc1:" <> padded_b64,
+      non_canonical_b64,
+      std_b64_stream,
+      "cc1:" <> String.duplicate("A", 197),
+      "cc1:" <> Base.url_encode64(unknown_atom_etf, padding: false),
+      "cc1:" <> Base.url_encode64(large_tuple_etf, padding: false),
+      encode_raw.({:cc, 2, "tenant-1"}),
+      encode_raw.({:other, 1, "tenant-1"}),
+      encode_raw.({:cc, 1, "tenant-1", :extra}),
+      encode_raw.({:cc, 1, 123}),
+      encode_raw.({:cc, 1, ""}),
+      encode_raw.({:cc, 1, String.duplicate("x", 129)}),
+      encode_raw.({:cc, 1, "bad\0tenant"}),
+      encode_raw.({:cc, 1, <<0xFF, 0xFE>>})
+    ]
+
+    for bad <- malformed do
+      assert :error = CheckedCommand.decode_stream(bad), "expected :error for #{inspect(bad)}"
+    end
+  end
+
+  test "fold/0..1 and limits/0..1 validate options and construct a working Memory Store" do
+    default_fold = CheckedCommand.fold()
+    assert LogCodec.fold_valid?(default_fold)
+
+    assert default_fold.kinds == %{
+             "checked_command" => :state_bearing,
+             "checked_command_maintenance" => :state_bearing
+           }
+
+    assert default_fold.versions == [1, 2]
+    assert default_fold.destinations == []
+    assert default_fold.initial == nil
+    assert default_fold.reduce.(:state, "checked_command", 2, <<>>) == :state
+
+    custom_fold = CheckedCommand.fold(destinations: ["command-notifications"])
+    assert LogCodec.fold_valid?(custom_fold)
+    assert custom_fold.destinations == ["command-notifications"]
+
+    default_limits = CheckedCommand.limits()
+
+    assert default_limits == %{
+             max_record_bytes: 1_048_576,
+             max_batch_size: 1,
+             max_checkpoint_bytes: 2_097_152
+           }
+
+    custom_limits =
+      CheckedCommand.limits(
+        max_record_bytes: 2_097_152,
+        max_batch_size: 4,
+        max_checkpoint_bytes: 4_194_304
+      )
+
+    assert custom_limits == %{
+             max_record_bytes: 2_097_152,
+             max_batch_size: 4,
+             max_checkpoint_bytes: 4_194_304
+           }
+
+    for bad_fold <- [
+          :not_a_list,
+          %{destinations: []},
+          [unknown: true],
+          [destinations: ["a"], destinations: ["b"]],
+          [destinations: "not-a-list"],
+          [destinations: [""]],
+          [destinations: ["bad\0dest"]],
+          [destinations: [<<0xFF>>]],
+          [destinations: ["a" | "improper"]]
+        ] do
+      assert_raise ArgumentError, fn -> CheckedCommand.fold(bad_fold) end
+    end
+
+    for bad_limits <- [
+          :not_a_list,
+          %{},
+          [unknown: 1],
+          [max_batch_size: 1, max_batch_size: 2],
+          [max_record_bytes: 1_048_575],
+          [max_record_bytes: 9_223_372_036_854_775_808],
+          [max_batch_size: 0],
+          [max_batch_size: -1],
+          [max_checkpoint_bytes: 2_097_151],
+          [max_checkpoint_bytes: 9_223_372_036_854_775_808],
+          [max_checkpoint_bytes: "2097152"]
+        ] do
+      assert_raise ArgumentError, fn -> CheckedCommand.limits(bad_limits) end
+    end
+
+    {:ok, pid} =
+      Memory.start_link(
+        fold: CheckedCommand.fold(destinations: ["notify"]),
+        limits: CheckedCommand.limits(max_checkpoint_bytes: 2_097_152),
+        append_visibility: :atomic
+      )
+
+    store = Memory.store(pid)
+    {:ok, handle} = CheckedCommand.new(store, descriptor())
+
+    assert {:ok, stream} = CheckedCommand.stream("tenant-1")
+    assert {:ok, "tenant-1"} = CheckedCommand.decode_stream(stream)
+
+    assert {:completed, %{revision: 1}} = CheckedCommand.execute(handle, context(), request())
+    assert {:ok, [item]} = Elzoo.Outbox.pending(store, stream, 10)
+    assert item.stream == stream
+    assert {:ok, [row], %{revision: 1}} = Elzoo.DurableLog.Store.read(store, :read, [stream, 1, 10])
+    assert row.stream == stream
+    assert {:ok, %{checkpoint: 1, low_water: 0}} = CheckedCommand.maintain(handle, "tenant-1", 100)
+  end
+
+  @tag :postgres
+  test "PostgreSQL: fold/1, limits/0, stream/1, and decode_stream/1 work end-to-end", ctx do
+    store =
+      Postgres.store(TestRepo,
+        prefix: ctx.prefix,
+        fold: CheckedCommand.fold(destinations: ["notify"]),
+        limits: CheckedCommand.limits()
+      )
+
+    {:ok, handle} = CheckedCommand.new(store, descriptor())
+    assert {:ok, stream} = CheckedCommand.stream("tenant-1")
+    assert {:ok, "tenant-1"} = CheckedCommand.decode_stream(stream)
+
+    assert {:completed, %{revision: 1}} = CheckedCommand.execute(handle, context(), request())
+    assert {:ok, [item]} = Elzoo.Outbox.pending(store, stream, 10)
+    assert item.stream == stream
+    assert {:ok, [row], %{revision: 1}} = Elzoo.DurableLog.Store.read(store, :read, [stream, 1, 10])
+    assert row.stream == stream
+    assert {:ok, %{checkpoint: 1, low_water: 0}} = CheckedCommand.maintain(handle, "tenant-1", 100)
+  end
 end

@@ -42,15 +42,8 @@ defmodule Elzoo.CheckedCommandExample do
       store =
         Postgres.store(Elzoo.CheckedCommandExample.Repo,
           prefix: prefix,
-          fold: %{
-            kinds: %{
-              "checked_command" => :state_bearing,
-              "checked_command_maintenance" => :state_bearing
-            },
-            versions: [1, 2],
-            destinations: ["trigger-binding-notifications"]
-          },
-          limits: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
+          fold: CheckedCommand.fold(destinations: ["trigger-binding-notifications"]),
+          limits: CheckedCommand.limits()
         )
 
       port = %{

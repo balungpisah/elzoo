@@ -7,9 +7,9 @@ no global cache, Repo, identity provider, clock or remote effect. Resource
 mutation, the retained command result, Approval events and an optional pending
 outbox notification share one Store append.
 
-The public surface is exactly `new/2`, `execute/3`, `release/4`, `result/3`,
-`resource/3` and `maintain/3`. Codec and projection helpers are internal
-implementation details, not a stream lookup API.
+The public surface is `stream/1`, `decode_stream/1`, `fold/0..1`, `limits/0..1`,
+`new/2`, `execute/3`, `release/4`, `result/3`, `resource/3` and `maintain/3`.
+Codec and projection helpers remain internal implementation details.
 
 This is a bounded command Assembly, not a generic workflow or transaction
 engine. It uses the existing `PayloadSchema`, `PatternStep`, `Authorization`,
@@ -70,13 +70,25 @@ unacknowledged outbox items, non-evictable version 1 receipts, pending ASKs
 and the `Approval` state (request, release and consumed keys), plus headroom
 for the next transition and Store checkpoint framing. Every Store fold that
 reads a tenant stream admits the kinds `checked_command` (schema versions 1
-and 2) and `checked_command_maintenance` (version 1), both state-bearing:
+and 2) and `checked_command_maintenance` (version 1), both state-bearing.
+Use the public Store-configuration and stream-naming helpers on
+`Elzoo.CheckedCommand`:
 
 ```elixir
-%{kinds: %{"checked_command" => :state_bearing,
-           "checked_command_maintenance" => :state_bearing},
-  versions: [1, 2], destinations: ["command-notifications"]}
+fold = Elzoo.CheckedCommand.fold(destinations: ["command-notifications"])
+limits = Elzoo.CheckedCommand.limits() # or limits(max_checkpoint_bytes: ...)
+{:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+{:ok, ^tenant} = Elzoo.CheckedCommand.decode_stream(stream)
 ```
+
+`stream/1` validates `tenant` under the Piece's 1..128-byte UTF-8/no-NUL
+identity bound (`{:error, :invalid_request}` otherwise); `decode_stream/1`
+decodes a canonical `"cc1:"` stream name back to `{:ok, tenant}` or `:error`.
+`fold/0..1` accepts only `:destinations` (default `[]`, valid DurableLog
+destinations) and returns the fold map with a no-op `:reduce`; `limits/0..1`
+defaults to `max_record_bytes: 1_048_576`, `max_batch_size: 1`, and
+`max_checkpoint_bytes: 2_097_152`, refusing below-minimum bounds or unknown
+options with `ArgumentError`.
 
 The host supplies a current exact execute context:
 
@@ -532,8 +544,11 @@ substitute Memory for those SQL checks.
 ## Evidence
 
 With the SQL test helper available, `mix test
-pieces/assembly/checked-command/test` runs 84 finite Piece tests, including 37
-against real PostgreSQL. The scenarios cover message duplicate refusal,
+pieces/assembly/checked-command/test` runs 87 finite Piece tests, including 38
+against real PostgreSQL. The scenarios cover public `stream/1`,
+`decode_stream/1`, `fold/0..1`, and `limits/0..1` helpers (canonical round-trip,
+malformed/non-canonical stream rejection, and Memory/PostgreSQL Store
+construction), message duplicate refusal,
 identity and revision races, ASK key bounds and self-approval refusal, Store
 response-loss and paused-transaction boundaries, 10,000 operations with
 expiring receipts and a bounded load, compaction of a checkpoint of 65,536 ASK
