@@ -39,6 +39,7 @@
     "lib/elzoo/ai_text/config.ex",
     "lib/elzoo/ai_text/conformance.ex",
     "lib/elzoo/ai_text/outcome.ex",
+    "lib/elzoo/ai_text/prepare.ex",
     "lib/elzoo/ai_text/provider.ex",
     "lib/elzoo/ai_text/request.ex",
     "lib/elzoo/ai_text/retry.ex",

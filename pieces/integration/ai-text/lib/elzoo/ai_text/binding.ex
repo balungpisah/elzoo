@@ -40,17 +40,5 @@ defmodule Elzoo.AiText.Binding do
   end
 
   @doc "Loads the descriptor and checks it is an ai-text binding with the Outcome table."
-  def load(module) do
-    with {:ok, b} <- Elzoo.EffectIntent.Binding.load(module),
-         true <- b.adapter == Elzoo.AiText.Adapter and b.replay == :none,
-         true <- b.operation == "generate",
-         true <- b.failures == Outcome.failures(),
-         true <- Enum.sort(b.no_send_attestations) == Enum.sort(Outcome.no_send()) do
-      {:ok, b}
-    else
-      _ -> {:error, :binding}
-    end
-  rescue
-    _ -> {:error, :binding}
-  end
+  def load(module), do: Elzoo.AiText.Prepare.load_binding(module, Elzoo.AiText.Adapter)
 end
