@@ -13268,6 +13268,30 @@
       "issue": 1090,
       "url": "https://github.com/balungpisah/elzoo/issues/1090",
       "issue_body_sha256": "db6a03b9c6f3b2175075521e1d2ec4da82b020ce6cb6bde7dba10483b8cb2bb4"
+    },
+    {
+      "id": "ELZ-446",
+      "title": "ELZ-446 — repair test/checked_command_copy_support_test.exs PostgreSQL test count after ELZ-439",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-439"
+      ],
+      "status": "published 2026-11-29",
+      "owner_role": "coordinator one-PR forward repair; independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-446-checked-command-copy-support-count.md"
+      ],
+      "outputs": [],
+      "acceptance": "mix test test/checked_command_copy_support_test.exs passes with 38 enabled PostgreSQL cases in both load orders; negative control, roadmap/classifier checks, independent review, and exact-head full hosted check.",
+      "product_aims": [
+        "P09",
+        "P10"
+      ],
+      "issue": 1096,
+      "url": "https://github.com/balungpisah/elzoo/issues/1096",
+      "issue_body_sha256": "1ca5b052f20b4596c369274eb26cd9662f748fd46584bf133dd58315933ee11d"
     }
   ],
   "entries": [
@@ -13278,7 +13302,7 @@
       "baseline_status": "not in baseline (new row, ELZ-421)",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/run-host/piece.json",
-      "manifest_sha256": "e50a5d4eaca404312a7429d4d04e2c5a5692cea0587bed8eadf230a72474a8a1",
+      "manifest_sha256": "27bd67fd2f1bd2dffa523e8d097cc5fdf14c4f0ec12f0fbee957248925ee7265",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

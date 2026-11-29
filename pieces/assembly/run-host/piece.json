@@ -40,6 +40,7 @@
   "files": [
     "lib/elzoo/run_host.ex",
     "lib/elzoo/run_host/ai.ex",
+    "lib/elzoo/run_host/lease_check.ex",
     "lib/elzoo/run_host/runner.ex",
     "test/elzoo/run_host_test.exs",
     "test/elzoo/run_host_ai_test.exs",
