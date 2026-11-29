@@ -18,7 +18,7 @@ defmodule Elzoo.AiText.Adapter do
   atoms.
   """
   alias Elzoo.AiModel.{Provenance, Usage}
-  alias Elzoo.AiText.{Binding, Config, Outcome, Request, Schema, Sink}
+  alias Elzoo.AiText.{Config, Outcome, Prepare, Request, Schema, Sink}
 
   @schema "elzoo/ai-text-request-v1"
   @value_schema "elzoo/ai-text-completion"
@@ -38,11 +38,11 @@ defmodule Elzoo.AiText.Adapter do
 
   def send_effect(req) do
     with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
-         {:ok, b} <- Binding.load(c.binding),
+         {:ok, b} <- Prepare.load_binding(c.binding, __MODULE__),
          true <- b.digest == req.binding,
          true <- is_binary(req.arguments),
          {:ok, request, _} <- Request.decode(req.arguments, c.max_request_bytes),
-         {:ok, wire} <- Elzoo.AiText.prepare(c, request) do
+         {:ok, wire} <- Prepare.prepare(c, request) do
       case credential(c) do
         {:ok, secret} ->
           outcome = exchange(c, request, wire, secret)
