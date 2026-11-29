@@ -12,11 +12,11 @@ defmodule Elzoo.RunHost.Runner do
   """
   use GenServer, restart: :temporary
   require Logger
-  alias Elzoo.{AsyncWork, DynamicUnits, Lease, PayloadSchema, RunEngine, RunHost}
+  alias Elzoo.{AsyncWork, DynamicUnits, Lease, PayloadSchema, RunEngine}
   alias Elzoo.RunApprovalRelease, as: Owner
   alias Elzoo.DurableLog.{Store, Writer}
   alias Elzoo.EffectIntent.StoreHost
-  alias Elzoo.RunHost.Ai
+  alias Elzoo.RunHost.{Ai, LeaseCheck}
 
   @spec_keys [
     :run_id,
@@ -213,7 +213,7 @@ defmodule Elzoo.RunHost.Runner do
   defp claim(s) do
     case Lease.claim(s.c.lease, s.stream, s.c.owner_id, s.c.lease_ttl_ms) do
       {:held, held} ->
-        :ok = host(s, {:held, held, RunHost.mark()})
+        :ok = host(s, {:held, held, LeaseCheck.mark()})
 
         with :ok <- confirm(s, held.live.until),
              do: {:ok, %{s | held: held}}
@@ -227,7 +227,7 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   defp confirm(s, until) do
-    {t0, read} = RunHost.lease_reading(s.c.lease, s.stream, s.c.owner_id, until)
+    {t0, read} = LeaseCheck.lease_reading(s.c.lease, s.stream, s.c.owner_id, until)
 
     case host(s, {:claim_read, t0, read}) do
       :confirmed ->
@@ -286,7 +286,7 @@ defmodule Elzoo.RunHost.Runner do
 
     fn request, generation ->
       with {:ok, until} <- GenServer.call(host, {:cutoff, run_ref, token}),
-           {t0, read} = RunHost.lease_reading(lease, key, owner, until),
+           {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until),
            :granted <- GenServer.call(host, {:authorize, run_ref, token, t0, read}) do
         if request.revision == 0 and generation == 0,
           do: :fresh,

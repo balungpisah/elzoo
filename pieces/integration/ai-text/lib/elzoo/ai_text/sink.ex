@@ -11,10 +11,12 @@ defmodule Elzoo.AiText.Sink do
   remains. `to_pid/1` is the simple local form.
   """
 
+  @message_tag __MODULE__ |> Module.split() |> Enum.drop(-1) |> Module.concat()
+
   @doc "A sink that sends `{Elzoo.AiText, key, delivery}` to `pid`."
   def to_pid(pid) when is_pid(pid) do
     fn key, delivery ->
-      send(pid, {Elzoo.AiText, key, delivery})
+      send(pid, {@message_tag, key, delivery})
       :ok
     end
   end
