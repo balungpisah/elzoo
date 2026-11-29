@@ -27,6 +27,58 @@ defmodule Elzoo.DurableLog.Codec do
   def stream?(s), do: text?(s) and byte_size(s) in 1..200
   def destination?(s), do: text?(s) and byte_size(s) > 0
 
+  def canonical_bytes(row) do
+    <<1::8, byte_size(row.stream)::32, row.stream::binary, row.sequence::64,
+      byte_size(row.kind)::32, row.kind::binary, row.schema_version::32, byte_size(row.nonce)::32,
+      row.nonce::binary, byte_size(row.payload)::32, row.payload::binary>>
+  end
+
+  def digest(row), do: :crypto.hash(:sha256, canonical_bytes(row))
+
+  def validate_row(row, fold, limits \\ %{}) do
+    with :ok <- validate_row_fields(row, fold, limits) do
+      if is_binary(Map.get(row, :digest)) and byte_size(row.digest) == 32 and
+           row.digest == digest(row),
+         do: :ok,
+         else: {:error, :digest_mismatch}
+    end
+  end
+
+  @doc false
+  def validate_row_fields(row, fold, limits) when is_map(row) do
+    cond do
+      not stream?(Map.get(row, :stream)) ->
+        {:error, :invalid_stream}
+
+      not (uint?(Map.get(row, :sequence)) and row.sequence >= 1) ->
+        {:error, :invalid_revision}
+
+      not text?(Map.get(row, :kind)) ->
+        {:error, :unknown_kind}
+
+      Map.get(fold.kinds, row.kind) not in [:state_bearing, :non_state_bearing] ->
+        {:error, :unknown_kind}
+
+      not small_uint?(Map.get(row, :schema_version)) or
+          row.schema_version not in fold.versions ->
+        {:error, :unsupported_version}
+
+      not is_binary(Map.get(row, :payload)) ->
+        {:error, :malformed_row}
+
+      byte_size(row.payload) > Map.get(limits, :max_record_bytes, 4_294_967_295) ->
+        {:error, :record_too_large}
+
+      not nonce?(Map.get(row, :nonce)) ->
+        {:error, :malformed_row}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_row_fields(_, _, _), do: {:error, :malformed_row}
+
   def fold_valid?(fold),
     do:
       is_map(fold) and is_map(Map.get(fold, :kinds)) and

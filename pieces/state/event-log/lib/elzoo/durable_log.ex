@@ -3,7 +3,6 @@ defmodule Elzoo.DurableLog do
   @moduledoc "Canonical records and a read-only deterministic replay boundary."
   @replay :"Cure.Elzoo.Replay"
   @max_sequence 9_223_372_036_854_775_807
-  @max_version 2_147_483_647
   alias Elzoo.DurableLog.Codec
 
   defdelegate confirm(store, stream, expected, nonce, records), to: Elzoo.DurableLog.Confirmation
@@ -26,56 +25,9 @@ defmodule Elzoo.DurableLog do
     defstruct [:stream, :sequence, :kind, :schema_version, :payload, :nonce, :digest]
   end
 
-  def canonical_bytes(row) do
-    <<1::8, byte_size(row.stream)::32, row.stream::binary, row.sequence::64,
-      byte_size(row.kind)::32, row.kind::binary, row.schema_version::32, byte_size(row.nonce)::32,
-      row.nonce::binary, byte_size(row.payload)::32, row.payload::binary>>
-  end
-
-  def digest(row), do: :crypto.hash(:sha256, canonical_bytes(row))
-
-  def validate_row(row, fold, limits \\ %{}) do
-    with :ok <- validate_fields(row, fold, limits) do
-      if is_binary(Map.get(row, :digest)) and byte_size(row.digest) == 32 and
-           row.digest == digest(row),
-         do: :ok,
-         else: {:error, :digest_mismatch}
-    end
-  end
-
-  defp validate_fields(row, fold, limits) when is_map(row) do
-    cond do
-      not valid_stream?(Map.get(row, :stream)) ->
-        {:error, :invalid_stream}
-
-      not uint?(Map.get(row, :sequence), 1, @max_sequence) ->
-        {:error, :invalid_revision}
-
-      not Codec.text?(Map.get(row, :kind)) ->
-        {:error, :unknown_kind}
-
-      Map.get(fold.kinds, row.kind) not in [:state_bearing, :non_state_bearing] ->
-        {:error, :unknown_kind}
-
-      not uint?(Map.get(row, :schema_version), 1, @max_version) or
-          row.schema_version not in fold.versions ->
-        {:error, :unsupported_version}
-
-      not is_binary(Map.get(row, :payload)) ->
-        {:error, :malformed_row}
-
-      byte_size(row.payload) > Map.get(limits, :max_record_bytes, 4_294_967_295) ->
-        {:error, :record_too_large}
-
-      not is_binary(Map.get(row, :nonce)) or byte_size(row.nonce) != 16 ->
-        {:error, :malformed_row}
-
-      true ->
-        :ok
-    end
-  end
-
-  defp validate_fields(_, _, _), do: {:error, :malformed_row}
+  defdelegate canonical_bytes(row), to: Codec
+  defdelegate digest(row), to: Codec
+  defdelegate validate_row(row, fold, limits \\ %{}), to: Codec
 
   @doc "Static append validation; request has stream, expected, records and outbox fields."
   def preflight(request, fold, limits) when is_map(request) do
@@ -120,7 +72,7 @@ defmodule Elzoo.DurableLog do
             nonce: <<0::128>>
           }
 
-          case validate_fields(row, fold, limits) do
+          case Codec.validate_row_fields(row, fold, limits) do
             :ok -> nil
             {:error, :malformed_row} -> :record_too_large
             {:error, reason} -> reason

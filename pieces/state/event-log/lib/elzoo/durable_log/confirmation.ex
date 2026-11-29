@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.DurableLog.Confirmation do
   @moduledoc false
-  alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{Codec, Store}
 
   def confirm(store, stream, expected, nonce, records) do
@@ -36,15 +35,15 @@ defmodule Elzoo.DurableLog.Confirmation do
 
         not Enum.all?(Enum.with_index(rows, expected + 1), fn {r, seq} ->
           is_map(r) and Map.get(r, :stream) == stream and Map.get(r, :sequence) == seq and
-              Log.validate_row(r, fold) == :ok
+              Codec.validate_row(r, fold) == :ok
         end) ->
           {:unknown, :malformed}
 
         Enum.zip(rows, records)
         |> Enum.all?(fn {actual, wanted} ->
-          actual.nonce == nonce and Log.validate_row(wanted, fold) == :ok and
+          actual.nonce == nonce and Codec.validate_row(wanted, fold) == :ok and
             actual.digest == wanted.digest and
-              Log.canonical_bytes(actual) == Log.canonical_bytes(wanted)
+              Codec.canonical_bytes(actual) == Codec.canonical_bytes(wanted)
         end) ->
           {:committed, expected + length(records)}
 
