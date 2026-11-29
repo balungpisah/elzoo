@@ -49,26 +49,7 @@ package = %{
 
 # The publisher computes a content digest; the host independently pins a trusted
 # source. This example composes descriptors only; it runs no recipe or resolver.
-canonical = fn recur, value ->
-  cond do
-    is_map(value) ->
-      fields =
-        for {key, child} <- Enum.sort(value), do: [Jason.encode!(key), ?:, recur.(recur, child)]
-
-      [?{, Enum.intersperse(fields, ?,), ?}]
-
-    is_list(value) ->
-      [?[, Enum.intersperse(Enum.map(value, &recur.(recur, &1)), ?,), ?]]
-
-    true ->
-      Jason.encode!(value)
-  end
-end
-
-identity =
-  "recipe-package-v1:sha256:" <>
-    Base.encode16(:crypto.hash(:sha256, canonical.(canonical, package)), case: :lower)
-
+{:ok, identity} = Elzoo.RecipePackage.identity(package)
 package = Map.put(package, "identity", identity)
 {:ok, checked} = Elzoo.RecipePackage.decode(package)
 ^package = Elzoo.RecipePackage.encode(checked)

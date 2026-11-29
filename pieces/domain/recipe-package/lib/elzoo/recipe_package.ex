@@ -30,7 +30,7 @@ defmodule Elzoo.RecipePackage do
         _ -> fail(:invalid_settings_descriptor)
       end
 
-      identity(map)
+      verify_identity(map)
       {:ok, {__MODULE__, map}}
     catch
       {:recipe_package_error, reason} -> {:error, reason}
@@ -39,6 +39,25 @@ defmodule Elzoo.RecipePackage do
 
   @doc "Return the exact original neutral map from a caller-held checked value."
   def encode({__MODULE__, map}), do: map
+
+  @doc """
+  Compute the canonical content identity (`"recipe-package-v1:sha256:<64-hex>"`)
+  for a bounded plain JSON-compatible map (excluding `"identity"`).
+
+  Reuses the exact `plain/3` bounds check and UTF-8-byte-sorted `canonical/1`
+  encoder used by `decode/1`. Returns `{:ok, identity}` or
+  `{:error, :invalid_shape | :too_large}`.
+  """
+  def identity(map) do
+    try do
+      require!(is_map(map) and not is_struct(map), :invalid_shape)
+      base = Map.delete(map, "identity")
+      plain(base, 0, 0)
+      {:ok, compute_identity(base)}
+    catch
+      {:recipe_package_error, reason} -> {:error, reason}
+    end
+  end
 
   defp require!(true, _), do: :ok
   defp require!(_, reason), do: fail(reason)
@@ -169,7 +188,7 @@ defmodule Elzoo.RecipePackage do
     bytes + count
   end
 
-  defp identity(map) do
+  defp verify_identity(map) do
     supplied = map["identity"]
 
     require!(
@@ -178,9 +197,13 @@ defmodule Elzoo.RecipePackage do
       :invalid_identity
     )
 
-    digest = :crypto.hash(:sha256, canonical(Map.delete(map, "identity")))
-    expected = "recipe-package-v1:sha256:" <> Base.encode16(digest, case: :lower)
+    expected = compute_identity(Map.delete(map, "identity"))
     require!(supplied === expected, :invalid_identity)
+  end
+
+  defp compute_identity(base) do
+    digest = :crypto.hash(:sha256, canonical(base))
+    "recipe-package-v1:sha256:" <> Base.encode16(digest, case: :lower)
   end
 
   # Binary order is ascending UTF-8 bytes, not RFC 8785's UTF-16 order.

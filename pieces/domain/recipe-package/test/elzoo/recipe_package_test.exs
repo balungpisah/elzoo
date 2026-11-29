@@ -572,6 +572,97 @@ defmodule Elzoo.RecipePackageTest do
       assert data["settings"]["id"] != data["graph"]["id"]
       exact(data)
     end
+
+    test "public identity/1 produces canonical decode-accepted identities, enforces UTF-8 order, and rejects invalid/oversized inputs without side effects" do
+      base = Map.delete(package(), "identity")
+      assert {:ok, id} = RecipePackage.identity(base)
+      assert id =~ ~r/\Arecipe-package-v1:sha256:[0-9a-f]{64}\z/
+      assert id == sign(base)["identity"]
+      exact(Map.put(base, "identity", id))
+
+      # Existing or stale "identity" key is excluded before bounds check and hashing
+      assert {:ok, ^id} = RecipePackage.identity(Map.put(base, "identity", id))
+      assert {:ok, ^id} = RecipePackage.identity(Map.put(base, "identity", "stale"))
+      assert {:ok, ^id} = RecipePackage.identity(Map.put(base, "identity", {:non_plain}))
+
+      # UTF-8 byte order vs UTF-16 code-unit order:
+      # U+E000 encodes to 0xEE 0x80 0x80 (UTF-16: 0xE000)
+      # U+10000 encodes to 0xF0 0x90 0x80 0x80 (UTF-16: 0xD800 0xDC00)
+      # UTF-8 puts U+E000 < U+10000; UTF-16 puts U+10000 < U+E000.
+      k_e000 = <<0xE000::utf8>>
+      k_10000 = <<0x10000::utf8>>
+      assert k_e000 < k_10000
+      utf8_map = %{k_10000 => 1, k_e000 => 2}
+      expected_utf8_json = "{\"#{k_e000}\":2,\"#{k_10000}\":1}"
+      utf16_json = "{\"#{k_10000}\":1,\"#{k_e000}\":2}"
+
+      expected_utf8_id =
+        "recipe-package-v1:sha256:" <>
+          Base.encode16(:crypto.hash(:sha256, expected_utf8_json), case: :lower)
+
+      utf16_id =
+        "recipe-package-v1:sha256:" <>
+          Base.encode16(:crypto.hash(:sha256, utf16_json), case: :lower)
+
+      assert expected_utf8_id != utf16_id
+      assert {:ok, ^expected_utf8_id} = RecipePackage.identity(utf8_map)
+
+      # Key order invariance vs list order sensitivity
+      assert {:ok, id_a} =
+               RecipePackage.identity(%{"b" => [1, 2], "a" => %{"z" => true, "y" => nil}})
+
+      assert {:ok, ^id_a} =
+               RecipePackage.identity(%{"a" => %{"y" => nil, "z" => true}, "b" => [1, 2]})
+
+      assert {:ok, id_b} =
+               RecipePackage.identity(%{"b" => [2, 1], "a" => %{"z" => true, "y" => nil}})
+
+      assert id_a != id_b
+
+      # Non-maps, structs, and non-plain values are refused with :invalid_shape
+      marker = "PRIVATE_IDENTITY_MARKER"
+
+      invalid_shape_cases = [
+        nil,
+        123,
+        "string",
+        [],
+        %URI{host: marker},
+        %{atom_key: marker},
+        %{"tuple" => {marker}},
+        %{"atom" => :not_plain},
+        %{"fun" => fn -> marker end},
+        %{"improper" => [1 | 2]},
+        %{"bad_utf8" => <<0xFF, 0xFE>>},
+        %{"int_over" => 9_223_372_036_854_775_808},
+        %{"int_under" => -9_223_372_036_854_775_809},
+        %{"nested_struct" => %MapSet{}}
+      ]
+
+      # Depth > 32 and compact JSON bytes > 2,097,152 are refused with :too_large
+      deep_ok = %{"d" => nest(31, 1)}
+      deep_over = %{"d" => nest(32, 1)}
+      assert {:ok, _} = RecipePackage.identity(deep_ok)
+
+      # Exact 2,097,152 bytes vs 2,097,153 bytes: {"a":"<N bytes>"} has overhead 8 bytes
+      at_cap = %{"a" => String.duplicate("x", 2_097_152 - 8)}
+      over_cap = %{"a" => String.duplicate("x", 2_097_152 - 7)}
+      assert {:ok, _} = RecipePackage.identity(at_cap)
+
+      {results, calls, logs} =
+        observe(fn ->
+          Enum.map(invalid_shape_cases, &RecipePackage.identity/1) ++
+            [RecipePackage.identity(deep_over), RecipePackage.identity(over_cap)]
+        end)
+
+      assert results ==
+               List.duplicate({:error, :invalid_shape}, length(invalid_shape_cases)) ++
+                 [{:error, :too_large}, {:error, :too_large}]
+
+      refute inspect(results) =~ marker
+      assert forbidden(calls) == []
+      assert logs == ""
+    end
   end
 
   defp patterns do
