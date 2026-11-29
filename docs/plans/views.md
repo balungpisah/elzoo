@@ -487,6 +487,13 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-436](https://github.com/balungpisah/elzoo/issues/1062) | V2 / later | ELZ-419 | published 2026-11-28 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-437](https://github.com/balungpisah/elzoo/issues/1063) | V2 / later | ELZ-418, ELZ-419 | published 2026-11-28 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-438](https://github.com/balungpisah/elzoo/issues/1066) | V2 / later | ELZ-421 | published 2026-11-28 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-439](https://github.com/balungpisah/elzoo/issues/1084) | V2 / later | ELZ-418 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-440](https://github.com/balungpisah/elzoo/issues/1085) | V2 / later | ELZ-436 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-441](https://github.com/balungpisah/elzoo/issues/1086) | V2 / later | ELZ-164 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-442](https://github.com/balungpisah/elzoo/issues/1087) | V2 / later | ELZ-079 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-443](https://github.com/balungpisah/elzoo/issues/1088) | V2 / later | ELZ-438 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-444](https://github.com/balungpisah/elzoo/issues/1089) | V2 / later | ELZ-427 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-445](https://github.com/balungpisah/elzoo/issues/1090) | V2 / later | ELZ-439 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -5881,3 +5888,87 @@ Publication copy: [tasks/ELZ-438-run-host-observed-reap.md](../../tasks/ELZ-438-
 **Acceptance:** Tagged status and terminal callback identify the same reservation with an observation reference separate from the private control token. Compare-and-reap at admission; a stale reference neither joins teardown nor reaps a replacement. Fenced replacement on Memory and PostgreSQL, retry after unconfirmed release, old API shapes, negative control and Piece gate.
 
 **Secondary contribution:** assembly/run-host — An observer can reap the reservation it saw without stopping its replacement.
+
+### ELZ-439
+
+ELZ-439 — assembly/checked-command: expose public stream/1, decode_stream/1, fold/1, and limits/0
+
+Publication copy: [tasks/ELZ-439-checked-command-public-helpers.md](../../tasks/ELZ-439-checked-command-public-helpers.md).
+
+**Product aims:** P09, P10.
+
+**Acceptance:** Public stream/1, decode_stream/1, fold/0..1, and limits/0..1 documented and tested on Memory and real PostgreSQL Stores, with canonical round-trip, adversarial rejection, example update, negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/checked-command — Non-breaking additive public helpers stream/1, decode_stream/1, fold/0..1, and limits/0..1 on Elzoo.CheckedCommand.
+
+### ELZ-440
+
+ELZ-440 — state/conversation: expose public fold/0, limits/0, and kinds/0 on Elzoo.Conversation
+
+Publication copy: [tasks/ELZ-440-conversation-store-helpers.md](../../tasks/ELZ-440-conversation-store-helpers.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Public kinds/0, fold/0, and limits/0 documented and tested with Memory and real PostgreSQL Stores through start_link, writes, reads, import_v1, example, negative control, Piece gate, and independent review.
+
+**Secondary contribution:** state/conversation — Non-breaking additive public Store-configuration helpers kinds/0, fold/0, and limits/0 on Elzoo.Conversation.
+
+### ELZ-441
+
+ELZ-441 — domain/recipe-package: expose public identity/1 for canonical content identity
+
+Publication copy: [tasks/ELZ-441-recipe-package-public-identity.md](../../tasks/ELZ-441-recipe-package-public-identity.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Public identity/1 produces canonical recipe-package-v1:sha256 identities accepted by decode/1, enforces plain/3 bounds and UTF-8 byte order, rejects invalid/oversized inputs with fixed reasons, passes example, negative control, Piece gate, and independent review.
+
+**Secondary contribution:** domain/recipe-package — Non-breaking additive public identity/1 reusing plain/3 bounds checking and canonical/1 UTF-8-byte-sorted encoding.
+
+### ELZ-442
+
+ELZ-442 — integration/ai-text: eliminate internal compile-time module cycle
+
+Publication copy: [tasks/ELZ-442-ai-text-break-cycle.md](../../tasks/ELZ-442-ai-text-break-cycle.md).
+
+**Product aims:** P09.
+
+**Acceptance:** mix xref graph --format cycles --only-nodes reports zero cycles in integration/ai-text; all Piece and dependent tests pass unchanged; negative control, Piece gate, and independent review.
+
+**Secondary contribution:** integration/ai-text — Strictly internal restructuring to eliminate compile-time module cycles with zero public API or Contract change.
+
+### ELZ-443
+
+ELZ-443 — assembly/run-host: eliminate internal compile-time module cycle
+
+Publication copy: [tasks/ELZ-443-run-host-break-cycle.md](../../tasks/ELZ-443-run-host-break-cycle.md).
+
+**Product aims:** P09.
+
+**Acceptance:** mix xref graph --format cycles --only-nodes reports zero cycles in assembly/run-host; all Piece tests pass unchanged; negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/run-host — Strictly internal restructuring to eliminate compile-time module cycle between RunHost and Runner with zero public API or Contract change.
+
+### ELZ-444
+
+ELZ-444 — state/event-log: eliminate internal compile-time module cycle
+
+Publication copy: [tasks/ELZ-444-event-log-break-cycle.md](../../tasks/ELZ-444-event-log-break-cycle.md).
+
+**Product aims:** P09.
+
+**Acceptance:** mix xref graph --format cycles --only-nodes reports zero cycles in state/event-log; all Piece and dependent tests pass unchanged; negative control, Piece gate, and independent review.
+
+**Secondary contribution:** state/event-log — Strictly internal restructuring to eliminate compile-time module cycle between DurableLog and Confirmation with zero public API or Contract change.
+
+### ELZ-445
+
+ELZ-445 — assembly/checked-command: eliminate internal compile-time module cycle
+
+Publication copy: [tasks/ELZ-445-checked-command-break-cycle.md](../../tasks/ELZ-445-checked-command-break-cycle.md).
+
+**Product aims:** P09, P10.
+
+**Acceptance:** mix xref graph --format cycles --only-nodes reports zero cycles in assembly/checked-command; all Piece tests including cold-BEAM PostgreSQL recovery pass unchanged; negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/checked-command — Strictly internal restructuring to eliminate compile-time module cycle between Codec and Projection while preserving cold-BEAM safe decoding.
