@@ -868,6 +868,36 @@ defmodule Elzoo.ConversationStoreTest do
     end)
   end
 
+  test "Stores configured directly with Conversation.fold/0 and Conversation.limits/0 support owner writes, reads, and import_v1" do
+    H.each_store([fold: Conversation.fold(), limits: Conversation.limits()], fn _kind, store ->
+      owner = H.owner!(store)
+      assert {:ok, %{sequence: 1}} = Conversation.append_input(owner, H.input("i1", text: "hello"))
+
+      assert {:ok, [:ok, :ok]} =
+               Conversation.check(owner, [
+                 {:association, H.association("i1", "run-1")},
+                 {:answer, H.answer("a1", "i1", "run-1", text: "world")}
+               ])
+
+      assert {:ok, %{sequence: 2}} = Conversation.associate_run(owner, H.association("i1", "run-1"))
+
+      assert {:ok, %{sequence: 3}} =
+               Conversation.append_answer(owner, H.answer("a1", "i1", "run-1", text: "world"))
+
+      assert {:ok, %{revision: 3, entries: entries}} =
+               Conversation.page(store, H.scope(), H.reference(), 1, 10)
+
+      assert length(entries) == 3
+
+      assert {:ok, %{revision: 3, entries: [%{kind: :answer, message_id: "a1"}]}} =
+               Conversation.tail(store, H.scope(), H.reference(), 1)
+
+      import_ref = H.reference("imported-1")
+      snapshot = H.v1_snapshot([H.v1_input("v1-i1", "migrated")], [])
+      assert {:ok, %{sequence: 1}} = Conversation.import_v1(store, import_ref, snapshot)
+    end)
+  end
+
   defp hundred_thousand(kind, store) do
     owner = H.owner!(store)
 

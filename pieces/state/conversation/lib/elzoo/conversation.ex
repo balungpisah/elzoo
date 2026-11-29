@@ -25,6 +25,30 @@ defmodule Elzoo.Conversation do
   @max_count 1_000
   @max_resources 64
   @max_sequence 9_223_372_036_854_775_807
+  @default_checkpoint_bytes 65_536
+
+  @doc "The three conversation record kind names, delegating to `Elzoo.Conversation.Record.kinds/0`."
+  def kinds, do: Record.kinds()
+
+  @doc "The canonical DurableLog fold map for `state/conversation` streams."
+  def fold do
+    %{
+      initial: nil,
+      kinds: Map.new(Record.kinds(), &{&1, :non_state_bearing}),
+      versions: [Record.version()],
+      destinations: [],
+      reduce: fn state, _kind, _version, _payload -> state end
+    }
+  end
+
+  @doc "The canonical DurableLog limits map covering `Elzoo.Conversation.Record.max_payload_bytes/0`."
+  def limits do
+    %{
+      max_record_bytes: Record.max_payload_bytes(),
+      max_batch_size: 1,
+      max_checkpoint_bytes: @default_checkpoint_bytes
+    }
+  end
 
   @doc """
   Start the owner of one conversation. Options, exactly: `store` (a ready

@@ -529,6 +529,35 @@ defmodule Elzoo.ConversationTest do
     end
   end
 
+  describe "store configuration helpers" do
+    test "kinds/0, fold/0, and limits/0 return canonical DurableLog configuration" do
+      assert Elzoo.Conversation.kinds() == Record.kinds()
+
+      fold = Elzoo.Conversation.fold()
+      assert Elzoo.DurableLog.Codec.fold_valid?(fold)
+      assert fold.initial == nil
+
+      assert fold.kinds == %{
+               "conversation_input" => :non_state_bearing,
+               "conversation_association" => :non_state_bearing,
+               "conversation_answer" => :non_state_bearing
+             }
+
+      assert fold.versions == [1]
+      assert fold.destinations == []
+      assert is_function(fold.reduce, 4)
+      assert fold.reduce.(:state, "conversation_input", 1, <<>>) == :state
+
+      limits = Elzoo.Conversation.limits()
+
+      assert limits == %{
+               max_record_bytes: Record.max_payload_bytes(),
+               max_batch_size: 1,
+               max_checkpoint_bytes: 65_536
+             }
+    end
+  end
+
   # A random valid history: inputs of both roles, associations that share Runs,
   # answers of associated inputs.
   defp history(count) do
