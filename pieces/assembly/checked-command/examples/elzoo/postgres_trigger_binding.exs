@@ -42,15 +42,8 @@ defmodule Elzoo.CheckedCommandExample do
       store =
         Postgres.store(Elzoo.CheckedCommandExample.Repo,
           prefix: prefix,
-          fold: %{
-            kinds: %{
-              "checked_command" => :state_bearing,
-              "checked_command_maintenance" => :state_bearing
-            },
-            versions: [1, 2],
-            destinations: ["trigger-binding-notifications"]
-          },
-          limits: %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
+          fold: CheckedCommand.fold(destinations: ["trigger-binding-notifications"]),
+          limits: CheckedCommand.limits()
         )
 
       port = %{
@@ -185,12 +178,8 @@ defmodule Elzoo.CheckedCommandExample do
 
       {:ok, resource_before_refusals} = CheckedCommand.resource(handle, scope, resource)
 
-      stream =
-        "cc1:" <>
-          Base.url_encode64(
-            :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-            padding: false
-          )
+      {:ok, stream} = CheckedCommand.stream(tenant)
+      {:ok, ^tenant} = CheckedCommand.decode_stream(stream)
 
       {:ok, outbox_before_refusals} = Postgres.pending(store, stream, 16)
 

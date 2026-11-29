@@ -13336,7 +13336,7 @@
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/checked-command/piece.json",
-      "manifest_sha256": "79eff3ffa49bdf638e3f768e7260ced74ddcaf93efad6d86d27d75671ff34fea",
+      "manifest_sha256": "d9bc7bfc5e375e8c12c0c7a5252d37114dad4163f1479317a7dc97f42047fa2f",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
