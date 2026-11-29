@@ -13336,7 +13336,7 @@
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/checked-command/piece.json",
-      "manifest_sha256": "79eff3ffa49bdf638e3f768e7260ced74ddcaf93efad6d86d27d75671ff34fea",
+      "manifest_sha256": "d9bc7bfc5e375e8c12c0c7a5252d37114dad4163f1479317a7dc97f42047fa2f",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
@@ -14390,7 +14390,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/conversation/piece.json",
-      "manifest_sha256": "3f2e9ccf7d43ce3215dcda444cc9eba6f888bda9470c3ba92abdc9fce35afa57"
+      "manifest_sha256": "c49d369caebe9ce6a203cf25195cf9f751825e781e8e137060c95f51c08d7a27"
     },
     {
       "id": "state/crdt",

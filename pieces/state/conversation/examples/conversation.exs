@@ -3,18 +3,16 @@
 # It uses the volatile Memory Store; a real host passes its PostgreSQL Store term instead.
 defmodule ConversationExample do
   alias Elzoo.Conversation
-  alias Elzoo.Conversation.Record
   alias Elzoo.DurableLog.Memory
 
   def run do
-    fold = %{
-      kinds: Map.new(Record.kinds(), &{&1, :non_state_bearing}),
-      versions: [Record.version()],
-      destinations: []
-    }
+    {:ok, memory} =
+      Memory.start_link(
+        fold: Conversation.fold(),
+        limits: Conversation.limits(),
+        append_visibility: :atomic
+      )
 
-    limits = %{max_record_bytes: Record.max_payload_bytes(), max_batch_size: 1}
-    {:ok, memory} = Memory.start_link(fold: fold, limits: limits, append_visibility: :atomic)
     store = Memory.store(memory)
     reference = %{target_tenant: "tenant-1", conversation_id: "conversation-1"}
 

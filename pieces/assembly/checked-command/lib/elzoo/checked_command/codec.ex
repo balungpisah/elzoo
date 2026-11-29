@@ -18,6 +18,20 @@ defmodule Elzoo.CheckedCommand.Codec do
     @stream_prefix <> Base.url_encode64(encoded, padding: false)
   end
 
+  def decode_stream(<<@stream_prefix, encoded::binary>> = stream_name)
+      when byte_size(stream_name) <= 200 do
+    with {:ok, bytes} <- Base.url_decode64(encoded, padding: false),
+         true <- Base.url_encode64(bytes, padding: false) == encoded,
+         {:ok, {:cc, 1, tenant}} <- decode_term(bytes, 256),
+         true <- is_binary(tenant) and stream(tenant) == stream_name do
+      {:ok, tenant}
+    else
+      _ -> :error
+    end
+  end
+
+  def decode_stream(_), do: :error
+
   @doc "Version 1 canonical request bytes (no issuance)."
   def canonical_request(
         tenant,

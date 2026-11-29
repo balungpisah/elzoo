@@ -20,6 +20,7 @@ defmodule Elzoo.CheckedCommand do
   @max_expected_revision @max_i64 - 1
   @max_scope_resources 64
   @max_response_bytes 8_192
+  @max_record_bytes 1_048_576
   @min_checkpoint_bytes 2_097_152
   @default_window_ms 86_400_000
   @default_max_skew_ms 60_000
@@ -30,6 +31,106 @@ defmodule Elzoo.CheckedCommand do
   defmodule Handle do
     @moduledoc false
     defstruct [:store, :descriptor]
+  end
+
+  @doc """
+  Return the canonical DurableLog stream name for `tenant`, or
+  `{:error, :invalid_request}` when `tenant` is outside the Piece's identity
+  bound (1..128 valid UTF-8 bytes without NUL).
+  """
+  def stream(tenant) do
+    case Values.identity(tenant) do
+      {:ok, valid} -> {:ok, Codec.stream(valid)}
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  @doc """
+  Decode a canonical `"cc1:"` stream name back to `{:ok, tenant}`, or `:error`
+  for any malformed, oversized, non-canonical, or invalid-tenant stream name.
+  """
+  def decode_stream(stream_name) do
+    with true <- StoreCodec.stream?(stream_name),
+         {:ok, tenant} <- Codec.decode_stream(stream_name),
+         {:ok, valid} <- Values.identity(tenant),
+         true <- Codec.stream(valid) == stream_name do
+      {:ok, valid}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
+  Return the DurableLog fold map for `assembly/checked-command` streams.
+
+  Options:
+  - `:destinations` — proper list of valid DurableLog outbox destinations (default `[]`).
+  """
+  def fold(opts \\ []) do
+    if not valid_keyword_opts?(opts, [:destinations]) do
+      raise ArgumentError, "invalid options for Elzoo.CheckedCommand.fold/1"
+    end
+
+    destinations = Keyword.get(opts, :destinations, [])
+
+    if not (Values.proper_list?(destinations) and
+              Enum.all?(destinations, &StoreCodec.destination?/1)) do
+      raise ArgumentError, "invalid :destinations for Elzoo.CheckedCommand.fold/1"
+    end
+
+    %{
+      initial: nil,
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
+      destinations: destinations,
+      reduce: fn state, _kind, _version, _payload -> state end
+    }
+  end
+
+  @doc """
+  Return a valid DurableLog limits map meeting `assembly/checked-command`'s
+  record and checkpoint bounds (`max_checkpoint_bytes >= 2_097_152`).
+
+  Options:
+  - `:max_record_bytes` — `1_048_576..9_223_372_036_854_775_807` (default `1_048_576`)
+  - `:max_batch_size` — `1..9_223_372_036_854_775_807` (default `1`)
+  - `:max_checkpoint_bytes` — `2_097_152..9_223_372_036_854_775_807` (default `2_097_152`)
+  """
+  def limits(opts \\ []) do
+    if not valid_keyword_opts?(opts, [:max_record_bytes, :max_batch_size, :max_checkpoint_bytes]) do
+      raise ArgumentError, "invalid options for Elzoo.CheckedCommand.limits/1"
+    end
+
+    max_record_bytes = Keyword.get(opts, :max_record_bytes, @max_record_bytes)
+    max_batch_size = Keyword.get(opts, :max_batch_size, 1)
+    max_checkpoint_bytes = Keyword.get(opts, :max_checkpoint_bytes, @min_checkpoint_bytes)
+
+    if not Values.uint?(max_record_bytes, @max_record_bytes, @max_i64) do
+      raise ArgumentError, "invalid :max_record_bytes for Elzoo.CheckedCommand.limits/1"
+    end
+
+    if not Values.uint?(max_batch_size, 1, @max_i64) do
+      raise ArgumentError, "invalid :max_batch_size for Elzoo.CheckedCommand.limits/1"
+    end
+
+    if not Values.uint?(max_checkpoint_bytes, @min_checkpoint_bytes, @max_i64) do
+      raise ArgumentError, "invalid :max_checkpoint_bytes for Elzoo.CheckedCommand.limits/1"
+    end
+
+    %{
+      max_record_bytes: max_record_bytes,
+      max_batch_size: max_batch_size,
+      max_checkpoint_bytes: max_checkpoint_bytes
+    }
+  end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and Keyword.keyword?(opts) and
+      opts |> Keyword.keys() |> Enum.all?(&(&1 in allowed)) and
+      length(Enum.uniq(Keyword.keys(opts))) == length(opts)
   end
 
   @doc "Build a validated immutable handle over a caller-owned atomic Store."
