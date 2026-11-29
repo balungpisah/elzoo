@@ -15,6 +15,7 @@ Code.require_file(sql_helper)
 
 defmodule Elzoo.CheckedCommandTest do
   use ExUnit.Case, async: false
+  @sql_helper sql_helper
 
   alias Ecto.Adapters.SQL
   alias Elzoo.{Authorization, CheckedCommand, PayloadSchema}
@@ -4493,6 +4494,109 @@ defmodule Elzoo.CheckedCommandTest do
 
     assert {:ok, %{revision: 2, fields: %{"state" => {:text, "next"}}}} =
              read_resource(handle, "resource-1", mixed_tenant)
+
+    # Maximum-size legacy retry: v1 canonical bytes fit 65_536 while adding
+    # issued_at_ms makes v2 canonical exceed 65_536. Retrying the v1 identity
+    # returns its retained outcome, while a new command at that payload refuses.
+    max_tenant = "tenant-v1-maxsize"
+
+    base_pairs =
+      for i <- 1..16,
+          do: {"k#{String.pad_leading(Integer.to_string(i), 2, "0")}", String.duplicate("a", 4_000)}
+
+    base_payload = Map.new([{"value", "ready"} | base_pairs])
+    facts = {:record, [{"region", {:text, "west"}}]}
+    descriptor_id = {"checked/write", 1, @hash}
+
+    probe_payload = Map.put(base_payload, "pad", String.duplicate("p", 512))
+    {:ok, probe_portable} = Values.json_payload(probe_payload)
+
+    {:ok, probe_v1} =
+      CheckedCommand.Codec.canonical_request(
+        max_tenant,
+        "actor-1",
+        "legacy-max",
+        descriptor_id,
+        "resource-1",
+        0,
+        probe_portable,
+        facts
+      )
+
+    pad_len = 512 + (65_536 - byte_size(probe_v1))
+    assert pad_len > 0 and pad_len <= 4_096
+    max_payload = Map.put(base_payload, "pad", String.duplicate("p", pad_len))
+    {:ok, max_portable} = Values.json_payload(max_payload)
+
+    {:ok, max_v1_canonical} =
+      CheckedCommand.Codec.canonical_request(
+        max_tenant,
+        "actor-1",
+        "legacy-max",
+        descriptor_id,
+        "resource-1",
+        0,
+        max_portable,
+        facts
+      )
+
+    assert byte_size(max_v1_canonical) == 65_536
+
+    assert {:error, :too_large} =
+             CheckedCommand.Codec.canonical_request(
+               max_tenant,
+               "actor-1",
+               "legacy-max",
+               descriptor_id,
+               "resource-1",
+               0,
+               max_portable,
+               facts,
+               1_000
+             )
+
+    max_writes = scenario_writes("resource-1", %{"value" => "ready"})
+    max_response = {:record, [{"accepted", true}]}
+
+    max_proposal = %{
+      tenant: max_tenant,
+      resource: "resource-1",
+      action_id: "legacy-max",
+      payload: max_portable,
+      writes: max_writes,
+      proposer: "actor-1",
+      effect_class: "publish"
+    }
+
+    max_auth = %{proposer: "actor-1", effect_class: "publish", own: max_writes, parent: :none}
+    {:ok, max_decision} = Authorization.decide(policy(), max_proposal, max_auth)
+
+    max_v1_rec = %{
+      identity: {max_tenant, "actor-1", "legacy-max"},
+      descriptor: descriptor_id,
+      canonical: max_v1_canonical,
+      canonical_digest: :crypto.hash(:sha256, max_v1_canonical),
+      resource: "resource-1",
+      expected_revision: 0,
+      payload: max_payload,
+      portable_payload: max_portable,
+      facts: facts,
+      prepared: {max_writes, max_response},
+      mutation_binding:
+        CheckedCommand.Codec.mutation_binding(max_v1_canonical, max_writes, max_response),
+      decision: max_decision,
+      outcome: {:completed, %{revision: 1, response: max_response}},
+      delta: {"resource-1", 0, 1, max_writes},
+      approval_events: []
+    }
+
+    assert 1 == append_v1!(store, max_tenant, [{max_v1_rec, false}])
+
+    assert max_v1_rec.outcome ==
+             run(handle, "legacy-max", "resource-1", 0, max_payload, 1_000, tenant: max_tenant)
+
+    assert {:refused, :invalid_request} =
+             run(handle, "fresh-max", "resource-1", 1, max_payload, 1_000, tenant: max_tenant)
   end
 
   defp exercise_explicit_retention(store) do
@@ -4753,6 +4857,276 @@ defmodule Elzoo.CheckedCommandTest do
     assert {:ok, %{checkpoint: 0, low_water: 0}} = CheckedCommand.maintain(handle, "tenant-2", 1)
   end
 
+  defp pending_approval_lines(count, issued) do
+    writes = scenario_writes("r-line", %{"value" => "ready"})
+    response = {:record, [{"accepted", true}]}
+    portable_payload = {:record, [{"value", {:text, "ready"}}]}
+    facts = {:record, [{"region", {:text, "west"}}]}
+    descriptor_id = {"checked/write", 1, @hash}
+
+    base_proposal = %{
+      tenant: "tenant-1",
+      resource: "r-line",
+      action_id: "p-1",
+      payload: portable_payload,
+      writes: writes,
+      proposer: "actor-1",
+      effect_class: "publish"
+    }
+
+    base_auth = %{proposer: "actor-1", effect_class: "publish", own: writes, parent: :none}
+    {:ok, base_decision} = Authorization.decide(policy(:ask), base_proposal, base_auth)
+    base_binding = Map.take(base_decision, [:action, :escrowed, :policy, :requirement])
+
+    entries =
+      for n <- 1..count do
+        operation_id = "p-#{n}"
+        identity = {"tenant-1", "actor-1", operation_id}
+        owner = Values.approval_owner(identity)
+        key = {owner, operation_id, "human", 1, 1}
+        action = %{base_decision.action | action_id: operation_id}
+        decision = %{base_decision | action: action}
+        binding = %{base_binding | action: action}
+
+        {:ok, canonical} =
+          CheckedCommand.Codec.canonical_request(
+            "tenant-1",
+            "actor-1",
+            operation_id,
+            descriptor_id,
+            "r-line",
+            0,
+            portable_payload,
+            facts,
+            issued
+          )
+
+        receipt = %{
+          origin: 2,
+          identity: identity,
+          descriptor: descriptor_id,
+          canonical: canonical,
+          canonical_digest: :crypto.hash(:sha256, canonical),
+          resource: "r-line",
+          expected_revision: 0,
+          payload: %{"value" => "ready"},
+          portable_payload: portable_payload,
+          facts: facts,
+          prepared: {writes, response},
+          mutation_binding: CheckedCommand.Codec.mutation_binding(canonical, writes, response),
+          decision: decision,
+          outcome: {:approval_pending, %{key: key, requirement: decision.requirement}},
+          issued_at_ms: issued
+        }
+
+        {{identity, receipt}, request_entry(key, binding, :ApprOpen)}
+      end
+
+    {Map.new(entries, &elem(&1, 0)), Enum.map(entries, &elem(&1, 1))}
+  end
+
+  defp exercise_pending_approval_room(store) do
+    descriptor = %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 1_024}
+    handle = scenario_handle(store, descriptor)
+    w = 100_000
+
+    assert {:completed, %{revision: 1}} =
+             run(handle, "setup-pending", "resource-1", 0, %{"value" => "ready"}, w)
+
+    {receipts, requests} = pending_approval_lines(65_534, w)
+    base = projection!(store)
+
+    near_full = %{
+      base
+      | receipts: Map.merge(base.receipts, receipts),
+        approval: %Approval.State{cure: {:ApprState, requests, [], [], [], []}}
+    }
+
+    put_checkpoint!(store, near_full)
+
+    # The 65,535th pending ASK leaves room for release and replay.
+    assert {:approval_pending, %{key: key_65535}} = ask(handle, "ask-65535", "r-65535", 0, w)
+
+    # The 65,536th pending ASK cannot fit without blocking release/replay.
+    assert {:refused, :capacity} = ask(handle, "ask-65536", "r-65536", 0, w)
+    assert store_head(store).revision == 2
+    assert {:unknown, :not_observed} = result(handle, "ask-65536")
+
+    # Every admitted pending ASK (including the 65,535th) can still release and replay.
+    assert {:completed, %{revision: 1}} = approve(handle, "ask-65535", key_65535, "r-65535", w)
+
+    store = Probe.reopen(store)
+    handle = scenario_handle(store, descriptor)
+    assert {:completed, %{revision: 1}} = result(handle, "ask-65535")
+
+    assert {:ok, %{revision: 1, fields: %{"state" => {:text, "ready"}}}} =
+             read_resource(handle, "r-65535")
+  end
+
+  defp exercise_concurrent_maintain_barrier(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 10, checkpoint_rows: 4, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+
+    assert {:completed, %{revision: 1}} =
+             run(handle, "op-1", "r", 0, %{"value" => "v1"}, 50)
+
+    assert [%{sequence: 1}] = ack_all(store)
+
+    for n <- 2..3 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "op-#{n}", "r", n - 1, %{"value" => "v#{n}"}, 200)
+
+      assert [%{sequence: ^n}] = ack_all(store)
+    end
+
+    parent = self()
+
+    Probe.hook(store, :append, fn [_stream, expected, _records, _items] ->
+      if expected == 3 do
+        Probe.unhook(store, :append)
+        send(parent, {:append_paused, self()})
+
+        receive do
+          :go -> :ok
+        after
+          10_000 -> :ok
+        end
+      end
+    end)
+
+    task = Task.async(fn -> run(handle, "op-4", "r", 3, %{"value" => "v4"}, 200) end)
+    assert_receive {:append_paused, paused_pid}, 10_000
+
+    # Concurrent maintain/3 evicts op-1 and retains rows 1..3 while op-4 holds
+    # its pre-retention projection (low_water == 0, op-1 receipt present).
+    assert {:ok, %{checkpoint: 3, low_water: 3}} = CheckedCommand.maintain(handle, "tenant-1", 200)
+    assert {:unknown, :not_observed} = result(handle, "op-1")
+
+    send(paused_pid, :go)
+    assert {:completed, %{revision: 4}} = Task.await(task, 10_000)
+
+    # op-4's after_commit cycle must never resurrect op-1.
+    assert {:unknown, :not_observed} = result(handle, "op-1")
+    reopened = scenario_handle(Probe.reopen(store), descriptor)
+    assert {:unknown, :not_observed} = result(reopened, "op-1")
+    assert {:refused, :expired} = run(reopened, "op-1", "r", 0, %{"value" => "v1"}, 200, issued: 50)
+  end
+
+  defp exercise_cold_beam_postgres(ctx) do
+    store = probe_postgres(ctx)
+    descriptor = %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 1_024, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+
+    assert {:approval_pending, %{key: pending_key}} = ask(handle, "cold-pending", "r-1", 0, 1_000)
+    assert {:approval_pending, %{key: rel_key}} = ask(handle, "cold-released", "r-2", 0, 1_000)
+    assert {:completed, %{revision: 1}} = approve(handle, "cold-released", rel_key, "r-2", 1_000)
+    assert [_] = ack_all(store)
+
+    assert {:ok, %{checkpoint: 3, low_water: 3}} =
+             CheckedCommand.maintain(handle, "tenant-1", 1_000)
+
+    paths =
+      :code.get_path()
+      |> Enum.map(&List.to_string/1)
+      |> Enum.uniq()
+
+    script = """
+    Enum.each([:logger, :telemetry, :decimal, :db_connection, :postgrex, :ecto, :ecto_sql, :jason, :cure], fn app ->
+      _ = Application.ensure_all_started(app)
+    end)
+
+    Code.require_file(#{inspect(@sql_helper)})
+
+    if Code.loaded?(Elzoo.Approval) or Code.loaded?(:"Cure.Elzoo.Approval") do
+      raise "Elzoo.Approval was already loaded before cold checkpoint recovery"
+    end
+
+    {:ok, _repo} =
+      Elzoo.DurableLog.TestRepo.start_link(
+        url: Elzoo.DurableLog.PostgresHarness.database_url!(),
+        pool_size: 2,
+        log: false
+      )
+
+    fold = %{
+      initial: %{},
+      kinds: %{
+        "checked_command" => :state_bearing,
+        "checked_command_maintenance" => :state_bearing
+      },
+      versions: [1, 2],
+      destinations: ["notify"],
+      reduce: fn model, _sequence, _kind, _payload -> model end
+    }
+
+    limits = %{max_record_bytes: 1_048_576, max_batch_size: 1, max_checkpoint_bytes: 2_097_152}
+    store = Elzoo.DurableLog.Postgres.store(Elzoo.DurableLog.TestRepo, prefix: #{inspect(ctx.prefix)}, fold: fold, limits: limits)
+
+    {:ok, schema} = Elzoo.PayloadSchema.build(#{inspect(@port)}, %{})
+    writes = [%{target: "r-2", field: "state", value: {:text, "after"}}]
+    prepare = fn _snapshot, _request, _facts -> {:ok, writes, {:record, [{"accepted", true}]}} end
+    gate = fn _frame, _ctx -> :allow end
+
+    descriptor = %{
+      id: "checked/write",
+      version: 1,
+      content_hash: #{inspect(@hash)},
+      effect_class: "publish",
+      port: #{inspect(@port)},
+      schema: schema,
+      prepare: prepare,
+      gate: %{call: gate},
+      approval: %{verifiers: ["command-reviewer"], max_age: 60_000},
+      outbox: "notify",
+      window_ms: 1_000,
+      max_skew_ms: 10,
+      checkpoint_rows: 1_024
+    }
+
+    {:ok, handle} = Elzoo.CheckedCommand.new(store, descriptor)
+    scope = %{tenant: "tenant-1", actor: "actor-1"}
+    expected_pending = #{inspect(pending_key)}
+    {:approval_pending, %{key: ^expected_pending}} = Elzoo.CheckedCommand.result(handle, scope, {"tenant-1", "actor-1", "cold-pending"})
+    {:completed, %{revision: 1}} = Elzoo.CheckedCommand.result(handle, scope, {"tenant-1", "actor-1", "cold-released"})
+    {:ok, %{revision: 1}} = Elzoo.CheckedCommand.resource(handle, %{tenant: "tenant-1", actor: "actor-1", resources: ["r-2"]}, "r-2")
+
+    {:ok, policy} = Elzoo.Authorization.validate_policy(#{inspect(policy())})
+
+    exec_ctx = %{
+      tenant: "tenant-1",
+      actor: "actor-1",
+      policy: policy,
+      own: writes,
+      parent: :none,
+      facts: {:record, [{"region", {:text, "west"}}]},
+      now: 1_000
+    }
+
+    exec_req = %{
+      operation_id: "cold-after",
+      resource: "r-2",
+      expected_revision: 1,
+      issued_at_ms: 1_000,
+      payload: %{"value" => "after"}
+    }
+
+    {:completed, %{revision: 2}} = Elzoo.CheckedCommand.execute(handle, exec_ctx, exec_req)
+    IO.puts("COLD_RECOVERY_OK=true")
+    """
+
+    args = Enum.flat_map(paths, &["-pa", &1]) ++ ["-e", script]
+
+    {output, status} =
+      System.cmd("elixir", args,
+        cd: File.cwd!(),
+        stderr_to_stdout: true,
+        env: [{"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil}]
+      )
+
+    assert status == 0, output
+    assert output =~ "COLD_RECOVERY_OK=true"
+  end
+
   @tag timeout: 1_800_000
   test "Memory: 10,000 operations with expiring receipts and acknowledged items, then a bounded load" do
     exercise_ten_thousand(probe_memory(), "notify")
@@ -4934,5 +5308,34 @@ defmodule Elzoo.CheckedCommandTest do
   test "PostgreSQL: retention is explicit in maintain/3 across direct, confirmed and room cycles",
        ctx do
     exercise_explicit_retention(probe_postgres(ctx))
+  end
+
+  @tag timeout: 600_000
+  test "Memory: 65,535 pending ASKs leave room to release and refuse the 65,536th" do
+    exercise_pending_approval_room(probe_memory(%{@limits | max_checkpoint_bytes: 536_870_912}))
+  end
+
+  @tag :postgres
+  @tag timeout: 600_000
+  test "PostgreSQL: 65,535 pending ASKs leave room to release and refuse the 65,536th", ctx do
+    exercise_pending_approval_room(
+      probe_postgres(ctx, %{@limits | max_checkpoint_bytes: 536_870_912})
+    )
+  end
+
+  test "Memory: automatic checkpoint after concurrent maintain/3 never resurrects an evicted receipt" do
+    exercise_concurrent_maintain_barrier(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: automatic checkpoint after concurrent maintain/3 never resurrects an evicted receipt",
+       ctx do
+    exercise_concurrent_maintain_barrier(probe_postgres(ctx))
+  end
+
+  @tag :postgres
+  test "PostgreSQL: cold BEAM recovers a pruned Approval checkpoint without preloading Approval",
+       ctx do
+    exercise_cold_beam_postgres(ctx)
   end
 end

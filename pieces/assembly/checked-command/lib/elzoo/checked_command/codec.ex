@@ -244,13 +244,31 @@ defmodule Elzoo.CheckedCommand.Codec do
     end
   end
 
-  # Safe decode of one canonical deterministic term: no new atoms, and the
-  # bytes must be exactly the deterministic encoding of the decoded term.
+  # Safe decode of one canonical deterministic term: preload persisted atom
+  # vocabularies (Approval/Authorization/Cure modules), forbid arbitrary new
+  # atoms, and require exact deterministic round-trip bytes.
+  @vocabulary_modules [
+    Elzoo.Approval,
+    Elzoo.Approval.State,
+    :"Cure.Elzoo.Approval",
+    Elzoo.Authorization,
+    :"Cure.Elzoo.Authorization",
+    Elzoo.PayloadSchema,
+    Elzoo.PatternStep,
+    Elzoo.CheckedCommand.Values,
+    Elzoo.CheckedCommand.Projection
+  ]
+
+  defp ensure_vocabularies_loaded do
+    Enum.each(@vocabulary_modules, &Code.ensure_loaded/1)
+  end
+
   defp decode_term(bytes, max)
        when is_binary(bytes) and byte_size(bytes) >= 3 and
               (max == :infinity or byte_size(bytes) <= max) do
     case bytes do
       <<131, tag, _::binary>> when tag in [104, 105] ->
+        ensure_vocabularies_loaded()
         term = :erlang.binary_to_term(bytes, [:safe])
 
         if :erlang.term_to_binary(term, [:deterministic]) == bytes,

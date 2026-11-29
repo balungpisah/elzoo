@@ -56,12 +56,11 @@ defmodule Elzoo.CheckedCommand do
          :ok <- schema_check(handle.descriptor, request.payload),
          {:ok, pattern} <- gate_frame(handle.descriptor, request),
          {:ok, canonical} <-
-           canonical_request(
+           canonical_execute(
              handle.descriptor,
              context,
              request,
-             portable_payload,
-             request.issued_at_ms
+             portable_payload
            ) do
       command = %{
         context: context,
@@ -195,6 +194,22 @@ defmodule Elzoo.CheckedCommand do
 
   # ------------------------------------------------------------------ execute
 
+  defp canonical_execute(descriptor, context, request, portable_payload) do
+    case canonical_request(descriptor, context, request, portable_payload, request.issued_at_ms) do
+      {:ok, canonical} ->
+        {:ok, canonical}
+
+      {:error, :too_large} ->
+        case canonical_request(descriptor, context, request, portable_payload, nil) do
+          {:ok, v1_canonical} -> {:ok, {:v1_only, v1_canonical}}
+          error -> error
+        end
+
+      error ->
+        error
+    end
+  end
+
   defp execute_attempt(handle, command, reloads, compacted) do
     context = command.context
 
@@ -204,11 +219,17 @@ defmodule Elzoo.CheckedCommand do
           :ok ->
             identity = {context.tenant, context.actor, command.request.operation_id}
 
-            case Map.get(projection.receipts, identity) do
-              nil ->
+            case {Map.get(projection.receipts, identity), command.canonical} do
+              {nil, canonical} when is_binary(canonical) ->
                 execute_new(handle, command, projection, reloads, compacted)
 
-              receipt ->
+              {nil, {:v1_only, _}} ->
+                {:refused, :invalid_request}
+
+              {%{origin: 2}, {:v1_only, _}} ->
+                {:refused, :invalid_request}
+
+              {receipt, _} ->
                 if retry_of?(receipt, handle, command),
                   do: receipt.outcome,
                   else: {:conflict, :identity}
@@ -228,8 +249,11 @@ defmodule Elzoo.CheckedCommand do
 
   # A retry is compared with the canonical bytes of the identity's origin: a
   # receipt first written by a version 1 row has no issuance in its identity.
-  defp retry_of?(%{origin: 2} = receipt, _handle, command),
+  defp retry_of?(%{origin: 2} = receipt, _handle, command) when is_binary(command.canonical),
     do: :crypto.hash(:sha256, command.canonical) == receipt.canonical_digest
+
+  defp retry_of?(%{origin: 1} = receipt, _handle, %{canonical: {:v1_only, v1_canonical}}),
+    do: :crypto.hash(:sha256, v1_canonical) == receipt.canonical_digest
 
   defp retry_of?(%{origin: 1} = receipt, handle, command) do
     case canonical_request(
@@ -243,6 +267,8 @@ defmodule Elzoo.CheckedCommand do
       _ -> false
     end
   end
+
+  defp retry_of?(_, _, _), do: false
 
   defp execute_new(handle, command, projection, reloads, compacted) do
     {window_ms, max_skew_ms} = window(handle.descriptor)
@@ -655,7 +681,7 @@ defmodule Elzoo.CheckedCommand do
 
         case Projection.apply_row(projection, row) do
           {:ok, next} ->
-            if fits?(handle.store, next) do
+            if approval_room?(mode, next.approval) and fits?(handle.store, next) do
               append(
                 handle,
                 context,
@@ -682,12 +708,21 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
-  # One maintenance cycle from the projection just loaded, then a reload: the
+  defp approval_room?(:release, _approval), do: true
+
+  defp approval_room?(:execute, %{cure: {:ApprState, rs, cs, rels, consumed, revoked}}) do
+    limit = Approval.bounds().state
+    Enum.all?([rs, cs, rels, consumed, revoked], &(length(&1) < limit))
+  end
+
+  defp approval_room?(:execute, _), do: false
+
+  # One compaction cycle reloading current Store state, then reload: the
   # decision is made again from the Store, never from memory.
   defp no_room(_handle, _context, _projection, _again, true, mode), do: capacity(mode)
 
-  defp no_room(handle, context, projection, again, false, _mode) do
-    _ = cycle_with(handle, projection, context.now, false)
+  defp no_room(handle, context, _projection, again, false, _mode) do
+    _ = cycle(handle, context.tenant, context.now, false)
     again.(0, true)
   end
 
@@ -754,11 +789,18 @@ defmodule Elzoo.CheckedCommand do
   defp contended(_mode), do: {:refused, :contended}
 
   # The cadence: once the tail since the loaded checkpoint reaches
-  # `checkpoint_rows`, run steps 1–4 on the committed projection without
-  # retaining. Its failure leaves the committed result.
+  # `checkpoint_rows`, reload verified current Store state (anchor, low_water,
+  # and newest checkpoint) and run steps 1–4 without retaining. Failure leaves
+  # the committed result.
   defp after_commit(handle, context, next) do
-    if next.revision - next.anchor >= checkpoint_rows(handle.descriptor),
-      do: cycle_with(handle, next, context.now, false)
+    threshold = checkpoint_rows(handle.descriptor)
+
+    if next.revision - next.anchor >= threshold do
+      with {:ok, current} <- cycle_load(handle.store, context.tenant, 0),
+           true <- current.revision - current.anchor >= threshold do
+        cycle_with(handle, current, context.now, false)
+      end
+    end
 
     :ok
   rescue
@@ -799,9 +841,9 @@ defmodule Elzoo.CheckedCommand do
 
   # ------------------------------------------------------------------ maintenance
 
-  defp cycle(handle, tenant, now) do
+  defp cycle(handle, tenant, now, retain? \\ true) do
     with {:ok, projection} <- cycle_load(handle.store, tenant, 0),
-         do: cycle_with(handle, projection, now, true)
+         do: cycle_with(handle, projection, now, retain?)
   rescue
     _ -> {:error, :storage}
   catch
@@ -902,7 +944,14 @@ defmodule Elzoo.CheckedCommand do
         free =
           case Store.read(store, :read_ack, [key]) do
             {:ok, :absent} ->
-              sequence <= projection.low_water
+              if sequence <= projection.low_water do
+                true
+              else
+                case Store.read(store, :head, [projection.stream]) do
+                  {:ok, %{low_water: lw}} -> sequence <= lw
+                  _ -> false
+                end
+              end
 
             {:ok, row} when is_map(row) ->
               StoreCodec.item_valid?(row) and row.idempotency_key == key and row.nonce == nonce and
@@ -931,36 +980,49 @@ defmodule Elzoo.CheckedCommand do
 
   # Step 4: reuse a confirmed checkpoint at the head only when it holds exactly
   # this projection; an occupied head that does not gets a new anchor. The model
-  # is validated through the loader's checks before any checkpoint write or
-  # retention authorization.
+  # is validated through the loader's checks and the current retention floor is
+  # verified before any checkpoint write or retention authorization.
   defp anchor(store, projection, model, marked) do
     if Projection.valid_model?(model, projection) do
-      case Store.read(store, :read_checkpoint, [
-             projection.stream,
-             projection.revision,
-             Codec.checkpoint_version()
-           ]) do
-        {:ok, :absent} ->
-          put_checkpoint(store, projection, model)
+      with {:ok, head} <- anchor_head(store, projection) do
+        if head.low_water != projection.low_water do
+          {:error, :contended}
+        else
+          case Store.read(store, :read_checkpoint, [
+                 projection.stream,
+                 projection.revision,
+                 Codec.checkpoint_version()
+               ]) do
+            {:ok, :absent} ->
+              put_checkpoint(store, projection, model)
 
-        {:ok, existing} ->
-          cond do
-            Projection.represents?(existing, projection, model) ->
-              {:ok, projection}
+            {:ok, existing} ->
+              cond do
+                Projection.represents?(existing, projection, model) ->
+                  {:ok, projection}
 
-            marked ->
-              {:error, :contended}
+                marked ->
+                  {:error, :contended}
 
-            true ->
-              with {:ok, next} <- append_marker(store, projection, projection.watermark),
-                   do: put_checkpoint(store, next, model)
+                true ->
+                  with {:ok, next} <- append_marker(store, projection, projection.watermark),
+                       do: put_checkpoint(store, next, model)
+              end
+
+            _ ->
+              {:error, :storage}
           end
-
-        _ ->
-          {:error, :storage}
+        end
       end
     else
       {:error, :unresolved}
+    end
+  end
+
+  defp anchor_head(store, projection) do
+    case Store.read(store, :head, [projection.stream]) do
+      {:ok, head} -> {:ok, head}
+      _ -> {:error, :storage}
     end
   end
 

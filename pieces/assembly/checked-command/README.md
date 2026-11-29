@@ -492,7 +492,11 @@ pending until it is acknowledged, and retention never passes it. To move:
    the issuing boundary (Issuing Need).
 
 After the first version 2 row a version 1 row is refused, and the stream's
-window and skew are fixed.
+window and skew are fixed. A code-only rollback to version 1 code is possible
+only before the first version 2 command or maintenance marker row is appended
+and before `maintain/3` prunes original rows behind a version 2 checkpoint
+(`low_water > 0`); once either happens, version 1 readers cannot decode the
+version 2 rows or load from the pruned prefix.
 
 ## PostgreSQL binding example
 
@@ -528,21 +532,24 @@ substitute Memory for those SQL checks.
 ## Evidence
 
 With the SQL test helper available, `mix test
-pieces/assembly/checked-command/test` runs 79 finite Piece tests, including 34
+pieces/assembly/checked-command/test` runs 84 finite Piece tests, including 37
 against real PostgreSQL. The scenarios cover message duplicate refusal,
 identity and revision races, ASK key bounds and self-approval refusal, Store
 response-loss and paused-transaction boundaries, 10,000 operations with
 expiring receipts and a bounded load, compaction of a checkpoint of 65,536 ASK
-lines before the next ASK, a cut before a checkpoint, 1,000 resources and
-removal staleness, retries, eviction and the skew boundary, a pending ASK
-through retention, pinned and acknowledged outbox items, window changes,
-append/checkpoint/retention races, the live-state budget, time freeing room,
-checkpoint retention, rejected checkpoints (another version, a tampered model
-or Approval state, a wrong witness) and a version 1 stream migration. The
-copied dependency closure includes
+lines before the next ASK, a full 65,535-pending-ASK queue leaving release room,
+a cut before a checkpoint, 1,000 resources and removal staleness, retries,
+eviction and the skew boundary, a pending ASK through retention, pinned and
+acknowledged outbox items, window changes, append/checkpoint/retention races,
+the concurrent `maintain/3` vs automatic checkpoint barrier, the live-state
+budget, time freeing room, checkpoint retention, rejected checkpoints (another
+version, a tampered model or Approval state, a wrong witness), a version 1
+stream migration (including max-size legacy retries and v1-released ASKs), and
+cold-BEAM PostgreSQL recovery of a pruned Approval checkpoint without preloading
+`Elzoo.Approval`. The copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 34 tagged PostgreSQL cases against the disposable
+load that helper and run all 37 tagged PostgreSQL cases against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations
