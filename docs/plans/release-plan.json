@@ -14810,7 +14810,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/recipe-package/piece.json",
-      "manifest_sha256": "1c026244dbc854ce6cfedf4912156a6a2437e998b84d2ba926a42357d881347e"
+      "manifest_sha256": "bf298b47ec8f7f8ebcda14d76e9c21bb5ea82d3fed5ed2e811807ccab1bf1453"
     },
     {
       "id": "domain/recipe-config",
