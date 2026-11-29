@@ -494,6 +494,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-443](https://github.com/balungpisah/elzoo/issues/1088) | V2 / later | ELZ-438 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-444](https://github.com/balungpisah/elzoo/issues/1089) | V2 / later | ELZ-427 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-445](https://github.com/balungpisah/elzoo/issues/1090) | V2 / later | ELZ-439 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-446](https://github.com/balungpisah/elzoo/issues/1096) | V2 / later | ELZ-439 | published 2026-11-29 | coordinator one-PR forward repair; independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -5972,3 +5973,13 @@ Publication copy: [tasks/ELZ-445-checked-command-break-cycle.md](../../tasks/ELZ
 **Acceptance:** mix xref graph --format cycles --only-nodes reports zero cycles in assembly/checked-command; all Piece tests including cold-BEAM PostgreSQL recovery pass unchanged; negative control, Piece gate, and independent review.
 
 **Secondary contribution:** assembly/checked-command — Strictly internal restructuring to eliminate compile-time module cycle between Codec and Projection while preserving cold-BEAM safe decoding.
+
+### ELZ-446
+
+ELZ-446 — repair test/checked_command_copy_support_test.exs PostgreSQL test count after ELZ-439
+
+Publication copy: [tasks/ELZ-446-checked-command-copy-support-count.md](../../tasks/ELZ-446-checked-command-copy-support-count.md).
+
+**Product aims:** P09, P10.
+
+**Acceptance:** mix test test/checked_command_copy_support_test.exs passes with 38 enabled PostgreSQL cases in both load orders; negative control, roadmap/classifier checks, independent review, and exact-head full hosted check.
