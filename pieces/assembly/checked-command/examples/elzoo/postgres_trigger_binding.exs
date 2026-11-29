@@ -178,12 +178,8 @@ defmodule Elzoo.CheckedCommandExample do
 
       {:ok, resource_before_refusals} = CheckedCommand.resource(handle, scope, resource)
 
-      stream =
-        "cc1:" <>
-          Base.url_encode64(
-            :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-            padding: false
-          )
+      {:ok, stream} = CheckedCommand.stream(tenant)
+      {:ok, ^tenant} = CheckedCommand.decode_stream(stream)
 
       {:ok, outbox_before_refusals} = Postgres.pending(store, stream, 16)
 

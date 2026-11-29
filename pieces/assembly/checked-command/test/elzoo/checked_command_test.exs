@@ -5401,9 +5401,13 @@ defmodule Elzoo.CheckedCommandTest do
     large_tuple_etf =
       <<131, 105, 0, 0, 0, 3, 119, 2, "cc", 97, 1, 109, 0, 0, 0, 1, "a">>
 
-    # Standard Base64 (+ or /) instead of url-safe (- or _)
-    std_b64_bytes = <<131, 104, 3, 119, 2, "cc", 97, 1, 109, 0, 0, 0, 2, 0xFB, 0xFF>>
-    std_b64_stream = "cc1:" <> Base.encode64(std_b64_bytes, padding: false)
+    # Standard Base64 (+ or /) of a valid UTF-8 tenant instead of url-safe (- or _)
+    valid_utf8_std_bytes = :erlang.term_to_binary({:cc, 1, "???>"}, [:deterministic])
+    std_b64_stream = "cc1:" <> Base.encode64(valid_utf8_std_bytes, padding: false)
+    assert String.contains?(std_b64_stream, ["+", "/"])
+
+    # Trailing bytes after a valid deterministic ETF term
+    trailing_bytes_stream = "cc1:" <> Base.url_encode64(raw_bytes <> <<0>>, padding: false)
 
     malformed = [
       nil,
@@ -5416,6 +5420,7 @@ defmodule Elzoo.CheckedCommandTest do
       "cc1:" <> padded_b64,
       non_canonical_b64,
       std_b64_stream,
+      trailing_bytes_stream,
       "cc1:" <> String.duplicate("A", 197),
       "cc1:" <> Base.url_encode64(unknown_atom_etf, padding: false),
       "cc1:" <> Base.url_encode64(large_tuple_etf, padding: false),

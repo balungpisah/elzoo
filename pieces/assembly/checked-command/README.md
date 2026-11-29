@@ -564,7 +564,7 @@ cold-BEAM PostgreSQL recovery of a pruned Approval checkpoint without preloading
 `Elzoo.Approval`. The copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 37 tagged PostgreSQL cases against the disposable
+load that helper and run all 38 tagged PostgreSQL cases against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations
