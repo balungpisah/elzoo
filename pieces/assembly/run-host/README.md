@@ -303,14 +303,25 @@ check first, Recovery).
 
 ## AI model calls
 
-An AI binding descriptor has exactly `id` and `version` (the engine binding's identity,
-part of the fingerprint), `effect_class` and `proposal` (Authorization), `estimate`
-(Budget units per call), `call_ms` (1..86,400,000: the call's slot and intent deadline is
-the clock plus `call_ms`), `usage` (below) and `ai_text`: the options of
-`Elzoo.AiText.configure/1` without `tenant`, `sink`, `artifacts` and `image_bounds`,
-which the host sets (the spec's tenant, its own sink, no artifact reader). The action's
-payload is the ai-text request (`elzoo/ai-text-request` version 1, AgentLoop's first
-model call); the binding's result is `elzoo.ai-text.result` version 1.
+An AI binding descriptor has required keys `id` and `version` (the engine binding's
+identity, part of the fingerprint), `effect_class` and `proposal` (Authorization),
+`estimate` (Budget units per call), `call_ms` (1..86,400,000: the call's slot and
+intent deadline is the clock plus `call_ms`), `usage` (below) and `ai_text`: the
+options of `Elzoo.AiText.configure/1` without `tenant`, `sink`, `artifacts` and
+`image_bounds`, which the host sets (the spec's tenant, its own sink, no artifact
+reader), plus optional `on_stream` (`nil` or an arity-2 function `fn meta, frame -> _
+end`). When `on_stream` is set, the host starts one per-Run stream forwarder process
+under the Run's group leader (stopped unconditionally on `reap/2`, `reap/3`, or lease
+loss) and injects a non-blocking 1-arity emitter into `d.ai_text[:provider_config]`
+(`Map.put(pc, :on_stream, emit)` for a map, `%{on_stream: emit}` when `nil`/omitted,
+or `builder.(emit)` for a 1-arity builder function; unchanged when `on_stream` is
+`nil`/omitted). The emitter sends `{:stream, on_stream, meta, frame}` (with `meta =
+%{run_ref, run_id, schema_id, binding_id}`) to the forwarder, which isolates slow,
+blocking, or raising callbacks from the provider call, EffectIntent owner, and Run
+worker. Live streaming is volatile and never alters durable settlement, the
+`elzoo.ai-text.result` v1 payload bound (65,536 bytes / 32 levels), or lease fencing.
+The action's payload is the ai-text request (`elzoo/ai-text-request` version 1,
+AgentLoop's first model call); the binding's result is `elzoo.ai-text.result` version 1.
 
 - **Key.** The AI idempotency key of an action is the lowercase hex SHA-256 of the ETF
   of `{run_id, attempt_id, action_id}`: the stable Run ID, the Attempt that the engine
@@ -816,6 +827,16 @@ clock measurement.
   post-terminal `:terminal`, and `:lease_lost`); and `waiting_person` (`ask_person`
   Unit sleep + `person_answer` wake via `input/5`, post-terminal `:terminal`, and
   `:lease_lost`).
+- `test/elzoo/run_host_stream_test.exs`: optional `:on_stream` descriptor validation
+  (omitted/`nil` starts no forwarder and leaves `provider_config` unchanged; invalid
+  `:on_stream` arities/types and invalid/raising `provider_config` builders refused
+  `:invalid_spec`); incremental `(meta, frame)` streaming while in flight for both map
+  `provider_config` and 1-arity builder `provider_config`; slow/blocking and raising
+  `:on_stream` callback isolation (provider and Run still settle `completed`);
+  unconditional stream forwarder cleanup on `reap/2`, `reap/3`, lease loss, and
+  disposable PostgreSQL 19; and oversized completion (>65,536 bytes and >32 JSON
+  nesting levels) still refused `too_large` (`dispatched`, no actual) after frames
+  were streamed.
 - `test/elzoo/run_host_recovery_test.exs`: a same-node restart refused without a proof
   after the host's own teardown and woken with one, and a takeover by another host after
   lease expiry, whose proof observes that every process of the first host's node has ended
@@ -1085,9 +1106,23 @@ Cure outcome table and the engine's results.
   and are not lease revisions, Attempt IDs, `run_ref`, authority credentials, transport or
   write fences, or evidence about an in-flight external effect (nor does a halted status
   prove whether an external effect occurred).
+- Live `:on_stream` delivery is volatile and non-blocking via an unlinked per-Run stream
+  forwarder under the Run's group leader (trapping exits and respawned if killed while
+  non-terminal). While a slow or blocking `:on_stream` sink holds the forwarder, its
+  process mailbox is unbounded until teardown (`reap/2`, `reap/3`, or lease loss) kills
+  the forwarder.
 
 ## Changes
 
+- ELZ-449 (2026-11-30): added optional non-blocking `:on_stream` (arity-2 `fn meta,
+  frame -> _ end`) callback hook on `spec.ai` descriptors, backed by a per-Run stream
+  forwarder process under the Run's group leader (unconditionally stopped on `reap/2`,
+  `reap/3`, and lease loss), injecting a non-blocking emitter into map or 1-arity
+  builder `provider_config` while leaving `provider_config` unchanged when `:on_stream`
+  is omitted/`nil`, isolating slow/blocking/raising callbacks without altering durable
+  settlement, 65,536-byte / 32-level payload bounds, or lease fencing. What breaks:
+  nothing (`:on_stream` is optional and defaults to `nil`). How to move: add
+  `on_stream: fn meta, frame -> ... end` to any `spec.ai` descriptor.
 - ELZ-448 (2026-11-30): expanded the admitted `spec.bindings` kinds to include
   `tool_call` and `local_work` (still refusing `model_call`, Resource kinds and
   `wait_event` with `{:error, :outside_profile}`); added optional
