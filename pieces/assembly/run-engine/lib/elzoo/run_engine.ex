@@ -66,11 +66,25 @@ defmodule Elzoo.RunEngine do
   def result(engine, scope, limits),
     do: GenServer.call(engine, {:result, scope, limits}, @call_limit)
 
+  def read_result(opts, scope, limits) do
+    case cold_reader_state(opts) do
+      {:ok, s} -> do_read_result(s, scope, limits)
+      {:error, _} = error -> error
+    end
+  end
+
   def event_waits(engine, scope, limits),
     do: GenServer.call(engine, {:event_waits, scope, limits}, @call_limit)
 
   def transcript(engine, scope, limits),
     do: GenServer.call(engine, {:transcript, scope, limits}, @call_limit)
+
+  def read_transcript(opts, scope, limits) do
+    case cold_reader_state(opts) do
+      {:ok, s} -> read_retained(s, scope, limits, &Elzoo.RunEngine.ResultReader.transcript/8)
+      {:error, _} = error -> error
+    end
+  end
 
   @impl true
   def format_status(status), do: Map.merge(status, %{state: :redacted, message: :redacted})
@@ -2055,7 +2069,7 @@ defmodule Elzoo.RunEngine do
   end
 
   def handle_call({:result, scope, limits}, _, s) do
-    {:reply, read_result(s, scope, limits), s}
+    {:reply, do_read_result(s, scope, limits), s}
   end
 
   def handle_call({:event_waits, scope, limits}, _, s) do
@@ -6464,7 +6478,68 @@ defmodule Elzoo.RunEngine do
     end
   end
 
-  defp read_result(s, scope, limits) do
+  @cold_unique_opts [
+    :store,
+    :identity,
+    :run_store,
+    :run_stream,
+    :run_id,
+    :tenant,
+    :principal,
+    :bindings,
+    :result_reader,
+    :evidence,
+    :protocol_version,
+    :event_source
+  ]
+
+  defp cold_reader_state(opts) do
+    with true <- Keyword.keyword?(opts),
+         true <- Enum.all?(Keyword.keys(opts), &(&1 in @cold_unique_opts)),
+         true <- Enum.all?(@cold_unique_opts, &(length(Keyword.get_values(opts, &1)) <= 1)),
+         true <- valid_result_reader_options?(opts),
+         protocol_version when protocol_version in [1, 2] <-
+           Keyword.get(opts, :protocol_version, 1),
+         event_source = Keyword.get(opts, :event_source),
+         true <-
+           (protocol_version == 1 and is_nil(event_source)) or
+             (protocol_version == 2 and valid_event_source?(event_source)),
+         true <- valid_store_ref?(opts[:store]) and text?(opts[:identity], 160),
+         true <-
+           valid_store_ref?(opts[:run_store]) and
+             Elzoo.DurableLog.Codec.stream?(opts[:run_stream]),
+         true <- text?(opts[:run_id], 200),
+         true <- text?(opts[:tenant], 200) and text?(opts[:principal], 200),
+         true <- is_map(opts[:bindings]) and bindings?(opts[:bindings]),
+         true <- valid_cold_evidence_option?(opts) do
+      {:ok, %{opts: Map.new(opts), cold: true}}
+    else
+      _ -> {:error, :invalid_options}
+    end
+  rescue
+    _ -> {:error, :invalid_options}
+  end
+
+  defp valid_store_ref?(store),
+    do: is_tuple(store) and tuple_size(store) == 2 and is_atom(elem(store, 0))
+
+  defp valid_cold_evidence_option?(opts) do
+    case Keyword.fetch(opts, :evidence) do
+      :error ->
+        true
+
+      {:ok, nil} ->
+        true
+
+      {:ok, %{stream: stream} = ev} when is_map(ev) and not is_struct(ev) ->
+        Enum.sort(Map.keys(ev)) in [[:stream], [:stream, :writer]] and is_binary(stream)
+
+      _ ->
+        false
+    end
+  end
+
+  defp do_read_result(s, scope, limits) do
     cond do
       not valid_result_scope?(s, scope) ->
         {:error, :scope}
@@ -6586,6 +6661,10 @@ defmodule Elzoo.RunEngine do
     }
   end
 
+  defp result_owner(%{cold: true, opts: %{run_store: store, run_stream: stream, run_id: run_id}}) do
+    cold_result_owner(store, stream, run_id)
+  end
+
   defp result_owner(s) do
     case Run.status(s.opts.run_owner, s.opts.run_id) do
       {:ok, owner} when is_map(owner) -> {:ok, owner}
@@ -6596,6 +6675,131 @@ defmodule Elzoo.RunEngine do
   catch
     :exit, _ -> {:error, :unavailable}
     _, _ -> {:error, :unavailable}
+  end
+
+  defp cold_result_owner(store, stream, run_id) do
+    fold = Run.fold()
+    run_limits = Run.limits()
+
+    with :ok <- ensure_journal_vocabulary(),
+         {:ok, model, head} <-
+           read_run_stream(store, stream, 1, nil, fold, run_limits, fold.initial) do
+      if head.revision == 0 do
+        {:error, :not_found}
+      else
+        case Map.fetch(model.runs, run_id) do
+          {:ok, run} -> {:ok, Map.put(run, :revision, head.revision)}
+          :error -> {:error, :not_found}
+        end
+      end
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+    _, _ -> {:error, :unavailable}
+  end
+
+  # Cold reads may execute in a fresh BEAM VM that has never started a RunEngine
+  # writer, so load the journal vocabulary modules before any `:safe` ETF decode.
+  defp ensure_journal_vocabulary do
+    modules = [
+      Aggregation,
+      Authorization,
+      BotRunLifecycle,
+      Budget,
+      PatternStep,
+      RunResource,
+      Elzoo.Approval,
+      Elzoo.Lease,
+      Run
+    ]
+
+    if Enum.all?(modules, &match?({:module, _}, Code.ensure_loaded(&1))),
+      do: :ok,
+      else: {:error, :unavailable}
+  end
+
+  defp read_run_stream(store, stream, from, first_head, fold, run_limits, model) do
+    case Elzoo.DurableLog.read(store, stream, from, 1_000) do
+      {:ok, rows, head} when is_list(rows) and is_map(head) ->
+        with :ok <- valid_run_head(head),
+             :ok <- stable_run_head(first_head, head) do
+          first = first_head || head
+
+          cond do
+            from > first.revision ->
+              if rows == [],
+                do: {:ok, model, first},
+                else: {:error, :unavailable}
+
+            rows == [] ->
+              {:error, :unavailable}
+
+            true ->
+              case fold_run_page(rows, stream, from, first.revision, fold, run_limits, model) do
+                {:ok, next_from, next_model} when next_from > first.revision ->
+                  with {:ok, [], current} <- Elzoo.DurableLog.read(store, stream, next_from, 1),
+                       :ok <- valid_run_head(current),
+                       :ok <- stable_run_head(first, current) do
+                    {:ok, next_model, first}
+                  else
+                    _ -> {:error, :unavailable}
+                  end
+
+                {:ok, next_from, next_model} ->
+                  read_run_stream(store, stream, next_from, first, fold, run_limits, next_model)
+
+                {:error, _} = error ->
+                  error
+              end
+          end
+        end
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp fold_run_page(rows, stream, from, max_revision, fold, run_limits, model) do
+    Enum.reduce_while(rows, {:ok, from, model}, fn row, {:ok, seq, acc} ->
+      if Map.get(row, :stream) == stream and Map.get(row, :sequence) == seq and
+           seq <= max_revision and
+           Elzoo.DurableLog.validate_row(row, fold, run_limits) == :ok do
+        next_acc =
+          case Map.get(fold.kinds, row.kind) do
+            :state_bearing -> fold.reduce.(acc, row.kind, row.schema_version, row.payload)
+            _ -> acc
+          end
+
+        {:cont, {:ok, seq + 1, next_acc}}
+      else
+        {:halt, {:error, :unavailable}}
+      end
+    end)
+  rescue
+    _ -> {:error, :unavailable}
+  end
+
+  defp valid_run_head(head) do
+    cond do
+      not is_integer(Map.get(head, :revision)) or head.revision < 0 -> {:error, :unavailable}
+      Map.get(head, :low_water) != 0 -> {:error, :unavailable}
+      not valid_run_capability?(head) -> {:error, :unavailable}
+      not is_nil(Map.get(head, :staged_tail)) -> {:error, :unavailable}
+      true -> :ok
+    end
+  end
+
+  defp valid_run_capability?(head) do
+    get_in(head, [:capabilities, :append_visibility]) in [:atomic, :staged_uncommitted_tail]
+  end
+
+  defp stable_run_head(nil, _), do: :ok
+
+  defp stable_run_head(first, current) do
+    keys = [:revision, :low_water, :capabilities, :staged_tail]
+    if Map.take(first, keys) == Map.take(current, keys), do: :ok, else: {:error, :unavailable}
   end
 
   defp completed_result(s, owner, limits) do
