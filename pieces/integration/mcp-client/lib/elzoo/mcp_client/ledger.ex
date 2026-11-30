@@ -35,7 +35,7 @@ defmodule Elzoo.McpClient.Ledger do
 
   def record(_, _), do: :error
 
-  @doc "Redacts every recorded token and the bookends from server data; `:error` if the ledger is gone."
+  @doc "Redacts every token in the active 64-token LRU window and the bookends from server data; `:error` if the ledger is gone."
   def redact(ledger, value, bookends) when is_pid(ledger) and is_list(bookends) do
     GenServer.call(ledger, {:redact, value, bookends}, 15_000)
   catch
@@ -71,11 +71,13 @@ defmodule Elzoo.McpClient.Ledger do
         {:reply, :ok, %{s | seq: next}}
 
       :ets.info(t, :size) < @max ->
-        {:reply, (:ets.insert(t, {token, next}) && :ok) || :error, %{s | seq: next}}
+        :ets.insert(t, {token, next})
+        {:reply, :ok, %{s | seq: next}}
 
       true ->
         evict_lru(t)
-        {:reply, (:ets.insert(t, {token, next}) && :ok) || :error, %{s | seq: next}}
+        :ets.insert(t, {token, next})
+        {:reply, :ok, %{s | seq: next}}
     end
   end
 

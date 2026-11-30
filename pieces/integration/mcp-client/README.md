@@ -209,7 +209,9 @@ resources, prompts, subscriptions, tasks or sampling; no claim about what a tool
 no TLS or public endpoint in the evidence; content is not durably retained. One
 session's ledger holds a bounded 64-token LRU redaction window: tokens evicted from
 the active 64-token window are no longer redacted by the ledger unless supplied as
-bookend resolutions. Runtime
+bookend resolutions, including an earlier in-flight token if concurrent traffic or
+a multi-page listing rotates more than 64 distinct tokens before that operation's
+redaction runs. Runtime
 mode: the addresses are as fresh as the host's check, and a reconnect needs new ones
 (a new `configure/1`); the `:loopback` runtime network is evidence support, not an
 egress policy; no run-time change of a configured endpoint. The ex_mcp facts it
