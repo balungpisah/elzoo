@@ -664,37 +664,29 @@ defmodule Elzoo.RunHostTest do
       end
     end
 
-    test "a spec with another Effect binding is refused at start; no Approval control is forwarded" do
+    test "a spec with an outside-profile binding or invalid spec is refused at start" do
       env = postgres()
       stub = stub([{:block, answer("late")}])
       {host, _} = host(env, notify())
       spec = spec("profile", stub)
-      tool = %{spec.bindings["finish"] | id: "tool"}
+      extra = %{spec.bindings["finish"] | id: "extra"}
 
-      assert {:error, :outside_profile} =
-               RunHost.start_run(host, :tool, %{
-                 spec
-                 | bindings: Map.put(spec.bindings, "tool_call", tool),
-                   unit: "tool"
-               })
+      for kind <- ["model_call", "resource_open", "resource_use", "resource_close", "wait_event"] do
+        assert {:error, :outside_profile} =
+                 RunHost.start_run(host, {:outside, kind}, %{
+                   spec
+                   | bindings: Map.put(spec.bindings, kind, extra),
+                     unit: "outside-" <> kind
+                 })
+      end
 
       assert {:error, :invalid_spec} = RunHost.start_run(host, :bad, Map.delete(spec, :ai))
 
       assert {:error, :invalid_spec} =
                RunHost.start_run(host, :long, %{spec | unit: String.duplicate("u", 156)})
 
-      assert :ok = RunHost.start_run(host, :profile, spec)
-
-      assert {:error, :outside_profile} =
-               RunHost.control(
-                 host,
-                 :profile,
-                 "approval",
-                 %{kind: :approval_evidence},
-                 verified(spec)
-               )
-
-      assert :ok = RunHost.reap(host, :profile)
+      assert {:error, :invalid_spec} =
+               RunHost.start_run(host, :extra_key, Map.put(spec, :unknown_key, 1))
     end
 
     test "Unit identities cannot name another Run's streams" do

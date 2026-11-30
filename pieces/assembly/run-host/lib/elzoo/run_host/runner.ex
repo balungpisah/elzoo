@@ -15,7 +15,7 @@ defmodule Elzoo.RunHost.Runner do
   alias Elzoo.{AsyncWork, DynamicUnits, Lease, PayloadSchema, RunEngine}
   alias Elzoo.RunApprovalRelease, as: Owner
   alias Elzoo.DurableLog.{Store, Writer}
-  alias Elzoo.EffectIntent.StoreHost
+  alias Elzoo.EffectIntent.{Binding, StoreHost}
   alias Elzoo.RunHost.{Ai, LeaseCheck}
 
   @spec_keys [
@@ -38,9 +38,12 @@ defmodule Elzoo.RunHost.Runner do
     :run_deadline,
     :retention
   ]
-  # The spec's own bindings: action kinds that need no Effect and no asynchronous
-  # input that bypasses the host. model_call is the host's (the spec's `ai`).
-  @kinds ["finish", "ask_person", "nested_callable"]
+  @optional_spec_keys [:effect_intent]
+  @effect_intent_host_keys [:store, :clock, :host, :task_supervisor, :allow_volatile]
+  # The spec's own bindings: action kinds admitted by the host profile.
+  # model_call is owned by the host (from spec.ai).
+  @kinds ["finish", "ask_person", "nested_callable", "tool_call", "local_work"]
+  @in_flight_kinds ["model_call", "tool_call", "local_work"]
   @read_limits %{max_records: 65_536, max_bytes: 536_870_912}
   @evidence_limits %{max_record_bytes: 131_072, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
   @retry_ms 200
@@ -63,6 +66,7 @@ defmodule Elzoo.RunHost.Runner do
       Map.merge(args, %{
         spec: nil,
         ai: %{},
+        effect_intent: %{},
         ids: nil,
         unit: nil,
         stream: nil,
@@ -157,7 +161,9 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   defp describe(s, spec) do
-    with true <- is_map(spec) and Enum.sort(Map.keys(spec)) == Enum.sort(@spec_keys),
+    with true <- is_map(spec),
+         true <- Enum.all?(@spec_keys, &Map.has_key?(spec, &1)),
+         true <- Enum.all?(Map.keys(spec), &(&1 in @spec_keys or &1 in @optional_spec_keys)),
          true <- text?(spec.run_id, 200) and text?(spec.attempt_id, 200),
          true <- text?(spec.operation_id, 200) and text?(spec.unit, 155),
          true <- text?(spec.tenant, 200) and text?(spec.principal, 200),
@@ -168,6 +174,7 @@ defmodule Elzoo.RunHost.Runner do
          true <- is_integer(spec.run_deadline) and is_integer(spec.retention) and spec.retention > 0,
          {:profile, true} <- {:profile, Enum.all?(Map.keys(spec.bindings), &(&1 in @kinds))},
          {:ok, ai} <- Ai.descriptors(spec.ai),
+         {:ok, effect_intent} <- effect_intent(spec, ai),
          {:ok, ai} <- configure(ai, spec.tenant) do
       table = s.table
 
@@ -180,12 +187,36 @@ defmodule Elzoo.RunHost.Runner do
       # Each stream of the Run has a prefix of its own, so no Unit identity of one Run
       # can name a stream of another (EffectIntent streams start with "intent").
       {:ok,
-       %{s | spec: spec, ai: ai, ids: ids, unit: "unit/" <> spec.unit, stream: "run/" <> spec.unit}}
+       %{
+         s
+         | spec: spec,
+           ai: ai,
+           effect_intent: effect_intent,
+           ids: ids,
+           unit: "unit/" <> spec.unit,
+           stream: "run/" <> spec.unit
+       }}
     else
       {:profile, false} -> {:error, :outside_profile}
       _ -> {:error, :invalid_spec}
     end
   end
+
+  defp effect_intent(%{effect_intent: ei}, ai) when is_map(ei) and map_size(ei) > 0 do
+    valid? =
+      Enum.all?(ei, fn {key, opts} ->
+        text?(key, 200) and
+          not Map.has_key?(ai, key) and
+          Keyword.keyword?(opts) and
+          not Enum.any?(@effect_intent_host_keys, &Keyword.has_key?(opts, &1)) and
+          match?({:ok, _}, Binding.load(opts[:binding]))
+      end)
+
+    if valid?, do: {:ok, ei}, else: :error
+  end
+
+  defp effect_intent(%{effect_intent: _}, _ai), do: :error
+  defp effect_intent(_spec, _ai), do: {:ok, %{}}
 
   # One ai-text Config per AI binding, with the host's sink: every delivery comes to
   # this worker, which resolves its key to the Run's action and occurrence.
@@ -249,18 +280,25 @@ defmodule Elzoo.RunHost.Runner do
     authorize = authorize(s)
     volatile = if s.c.allow_volatile, do: [allow_volatile: true], else: []
 
-    intents =
+    host_opts =
+      [
+        store: s.c.intent_store,
+        clock: s.c.clock,
+        host: {StoreHost, %{store: s.c.activation_store, authorize: authorize}},
+        task_supervisor: s.pids.tasks
+      ] ++ volatile
+
+    ai_intents =
       Map.new(s.ai, fn {schema_id, d} ->
-        {schema_id,
-         [
-           binding: d.ai_text[:binding],
-           store: s.c.intent_store,
-           clock: s.c.clock,
-           host: {StoreHost, %{store: s.c.activation_store, authorize: authorize}},
-           task_supervisor: s.pids.tasks,
-           adapter_context: d.config
-         ] ++ volatile}
+        {schema_id, [binding: d.ai_text[:binding], adapter_context: d.config] ++ host_opts}
       end)
+
+    extra_intents =
+      Map.new(s.effect_intent, fn {key, opts} ->
+        {key, opts ++ host_opts}
+      end)
+
+    intents = Map.merge(ai_intents, extra_intents)
 
     model =
       Map.new(s.ai, fn {schema_id, d} ->
@@ -424,9 +462,14 @@ defmodule Elzoo.RunHost.Runner do
     )
   end
 
+  # Local work outcomes go through this worker so each AsyncWork completion is
+  # checked against the Run's lease before reaching the engine (max_concurrency: 1).
   defp async(s) do
+    worker_key = {:worker, s.unit}
+    {:ok, _} = Registry.register(s.names, worker_key, :ok)
+
     AsyncWork.start_link(
-      owner: {:via, Registry, {s.names, s.unit}},
+      owner: {:via, Registry, {s.names, worker_key}},
       task_supervisor: s.pids.tasks,
       max_concurrency: 1
     )
@@ -598,10 +641,6 @@ defmodule Elzoo.RunHost.Runner do
     {:reply, reply, refresh(s)}
   end
 
-  # The host forwards no Approval control (README, Profile).
-  def handle_call({:control, _, %{kind: :approval_evidence}, _}, _, s),
-    do: {:reply, {:error, :outside_profile}, s}
-
   # A control can move the current Attempt: until a read confirms it again, no input
   # is forwarded (forward/3). A terminal observation stays confirmed.
   def handle_call({:control, id, command, context}, _, s) do
@@ -694,11 +733,30 @@ defmodule Elzoo.RunHost.Runner do
 
   def handle_info(:refresh, s), do: {:noreply, refresh(%{s | refreshing: false})}
 
+  def handle_info({:durable_unit_input, _id, _record} = msg, %{terminal: false, engine: engine} = s)
+      when is_pid(engine) do
+    case admit_lease(s) do
+      :ok ->
+        send(engine, msg)
+        {:noreply, refresh(s)}
+
+      {:error, :unavailable} ->
+        Process.send_after(self(), msg, @retry_ms)
+        {:noreply, s}
+
+      _ ->
+        {:noreply, s}
+    end
+  end
+
   def handle_info({:wake_timer, ref}, %{timer: %{ref: ref, target: target}} = s) do
     s = %{s | timer: nil}
 
     case reads(s) do
       {:ok, %{phase: :terminal}, view} ->
+        {:noreply, terminal(observe(s, view), view.outcome)}
+
+      {:ok, _d, %{phase: :terminal} = view} ->
         {:noreply, terminal(observe(s, view), view.outcome)}
 
       {:ok, d, view} ->
@@ -933,9 +991,18 @@ defmodule Elzoo.RunHost.Runner do
 
   defp refresh(s) do
     case reads(s) do
-      {:ok, %{phase: :terminal}, view} -> terminal(observe(s, view), view.outcome)
-      {:ok, d, view} -> arm(observe(s, view), d)
-      :error -> later(s)
+      {:ok, %{phase: :terminal}, view} ->
+        terminal(observe(s, view), view.outcome)
+
+      {:ok, _d, %{phase: :terminal} = view} ->
+        terminal(observe(s, view), view.outcome)
+
+      {:ok, d, view} ->
+        s = arm(observe(s, view), d)
+        if local_work_in_flight?(view), do: later(s), else: s
+
+      :error ->
+        later(s)
     end
   end
 
@@ -956,16 +1023,22 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   # The current Attempt (the key of each later admission, confirmed by this read), the
-  # phase read after the last engine input (observed) and whether a model call is in
-  # flight, for the keep-alive.
+  # phase read after the last engine input (observed) and whether a model call, tool call
+  # or local work slot is in flight, for the keep-alive.
   defp observe(s, view) do
     in_flight =
       Enum.any?(view.slots, fn {_, slot} ->
-        slot.kind == "model_call" and slot.phase in @in_flight
+        slot.kind in @in_flight_kinds and slot.phase in @in_flight
       end)
 
     true = :ets.insert(s.table, [{:attempt, view.attempt_id}, {:in_flight, in_flight}])
     %{s | attempt: view.attempt_id, confirmed: true, observed: true}
+  end
+
+  defp local_work_in_flight?(view) do
+    Enum.any?(view.slots, fn {_, slot} ->
+      slot.kind == "local_work" and slot.phase in @in_flight
+    end)
   end
 
   defp terminal(s, outcome) do
@@ -1039,6 +1112,37 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   ## Helpers
+
+  # Samples the lease through the host before forwarding an AsyncWork local_work
+  # outcome to the engine, matching Elzoo.RunHost's caller admission path.
+  defp admit_lease(s) do
+    with {:ok, _worker, %{lease: lease, key: key, owner: owner, until: until} = snapshot} <-
+           GenServer.call(s.host, {:admission, s.run_ref}),
+         {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until) do
+      case LeaseCheck.lease_state(read, owner, until) do
+        :live ->
+          case GenServer.call(s.host, {:reading, s.run_ref, snapshot.token, t0, read}) do
+            :ok -> :ok
+            :stale -> admit_lease(s)
+            error -> error
+          end
+
+        :unknown ->
+          {:error, :unavailable}
+
+        reason ->
+          case GenServer.call(
+                 s.host,
+                 {:observed, s.run_ref, snapshot.token, snapshot.generation, reason}
+               ) do
+            :stale -> admit_lease(s)
+            error -> error
+          end
+      end
+    end
+  catch
+    :exit, _ -> {:error, :not_running}
+  end
 
   defp call(fun) do
     fun.()
