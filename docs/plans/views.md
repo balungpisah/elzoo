@@ -495,6 +495,9 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-444](https://github.com/balungpisah/elzoo/issues/1089) | V2 / later | ELZ-427 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-445](https://github.com/balungpisah/elzoo/issues/1090) | V2 / later | ELZ-439 | published 2026-11-29 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-446](https://github.com/balungpisah/elzoo/issues/1096) | V2 / later | ELZ-439 | published 2026-11-29 | coordinator one-PR forward repair; independent review and merge queue |
+| [ELZ-447](https://github.com/balungpisah/elzoo/issues/1101) | V2 / later | ELZ-382 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-448](https://github.com/balungpisah/elzoo/issues/1102) | V2 / later | ELZ-438 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-449](https://github.com/balungpisah/elzoo/issues/1103) | V2 / later | ELZ-448 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -5983,3 +5986,39 @@ Publication copy: [tasks/ELZ-446-checked-command-copy-support-count.md](../../ta
 **Product aims:** P09, P10.
 
 **Acceptance:** mix test test/checked_command_copy_support_test.exs passes with 38 enabled PostgreSQL cases in both load orders; negative control, roadmap/classifier checks, independent review, and exact-head full hosted check.
+
+### ELZ-447
+
+ELZ-447 — integration/mcp-client: bounded 64-token LRU redaction window for rotating sessions
+
+Publication copy: [tasks/ELZ-447-mcp-client-rotating-ledger.md](../../tasks/ELZ-447-mcp-client-rotating-ledger.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Session survives >64 distinct rotated tokens with ETS size <=64, LRU promotion, active-window redaction, fail-closed 401/403 non-replay, negative control, Piece gate, and independent review.
+
+**Secondary contribution:** integration/mcp-client — Replace 64-token hard refusal in Ledger with bounded 64-token LRU redaction window for rotating OAuth sessions (balungpisah/elzoo#912).
+
+### ELZ-448
+
+ELZ-448 — assembly/run-host: production host bindings, multi-provider AI adapters, and approval evidence
+
+Publication copy: [tasks/ELZ-448-run-host-bindings-and-approvals.md](../../tasks/ELZ-448-run-host-bindings-and-approvals.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Zero Anthropic hardcoding in lib/, multi-provider spec.ai tests, tool_call/local_work and spec[:effect_intent] provisioned and observed, approval_evidence and waiting_person end-to-end, negative controls, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/run-host — Multi-provider AI text tests, tool_call/local_work bindings, optional spec[:effect_intent] with lease-fenced StoreHost activation, observe/2 tracking, and approval_evidence + waiting_person support.
+
+### ELZ-449
+
+ELZ-449 — assembly/run-host: non-blocking live stream hook on spec.ai descriptors
+
+Publication copy: [tasks/ELZ-449-run-host-live-stream-hook.md](../../tasks/ELZ-449-run-host-live-stream-hook.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Incremental streaming for map and 1-arity provider_config, slow/blocking/raising sink isolation, teardown cleanup on reap/2/reap/3/lease loss, oversized completion refusal after streaming, negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/run-host — Optional non-blocking :on_stream hook on spec.ai descriptors backed by per-Run stream forwarder under Run group leader.
