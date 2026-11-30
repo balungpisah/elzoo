@@ -22,9 +22,12 @@ teardown of every per-Run process. Apache-2.0.
   (for `tool_call` effects, for example), provisioned with the Run's lease-fenced
   `StoreHost` activation and `task_supervisor` under the Run's group leader.
 - The per-Run keep-alive tracks `model_call`, `tool_call` and `local_work` slots in
-  `[:ready, :running]`, and while a `local_work` slot is in flight the worker
-  refreshes every 200 ms until it settles so an asynchronous `AsyncWork` completion
-  still reaches `on_terminal` and updates deadlines.
+  `[:ready, :running]`. `AsyncWork` runs with `max_concurrency: 1` (at most one
+  concurrent `local_work` task per Run) and routes its completions through the Run's
+  worker, which samples the lease before forwarding to the engine and refreshes
+  immediately (plus a 200 ms refresh while `local_work` is in flight) so completions
+  after a lease takeover do not append to the Unit journal and terminal completions
+  reach `on_terminal` promptly.
 - `control/5` forwards every engine control, `:begin_attempt` and
   `:approval_evidence` included, through lease admission and Attempt refresh.
 

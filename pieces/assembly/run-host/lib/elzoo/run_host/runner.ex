@@ -462,9 +462,14 @@ defmodule Elzoo.RunHost.Runner do
     )
   end
 
+  # Local work outcomes go through this worker so each AsyncWork completion is
+  # checked against the Run's lease before reaching the engine (max_concurrency: 1).
   defp async(s) do
+    worker_key = {:worker, s.unit}
+    {:ok, _} = Registry.register(s.names, worker_key, :ok)
+
     AsyncWork.start_link(
-      owner: {:via, Registry, {s.names, s.unit}},
+      owner: {:via, Registry, {s.names, worker_key}},
       task_supervisor: s.pids.tasks,
       max_concurrency: 1
     )
@@ -728,11 +733,26 @@ defmodule Elzoo.RunHost.Runner do
 
   def handle_info(:refresh, s), do: {:noreply, refresh(%{s | refreshing: false})}
 
+  def handle_info({:durable_unit_input, _id, _record} = msg, %{terminal: false, engine: engine} = s)
+      when is_pid(engine) do
+    case admit_lease(s) do
+      :ok ->
+        send(engine, msg)
+        {:noreply, refresh(s)}
+
+      _ ->
+        {:noreply, s}
+    end
+  end
+
   def handle_info({:wake_timer, ref}, %{timer: %{ref: ref, target: target}} = s) do
     s = %{s | timer: nil}
 
     case reads(s) do
       {:ok, %{phase: :terminal}, view} ->
+        {:noreply, terminal(observe(s, view), view.outcome)}
+
+      {:ok, _d, %{phase: :terminal} = view} ->
         {:noreply, terminal(observe(s, view), view.outcome)}
 
       {:ok, d, view} ->
@@ -970,6 +990,9 @@ defmodule Elzoo.RunHost.Runner do
       {:ok, %{phase: :terminal}, view} ->
         terminal(observe(s, view), view.outcome)
 
+      {:ok, _d, %{phase: :terminal} = view} ->
+        terminal(observe(s, view), view.outcome)
+
       {:ok, d, view} ->
         s = arm(observe(s, view), d)
         if local_work_in_flight?(view), do: later(s), else: s
@@ -1085,6 +1108,37 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   ## Helpers
+
+  # Samples the lease through the host before forwarding an AsyncWork local_work
+  # outcome to the engine, matching Elzoo.RunHost's caller admission path.
+  defp admit_lease(s) do
+    with {:ok, _worker, %{lease: lease, key: key, owner: owner, until: until} = snapshot} <-
+           GenServer.call(s.host, {:admission, s.run_ref}),
+         {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until) do
+      case LeaseCheck.lease_state(read, owner, until) do
+        :live ->
+          case GenServer.call(s.host, {:reading, s.run_ref, snapshot.token, t0, read}) do
+            :ok -> :ok
+            :stale -> admit_lease(s)
+            error -> error
+          end
+
+        :unknown ->
+          {:error, :unavailable}
+
+        reason ->
+          case GenServer.call(
+                 s.host,
+                 {:observed, s.run_ref, snapshot.token, snapshot.generation, reason}
+               ) do
+            :stale -> admit_lease(s)
+            error -> error
+          end
+      end
+    end
+  catch
+    :exit, _ -> {:error, :not_running}
+  end
 
   defp call(fun) do
     fun.()

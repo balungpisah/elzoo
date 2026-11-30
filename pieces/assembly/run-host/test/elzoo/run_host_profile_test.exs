@@ -483,8 +483,10 @@ defmodule Elzoo.RunHostProfileTest do
       Process.sleep(500)
       assert [{^unit_pid, _}] = Registry.lookup(units, "unit/" <> spec.unit)
 
-      # Deliver the tool's action_outcome through RunHost.input/5.
+      # Release the tool adapter and confirm its EffectIntent stream records settlement.
+      before_intent = heads(env, "intent/")
       send(effect_pid, {:tool_result, %{"ok" => true}})
+      eventually(fn -> heads(env, "intent/") != before_intent end)
       occ = occurrence(transcript(host, :tool_e2e, spec), "t1")
 
       outcome_input = %{
@@ -787,6 +789,58 @@ defmodule Elzoo.RunHostProfileTest do
                RunHost.result(host, :local_e2e, scope(spec), limits())
 
       assert :ok = RunHost.reap(host, :local_e2e)
+    end
+
+    test "local_work completion after lease seizure is refused before reaching the engine and leaves the Unit journal unchanged" do
+      env = memory()
+      test = self()
+      # 60s lease TTL so periodic renewal/expiry check does not fire before the task finishes.
+      {host, _} = host(env, notify() ++ [lease_ttl_ms: 60_000])
+      base = spec("local-takeover", stub([]))
+
+      local_binding = %{
+        id: "local",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn _ -> %{estimate: 5, unit: "tokens", deadline_ms: clock() + 600_000} end,
+        work: fn action -> {ProfilePattern, :blocked_work, [test, action["payload"]]} end
+      }
+
+      action = %{
+        "id" => "lw-lost",
+        "kind" => "local_work",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"computed" => 99}
+      }
+
+      spec =
+        base
+        |> Map.put(:pattern, {ProfilePattern, :step, %{phase: :new, actions: [action]}})
+        |> Map.put(:bindings, Map.put(base.bindings, "local_work", local_binding))
+
+      assert :ok = RunHost.start_run(host, :local_lost, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :local_lost, "start", start_input(), verified(spec))
+
+      assert_receive {:local_work_started, work_pid}, 5_000
+
+      # Seize the lease from another node before releasing local_work.
+      {:held, _} =
+        Lease.seize(env.lease, "run/" <> spec.unit, "other-node", 60_000, :operator_takeover)
+
+      unit_heads_before = heads(env, "unit/" <> spec.unit)
+
+      # Release the local_work task: Runner's lease check rejects it and triggers loss without journaling.
+      send(work_pid, :finish)
+      assert_receive {:lost, :local_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
+      eventually(fn -> run(host, :local_lost) == nil end)
+
+      assert heads(env, "unit/" <> spec.unit) == unit_heads_before
+      refute_received {:terminal, :local_lost, _}
     end
   end
 
