@@ -2754,6 +2754,29 @@ fail). Listed finite scenarios, not a proof.
 
 ## Changes
 
+- **ELZ-450 (cold `read_result/3` and `read_transcript/3`):** Added non-breaking
+  cold read entrypoints `Elzoo.RunEngine.read_result(opts, scope, limits)` and
+  `Elzoo.RunEngine.read_transcript(opts, scope, limits)` that read directly from
+  the Unit store (`:store`, `:identity`) and the `RunApprovalRelease` store
+  (`:run_store`, `:run_stream`) without starting a `RunEngine` GenServer,
+  without starting a `DurableUnit` or `RunApprovalRelease` process, without
+  claiming a `Lease`, and without mutating any store. Options take a keyword
+  list with required `:store`, `:identity`, `:run_store`, `:run_stream`,
+  `:run_id`, `:tenant`, `:principal`, and `:bindings`, plus optional
+  `:result_reader`, `:evidence` (`%{stream: binary()}`), `:protocol_version`,
+  and `:event_source` (malformed or duplicate options return
+  `{:error, :invalid_options}`). Cold reads enforce the exact same scope
+  validation (`:scope`), limits validation (`:invalid_limits`), reader
+  configuration (`:reader_unconfigured`), payload/read bounds (`:read_limit`),
+  retained-history checks (`:history`), `owner_snapshot` rechecks
+  (`:completion_mismatch` for `read_result/3`, `:unavailable` for
+  `read_transcript/3`), and error taxonomy as live `result/3` and
+  `transcript/3`, returning `{:error, :not_found}` when the Run stream or Run
+  record is absent. Live `result/3` and `transcript/3` are unchanged.
+  What breaks: nothing (additive API). How to move: callers may invoke
+  `read_result/3` and `read_transcript/3` directly on persisted stores for
+  completed, terminal, failed, pending, or absent Runs.
+
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
 - ELZ-420 (2026-11-26): breaking. A root `finish` whose payload names no action
