@@ -13,6 +13,7 @@ defmodule Elzoo.RunHost.Ai do
 
   @result {"elzoo.ai-text.result", 1}
   @descriptor [:id, :version, :effect_class, :proposal, :estimate, :call_ms, :usage, :ai_text]
+  @optional_descriptor [:on_stream]
   # The host sets these Config options itself: the tenant of the spec, its own sink,
   # and no artifact reader (the profile is text only).
   @host_options [:tenant, :sink, :artifacts, :image_bounds]
@@ -37,8 +38,12 @@ defmodule Elzoo.RunHost.Ai do
   def descriptors(_), do: :error
 
   defp descriptor(schema_id, %{} = d) do
+    on_stream = Map.get(d, :on_stream)
+
     with true <- text?(schema_id, 200),
-         true <- Enum.sort(Map.keys(d)) == Enum.sort(@descriptor),
+         true <- Enum.all?(@descriptor, &Map.has_key?(d, &1)),
+         true <- Enum.all?(Map.keys(d), &(&1 in @descriptor or &1 in @optional_descriptor)),
+         true <- is_nil(on_stream) or is_function(on_stream, 2),
          true <- text?(d.id, 128) and is_integer(d.version) and d.version in 1..2_147_483_647,
          true <- text?(d.effect_class, 128),
          true <- is_function(d.proposal, 1) and is_function(d.usage, 1),
@@ -55,9 +60,44 @@ defmodule Elzoo.RunHost.Ai do
 
   defp descriptor(_, _), do: :error
 
-  @doc "The ai-text Config of one descriptor, with the Run's tenant and the host's sink."
-  def configure(d, tenant, sink),
-    do: AiText.configure(d.ai_text ++ [tenant: tenant, sink: sink])
+  @doc """
+  The ai-text Config of one descriptor, with the Run's tenant, the host's sink,
+  and when `:on_stream` is set, the non-blocking stream emitter injected into
+  `:provider_config` (map `Map.put(pc, :on_stream, emit)` or 1-arity builder
+  `builder.(emit)`).
+  """
+  def configure(d, tenant, sink, emit \\ nil) do
+    with {:ok, ai_text} <- inject_stream(d.ai_text, d[:on_stream], emit) do
+      AiText.configure(ai_text ++ [tenant: tenant, sink: sink])
+    end
+  end
+
+  defp inject_stream(ai_text, nil, _emit), do: {:ok, ai_text}
+
+  defp inject_stream(ai_text, on_stream, emit)
+       when is_function(on_stream, 2) and is_function(emit, 1) do
+    case Keyword.get(ai_text, :provider_config) do
+      pc when is_map(pc) ->
+        {:ok, Keyword.put(ai_text, :provider_config, Map.put(pc, :on_stream, emit))}
+
+      nil ->
+        {:ok, Keyword.put(ai_text, :provider_config, %{on_stream: emit})}
+
+      builder when is_function(builder, 1) ->
+        try do
+          {:ok, Keyword.put(ai_text, :provider_config, builder.(emit))}
+        rescue
+          _ -> :error
+        catch
+          _, _ -> :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp inject_stream(_ai_text, _on_stream, _emit), do: :error
 
   @doc """
   The AI idempotency key (the logical request reference of ai-text): the lowercase

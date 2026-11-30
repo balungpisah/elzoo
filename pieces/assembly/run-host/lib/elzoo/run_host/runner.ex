@@ -129,6 +129,7 @@ defmodule Elzoo.RunHost.Runner do
          :ok <- host(s, {:unit, s.unit, s.stream, spec.retention}),
          {:ok, s} <- claim(s),
          {:ok, s} <- start_child(s, :tasks, fn -> Task.Supervisor.start_link() end),
+         {:ok, s} <- start_stream_forwarder(s),
          s = provision(s),
          {:ok, s} <- start_owner(s),
          {:ok, fresh} <- fresh(s),
@@ -175,7 +176,7 @@ defmodule Elzoo.RunHost.Runner do
          {:profile, true} <- {:profile, Enum.all?(Map.keys(spec.bindings), &(&1 in @kinds))},
          {:ok, ai} <- Ai.descriptors(spec.ai),
          {:ok, effect_intent} <- effect_intent(spec, ai),
-         {:ok, ai} <- configure(ai, spec.tenant) do
+         {:ok, ai} <- configure(ai, spec.tenant, s.run_ref, spec.run_id, s.table) do
       table = s.table
 
       ids = %{
@@ -219,8 +220,10 @@ defmodule Elzoo.RunHost.Runner do
   defp effect_intent(_spec, _ai), do: {:ok, %{}}
 
   # One ai-text Config per AI binding, with the host's sink: every delivery comes to
-  # this worker, which resolves its key to the Run's action and occurrence.
-  defp configure(ai, tenant) do
+  # this worker, which resolves its key to the Run's action and occurrence. When a
+  # descriptor declares `:on_stream`, a non-blocking emitter sends frames to the Run's
+  # stream forwarder process (started under the Run's group leader).
+  defp configure(ai, tenant, run_ref, run_id, table) do
     worker = self()
 
     sink = fn key, delivery ->
@@ -229,11 +232,68 @@ defmodule Elzoo.RunHost.Runner do
     end
 
     Enum.reduce_while(ai, {:ok, %{}}, fn {schema_id, d}, {:ok, acc} ->
-      case Ai.configure(d, tenant, sink) do
+      emit = stream_emitter(d[:on_stream], table, run_ref, run_id, schema_id, d.id)
+
+      case Ai.configure(d, tenant, sink, emit) do
         {:ok, config} -> {:cont, {:ok, Map.put(acc, schema_id, Map.put(d, :config, config))}}
         _ -> {:halt, :error}
       end
     end)
+  end
+
+  defp stream_emitter(nil, _table, _run_ref, _run_id, _schema_id, _binding_id), do: nil
+
+  defp stream_emitter(on_stream, table, run_ref, run_id, schema_id, binding_id)
+       when is_function(on_stream, 2) do
+    meta = %{run_ref: run_ref, run_id: run_id, schema_id: schema_id, binding_id: binding_id}
+
+    fn frame ->
+      try do
+        case :ets.lookup(table, :stream_forwarder) do
+          [{:stream_forwarder, pid}] -> send(pid, {:stream, on_stream, meta, frame})
+          _ -> :ok
+        end
+      rescue
+        _ -> :ok
+      catch
+        _, _ -> :ok
+      end
+
+      :ok
+    end
+  end
+
+  defp start_stream_forwarder(s) do
+    if Enum.any?(s.ai, fn {_, d} -> is_function(d[:on_stream], 2) end) do
+      with {:ok, s} <-
+             start_child(s, :stream_forwarder, fn ->
+               {:ok, spawn_link(__MODULE__, :stream_forwarder, [])}
+             end) do
+        true = :ets.insert(s.table, {:stream_forwarder, s.pids.stream_forwarder})
+        {:ok, s}
+      end
+    else
+      {:ok, s}
+    end
+  end
+
+  @doc false
+  # Per-Run stream forwarder under the Run's group leader: invokes each descriptor's
+  # `:on_stream` callback sequentially in FIFO order, isolating raises/throws/exits
+  # and blocking callbacks from the provider call, EffectIntent owner, and Run worker.
+  def stream_forwarder do
+    receive do
+      {:stream, callback, meta, frame} ->
+        try do
+          callback.(meta, frame)
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+
+        stream_forwarder()
+    end
   end
 
   # The claim goes to the host first, which bounds the confirmation phase on receipt (a
