@@ -498,6 +498,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-447](https://github.com/balungpisah/elzoo/issues/1101) | V2 / later | ELZ-382 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-448](https://github.com/balungpisah/elzoo/issues/1102) | V2 / later | ELZ-438 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-449](https://github.com/balungpisah/elzoo/issues/1103) | V2 / later | ELZ-448 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-450](https://github.com/balungpisah/elzoo/issues/1108) | V2 / later | ELZ-430 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-451](https://github.com/balungpisah/elzoo/issues/1109) | V2 / later | ELZ-450 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6022,3 +6024,27 @@ Publication copy: [tasks/ELZ-449-run-host-live-stream-hook.md](../../tasks/ELZ-4
 **Acceptance:** Incremental streaming for map and 1-arity provider_config, slow/blocking/raising sink isolation, teardown cleanup on reap/2/reap/3/lease loss, oversized completion refusal after streaming, negative control, Piece gate, and independent review.
 
 **Secondary contribution:** assembly/run-host — Optional non-blocking :on_stream hook on spec.ai descriptors backed by per-Run stream forwarder under Run group leader.
+
+### ELZ-450
+
+ELZ-450 — assembly/run-engine: cold result and transcript reads without a live engine
+
+Publication copy: [tasks/ELZ-450-run-engine-cold-reads.md](../../tasks/ELZ-450-run-engine-cold-reads.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cold read_result/3 and read_transcript/3 enforce scope, limits, payload bounds, retention, owner_snapshot rechecks, and error taxonomy (including {:error, :not_found} when absent), preserve live result/3 and transcript/3 unchanged, pass PG19 and Memory tests with negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/run-engine — Cold Elzoo.RunEngine.read_result/3 and Elzoo.RunEngine.read_transcript/3 reading directly from Unit and RunApprovalRelease stores without starting a RunEngine GenServer, claiming a Lease, or mutating state.
+
+### ELZ-451
+
+ELZ-451 — assembly/run-host: cold result and transcript reads without a live engine
+
+Publication copy: [tasks/ELZ-451-run-host-cold-reads.md](../../tasks/ELZ-451-run-host-cold-reads.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cold read_result/4 and read_transcript/4 enforce scope, limits, payload bounds, retention, and profile/spec validation, return identical results/transcripts for completed/reaped/sleeping Runs and {:error, :not_found} when absent, preserve live result/4 and transcript/4 ({:error, :not_running} when not live) unchanged, pass PG19 and Memory tests with negative control, Piece gate, and independent review.
+
+**Secondary contribution:** assembly/run-host — Cold Elzoo.RunHost.read_result/4 and Elzoo.RunHost.read_transcript/4 delegating to RunEngine.read_result/3 and RunEngine.read_transcript/3 without reserving a max_runs slot, claiming a Lease, calling fencing_proof, or starting any Run processes.
