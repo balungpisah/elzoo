@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.McpClient.Ledger do
   @moduledoc false
-  # Every distinct token the Elzoo auth provider has handed to ex_mcp on one
-  # session, so redaction covers exactly what was sent (however often the
-  # credential rotates). The tokens never leave this process: the only
-  # operations are record/2 (from the provider, before a token is handed out)
-  # and redact/3, which returns server data with every recorded token (and the
-  # caller's bookend resolutions) replaced. There is no read operation. The
-  # tokens live in a :private ETS table owned by this process (any other process
-  # gets badarg; :sys.get_state/1 shows only the table id), and format_status/1
-  # hides the state from :sys status and crash reports.
-  # Bounded: a 65th distinct token is refused (the provider then refuses the
-  # request as credentials_unavailable), never sent unrecorded. The process
-  # monitors the session's client and stops when it exits for any reason,
-  # normal included.
+  # Bounded 64-token LRU redaction window of tokens the Elzoo auth provider has
+  # handed to ex_mcp on one session, so long-lived rotating sessions survive
+  # beyond 64 distinct tokens while redaction covers the active window (plus
+  # the caller's bookend resolutions). The tokens never leave this process: the
+  # only operations are record/2 (from the provider, before a token is handed
+  # out) and redact/3, which returns server data with every token in the active
+  # window (and the caller's bookend resolutions) replaced. There is no read
+  # operation. The tokens live in a :private ETS table owned by this process
+  # (any other process gets badarg; :sys.get_state/1 shows only the table id,
+  # client pid and monotonic sequence counter), and format_status/1 hides the
+  # state from :sys status and crash reports. Recording an already-present
+  # token promotes it to most-recently-used; recording a new token when the
+  # window already holds @max distinct tokens evicts the least-recently-used
+  # token so table size stays <= @max. The process monitors the session's
+  # client and stops when it exits for any reason, normal included.
   use GenServer
   alias Elzoo.McpClient.Redact
 
@@ -51,7 +53,7 @@ defmodule Elzoo.McpClient.Ledger do
   def stop(_), do: :ok
 
   @impl true
-  def init(_), do: {:ok, %{table: :ets.new(__MODULE__, [:set, :private]), client: nil}}
+  def init(_), do: {:ok, %{table: :ets.new(__MODULE__, [:set, :private]), client: nil, seq: 0}}
 
   @impl true
   def handle_cast({:watch, client}, s) do
@@ -60,19 +62,43 @@ defmodule Elzoo.McpClient.Ledger do
   end
 
   @impl true
-  def handle_call({:record, token}, _from, %{table: t} = s) do
+  def handle_call({:record, token}, _from, %{table: t, seq: seq} = s) do
+    next = seq + 1
+
     cond do
-      :ets.member(t, token) -> {:reply, :ok, s}
-      :ets.info(t, :size) < @max -> {:reply, (:ets.insert(t, {token}) && :ok) || :error, s}
-      true -> {:reply, :error, s}
+      :ets.member(t, token) ->
+        :ets.insert(t, {token, next})
+        {:reply, :ok, %{s | seq: next}}
+
+      :ets.info(t, :size) < @max ->
+        {:reply, (:ets.insert(t, {token, next}) && :ok) || :error, %{s | seq: next}}
+
+      true ->
+        evict_lru(t)
+        {:reply, (:ets.insert(t, {token, next}) && :ok) || :error, %{s | seq: next}}
     end
   end
 
   def handle_call({:redact, value, bookends}, _from, %{table: t} = s) do
-    tokens = :ets.select(t, [{{:"$1"}, [], [:"$1"]}])
+    tokens = :ets.select(t, [{{:"$1", :_}, [], [:"$1"]}])
     {:reply, {:ok, Redact.value(value, bookends ++ tokens)}, s}
   rescue
     _ -> {:reply, :error, s}
+  end
+
+  defp evict_lru(table) do
+    case :ets.foldl(
+           fn
+             {tok, seq}, nil -> {tok, seq}
+             {tok, seq}, {_min_tok, min_seq} when seq < min_seq -> {tok, seq}
+             _entry, acc -> acc
+           end,
+           nil,
+           table
+         ) do
+      {oldest, _} -> :ets.delete(table, oldest)
+      nil -> :ok
+    end
   end
 
   @impl true
