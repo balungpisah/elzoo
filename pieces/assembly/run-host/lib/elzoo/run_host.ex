@@ -97,8 +97,24 @@ defmodule Elzoo.RunHost do
   def result(host, run_ref, scope, limits),
     do: read(host, run_ref, &RunEngine.result(&1, scope, limits))
 
+  @doc """
+  Reads a Run's result directly from the host's persisted Unit, Run and evidence
+  stores without reserving a `max_runs` slot, claiming a Lease, calling
+  `fencing_proof`, or starting any per-Run process.
+  """
+  def read_result(host, run_ref, scope, limits),
+    do: cold_read(host, run_ref, &RunEngine.read_result(&1, scope, limits))
+
   def transcript(host, run_ref, scope, limits),
     do: read(host, run_ref, &RunEngine.transcript(&1, scope, limits))
+
+  @doc """
+  Reads a Run's transcript directly from the host's persisted Unit and Run stores
+  without reserving a `max_runs` slot, claiming a Lease, calling `fencing_proof`,
+  or starting any per-Run process.
+  """
+  def read_transcript(host, run_ref, scope, limits),
+    do: cold_read(host, run_ref, &RunEngine.read_transcript(&1, scope, limits))
 
   # Business input is admitted by the host's state and by a sample of the lease clock,
   # then goes through the Run's worker, which serializes it with the host's own inputs.
@@ -172,6 +188,13 @@ defmodule Elzoo.RunHost do
   defp read(host, run_ref, fun) do
     with {:ok, engine} <- GenServer.call(host, {:engine, run_ref}),
          do: call_engine(engine, fun)
+  end
+
+  defp cold_read(host, run_ref, fun) do
+    with {:ok, c} <- GenServer.call(host, :cold_config),
+         {:ok, opts} <- Runner.cold_opts(c, run_ref) do
+      fun.(opts)
+    end
   end
 
   defp call_engine(engine, fun) do
@@ -383,6 +406,18 @@ defmodule Elzoo.RunHost do
       _ ->
         {:reply, {:error, :not_running}, s}
     end
+  end
+
+  def handle_call(:cold_config, _, s) do
+    {:reply,
+     {:ok,
+      %{
+        unit_store: s.c.unit_store,
+        run_store: s.c.run_store,
+        evidence_store: s.c.evidence_store,
+        clock: s.c.clock,
+        spec: s.c.spec
+      }}, s}
   end
 
   # From the activation callback, inside an EffectIntent process, with a reading of the

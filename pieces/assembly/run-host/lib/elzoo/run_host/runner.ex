@@ -54,6 +54,42 @@ defmodule Elzoo.RunHost.Runner do
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
+  @doc false
+  def cold_opts(c, run_ref) do
+    with {:ok, spec} <- fetch_spec(c.spec, run_ref),
+         {:ok, ai, _effect_intent} <- validate_spec(spec),
+         :ok <- validate_cold_spec(spec),
+         {:ok, ai} <- configure_cold_ai(ai, spec.tenant) do
+      ids = %{
+        run_id: spec.run_id,
+        attempt: fn -> spec.attempt_id end,
+        run_deadline: spec.run_deadline
+      }
+
+      model =
+        Map.new(ai, fn {schema_id, d} ->
+          {schema_id, Ai.binding(d, schema_id, d.config, ids, c.clock, spec.budget.unit)}
+        end)
+
+      if match?({mod, _, _} when is_atom(mod), spec.pattern),
+        do: Code.ensure_loaded(elem(spec.pattern, 0))
+
+      {:ok,
+       [
+         store: c.unit_store,
+         identity: "unit/" <> spec.unit,
+         run_store: c.run_store,
+         run_stream: "run/" <> spec.unit,
+         run_id: spec.run_id,
+         tenant: spec.tenant,
+         principal: spec.principal,
+         bindings: Map.put(spec.bindings, "model_call", model),
+         evidence: %{stream: "evidence/" <> spec.unit},
+         result_reader: %{evidence_store: c.evidence_store, retention_count: spec.retention}
+       ]}
+    end
+  end
+
   @impl true
   def init(args) do
     # First: every process that the Run starts, at any depth, inherits it.
@@ -150,8 +186,10 @@ defmodule Elzoo.RunHost.Runner do
 
   defp spec(%{mode: {:start, spec}}), do: {:ok, spec}
 
-  defp spec(%{mode: :wake} = s) do
-    case s.c.spec.(s.run_ref) do
+  defp spec(%{mode: :wake} = s), do: fetch_spec(s.c.spec, s.run_ref)
+
+  defp fetch_spec(spec_fn, run_ref) do
+    case spec_fn.(run_ref) do
       {:ok, spec} -> {:ok, spec}
       {:error, reason} -> {:error, {:spec, reason}}
       _ -> {:error, {:spec, :invalid}}
@@ -162,7 +200,7 @@ defmodule Elzoo.RunHost.Runner do
     _, _ -> {:error, {:spec, :invalid}}
   end
 
-  defp describe(s, spec) do
+  defp validate_spec(spec) do
     with true <- is_map(spec),
          true <- Enum.all?(@spec_keys, &Map.has_key?(spec, &1)),
          true <- Enum.all?(Map.keys(spec), &(&1 in @spec_keys or &1 in @optional_spec_keys)),
@@ -176,7 +214,46 @@ defmodule Elzoo.RunHost.Runner do
          true <- is_integer(spec.run_deadline) and is_integer(spec.retention) and spec.retention > 0,
          {:profile, true} <- {:profile, Enum.all?(Map.keys(spec.bindings), &(&1 in @kinds))},
          {:ok, ai} <- Ai.descriptors(spec.ai),
-         {:ok, effect_intent} <- effect_intent(spec, ai),
+         {:ok, effect_intent} <- effect_intent(spec, ai) do
+      {:ok, ai, effect_intent}
+    else
+      {:profile, false} -> {:error, :outside_profile}
+      _ -> {:error, :invalid_spec}
+    end
+  end
+
+  defp validate_cold_spec(spec) do
+    with true <- is_integer(spec.request_cap) and spec.request_cap in 1..256,
+         {mod, fun, _initial} when is_atom(mod) and is_atom(fun) <- spec.pattern,
+         true <- is_map(spec.schemas),
+         true <- spec.run_deadline > 0 and spec.run_deadline <= 9_223_372_036_854_775_807,
+         %{id: gate_id, version: version, call: call} <- spec.gate,
+         true <-
+           text?(gate_id, 128) and is_integer(version) and version in 1..2_147_483_647 and
+             is_function(call, 2),
+         %{cap: cap, unit: unit, id: budget_id, incarnation: incarnation} <- spec.budget,
+         {:ok, _} <- Elzoo.Budget.initial(budget_id, incarnation, cap, unit) do
+      :ok
+    else
+      _ -> {:error, :invalid_spec}
+    end
+  end
+
+  defp configure_cold_ai(ai, tenant) do
+    sink = fn _key, _delivery -> :ok end
+
+    Enum.reduce_while(ai, {:ok, %{}}, fn {schema_id, d}, {:ok, acc} ->
+      emit = if is_function(d[:on_stream], 2), do: fn _frame -> :ok end, else: nil
+
+      case Ai.configure(d, tenant, sink, emit) do
+        {:ok, config} -> {:cont, {:ok, Map.put(acc, schema_id, Map.put(d, :config, config))}}
+        _ -> {:halt, {:error, :invalid_spec}}
+      end
+    end)
+  end
+
+  defp describe(s, spec) do
+    with {:ok, ai, effect_intent} <- validate_spec(spec),
          {:ok, ai} <- configure(ai, spec.tenant, s.run_ref, spec.run_id, s.table) do
       table = s.table
 
@@ -199,7 +276,7 @@ defmodule Elzoo.RunHost.Runner do
            stream: "run/" <> spec.unit
        }}
     else
-      {:profile, false} -> {:error, :outside_profile}
+      {:error, _} = error -> error
       _ -> {:error, :invalid_spec}
     end
   end

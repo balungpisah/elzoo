@@ -136,6 +136,18 @@ engine starts.
 `input/5`, `control/5`, `status/2`, `status/3`, `deadlines/2`, `result/4` and
 `transcript/4` take the host and the `run_ref` before the engine's operands and give the
 engine's own results; a Run that is not live on this host gives `{:error, :not_running}`.
+`read_result(host, run_ref, scope, limits)` and `read_transcript(host, run_ref, scope,
+limits)` read directly from the host's persisted Unit, Run and evidence stores by
+resolving the Run's spec through the host's `spec` callback, validating the spec and
+profile identically to `start_run/3` / `wake/2` (`{:error, {:spec, reason}}`,
+`{:error, :outside_profile}`, `{:error, :invalid_spec}`), and delegating to
+`Elzoo.RunEngine.read_result/3` and `Elzoo.RunEngine.read_transcript/3` in the caller
+process without reserving a `max_runs` slot, without claiming a `Lease`, without calling
+`fencing_proof`, and without starting any `RunEngine`, `Unit`, `Runner`, `AsyncWork`, or
+`EffectIntent` process. They return identical results and transcripts for completed,
+reaped, and sleeping Runs (without waking a sleeping Unit), `{:error, :not_found}` when
+the Run is absent, and fail closed with `{:error, :unavailable}` if called inside an open
+PostgreSQL transaction; live `result/4` and `transcript/4` remain unchanged.
 `status(host, run_ref, :with_incarnation)` returns `{:ok, status, incarnation}` whenever
 the engine returns `{:ok, status}` (including terminal and halted status), and follows
 `status/2` for errors and exits: the host selects the engine PID and its incarnation
@@ -1114,6 +1126,17 @@ Cure outcome table and the engine's results.
 
 ## Changes
 
+- ELZ-451 (2026-11-30): additive, non-breaking. Added cold read entrypoints
+  `Elzoo.RunHost.read_result/4` and `Elzoo.RunHost.read_transcript/4` delegating to
+  `Elzoo.RunEngine.read_result/3` and `Elzoo.RunEngine.read_transcript/3` without
+  reserving a `max_runs` slot, claiming a `Lease`, calling `fencing_proof`, or starting
+  any `RunEngine`, `Unit`, `Runner`, `AsyncWork`, or `EffectIntent` process. Enforces
+  exact spec, profile, scope, limits, payload-bound, and retention validation parity,
+  returns identical results/transcripts for completed, reaped, and sleeping Runs and
+  `{:error, :not_found}` when absent, and leaves live `result/4` and `transcript/4`
+  (including `{:error, :not_running}` when not live) unchanged. What breaks: nothing.
+  How to move: call `RunHost.read_result/4` and `RunHost.read_transcript/4` to read
+  persisted Runs without waking or reserving a host slot.
 - ELZ-449 (2026-11-30): added optional non-blocking `:on_stream` (arity-2 `fn meta,
   frame -> _ end`) callback hook on `spec.ai` descriptors, backed by a per-Run stream
   forwarder process under the Run's group leader (unconditionally stopped on `reap/2`,
