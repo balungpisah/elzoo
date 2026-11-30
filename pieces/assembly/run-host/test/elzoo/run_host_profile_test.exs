@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/run_host_test_helper.exs", __DIR__)
 
-defmodule Elzoo.RunHost.AltProvider do
+defmodule Elzoo.RunHostProfileTest.AltProvider do
   @moduledoc false
   @behaviour Elzoo.AiText.Provider
 
@@ -53,14 +53,14 @@ defmodule Elzoo.RunHost.AltProvider do
   def classify_failure(_), do: :provider_error
 end
 
-defmodule Elzoo.RunHost.AltBinding do
+defmodule Elzoo.RunHostProfileTest.AltBinding do
   use Elzoo.AiText.Binding,
     id: "run-host-alt",
     provider_account: "alt:test-workspace",
     recovery_grace_ms: 60_000
 end
 
-defmodule Elzoo.RunHost.ToolAdapter do
+defmodule Elzoo.RunHostProfileTest.ToolAdapter do
   @moduledoc false
   def failure_tags, do: [:timeout]
   def schema, do: "tool-v1"
@@ -90,9 +90,9 @@ defmodule Elzoo.RunHost.ToolAdapter do
   end
 end
 
-defmodule Elzoo.RunHost.ToolBinding do
+defmodule Elzoo.RunHostProfileTest.ToolBinding do
   use Elzoo.EffectIntent.Binding,
-    adapter: Elzoo.RunHost.ToolAdapter,
+    adapter: Elzoo.RunHostProfileTest.ToolAdapter,
     id: "run-host-tool",
     provider_account: "tool:test-workspace",
     operation: "invoke",
@@ -100,7 +100,7 @@ defmodule Elzoo.RunHost.ToolBinding do
     failures: %{timeout: {"timed_out", "unknown", "unavailable"}}
 end
 
-defmodule Elzoo.RunHost.ProfilePattern do
+defmodule Elzoo.RunHostProfileTest.ProfilePattern do
   @moduledoc false
   def step(%{phase: :new, actions: actions} = state, %{"kind" => "start"}) do
     {:Transition, Map.merge(state, %{phase: :waiting, seen: [], completed: []}),
@@ -162,7 +162,8 @@ defmodule Elzoo.RunHostProfileTest do
   import Elzoo.RunHost.TestHelper
   alias Elzoo.{EffectIntent, Lease, PayloadSchema, RunHost}
   alias Elzoo.RunApprovalRelease, as: Owner
-  alias Elzoo.RunHost.{Ai, AltBinding, AltProvider, ProfilePattern, ToolBinding}
+  alias Elzoo.RunHost.Ai
+  alias Elzoo.RunHostProfileTest.{AltBinding, AltProvider, ProfilePattern, ToolBinding}
 
   setup_all do
     repo = database()
@@ -515,6 +516,97 @@ defmodule Elzoo.RunHostProfileTest do
       refute Process.alive?(effect_pid)
     end
 
+    test "tool_call with lease-fenced spec[:effect_intent] activates and completes on disposable PostgreSQL" do
+      env = postgres()
+      {host, _} = host(env, notify())
+      {:ok, tool_binding_info} = EffectIntent.Binding.load(ToolBinding)
+      base = spec("tool-pg", stub([]))
+
+      tool_binding = %{
+        id: "tool",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn action ->
+          %{
+            estimate: 10,
+            unit: "tokens",
+            deadline_ms: clock() + 600_000,
+            intent: %{
+              identity: [
+                base.tenant,
+                "tool:test-workspace",
+                "run-host-tool",
+                "invoke",
+                "pg-" <> action["id"]
+              ],
+              arguments: "invoke-pg",
+              binding: "tool-intent",
+              binding_digest: tool_binding_info.digest,
+              deadline_ms: clock() + 600_000
+            }
+          }
+        end
+      }
+
+      action = %{
+        "id" => "t-pg",
+        "kind" => "tool_call",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"cmd" => "ping"}
+      }
+
+      spec =
+        base
+        |> Map.put(:pattern, {ProfilePattern, :step, %{phase: :new, actions: [action]}})
+        |> Map.put(:bindings, Map.put(base.bindings, "tool_call", tool_binding))
+        |> Map.put(:effect_intent, %{
+          "tool-intent" => [binding: ToolBinding, adapter_context: %{test: self()}]
+        })
+
+      assert :ok = RunHost.start_run(host, :tool_pg, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :tool_pg, "start", start_input(), verified(spec))
+
+      assert_receive {:tool_effect_started, effect_pid, _req}, 5_000
+      assert streams(env, "intent-host/%") != []
+      assert streams(env, "intent/%") != []
+
+      send(effect_pid, {:tool_result, %{"pg" => true}})
+      occ = occurrence(transcript(host, :tool_pg, spec), "t-pg")
+
+      outcome_input = %{
+        "type" => "input",
+        "version" => 1,
+        "kind" => "action_outcome",
+        "action_id" => "t-pg",
+        "outcome" => "completed",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"pg" => true}
+      }
+
+      assert {:ok, :applied} =
+               RunHost.input(
+                 host,
+                 :tool_pg,
+                 "tool-outcome-pg",
+                 outcome_input,
+                 verified(spec, %{occurrence: occ, dispatch: "dispatched", actual: 10})
+               )
+
+      assert_receive {:terminal, :tool_pg, :completed}, 5_000
+
+      assert {:ok, %{payload: %{"pg" => true}}} =
+               RunHost.result(host, :tool_pg, scope(spec), limits())
+
+      assert :ok = RunHost.reap(host, :tool_pg)
+      refute Process.alive?(effect_pid)
+    end
+
     test "reap/3 tears down an in-flight tool_call EffectIntent task and owner under the Run's group leader" do
       env = memory()
       {host, _} = host(env, notify())
@@ -738,7 +830,7 @@ defmodule Elzoo.RunHostProfileTest do
       assert :ok = RunHost.reap(host, :ask_ok)
     end
 
-    test "ASK model call denied via :approval_evidence settles refused without calling provider" do
+    test "ASK model call rejected via :approval_evidence stays un-dispatched without calling provider" do
       env = memory()
       s = stub([answer("never called")])
       {host, _} = host(env, notify())
