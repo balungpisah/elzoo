@@ -984,14 +984,13 @@ defmodule Elzoo.McpClientTest do
     Server.mode(ctx.server, :pass)
   end
 
-  test "T34 one session's ledger holds at most 64 distinct tokens: the request that would carry the 65th is refused credentials_unavailable before any byte, a held token is still sent, a new session starts empty (ledger bound)",
+  test "T34 one session survives >64 distinct rotated tokens with a bounded 64-token LRU redaction window and private ETS table (ledger lru)",
        ctx do
-    # A new valid token on every resolution, or `held` while it is set.
     {:ok, st} = Agent.start_link(fn -> %{n: 0, held: nil} end)
 
     need = fn ->
       Agent.get_and_update(st, fn
-        %{held: nil, n: n} = m -> {{:ok, "tok-BOUND-#{n}-ww-0123456789abcdef"}, %{m | n: n + 1}}
+        %{held: nil, n: n} = m -> {{:ok, "tok-LRU-#{n}-ww-0123456789abcdef"}, %{m | n: n + 1}}
         %{held: t} = m -> {{:ok, t}, m}
       end)
     end
@@ -999,12 +998,78 @@ defmodule Elzoo.McpClientTest do
     Server.record_auth(ctx.server)
     sent = fn -> Enum.map(Server.auth_log(ctx.server), &elem(&1, 1)) end
     s = session(ctx, credentials: need)
+    %{table: table} = :sys.get_state(s.ledger)
+    assert_raise ArgumentError, fn -> :ets.tab2list(table) end
 
-    # The handshake's tokens, read from the server's record.
-    assert [_ | _] = handshake = sent.()
-    assert Enum.all?(handshake, &is_binary/1)
+    # 1. Rotate through 100 distinct tokens on one session (tool calls + listing);
+    #    every request succeeds and ETS size never exceeds 64.
+    Enum.reduce_while(1..120, nil, fn _, _ ->
+      if length(Enum.uniq(sent.())) < 100 do
+        assert %{"outcome" => "completed"} = send_one(s, payload("echo", %{}))
+        assert :ets.info(table, :size) <= 64
+        {:cont, nil}
+      else
+        {:halt, nil}
+      end
+    end)
 
-    # 1. Calls until the session has sent 64 distinct tokens; each completes.
+    distinct = Enum.uniq(sent.())
+    assert length(distinct) >= 100
+    assert :ets.info(table, :size) == 64
+    assert {:ok, _} = McpClient.list_tools(s)
+    assert :ets.info(table, :size) == 64
+
+    # State still exposes no tokens and table stays private.
+    state_text = inspect(:sys.get_state(s.ledger), limit: :infinity, printable_limit: :infinity)
+    refute state_text =~ "tok-LRU-"
+    assert_raise ArgumentError, fn -> :ets.tab2list(table) end
+
+    # 2. Active-window redaction: the most recent 64 distinct tokens are redacted
+    #    in server-supplied strings and non-vocabulary map keys; an evicted older
+    #    token is no longer redacted by the ledger unless supplied as a bookend.
+    oldest = hd(distinct)
+    newest = List.last(distinct)
+
+    assert {:ok, %{"[redacted]" => "[redacted]", "old" => ^oldest}} =
+             Elzoo.McpClient.Ledger.redact(
+               s.ledger,
+               %{newest => newest, "old" => oldest},
+               []
+             )
+
+    assert {:ok, %{"old" => "[redacted]"}} =
+             Elzoo.McpClient.Ledger.redact(s.ledger, %{"old" => oldest}, [oldest])
+
+    # 3. 401/403 on a stale/revoked token after >64 rotations is refused fail-closed
+    #    with exactly one tools/call and no resend or replay.
+    for mode <- [:auth401, :auth403] do
+      requests()
+      Server.mode(ctx.server, mode)
+      assert {:error, :authentication_failed, :mcp} = send_one(s, payload("echo", %{}))
+      assert count(requests(), "tools/call") == 1
+    end
+
+    Server.mode(ctx.server, :pass)
+    flush_results()
+  end
+
+  test "T34b LRU promotion keeps a reused older token in the active 64-token window across subsequent evictions (ledger lru)",
+       ctx do
+    {:ok, st} = Agent.start_link(fn -> %{n: 0, held: nil} end)
+
+    need = fn ->
+      Agent.get_and_update(st, fn
+        %{held: nil, n: n} = m -> {{:ok, "tok-PROMO-#{n}-qq-0123456789abcdef"}, %{m | n: n + 1}}
+        %{held: t} = m -> {{:ok, t}, m}
+      end)
+    end
+
+    Server.record_auth(ctx.server)
+    sent = fn -> Enum.map(Server.auth_log(ctx.server), &elem(&1, 1)) end
+    s = session(ctx, credentials: need)
+    %{table: table} = :sys.get_state(s.ledger)
+
+    # Fill the window to exactly 64 distinct tokens.
     Enum.reduce_while(1..64, nil, fn _, _ ->
       if length(Enum.uniq(sent.())) < 64 do
         assert %{"outcome" => "completed"} = send_one(s, payload("echo", %{}))
@@ -1014,29 +1079,40 @@ defmodule Elzoo.McpClientTest do
       end
     end)
 
-    assert Enum.all?(sent.(), &is_binary/1)
-    assert length(Enum.uniq(sent.())) == 64
-    before = length(sent.())
+    window = Enum.uniq(sent.())
+    assert length(window) == 64
+    assert :ets.info(table, :size) == 64
+    [t1, t2 | _] = window
 
-    # The 65th distinct token is never sent: the call and a listing are refused.
-    assert {:error, :credentials_unavailable, :mcp} = send_one(s, payload("echo", %{}))
-    assert {:error, :credentials_unavailable} = McpClient.list_tools(s)
-    assert length(sent.()) == before
-
-    # 2. A token the ledger holds is still sent, and the call completes.
-    held = hd(handshake)
-    Agent.update(st, &%{&1 | held: held})
+    # Reuse the oldest token (t1): promotes t1 to MRU without growing the table.
+    Agent.update(st, &%{&1 | held: t1})
     assert %{"outcome" => "completed"} = send_one(s, payload("echo", %{}))
-    assert sent.() |> Enum.drop(before) == [held]
+    assert :ets.info(table, :size) == 64
 
-    # 3. A new session with the same rotating Need starts with an empty ledger.
+    # Send a 65th distinct token: must evict t2 (now LRU), keeping promoted t1.
     Agent.update(st, &%{&1 | held: nil})
-    first = Enum.uniq(sent.())
-    s2 = session(ctx, credentials: need)
-    assert %{"outcome" => "completed"} = send_one(s2, payload("echo", %{}))
-    fresh = sent.() |> Enum.drop(before + 1)
-    assert [_, _ | _] = fresh
-    assert Enum.all?(fresh, &(is_binary(&1) and &1 not in first))
+    assert %{"outcome" => "completed"} = send_one(s, payload("echo", %{}))
+    assert :ets.info(table, :size) == 64
+    t65 = List.last(sent.())
+    refute t65 in window
+
+    assert {:ok, "promoted=[redacted] evicted=" <> ^t2 <> " newest=[redacted]"} =
+             Elzoo.McpClient.Ledger.redact(
+               s.ledger,
+               "promoted=#{t1} evicted=#{t2} newest=#{t65}",
+               []
+             )
+
+    # End-to-end tool call echoing promoted t1 redacts both t1 and the current token.
+    snap = snapshot(s)
+    {:ok, a} = McpClient.admission(s.config, declaration(payload("echo", %{})), snap)
+    pid = owner(s, a, ctx)
+    Server.mode(ctx.server, {:echo_auth, t1})
+    assert {:completed, value} = McpClient.call_tool(s, a, pid)
+    text = inspect(value, limit: :infinity, printable_limit: :infinity)
+    refute text =~ t1
+    assert value.structured["token"] == "[redacted]"
+    Server.mode(ctx.server, :pass)
     flush_results()
   end
 

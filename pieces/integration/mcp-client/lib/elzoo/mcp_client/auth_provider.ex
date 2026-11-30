@@ -8,9 +8,10 @@ defmodule Elzoo.McpClient.AuthProvider do
   A token outside the credential rule of `Elzoo.McpClient.Credential` (at least
   24 bytes; not a substring of any Adapter-emitted fixed string or of the
   binding's configured strings) is also refused: the Need is unusable for this
-  Adapter, so the invariant "the credential never appears in a result" holds. Every token handed to ex_mcp is first recorded
-  in the session's ledger (redaction covers exactly what was sent); a token that
-  cannot be recorded is refused. `handle_unauthorized/3` and
+  Adapter, so active-window and bookend redaction holds without corrupting
+  Adapter strings. Every token handed to ex_mcp is first recorded in the
+  session's ledger (redaction covers the active 64-token LRU window plus bookend
+  resolutions); a token that cannot be recorded is refused. `handle_unauthorized/3` and
   `handle_forbidden/3` always refuse, so ex_mcp never resends a request after a
   401 or 403 and never starts an OAuth flow.
   """
