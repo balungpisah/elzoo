@@ -1106,6 +1106,11 @@ Cure outcome table and the engine's results.
   and are not lease revisions, Attempt IDs, `run_ref`, authority credentials, transport or
   write fences, or evidence about an in-flight external effect (nor does a halted status
   prove whether an external effect occurred).
+- Live `:on_stream` delivery is volatile and non-blocking via an unlinked per-Run stream
+  forwarder under the Run's group leader (trapping exits and respawned if killed while
+  non-terminal). While a slow or blocking `:on_stream` sink holds the forwarder, its
+  process mailbox is unbounded until teardown (`reap/2`, `reap/3`, or lease loss) kills
+  the forwarder.
 
 ## Changes
 

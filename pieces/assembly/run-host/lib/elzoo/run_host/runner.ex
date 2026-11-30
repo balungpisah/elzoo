@@ -75,6 +75,7 @@ defmodule Elzoo.RunHost.Runner do
         bindings: %{},
         gate: nil,
         pids: %{},
+        stream_forwarder: nil,
         engine: nil,
         table: table,
         attempt: nil,
@@ -265,23 +266,33 @@ defmodule Elzoo.RunHost.Runner do
 
   defp start_stream_forwarder(s) do
     if Enum.any?(s.ai, fn {_, d} -> is_function(d[:on_stream], 2) end) do
-      with {:ok, s} <-
-             start_child(s, :stream_forwarder, fn ->
-               {:ok, spawn_link(__MODULE__, :stream_forwarder, [])}
-             end) do
-        true = :ets.insert(s.table, {:stream_forwarder, s.pids.stream_forwarder})
-        {:ok, s}
-      end
+      {:ok, spawn_stream_forwarder(s)}
     else
       {:ok, s}
     end
   end
 
+  defp spawn_stream_forwarder(s) do
+    # Unlinked and not tracked as a fatal Run role: inherits Runner's group leader
+    # so teardown kills it unconditionally, while linked crashes or :kill inside
+    # :on_stream can never bring down the Run.
+    pid = spawn(__MODULE__, :stream_forwarder, [])
+    ref = Process.monitor(pid)
+    true = :ets.insert(s.table, {:stream_forwarder, pid})
+    %{s | stream_forwarder: {pid, ref}}
+  end
+
   @doc false
-  # Per-Run stream forwarder under the Run's group leader: invokes each descriptor's
-  # `:on_stream` callback sequentially in FIFO order, isolating raises/throws/exits
-  # and blocking callbacks from the provider call, EffectIntent owner, and Run worker.
+  # Per-Run stream forwarder under the Run's group leader: traps exits and invokes
+  # each descriptor's `:on_stream` callback sequentially in FIFO order, isolating
+  # raises/throws/exits, linked crashes, and blocking callbacks from the provider
+  # call, EffectIntent owner, and Run worker.
   def stream_forwarder do
+    Process.flag(:trap_exit, true)
+    stream_forwarder_loop()
+  end
+
+  defp stream_forwarder_loop do
     receive do
       {:stream, callback, meta, frame} ->
         try do
@@ -292,7 +303,10 @@ defmodule Elzoo.RunHost.Runner do
           _, _ -> :ok
         end
 
-        stream_forwarder()
+        stream_forwarder_loop()
+
+      {:EXIT, _pid, _reason} ->
+        stream_forwarder_loop()
     end
   end
 
@@ -833,6 +847,15 @@ defmodule Elzoo.RunHost.Runner do
       # No reading: no input; the timer tries again.
       :error ->
         {:noreply, schedule(s, target, @retry_ms)}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{stream_forwarder: {pid, ref}} = s) do
+    if s.terminal do
+      true = :ets.delete(s.table, :stream_forwarder)
+      {:noreply, %{s | stream_forwarder: nil}}
+    else
+      {:noreply, spawn_stream_forwarder(s)}
     end
   end
 

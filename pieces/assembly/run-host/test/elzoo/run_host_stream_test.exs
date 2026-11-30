@@ -94,13 +94,13 @@ defmodule Elzoo.RunHostStreamTest do
 
       # Omitted :on_stream starts no stream_forwarder.
       assert :ok = RunHost.start_run(host, :omitted, base)
-      refute Map.has_key?(run(host, :omitted).pids, :stream_forwarder)
+      assert forwarder_pid(host, :omitted) == nil
       assert :ok = RunHost.reap(host, :omitted)
 
       # Explicit nil :on_stream starts no stream_forwarder.
       nil_ai = Map.update!(base.ai, "elzoo/ai-text-request", &Map.put(&1, :on_stream, nil))
       assert :ok = RunHost.start_run(host, :nil_stream, %{base | unit: "nil-s", ai: nil_ai})
-      refute Map.has_key?(run(host, :nil_stream).pids, :stream_forwarder)
+      assert forwarder_pid(host, :nil_stream) == nil
       assert :ok = RunHost.reap(host, :nil_stream)
 
       # Invalid :on_stream values fail with :invalid_spec.
@@ -266,7 +266,7 @@ defmodule Elzoo.RunHostStreamTest do
         )
 
       assert :ok = RunHost.start_run(host, :stream_block, spec)
-      forwarder = run(host, :stream_block).pids.stream_forwarder
+      forwarder = forwarder_pid(host, :stream_block)
       assert Process.alive?(forwarder)
 
       assert {:ok, :applied} =
@@ -307,7 +307,7 @@ defmodule Elzoo.RunHostStreamTest do
         )
 
       assert :ok = RunHost.start_run(host, :stream_raise, spec)
-      forwarder = run(host, :stream_raise).pids.stream_forwarder
+      forwarder = forwarder_pid(host, :stream_raise)
 
       assert {:ok, :applied} =
                RunHost.input(host, :stream_raise, "start", start_input(), verified(spec))
@@ -321,6 +321,81 @@ defmodule Elzoo.RunHostStreamTest do
 
       assert :ok = RunHost.reap(host, :stream_raise)
       refute Process.alive?(forwarder)
+    end
+
+    test "linked crash and Process.exit(self(), :kill) inside :on_stream do not bring down the Run" do
+      env = memory()
+      test = self()
+      {host, _} = host(env, notify())
+
+      # Case 1: linked Task.async crash inside :on_stream.
+      handler1 = fn _request, config, _call_opts ->
+        :ok = config.on_stream.(:linked_crash)
+        :ok = config.on_stream.(:after_linked_crash)
+        {:ok, {:ok_body, "survived linked crash", [], @usage}}
+      end
+
+      on_stream1 = fn _meta, frame ->
+        if frame == :linked_crash do
+          Task.async(fn -> raise "linked helper exploded" end) |> Task.await()
+        end
+
+        send(test, {:after_linked, frame})
+      end
+
+      spec1 =
+        stream_spec("stream-linked", handler1,
+          on_stream: on_stream1,
+          provider_config: %{handler: handler1}
+        )
+
+      assert :ok = RunHost.start_run(host, :stream_linked, spec1)
+      forwarder1 = forwarder_pid(host, :stream_linked)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :stream_linked, "start", start_input(), verified(spec1))
+
+      assert_receive {:after_linked, :after_linked_crash}, 5_000
+      assert_receive {:terminal, :stream_linked, :completed}, 5_000
+      assert Process.alive?(forwarder1)
+
+      assert {:ok, %{payload: %{"content" => "survived linked crash"}}} =
+               RunHost.result(host, :stream_linked, scope(spec1), limits())
+
+      assert :ok = RunHost.reap(host, :stream_linked)
+      refute Process.alive?(forwarder1)
+
+      # Case 2: Process.exit(self(), :kill) inside :on_stream kills only the forwarder; Run completes and respawns forwarder.
+      handler2 = fn _request, config, _call_opts ->
+        :ok = config.on_stream.(:kill_self)
+        {:ok, {:ok_body, "survived self kill", [], @usage}}
+      end
+
+      on_stream2 = fn _meta, :kill_self ->
+        send(test, {:killing_forwarder, self()})
+        Process.exit(self(), :kill)
+      end
+
+      spec2 =
+        stream_spec("stream-kill", handler2,
+          on_stream: on_stream2,
+          provider_config: %{handler: handler2}
+        )
+
+      assert :ok = RunHost.start_run(host, :stream_kill, spec2)
+      forwarder2 = forwarder_pid(host, :stream_kill)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :stream_kill, "start", start_input(), verified(spec2))
+
+      assert_receive {:killing_forwarder, ^forwarder2}, 5_000
+      assert_receive {:terminal, :stream_kill, :completed}, 5_000
+
+      assert {:ok, %{payload: %{"content" => "survived self kill"}}} =
+               RunHost.result(host, :stream_kill, scope(spec2), limits())
+
+      assert :ok = RunHost.reap(host, :stream_kill)
+      refute Process.alive?(forwarder2)
     end
   end
 
@@ -349,7 +424,7 @@ defmodule Elzoo.RunHostStreamTest do
 
       assert :ok = RunHost.start_run(host, :stream_reap3, spec1)
       assert {:ok, _status, inc} = RunHost.status(host, :stream_reap3, :with_incarnation)
-      forwarder1 = run(host, :stream_reap3).pids.stream_forwarder
+      forwarder1 = forwarder_pid(host, :stream_reap3)
 
       assert {:ok, :applied} =
                RunHost.input(host, :stream_reap3, "start", start_input(), verified(spec1))
@@ -366,7 +441,7 @@ defmodule Elzoo.RunHostStreamTest do
         )
 
       assert :ok = RunHost.start_run(host, :stream_lost, spec2)
-      forwarder2 = run(host, :stream_lost).pids.stream_forwarder
+      forwarder2 = forwarder_pid(host, :stream_lost)
 
       assert {:ok, :applied} =
                RunHost.input(host, :stream_lost, "start", start_input(), verified(spec2))
@@ -398,7 +473,7 @@ defmodule Elzoo.RunHostStreamTest do
         )
 
       assert :ok = RunHost.start_run(host, :stream_pg, spec)
-      forwarder = run(host, :stream_pg).pids.stream_forwarder
+      forwarder = forwarder_pid(host, :stream_pg)
       assert Process.alive?(forwarder)
 
       assert {:ok, :applied} =
@@ -501,6 +576,13 @@ defmodule Elzoo.RunHostStreamTest do
              ] = ai_inputs(env, spec)
 
       assert :ok = RunHost.reap(host, :stream_deep)
+    end
+  end
+
+  defp forwarder_pid(host, ref) do
+    case :sys.get_state(run(host, ref).worker).stream_forwarder do
+      {pid, _ref} -> pid
+      nil -> nil
     end
   end
 
