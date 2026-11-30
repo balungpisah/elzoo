@@ -560,6 +560,8 @@ record is absent. Each cold read replays the shared Run stream from
 `low_water: 0` twice (before and after reading the Unit/evidence history),
 outside `limits`; a pruned, damaged, or mid-read-shifting Run stream (including
 a page-to-page head shift under a live owner's renewals) returns
+`{:error, :unavailable}`. Cold reads execute in the caller process, so calling
+them inside an open PostgreSQL transaction fails closed with
 `{:error, :unavailable}`.
 
 ### Read-only Run result

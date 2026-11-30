@@ -6678,20 +6678,18 @@ defmodule Elzoo.RunEngine do
   end
 
   defp cold_result_owner(store, stream, run_id) do
-    with {:ok, rows, head} <- read_run_stream(store, stream, 1, nil, []) do
-      if head.revision == 0 and rows == [] do
+    fold = Run.fold()
+    run_limits = Run.limits()
+
+    with :ok <- ensure_journal_vocabulary(),
+         {:ok, model, head} <-
+           read_run_stream(store, stream, 1, nil, fold, run_limits, fold.initial) do
+      if head.revision == 0 do
         {:error, :not_found}
       else
-        case Elzoo.DurableLog.replay(rows, head, Run.fold()) do
-          %{cursor: {rev, false, []}, tail: :intact, model: %{runs: runs}}
-          when rev == head.revision ->
-            case Map.fetch(runs, run_id) do
-              {:ok, run} -> {:ok, Map.put(run, :revision, head.revision)}
-              :error -> {:error, :not_found}
-            end
-
-          _ ->
-            {:error, :unavailable}
+        case Map.fetch(model.runs, run_id) do
+          {:ok, run} -> {:ok, Map.put(run, :revision, head.revision)}
+          :error -> {:error, :not_found}
         end
       end
     end
@@ -6702,7 +6700,27 @@ defmodule Elzoo.RunEngine do
     _, _ -> {:error, :unavailable}
   end
 
-  defp read_run_stream(store, stream, from, first_head, acc) do
+  # Cold reads may execute in a fresh BEAM VM that has never started a RunEngine
+  # writer, so load the journal vocabulary modules before any `:safe` ETF decode.
+  defp ensure_journal_vocabulary do
+    modules = [
+      Aggregation,
+      Authorization,
+      BotRunLifecycle,
+      Budget,
+      PatternStep,
+      RunResource,
+      Elzoo.Approval,
+      Elzoo.Lease,
+      Run
+    ]
+
+    if Enum.all?(modules, &match?({:module, _}, Code.ensure_loaded(&1))),
+      do: :ok,
+      else: {:error, :unavailable}
+  end
+
+  defp read_run_stream(store, stream, from, first_head, fold, run_limits, model) do
     case Elzoo.DurableLog.read(store, stream, from, 1_000) do
       {:ok, rows, head} when is_list(rows) and is_map(head) ->
         with :ok <- valid_run_head(head),
@@ -6712,33 +6730,28 @@ defmodule Elzoo.RunEngine do
           cond do
             from > first.revision ->
               if rows == [],
-                do: {:ok, Enum.reverse(acc), first},
+                do: {:ok, model, first},
                 else: {:error, :unavailable}
 
             rows == [] ->
               {:error, :unavailable}
 
             true ->
-              last_seq = List.last(rows).sequence
-
-              if is_integer(last_seq) and last_seq == from + length(rows) - 1 and
-                   last_seq <= first.revision do
-                next_from = last_seq + 1
-                acc = Enum.reverse(rows, acc)
-
-                if next_from > first.revision do
+              case fold_run_page(rows, stream, from, first.revision, fold, run_limits, model) do
+                {:ok, next_from, next_model} when next_from > first.revision ->
                   with {:ok, [], current} <- Elzoo.DurableLog.read(store, stream, next_from, 1),
                        :ok <- valid_run_head(current),
                        :ok <- stable_run_head(first, current) do
-                    {:ok, Enum.reverse(acc), first}
+                    {:ok, next_model, first}
                   else
                     _ -> {:error, :unavailable}
                   end
-                else
-                  read_run_stream(store, stream, next_from, first, acc)
-                end
-              else
-                {:error, :unavailable}
+
+                {:ok, next_from, next_model} ->
+                  read_run_stream(store, stream, next_from, first, fold, run_limits, next_model)
+
+                {:error, _} = error ->
+                  error
               end
           end
         end
@@ -6746,6 +6759,26 @@ defmodule Elzoo.RunEngine do
       _ ->
         {:error, :unavailable}
     end
+  end
+
+  defp fold_run_page(rows, stream, from, max_revision, fold, run_limits, model) do
+    Enum.reduce_while(rows, {:ok, from, model}, fn row, {:ok, seq, acc} ->
+      if Map.get(row, :stream) == stream and Map.get(row, :sequence) == seq and
+           seq <= max_revision and
+           Elzoo.DurableLog.validate_row(row, fold, run_limits) == :ok do
+        next_acc =
+          case Map.get(fold.kinds, row.kind) do
+            :state_bearing -> fold.reduce.(acc, row.kind, row.schema_version, row.payload)
+            _ -> acc
+          end
+
+        {:cont, {:ok, seq + 1, next_acc}}
+      else
+        {:halt, {:error, :unavailable}}
+      end
+    end)
+  rescue
+    _ -> {:error, :unavailable}
   end
 
   defp valid_run_head(head) do
