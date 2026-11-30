@@ -58,6 +58,7 @@ defmodule Elzoo.RunHost.Runner do
   def cold_opts(c, run_ref) do
     with {:ok, spec} <- fetch_spec(c.spec, run_ref),
          {:ok, ai, _effect_intent} <- validate_spec(spec),
+         :ok <- validate_cold_spec(spec),
          {:ok, ai} <- configure_cold_ai(ai, spec.tenant) do
       ids = %{
         run_id: spec.run_id,
@@ -217,6 +218,23 @@ defmodule Elzoo.RunHost.Runner do
       {:ok, ai, effect_intent}
     else
       {:profile, false} -> {:error, :outside_profile}
+      _ -> {:error, :invalid_spec}
+    end
+  end
+
+  defp validate_cold_spec(spec) do
+    with true <- is_integer(spec.request_cap) and spec.request_cap in 1..256,
+         {mod, fun, _initial} when is_atom(mod) and is_atom(fun) <- spec.pattern,
+         true <- is_map(spec.schemas),
+         true <- spec.run_deadline > 0 and spec.run_deadline <= 9_223_372_036_854_775_807,
+         %{id: gate_id, version: version, call: call} <- spec.gate,
+         true <-
+           text?(gate_id, 128) and is_integer(version) and version in 1..2_147_483_647 and
+             is_function(call, 2),
+         %{cap: cap, unit: unit, id: budget_id, incarnation: incarnation} <- spec.budget,
+         {:ok, _} <- Elzoo.Budget.initial(budget_id, incarnation, cap, unit) do
+      :ok
+    else
       _ -> {:error, :invalid_spec}
     end
   end

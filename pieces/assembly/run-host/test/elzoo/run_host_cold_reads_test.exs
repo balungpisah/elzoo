@@ -130,8 +130,19 @@ defmodule Elzoo.RunHostColdReadsTest do
     before_ev_rows = rows(env, "evidence/" <> spec.unit)
     before_fencing = Agent.get(fencing_calls, & &1)
 
-    assert ^live_result = RunHost.read_result(host, :e2e, scope(spec), limits())
-    assert ^live_transcript = RunHost.read_transcript(host, :e2e, scope(spec), limits())
+    # Trace spawns during cold reads to prove zero processes (even temporary ones) are started
+    :erlang.trace(self(), true, [:procs])
+    :erlang.trace(host, true, [:procs])
+
+    try do
+      assert ^live_result = RunHost.read_result(host, :e2e, scope(spec), limits())
+      assert ^live_transcript = RunHost.read_transcript(host, :e2e, scope(spec), limits())
+    after
+      :erlang.trace(self(), false, [:procs])
+      :erlang.trace(host, false, [:procs])
+    end
+
+    refute_received {:trace, _, :spawn, _, _}
 
     # Zero host slots, zero per-Run processes, zero fencing_proof calls, zero store writes/lease claims
     host_state = state(host)
@@ -241,11 +252,17 @@ defmodule Elzoo.RunHostColdReadsTest do
     assert {:error, :outside_profile} =
              RunHost.read_transcript(host, :outside, scope(outside_spec), limits())
 
-    # Invalid spec
+    # Invalid spec (including RunEngine.init pure spec bounds: request_cap, pattern, budget, run_deadline, schemas)
     for bad_spec <- [
           Map.put(spec, :retention, 0),
           Map.put(spec, :extra_key, true),
-          Map.put(spec, :ai, %{})
+          Map.put(spec, :ai, %{}),
+          Map.put(spec, :request_cap, 0),
+          Map.put(spec, :request_cap, 257),
+          Map.put(spec, :pattern, :not_a_tuple),
+          Map.put(spec, :budget, %{unit: "tokens", cap: -1, id: "b", incarnation: "i"}),
+          Map.put(spec, :run_deadline, 0),
+          Map.put(spec, :schemas, :not_a_map)
         ] do
       remember(specs, :bad, bad_spec)
       assert {:error, :invalid_spec} = RunHost.read_result(host, :bad, scope(spec), limits())
