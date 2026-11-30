@@ -740,6 +740,10 @@ defmodule Elzoo.RunHost.Runner do
         send(engine, msg)
         {:noreply, refresh(s)}
 
+      {:error, :unavailable} ->
+        Process.send_after(self(), msg, @retry_ms)
+        {:noreply, s}
+
       _ ->
         {:noreply, s}
     end

@@ -161,6 +161,7 @@ defmodule Elzoo.RunHostProfileTest do
   use ExUnit.Case, async: false
   import Elzoo.RunHost.TestHelper
   alias Elzoo.{EffectIntent, Lease, PayloadSchema, RunHost}
+  alias Elzoo.DurableLog.Memory
   alias Elzoo.RunApprovalRelease, as: Owner
   alias Elzoo.RunHost.Ai
   alias Elzoo.RunHostProfileTest.{AltBinding, AltProvider, ProfilePattern, ToolBinding}
@@ -841,6 +842,54 @@ defmodule Elzoo.RunHostProfileTest do
 
       assert heads(env, "unit/" <> spec.unit) == unit_heads_before
       refute_received {:terminal, :local_lost, _}
+    end
+
+    test "local_work completion requeues on transient lease :unavailable and completes once readable" do
+      env = memory()
+      test = self()
+      {host, _} = host(env, notify())
+      base = spec("local-retry", stub([]))
+
+      local_binding = %{
+        id: "local",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn _ -> %{estimate: 5, unit: "tokens", deadline_ms: clock() + 600_000} end,
+        work: fn action -> {ProfilePattern, :blocked_work, [test, action["payload"]]} end
+      }
+
+      action = %{
+        "id" => "lw-retry",
+        "kind" => "local_work",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"computed" => 77}
+      }
+
+      spec =
+        base
+        |> Map.put(:pattern, {ProfilePattern, :step, %{phase: :new, actions: [action]}})
+        |> Map.put(:bindings, Map.put(base.bindings, "local_work", local_binding))
+
+      assert :ok = RunHost.start_run(host, :local_retry, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :local_retry, "start", start_input(), verified(spec))
+
+      assert_receive {:local_work_started, work_pid}, 5_000
+
+      # Inject a single transient :unavailable on the next Store :head read (the lease status read).
+      :ok = Memory.fault(env.store, :head, :unavailable)
+      send(work_pid, :finish)
+
+      assert_receive {:terminal, :local_retry, :completed}, 5_000
+
+      assert {:ok, %{payload: %{"computed" => 77}}} =
+               RunHost.result(host, :local_retry, scope(spec), limits())
+
+      assert :ok = RunHost.reap(host, :local_retry)
     end
   end
 
