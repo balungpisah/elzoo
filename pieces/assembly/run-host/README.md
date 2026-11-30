@@ -11,19 +11,22 @@ teardown of every per-Run process. Apache-2.0.
 
 - Model calls are text-only calls of `integration/ai-text`: the host configures no
   artifact reader, so a request with an image part is refused before an intent
-  exists (AI model calls, below).
-- The spec's Effect bindings are the host's AI text bindings (`ai`). The spec's own
-  `bindings` may hold only `finish`, `ask_person` and `nested_callable`: a spec with
-  any other kind (`tool_call`, `local_work`, a Resource kind, `wait_event`, or its
-  own `model_call`) is refused at start with `{:error, :outside_profile}`. The engine
-  runs protocol version 1 with no `expiry_reports` or `messages` option.
-- So no asynchronous engine input bypasses the host: every input reaches the engine
-  through the Run's worker (caller inputs and controls, sink outcomes, wakes), and the
-  host reads the deadlines, the current Attempt and the terminal phase after each of
-  them, with no periodic resampling.
-- ASK model calls are outside the profile: `control/5` forwards no Approval control
-  (`:approval_evidence` gives `{:error, :outside_profile}`), so such a call waits
-  until the Run ends. Every other control, `:begin_attempt` included, is forwarded.
+  exists (AI model calls, below). Any `Elzoo.AiText.Provider` implementation may be
+  bound in `spec.ai`, including multiple distinct providers in one Run.
+- The host owns `model_call` bindings from `spec.ai`. The spec's own `bindings` may
+  hold `finish`, `ask_person`, `nested_callable`, `tool_call` and `local_work`: a
+  spec with any other kind (a Resource kind, `wait_event`, or its own `model_call`)
+  is refused at start with `{:error, :outside_profile}`. The engine runs protocol
+  version 1 with no `expiry_reports` or `messages` option.
+- Optional `spec[:effect_intent]` supplies additional EffectIntent startup bindings
+  (for `tool_call` effects, for example), provisioned with the Run's lease-fenced
+  `StoreHost` activation and `task_supervisor` under the Run's group leader.
+- The per-Run keep-alive tracks `model_call`, `tool_call` and `local_work` slots in
+  `[:ready, :running]`, and while a `local_work` slot is in flight the worker
+  refreshes periodically until it settles so an asynchronous `AsyncWork` completion
+  still reaches `on_terminal` and updates deadlines.
+- `control/5` forwards every engine control, `:begin_attempt` and
+  `:approval_evidence` included, through lease admission and Attempt refresh.
 
 ## Start
 
@@ -98,7 +101,7 @@ host claims nothing about outstanding writes beyond that attestation.
 
 ## The spec
 
-A spec is a map with exactly these keys:
+A spec is a map with these required keys (and optional `effect_intent`):
 
 | Key | Value |
 | --- | --- |
@@ -107,9 +110,10 @@ A spec is a map with exactly these keys:
 | `provider_refs` | the Run's provider references (`RunApprovalRelease` `create`) |
 | `tenant`, `principal` | the engine's trusted tenant and acting principal |
 | `pattern`, `schemas`, `gate`, `context`, `budget`, `budget_rule`, `request_cap`, `run_deadline` | the engine's start options of the same names |
-| `bindings` | the engine bindings of the profile's other kinds |
+| `bindings` | the engine bindings of the profile's other kinds (`finish`, `ask_person`, `nested_callable`, `tool_call`, `local_work`) |
 | `ai` | the AI binding descriptors: model_call schema ID to descriptor (AI model calls) |
 | `retention` | the result reader's retention, which is also the Unit's `retention_count` |
+| `effect_intent` (optional) | non-empty map of 1..200 byte binding keys (no collision with `Map.keys(spec.ai)`) to keyword EffectIntent startup options (valid `Elzoo.EffectIntent.Binding` under `:binding`, no host-owned keys `:store`, `:clock`, `:host`, `:task_supervisor`, `:allow_volatile`); provisioned once at start with the Run's lease-fenced `StoreHost` activation, `intent_store`, `clock`, `task_supervisor` and `allow_volatile` |
 
 ## Runs
 
@@ -796,6 +800,19 @@ clock measurement.
   the Unit awake, and an idle Run whose Unit sleeps; a wake whose route cannot be read
   (immediately, and after a failed read) and a live delivery whose route cannot be read;
   a sink failure held during a wake's route verification; the translation table.
+- `test/elzoo/run_host_profile_test.exs`: multi-provider `spec.ai` (two distinct
+  `Elzoo.AiText.Provider` implementations in one Run with distinct `usage`
+  conversions, distinct `Elzoo.RunHost.Ai.intent_key/3` keys, and refusal/unknown
+  translation for a non-Anthropic provider); optional `spec[:effect_intent]`
+  omission and validation refusals (empty/non-map, key bounds/NUL, collision with
+  `spec.ai`, non-keyword, invalid `:binding`, host-owned keys); end-to-end
+  `tool_call` with lease-fenced `StoreHost` activation, keep-alive past `idle_ms`,
+  `reap/2`, `reap/3`, and lease-loss task teardown; `local_work` keep-alive past
+  `idle_ms` and `refresh/1` `on_terminal` delivery when `AsyncWork` completes;
+  `waiting_approval` (`:approval_evidence` approve, reject + duplicate refusal,
+  post-terminal `:terminal`, and `:lease_lost`); and `waiting_person` (`ask_person`
+  Unit sleep + `person_answer` wake via `input/5`, post-terminal `:terminal`, and
+  `:lease_lost`).
 - `test/elzoo/run_host_recovery_test.exs`: a same-node restart refused without a proof
   after the host's own teardown and woken with one, and a takeover by another host after
   lease expiry, whose proof observes that every process of the first host's node has ended
@@ -1068,6 +1085,24 @@ Cure outcome table and the engine's results.
 
 ## Changes
 
+- ELZ-448 (2026-11-30): expanded the admitted `spec.bindings` kinds to include
+  `tool_call` and `local_work` (still refusing `model_call`, Resource kinds and
+  `wait_event` with `{:error, :outside_profile}`); added optional
+  `spec[:effect_intent]` (validated against `spec.ai` key collisions, host-owned
+  keys and invalid bindings, and provisioned with lease-fenced `StoreHost`
+  activation and the Run's `task_supervisor`); extended `observe/2` `in_flight`
+  tracking to `tool_call` and `local_work` and scheduled `refresh/1` polling while
+  `local_work` is in flight; forwarded `:approval_evidence` through `control/5`
+  (removing the `:outside_profile` refusal); and added multi-provider `spec.ai`,
+  `tool_call`/`local_work`, `waiting_approval` and `waiting_person` end-to-end
+  tests. What breaks: nothing (existing specs without `:effect_intent`, existing
+  bindings, and all lease-fencing, incarnation-bound `reap/3`, route-verification
+  and `fencing_proof` contracts are unchanged; callers that previously relied on
+  `control/5` returning `{:error, :outside_profile}` for `:approval_evidence` or
+  `start_run/3` refusing `tool_call`/`local_work` now get them admitted). How to
+  move: pass `"tool_call"` / `"local_work"` in `spec.bindings`, optional
+  `effect_intent` startup options in `spec[:effect_intent]`, and submit
+  `:approval_evidence` via `control/5` or `person_answer` via `input/5`.
 - ELZ-438 (2026-11-29): added `status(host, run_ref, :with_incarnation)`, optional
   arity-3 `on_terminal.(run_ref, outcome, incarnation)`, and conditional
   `reap(host, run_ref, incarnation)` using a per-reservation opaque local observation
