@@ -32,6 +32,23 @@ defmodule Elzoo.RunEngineColdReadsTest do
     def read(_state, _stream, _from, _limit), do: {:error, :unavailable}
   end
 
+  defmodule TransformingStore do
+    @moduledoc false
+    alias Elzoo.DurableLog.Store
+
+    def capabilities({__MODULE__, %{inner: inner}}), do: Store.read(inner, :capabilities, [])
+
+    def read(
+          {__MODULE__, %{inner: inner, counter: counter, transform: transform}},
+          stream,
+          from,
+          limit
+        ) do
+      n = Agent.get_and_update(counter, fn c -> {c + 1, c + 1} end)
+      transform.(n, inner, stream, from, limit)
+    end
+  end
+
   setup do
     Process.flag(:trap_exit, true)
     :ok
@@ -248,6 +265,8 @@ defmodule Elzoo.RunEngineColdReadsTest do
             Keyword.put(opts, :protocol_version, 2),
             Keyword.put(opts, :result_reader, %{retention_count: 0}),
             Keyword.put(opts, :evidence, %{stream: 123}),
+            Keyword.put(opts, :evidence, %{stream: "ev", extra: true}),
+            Keyword.put(opts, :unknown_key, true),
             opts ++ [run_id: "run"]
           ] do
         assert {:error, :invalid_options} = RunEngine.read_result(bad_opts, scope(), limits())
@@ -335,7 +354,93 @@ defmodule Elzoo.RunEngineColdReadsTest do
       assert {:error, :unavailable} =
                RunEngine.read_transcript(unavailable_opts, scope(), limits())
 
-      # Pruned unit history -> :history
+      # Pruned Run stream (low_water != 0), mid-read-shifting Run stream, and damaged Run stream -> :unavailable
+      low_water_counter = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+      low_water_run_store =
+        {TransformingStore,
+         %{
+           inner: c.run_store,
+           counter: low_water_counter,
+           transform: fn _n, inner, stream, from, limit ->
+             {:ok, rows, head} = Elzoo.DurableLog.Store.read(inner, :read, [stream, from, limit])
+             {:ok, rows, %{head | low_water: 1}}
+           end
+         }}
+
+      assert {:error, :unavailable} =
+               RunEngine.read_result(
+                 Keyword.put(opts, :run_store, low_water_run_store),
+                 scope(),
+                 limits()
+               )
+
+      assert {:error, :unavailable} =
+               RunEngine.read_transcript(
+                 Keyword.put(opts, :run_store, low_water_run_store),
+                 scope(),
+                 limits()
+               )
+
+      # Mid-read-shifting Run stream (head revision advances on head recheck) -> :unavailable
+      for fun <- [&RunEngine.read_result/3, &RunEngine.read_transcript/3] do
+        shift_counter = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+        shifting_run_store =
+          {TransformingStore,
+           %{
+             inner: c.run_store,
+             counter: shift_counter,
+             transform: fn n, inner, stream, from, limit ->
+               {:ok, rows, head} =
+                 Elzoo.DurableLog.Store.read(inner, :read, [stream, from, limit])
+
+               if n == 2,
+                 do: {:ok, rows, %{head | revision: head.revision + 1}},
+                 else: {:ok, rows, head}
+             end
+           }}
+
+        assert {:error, :unavailable} =
+                 fun.(Keyword.put(opts, :run_store, shifting_run_store), scope(), limits())
+      end
+
+      # Damaged Run stream (corrupted digest on row 1) -> :unavailable
+      damaged_counter = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+      damaged_run_store =
+        {TransformingStore,
+         %{
+           inner: c.run_store,
+           counter: damaged_counter,
+           transform: fn _n, inner, stream, from, limit ->
+             {:ok, rows, head} = Elzoo.DurableLog.Store.read(inner, :read, [stream, from, limit])
+
+             rows =
+               case rows do
+                 [first | rest] -> [%{first | digest: <<0::256>>} | rest]
+                 [] -> []
+               end
+
+             {:ok, rows, head}
+           end
+         }}
+
+      assert {:error, :unavailable} =
+               RunEngine.read_result(
+                 Keyword.put(opts, :run_store, damaged_run_store),
+                 scope(),
+                 limits()
+               )
+
+      assert {:error, :unavailable} =
+               RunEngine.read_transcript(
+                 Keyword.put(opts, :run_store, damaged_run_store),
+                 scope(),
+                 limits()
+               )
+
+      # Pruned unit history -> :history for BOTH read_result/3 (completed Run) and read_transcript/3
       pruned_mem_pid =
         start_supervised!(
           {Memory,
@@ -353,9 +458,58 @@ defmodule Elzoo.RunEngineColdReadsTest do
         )
 
       pruned_mem = Memory.store(pruned_mem_pid)
-      c_pruned = fixture(unit_store: pruned_mem)
+
+      c_pruned =
+        fixture(
+          unit_store: pruned_mem,
+          pattern:
+            {TestPattern, :step,
+             %{
+               requests: [
+                 %{
+                   "type" => "request",
+                   "version" => 1,
+                   "actions" => [
+                     %{
+                       "id" => "tool-1",
+                       "kind" => "tool_call",
+                       "schema_id" => "action",
+                       "schema_version" => 1,
+                       "payload" => %{"value" => 7}
+                     }
+                   ]
+                 },
+                 %{
+                   "type" => "request",
+                   "version" => 1,
+                   "actions" => [
+                     %{
+                       "id" => "finish-1",
+                       "kind" => "finish",
+                       "schema_id" => "result",
+                       "schema_version" => 1,
+                       "payload" => %{"action_id" => "tool-1"}
+                     }
+                   ]
+                 }
+               ]
+             }}
+        )
+
       {:ok, eng_pruned} = start_engine_with_reader(c_pruned)
       assert {:ok, _} = RunEngine.input(eng_pruned, "start", start_input(), verified())
+      assert_receive {:effect_started, provider, _}
+      send(provider, {:result, %{}})
+
+      assert {:ok, _} =
+               RunEngine.input(
+                 eng_pruned,
+                 "outcome",
+                 result("tool-1"),
+                 verified(%{action_id: "tool-1", occurrence: {1, 0}})
+               )
+
+      assert {:ok, %{phase: :terminal, outcome: :completed}} = RunEngine.status(eng_pruned)
       {:ok, unit} = DynamicUnits.find(c_pruned.directory, c_pruned.opts[:identity])
       assert {:committed, _} = Elzoo.DurableUnit.checkpoint(unit)
       pruned_rows = all_rows(c_pruned.store, c_pruned.opts[:identity])
@@ -371,6 +525,7 @@ defmodule Elzoo.RunEngineColdReadsTest do
                  :crypto.strong_rand_bytes(16)
                )
 
+      assert {:error, :history} = RunEngine.read_result(cold_opts(c_pruned), scope(), limits())
       assert {:error, :history} = RunEngine.read_transcript(cold_opts(c_pruned), scope(), limits())
     end
 
@@ -494,50 +649,37 @@ defmodule Elzoo.RunEngineColdReadsTest do
                  limits()
                )
 
-      # Same for read_result on a :failed Run whose owner changes mid-read
-      c3 = fixture()
-      {:ok, eng3} = start_engine_with_reader(c3)
-      assert {:ok, _} = RunEngine.input(eng3, "start", start_input(), verified())
+      # Case 3: read_result/3 owner_snapshot recheck -> {:error, :completion_mismatch}
+      # for BOTH a completed Run and a root-failed Run when the second owner read sees a different owner_snapshot
+      {c_comp, eng_comp} = completed_pg_run()
+      stop_all_processes(c_comp, eng_comp)
 
-      {:ok, c3_owner} = Run.status(c3.run, "run")
+      {c_rf, eng_rf} = root_failed_pg_run()
+      stop_all_processes(c_rf, eng_rf)
 
-      assert {:ok, _, _} =
-               Run.command(c3.run, %{
-                 kind: :complete,
-                 run_id: "run",
-                 attempt_id: "attempt",
-                 outcome: :failed,
-                 reason: "host",
-                 evidence_ref: nil,
-                 expected_revision: c3_owner.revision
-               })
+      for {c_first, c_second} <- [{c_comp, c_rf}, {c_rf, c_comp}] do
+        switch_counter = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
 
-      GenServer.stop(eng3)
-      assert :ok = DynamicUnits.stop(c3.directory, c3.opts[:identity])
+        switching_run_store =
+          {TransformingStore,
+           %{
+             inner: c_first.run_store,
+             counter: switch_counter,
+             transform: fn n, _inner, stream, from, limit ->
+               target = if n <= 2, do: c_first.run_store, else: c_second.run_store
+               Elzoo.DurableLog.Store.read(target, :read, [stream, from, limit])
+             end
+           }}
 
-      # Swap run_store to return a different owner_snapshot on the 2nd owner read
-      # (a completed Run cannot mutate further in RunApprovalRelease, so we simulate
-      # a concurrent owner_snapshot change via a wrapper on run_store)
-      reads = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+        assert {:error, :completion_mismatch} =
+                 RunEngine.read_result(
+                   Keyword.put(cold_opts(c_first), :run_store, switching_run_store),
+                   scope(),
+                   limits()
+                 )
 
-      shifting_run_store =
-        {ReadOnlyStore,
-         %{
-           inner: c3.run_store,
-           on_read: fn _stream, _from, _limit ->
-             Agent.update(reads, &(&1 + 1))
-           end
-         }}
-
-      assert {:terminal, :failed} =
-               RunEngine.read_result(
-                 Keyword.put(cold_opts(c3), :run_store, shifting_run_store),
-                 scope(),
-                 limits()
-               )
-
-      # At least 2 owner reads happened (initial + owner_snapshot recheck; each reads page + head recheck)
-      assert Agent.get(reads, & &1) >= 4
+        assert Agent.get(switch_counter, & &1) >= 4
+      end
     end
 
     test "protocol v2 cold read matches live result/3 and transcript/3" do
@@ -687,7 +829,104 @@ defmodule Elzoo.RunEngineColdReadsTest do
       GenServer.stop(run_pid)
 
       assert {:terminal, :cancelled} = RunEngine.read_result(pending_opts, scope(), limits())
+
+      # Root-failed Run on Memory backend
+      {c_rf, eng_rf} = root_failed_pg_run()
+      live_rf_res = RunEngine.result(eng_rf, scope(), limits())
+      live_rf_tr = RunEngine.transcript(eng_rf, scope(), limits())
+      assert {:failed, %{action_id: "fail-finish", payload: %{"error" => "boom"}}} = live_rf_res
+      stop_all_processes(c_rf, eng_rf)
+
+      rf_unit_fold = Elzoo.DurableUnit.fold(c_rf.unit_opts)
+      rf_unit_limits = Elzoo.DurableUnit.limits(c_rf.unit_opts)
+
+      mem_rf_unit =
+        start_memory_store(c_rf.store, c_rf.opts[:identity], rf_unit_fold, rf_unit_limits)
+
+      mem_rf_run = start_memory_store(c_rf.run_store, "runs", Run.fold(), Run.limits())
+
+      mem_rf_ev =
+        start_memory_store(c_rf.evidence_store, c_rf.opts[:evidence].stream, ev_fold, ev_limits)
+
+      mem_rf_opts =
+        cold_opts(c_rf)
+        |> Keyword.put(:store, {ReadOnlyStore, %{inner: mem_rf_unit, on_read: nil}})
+        |> Keyword.put(:run_store, {ReadOnlyStore, %{inner: mem_rf_run, on_read: nil}})
+        |> Keyword.put(:result_reader, %{
+          evidence_store: {ReadOnlyStore, %{inner: mem_rf_ev, on_read: nil}},
+          retention_count: 1_024
+        })
+
+      assert ^live_rf_res = RunEngine.read_result(mem_rf_opts, scope(), limits())
+      assert ^live_rf_tr = RunEngine.read_transcript(mem_rf_opts, scope(), limits())
+
+      # Plain-failed Run on Memory backend
+      c_plain = fixture()
+      {:ok, eng_plain} = start_engine_with_reader(c_plain)
+      assert {:ok, _} = RunEngine.input(eng_plain, "start", start_input(), verified())
+      {:ok, plain_owner} = Run.status(c_plain.run, "run")
+
+      assert {:ok, _, _} =
+               Run.command(c_plain.run, %{
+                 kind: :complete,
+                 run_id: "run",
+                 attempt_id: "attempt",
+                 outcome: :failed,
+                 reason: "host",
+                 evidence_ref: nil,
+                 expected_revision: plain_owner.revision
+               })
+
+      live_plain_res = RunEngine.result(eng_plain, scope(), limits())
+      assert {:terminal, :failed} = live_plain_res
+      stop_all_processes(c_plain, eng_plain)
+
+      mem_plain_unit =
+        start_memory_store(
+          c_plain.store,
+          c_plain.opts[:identity],
+          Elzoo.DurableUnit.fold(c_plain.unit_opts),
+          Elzoo.DurableUnit.limits(c_plain.unit_opts)
+        )
+
+      mem_plain_run = start_memory_store(c_plain.run_store, "runs", Run.fold(), Run.limits())
+
+      mem_plain_opts =
+        cold_opts(c_plain)
+        |> Keyword.put(:store, {ReadOnlyStore, %{inner: mem_plain_unit, on_read: nil}})
+        |> Keyword.put(:run_store, {ReadOnlyStore, %{inner: mem_plain_run, on_read: nil}})
+
+      assert {:terminal, :failed} = RunEngine.read_result(mem_plain_opts, scope(), limits())
     end
+  end
+
+  defp root_failed_pg_run do
+    c =
+      fixture(
+        pattern:
+          {TestPattern, :step,
+           %{
+             requests: [
+               %{
+                 "type" => "request",
+                 "version" => 1,
+                 "actions" => [
+                   %{
+                     "id" => "fail-finish",
+                     "kind" => "finish",
+                     "schema_id" => "result",
+                     "schema_version" => 1,
+                     "payload" => %{"error" => "boom"}
+                   }
+                 ]
+               }
+             ]
+           }}
+      )
+
+    {:ok, engine} = start_engine_with_reader(c)
+    assert {:ok, _} = RunEngine.input(engine, "start", start_input(), verified())
+    {c, engine}
   end
 
   defp completed_pg_run do

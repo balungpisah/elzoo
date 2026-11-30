@@ -6495,6 +6495,7 @@ defmodule Elzoo.RunEngine do
 
   defp cold_reader_state(opts) do
     with true <- Keyword.keyword?(opts),
+         true <- Enum.all?(Keyword.keys(opts), &(&1 in @cold_unique_opts)),
          true <- Enum.all?(@cold_unique_opts, &(length(Keyword.get_values(opts, &1)) <= 1)),
          true <- valid_result_reader_options?(opts),
          protocol_version when protocol_version in [1, 2] <-
@@ -6524,10 +6525,17 @@ defmodule Elzoo.RunEngine do
 
   defp valid_cold_evidence_option?(opts) do
     case Keyword.fetch(opts, :evidence) do
-      :error -> true
-      {:ok, nil} -> true
-      {:ok, %{stream: stream} = ev} when is_map(ev) and not is_struct(ev) -> is_binary(stream)
-      _ -> false
+      :error ->
+        true
+
+      {:ok, nil} ->
+        true
+
+      {:ok, %{stream: stream} = ev} when is_map(ev) and not is_struct(ev) ->
+        Enum.sort(Map.keys(ev)) in [[:stream], [:stream, :writer]] and is_binary(stream)
+
+      _ ->
+        false
     end
   end
 

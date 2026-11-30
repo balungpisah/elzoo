@@ -535,11 +535,32 @@ protocol record of another Run (a late input of an earlier Run) gives none. The
 reader calls no Operator, pattern, gate, schema, binding, work, resource, source or
 clock callback and does not start, drain, repair, append, acknowledge, checkpoint
 or mutate anything; two reads of an unchanged history are equal. It is the
-committed history of a running engine, not an audit record, metric, trace export
-or cache, and it emits no telemetry. The payload of a host-supplied outcome is not
-an entry (`result/3` gives the completion payload, `event_waits/3` the wait
-receipts). The host must supply full retained history; a pruned history is
-refused, not summarized.
+committed history of a Run (live via `transcript/3` or cold via
+`read_transcript/3` without a running engine), not an audit record, metric,
+trace export or cache, and it emits no telemetry. The payload of a host-supplied
+outcome is not an entry (`result/3` / `read_result/3` give the completion
+payload, `event_waits/3` the wait receipts). The host must supply full retained
+history; a pruned history is refused, not summarized.
+
+`read_transcript(opts, scope, limits)` and `read_result(opts, scope, limits)`
+perform the same bounded read-only projection directly from the Unit store
+(`:store`, `:identity`) and the `RunApprovalRelease` store (`:run_store`,
+`:run_stream`) without starting a `RunEngine` GenServer, without starting a
+`DurableUnit` or `RunApprovalRelease` process, without claiming a `Lease`, and
+without mutating any store. `opts` is a keyword list containing only the
+supported keys (`:store`, `:identity`, `:run_store`, `:run_stream`, `:run_id`,
+`:tenant`, `:principal`, `:bindings`, plus optional `:result_reader`,
+`:evidence` with `:stream` or `:stream` + `:writer`, `:protocol_version`, and
+`:event_source`); malformed, duplicate, or unknown option keys return
+`{:error, :invalid_options}`. Cold reads enforce the exact same scope, limits,
+reader configuration, payload/read bounds, retained-history checks,
+`owner_snapshot` rechecks, and error taxonomy as live `result/3` and
+`transcript/3`, returning `{:error, :not_found}` when the Run stream or Run
+record is absent. Each cold read replays the shared Run stream from
+`low_water: 0` twice (before and after reading the Unit/evidence history),
+outside `limits`; a pruned, damaged, or mid-read-shifting Run stream (including
+a page-to-page head shift under a live owner's renewals) returns
+`{:error, :unavailable}`.
 
 ### Read-only Run result
 
@@ -2754,29 +2775,6 @@ fail). Listed finite scenarios, not a proof.
 
 ## Changes
 
-- **ELZ-450 (cold `read_result/3` and `read_transcript/3`):** Added non-breaking
-  cold read entrypoints `Elzoo.RunEngine.read_result(opts, scope, limits)` and
-  `Elzoo.RunEngine.read_transcript(opts, scope, limits)` that read directly from
-  the Unit store (`:store`, `:identity`) and the `RunApprovalRelease` store
-  (`:run_store`, `:run_stream`) without starting a `RunEngine` GenServer,
-  without starting a `DurableUnit` or `RunApprovalRelease` process, without
-  claiming a `Lease`, and without mutating any store. Options take a keyword
-  list with required `:store`, `:identity`, `:run_store`, `:run_stream`,
-  `:run_id`, `:tenant`, `:principal`, and `:bindings`, plus optional
-  `:result_reader`, `:evidence` (`%{stream: binary()}`), `:protocol_version`,
-  and `:event_source` (malformed or duplicate options return
-  `{:error, :invalid_options}`). Cold reads enforce the exact same scope
-  validation (`:scope`), limits validation (`:invalid_limits`), reader
-  configuration (`:reader_unconfigured`), payload/read bounds (`:read_limit`),
-  retained-history checks (`:history`), `owner_snapshot` rechecks
-  (`:completion_mismatch` for `read_result/3`, `:unavailable` for
-  `read_transcript/3`), and error taxonomy as live `result/3` and
-  `transcript/3`, returning `{:error, :not_found}` when the Run stream or Run
-  record is absent. Live `result/3` and `transcript/3` are unchanged.
-  What breaks: nothing (additive API). How to move: callers may invoke
-  `read_result/3` and `read_transcript/3` directly on persisted stores for
-  completed, terminal, failed, pending, or absent Runs.
-
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
 - ELZ-420 (2026-11-26): breaking. A root `finish` whose payload names no action
@@ -3017,3 +3015,17 @@ fail). Listed finite scenarios, not a proof.
   before ELZ-215 come only from revisions before ELZ-215, all before the release commit:
   read the retained history of such a Run with the revision that wrote it before taking
   this one.
+
+- ELZ-450 (2026-11-30): additive, non-breaking. Added cold read entrypoints
+  `Elzoo.RunEngine.read_result/3` and `Elzoo.RunEngine.read_transcript/3`
+  reading directly from the Unit store (`:store`, `:identity`) and
+  `RunApprovalRelease` store (`:run_store`, `:run_stream`) without starting a
+  `RunEngine` GenServer, `DurableUnit`, or `RunApprovalRelease` process,
+  without claiming a `Lease`, and without mutating any store. Enforces exact
+  parity with live `result/3` and `transcript/3` on scope, limits,
+  `reader_unconfigured`, payload/read bounds, retained-history checks,
+  `owner_snapshot` rechecks, and error taxonomy, returning `{:error, :not_found}`
+  when the Run stream or Run record is absent, and `{:error, :invalid_options}`
+  for malformed, duplicate, or unknown option keys. Live `result/3` and
+  `transcript/3` are unchanged. What breaks: nothing. How to move: callers may
+  use `read_result/3` and `read_transcript/3` directly on persisted stores.
