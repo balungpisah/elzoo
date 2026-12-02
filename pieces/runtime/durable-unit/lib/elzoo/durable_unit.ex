@@ -55,7 +55,12 @@ defmodule Elzoo.DurableUnit do
              stream: Keyword.fetch!(opts, :stream),
              fold: fold(opts),
              limits: limits(opts),
-             checkpoint: %{fold_version: 1, decode: fn bytes -> {:ok, decode(bytes)} end}
+             checkpoint: %{
+               fold_version: 1,
+               decode: fn bytes -> {:ok, decode(bytes)} end,
+               recover: &Checkpoint.recover/5,
+               take: &Checkpoint.take/4
+             }
            ) do
       state = %{
         writer: writer,
@@ -64,7 +69,7 @@ defmodule Elzoo.DurableUnit do
         operator: Keyword.fetch!(opts, :operator),
         max_record_bytes: Keyword.fetch!(opts, :max_record_bytes),
         offer: Keyword.fetch!(opts, :offer),
-        model: Writer.snapshot(writer).model
+        model: Writer.query(writer, & &1)
       }
 
       case finish_pending(state) do
@@ -195,7 +200,7 @@ defmodule Elzoo.DurableUnit do
   defp append(state, kind, bytes, items) do
     case writer_call(fn ->
            with {:committed, _} <- Writer.append(state.writer, [{kind, 1, bytes}], items) do
-             {:ok, Writer.snapshot(state.writer).model}
+             {:ok, Writer.query(state.writer, & &1)}
            end
          end) do
       {:ok, model} ->

@@ -86,7 +86,11 @@ application state; it is inspection, not monitoring.
 ## Explicit controls and limits
 
 `checkpoint(server)` uses ready `Checkpoint.take/4` on the Writer, fold version
-1, and returns its result unchanged (`{:committed, revision}`,
+1; the Writer is started with the explicit hook `recover:
+&Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4` of
+`state/event-log` (ELZ-457), and the Unit reads its model with
+`Writer.query/3`, which copies only the model, not the Writer's cursor or
+`seen` witnesses. It returns its result unchanged (`{:committed, revision}`,
 `{:conflict, info}`, `{:rejected, reason}`, `{:error, reason}` or
 `{:indeterminate, receipt}`). Indeterminate stops as above, with no retry.
 Incompatible fold versions are skipped for full log replay.
@@ -131,5 +135,12 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
 
+- ELZ-457 (#1125): internal; no Contract change and nothing to move. The Unit
+  reads its model through `Writer.query/3` instead of `Writer.snapshot/1`,
+  which copied the Writer's whole replay state (model, cursor and the
+  per-record `seen` index) into the Unit after every append, and starts its
+  Writer with the explicit `recover`/`take` checkpoint hook instead of the
+  Writer's hidden call into `Elzoo.Checkpoint`. Inputs, outputs, records,
+  checkpoints and failure results are unchanged.
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.

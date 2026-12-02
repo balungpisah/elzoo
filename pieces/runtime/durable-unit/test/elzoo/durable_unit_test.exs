@@ -148,6 +148,15 @@ defmodule Elzoo.DurableUnitTest do
     end)
   end
 
+  test "#1125 the Unit starts its Writer with the explicit checkpoint hook", ctx do
+    unit = start(ctx.opts)
+    writer = :sys.get_state(unit).writer
+    hook = :sys.get_state(writer).checkpoint
+    assert hook.fold_version == 1
+    assert hook.recover == (&Checkpoint.recover/5)
+    assert hook.take == (&Checkpoint.take/4)
+  end
+
   test "DU1 both intake forms, validation and inclusive input bound inspect committed rows", ctx do
     opts = Keyword.put(ctx.opts, :name, __MODULE__)
     unit = start(opts)
@@ -612,8 +621,9 @@ defmodule Elzoo.DurableUnitTest do
         assert_receive {:append, writer, 0, [%{stream: "snapshot-gap"}], []}
         :erlang.suspend_process(unit)
         send(writer, :continue)
-        # This call is serviced after the Writer sends its committed append reply.
-        assert %{cursor: {1, false, []}} = Writer.snapshot(writer)
+        # This call is serviced after the Writer sends its committed append
+        # reply (test-only read of the Writer's state).
+        assert %{cursor: {1, false, []}} = :sys.get_state(writer).replay
         killed(writer)
         :erlang.resume_process(unit)
         assert_receive {:reply, reply}
