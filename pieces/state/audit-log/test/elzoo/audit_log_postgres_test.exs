@@ -1156,6 +1156,25 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
   end
 
+  test "ELZ-489 a same-named index with the right definition on another table is not the stream index",
+       c do
+    # A copy of changes in the audit schema with the same columns, and on it an index with the
+    # name and the exact definition after USING; the real index is absent. Only the table and
+    # schema condition tells them apart.
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+    query!(TestRepo, "CREATE TABLE #{c.carbonite}.changes_copy (LIKE #{c.carbonite}.changes)")
+
+    query!(
+      TestRepo,
+      "CREATE INDEX elzoo_audit_changes_stream ON #{c.carbonite}.changes_copy (((table_pk[2])::text), transaction_id)"
+    )
+
+    assert [[_, true]] = index_row(c)
+    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
+    assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
+  end
+
   test "ELZ-489 down then up keeps the stream index", c do
     opts = [store_prefix: c.prefix, carbonite_prefix: c.carbonite]
     run_as_migration(fn -> Elzoo.AuditLog.Migration.down(opts) end)
