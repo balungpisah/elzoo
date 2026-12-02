@@ -200,9 +200,10 @@ defmodule Elzoo.ObjectStore.Request do
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. As for S3, the
-      # committed row acknowledges the request, not that an object existed. The code is read
-      # like the read rows (body_code/1: the first <Code> in the kept body); the Piece trusts the
-      # provider's error document as it trusts its status codes. Any other 404 takes the :s3 row.
+      # committed row acknowledges the request, not that an object existed. The code is
+      # body_code/1: the first literal <Code>…</Code> text in the whole chunks that capped/1 kept
+      # within the first 64 KiB; a missed code gives the :s3 row. The Piece trusts the provider's
+      # error document as it trusts its status codes. Any other 404 takes the :s3 row.
       Config.dialect(config) == :gcs and resp.status == 404 and body_code(resp) == "NoSuchKey" ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 

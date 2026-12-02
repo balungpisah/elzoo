@@ -271,6 +271,11 @@ defmodule Elzoo.ObjectStoreGcsTest do
     committed = %{status: :committed, etag: nil, bytes: 0, sha256: nil}
     unexpected = %{status: :unknown, reason: :unexpected}
 
+    # The NoSuchKey code lies beyond the first 64 KiB, which the error-body collector keeps at most.
+    late_code =
+      "<?xml version='1.0' encoding='UTF-8'?><Error><Message>" <>
+        String.duplicate("x", 70 * 1024) <> "</Message><Code>NoSuchKey</Code></Error>"
+
     rows = [
       {"204", H.response(204, []), committed},
       {"404 NoSuchKey", H.response(404, xml, error("NoSuchKey")), committed},
@@ -279,7 +284,12 @@ defmodule Elzoo.ObjectStoreGcsTest do
       {"404 without a code", H.response(404, []), unexpected},
       {"404 AccessDenied", H.response(404, xml, error("AccessDenied")), unexpected},
       {"404 HTML body", H.response(404, [{"content-type", "text/html"}], "<html>Not Found</html>"),
-       unexpected}
+       unexpected},
+      {"404 NoSuchKey beyond 64 KiB", H.response(404, xml, late_code), unexpected},
+      # Main's :s3 rows for these statuses: classify_error/4 is unchanged.
+      {"500 carrying NoSuchKey", H.response(500, xml, error("NoSuchKey")),
+       %{status: :unknown, reason: :server_error}},
+      {"202 with an empty body", H.response(202, []), unexpected}
     ]
 
     # Every row runs; the rows that do not match are reported together.
@@ -293,11 +303,12 @@ defmodule Elzoo.ObjectStoreGcsTest do
         assert_received {:stub_connection, ^ref}
         refute_received {:stub_connection, ^ref}
         refute_received {:stub_request, ^ref, _}
-        got = Map.take(r, Map.keys(row))
-        if got == row, do: [], else: [{name, got}]
+        # The full result map: the row plus the operation, store, bucket and key of the call.
+        want = Map.merge(%{operation: :delete, store: "stub", bucket: "stub-bucket", key: "k"}, row)
+        if r == want, do: [], else: [{name, r}]
       end)
 
-    assert length(rows) == 6
+    assert length(rows) == 9
     assert mismatches == []
   end
 

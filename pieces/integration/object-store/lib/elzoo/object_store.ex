@@ -112,8 +112,11 @@ defmodule Elzoo.ObjectStore do
   request, not that an object existed or that absence persists. Under `:gcs`, a 404 whose error
   code is `NoSuchKey` is `committed` with the fields of the 204 row; any other 404 keeps its `:s3`
   row (`NoSuchBucket` is `refused{no_such_bucket}`, no code or another code `unknown{unexpected}`).
-  The code is the first `<Code>` element in the first 64 KiB of the error body, as for the read
-  rows. One request.
+  The code is the first literal `<Code>…</Code>` text in the part of the error body that the
+  collector kept; the collector keeps only whole received chunks within the first 64 KiB, so a
+  code at or near that boundary can be missed, and a missed or absent code gives
+  `unknown{unexpected}`, never `committed`. The Piece trusts the provider's error document; a
+  misleading error body can make a missing-bucket delete look committed. One request.
   """
   def delete(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :delete, %{key: key})

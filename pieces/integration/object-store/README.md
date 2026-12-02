@@ -71,7 +71,7 @@ Req's AWS SigV4 with an HMAC key; set `endpoint` to the provider's XML API endpo
 | `put/4`, `if_absent: true` | `refused{invalid_request}`, origin `:local`, no connection: under SigV4 the provider has no create-only header (`If-None-Match: *` overwrites; `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers) |
 | `presign/3`, `method: :put` | `refused{invalid_request}`, origin `:local`, decided with the method and expiry check before the credential resolves: an object uploaded through such a URL would carry no `x-amz-meta-elzoo-sha256`. `method: :get` is unchanged |
 | `get/3`, `head/3` | `metadata.sha256` comes from `x-amz-meta-elzoo-sha256` with the same decode rule (absent: `nil`; not Base64 of 32 bytes: `unknown{integrity}`); `x-amz-checksum-sha256` is never read. A get still compares its body with `metadata.sha256` |
-| `delete/3` | a 404 whose error code is `NoSuchKey` (GCS's answer for a missing key, where S3 answers 204) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204. Any other 404 keeps its `:s3` row: `NoSuchBucket` is `refused{no_such_bucket}`, no code or another code is `unknown{unexpected}`. The error code is read as for the read rows: the first `<Code>` element in the first 64 KiB of the error body. One request |
+| `delete/3` | a 404 whose error code is `NoSuchKey` (GCS's answer for a missing key, where S3 answers 204) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204. Any other 404 keeps its `:s3` row: `NoSuchBucket` is `refused{no_such_bucket}`, no code or another code is `unknown{unexpected}`. The error code is the first literal `<Code>…</Code>` text in the part of the error body that the collector kept; the collector keeps only whole received chunks within the first 64 KiB, so a code at or near that boundary can be missed, and a missed or absent code gives the existing row for the 404, `unknown{unexpected}`, never `committed`. One request |
 
 A missing-key head (404 with no code, then the one bucket HEAD), `list/3`, `reconcile_put/4` (through
 head) and the Binding take the existing paths. These rows are decided in the request before
@@ -167,10 +167,12 @@ The `:gcs` dialect:
 - Every missing-key head sends the bucket HEAD, so the HMAC key's role needs read access to the
   bucket; otherwise a missing key is `refused{denied}`, not `absent`. This reaches
   `reconcile_put/4` and the delete Binding's poll.
-- Under `:gcs` a delete 404 is read like the existing read rows: the error code is the first
-  `<Code>` element in the first 64 KiB of the error body, and the Piece trusts the provider's
-  error document as it trusts its status codes; a provider that sends a misleading error body can
-  make a missing-bucket delete look committed.
+- Under `:gcs` the error code of a delete 404 is the first literal `<Code>…</Code>` text in the
+  part of the error body that the collector kept. The collector keeps only whole received chunks
+  within the first 64 KiB, so a code at or near that boundary can be missed; a missed or absent
+  code gives the existing row for the 404, `unknown{unexpected}`, never `committed`. The Piece
+  trusts the provider's error document as it trusts its status codes; a provider that sends a
+  misleading error body can make a missing-bucket delete look committed.
 
 ## Changes
 
