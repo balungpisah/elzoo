@@ -1287,38 +1287,40 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
     old =
       if Code.ensure_loaded?(old_module) do
+        # Elzoo.Run is optional in a copied consumer, so the calls go through apply/3 to
+        # compile there without a warning. A library file must not do this.
         old_store =
           Elzoo.DurableLog.Postgres.store(c.repo,
             prefix: c.prefix,
-            fold: old_module.fold(),
-            limits: old_module.limits()
+            fold: apply(old_module, :fold, []),
+            limits: apply(old_module, :limits, [])
           )
 
         {:ok, old_lease} = Lease.new(store: old_store, clock: :store)
         {:held, old_held} = Lease.claim(old_lease, "old-runs", "owner", 3_600_000)
 
         {:ok, old} =
-          old_module.start_link(
-            store: old_store,
-            lease: old_lease,
-            held: old_held,
-            effect_intent: %{}
-          )
+          apply(old_module, :start_link, [
+            [store: old_store, lease: old_lease, held: old_held, effect_intent: %{}]
+          ])
 
         Process.unlink(old)
         on_exit(fn -> if Process.alive?(old), do: GenServer.stop(old) end)
 
         assert {:ok, _, "run"} =
-                 old_module.command(old, %{
-                   kind: :create,
-                   run_id: "run",
-                   expected_revision: old_held.live.revision,
-                   operation_id: "old-operation",
-                   provider_refs: %{}
-                 })
+                 apply(old_module, :command, [
+                   old,
+                   %{
+                     kind: :create,
+                     run_id: "run",
+                     expected_revision: old_held.live.revision,
+                     operation_id: "old-operation",
+                     provider_refs: %{}
+                   }
+                 ])
 
         assert {:ok, %{operation_id: "old-operation", current_attempt: nil}} =
-                 old_module.status(old, "run")
+                 apply(old_module, :status, [old, "run"])
 
         old
       end
@@ -1374,7 +1376,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
     assert req.arguments == a.arguments and req.key == Elzoo.EffectIntent.Model.key(a.identity)
     send(worker, :send)
     assert_receive {:physical_send, ^req}
-    if old, do: assert({:ok, %{current_attempt: nil}} = old_module.status(old, "run"))
+    if old, do: assert({:ok, %{current_attempt: nil}} = apply(old_module, :status, [old, "run"]))
     assert snapshot(p).effects == %{}
   end
 
