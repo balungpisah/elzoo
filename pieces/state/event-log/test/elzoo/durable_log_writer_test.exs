@@ -369,4 +369,94 @@ defmodule Elzoo.DurableLog.WriterTest do
       assert {:ok, %{revision: ^committed}} = Memory.head(s, "writer")
     end
   end
+
+  test "#1125 query/3 replies with the fun's result only and survives a failing fun", %{store: s} do
+    {:ok, writer} = start_writer(s)
+    assert {:committed, 2} = Writer.append(writer, [{"added", 1, "a"}, {"added", 1, "b"}])
+    assert Writer.query(writer, &(&1 * 10)) == 20
+    assert Writer.query(writer, &(&1 + 1), 1_000) == 3
+
+    for fun <- [
+          fn _ -> raise "boom" end,
+          fn _ -> throw(:boom) end,
+          fn _ -> exit(:boom) end
+        ] do
+      assert Writer.query(writer, fun) == {:error, :query_failed}
+    end
+
+    assert Writer.query(writer, :not_a_fun) == {:error, :invalid_query}
+    assert Writer.query(writer, fn _, _ -> :two end) == {:error, :invalid_query}
+    assert Process.alive?(writer)
+    assert {:committed, 3} = Writer.append(writer, [{"added", 1, "c"}])
+    assert Writer.query(writer, & &1) == 3
+  end
+
+  test "#1125 explicit checkpoint hook: the Writer calls only the supplied functions", %{
+    store: s
+  } do
+    parent = self()
+    {:ok, seed} = start_writer(s)
+    assert {:committed, 2} = Writer.append(seed, [{"added", 1, "a"}, {"added", 1, "b"}])
+    GenServer.stop(seed)
+
+    recover = fn store, stream, fold, version, decode ->
+      send(parent, {:recover, store, stream, version, decode.("x")})
+      {:ok, rows, head} = Log.read(store, stream, 1, 1_000)
+      Log.replay(rows, head, fold)
+    end
+
+    take = fn {store, replay, limits}, stream, version, encode ->
+      send(parent, {:take, store, replay.cursor, limits, stream, version, encode.(replay.model)})
+      {:committed, elem(replay.cursor, 0)}
+    end
+
+    hook = %{fold_version: 7, decode: &{:ok, &1}, recover: recover, take: take}
+    # Trace every call into Elzoo.Checkpoint (by name: this Piece does not
+    # depend on it) from new processes, so the hidden path would be seen.
+    checkpoint = :"Elixir.Elzoo.Checkpoint"
+    # A trace pattern covers loaded modules only; absent in a copy is fine.
+    _ = Code.ensure_loaded(checkpoint)
+    :erlang.trace_pattern({checkpoint, :_, :_}, true, [:local])
+    :erlang.trace(:new_processes, true, [:call, {:tracer, self()}])
+    {:ok, writer} = start_writer(s, checkpoint: hook)
+    assert_receive {:recover, {Memory, _}, "writer", 7, {:ok, "x"}}
+    assert Writer.query(writer, & &1) == 2
+
+    assert GenServer.call(writer, {:checkpoint, "writer", 7, &Integer.to_string/1}) ==
+             {:committed, 2}
+
+    assert_receive {:take, {Memory, _}, {2, false, []}, @limits, "writer", 7, "2"}
+
+    assert GenServer.call(writer, {:checkpoint, "other", 7, &Integer.to_string/1}) ==
+             {:rejected, :invalid_stream}
+
+    refute_received {:take, _, _, _, _, _, _}
+    :erlang.trace(:new_processes, false, [:call])
+    :erlang.trace(writer, false, [:call])
+    :erlang.trace_pattern({checkpoint, :_, :_}, false, [:local])
+    refute_received {:trace, _, :call, {^checkpoint, _, _}}
+
+    failing = %{hook | recover: fn _, _, _, _, _ -> {:error, :unavailable} end}
+    assert {:error, {:storage, :unavailable}} = start_writer(s, checkpoint: failing)
+  end
+
+  test "#1125 a checkpoint option with an incomplete or malformed hook stops init", %{store: s} do
+    good = %{
+      fold_version: 1,
+      decode: &{:ok, &1},
+      recover: fn _, _, _, _, _ -> :unused end,
+      take: fn _, _, _, _ -> :unused end
+    }
+
+    for option <- [
+          Map.delete(good, :take),
+          Map.delete(good, :recover),
+          %{good | recover: fn _ -> :unused end},
+          %{good | take: :not_a_function},
+          %{good | fold_version: 0},
+          Map.delete(good, :decode)
+        ] do
+      assert {:error, :invalid_checkpoint} = start_writer(s, checkpoint: option)
+    end
+  end
 end
