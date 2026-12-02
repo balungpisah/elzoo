@@ -56,14 +56,16 @@ separate total bound beside the inactivity bound, with the vocabulary of
     linked to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a
     crash.
   - The guard ends without reporting: the caller sees its `:DOWN` and takes a
-    crash. A crash gives the results that the existing `rescue` and `catch`
+    crash; the callback's process, linked to the guard, ends through that
+    link unless it traps exits. A crash gives the results that the existing `rescue` and `catch`
     give today: the tag `adapter_error` for submit and cancel (Contract
     outcome `unknown{provider_error}`), and `{:error, :provider_error}` for
     `status/2` and `results/4`.
   - The bound runs out: the caller sends the guard a stop and waits for its
     `:DOWN`; the guard kills the callback's process and waits for its
-    `:EXIT`. A result the guard sent before it saw the stop arrives before the
-    `:DOWN` and is taken; otherwise it is an overrun.
+    `:EXIT`. If the guard received the callback's result before it read the
+    stop, it forwards that result, which arrives before its `:DOWN` and is
+    taken; otherwise it is an overrun.
   - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills
     the callback's process and ends.
 

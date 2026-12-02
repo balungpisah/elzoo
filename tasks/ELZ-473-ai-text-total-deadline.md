@@ -60,13 +60,15 @@ Under the existing Piece ID `integration/ai-text`:
   - The call process ends before it sent a result (a crashed process linked
     to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
   - The guard ends without reporting: the send task sees its `:DOWN` and
-    takes a crash. A crash is the existing tag `adapter_error` (Contract
+    takes a crash; the call process, linked to the guard, ends through that
+    link unless it traps exits. A crash is the existing tag `adapter_error` (Contract
     outcome `unknown{provider_error}`, delivery result
     `unknown / unknown / unclassified` in `Elzoo.AiText.Outcome`).
   - The bound runs out: the send task sends the guard a stop and waits for
     its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
-    A result the guard sent before it saw the stop arrives before the
-    `:DOWN` and is taken; otherwise the tag is the existing `:timeout`:
+    If the guard received the call's result before it read the stop, it
+    forwards that result, which arrives before its `:DOWN` and is taken;
+    otherwise the tag is the existing `:timeout`:
     Contract outcome `{:unknown, :timeout}`, delivery result
     `timed_out / unknown / unclassified`.
   - The send task ends (any reason): the guard sees the send task's `:DOWN`,
