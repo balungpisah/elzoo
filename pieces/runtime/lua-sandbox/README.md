@@ -87,6 +87,15 @@ before any process starts and again by the host before the Lua state exists.
 | `memory_bytes` | 16_777_216 | live Lua allocator bytes including the baseline |
 | `wall_ms` | 1_000 | absolute deadline held by the caller |
 
+`steps` counts VM instructions only: one call of a standard-library
+function is one instruction, however long the C code inside it runs (for
+example `string.find`, `string.match`, `string.gmatch` or `string.gsub`
+with a backtracking pattern over a long subject). Only `wall_ms` bounds
+that time; such a run ends with the `wall_time` host outcome, whatever
+`steps` allows. The ten `helpers` charge steps for their own work, and Lua
+functions that a library calls back (a `table.sort` comparator, a `gsub`
+replacement function) run counted instructions.
+
 A budget below initialization is refused without running user code (`value_bytes` below
 4 is `value_size`, `memory_bytes` below the baseline is a `memory` host outcome). Limits
 are per-call operands, not ambient Config; there is no hot update.
