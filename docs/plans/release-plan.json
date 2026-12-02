@@ -15826,7 +15826,7 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/scheduler/piece.json",
-      "manifest_sha256": "dbd312fc4877ce54a20382939c0cd64daaacc5af0d4dcc6edb8d6133aaf4b32b"
+      "manifest_sha256": "ee0eaf085ebfb1c3e69470a0fb09020da005b5c71d7822cb66aad5d29a90ceff"
     },
     {
       "id": "state/schema-evolution",
