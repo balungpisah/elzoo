@@ -61,7 +61,9 @@ required.
      checkout" to "right before the refusal step" (the refusal step then ends
      right before checkout). Remove `HOSTED_GLEAM_GATE`. A pinned job of the
      two that has an `if:` other than the pinned one, or lacks the step, is
-     refused.
+     refused. The aggregating job (`check-hosted`) has exactly three steps, in
+     this order: the identity gate, the refusal step and the pinned
+     `Require every job` step (today `:766-769` allows exactly two).
    - `scripts/test-ci-runners.py`: replace `test_fork_pr_job_gate_cannot_be_removed`
      (`:145`), `test_gleam_fork_pr_job_gate_cannot_be_removed` (`:154`) and the
      `check-hosted` and `gleam-hosted` cases of `test_job_gates_are_pinned`
@@ -76,7 +78,11 @@ required.
      from each workflow and runs it with `bash` under these environments:
      `pull_request` + same repository → 0; `pull_request` + another repository
      → 1 with the message; `pull_request` + empty `HEAD_REPO` → 1; `push` and
-     `workflow_dispatch` with empty `HEAD_REPO` → 0.
+     `workflow_dispatch` with empty `HEAD_REPO` → 0. Also re-point the two
+     `if:` cases of `test_the_aggregating_job_is_pinned` (`:1462-1468`), which
+     edit the old `AGG_IF` text, at the new `if: ${{ always() }}` line (for
+     example `always()` removed, or replaced by `!cancelled()` or
+     `success()`); its other cases stay.
 
 2. **Only the queue identity merges into `main` (settings and their pin).**
    - Coordinator step (repository settings; the worker does not change
