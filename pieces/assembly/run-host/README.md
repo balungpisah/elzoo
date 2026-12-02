@@ -235,7 +235,8 @@ the start claimed or inherited is released, the reap is answered by the rules ab
 is not confirmed), and the start's caller gets `{:error, :reaped}` (`wake/2`:
 `[{run_ref, {:error, :reaped}}]`). So every phase of a reservation (starting, live,
 tearing down, awaiting, releasing) can be ended by `reap/2`, and a start ends by its
-deadline without one. A reap with no reservation, or `reap/3` with another incarnation,
+deadline without one, except while the directory is still opening the Run's Unit (Limits:
+a Unit whose replay does not return holds its teardown). A reap with no reservation, or `reap/3` with another incarnation,
 gives `{:error, :not_running}`; `status/2` and the other reads give
 `{:error, :not_running}` for a Run that is not live, a starting one included.
 
@@ -357,7 +358,10 @@ task or the Run's worker calls, where it runs, what bounds it and what waits on 
 Functions that the engine calls (the gate, the bindings, the AI descriptors) are bounded
 by the `assembly/run-engine` Contract (its call limit, and the slot deadline of
 `local_work`). Every phase of a reservation can be ended by `reap/2`, and a start ends by
-its deadline without one.
+its deadline without one, except while the directory is still opening the Run's Unit
+(Limits). The pattern step that a Unit replays when it opens on a pending input runs in
+the Unit's own initialization, under the shared Unit directory, not under the Run's
+group leader: it is bounded by neither.
 
 ## AI model calls
 
@@ -1113,6 +1117,16 @@ Cure outcome table and the engine's results.
 
 ## Limits
 
+- A teardown cannot be confirmed while the Unit directory is still opening the Run's
+  Unit (ELZ-483 review): the teardown stops the Unit through that shared directory, which
+  answers the stop only once the Unit's start returns. A Unit that opens on a pending
+  input replays the pattern step in its own initialization, outside the Run's group
+  leader, so a pattern step that does not return there holds the directory: the start
+  deadline and a reap then begin the teardown, which is tried again every second, but
+  neither the start's caller nor the reap is answered, nor the reservation freed, until
+  that replay returns (and the shared directory starts or stops no other Unit
+  meanwhile). Making a Unit's start cancellable needs a change of `runtime/dynamic-units`
+  (or `runtime/durable-unit`), outside this Piece.
 - A start is bounded by `start_timeout_ms` (ELZ-483): a start that legitimately takes
   longer (a slow `spec` or `fencing_proof`, an engine that replays a long journal) fails
   `{:error, :start_timeout}`; such a host sets a larger value. A start deadline or a reap

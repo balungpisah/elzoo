@@ -243,6 +243,8 @@ defmodule Elzoo.RunHostStartTest do
       {host, _} = host(env, start_timeout_ms: 500)
       spec = spec("live", stub([]))
       assert :ok = RunHost.start_run(host, :live, spec)
+      # The deadline's timer is cancelled once the Run is live.
+      assert Process.read_timer(run(host, :live).start_timer) == false
       Process.sleep(1_000)
       assert {:ok, _} = RunHost.status(host, :live)
       assert %{phase: :live} = run(host, :live)
@@ -288,6 +290,65 @@ defmodule Elzoo.RunHostStartTest do
         assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/" <> spec.unit)
         GenServer.stop(host)
       end
+    end
+
+    test "a reap of a start that inherited an unconfirmed release keeps trying that release with no other call" do
+      test = self()
+      {:ok, mode} = Agent.start_link(fn -> :ok end)
+
+      # The lease release of "run/inherited-reap": :hold reports itself and fails on the
+      # test's word, :fail fails, :ok goes on.
+      hook = fn
+        :before_lock, %{key: "run/inherited-reap"} ->
+          case Agent.get(mode, & &1) do
+            :hold ->
+              Agent.update(mode, fn _ -> :fail end)
+              send(test, {:releasing, self()})
+              receive do: (:fail -> raise("the release fails"))
+
+            :fail ->
+              raise("the release fails")
+
+            :ok ->
+              :ok
+          end
+
+        _, _ ->
+          :ok
+      end
+
+      env = postgres(lease: [test_hook: hook])
+      {specs_fun, specs} = held_specs(test, [:inherited])
+      {host, _} = host(env, max_runs: 1, spec: specs_fun)
+      spec = spec("inherited-reap", stub([]))
+      assert :ok = RunHost.start_run(host, :inherited, spec)
+
+      # The first reap's release waits; a wake defers behind it, then the release fails:
+      # the wake's tenure takes the old lease's release over, and its spec callback hangs.
+      Agent.update(mode, fn _ -> :hold end)
+      reap = Task.async(fn -> RunHost.reap(host, :inherited) end)
+      assert_receive {:releasing, releaser}, 5_000
+      wake = Task.async(fn -> RunHost.wake(host, [:inherited]) end)
+      eventually(fn -> length(run(host, :inherited).deferred) == 1 end)
+      send(releaser, :fail)
+      assert {:error, :release_unconfirmed} = Task.await(reap)
+      assert_receive {:spec_held, :inherited, _callback}, 5_000
+      assert %{phase: :starting, obligation: "run/inherited-reap"} = run(host, :inherited)
+
+      # A reap of that start: its release fails too, the reap says so and the start's
+      # caller gets reaped.
+      assert {:error, :release_unconfirmed} = RunHost.reap(host, :inherited)
+      assert [inherited: {:error, :reaped}] = Task.await(wake, 10_000)
+
+      # Once the store recovers, the release is tried again with no other call: the
+      # reservation is freed and the key released.
+      Agent.update(mode, fn _ -> :ok end)
+      eventually(fn -> run(host, :inherited) == nil end)
+      assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/inherited-reap")
+      other = spec("other-after", stub([]))
+      remember(specs, :other, other)
+      assert :ok = RunHost.start_run(host, :other, other)
+      assert :ok = RunHost.reap(host, :other)
     end
 
     test "a conditional reap of a starting Run: another incarnation changes nothing, its own ends the start" do

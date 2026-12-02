@@ -548,13 +548,15 @@ defmodule Elzoo.RunHost do
 
   # A start still running is ended by the reap like a failed start: its worker, every
   # process of the Run and a callback running in the worker are stopped, the lease that
-  # the start claimed or inherited is released, and the start's caller gets
-  # {:error, :reaped}.
+  # the start claimed or inherited is released, tried every second until confirmed as
+  # for a failed start (the reap itself is answered {:error, :release_unconfirmed} when
+  # its release is not confirmed), and the start's caller gets {:error, :reaped}.
   defp admit_reap(s, run_ref, %{phase: :starting} = run, from) do
     run = %{
       run
       | waiters: run.waiters ++ [{:reap, from}],
         release: release_key(run) != nil,
+        retry: true,
         reap: true,
         result: run.result || {:error, :reaped}
     }
@@ -638,6 +640,7 @@ defmodule Elzoo.RunHost do
   def handle_info({:started, run_ref, token}, s) do
     case s.runs[run_ref] do
       %{token: ^token, phase: :starting, admission: nil} = run ->
+        cancel(run.start_timer)
         s = %{s | receipts: Map.delete(s.receipts, run_ref)}
         s = put_in(s.runs[run_ref], %{run | phase: :live, admission: :open, waiters: []})
         {:noreply, Enum.reduce(run.waiters, s, &answer(&2, &1, :started))}
@@ -983,7 +986,8 @@ defmodule Elzoo.RunHost do
       released: nil
     }
 
-    Process.send_after(self(), {:start_deadline, run_ref, token}, s.c.start_timeout_ms)
+    deadline = Process.send_after(self(), {:start_deadline, run_ref, token}, s.c.start_timeout_ms)
+    run = Map.put(run, :start_timer, deadline)
     s = put_in(s.workers[worker], {run_ref, token})
     s = %{s | lost: Map.delete(s.lost, run_ref)}
     put_in(s.runs[run_ref], run)
@@ -1495,6 +1499,7 @@ defmodule Elzoo.RunHost do
   # renewal's reading) are cancelled: nothing of the lease is due any more.
   defp teardown(s, run_ref, run) do
     token = run.token
+    cancel(run.start_timer)
     for {_, {:expiry, ^run_ref, ^token, r}} <- s.jobs, do: Process.exit(r.pid, :kill)
 
     with %{timers: timers, chase: chase} <- run.lease do
