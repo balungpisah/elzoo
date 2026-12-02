@@ -96,8 +96,9 @@ external dependencies: none.
   `:invalid_payload` for a non-JSON value.
 - Budget: a descriptor with exponential in-place fan-out (30 `$defs` levels,
   each `allOf` two references to the next) is accepted, and `check/2` on it
-  returns `{:error, {:validator_disagreement, :budget_exceeded}}` within two
-  checker budgets plus 1,000 ms.
+  returns `{:error, {:validator_disagreement, :budget_exceeded}}` once the
+  checker's work bound is reached (well before its 30,000 ms default
+  backstop).
 - The tests of every ready Piece that depends on `workflow/tool-registry`
   pass (`workflow/agent-loop`, `workflow/graph-run`, `workflow/lua-tool`,
   `workflow/recipe-check`, `workflow/runtime-graph`, `workflow/version-pin`,

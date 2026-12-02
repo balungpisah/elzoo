@@ -51,8 +51,9 @@ separate total bound beside the inactivity bound, with the vocabulary of
   - The bound runs out: the send task sends the guard a stop and waits for
     its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
     If the guard received the call's result before it read the stop, it
-    forwards that result, which arrives before its `:DOWN` and is taken;
-    otherwise the tag is the existing `:timeout`:
+    forwards that result, which arrives before its `:DOWN` and is taken; a
+    crash report the guard sent before it read the stop is taken the same way
+    and gives a crash, not a timeout; otherwise the tag is the existing `:timeout`:
     Contract outcome `{:unknown, :timeout}`, delivery result
     `timed_out / unknown / unclassified`. No new tag or Cure change is
     needed.

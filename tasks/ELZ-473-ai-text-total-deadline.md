@@ -67,8 +67,9 @@ Under the existing Piece ID `integration/ai-text`:
   - The bound runs out: the send task sends the guard a stop and waits for
     its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
     If the guard received the call's result before it read the stop, it
-    forwards that result, which arrives before its `:DOWN` and is taken;
-    otherwise the tag is the existing `:timeout`:
+    forwards that result, which arrives before its `:DOWN` and is taken; a
+    crash report the guard sent before it read the stop is taken the same way
+    and gives a crash, not a timeout; otherwise the tag is the existing `:timeout`:
     Contract outcome `{:unknown, :timeout}`, delivery result
     `timed_out / unknown / unclassified`.
   - The send task ends (any reason): the guard sees the send task's `:DOWN`,
@@ -112,7 +113,7 @@ Under the existing Piece ID `integration/ai-text`:
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
   artifact resolution, `translate/2`, `decode/2` and the interface's checks run
-  outside it, so a send task can last longer than `total_timeout_ms` by up to 2,000 ms (the build and check limits of ELZ-470's checker) per tool proposal and per structured output, plus the time of the credential and artifact Needs. Update the grounding.
+  outside it, so a send task can last longer than `total_timeout_ms` by the time of ELZ-470's checker per tool proposal and per structured output (bounded by its work bound of 20,000,000 reductions, with a 30,000 ms default `backstop_ms` per build and per check as the wall-clock limit), plus the time of the credential and artifact Needs. Update the grounding.
 - `## Changes` entry (the section is created by ELZ-472). This
   is a **breaking** change. What breaks:
   1. A provider call that runs longer than `total_timeout_ms` (600,000 by

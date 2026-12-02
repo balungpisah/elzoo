@@ -38,82 +38,170 @@ host-approved, which is the documented Contract of `build/2`. mcp-server
 publishes them as `inputSchema` but never reads an MCP client's schema.
 
 New module `Elzoo.PayloadSchema.Untrusted` in
-`pieces/core/payload-schema/lib/elzoo/payload_schema/untrusted.ex`:
+`pieces/core/payload-schema/lib/elzoo/payload_schema/untrusted.ex`.
 
-- `build(schema)` returns `{:ok, checked}`, `{:error, :invalid_schema}`, or
-  `{:error, :budget_exceeded}` when the budget worker below overruns.
-  `checked` is opaque and caller-owned, as for `build/2`. It refuses
-  (`:invalid_schema`), before JSV sees the schema:
-  - a value that is not a non-struct map with UTF-8 string keys, or a schema
-    whose values are not JSON values (null, booleans, integers, finite floats,
-    UTF-8 strings, proper lists, such maps);
-  - a schema whose compact JSON encoding is over 1,048,576 bytes, or whose
-    container depth is over 64 (root container depth 1). The byte bound is
+**Governing rule.** Every schema the checker accepts is validated as its
+canonical copy (below), and that copy validates every value as JSV 0.28.1
+validates it against the original schema. Where JSV would refuse the
+original, or where the original's meaning is ambiguous (two readings of a
+reference, of a resource URI or of a scope), the checker refuses. The
+refusals below are the cases of this rule; a seeded differential test checks
+it against JSV on generated schemas.
+
+- `build(schema, opts \\ [])` returns `{:ok, checked}`, `{:error,
+  :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker below
+  hits its work, heap or backstop bound. `checked` is opaque and
+  caller-owned, as for `build/2`. Before JSV sees the schema it refuses
+  (`:invalid_schema`), in these refusal classes (each test names the class
+  through a `@doc false` `explain/1`):
+  - `:shape` and `:json`: a value that is not a non-struct map with UTF-8
+    string keys, or a schema whose values are not JSON values (null,
+    booleans, integers, finite floats, UTF-8 strings, proper lists, such
+    maps), or container depth over 64 (root container depth 1; only maps and
+    lists count).
+  - `:size`: a compact JSON encoding over 1,048,576 bytes. The byte bound is
     above the largest schema a ready caller compiles today (the
     `integration/ai-text-openai` test fixture
     `test/fixtures/openai/responses.schema.json`, 87,653 bytes compact, built
     through `Elzoo.AiText.Schema.build/1`); a caller with a tighter input bound
-    keeps it. The heap budget counts the worker's copy of the schema, so a
-    schema well under the byte bound can still be `:budget_exceeded`;
-  - a root `$schema` other than absent,
+    keeps it.
+  - `:dialect`: a root `$schema` other than absent,
     `https://json-schema.org/draft/2020-12/schema` (with or without `#`),
     `http://json-schema.org/draft-07/schema` or
-    `https://json-schema.org/draft-07/schema` (each with or without `#`). JSV
-    0.28.1 builds only 2020-12 and the `http://` draft-07 spelling, so the
-    `https://` draft-07 spelling is handed to JSV as the `http://` one (the
+    `https://json-schema.org/draft-07/schema` (each with or without `#`; the
+    `https://` draft-07 spelling is handed to JSV as the `http://` one, the
     same dialect). Draft-04, draft-06, 2019-09, the unversioned
     `http(s)://json-schema.org/schema` and every other value are refused
-    rather than read under another dialect's keyword meanings;
-  - anywhere in the document, an `$anchor`, `$dynamicAnchor`, `$dynamicRef`,
-    `$recursiveRef` or `$recursiveAnchor` key; a `$id` that is not a string or
-    that contains `#` (a draft-07 plain-name anchor); or a `$ref` whose value
-    is not `#` or `#/` followed by a JSON Pointer (RFC 6901, with `~0`/`~1`
-    and percent-decoding of the fragment). The scan is conservative: it also
-    looks inside literal data and at property names;
-  - a `$ref` whose pointer does not resolve to a map or boolean in its
-    resource: a subschema with a `$id` starts a new resource, and a `#...`
-    reference below it resolves against that subschema, as JSV resolves it (no
-    document is fetched; a reference by the `$id` URI itself is not local and
-    is refused above). `$id` is accepted, not refused, because ready
-    `integration/ai-text` callers send nested `$id` schemas that their provider
-    then judges (`pieces/integration/ai-text-google/test/elzoo/ai_text_google_test.exs`,
-    the G3 cases with `"$id" => "https://example.invalid/inner"`);
-  - an **in-place reference cycle**: a cycle in the graph whose edges go from a
-    subschema to each subschema it applies to the *same* instance, that is the
-    target of its `$ref` and its `allOf`/`anyOf`/`oneOf` items, `not`, `if`,
-    `then`, `else`, the values of `dependentSchemas`, and the schema values of
-    draft-07 `dependencies`. `{"$ref":"#"}`, `{"allOf":[{"$ref":"#"}]}` and
-    `a -> b -> a` through `definitions` or `$defs` are such cycles. A
-    reference that is reached only through a keyword that descends into the
-    instance (`properties`, `items`, `prefixItems`, `additionalProperties`,
-    `patternProperties`, `contains`, `propertyNames`, `unevaluated*`, ...)
-    is not, so recursive tree schemas such as
-    `{"type":"object","properties":{"child":{"$ref":"#"}}}` stay accepted.
-    The search visits each subschema at most once (depth-first, finished
-    nodes marked), so the scan is linear in the schema size; only the
-    validation of an acyclic fan-out schema can be exponential, and the
-    budget stops it.
-  The scan and `JSV.build/2` (with `resolver: [], formats: false, atoms:
-  false, warnings: :silence`) run in the budget worker below.
-- `check(checked, value)` returns `:ok`, `{:error, :schema_mismatch}` or
-  `{:error, :budget_exceeded}`. `JSV.validate/3` (`cast: false`) runs in the
-  budget worker; the caller keeps its original value. Anything other than a
-  value from `build/1`, and an exception inside JSV, is `{:error,
-  :schema_mismatch}`.
-- `limits()` returns the fixed budgets `%{max_bytes: 1_048_576, max_depth: 64,
-  heap_words: 4_194_304, time_ms: 1_000}`.
-- Budget worker: a fresh process started with `spawn_monitor` (not linked),
-  with `:max_heap_size` of 4,194,304 words (`kill: true`, `error_logger:
-  false`, `include_shared_binaries: true`) and a wall-clock limit of 1,000 ms
-  after which the caller kills it. The caller receives only the result term,
-  flushes the monitor message and leaves no process and no message behind. A
-  worker killed by either limit is `{:error, :budget_exceeded}` from both
-  `build/1` and `check/2`. Budgets are fixed, not options. No logs or
-  telemetry are emitted.
+    rather than read under another dialect's keyword meanings.
+  - `:refs`, anywhere in the document (literal data and property or
+    definition names included):
+    - an `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` or
+      `$recursiveAnchor` key;
+    - a `$schema` key below the root, including a property or definition
+      named `$schema` (JSV would switch the dialect of that subschema);
+    - a `$id` key whose value is not a string or contains `#` (a draft-07
+      plain-name anchor);
+    - a `$ref` key whose value is not `#` or `#/` followed by a JSON Pointer
+      in its URI fragment form (RFC 6901 section 6: percent-decode the
+      fragment, split on `/`, then `~1` is `/` and `~0` is `~`; array indices
+      are canonical decimals). `#/` alone (the member named "", which JSV
+      reads as the root) and a `~` not followed by `0` or `1` are refused.
+      JSV 0.28.1 splits first and percent-decodes last, so a pointer that the
+      two orders read differently (a percent-encoded `~` or `/`, such as
+      `#/$defs/a%7E1b`) is ambiguous and refused; `#/$defs/x%20y` and
+      `#/$defs/a~1b` read the same both ways and resolve;
+    - a `$ref`, `$id` or `$schema` key anywhere inside the value of a `const`
+      or `enum` keyword. Only the keyword counts: a property, pattern property
+      or definition merely named `const` or `enum` (a key of `properties`,
+      `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
+      draft-07 `dependencies`) is a schema like any other, and its `$ref` is
+      resolved and followed.
+  - `:ids`:
+    - a `$id` that JSV would not register as written: an absolute `$id` that
+      is not already in its parsed and reserialised form (for example
+      `HTTPS://example.invalid/v`); a relative `$id` below the root with no
+      enclosing base, under a relative root `$id`, or under a base without an
+      authority (`urn:`, `tag:`, `mailto:`). A relative `$id` under a base
+      with an authority is resolved with `URI.merge/2`. A relative root `$id`
+      with no authority (for example `CreateIssueInput`, as tool schemas use)
+      is **accepted** as an opaque key, as JSV builds it; a network-path root
+      `$id` (`//example.invalid/tool`, an authority without a scheme) is
+      refused, because JSV's own namespace merge fails on it;
+    - two subschemas that register the same resource URI with different
+      content; an equal second copy is accepted (a bundler can inline one
+      `$id` definition twice), except in draft-07 when the copy has a
+      sibling `$ref`, which is refused because JSV keeps one cached copy whose
+      `$ref` resolves against only one of the enclosing resources. The same
+      relative `$id` under two different resources resolves to two URIs and is
+      fine.
+    `$id` is accepted, not refused outright, because ready
+    `integration/ai-text` callers send nested `$id` schemas that their
+    provider then judges
+    (`pieces/integration/ai-text-google/test/elzoo/ai_text_google_test.exs`,
+    the G3 cases with `"$id" => "https://example.invalid/inner"`).
+  - `:targets`: a `$ref` (at a schema position or inside other literal data
+    such as `default` or `examples`) whose pointer does not resolve to a map or
+    boolean in its resource (a subschema with a `$id` starts a new resource,
+    and a `#...` reference below it resolves against that subschema; in
+    draft-07 a `$ref` beside a nested `$id` resolves against the enclosing
+    resource when that resource has a `$id` of its own, and against the
+    sibling `$id` otherwise, as `JSV.Vocabulary.V7.Core` reads it; no document
+    is fetched); and a `$ref` whose resolved target is a name map itself
+    rather than one of its schemas, for example `#/properties` or `#/$defs`
+    (the value of one of the name-map keywords above at a keyword position;
+    the validator would read its names as keywords). A target one level
+    further down (`#/properties/x`) is a schema and is fine.
+  - `:cycle`: an in-place reference cycle, a cycle in the graph whose edges go
+    from a subschema to each subschema it applies to the *same* instance, that
+    is the target of its `$ref` and its `allOf`/`anyOf`/`oneOf` items, `not`,
+    `if`, `then`, `else`, the values of `dependentSchemas`, and the schema
+    values of draft-07 `dependencies`. `{"$ref":"#"}`,
+    `{"allOf":[{"$ref":"#"}]}` and `a -> b -> a` through `definitions` or
+    `$defs` are such cycles. A reference that is reached only through a
+    keyword that descends into the instance (`properties`, `items`,
+    `prefixItems`, `additionalProperties`, `patternProperties`, `contains`,
+    `propertyNames`, `unevaluated*`, ...) is not, so recursive tree schemas
+    such as `{"type":"object","properties":{"child":{"$ref":"#"}}}` stay
+    accepted. The search visits each subschema at most once (depth-first,
+    finished nodes marked), so the scan is linear in the schema size; only the
+    validation of an acyclic fan-out schema can be exponential, and the work
+    bound stops it.
+  - `:budget`: the worker overran a bound (`{:error, :budget_exceeded}`).
+
+  Possible over-refusals of a schema that JSV accepts are stated, not fixed:
+  the walk counts every `$id` outside `const` and `enum` data, literal data
+  such as `examples` or unknown-keyword data included; below an absolute base
+  `URI.merge/2` normalises dot segments, so `x/../b` and `b` are one URI to
+  the walk while JSV keeps them apart; an `$id` with an explicit default port
+  (`https://example.invalid:443/v`); and a pointer with a percent-encoded `~`
+  (`%7E`) that is not an escape.
+
+  **Canonical copy.** JSV never resolves a reference string itself. The scan
+  and `JSV.build/2` (with `resolver: [], formats: false, atoms: false,
+  warnings: :silence`) run in the worker below on a copy of the schema in
+  which every `$id` is removed and every `$ref` is replaced by the canonical
+  root pointer of the target the scan resolved (each segment
+  `~0`/`~1`-escaped, then percent-encoded except unreserved characters), so
+  the validator follows exactly the edges that the cycle scan checked. The
+  value of a `const` or `enum` keyword is copied unchanged.
+- `check(checked, value, opts \\ [])` returns `:ok`, `{:error,
+  :schema_mismatch}` or `{:error, :budget_exceeded}`. `JSV.validate/3`
+  (`cast: false`) runs in the worker; the caller keeps its original value.
+  Anything other than a value from `build/1`, and an exception inside JSV, is
+  `{:error, :schema_mismatch}`.
+- Options of `build` and `check`: one, `backstop_ms` (default 30,000, at least
+  1,000 and at most 600,000); any other value raises `ArgumentError`.
+- `limits()` returns the bounds and the default backstop:
+  `%{max_bytes: 1_048_576, max_depth: 64, heap_words: 4_194_304,
+  max_reductions: 20_000_000, backstop_ms: 30_000}`.
+- The worker: a fresh process started with `spawn_monitor` (not linked),
+  bounded by the work it does, not by how busy the node is:
+  - **Work:** the caller samples the worker's reduction count every 5 ms while
+    it waits, and kills it past 20,000,000 reductions. The worker checks its
+    own reduction count against the same bound before it answers, so work
+    past the bound between two samples is an overrun, never a result. A
+    saturated node slows the worker but does not change its reduction count,
+    so an ordinary schema is not refused because the node is busy.
+  - **Memory:** `:max_heap_size` of 4,194,304 words (`kill: true`,
+    `error_logger: false`, `include_shared_binaries: true`). The heap budget
+    counts the worker's copy of the schema, so a schema well under the byte
+    bound can still be `:budget_exceeded`.
+  - **Wall clock, as a backstop only:** `backstop_ms`, for a worker that is
+    starved or blocked without doing work. The worker arms its own
+    `:timer.kill_after/2` for the same backstop.
+  - **Caller death:** a small guard process monitors the caller and the worker
+    and kills the worker as soon as the caller dies; it ends with the worker.
+
+  The caller receives only the result term, flushes the monitor message and
+  leaves no process and no message behind. A worker killed by any of these
+  bounds is `{:error, :budget_exceeded}` from `build` and `check`. The bounds
+  cover one call's worker reductions, heap and backstop wall time, not the
+  scheduler time other processes lose while it runs, nor the copy of the
+  schema and value into the worker. No logs or telemetry are emitted.
 
 Update `pieces/core/payload-schema/piece.json` (`files`, `contract`, `limits`,
 `grounding`, and the `operations` Config and Control texts, which now mention
-the fixed budget and the short-lived worker), `pieces/core/payload-schema/README.md`
+the work bound, the `backstop_ms` option and the short-lived worker), `pieces/core/payload-schema/README.md`
 (a section for the new operation; the trust/limits text that now distinguishes
 host-approved `build/2` from the bounded untrusted operation and names the
 callers above and the mcp-server decline; the "Pinned validator fit" table
@@ -157,8 +245,28 @@ external dependencies: none (JSV 0.28.1 and Jason are already providers).
   containing `#` or not a string, an anchor `$ref` (`#foo`), an unresolvable
   pointer, a pointer to a non-schema value, a non-canonical array index, and
   `#/$defs/a` inside a nested `$id` resource that has no such entry while the
-  root has one are `{:error, :invalid_schema}`; `~0`/`~1`, percent-encoded and
-  array-index pointers resolve.
+  root has one are `{:error, :invalid_schema}`; `~0`/`~1`, array-index and
+  percent-encoded pointers that both decoding orders read the same
+  (`#/$defs/x%20y`, `#/$defs/a~1b`) resolve, while `#/$defs/a%7E1b`, `#/`
+  alone and a `~` not followed by `0` or `1` are refused.
+- Further refusals, each named by its class through `explain/1`: a `$schema`
+  key below the root (also a property named `$schema`), a `$ref`, `$id` or
+  `$schema` inside the value of a `const` or `enum` keyword, a `$ref` to a
+  name map itself (`#/properties`, `#/$defs`), an absolute `$id` not in
+  reserialised form (`HTTPS://example.invalid/v`), a relative `$id` below the
+  root with no base or under a base without an authority, a network-path root
+  `$id`, two subschemas that register the same resolved `$id` with different
+  content, and in draft-07 an equal copy with a sibling `$ref`. Accepted: a
+  property or definition named `const` or `enum` (resolved as a schema),
+  `#/properties/x`, two equal subschemas with the same `$id`, and a relative
+  root `$id` such as `CreateIssueInput`.
+- Canonical copy and differential: the schema handed to JSV has no `$id` and
+  every `$ref` is the canonical root pointer of the target that the scan
+  resolved. A seeded differential test over generated schemas shows that every
+  accepted schema is one JSV builds, that every instance gets the same answer
+  from the canonical copy as from JSV on the original, and that every schema
+  the checker refuses while JSV builds the original falls into one of the
+  named refusal classes.
 - `$id` scoping: in a schema whose root and a nested `$id` subschema both
   define `$defs/a` with different types, a reference inside the nested
   resource validates against its own `a` and one outside against the root's;
@@ -177,18 +285,26 @@ external dependencies: none (JSV 0.28.1 and Jason are already providers).
   `{:error, :invalid_schema}`.
 - Budget: an acyclic schema with exponential in-place fan-out (30 `$defs`
   levels, each `allOf` two references to the next) builds, and `check/2`
-  returns `{:error, :budget_exceeded}` after at least the 1,000 ms limit and
-  within it plus 1,000 ms; no log is written and no process is left. The heap
+  returns `{:error, :budget_exceeded}` by the work bound (20,000,000
+  reductions), well before the backstop; no log is written and no process is
+  left. Work that crosses the bound between two samples is an overrun, not a
+  result (the worker's own check before it answers). The 87,653-byte OpenAI
+  responses schema builds while the node is saturated by busy processes,
+  because the bound counts the worker's reductions, not wall time. The heap
   limit is shown through the worker's `@doc false` runner with a function that
-  allocates beyond 4,194,304 words: it is reported as an overrun before the
-  time limit, no message is left in the caller, and a following small run
-  returns its result.
+  allocates beyond 4,194,304 words: it is reported as an overrun, no message is
+  left in the caller, and a following small run returns its result. A worker
+  blocked without doing work is ended by `backstop_ms`; a caller that dies
+  during a call leaves no worker behind. `backstop_ms` 999, 600,001 and a
+  non-integer raise `ArgumentError`; 1,000 and 600,000 are accepted; the
+  default is 30,000.
 - Existing `build/2` and `check/3` tests pass unchanged, and so do the tests
   of every ready Piece that depends on `core/payload-schema`.
 - Negative controls (recorded and reverted): remove the in-place cycle check,
   and the cyclic-refusal test fails (JSV 0.28.1 builds those schemas); run
   JSV validation in the caller instead of the worker, and the fan-out case
-  exceeds its deadline.
+  exceeds its deadline; remove the worker's own reduction check before it
+  answers, and the crossing-the-bound case returns a result.
 - Run `mix test pieces/core/payload-schema/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`; report commands
   and exit codes. Require a green exact-head hosted `check-piece`, the

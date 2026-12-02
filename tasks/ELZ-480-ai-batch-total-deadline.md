@@ -65,7 +65,8 @@ separate total bound beside the inactivity bound, with the vocabulary of
     `:DOWN`; the guard kills the callback's process and waits for its
     `:EXIT`. If the guard received the callback's result before it read the
     stop, it forwards that result, which arrives before its `:DOWN` and is
-    taken; otherwise it is an overrun.
+    taken; a crash report the guard sent before it read the stop is taken the
+    same way and gives a crash, not a timeout; otherwise it is an overrun.
   - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills
     the callback's process and ends.
 
