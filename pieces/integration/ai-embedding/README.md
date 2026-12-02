@@ -51,6 +51,28 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    process. The send task's trap-exit flag is never changed and no link to it
    is made, so an exit signal sent to the send task during the call acts on it
    exactly as without the call, and no `:EXIT` message reaches it.
+   The mechanism, exactly:
+   - The send task starts the guard with `spawn_monitor/1`: it monitors the
+     guard and is not linked to it. Its trap-exit flag is never read or
+     changed.
+   - The guard traps exits, monitors the send task and starts the call process
+     with `spawn_link/1` (linked to the guard only). The call process has the
+     send task in `$callers`.
+   - `call/2` returns: the call process sends the result to the guard and
+     ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+     send task takes the result and waits for the guard's `:DOWN`.
+   - A raise, throw or exit inside `call/2`: caught in the call process and
+     reported as a crash.
+   - The call process ends before it sent a result (a crashed process linked
+     to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+   - The guard ends without reporting: the send task sees its `:DOWN` and
+     takes a crash. A crash is the tag `adapter_error`.
+   - The bound runs out: the send task sends the guard a stop and waits for
+     its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
+     A result the guard sent before it saw the stop arrives before the
+     `:DOWN` and is taken; otherwise the tag is `timeout`.
+   - The send task ends (any reason): the guard sees the send task's `:DOWN`,
+     kills the call process and ends.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -243,6 +265,7 @@ no stub server and no process.
   runs in a process of its own under a guard, not in the send task itself. How
   to move: set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
   longer than 600,000 ms; a host-written provider does its whole exchange in
-  the calling process (or in processes linked to it) and does not rely on
+  the call process that the interface starts for it (or in processes linked
+  to that process) and does not rely on
   `self()` being the send task; recopy `integration/ai-embedding-openai` at
   its revision from ELZ-479 or later, whose test uses `deadline_scenarios/0`.
