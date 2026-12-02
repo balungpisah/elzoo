@@ -55,7 +55,9 @@ No Cure source; nothing here needs the Cure compiler.
   install migration already run) it builds the index. On a fresh database that replays the
   same history, this revision's `up/1` already created the index, and the step finds it valid
   and does nothing; a new consumer needs only `up/1`. A failed concurrent build leaves an
-  invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
+  invalid index, which the step refuses with a `RuntimeError` instead of skipping it. Keep
+  `up/1` and the step in two migrations: in one migration the step reads the catalog before
+  `up/1`'s queued DDL has run, and the concurrent build cannot run inside `up/1`'s transaction; then run
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup: `:ok`, or
   `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
