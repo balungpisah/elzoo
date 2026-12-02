@@ -1228,7 +1228,23 @@ defmodule Elzoo.RunResourceTest do
     refute_receive {:provider_call, _, _}, 100
     assert state_records(done) == records
     before = snapshot(done)
-    assert snapshot(restart(done)) == before
+    done = restart(done)
+    assert snapshot(done) == before
+
+    # A version-1 closed state, as main wrote it, still holds a ready intent: recovery of a
+    # closed resource writes nothing, so the dispatch itself must answer late.
+    model = :sys.get_state(done.owner).model
+    b_key = Jason.encode!(use.("B").identity)
+    assert model["intents"][b_key]["status"] == "resolved"
+    old_closed = legacy(done, put_in(model, ["intents", b_key, "status"], "ready"), [])
+    assert snapshot(old_closed).state.phase == :closed
+    records = state_records(old_closed)
+
+    assert {:ok, %{disposition: :late}} =
+             dispatch(old_closed, "old-B", use.("B"), effect(old_closed, use.("B")))
+
+    refute_receive {:provider_call, _, _}, 100
+    assert state_records(old_closed) == records
   end
 
   test "idle_timer_keeps_records_bounded" do
