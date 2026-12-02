@@ -63,7 +63,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_batch_deadline_test.exs",
-      "claim": "Listed scenarios with a scripted provider and the volatile Memory store: each of submit, cancel, status and results that never returns ends at total_timeout_ms plus a 1,000 ms margin with its process dead and one call; a results call that drips below the receive timeout is ended too; a caller that traps exits keeps no reply, :DOWN or :EXIT message from a read; calls within the bound give their normal results; a raise, throw or exit inside a callback, a crashed process linked to it and a kill of it give the existing results (writes the tag adapter_error, reads {:error, :provider_error}) with no credential in the logs, in a trapping and a non-trapping caller; a reader shut down or killed takes the callback's process with it and a trapping caller keeps another link's EXIT; a cancel write in a trapping process keeps no message of the call; the total_timeout_ms edges and default; the kit's check_deadline/4. Finite scenarios, not proofs."
+      "claim": "Listed scenarios with a scripted provider and the volatile Memory store: each of submit, cancel, status and results that never returns ends at total_timeout_ms plus a 1,000 ms margin with its process dead and one call; a results call that drips below the receive timeout is ended too; a caller that traps exits keeps no reply, :DOWN or :EXIT message from a read; a caller is never linked to the call and its trap-exit flag is not changed during it; 1,000 exit signals racing the end of a read either end the caller or leave it with trap-exit false and no :EXIT message; calls within the bound give their normal results; a raise, throw or exit inside a callback, a crashed process linked to it and a kill of it give the existing results (writes the tag adapter_error, reads {:error, :provider_error}) with no credential in the logs, in a trapping and a non-trapping caller; a reader shut down or killed takes the callback's process with it and a trapping caller keeps another link's EXIT; a cancel write in a trapping process keeps no message of the call; the total_timeout_ms edges and default; the kit's check_deadline/4. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -85,9 +85,9 @@
     },
     {
       "kind": "upstream",
-      "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/Task.html",
-      "claim": "Elixir Task.async/1, Task.shutdown/2 with :brutal_kill (unlinks before it kills, returns a reply that arrived before the kill, else nil or {:exit, _}), process trap_exit and Process.unlink/1 (no {:EXIT, _, _} from the link arrives after it returns; one already queued is flushed) are upstream contracts that the total bound of each provider call relies on."
+      "provider": "otp",
+      "reference": "https://www.erlang.org/doc/apps/erts/erlang.html",
+      "claim": "OTP spawn_monitor/1, links, trap_exit in the guard process, Process.exit/2 with :kill and the ordering of signals between one pair of processes (a message sent before an exit arrives before that exit's {:EXIT, _, _} or :DOWN) are upstream contracts that the total bound of each provider call relies on."
     },
     {
       "kind": "assumption",

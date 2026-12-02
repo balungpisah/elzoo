@@ -34,25 +34,24 @@ submission-store fetch runs in an isolated task killed at this bound) and
 call; no ordering rule against `receive_timeout_ms`). Fixed for the Config's lifetime.
 
 **Total bound of each provider call.** `submit/2`, `cancel/2`, `status/2` and
-`results/3` each run in a process linked to the caller (the send task for the
-two writes, the host's process for the two reads). When the call has not
-returned within `total_timeout_ms`, the process is killed: submit is
-`{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`, and
-`status/2` and `results/4` return `{:error, :timeout}` (the caller keeps its
+`results/3` each run in a process of their own, never in the caller (the send
+task for the two writes, the host's process for the two reads), and the caller
+is never linked to it. The caller starts a guard with `spawn_monitor/1`; the
+guard traps exits, monitors the caller and runs the callback in a process
+linked to the guard. When the call has not returned within `total_timeout_ms`,
+the caller tells the guard to stop, the guard kills the callback's process, and
+submit is `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`,
+and `status/2` and `results/4` return `{:error, :timeout}` (the caller keeps its
 join unchanged). The bound covers the upload of the create body too, which a
 receive timeout does not. A raise, throw or exit inside a callback, or an exit
 of its process before the bound (a crashed process linked to it, a kill), gives
 the existing results: `adapter_error` for the writes, `{:error, :provider_error}`
-for the reads. While it waits, the calling process traps exits, so such an exit
-is observed and reported, never lost with the caller. For a caller that did not
-trap exits, an exit signal from another process kills the callback's process
-first and then ends the caller with that reason (a normal one is ignored); a
-caller that already traps exits keeps such messages. A kill of the caller
-reaches the callback's process through the link. Whichever way a call
-ends, its link is removed and any `{:EXIT, pid, _}` it left is flushed, so a
-caller that traps exits keeps no reply, `:DOWN` or `:EXIT` message from it. A
-provider does its whole exchange in that process (or in processes linked to
-it).
+for the reads; the guard observes that exit and the caller survives it. When the
+caller goes down, the guard kills the callback's process. The caller's
+trap-exit flag is never changed and no link to it is made, so a caller keeps no
+reply, `:DOWN` or `:EXIT` message from a call, and an exit signal sent to a
+caller during a call acts on it exactly as without the call. A provider does its
+whole exchange in the callback's process (or in processes linked to it).
 
 ### Submit
 
@@ -196,7 +195,10 @@ the socket closed by the client). The kit keeps no stub server and no process.
   a source audit. Tests (`test/elzoo/ai_batch_deadline_test.exs`): each of the
   four provider calls that never returns ends at `total_timeout_ms` with its
   process dead; a results call that drips below the receive timeout is ended
-  too; a caller that traps exits keeps no message from a read; calls within the
+  too; a caller that traps exits keeps no message from a read; a caller is never
+  linked to the call and its trap-exit flag is not changed during it; 1,000
+  exit signals racing the end of a read either end the caller or leave it with
+  trap-exit false and no `:EXIT` message; calls within the
   bound give their normal results; a raise, throw or exit inside a callback, a
   crashed process linked to it and a kill of it give the existing results with
   no credential in the logs, in a trapping and a non-trapping caller; a reader
@@ -207,10 +209,10 @@ the socket closed by the client). The kit keeps no stub server and no process.
   the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `integration/ai-text`
-  Contracts; Cure, Elixir 1.20.4, OTP 29.1.2 (`:crypto`). The total bound
-  relies on Elixir `Task.async/1`, `Task.shutdown/2` with `:brutal_kill`
-  (unlinks, then kills, and returns a reply that arrived first), trap-exit and
-  `Process.unlink/1` (no later `:EXIT` from the link once it returns).
+  Contracts; Cure, Elixir 1.20.5, OTP 29.1.3 (`:crypto`). The total bound
+  relies on OTP `spawn_monitor/1`, links, trap-exit in the guard and the
+  ordering of signals between one pair of processes (a message sent before an
+  exit arrives before that exit's `:EXIT` or `:DOWN`).
 - Telemetry `planned`; Config `supported` at construction only; Control
   `not_applicable` (the owner's Control covers dispatch, rearm and expiry; cancel
   is a request to the provider, not a local drain).
@@ -232,7 +234,7 @@ the socket closed by the client). The kit keeps no stub server and no process.
   `status/2` and `results/4` `{:error, :timeout}`); before, an upload of the
   create body had no time bound and a response only had the per-wait
   `receive_timeout_ms`. The four provider callbacks now run in a process
-  linked to the caller, not in the caller itself. How to move: set
+  of their own under a guard, not in the caller itself. How to move: set
   `total_timeout_ms` (up to 3,600,000) for large submissions or deep result
   scans on slow links; a host-written provider does its whole exchange in the
   calling process (or in processes linked to it) and does not rely on `self()`

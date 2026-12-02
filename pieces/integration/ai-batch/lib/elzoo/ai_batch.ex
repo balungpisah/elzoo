@@ -88,7 +88,7 @@ defmodule Elzoo.AiBatch do
     run in an isolated task that is killed at the bound);
   - `total_timeout_ms`: 1..3,600,000, default 600,000: the whole of each
     provider call (`submit`, `cancel`, `status`, `results`), run in a process
-    linked to the caller and killed at the bound. `receive_timeout_ms` stays the
+    of its own (never the caller, never linked to it) and killed at the bound. `receive_timeout_ms` stays the
     provider's inactivity bound of one wait for data; no ordering rule binds
     the two.
 
@@ -545,88 +545,109 @@ defmodule Elzoo.AiBatch do
   end
 
   @doc false
-  # One provider callback in a process linked to the calling process (the send
-  # task for submit and cancel, the host's process for status and results),
-  # killed when it has not returned within `total_timeout_ms`. The callback
-  # never exits its process abnormally: a raise, throw or exit inside it is
-  # `:crashed`. While it waits, the calling process traps exits, so an exit of
-  # the callback's process before the bound (a crashed process linked to it,
-  # a kill) is observed and returned as `:crashed`, never taking the caller
-  # down. Only the bound running out is `:overrun`; a result is
-  # `{:returned, result}`. For a caller that did not trap exits, an exit signal
-  # from any other process kills the callback's process first and then ends
-  # the caller with that reason, as an untrapped signal would (a normal one is
-  # ignored); a caller that already traps exits keeps such messages in its
-  # mailbox. A kill of the caller reaches the callback's process through the
-  # link. Whichever way the call ends, the link is removed and any
-  # `{:EXIT, pid, _}` it left is flushed, and the trap-exit flag is restored, so
-  # the caller keeps no reply, `:DOWN` or `:EXIT` message from the call.
+  # One provider callback, bounded by `total_timeout_ms`, without linking to or
+  # changing the calling process (the send task for submit and cancel, the
+  # host's process for status and results):
+  #
+  # - The caller starts a guard with `spawn_monitor/1` (no link) and waits for
+  #   its result or its `:DOWN`. The caller's trap-exit flag is never touched
+  #   and no link to it exists, so no exit signal is turned into a message and
+  #   no `:EXIT` message can reach it from the call.
+  # - The guard traps exits, monitors the caller and runs the callback in a
+  #   process linked to the guard. The callback never exits its process
+  #   abnormally (a raise, throw or exit inside it is `:crashed`); an exit of
+  #   that process before it sent a result (a crashed process linked to it, a
+  #   kill) reaches the guard as `{:EXIT, pid, reason}` and the caller as
+  #   `:crashed`.
+  # - When the caller goes down, the guard sees `:DOWN` and kills the callback's
+  #   process, so a caller's death takes the call with it. When the bound runs
+  #   out, the caller tells the guard to stop; the guard kills the callback's
+  #   process and ends, and the caller waits for that `:DOWN`. A result that the
+  #   guard sent before it saw the stop is still taken (it is ordered before
+  #   the `:DOWN`); otherwise the call is `:overrun`.
+  # - The guard forwards a result only after the callback's process ended, so
+  #   that process is gone when the caller returns.
+  #
+  # A result is `{:returned, result}`. The callback process gets the caller in
+  # `$callers`, as a `Task` would.
   def bounded(%Config{total_timeout_ms: total}, fun) do
-    trapping = Process.flag(:trap_exit, true)
+    caller = self()
+    ref = make_ref()
+    callers = [caller | Process.get(:"$callers", [])]
+    {guard, monitor} = spawn_monitor(fn -> guard(caller, ref, callers, fun) end)
+    deadline = System.monotonic_time(:millisecond) + total
 
-    task =
-      Task.async(fn ->
-        try do
-          {:returned, fun.()}
-        catch
-          _, _ -> :crashed
-        end
-      end)
-
-    result = await(task, System.monotonic_time(:millisecond) + total, trapping)
-    Process.flag(:trap_exit, trapping)
-    result
-  end
-
-  defp await(%Task{pid: pid, ref: ref} = task, deadline, trapping) do
     receive do
-      {^ref, reply} ->
-        Process.demonitor(ref, [:flush])
-        unlink(pid)
-        returned(reply)
+      {^ref, result} ->
+        await_down(monitor)
+        result
 
-      {:DOWN, ^ref, :process, _, _} ->
-        unlink(pid)
+      {:DOWN, ^monitor, :process, _, _} ->
         :crashed
-
-      {:EXIT, from, reason} when not trapping and from != pid ->
-        if reason == :normal do
-          await(task, deadline, trapping)
-        else
-          _ = Task.shutdown(task, :brutal_kill)
-          unlink(pid)
-          Process.flag(:trap_exit, false)
-          Process.exit(self(), reason)
-          Process.sleep(:infinity)
-        end
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
+        send(guard, {ref, :stop})
+        await_down(monitor)
+
+        receive do
+          {^ref, result} -> result
+        after
+          0 -> :overrun
+        end
+    end
+  end
+
+  defp await_down(monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} -> :ok
+    end
+  end
+
+  defp guard(caller, ref, callers, fun) do
+    Process.flag(:trap_exit, true)
+    caller_monitor = Process.monitor(caller)
+    guard = self()
+
+    call =
+      spawn_link(fn ->
+        Process.put(:"$callers", callers)
+
         result =
-          case Task.shutdown(task, :brutal_kill) do
-            {:ok, reply} -> returned(reply)
-            _ -> :overrun
+          try do
+            {:returned, fun.()}
+          catch
+            _, _ -> :crashed
           end
 
-        unlink(pid)
-        result
-    end
-  end
-
-  # Removes the link to the finished callback process and drops the `:EXIT`
-  # message it may have left; no later one can arrive once `Process.unlink/1`
-  # returned.
-  defp unlink(pid) do
-    Process.unlink(pid)
+        send(guard, {ref, :result, result})
+      end)
 
     receive do
-      {:EXIT, ^pid, _} -> :ok
-    after
-      0 -> :ok
+      {^ref, :result, result} ->
+        receive do
+          {:EXIT, ^call, _} -> :ok
+        end
+
+        send(caller, {ref, result})
+
+      {:EXIT, ^call, _} ->
+        send(caller, {ref, :crashed})
+
+      {^ref, :stop} ->
+        stop(call)
+
+      {:DOWN, ^caller_monitor, :process, _, _} ->
+        stop(call)
     end
   end
 
-  defp returned({:returned, _} = r), do: r
-  defp returned(_), do: :crashed
+  defp stop(call) do
+    Process.exit(call, :kill)
+
+    receive do
+      {:EXIT, ^call, _} -> :ok
+    end
+  end
 
   @doc false
   def call_opts(%Config{} = c, secret),

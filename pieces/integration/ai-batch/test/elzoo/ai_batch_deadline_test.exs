@@ -540,4 +540,71 @@ defmodule Elzoo.AiBatchDeadlineTest do
       flush()
     end
   end
+
+  test "B13 an exit signal racing the end of a read: a non-trapping caller either dies with it or returns with trap_exit false and no :EXIT message (1,000 runs)",
+       ctx do
+    test = self()
+    c = config(ctx, fn op, arg -> answer(op, arg) end)
+
+    outcomes =
+      for i <- 1..1_000 do
+        reader =
+          spawn(fn ->
+            result = AiBatch.status(c, @job)
+            {:messages, messages} = Process.info(self(), :messages)
+            send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+          end)
+
+        reader_ref = Process.monitor(reader)
+        # Spread the signal over the read's start, wait and return.
+        if rem(i, 4) != 0, do: :erlang.yield()
+        if rem(i, 3) == 0, do: Process.sleep(0)
+        Process.exit(reader, :boom)
+
+        receive do
+          {:done, ^reader, result, messages, trap} ->
+            assert result == {:ok, %{state: :ending}}
+            assert trap == {:trap_exit, false}
+            refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+            assert_receive {:DOWN, ^reader_ref, :process, ^reader, reason}, 1_000
+            # It returned before the signal, or the signal ended it right after.
+            assert reason in [:normal, :boom]
+            :returned
+
+          {:DOWN, ^reader_ref, :process, ^reader, :boom} ->
+            :died
+        after
+          5_000 -> flunk("run #{i}: no end of the reader")
+        end
+      end
+
+    assert :died in outcomes
+    flush()
+    _ = calls(:status)
+  end
+
+  test "B14 the caller is never linked to the call and its trap-exit flag is never changed during the call, for each operation",
+       ctx do
+    test = self()
+
+    observe = fn op, arg ->
+      [caller | _] = Process.get(:"$callers")
+      {:links, links} = Process.info(caller, :links)
+      send(test, {:seen, op, caller, Process.info(caller, :trap_exit), self() in links})
+      answer(op, arg)
+    end
+
+    c = config(ctx, observe)
+    _ = write(:submit, c, ctx, "b14-s")
+    _ = write(:cancel, c, ctx, "b14-c")
+    _ = read(:status, c)
+    _ = read(:results, c)
+
+    for op <- [:submit, :cancel, :status, :results] do
+      assert_received {:seen, ^op, caller, trap, linked?}
+      assert is_pid(caller)
+      assert trap == {:trap_exit, false}, inspect(op)
+      refute linked?, inspect(op)
+    end
+  end
 end
