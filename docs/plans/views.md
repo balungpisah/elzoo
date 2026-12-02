@@ -543,6 +543,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-496](https://github.com/balungpisah/elzoo/issues/1176) | V2 / later | ELZ-482, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6601,3 +6603,25 @@ Publication copy: [tasks/ELZ-494-run-engine-closed-cleanup.md](../../tasks/ELZ-4
 **Acceptance:** closed_cleanup_is_consumed (no halt, no dispatch, cursor passes, nothing consumed twice on restart) and closing_cleanup_unchanged; existing tests pass; negative control, Piece gate, independent review.
 
 **Secondary contribution:** assembly/run-engine — A cleanup descriptor read while its resource is already closed is consumed instead of halting the Run (prerequisite of ELZ-484, #1116).
+
+### ELZ-495
+
+ELZ-495 — CI: a fork pull request fails the required checks, and only the queue identity merges into main
+
+Publication copy: [tasks/ELZ-495-ci-fork-pr-refusal-and-main-lock.md](../../tasks/ELZ-495-ci-fork-pr-refusal-and-main-lock.md).
+
+**Product aims:** P09.
+
+**Acceptance:** check-hosted and gleam-hosted never skip: a first step refuses a fork pull request; guard pins and step-script tests; queue --check-settings refuses unless main is locked to the queue identity with enforce_admins, the two app-pinned checks and the fork approval policy; coordinator settings step applied and read back; negative controls; affected gate, independent review, full hosted check (closes #1115).
+
+### ELZ-496
+
+ELZ-496 — assembly/run-engine: local work closed by its Attempt or its Run ending is cancelled
+
+Publication copy: [tasks/ELZ-496-run-engine-cancel-closed-local-work.md](../../tasks/ELZ-496-run-engine-cancel-closed-local-work.md).
+
+**Product aims:** P09.
+
+**Acceptance:** attempt_change_cancels, run_end_cancels (retained request-cap work runs on), expiry_cancels with context_never_cancels, cancel_after_commit and late_offer_refused on PostgreSQL 19 with AsyncWork at max_concurrency 1; negative controls; README and piece.json state the rule and the host duty; Piece gate, full independent review.
+
+**Secondary contribution:** assembly/run-engine — Local work closed by an Attempt change, the end of the Run or the expiry pass has its AsyncWork task cancelled after the closing record commits (breaking: delivery guarantee).
