@@ -224,7 +224,8 @@ the socket closed by the client). The kit keeps no stub server and no process.
   process dead; a results call that drips below the receive timeout is ended
   too; a caller that traps exits keeps no message from a read; a caller is never
   linked to the call and its trap-exit flag is not changed during it (the
-  design control); a stress of 1,000 exit signals sent around the end of a read
+  design control); a stress test that spreads exit signals over a
+  measured read until 50 runs return and 50 die (at most 20,000 runs)
   leaves a non-trapping caller either ended by the signal or with trap-exit
   false and no `:EXIT` message (a stress, not a detector of a narrow trap
   window); calls within the

@@ -541,56 +541,86 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
   end
 
-  test "B13 stress (B14 is the design control): 1,000 exit signals 0..8 ms into a read; at least 50 return and 50 die; no :EXIT left",
+  test "B13 stress (B14 is the design control): exit signals spread over a measured read until 50 return and 50 die (cap 20,000 runs)",
        ctx do
     test = self()
-    # A read that takes about 1 ms, and signals spaced from 0 to 8 ms after
-    # its start, so that some runs die mid-read and others return first.
-    c =
-      config(ctx, fn op, arg ->
-        Process.sleep(1)
-        answer(op, arg)
-      end)
+    c = config(ctx, fn op, arg -> answer(op, arg) end)
 
-    outcomes =
-      for i <- 1..1_000 do
-        reader =
-          spawn(fn ->
-            result = AiBatch.status(c, @job)
-            {:messages, messages} = Process.info(self(), :messages)
-            send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
-          end)
+    run = fn delay_us ->
+      reader =
+        spawn(fn ->
+          result = AiBatch.status(c, @job)
+          {:messages, messages} = Process.info(self(), :messages)
+          send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+        end)
 
-        reader_ref = Process.monitor(reader)
-        delay = Enum.at([0, 0, 1, 2, 3, 4, 6, 8], rem(i, 8))
-        if delay > 0, do: Process.sleep(delay)
-        Process.exit(reader, :boom)
+      reader_ref = Process.monitor(reader)
+      spin(delay_us)
+      Process.exit(reader, :boom)
 
-        receive do
-          {:done, ^reader, result, messages, trap} ->
-            assert result == {:ok, %{state: :ending}}
-            assert trap == {:trap_exit, false}
-            refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
-            assert_receive {:DOWN, ^reader_ref, :process, ^reader, reason}, 1_000
-            # It returned before the signal, or the signal ended it right after.
-            # :noproc: it had already ended normally when the monitor was set.
-            assert reason in [:normal, :boom, :noproc]
-            :returned
+      receive do
+        {:done, ^reader, result, messages, trap} ->
+          assert result == {:ok, %{state: :ending}}
+          assert trap == {:trap_exit, false}
+          refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+          assert_receive {:DOWN, ^reader_ref, :process, ^reader, reason}, 1_000
+          # :noproc: it had already ended normally when the monitor was set.
+          assert reason in [:normal, :boom, :noproc]
+          :returned
 
-          {:DOWN, ^reader_ref, :process, ^reader, :boom} ->
-            :died
-        after
-          5_000 -> flunk("run #{i}: no end of the reader")
-        end
+        {:DOWN, ^reader_ref, :process, ^reader, :boom} ->
+          :died
+      after
+        5_000 -> flunk("no end of the reader (delay #{delay_us} us)")
       end
+    end
 
-    # Both paths are exercised: a real share of runs ends a read, and a real
-    # share is ended mid-read; a reader that raised would end neither way.
-    returned = Enum.count(outcomes, &(&1 == :returned))
-    died = Enum.count(outcomes, &(&1 == :died))
-    assert returned >= 50 and died >= 50, inspect(%{returned: returned, died: died})
+    # The signal delays are spread from 0 to twice a read measured on this
+    # runner, re-measured for each batch, so the split does not depend on the
+    # runner's speed; batches run until both counts reach 50, up to the cap.
+    assert {:ok, counts} = race(run, fn -> measure_us(fn -> AiBatch.status(c, @job) end) end)
+    assert counts.returned >= 50 and counts.died >= 50
     flush()
     _ = calls(:status)
+  end
+
+  # Runs batches of 200 signals, each delay drawn from 0..2 x the measured
+  # duration, until both outcomes reached 50 or 20,000 runs were made.
+  defp race(run, measure, counts \\ %{returned: 0, died: 0, runs: 0}) do
+    cond do
+      counts.returned >= 50 and counts.died >= 50 ->
+        {:ok, counts}
+
+      counts.runs >= 20_000 ->
+        flunk("both outcomes did not reach 50 in 20,000 runs: #{inspect(counts)}")
+
+      true ->
+        span = max(2 * measure.(), 2)
+
+        counts =
+          Enum.reduce(1..200, counts, fn i, acc ->
+            outcome = run.(div(span * rem(i * 37, 200), 200))
+            %{acc | outcome => acc[outcome] + 1, runs: acc.runs + 1}
+          end)
+
+        _ = calls(:status)
+        race(run, measure, counts)
+    end
+  end
+
+  defp measure_us(fun) do
+    {us, _} = :timer.tc(fun)
+    us
+  end
+
+  # Busy-waits `us` microseconds (Process.sleep/1 has millisecond steps).
+  defp spin(us) do
+    until = System.monotonic_time(:microsecond) + us
+    spin_until(until)
+  end
+
+  defp spin_until(until) do
+    if System.monotonic_time(:microsecond) < until, do: spin_until(until), else: :ok
   end
 
   test "B14 the caller is never linked to the call and its trap-exit flag is never changed during the call, for each operation",
