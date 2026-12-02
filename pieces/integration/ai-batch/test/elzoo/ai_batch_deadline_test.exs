@@ -80,12 +80,12 @@ defmodule Elzoo.AiBatchDeadlineTest do
       )
 
     :ok = Staging.put(ctx.staging, a)
-    dispatch(owner(c.submit_binding, c, a, ctx), a.key)
+    once(:submit, dispatch(owner(c.submit_binding, c, a, ctx), a.key))
   end
 
   defp write(:cancel, c, ctx, ref) do
     {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, ref, 10_000))
-    dispatch(owner(c.cancel_binding, c, a, ctx), a.key)
+    once(:cancel, dispatch(owner(c.cancel_binding, c, a, ctx), a.key))
   end
 
   defp dispatch(pid, key) do
@@ -95,8 +95,16 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {delivery, System.monotonic_time(:millisecond) - started}
   end
 
-  defp read(:status, c), do: timed(fn -> AiBatch.status(c, @job) end)
-  defp read(:results, c), do: timed(fn -> AiBatch.results(c, @job, 0, join(c)) end)
+  defp read(:status, c), do: once(:status, timed(fn -> AiBatch.status(c, @job) end))
+
+  defp read(:results, c),
+    do: once(:results, timed(fn -> AiBatch.results(c, @job, 0, join(c)) end))
+
+  # One request: every write and read calls the provider callback exactly once.
+  defp once(op, result) do
+    assert calls(op) == 1, "#{op} called the provider other than once"
+    result
+  end
 
   defp timed(fun) do
     started = System.monotonic_time(:millisecond)
@@ -159,12 +167,13 @@ defmodule Elzoo.AiBatchDeadlineTest do
           do: write(op, c, ctx, "stall-#{op}"),
           else: read(op, c)
 
+      # write/4 and read/2 asserted exactly one provider call (once/2).
       pid = caller()
       assert is_pid(pid) and not Process.alive?(pid), inspect(id)
       assert elapsed >= 2_000, inspect({id, elapsed})
 
       assert :ok ==
-               Conformance.check_deadline(id, observed, calls(op), %{
+               Conformance.check_deadline(id, observed, 1, %{
                  elapsed_ms: elapsed,
                  exchange_stopped: not Process.alive?(pid)
                })
@@ -195,6 +204,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
                arguments: a.arguments,
                binding: Elzoo.AiBatch.TestSubmitBinding.__effect_intent_binding__().digest
              })
+
+    assert calls(:submit) == 1
   end
 
   test "B3 a results call that drips below the receive timeout is still ended by the total bound; nothing runs after it",
@@ -388,5 +399,145 @@ defmodule Elzoo.AiBatchDeadlineTest do
   test "B9 the reads still return the provider's tag through the bound (no regression)", ctx do
     c = config(ctx, fn :status, _ -> {:failure, :not_found, %{}} end)
     assert {{:error, :not_found}, _} = read(:status, c)
+  end
+
+  defp direct_cancel(c, ref) do
+    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, ref, 10_000))
+
+    %{
+      context: c,
+      key: a.key,
+      attempt_id: "att-1",
+      arguments: a.arguments,
+      binding: Elzoo.AiBatch.TestCancelBinding.__effect_intent_binding__().digest
+    }
+  end
+
+  defp leftovers do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    Enum.filter(messages, fn
+      {:EXIT, _, _} -> true
+      {:DOWN, _, _, _, _} -> true
+      {ref, _} when is_reference(ref) -> true
+      _ -> false
+    end)
+  end
+
+  test "B10 an exit of the callback's process before the bound (a crashed linked process, a kill) is observed: writes deliver adapter_error, reads return provider_error, in a trapping and a non-trapping caller",
+       ctx do
+    test = self()
+
+    linked_crash = fn _op, _arg ->
+      send(test, {:caller, self()})
+      spawn_link(fn -> exit({:boom, @secret}) end)
+      Process.sleep(20_000)
+      {:failure, :provider_error, %{}}
+    end
+
+    self_kill = fn _op, _arg ->
+      send(test, {:caller, self()})
+      Process.exit(self(), :kill)
+      Process.sleep(20_000)
+      {:failure, :provider_error, %{}}
+    end
+
+    for {respond, r} <- [{linked_crash, "lc"}, {self_kill, "sk"}], trap <- [false, true] do
+      Process.flag(:trap_exit, trap)
+      c = config(ctx, respond)
+
+      log =
+        capture_log([level: :debug], fn ->
+          # The tag adapter_error is Contract outcome unknown{provider_error}.
+          assert {{:outcome, _, {:unknown, :provider_error, %{orphans: []}}}, e1} =
+                   write(:submit, c, ctx, "s-#{trap}-#{r}")
+
+          assert {{:outcome, _, {:unknown, :provider_error}}, e2} =
+                   write(:cancel, c, ctx, "c-#{trap}-#{r}")
+
+          assert {{:error, :provider_error}, e3} = read(:status, c)
+          assert {{:error, :provider_error}, e4} = read(:results, c)
+          assert Enum.all?([e1, e2, e3, e4], &(&1 < 1_500)), inspect([e1, e2, e3, e4])
+        end)
+
+      refute log =~ @secret
+      Process.sleep(100)
+      assert leftovers() == []
+      assert Process.info(self(), :trap_exit) == {:trap_exit, trap}
+      flush()
+    end
+  after
+    Process.flag(:trap_exit, false)
+  end
+
+  test "B11 a caller shut down or killed during a read takes the callback's process with it; a trapping caller keeps other EXIT messages",
+       ctx do
+    test = self()
+
+    for reason <- [:shutdown, :kill, {:shutdown, :host}] do
+      c = config(ctx, stall(test))
+      reader = spawn(fn -> send(test, {:read, AiBatch.status(c, @job)}) end)
+      assert_receive {:caller, callback}, 2_000
+      callback_ref = Process.monitor(callback)
+      reader_ref = Process.monitor(reader)
+      Process.exit(reader, reason)
+      expected = if reason == :kill, do: :killed, else: reason
+      assert_receive {:DOWN, ^reader_ref, :process, ^reader, ^expected}, 1_000
+      assert_receive {:DOWN, ^callback_ref, :process, ^callback, _}, 1_000
+      refute_received {:read, _}
+      flush()
+    end
+
+    # A caller that traps exits: an EXIT from another linked process during the
+    # read stays in its mailbox, and the read still ends at the bound.
+    Process.flag(:trap_exit, true)
+    c = config(ctx, stall(test))
+    other = spawn_link(fn -> Process.sleep(200) && exit(:other_boom) end)
+    assert {{:error, :timeout}, _} = read(:status, c)
+    assert_received {:EXIT, ^other, :other_boom}
+    assert Process.info(self(), :trap_exit) == {:trap_exit, true}
+  after
+    Process.flag(:trap_exit, false)
+  end
+
+  test "B12 a cancel write run in a process that traps exits leaves no reply, :DOWN or :EXIT message from the provider call, answered, overrun or crashed",
+       ctx do
+    test = self()
+
+    for {respond, expected} <- [
+          {fn op, arg -> answer(op, arg) end, :ok},
+          {stall(test), {:error, :timeout, :ai_batch}},
+          {fn _, _ -> exit(:boom) end, {:error, :adapter_error, :ai_batch}}
+        ] do
+      # Cancel has no submission-store fetch, so every message checked here
+      # would come from the bounded provider call.
+      c = config(ctx, respond)
+
+      req =
+        direct_cancel(c, "trap-#{map_size(%{expected => 1})}-#{System.unique_integer([:positive])}")
+
+      runner =
+        spawn(fn ->
+          Process.flag(:trap_exit, true)
+          result = Elzoo.AiBatch.CancelAdapter.send_effect(req)
+          Process.sleep(100)
+          {:messages, messages} = Process.info(self(), :messages)
+          send(test, {:ran, result, messages, Process.info(self(), :trap_exit)})
+        end)
+
+      assert_receive {:ran, result, messages, {:trap_exit, true}}, 5_000
+      if expected == :ok, do: assert(is_map(result)), else: assert(result == expected)
+
+      assert Enum.filter(messages, fn
+               {:EXIT, _, _} -> true
+               {:DOWN, _, _, _, _} -> true
+               {ref, _} when is_reference(ref) -> true
+               _ -> false
+             end) == []
+
+      assert calls(:cancel) == 1
+      _ = runner
+      flush()
+    end
   end
 end

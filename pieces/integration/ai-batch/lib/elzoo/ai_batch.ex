@@ -547,14 +547,23 @@ defmodule Elzoo.AiBatch do
   @doc false
   # One provider callback in a process linked to the calling process (the send
   # task for submit and cancel, the host's process for status and results),
-  # killed when it has not returned within `total_timeout_ms`. The process never
-  # exits abnormally: a raise, throw or exit inside the callback is `:crashed`,
-  # and so is an exit of the process before the bound (a process linked to it
-  # crashed); only the bound running out is `:overrun`. A result is
-  # `{:returned, result}`. Whichever way the call ends, the link is removed and
-  # any `{:EXIT, pid, _}` it left is flushed, so a caller that traps exits
-  # keeps no message from the call.
+  # killed when it has not returned within `total_timeout_ms`. The callback
+  # never exits its process abnormally: a raise, throw or exit inside it is
+  # `:crashed`. While it waits, the calling process traps exits, so an exit of
+  # the callback's process before the bound (a crashed process linked to it,
+  # a kill) is observed and returned as `:crashed`, never taking the caller
+  # down. Only the bound running out is `:overrun`; a result is
+  # `{:returned, result}`. For a caller that did not trap exits, an exit signal
+  # from any other process kills the callback's process first and then ends
+  # the caller with that reason, as an untrapped signal would (a normal one is
+  # ignored); a caller that already traps exits keeps such messages in its
+  # mailbox. A kill of the caller reaches the callback's process through the
+  # link. Whichever way the call ends, the link is removed and any
+  # `{:EXIT, pid, _}` it left is flushed, and the trap-exit flag is restored, so
+  # the caller keeps no reply, `:DOWN` or `:EXIT` message from the call.
   def bounded(%Config{total_timeout_ms: total}, fun) do
+    trapping = Process.flag(:trap_exit, true)
+
     task =
       Task.async(fn ->
         try do
@@ -564,22 +573,49 @@ defmodule Elzoo.AiBatch do
         end
       end)
 
-    result =
-      case Task.yield(task, total) do
-        {:ok, reply} ->
-          returned(reply)
+    result = await(task, System.monotonic_time(:millisecond) + total, trapping)
+    Process.flag(:trap_exit, trapping)
+    result
+  end
 
-        {:exit, _} ->
-          :crashed
+  defp await(%Task{pid: pid, ref: ref} = task, deadline, trapping) do
+    receive do
+      {^ref, reply} ->
+        Process.demonitor(ref, [:flush])
+        unlink(pid)
+        returned(reply)
 
-        nil ->
+      {:DOWN, ^ref, :process, _, _} ->
+        unlink(pid)
+        :crashed
+
+      {:EXIT, from, reason} when not trapping and from != pid ->
+        if reason == :normal do
+          await(task, deadline, trapping)
+        else
+          _ = Task.shutdown(task, :brutal_kill)
+          unlink(pid)
+          Process.flag(:trap_exit, false)
+          Process.exit(self(), reason)
+          Process.sleep(:infinity)
+        end
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        result =
           case Task.shutdown(task, :brutal_kill) do
             {:ok, reply} -> returned(reply)
             _ -> :overrun
           end
-      end
 
-    pid = task.pid
+        unlink(pid)
+        result
+    end
+  end
+
+  # Removes the link to the finished callback process and drops the `:EXIT`
+  # message it may have left; no later one can arrive once `Process.unlink/1`
+  # returned.
+  defp unlink(pid) do
     Process.unlink(pid)
 
     receive do
@@ -587,8 +623,6 @@ defmodule Elzoo.AiBatch do
     after
       0 -> :ok
     end
-
-    result
   end
 
   defp returned({:returned, _} = r), do: r

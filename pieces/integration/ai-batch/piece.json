@@ -63,7 +63,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_batch_deadline_test.exs",
-      "claim": "Listed scenarios with a scripted provider and the volatile Memory store: each of submit, cancel, status and results that never returns ends at total_timeout_ms plus a 1,000 ms margin with its process dead and one call; a results call that drips below the receive timeout is ended too; a caller that traps exits keeps no reply, :DOWN or :EXIT message from a read; calls within the bound give their normal results; a raise, throw or exit gives the existing results with no credential in the logs; the total_timeout_ms edges and default; the kit's check_deadline/4. Finite scenarios, not proofs."
+      "claim": "Listed scenarios with a scripted provider and the volatile Memory store: each of submit, cancel, status and results that never returns ends at total_timeout_ms plus a 1,000 ms margin with its process dead and one call; a results call that drips below the receive timeout is ended too; a caller that traps exits keeps no reply, :DOWN or :EXIT message from a read; calls within the bound give their normal results; a raise, throw or exit inside a callback, a crashed process linked to it and a kill of it give the existing results (writes the tag adapter_error, reads {:error, :provider_error}) with no credential in the logs, in a trapping and a non-trapping caller; a reader shut down or killed takes the callback's process with it and a trapping caller keeps another link's EXIT; a cancel write in a trapping process keeps no message of the call; the total_timeout_ms edges and default; the kit's check_deadline/4. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -82,6 +82,12 @@
       "provider": "jsv",
       "reference": "https://hexdocs.pm/jsv/0.27.0/JSV.html",
       "claim": "jsv 0.27.0 schema build and validation through the text interface's Schema module for tool proposals and structured output, as exercised in the listed scenarios."
+    },
+    {
+      "kind": "upstream",
+      "provider": "elixir",
+      "reference": "https://hexdocs.pm/elixir/1.20.5/Task.html",
+      "claim": "Elixir Task.async/1, Task.shutdown/2 with :brutal_kill (unlinks before it kills, returns a reply that arrived before the kill, else nil or {:exit, _}), process trap_exit and Process.unlink/1 (no {:EXIT, _, _} from the link arrives after it returns; one already queued is flushed) are upstream contracts that the total bound of each provider call relies on."
     },
     {
       "kind": "assumption",
