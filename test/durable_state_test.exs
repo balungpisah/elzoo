@@ -16,6 +16,9 @@ defmodule Elzoo.DurableStateCompositionTest do
 
   defp decode(bytes), do: {:ok, String.to_integer(bytes)}
 
+  # Test-only read of a Writer's replay state (model, cursor, seen and tail).
+  defp replay_state(writer), do: :sys.get_state(writer).replay
+
   defp start_writer(store, opts \\ []) do
     result =
       Writer.start_link(
@@ -25,7 +28,12 @@ defmodule Elzoo.DurableStateCompositionTest do
             stream: "joined",
             fold: fold(),
             limits: @limits,
-            checkpoint: %{fold_version: 1, decode: &decode/1}
+            checkpoint: %{
+              fold_version: 1,
+              decode: &decode/1,
+              recover: &Checkpoint.recover/5,
+              take: &Checkpoint.take/4
+            }
           ],
           opts
         )
@@ -57,7 +65,7 @@ defmodule Elzoo.DurableStateCompositionTest do
                {"sink", "second"}
              ])
 
-    snapshot = Writer.snapshot(writer)
+    snapshot = replay_state(writer)
     assert {:committed, 2} = Checkpoint.take(writer, "joined", 1, &Integer.to_string/1)
     assert {:ok, [first, second]} = Outbox.pending(s, "joined", 10)
     assert {:committed, 2} = Outbox.ack(s, first.idempotency_key, <<2::128>>)
@@ -74,9 +82,9 @@ defmodule Elzoo.DurableStateCompositionTest do
 
     assert recovered == snapshot
     {:ok, restarted} = start_writer(s)
-    assert Writer.snapshot(restarted) == snapshot
+    assert replay_state(restarted) == snapshot
     assert {:committed, 3} = Writer.append(restarted, [{"added", 1, "event"}], [{"sink", "third"}])
-    assert %{model: 3, cursor: {3, false, []}} = Writer.snapshot(restarted)
+    assert %{model: 3, cursor: {3, false, []}} = replay_state(restarted)
     assert {:ok, [third]} = Outbox.pending(s, "joined", 10)
     assert third.idempotency_key == "joined/3/1"
 
@@ -114,7 +122,7 @@ defmodule Elzoo.DurableStateCompositionTest do
     assert {:committed, 1} = Checkpoint.take(writer, "joined", 1, &Integer.to_string/1)
     assert {:ok, small} = Memory.read_checkpoint(s, "joined", 1, 1)
     assert {:committed, 9} = Writer.append(writer, List.duplicate({"added", 1, "event"}, 8))
-    snapshot = Writer.snapshot(writer)
+    snapshot = replay_state(writer)
     big = %{small | sequence: 9, model: "9", cursor: snapshot.cursor, seen: snapshot.seen}
     assert byte_size(Checkpoint.canonical_bytes(big)) > byte_size(Checkpoint.canonical_bytes(small))
     Memory.fault(s, :put_checkpoint, :malformed)
@@ -124,7 +132,7 @@ defmodule Elzoo.DurableStateCompositionTest do
              Checkpoint.take(writer, "joined", 1, &Integer.to_string/1)
 
     assert Memory.inspect_state(s) == before
-    assert Writer.snapshot(writer) == snapshot
+    assert replay_state(writer) == snapshot
 
     assert {:error, :encode_failure} =
              Checkpoint.take(writer, "joined", 1, fn _ -> raise "private" end)
@@ -137,7 +145,7 @@ defmodule Elzoo.DurableStateCompositionTest do
   } do
     {:ok, writer} = start_writer(s)
     assert {:committed, 1} = Writer.append(writer, [{"added", 1, "event"}])
-    snapshot = Writer.snapshot(writer)
+    snapshot = replay_state(writer)
     monitor = Process.monitor(writer)
     Memory.fault(s, :put_checkpoint, :reply_loss)
     assert {:indeterminate, info} = Checkpoint.take(writer, "joined", 1, &Integer.to_string/1)
@@ -145,7 +153,7 @@ defmodule Elzoo.DurableStateCompositionTest do
     assert {:ok, checkpoint} = Memory.read_checkpoint(s, "joined", 1, 1)
     assert {:committed, 1} = Log.confirm_checkpoint(s, checkpoint)
     {:ok, restarted} = start_writer(s, reconcile: Map.put(info, :checkpoint, checkpoint))
-    assert Writer.snapshot(restarted) == snapshot
+    assert replay_state(restarted) == snapshot
     monitor = Process.monitor(restarted)
     Memory.fault(s, :put_checkpoint, {:pause, :checkpoint})
 
@@ -160,6 +168,6 @@ defmodule Elzoo.DurableStateCompositionTest do
     assert {:error, {:storage, :unfenced}} = start_writer(s, reconcile: request)
     assert {:committed, 1} = Memory.release(s, :checkpoint)
     {:ok, reconciled} = start_writer(s, reconcile: request)
-    assert Writer.snapshot(reconciled) == snapshot
+    assert replay_state(reconciled) == snapshot
   end
 end

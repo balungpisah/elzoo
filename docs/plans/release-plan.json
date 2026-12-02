@@ -13636,7 +13636,7 @@
     },
     {
       "id": "ELZ-459",
-      "title": "ELZ-459 \u2014 state/event-log: Writer.snapshot/1 non-public and no hidden call into Elzoo.Checkpoint",
+      "title": "ELZ-459 \u2014 state/event-log: Writer.snapshot/1 non-public, no hidden call into Elzoo.Checkpoint, and a documented Writer.checkpoint/4",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -13665,7 +13665,7 @@
       ],
       "issue": 1138,
       "url": "https://github.com/balungpisah/elzoo/issues/1138",
-      "issue_body_sha256": "009905e65a248cbd0634c1a262ec360dc769697a0618ef6b790f172181ad7db2"
+      "issue_body_sha256": "f75a73918c1450b8f362667973f4f9939d8d8de5239df3806c512ca0483945ba"
     },
     {
       "id": "ELZ-460",
@@ -13965,7 +13965,7 @@
       ],
       "issue": 1149,
       "url": "https://github.com/balungpisah/elzoo/issues/1149",
-      "issue_body_sha256": "ae287f009455196ba38d1098a874ab1e03d364e7118edcb929b34773cf1afe2a"
+      "issue_body_sha256": "1ef72ca5b48347d5ab38037eb143585ad03a66926c194ae33610704618ea6f35"
     },
     {
       "id": "ELZ-471",
@@ -14035,7 +14035,8 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-472"
+        "ELZ-472",
+        "ELZ-507"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14055,7 +14056,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "47d78f1e0c6c6d7cd5d6427de432638212904ef7837a4cc039e7d112a8f248bc"
+      "issue_body_sha256": "b5f3157221ed8f2d267f4104418c96e6beb0659e80b85154963cb66757a7525b"
     },
     {
       "id": "ELZ-474",
@@ -14084,7 +14085,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "4b89904ef1016b2ce525ac2e5b009dbd7fe5513cc275b2863af3ab9f9f25c7dc"
+      "issue_body_sha256": "9196edb15f37af58b39809963b5db8b5bd091d3e33c37302a3781127f4fbaafd"
     },
     {
       "id": "ELZ-475",
@@ -14504,7 +14505,7 @@
       ],
       "issue": 1168,
       "url": "https://github.com/balungpisah/elzoo/issues/1168",
-      "issue_body_sha256": "1259130f923da71f9d995df9b501f7933855146b8ae936d72b4870fec7882c01"
+      "issue_body_sha256": "23fa8aa527a1e163aa82467f398bab478b7875bb41858c4e0550d096f7344d2e"
     },
     {
       "id": "ELZ-490",
@@ -14531,7 +14532,7 @@
       ],
       "issue": 1169,
       "url": "https://github.com/balungpisah/elzoo/issues/1169",
-      "issue_body_sha256": "d7c21bbe82c0607a938fea6a3bdecc445aab91824a141aca5c365da44cb99782"
+      "issue_body_sha256": "e44bb36aab52cf0e53de853b0f2d661179998ec726367ca76d5eb47138115121"
     },
     {
       "id": "ELZ-491",
@@ -14701,7 +14702,7 @@
       ],
       "issue": 1176,
       "url": "https://github.com/balungpisah/elzoo/issues/1176",
-      "issue_body_sha256": "f6ac0940f8cd0c72b04face04accaa7aa5000fb9fdf3238095cbf365218358cb"
+      "issue_body_sha256": "c222315dddaaa82926d44600f430ed160f894ca49984b785a4f832b0cd8e5414"
     },
     {
       "id": "ELZ-497",
@@ -14728,10 +14729,975 @@
       ],
       "issue": 1213,
       "url": "https://github.com/balungpisah/elzoo/issues/1213",
-      "issue_body_sha256": "8109e2e9be683f058ff627c880e3a899c52f823eb04926db3a9820c4790bab5e"
+      "issue_body_sha256": "73610edf61dfc17e90e93ef215e22a2583676b23f6e339197c8f502d71ba4f31"
+    },
+    {
+      "id": "ELZ-498",
+      "title": "ELZ-498 \u2014 delivery/circuit-breaker: C8 does not depend on a stale fuse reset timer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-498-circuit-breaker-c8-stale-reset.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "delivery/circuit-breaker",
+          "role": "C8 does not depend on a stale fuse reset timer."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1222,
+      "url": "https://github.com/balungpisah/elzoo/issues/1222",
+      "issue_body_sha256": "1d372bde2a807253b372c9b54e745f7891e8b964729524b566c2cea82f1f8ac0"
+    },
+    {
+      "id": "ELZ-499",
+      "title": "ELZ-499 \u2014 assembly/knowledge-ingest: group 6 rescues only the orphaned job, within the Lifeline Need",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-499-knowledge-ingest-restart-lifeline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/knowledge-ingest",
+          "role": "Group 6 rescues only the orphaned job, within the Lifeline Need."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1223,
+      "url": "https://github.com/balungpisah/elzoo/issues/1223",
+      "issue_body_sha256": "48cb244eb4c77ddb7d2b888fe4de4c3a193cee09ffcd3290a680ba6051947b18"
+    },
+    {
+      "id": "ELZ-500",
+      "title": "ELZ-500 \u2014 assembly/run-host: time tests arm their renewal hooks by event, and the revived-reading test does its setup before the deadline window",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-483"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-500-run-host-time-test-arming.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-host",
+          "role": "Time tests arm their renewal hooks by event, and the revived-reading test does its setup before the deadline window."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1224,
+      "url": "https://github.com/balungpisah/elzoo/issues/1224",
+      "issue_body_sha256": "6a7d7e3a31ad65fa45a032217cb9b24cf104c085159018419b34ee32a837885f"
+    },
+    {
+      "id": "ELZ-501",
+      "title": "ELZ-501 \u2014 runtime/durable-unit: a step and a snapshot take an optional call limit, which also bounds the step's own Writer calls",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-457"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-501-durable-unit-call-timeout.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/durable-unit",
+          "role": "A step and a snapshot take an optional call limit, which also bounds the step's own Writer calls."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1225,
+      "url": "https://github.com/balungpisah/elzoo/issues/1225",
+      "issue_body_sha256": "72d9041e7a8511841c665369edcd52a9396e2510b710d687d05a701163b2ba8d"
+    },
+    {
+      "id": "ELZ-502",
+      "title": "ELZ-502 \u2014 assembly/run-engine: wait for the directory to settle the killed Unit before the stop in the death-before-cursor test",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-496"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-502-run-engine-busy-stop-death-before-cursor.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "Wait for the directory to settle the killed Unit before the stop in the death-before-cursor test."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1226,
+      "url": "https://github.com/balungpisah/elzoo/issues/1226",
+      "issue_body_sha256": "b8c2f834d03483947f22d242c57c642fe7fdca8b1bce627320ba563c8d506b36"
+    },
+    {
+      "id": "ELZ-503",
+      "title": "ELZ-503 \u2014 assembly/run-host: the held transcript-read test checks the keep-alive's touches and the declared outcome, not the host's scheduling",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-483",
+        "ELZ-500"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-503-run-host-unit-awake-held-read.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-host",
+          "role": "The held transcript-read test checks the keep-alive's touches and the declared outcome, not the host's scheduling."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1227,
+      "url": "https://github.com/balungpisah/elzoo/issues/1227",
+      "issue_body_sha256": "e1053c8678b0ec7e39ad82cdae60efa0c383e9dfc98c3d4a8b5f292077891b87"
+    },
+    {
+      "id": "ELZ-504",
+      "title": "ELZ-504 \u2014 assembly/run-engine: the engine waits for its Unit's steps as long as its own call limit, not GenServer's 5 s default",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-496",
+        "ELZ-501",
+        "ELZ-502"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-504-run-engine-unit-call-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "The engine waits for its Unit's steps as long as its own call limit, not GenServer's 5 s default."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1228,
+      "url": "https://github.com/balungpisah/elzoo/issues/1228",
+      "issue_body_sha256": "2faa537acf1b763bed0b0ac0f942dd6d8eb489b0717a9625ba8368c3ad1c2277"
+    },
+    {
+      "id": "ELZ-505",
+      "title": "ELZ-505 \u2014 assembly/run-engine: a live result or transcript read at the action bound does not replay the whole journal",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-496",
+        "ELZ-504"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-505-run-engine-read-cost-at-bounds.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "A live result or transcript read at the action bound does not replay the whole journal."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1229,
+      "url": "https://github.com/balungpisah/elzoo/issues/1229",
+      "issue_body_sha256": "f0d4929122260ed14b81bfafc601ad8fc70fd685c2758da5dd81e398ba010674"
+    },
+    {
+      "id": "ELZ-506",
+      "title": "ELZ-506 \u2014 assembly/run-host: a node-time test seam, so the revived-reading test drives the lease deadline instead of sleeping to it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-483",
+        "ELZ-500",
+        "ELZ-503"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-506-run-host-node-time-seam.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-host",
+          "role": "A node-time test seam, so the revived-reading test drives the lease deadline instead of sleeping to it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1230,
+      "url": "https://github.com/balungpisah/elzoo/issues/1230",
+      "issue_body_sha256": "152ab032b5a3c50978448031128bea86e97866eb136cff6a546cfa37d5b227f8"
+    },
+    {
+      "id": "ELZ-507",
+      "title": "ELZ-507 \u2014 runtime/bounded-call: run one function in another process under a time bound, never linked to the caller",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-507-bounded-call.md"
+      ],
+      "outputs": [
+        "runtime/bounded-call"
+      ],
+      "acceptance": "New runtime/bounded-call: Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1231,
+      "url": "https://github.com/balungpisah/elzoo/issues/1231",
+      "issue_body_sha256": "f73a93125f81a446a33dee985ea05a71cc98703c8bf30f0b47011a0cb41d5ef2"
+    },
+    {
+      "id": "ELZ-508",
+      "title": "ELZ-508 \u2014 integration/oauth-client: the exchange runs through runtime/bounded-call, so it leaves no message in the caller and a killed exchange does not kill the caller",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-508-oauth-client-exchange-no-link.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/oauth-client",
+          "role": "The exchange runs through runtime/bounded-call, so it leaves no message in the caller and a killed exchange does not kill the caller."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1232,
+      "url": "https://github.com/balungpisah/elzoo/issues/1232",
+      "issue_body_sha256": "7e60ce7550917f6ad5c1303e11be6237d527769698b42e8f959658faaaf722c1"
+    },
+    {
+      "id": "ELZ-509",
+      "title": "ELZ-509 \u2014 integration/webhook-out: the POST runs through runtime/bounded-call, so it leaves no message in the caller and a killed POST does not kill the caller",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-509-webhook-out-post-no-link.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/webhook-out",
+          "role": "The POST runs through runtime/bounded-call, so it leaves no message in the caller and a killed POST does not kill the caller."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1233,
+      "url": "https://github.com/balungpisah/elzoo/issues/1233",
+      "issue_body_sha256": "dcfdad833f25be8c49e604c0b77aa2baa5c4c7499948b3b2233372de049759be"
+    },
+    {
+      "id": "ELZ-510",
+      "title": "ELZ-510 \u2014 integration/notification: the SMTP session runs through runtime/bounded-call under the transport supervisor, so it leaves no message and a killed session does not kill the caller",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-510-notification-transport-no-link.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/notification",
+          "role": "The SMTP session runs through runtime/bounded-call under the transport supervisor, so it leaves no message and a killed session does not kill the caller."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1234,
+      "url": "https://github.com/balungpisah/elzoo/issues/1234",
+      "issue_body_sha256": "9b6ebcf1e45983966dfe01323097a7d6ed97e39946e1af0391d38c84b8a0dba3"
+    },
+    {
+      "id": "ELZ-511",
+      "title": "ELZ-511 \u2014 assembly/http-job: bounded calls run through runtime/bounded-call under their supervisors, so they leave no message and a killed call does not kill the caller",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-511-http-job-call-no-link.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/http-job",
+          "role": "Bounded calls run through runtime/bounded-call under their supervisors, so they leave no message and a killed call does not kill the caller."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1235,
+      "url": "https://github.com/balungpisah/elzoo/issues/1235",
+      "issue_body_sha256": "c78bab2884578c4786eca5aa860a84c452b6a4586850bac1f578c0f33089cb59"
+    },
+    {
+      "id": "ELZ-512",
+      "title": "ELZ-512 \u2014 delivery/provider-stream: run/3 and each sink call run through runtime/bounded-call, so no worker is linked to the caller and an ended sink is :sink_failed",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-512-provider-stream-adopt-bounded-call.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "delivery/provider-stream",
+          "role": "Run/3 and each sink call run through runtime/bounded-call, so no worker is linked to the caller and an ended sink is :sink_failed."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1236,
+      "url": "https://github.com/balungpisah/elzoo/issues/1236",
+      "issue_body_sha256": "1619e50bedff4be7d5f9a4bddcf76b873594f4af08884c6d2acede76f3236094"
+    },
+    {
+      "id": "ELZ-513",
+      "title": "ELZ-513 \u2014 integration/ai-batch: the store fetch and every provider call run through runtime/bounded-call, and the Piece's own guard goes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-480",
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-513-ai-batch-store-fetch-no-link.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-batch",
+          "role": "The store fetch and every provider call run through runtime/bounded-call, and the Piece's own guard goes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1237,
+      "url": "https://github.com/balungpisah/elzoo/issues/1237",
+      "issue_body_sha256": "14e94a133c18acb564fcfacc8418d3be50334a33c98706d8f062badc8ff8dacb"
+    },
+    {
+      "id": "ELZ-514",
+      "title": "ELZ-514 \u2014 integration/ai-embedding: the provider call runs through runtime/bounded-call, and the Piece's own guard goes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-478",
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-514-ai-embedding-adopt-bounded-call.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-embedding",
+          "role": "The provider call runs through runtime/bounded-call, and the Piece's own guard goes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1238,
+      "url": "https://github.com/balungpisah/elzoo/issues/1238",
+      "issue_body_sha256": "bdca179c9d877a549f625a59cebdf5c7b5be5af3f1c390bf672a73f86fe22503"
+    },
+    {
+      "id": "ELZ-515",
+      "title": "ELZ-515 \u2014 integration/object-store: each request runs through runtime/bounded-call, so the caller's death also stops it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-497",
+        "ELZ-507"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-515-object-store-adopt-bounded-call.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/object-store",
+          "role": "Each request runs through runtime/bounded-call, so the caller's death also stops it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1239,
+      "url": "https://github.com/balungpisah/elzoo/issues/1239",
+      "issue_body_sha256": "66186070fd6fe5247c7bfa56d72cfd568585f14918a06fe01f201e87abff157c"
+    },
+    {
+      "id": "ELZ-516",
+      "title": "ELZ-516 \u2014 runtime/dynamic-units: a start and a route run outside the directory, so one Unit's slow start, callback or barrier holds no other identity",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-501"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-516-dynamic-units-start-without-wait.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/dynamic-units",
+          "role": "A start and a route run outside the directory, so one Unit's slow start, callback or barrier holds no other identity."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1240,
+      "url": "https://github.com/balungpisah/elzoo/issues/1240",
+      "issue_body_sha256": "55f6c6197c0c85046918c77a419958c5fc0613d31f20f0810cca4993932a1e19"
+    },
+    {
+      "id": "ELZ-517",
+      "title": "ELZ-517 \u2014 runtime/durable-unit: recovery runs in the started Unit, not in init, so a supervisor's start or stop of a recovering Unit does not wait for its pattern step",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-501",
+        "ELZ-516"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-517-durable-unit-recovery-after-start.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/durable-unit",
+          "role": "Recovery runs in the started Unit, not in init, so a supervisor's start or stop of a recovering Unit does not wait for its pattern step."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1241,
+      "url": "https://github.com/balungpisah/elzoo/issues/1241",
+      "issue_body_sha256": "858cc324f5614b2f57cba3efdb93129cd89073e56017eef945917d6af4152a76"
+    },
+    {
+      "id": "ELZ-518",
+      "title": "ELZ-518 \u2014 assembly/run-host: a start deadline and a reap end a Run whose Unit is replaying a pending input, and the ELZ-483 Limit about it goes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-483",
+        "ELZ-506",
+        "ELZ-517"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-518-run-host-cancellable-unit-start.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-host",
+          "role": "A start deadline and a reap end a Run whose Unit is replaying a pending input, and the ELZ-483 Limit about it goes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1242,
+      "url": "https://github.com/balungpisah/elzoo/issues/1242",
+      "issue_body_sha256": "05b444c3a6b0391239b2d32faffb0c8dd17b1db2d577552ab220190a7b08a4ac"
+    },
+    {
+      "id": "ELZ-519",
+      "title": "ELZ-519 \u2014 state/lease: the holder's write and complete refuse lease record kinds",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-519-lease-write-refuses-lease-kinds.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/lease",
+          "role": "The holder's write and complete refuse lease record kinds."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1243,
+      "url": "https://github.com/balungpisah/elzoo/issues/1243",
+      "issue_body_sha256": "cf372149cbbf79f73d0d2417c30e63f76c26f4787e03b308acb00dd3aec85a55"
+    },
+    {
+      "id": "ELZ-520",
+      "title": "ELZ-520 \u2014 state/artifact: the Contract states what a list page reads, and a test pins it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487",
+        "ELZ-491"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-520-artifact-list-page-cost-declared-and-pinned.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "The Contract states what a list page reads, and a test pins it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1244,
+      "url": "https://github.com/balungpisah/elzoo/issues/1244",
+      "issue_body_sha256": "f08fdcef738367b336ca0461ccfb6debea6ac33a82352f13bec2b28be641423c"
+    },
+    {
+      "id": "ELZ-521",
+      "title": "ELZ-521 \u2014 domain/authorization: state that a proposal's resource and tenant are not verified",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-521-authorization-resource-tenant-not-verified.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "domain/authorization",
+          "role": "State that a proposal's resource and tenant are not verified."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1245,
+      "url": "https://github.com/balungpisah/elzoo/issues/1245",
+      "issue_body_sha256": "28c76dd737b6a3312b987e98ecd665992d7ccf414f21c3b8ec35da78b1bf0fd0"
+    },
+    {
+      "id": "ELZ-522",
+      "title": "ELZ-522 \u2014 runtime/lua-sandbox: state that steps does not bound time inside one library call",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-522-lua-sandbox-steps-not-a-time-bound.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/lua-sandbox",
+          "role": "State that steps does not bound time inside one library call."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1246,
+      "url": "https://github.com/balungpisah/elzoo/issues/1246",
+      "issue_body_sha256": "d20234657e0fe29a9aed8329aa81a1e7bf11ab294450b6e492ab51236195a11c"
+    },
+    {
+      "id": "ELZ-523",
+      "title": "ELZ-523 \u2014 state/checkpoint: take/4 with a Writer pid calls Writer.checkpoint/4",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-459"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-523-checkpoint-take-calls-writer-checkpoint.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/checkpoint",
+          "role": "Take/4 with a Writer pid calls Writer.checkpoint/4."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1247,
+      "url": "https://github.com/balungpisah/elzoo/issues/1247",
+      "issue_body_sha256": "35f3948920e8782c9143d8a80f8f1f19d8b7b19303f6fd4c8f5b3edba2916abc"
+    },
+    {
+      "id": "ELZ-524",
+      "title": "ELZ-524 \u2014 integration/sql: state the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-454"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-524-sql-quote-all-identifiers-need.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/sql",
+          "role": "State the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1254,
+      "url": "https://github.com/balungpisah/elzoo/issues/1254",
+      "issue_body_sha256": "a7886a5c89f90113097c17ad52ca6c2d19f46d1998bd38afb67b9a1600a3fc6a"
+    },
+    {
+      "id": "ELZ-525",
+      "title": "ELZ-525 \u2014 state/lease: the OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-519",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-525-lease-schema-check-unquoted.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/lease",
+          "role": "The OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1255,
+      "url": "https://github.com/balungpisah/elzoo/issues/1255",
+      "issue_body_sha256": "db3725a8eae1debc0c3430d3f63dd82eeaa8bd5b7bde5c4fd8fac4bc657d0557"
+    },
+    {
+      "id": "ELZ-526",
+      "title": "ELZ-526 \u2014 state/audit-log: verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-489"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-526-audit-log-verify-search-path-forms.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/audit-log",
+          "role": "Verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1256,
+      "url": "https://github.com/balungpisah/elzoo/issues/1256",
+      "issue_body_sha256": "90553b0bb6392833b3539e658a104d53fc5a24bd5e058acd0e5a0269f6cb82da"
+    },
+    {
+      "id": "ELZ-527",
+      "title": "ELZ-527 \u2014 state/recipe-store: the test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-488",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-527-recipe-store-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "The test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1257,
+      "url": "https://github.com/balungpisah/elzoo/issues/1257",
+      "issue_body_sha256": "8090c6cab9679f6f7668154bb457bea782914969050fcaab7bc0cd6dd91d86d3"
+    },
+    {
+      "id": "ELZ-528",
+      "title": "ELZ-528 \u2014 state/artifact: the test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-528-artifact-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "The test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1258,
+      "url": "https://github.com/balungpisah/elzoo/issues/1258",
+      "issue_body_sha256": "5f58aace4785bec861e7320cbcd7710446195af6bb28d88c3bbd609fe36147df"
+    },
+    {
+      "id": "ELZ-529",
+      "title": "ELZ-529 \u2014 assembly/durable-job: the test database check says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-455",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-529-durable-job-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/durable-job",
+          "role": "The test database check says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1259,
+      "url": "https://github.com/balungpisah/elzoo/issues/1259",
+      "issue_body_sha256": "bc456f822bcd8551f0c1013f277e6aeddd79a26e6e7a6961dfce87a853345713"
+    },
+    {
+      "id": "ELZ-530",
+      "title": "ELZ-530 \u2014 integration/jobs: the test database check says what failed instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-530-jobs-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/jobs",
+          "role": "The test database check says what failed instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1260,
+      "url": "https://github.com/balungpisah/elzoo/issues/1260",
+      "issue_body_sha256": "58b5e0ebe3dc4e53295b9fffe6769ffded40b96944bf9dc65dc38413fe3cd19f"
     }
   ],
   "entries": [
+    {
+      "id": "runtime/bounded-call",
+      "job": "ELZ-507",
+      "note": "Planned runtime capability: run(fun, timeout_ms) and run(fun, timeout_ms, supervisor:) run one function in another process that is never linked to the caller, returning {:ok, v}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started}, with the call process down and no message left when it returns.",
+      "baseline_status": "not in baseline (new row, ELZ-507)",
+      "disposition": "planned-contract",
+      "catalogue_reference": "registry/catalogue.json"
+    },
     {
       "id": "assembly/run-host",
       "job": "ELZ-421",
@@ -15051,12 +16017,12 @@
     {
       "id": "delivery/dead-letter-store",
       "job": "ELZ-301",
-      "note": "Retained delivery/dead-letter records in one table under the state/tenant-isolation floor over a consumer-owned Ecto Repo on PostgreSQL 19: Migration.install/1 installs the readers, a table keyed (tenant, source, message_id) holding the canonical record JSON as text, work_ref, put_at_ms, a positive bigint identity generation and resolution fields, an open-list index and the forced tenant floor; put/3 stores a validated record once (ON CONFLICT DO NOTHING, equal canonical bytes and work_ref are duplicate, else conflict, a resolved key is not reopened); resolve/3 sets replayed or discarded once (UPDATE only an open row; duplicate, already_resolved, unknown_record); an optional generation binds both update and lookup to that insertion, mismatch is unknown_record; list/3 returns generation and pages open records of one source by (put_at_ms, message_id) with an opaque cursor, 1..1000; count/2 per source up to 1,000 sources; purge/3 deletes up to limit (1..1000) records for that tenant resolved strictly before the cutoff, oldest first, never open records. After an unknown purge outcome the same request can delete up to another limit eligible records and reports only its own deletion count; it cannot recover the first result. Shape, then the caller's open transaction, are refused before any query; one transact/3 transaction refuses any isolation level but read committed; fixed error atoms; no payload or dispatch.",
+      "note": "Retained delivery/dead-letter records in one table under the state/tenant-isolation floor over a consumer-owned Ecto Repo on PostgreSQL 19: Migration.install/1 installs the readers, a table keyed (tenant, source, message_id) holding the canonical record JSON as text, work_ref, put_at_ms, a positive bigint identity generation and resolution fields, an open-list index, a partial resolved index for purge (add_resolved_index/1 adds it concurrently to an earlier table, is a no-op only on install/1's index when valid and refuses an invalid one or a same-named index with another definition (one identity check)) and the forced tenant floor; put/3 stores a validated record once (ON CONFLICT DO NOTHING, equal canonical bytes and work_ref are duplicate, else conflict, a resolved key is not reopened); resolve/3 sets replayed or discarded once (UPDATE only an open row; duplicate, already_resolved, unknown_record); an optional generation binds both update and lookup to that insertion, mismatch is unknown_record; list/3 returns generation and pages open records of one source by (put_at_ms, message_id) with an opaque cursor, 1..1000; count/2 per source up to 1,000 sources; purge/3 deletes up to limit (1..1000) records for that tenant resolved strictly before the cutoff, oldest first, never open records, reading them through the resolved index. After an unknown purge outcome the same request can delete up to another limit eligible records and reports only its own deletion count; it cannot recover the first result. Shape, then the caller's open transaction, are refused before any query; one transact/3 transaction refuses any isolation level but read committed; fixed error atoms; no payload or dispatch.",
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/delivery/dead-letter-store/piece.json",
-      "manifest_sha256": "e5ce982e450b9068a516af1728da62a194d5ed54f25a6776074544d49074cfc9"
+      "manifest_sha256": "ce824057eec36f0e0f87ccf48fcccd0148549ba00be69db9f2b7778374df0fb7"
     },
     {
       "id": "workflow/eval",
@@ -15816,12 +16782,12 @@
     {
       "id": "state/artifact",
       "job": "ELZ-096",
-      "note": "Tenant-owned, versioned artifact references in the ready Store whose bytes live in the ready integration/object-store Piece: stage, commit, abort, put, new_version, head, get, list, versions, delete, reap and status. One Store stream artifact/<tenant>/<artifact_id> of self-contained non_state_bearing records \u2014 artifact_staged, artifact_committed and artifact_deleted each carry the full version record plus resulting state/state_at, with no inference of complete history from surviving rows \u2014 under head-revision CAS, plus a best-effort tenant index stream artifact-index/<tenant>. Content hash is SHA-256 over <<hash_format::8, bytes>>, the declared positive format stamped per record and used for verification on every get; a format change is a declared migration. Object keys are artifacts/<tenant>/<artifact_id>/v<version>/<sha256>; tenant and artifact_id are validated to a safe segment before key construction. Every operation presents caller %{tenant, principal, scopes} as consumer-vouched attribution: read paths enforce the recorded access terms and access_expires_at_unix_ms (a hash never grants access), versions filters each returned record by its own terms after the head gate, mutating operations require caller.tenant == record.tenant which the tenant-scoped stream makes structural (plus the recorded terms for delete), and cross-tenant lookup returns :not_found. Appending to an artifact with a committed head enforces that head's recorded terms and access_expires_at_unix_ms: new_version checks before staging and commit re-checks before every staging-to-committed transition, so a denied caller cannot append a head through put, new_version or manual stage+commit; with no committed head appends follow the tenant rule and the first commit establishes the face, and a caller who passes the head's terms may declare the new version's access (narrowing or widening is their declaration). Artifact and index streams require low_water == 0 and validated sequence coverage through the sampled committed Store revision; any retained prefix, missing or malformed row, inconsistent version or illegal transition fails closed as {:store_damaged, info} before object reads, uploads or Store writes. Self-contained rows and contiguous version numbers do not establish complete history after retention. stage reserves the largest encoded lifecycle payload, including the maximum valid state_at timestamp width, before upload. commit verifies object presence, stored transport checksum and size through reconcile_put before the Store write; an unknown put persists an upload: :uncertain staging record resolved by verification, never blind re-put; a Store {:conflict, _} is {:commit_failed, %{expected, observed}} and an indeterminate write is {:commit_failed, :indeterminate}. Object deletes on abort/delete/reap are best-effort with reported outcomes; every already-deleted version's bytes are deletion-attempted again under reap's cleanup result, so a refused/unknown delete is retried by the next reap; list propagates storage and damage failures as errors, never a partial page; reap is caller-driven. Creation, access-expiry and retention fields use the published created_at_unix_ms, access_expires_at_unix_ms and retain_until_unix_ms names in input, public records and persisted JSON.",
+      "note": "Tenant-owned, versioned artifact references in the ready Store whose bytes live in the ready integration/object-store Piece: stage, commit, abort, put, new_version, head, get, list, versions, delete, reap, status and delete_all. One Store stream artifact/<tenant>/<artifact_id> of self-contained non_state_bearing records \u2014 artifact_staged, artifact_committed and artifact_deleted each carry the full version record plus resulting state/state_at, with no inference of complete history from surviving rows \u2014 under head-revision CAS, plus a best-effort tenant index stream artifact-index/<tenant>. Content hash is SHA-256 over <<hash_format::8, bytes>>, the declared positive format stamped per record and used for verification on every get; a format change is a declared migration. Object keys are artifacts/<tenant>/<artifact_id>/v<version>/<sha256>; tenant and artifact_id are validated to a safe segment before key construction. Every operation presents caller %{tenant, principal, scopes} as consumer-vouched attribution: read paths enforce the recorded access terms and access_expires_at_unix_ms (a hash never grants access), versions filters each returned record by its own terms after the head gate, mutating operations require caller.tenant == record.tenant which the tenant-scoped stream makes structural (plus the recorded terms for delete), and cross-tenant lookup returns :not_found. Appending to an artifact with a committed head enforces that head's recorded terms and access_expires_at_unix_ms: new_version checks before staging and commit re-checks before every staging-to-committed transition, so a denied caller cannot append a head through put, new_version or manual stage+commit; with no committed head appends follow the tenant rule and the first commit establishes the face, and a caller who passes the head's terms may declare the new version's access (narrowing or widening is their declaration). Artifact and index streams require low_water == 0 and validated sequence coverage through the sampled committed Store revision; any retained prefix, missing or malformed row, inconsistent version or illegal transition fails closed as {:store_damaged, info} before object reads, uploads or Store writes. Self-contained rows and contiguous version numbers do not establish complete history after retention. stage reserves the largest encoded lifecycle payload, including the maximum valid state_at timestamp width, before upload. commit verifies object presence, stored transport checksum and size through reconcile_put before the Store write; an unknown put persists an upload: :uncertain staging record resolved by verification, never blind re-put; a Store {:conflict, _} is {:commit_failed, %{expected, observed}} and an indeterminate write is {:commit_failed, :indeterminate}. Object deletes on abort/delete/reap are best-effort with reported outcomes; every already-deleted version's bytes are deletion-attempted again under reap's cleanup result, so a refused/unknown delete is retried by the next reap; list propagates storage and damage failures as errors, never a partial page; reap is caller-driven. put aborts the version it staged after a definite commit failure (a lost commit CAS before its bounded retry and when the retries are spent, an object or size mismatch, an absent object after its own acknowledged upload, staging_expired, access_denied, expired), trying an abort that loses its own CAS again at most twice more, and keeps it after every other failure. delete_all moves every recorded version that is not deleted to deleted in CAS batches through the pure Cure erase_event (staging aborted, due committed reaped under the tenant rule, other committed deleted under its own recorded terms, a denied version reported under refused), reloads at most twice after a CAS conflict and then reports interrupted with the bare reason, deletes the moved versions' bytes and retries every already-deleted version's bytes under cleanup, reads the stream head again after the object deletes and runs another pass within the same retry budget when it moved, lists a never-committed version whose upload is uncertain and younger than staging_ttl_ms under unsettled, and reports complete exactly when nothing is refused, interrupted or unsettled and every object outcome is deleted or absent. Creation, access-expiry and retention fields use the published created_at_unix_ms, access_expires_at_unix_ms and retain_until_unix_ms names in input, public records and persisted JSON.",
       "baseline_status": "deferred",
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "00ec448b890797bca53606a8437f619e35f6d74ce9403b22e6d8129e1a6b62b0"
+      "manifest_sha256": "34f7090b17b1a16d6c6f3acbdd4688bd62993091e5100b81b0ea0f55f65633df"
     },
     {
       "id": "state/audit-log",
@@ -16016,11 +16982,11 @@
     {
       "id": "core/payload-schema",
       "job": "ELZ-115",
-      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations.",
+      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path.",
       "baseline_status": "not in baseline (new row, RC-44)",
       "disposition": "ready-contract",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "manifest_sha256": "b7f5c1abbf1e90c7c3190127d715827731949fb1ccdf721117513fa4189b9935",
+      "manifest_sha256": "58a17e54dcbaf237fa8d380ef53c7dc3f7e06c2d1eb6d8d73af4aa6aa334f9bf",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

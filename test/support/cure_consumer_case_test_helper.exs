@@ -272,8 +272,14 @@ defmodule Elzoo.CureConsumerCase do
           end
         end
         {store, opts} = factory.()
-        {:ok, writer} = Elzoo.DurableLog.Writer.start_link(store: store, stream: "consumer",
-          fold: fold, limits: limits)
+        checkpoint =
+          if :code.which(Elzoo.Checkpoint) != :non_existing,
+            do: [checkpoint: %{fold_version: 1, decode: fn bytes -> {:ok, String.to_integer(bytes)} end,
+              recover: Function.capture(Elzoo.Checkpoint, :recover, 5),
+              take: Function.capture(Elzoo.Checkpoint, :take, 4)}],
+            else: []
+        {:ok, writer} = Elzoo.DurableLog.Writer.start_link([store: store, stream: "consumer",
+          fold: fold, limits: limits] ++ checkpoint)
         try do
           {:committed, 1} = Elzoo.DurableLog.Writer.append(writer, [opts.record], [{"sink", "effect"}])
           if :code.which(Elzoo.Checkpoint) != :non_existing do
