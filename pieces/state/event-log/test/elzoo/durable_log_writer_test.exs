@@ -89,6 +89,14 @@ defmodule Elzoo.DurableLog.WriterTest do
     end
   end
 
+  defp store_calls(acc \\ []) do
+    receive do
+      {:store_call, op, args} -> store_calls([{op, args} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   test "empty init, committed append and static rejection preserve the authoritative snapshot", %{
     store: s
   } do
@@ -489,20 +497,27 @@ defmodule Elzoo.DurableLog.WriterTest do
 
     counting = {Counting, Map.put(opts, :parent, self())}
     {:ok, writer} = start_writer(counting, start: :head)
-    assert_received {:store_call, :head, ["writer"]}
-    assert_received {:store_call, :read, ["writer", 5_001, 2]}
-    refute_received {:store_call, :read, _}
+    # Exactly one head read and one read above the head: no read or read_at
+    # of records 1..5,000.
+    assert store_calls() == [
+             {:head, ["writer"]},
+             {:capabilities, []},
+             {:read, ["writer", 5_001, 2]}
+           ]
+
     assert Writer.query(writer, & &1) == 0
 
     assert {:committed, 5_001} = Writer.append(writer, [{"added", 1, "event", "k1"}])
+    assert [:append] = Enum.map(store_calls(), &elem(&1, 0))
 
     assert {:ok, %{sequence: 5_001, lookup_key: "k1"}} =
              Log.lookup(s, "writer", "k1", fold(), @limits)
 
     assert {:committed, 5_002} = Memory.append(s, "writer", 5_001, [row(5_002)], [])
     assert {:conflict, 5_002} = Writer.append(writer, [{"added", 1, "event"}])
-    assert_received {:store_call, :read, ["writer", 5_003, 2]}
-    refute_received {:store_call, :read, _}
+    # The conflict re-reads the head once, and the row above it, nothing else.
+    assert [{:append, _} | rest] = store_calls()
+    assert rest == [{:head, ["writer"]}, {:capabilities, []}, {:read, ["writer", 5_003, 2]}]
     assert {:committed, 5_003} = Writer.append(writer, [{"added", 1, "event", "k2"}])
 
     assert {:rejected, :duplicate_lookup_key} =

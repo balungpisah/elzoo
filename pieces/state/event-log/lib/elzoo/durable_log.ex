@@ -49,8 +49,9 @@ defmodule Elzoo.DurableLog do
 
   Returns `{:ok, row}`, `{:ok, :absent}`, `{:error, {:damaged, reason}}` for a
   row that fails `validate_row/3` or names another stream or key,
-  `{:error, :lookup_unsupported}` when the Store has no `lookup/3`, or the
-  Store's `{:error, reason}`.
+  `{:error, :lookup_unsupported}` when the Store has no `lookup/3`,
+  `{:error, :invalid_lookup_key}` for an invalid key or stream (before any
+  Store call), or the Store's `{:error, reason}`.
   """
   def lookup({module, _} = store, stream, key, fold, limits) do
     alias Elzoo.DurableLog.Store

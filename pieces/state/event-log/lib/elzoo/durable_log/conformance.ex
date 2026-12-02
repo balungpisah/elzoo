@@ -576,6 +576,32 @@ defmodule Elzoo.DurableLog.Conformance do
 
     equal(Enum.count(results, &match?({:committed, 3}, &1)), 1)
     equal(lookup(store, "conformance", "same") |> elem(1) |> Map.get(:sequence), 3)
+
+    # Writers that re-read the head after each conflict all reach a current
+    # expected revision, so the key check, not the CAS, refuses the losers.
+    racers =
+      1..8
+      |> Task.async_stream(fn _ -> append_key_until_decided(store, opts, "raced", 40) end,
+        max_concurrency: 8,
+        timeout: 60_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    equal(Enum.count(racers, &match?({:committed, _}, &1)), 1)
+    equal(Enum.count(racers, &(&1 == {:rejected, :duplicate_lookup_key})), 7)
+    {:ok, %{sequence: raced}} = lookup(store, "conformance", "raced")
+    equal(Enum.find(racers, &match?({:committed, _}, &1)), {:committed, raced})
+  end
+
+  defp append_key_until_decided(_store, _opts, _key, 0), do: :undecided
+
+  defp append_key_until_decided(store, opts, key, rounds) do
+    {:ok, head} = Store.read(store, :head, ["conformance"])
+
+    case append(store, [keyed(opts, head.revision + 1, nonce(), key)]) do
+      {:conflict, _} -> append_key_until_decided(store, opts, key, rounds - 1)
+      result -> result
+    end
   end
 
   defp lookup_rolled_back_invisible(store, opts) do

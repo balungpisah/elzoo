@@ -511,6 +511,7 @@ defmodule Elzoo.DurableLogMemoryTest do
     assert {:ok, :absent} = Log.lookup(s, "s", "job-2", fold(), @limits)
     assert {:ok, :absent} = Log.lookup(s, "t", "job-1", fold(), @limits)
     assert {:error, :invalid_lookup_key} = Log.lookup(s, "s", "", fold(), @limits)
+    assert {:error, :invalid_lookup_key} = Log.lookup(s, "", "job-1", fold(), @limits)
     assert {:error, :lookup_unsupported} = Log.lookup({NoLookup, %{}}, "s", "k", fold(), @limits)
 
     Memory.corrupt(s, :records, {"s", 1}, %{lookup_key: "job-9"})
@@ -556,5 +557,47 @@ defmodule Elzoo.DurableLogMemoryTest do
 
     large = measure.(20_000)
     assert large < 3 * small + 2_000, "#{large} reductions vs #{small}"
+  end
+
+  defmodule KeylessStore do
+    @moduledoc false
+    # A Store that implements lookup/3 but cannot store keys, as a database
+    # without the lookup migration.
+    def head(_, _), do: {:ok, %{revision: 0, low_water: 0}}
+    def lookup(_, _, _), do: {:error, :lookup_unsupported}
+    def append(_, _, _, _, _), do: {:rejected, :lookup_unsupported}
+  end
+
+  test "#1125 :lookup_unsupported passes through Store.read/3, lookup/5 and Store.write/4" do
+    store = {KeylessStore, %{}}
+    assert Store.read(store, :lookup, ["s", "k"]) == {:error, :lookup_unsupported}
+    assert Log.lookup(store, "s", "k", fold(), @limits) == {:error, :lookup_unsupported}
+
+    request = %{
+      operation: :append,
+      stream: "s",
+      expected: 0,
+      target: 1,
+      nonce: <<1::128>>,
+      digest: nil
+    }
+
+    keyed = Map.put(row(1), :lookup_key, "k")
+
+    assert Store.write(store, :append, ["s", 0, [keyed], []], request) ==
+             {:rejected, :lookup_unsupported}
+  end
+
+  test "#1125 read, read_at and DurableLog.read return a keyed record with its lookup_key", %{
+    store: s
+  } do
+    keyed = Map.put(row(1), :lookup_key, "job-1")
+    plain = row(2, <<1::128>>)
+    assert {:committed, 2} = Memory.append(s, "s", 0, [keyed, plain], [])
+    assert {:ok, [first, second], %{revision: 2}} = Memory.read(s, "s", 1, 10)
+    assert first == keyed and Map.get(first, :lookup_key) == "job-1"
+    assert second == plain and not Map.has_key?(second, :lookup_key)
+    assert {:ok, ^keyed, _} = Memory.read_at(s, "s", 1)
+    assert {:ok, [^keyed, ^plain], _} = Log.read(s, "s", 1, 10)
   end
 end
