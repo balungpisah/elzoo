@@ -84,7 +84,9 @@ step is not a precondition of serving this revision. The step reads the catalog 
   a non-unique btree on `elzoo_dead_letters` of the same schema with the columns `(tenant,
   resolved_at_ms, source COLLATE "C", message_id COLLATE "C")` and the predicate `WHERE state =
   'resolved'`. Any other index of that name makes it raise `RuntimeError` ("exists with
-  another definition"): drop it and run the step again.
+  another definition"): drop it and run the step again. The check reads the definition with
+  `quote_all_identifiers` off and sets the caller's value back in the same statement, so it
+  holds whatever that setting is and leaves it as it was.
 - **Failed build.** A failed concurrent build leaves an invalid index of that name; the step
   then raises `RuntimeError` ("elzoo_dead_letters_resolved is invalid ...") instead of skipping
   it. Check with `SELECT indisvalid FROM pg_index WHERE indexrelid =
