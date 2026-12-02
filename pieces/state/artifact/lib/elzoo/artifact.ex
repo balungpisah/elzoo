@@ -180,11 +180,14 @@ defmodule Elzoo.Artifact do
   @doc """
   `stage/3` of the Contract: `stage(art, caller, artifact_id, input)`.
   Validates bounds and segments, hashes the bytes under the declared
-  `hash_format`, `ObjectStore.put`s the content-addressed key, then commits
-  the staging record through the Store CAS. A `refused` put is a typed
-  failure with no record; an `unknown` put persists the staging record with
-  `upload: :uncertain` — resolved by `commit`/`status` verification, never
-  blind re-put. `input` keys: `bytes`, `media_type` (default
+  `hash_format`, appends the staging record (`upload: :uncertain`) through
+  the Store CAS, and only then `ObjectStore.put`s the content-addressed key
+  (ELZ-491), so no byte is written without a record. A lost CAS, a rejection
+  or an indeterminate append writes no byte. A `refused` put aborts the
+  version it just recorded and returns the typed failure; a committed and an
+  unknown put both return the record, and the staged event's `upload`
+  metadata says which was observed. The record's `:uncertain` is resolved by
+  `commit`/`status` verification, never blind re-put. `input` keys: `bytes`, `media_type` (default
   `application/octet-stream`), `access` (default
   `%{tenant: caller.tenant, principals: :any, scopes: :any}`; a supplied
   `access.tenant` must equal `caller.tenant`), `metadata` (JSON-encodable,
@@ -1044,9 +1047,10 @@ defmodule Elzoo.Artifact do
   `status/2` of the Contract: `status(art, caller, %{artifact_id, version})`.
   The honest state of one version — the record plus observed object evidence
   (`:verified`, `:absent`, `:mismatch`, `{:refused, reason}`,
-  `{:unknown, reason}`) — under the recorded access terms. Staging records
-  created after an `unknown` put carry `upload: :uncertain`; status exposes
-  it, never converts it to absent.
+  `{:unknown, reason}`) — under the recorded access terms. Every staging
+  record of this revision carries `upload: :uncertain` (the record is written
+  before the put); status exposes the object evidence, never converts the
+  record's `upload` to absent.
   """
   def status(art, caller, %{artifact_id: artifact_id, version: version}) do
     with :ok <- check_caller(caller),

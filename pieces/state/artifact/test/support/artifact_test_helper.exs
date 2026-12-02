@@ -1441,9 +1441,18 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     Enum.sort(keys)
   end
 
-  @doc "Every key under the artifact's prefix is the object_key of a record of its stream."
-  def assert_recorded!(fx, c, aid) do
-    keys = listed(fx.object_store, "artifacts/#{c.tenant}/#{aid}/")
+  @doc """
+  Every key under the artifact's prefix is the object_key of a record of its stream. With
+  `fake` (FakeS3, which has no list) the keys are read from its object map.
+  """
+  def assert_recorded!(fx, c, aid, fake \\ nil) do
+    prefix = "artifacts/#{c.tenant}/#{aid}/"
+
+    keys =
+      if fake,
+        do: H.fake_objects(fake) |> Map.keys() |> Enum.filter(&String.starts_with?(&1, prefix)),
+        else: listed(fx.object_store, prefix)
+
     {rows, _} = H.stream_rows(fx.art.store, Record.stream(c.tenant, aid))
 
     recorded =
@@ -1470,15 +1479,22 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     end
   end
 
-  @doc "A competing stage between A's load and A's staging append: A writes no byte (#1133)."
+  @doc """
+  A competing stage between A's load and A's staging append: A writes no byte (#1133). With
+  equal bytes both stages compute one key, so the key alone cannot tell who wrote it: the hook
+  first sees that A's key is absent when A appends (A put nothing before its record), then
+  removes B's object, and after A has lost the key is still absent (A put nothing after).
+  """
   def stage_race(fx) do
     c = H.caller("t-#{id("t")}")
+    key = fn aid, bytes -> Record.object_key(c.tenant, aid, 1, Record.content_hash(1, bytes)) end
 
     for {other, objects} <- [{"BBBB", 1}, {"AAAA", 1}] do
       aid = id("art")
 
       hook =
         once("artifact_staged", fn _, _, _ ->
+          assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, key.(aid, "AAAA"))
           assert {:ok, %{version: 1}} = Artifact.stage(fx.art, c, aid, H.input(other))
           :pass
         end)
@@ -1489,6 +1505,27 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
       keys = assert_recorded!(fx, c, aid)
       assert length(keys) == objects
     end
+
+    # Equal bytes, B's object removed once B has staged: A's losing stage puts nothing back.
+    aid = id("art")
+    k = key.(aid, "AAAA")
+
+    hook =
+      once("artifact_staged", fn _, _, _ ->
+        assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+
+        assert {:ok, %{version: 1, object_key: ^k}} =
+                 Artifact.stage(fx.art, c, aid, H.input("AAAA"))
+
+        assert %{status: :committed} = Elzoo.ObjectStore.delete(fx.object_store, k)
+        :pass
+      end)
+
+    assert {:error, {:commit_failed, %{expected: 0, observed: 1}}} =
+             Artifact.stage(hooked(fx.art, hook), c, aid, H.input("AAAA"))
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+    assert assert_recorded!(fx, c, aid) == []
   end
 
   @doc "The same race through put/5: it commits the next version and every key is recorded."
@@ -1520,6 +1557,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
       assert {:error, _} = Artifact.stage(hooked(fx.art, hook), c, aid, H.input("data"))
       assert puts.() == before
       assert {:error, :not_found} = Artifact.status(fx.art, c, %{artifact_id: aid, version: 1})
+      assert assert_recorded!(fx, c, aid, fake) == []
     end
 
     # An indeterminate append that did land (the process stops after it): a staging record
@@ -1546,10 +1584,13 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
              Artifact.status(fx.art, c, %{artifact_id: aid, version: 1})
 
     assert {:error, {:commit_failed, %{evidence: :absent}}} = Artifact.commit(fx.art, c, aid, 1)
+    assert assert_recorded!(fx, c, aid, fake) == []
     TestClock.advance(fx.clock, 120_000)
-    assert {:ok, %{reaped: [1], object: %{1 => outcome}}} = Artifact.reap(fx.art, c, aid)
-    assert outcome in [:deleted, :absent]
+    # The object is not there; an S3 store answers its DELETE with 204 and the object-store
+    # binding classifies :absent only for reads, so the outcome is :deleted (README).
+    assert {:ok, %{reaped: [1], object: %{1 => :deleted}}} = Artifact.reap(fx.art, c, aid)
     assert H.fake_objects(fake) |> Map.keys() |> Enum.filter(&String.contains?(&1, aid)) == []
+    assert assert_recorded!(fx, c, aid, fake) == []
   end
 
   @doc "Refused, acknowledged and unknown object puts after the record (FakeS3)."
@@ -1573,6 +1614,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:error, {:object_store_refused, _}} = Artifact.stage(fx.art, c, aid, H.input("data"))
     {:ok, [%{state: :deleted, version: 1}]} = Artifact.versions(fx.art, c, aid)
     assert H.fake_objects(fake) |> Map.keys() |> Enum.filter(&String.contains?(&1, aid)) == []
+    assert assert_recorded!(fx, c, aid, fake) == []
 
     # Acknowledged and unknown: both records say :uncertain; the event says what was observed.
     aid = id("art")
@@ -1589,6 +1631,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
              Artifact.status(fx.art, c, %{artifact_id: aid, version: 1})
 
     assert {:ok, %{object: :absent}} = Artifact.status(fx.art, c, %{artifact_id: aid, version: 2})
+    assert length(assert_recorded!(fx, c, aid, fake)) == 1
   end
 
   @doc "A staged object never committed is named by its record and reaped with its bytes."
@@ -1647,6 +1690,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:ok, %{state: :committed, upload: :committed}} = Artifact.commit(fx.art, c, aid, 1)
     assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 1)
     assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 1)
+    assert assert_recorded!(fx, c, aid) == []
   end
 
   @doc """
@@ -1663,6 +1707,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
       assert {:ok, %{object_key: k}} = Artifact.stage(fx.art, c, aid, H.input("data"))
       present = match?(%{status: :found}, Elzoo.ObjectStore.head(fx.object_store, k))
       assert present == (put == :acknowledged)
+      assert_recorded!(fx, c, aid, fake)
 
       assert {:ok, %{deleted: [1], unsettled: [1], complete: false}} =
                Artifact.delete_all(fx.art, c, aid)
@@ -1674,6 +1719,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
                Artifact.delete_all(DeleteAllScenarios.later(fx.art), c, aid)
 
       assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+      assert assert_recorded!(fx, c, aid, fake) == []
     end
   end
 
@@ -1687,6 +1733,12 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:ok, %{object_key: staged}} = Artifact.stage(fx.art, c, aid, H.input("one"))
     assert {:ok, %{object_key: committed}} = Artifact.put(fx.art, c, aid, H.input("two"))
 
+    # A deleted version whose bytes are back under its key (an upload that landed after the
+    # delete): recorded, so the sweep keeps it; reap's cleanup owns it.
+    assert {:ok, %{version: 3, object_key: gone}} = Artifact.put(fx.art, c, aid, H.input("three"))
+    assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 3)
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, gone, "three")
+
     # Objects that an earlier revision uploaded before a record append that never landed,
     # another artifact whose ID extends this one, and another tenant's same ID.
     orphans = for n <- 1..3, do: prefix <> "v#{n}/orphan#{n}"
@@ -1697,7 +1749,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     for k <- [longer, theirs],
         do: %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "x")
 
-    # page_size 1 walks the five keys to a nil continuation.
+    # page_size 1 walks the six keys to a nil continuation.
     walk = fn walk, cont, acc ->
       assert {:ok, %{deleted: d, kept: kept, continuation: next}} =
                Artifact.sweep_unrecorded(fx.art, c, aid, page_size: 1, continuation: cont)
@@ -1709,8 +1761,8 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     result = walk.(walk, nil, %{deleted: %{}, kept: 0, pages: 0})
     assert Enum.sort(Map.keys(result.deleted)) == Enum.sort(orphans)
     assert Enum.all?(Map.values(result.deleted), &(&1 in [:deleted, :absent]))
-    assert result.kept == 2 and result.pages in [5, 6], inspect(result)
-    assert listed(fx.object_store, prefix) == Enum.sort([staged, committed])
+    assert result.kept == 3 and result.pages in [6, 7], inspect(result)
+    assert listed(fx.object_store, prefix) == Enum.sort([staged, committed, gone])
 
     for k <- [longer, theirs],
         do: assert(%{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k))

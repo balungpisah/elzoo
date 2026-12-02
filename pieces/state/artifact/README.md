@@ -322,10 +322,10 @@ request it has accepted, which is the host's own estimate, not a bound the
 store states. This Piece uses no presigned uploads. If the Need does not hold,
 `delete_all` can report `complete: true` while a PUT is still installed
 afterwards; it then promises only that every recorded version was `:deleted`
-and every recorded key absent at its final check. On this revision the equal-bytes, same-version stages above can put bytes back
-even when the Need holds (ELZ-491 closes it). An S3 store answers a DELETE of an absent key with
-204, so its outcome is `:deleted` there as well (`:absent` appears only where
-the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
+and every recorded key absent at its final check. An S3 store answers a DELETE of an absent key
+with 204, and the object-store binding classifies `:absent` only for reads, so the outcome of
+a delete is `:deleted` whether or not the key was there; `complete` counts `:deleted` and
+`:absent` as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract; `list` pages re-read the
