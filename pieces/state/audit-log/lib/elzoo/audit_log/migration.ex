@@ -94,23 +94,48 @@ defmodule Elzoo.AuditLog.Migration do
     carbonite = Keyword.get(opts, :carbonite_prefix)
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
 
-    case repo().query!(
-           """
-           SELECT i.indisvalid FROM pg_index i
-           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = $1 AND c.relname = $2
-           """,
-           [carbonite, stream_index_name()],
-           log: false
-         ).rows do
-      [[true]] ->
+    case stream_index_state(&repo().query!(&1, &2, log: false).rows, carbonite) do
+      :valid ->
         :ok
 
-      [[false]] ->
+      :invalid ->
         raise "elzoo_audit_changes_stream is invalid (a failed concurrent build): drop it concurrently and run add_stream_index/1 again"
 
-      [] ->
+      :mismatch ->
+        raise "elzoo_audit_changes_stream exists with another definition than up/1's: drop it and run add_stream_index/1 again"
+
+      :missing ->
         execute(stream_index(carbonite, " CONCURRENTLY"))
+    end
+  end
+
+  @doc """
+  The identity of the stream index in the audit schema `carbonite`, shared by
+  `add_stream_index/1` and `Elzoo.AuditLog.verify/3`. `:missing` when no index has its name;
+  `:mismatch` when one has its name but is not the index of `up/1`: it must be a non-unique
+  index on `changes` of the same schema whose `pg_get_indexdef` text after `USING` (method,
+  key expressions and columns in order, collations, predicate) is
+  `btree (((table_pk[2])::text), transaction_id)`; `:invalid` when it is that index but
+  invalid; else `:valid`. `query` runs one statement with its parameters and returns the rows.
+  """
+  def stream_index_state(query, carbonite) do
+    case query.(
+           """
+           SELECT i.indisvalid,
+                  t.relname = 'changes' AND t.relnamespace = n.oid AND NOT i.indisunique
+                    AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) =
+                          'btree (((table_pk[2])::text), transaction_id)'
+           FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_class t ON t.oid = i.indrelid
+           WHERE n.nspname = $1 AND c.relname = $2
+           """,
+           [carbonite, stream_index_name()]
+         ) do
+      [] -> :missing
+      [[_, false]] -> :mismatch
+      [[false, true]] -> :invalid
+      [[true, true]] -> :valid
     end
   end
 

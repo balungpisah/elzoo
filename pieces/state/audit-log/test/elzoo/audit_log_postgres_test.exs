@@ -1071,12 +1071,16 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # An index of that name on another table, or with other columns, is not the stream index.
     query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
 
+    # ... and the step refuses it instead of recording a migration over the wrong index.
     for ddl <- [
           "ON #{c.carbonite}.transactions (id)",
-          "ON #{c.carbonite}.changes (transaction_id)"
+          "ON #{c.carbonite}.changes (transaction_id)",
+          "ON #{c.carbonite}.changes (transaction_id, ((table_pk[2])::text))",
+          "ON #{c.carbonite}.changes (((table_pk[2])::text), transaction_id) WHERE transaction_id > 0"
         ] do
       query!(TestRepo, "CREATE INDEX elzoo_audit_changes_stream #{ddl}")
       assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+      assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
       query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
     end
 

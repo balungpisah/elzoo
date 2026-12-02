@@ -190,29 +190,16 @@ defmodule Elzoo.AuditLog do
         ).rows
 
       index =
-        SQL.query!(
-          repo,
-          """
-          SELECT i.indisvalid FROM pg_index i
-          JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-          JOIN pg_class t ON t.oid = i.indrelid
-          WHERE n.nspname = $1 AND c.relname = $2 AND t.relname = 'changes'
-            AND t.relnamespace = n.oid
-            AND pg_get_indexdef(i.indexrelid) LIKE $3
-          """,
-          [
-            carbonite_prefix,
-            Elzoo.AuditLog.Migration.stream_index_name(),
-            "%USING btree (((table_pk[2])::text), transaction_id)"
-          ],
-          log: false
-        ).rows
+        Elzoo.AuditLog.Migration.stream_index_state(
+          &SQL.query!(repo, &1, &2, log: false).rows,
+          carbonite_prefix
+        )
 
       cond do
         length(triggers) != 2 or length(functions) != 2 -> {:error, :not_installed}
         Enum.any?(triggers, fn [_, enabled] -> enabled != "O" end) -> {:error, :trigger_disabled}
         not Enum.all?(functions, &secured?/1) -> {:error, :not_secured}
-        index != [[true]] -> {:error, :stream_index_missing}
+        index != :valid -> {:error, :stream_index_missing}
         true -> :ok
       end
     end

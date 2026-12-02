@@ -54,7 +54,11 @@ No Cure source; nothing here needs the Cure compiler.
   working during the build. The step reads the catalog first. On an upgrade (the earlier
   install migration already run) it builds the index. On a fresh database that replays the
   same history, this revision's `up/1` already created the index, and the step finds it valid
-  and does nothing; a new consumer needs only `up/1`. A failed concurrent build leaves an
+  and does nothing; a new consumer needs only `up/1`. The step and `verify/3` share one
+  identity check: the index of that name must be a non-unique btree on `changes` of the audit
+  schema with the key `(((table_pk[2])::text), transaction_id)` and no predicate. A same-named
+  index with another definition makes the step raise ("exists with another definition": drop it
+  and run the step again) and `verify/3` give `:stream_index_missing`. A failed concurrent build leaves an
   invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again. Keep
   `up/1` and the step in two migrations: in one migration the step reads the catalog before
