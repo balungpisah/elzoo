@@ -75,7 +75,9 @@ The mechanism, exactly:
 - The bound runs out: the caller sends the guard a stop and waits for its
   `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. If the guard received the
   callback's result before it read the stop, it forwards that result, which
-  arrives before its `:DOWN` and is taken; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
+  arrives before its `:DOWN` and is taken; a crash report the guard sent
+  before it read the stop is taken the same way and gives a crash, not a
+  timeout; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
   `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
 - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
   callback's process and ends.
@@ -224,11 +226,11 @@ the socket closed by the client). The kit keeps no stub server and no process.
   process dead; a results call that drips below the receive timeout is ended
   too; a caller that traps exits keeps no message from a read; a caller is never
   linked to the call and its trap-exit flag is not changed during it (the
-  design control); a stress test that spreads exit signals over a
-  measured read until 50 runs return and 50 die (at most 20,000 runs)
-  leaves a non-trapping caller either ended by the signal or with trap-exit
-  false and no `:EXIT` message (a stress, not a detector of a narrow trap
-  window); calls within the
+  design control); 100 exit signals sent while the call is in
+  progress (the call reports that it entered) each end the caller and the call,
+  100 sent after the read returned each find trap-exit false and no `:EXIT`
+  message, and 500 jittered signals check the same per run (a stress, not a
+  detector of a narrow trap window); calls within the
   bound give their normal results; a raise, throw or exit inside a callback, a
   crashed process linked to it and a kill of it give the existing results with
   no credential in the logs, in a trapping and a non-trapping caller; a reader
