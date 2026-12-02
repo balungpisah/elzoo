@@ -251,8 +251,22 @@ is not `:deleted`, nothing interrupted, and no recorded object key is left in
 the object store at the final head check; a version staged after that check
 is a new write. With this revision `stage` still puts the object before its
 record, so a stage whose PUT lands before the check and whose record lands after
-it leaves bytes that only that record names; ELZ-491 closes this by appending
-the record first. An S3 store answers a DELETE of an absent key with
+it leaves bytes that only that record names, and a stage whose record append
+never lands (a lost CAS, a rejection, an indeterminate append that did not
+commit) leaves bytes that no record names, which no operation of this revision
+finds; ELZ-491 closes both by appending the record before any byte is put.
+
+**Need of the host (late uploads).** `delete_all` treats `staging_ttl_ms` as the
+time after which no object PUT of this Piece can still be installed by the
+object store: the store installs no upload later than `staging_ttl_ms` after it
+was sent. The host sets `staging_ttl_ms` above the longest time a PUT can take
+to be installed, that is above the object-store request deadline
+(`deadline_ms` in `object_opts` or the binding's default) plus any time the
+store or a proxy may still apply a request it has accepted; this Piece uses no
+presigned uploads. If the Need does not hold, `delete_all` can report
+`complete: true` while a PUT sent more than `staging_ttl_ms` earlier is still
+installed afterwards; it then promises only that every recorded version was
+`:deleted` and every recorded key absent at its final check. An S3 store answers a DELETE of an absent key with
 204, so its outcome is `:deleted` there as well (`:absent` appears only where
 the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid

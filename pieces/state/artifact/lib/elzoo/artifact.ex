@@ -828,6 +828,11 @@ defmodule Elzoo.Artifact do
     {view, moved, refused, interruption, revision, tries} =
       erase(art, caller, artifact_id, view, tries, [])
 
+    # One clock reading per pass, taken before its first object delete: the settled decision of
+    # the final pass uses it, so a TTL point that falls during the deletes cannot settle a
+    # version whose unknown PUT could still land after its delete.
+    now = art.clock.()
+
     object =
       Map.new(moved, fn {rec, cause} ->
         outcome = delete_object(art, rec.object_key)
@@ -856,15 +861,15 @@ defmodule Elzoo.Artifact do
       {:moved, _} when tries > 0 ->
         case load(art, caller.tenant, artifact_id) do
           {:ok, fresh} -> sweep(art, caller, artifact_id, fresh, tries - 1, acc)
-          {:error, reason} -> result(art, view, acc, cleanup, refused, reason)
+          {:error, reason} -> result(art, view, acc, cleanup, refused, reason, now)
         end
 
       {:moved, observed} ->
         reason = {:commit_failed, %{expected: revision, observed: observed}}
-        result(art, view, acc, cleanup, refused, reason)
+        result(art, view, acc, cleanup, refused, reason, now)
 
       reason ->
-        result(art, view, acc, cleanup, refused, reason)
+        result(art, view, acc, cleanup, refused, reason, now)
     end
   end
 
@@ -873,9 +878,7 @@ defmodule Elzoo.Artifact do
   # arrive after the object delete (a PUT that the store installs late): it is reported under
   # unsettled and keeps complete false until staging_ttl_ms has passed, after which a repeat's
   # cleanup delete is final.
-  defp result(art, view, acc, cleanup, refused, interruption) do
-    now = art.clock.()
-
+  defp result(art, view, acc, cleanup, refused, interruption, now) do
     unsettled =
       view.folded.versions
       |> Map.values()

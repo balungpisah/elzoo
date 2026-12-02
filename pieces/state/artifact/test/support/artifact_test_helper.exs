@@ -1073,6 +1073,23 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
 
     assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
 
+    # The TTL point falls during the object deletes: the settled decision uses the one reading
+    # taken before the first delete, so the version is still unsettled.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+    assert {:ok, %{created_at_unix_ms: created}} = Artifact.stage(fx.art, c, aid, H.input("edge"))
+    reads = make_ref()
+
+    edge_clock = fn ->
+      n = Process.get(reads, 0) + 1
+      Process.put(reads, n)
+      # erase's reading and the pass's reading are before the TTL point; any later is after it.
+      if n <= 2, do: created, else: created + 600_000
+    end
+
+    assert {:ok, %{unsettled: [1], complete: false}} =
+             Artifact.delete_all(%{fx.art | clock: edge_clock}, c, aid)
+
     # A version committed after an unknown PUT is settled: its object was verified present.
     aid = id("art")
     H.fake_fail_once(fake, :put, 500)
