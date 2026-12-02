@@ -15814,7 +15814,7 @@
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/checkpoint/piece.json",
-      "manifest_sha256": "0ae1ab4ff2fdbb8f3fdd56175c16d48d860751108bb3f24580db211796dee8ca"
+      "manifest_sha256": "97ee4d61e3a6dcda8ee92698f9dd3f6d7572b360dacddb2bffceb694883236d2"
     },
     {
       "id": "state/conversation",
