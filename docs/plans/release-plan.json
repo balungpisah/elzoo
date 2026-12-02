@@ -14648,6 +14648,60 @@
       "issue": 1174,
       "url": "https://github.com/balungpisah/elzoo/issues/1174",
       "issue_body_sha256": "f0ab8d7e4e98f07a2034bbcde4d132833184afc2df285522372d04c26955d887"
+    },
+    {
+      "id": "ELZ-495",
+      "title": "ELZ-495 \u2014 CI: a fork pull request fails the required checks, and only the queue identity merges into main",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-463",
+        "ELZ-469"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-495-ci-fork-pr-refusal-and-main-lock.md"
+      ],
+      "outputs": [],
+      "acceptance": "check-hosted and gleam-hosted never skip: a first step refuses a fork pull request; guard pins and step-script tests; queue --check-settings refuses unless main is locked to the queue identity with enforce_admins, the two app-pinned checks and the fork approval policy; coordinator settings step applied and read back; negative controls; affected gate, independent review, full hosted check (closes #1115).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1175,
+      "url": "https://github.com/balungpisah/elzoo/issues/1175",
+      "issue_body_sha256": "74d28b46cfb4117d8e8c32b9fcf6cb56ce3abf1ad8cfccb6fa335d6b1a1b3fd8"
+    },
+    {
+      "id": "ELZ-496",
+      "title": "ELZ-496 \u2014 assembly/run-engine: local work closed by its Attempt or its Run ending is cancelled",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-482",
+        "ELZ-494"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-496-run-engine-cancel-closed-local-work.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "Local work closed by an Attempt change, the end of the Run or the expiry pass has its AsyncWork task cancelled after the closing record commits (breaking: delivery guarantee)."
+        }
+      ],
+      "acceptance": "attempt_change_cancels, run_end_cancels (retained request-cap work runs on), expiry_cancels with context_never_cancels, cancel_after_commit and late_offer_refused on PostgreSQL 19 with AsyncWork at max_concurrency 1; negative controls; README and piece.json state the rule and the host duty; Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1176,
+      "url": "https://github.com/balungpisah/elzoo/issues/1176",
+      "issue_body_sha256": "1905c2bcca20fb5b37a7877335f1f0161d78fe2c09f519fc4dd37058cbd4648f"
     }
   ],
   "entries": [
@@ -15821,12 +15875,12 @@
     {
       "id": "state/scheduler",
       "job": "ELZ-097",
-      "note": "Durable schedule definitions and the caller-driven driver of ELZ-097: put_schedule/pause/resume/delete/get/list/status own the lifecycle; a dispatch backoff map may not carry the reserved keys v, queue or job_key. tick/2 first reconciles settlement of already-dispatched occurrences from Oban job state (completed -> acknowledged, discarded/cancelled -> released, in-flight stays unsettled, unreadable is :settlement_unknown, never guessed) through fenced chunked appends under stream-head CAS, reloads, then restores each active schedule's trigger state (delivery/trigger) from the durable watermark last_recorded_unix_ms and the post-settlement unsettled ledger, computes the availability boundary from the persisted last evaluated watermark (last_boundary of the latest committed tick, or last_tick_ok_at for records predating it, while now - last_tick_ok_at <= max_availability_gap_ms, else now \u2014 bounded evaluation never reclassifies known-available backlog as offline catch-up), evaluates at most max_slots_per_tick earliest due slots in UTC-instant order \u2014 five-field crontab expressions in the declared IANA zone (Etc/UTC default; non-UTC requires a declared Calendar.TimeZoneDatabase Need, tz 0.28.4 is the pinned provider; @reboot and seconds fields refuse; the first UTC match of an ambiguous local slot wins and its second match is recorded skipped{ambiguous}; gap slots produce no match), or the single instant of {:at, instant} \u2014 admits them through Elzoo.ScheduleOccurrence.admit_slots/3, and commits the slot decisions, the watermark (the last evaluated instant only), trigger state, last_tick_ok_at = now, the boundary and a bounded unsettled count as one atomic append batch under stream-head CAS. Terminal occurrence states are sticky: settlement, expiry, replacement and redefinition records committed first cannot be resurrected by a later stale dispatch or slot record, and every fenced effect append re-validates the occurrence under CAS before writing. A revision chain fences settlement, delete and redefine chunks from concurrent decisions; a changed head stops the operation as :contended. Dispatch rechecks the current generation and occurrence before and after enqueue, suppresses terminal work, and expires overdue dispatch-pending occurrences before enqueue. Each admitted occurrence dispatches as one Oban job through integration/jobs whose job_key is the encoded occurrence id (at-least-once, advisory uniqueness); the dispatch outcome is persisted through a fenced append after the slot batch commits. reap/2 runs the same settlement reconcile for every unsettled occurrence before the TTL split \u2014 a terminal Oban state wins over expiry \u2014 then releases occurrences older than occurrence_ttl_ms, records them expired and cancels their jobs. delete/2 releases unsettled occurrences through chunked fenced appends, then commits the deletion and retires the index. Redefinition requires a strictly greater generation and records supersession. Store {:conflict, _} is :contended and the losing call changes nothing it had not already committed.",
+      "note": "Durable schedule definitions and the caller-driven driver of ELZ-097: put_schedule/pause/resume/delete/get/list/status own the lifecycle; a dispatch backoff map may not carry the reserved keys v, queue or job_key. tick/2 first reconciles settlement of already-dispatched occurrences from Oban job state (completed -> acknowledged, discarded/cancelled -> released, in-flight stays unsettled, unreadable is :settlement_unknown, never guessed) through fenced chunked appends under stream-head CAS, reloads, then restores each active schedule's trigger state (delivery/trigger) from the durable watermark last_recorded_unix_ms and the post-settlement unsettled ledger, computes the availability boundary from the persisted last evaluated watermark (last_boundary of the latest committed tick, or last_tick_ok_at for records predating it, while now - last_tick_ok_at <= max_availability_gap_ms, else now — bounded evaluation never reclassifies known-available backlog as offline catch-up), evaluates at most max_slots_per_tick earliest due slots in UTC-instant order — five-field crontab expressions in the declared IANA zone (Etc/UTC default; non-UTC requires a declared Calendar.TimeZoneDatabase Need, tz 0.28.4 is the pinned provider; @reboot and seconds fields refuse; the first UTC match of an ambiguous local slot wins and its second match is recorded skipped{ambiguous}; gap slots produce no match), or the single instant of {:at, instant} — admits them through Elzoo.ScheduleOccurrence.admit_slots/3, and commits the slot decisions, the watermark (the last evaluated instant only), trigger state, last_tick_ok_at = now, the boundary and a bounded unsettled count as one atomic append batch under stream-head CAS. Terminal occurrence states are sticky: settlement, expiry, replacement and redefinition records committed first cannot be resurrected by a later stale dispatch or slot record, and every fenced effect append re-validates the occurrence under CAS before writing. A revision chain fences settlement, delete and redefine chunks from concurrent decisions; a changed head stops the operation as :contended. Dispatch rechecks the current generation and occurrence before and after enqueue, suppresses terminal work, and expires overdue dispatch-pending occurrences before enqueue. Each admitted occurrence dispatches as one Oban job through integration/jobs whose job_key is the encoded occurrence id (at-least-once, advisory uniqueness); the dispatch outcome is persisted through a fenced append after the slot batch commits. reap/2 runs the same settlement reconcile for every unsettled occurrence before the TTL split — a terminal Oban state wins over expiry — then releases occurrences older than occurrence_ttl_ms, records them expired and cancels their jobs. delete/2 releases unsettled occurrences through chunked fenced appends, then commits the deletion and retires the index. Redefinition requires a strictly greater generation and records supersession. Store {:conflict, _} is :contended and the losing call changes nothing it had not already committed. Retention is a scheduler operation: compact/2 (one schedule stream) and compact_index/1 (the index stream) write the scheduler's own checkpoint (state/checkpoint, fold version checkpoint_version/0, a strict self-describing JSON snapshot) at the head revision, read it back and check it, and only then retain the stream through that revision; the snapshot keeps every unsettled occurrence and drops a terminal one only when no job of it can still need cancelling (settled via completed/discarded/cancelled, expired after a successful best-effort cancel, replaced/redefined with a recorded job whose Oban state is terminal or absent), and a record after the seed for a dropped id stays ignored. Every projection seeds from the latest usable scheduler checkpoint (valid, same stream, undamaged cursor, low_water <= sequence <= revision, witness digest equal to the stored row) and otherwise replays from sequence 1; a pruned stream (low_water > 0) without such a checkpoint, a stream with records but no definition, an admission before any definition or a sequence gap fails closed as :unreadable -> :watermark_invalid, never as default state or :not_found. tick/2 and reap/2 contain an exception, exit or throw in one schedule's evaluation as that schedule's refused: :exception decision; list/2 reports a schedule it cannot read as %{schedule, error}.",
       "baseline_status": "planned",
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/scheduler/piece.json",
-      "manifest_sha256": "d4da7ad1fc4a9d8b4d58f3ae6b4e76035fbb10e392033b3e12479438ccdfc794"
+      "manifest_sha256": "ee0eaf085ebfb1c3e69470a0fb09020da005b5c71d7822cb66aad5d29a90ceff"
     },
     {
       "id": "state/schema-evolution",
