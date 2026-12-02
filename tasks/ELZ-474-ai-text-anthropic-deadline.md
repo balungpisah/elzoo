@@ -38,8 +38,8 @@ Under the existing Piece ID `integration/ai-text-anthropic`:
 - Socket case. In `test/elzoo/ai_text_anthropic_bound_test.exs`, reuse its loopback listener and its `translated/1` helper. The helper translates the request, then sets `config: %{base_url: url}`; this keeps the construction-time HTTPS check intact. Have the server send a 200 chunked head, then one body byte every 250 ms for 20 s.
   - Run `Anthropic.call/2` with `receive_timeout_ms: 1_000` inside `Task.async/1`, the way the interface does it.
   - Assert that `Task.yield(task, 2_000)` returns `nil`: the per-wait bound did not end the drip.
-  - After `Task.shutdown(task, :brutal_kill)`, assert that the server's next send or receive fails with `{:error, :closed}` within 1,000 ms.
-- README: in "Grounding and limits", add both tests to **Tests**. Add a line
+  - After `Task.shutdown(task, :brutal_kill)`, assert within 1,000 ms that the server sees the close: a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}` (as `ai_text_anthropic_bound_test.exs` already accepts).
+- README: in "Grounding and limits", add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): one deadline test uses a loopback socket; still no live call. Add a line
   naming the bound: the interface's `total_timeout_ms` ends each call;
   `receive_timeout_ms` is the per-wait inactivity bound that Req applies.
 - `## Changes` entry, **non-breaking** (no behavior of this Piece changes).

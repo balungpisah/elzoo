@@ -43,7 +43,7 @@ separate total bound beside the inactivity bound, with the vocabulary of
   process (`Task.async/1`). The wait is `Task.yield(task, c.total_timeout_ms)
   || Task.shutdown(task, :brutal_kill)`. Inside that process the call is
   wrapped so that it never exits abnormally: a raise, throw or exit gives the
-  result that the existing `rescue` and `catch` give today. On an overrun:
+  result that the existing `rescue` and `catch` give today. An `{:exit, _}` before the bound (a process linked to the call crashed) gives the same result: `adapter_error` for submit and cancel, `{:error, :provider_error}` for `status/2` and `results/4`. On an overrun (`nil` from `Task.shutdown/2` after the yield ran out):
   - submit is the tag `:timeout` → `{:unknown, :timeout, %{orphans: []}}`;
   - cancel is `:timeout` → `{:unknown, :timeout}`;
   - `status/2` returns `{:error, :timeout}`;
@@ -54,8 +54,7 @@ separate total bound beside the inactivity bound, with the vocabulary of
   new reason or tag is needed.
 - The reads run in the host's own process. That process may trap exits, so a
   read leaves no message in the caller's mailbox: no reply, no `:DOWN`, no
-  `{:EXIT, pid, _}`. `Task.shutdown/2` unlinks before it kills. On a normal
-  reply, unlink the task and flush a pending `{:EXIT, pid, _}`. The same rule
+  `{:EXIT, pid, _}`. `Task.shutdown/2` unlinks before it kills. Whenever a read ends (a reply from the yield, a late reply returned by `Task.shutdown/2`, or the kill), unlink the task and flush any `{:EXIT, pid, _}`. The same rule
   holds in the send task.
 - `Elzoo.AiBatch.Provider` docs:
   - `submit/2`, `cancel/2`, `status/2` and `results/3` each run in a process
@@ -138,8 +137,7 @@ field has a default (ELZ-473).
   returns. The read returns `{:error, :timeout}` within 3,000 ms, and no tick
   arrives after it.
 - Clean mailbox. A caller that traps exits calls `status/2` and `results/4`,
-  once answered in 100 ms and once past the bound. Afterwards
-  `Process.info(self(), :messages)` holds no message from those calls.
+  once answered in 100 ms and once past the bound. Afterwards `Process.info(self(), :messages)` holds no reply, `:DOWN` or `{:EXIT, _, _}` message from those calls (the scripted provider's own `{:call, op, credential}` messages are expected).
 - Under the bound. A callback that answers after 1,500 ms with
   `total_timeout_ms` 2,000 gives its normal result for each operation.
 - Failures inside a callback. A raise, throw or exit gives today's results: the

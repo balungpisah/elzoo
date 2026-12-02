@@ -89,7 +89,22 @@ Files changed in `state/memory-record`: `lib/elzoo/memory_record.ex`,
 `lib/elzoo/memory_record/migration.ex`, `test/elzoo/memory_record_test.exs`,
 `test/support/memory_record_test_helper.exs`, `README.md`, `piece.json`.
 
-Paths: `pieces/state/memory-record/**`, its `entries` row in
+Shared paths (root test of the composed memory path, which installs this
+Piece's migration and writes through it as the application role with
+exactly the README grants; it is not in `@piece_root_tests`, so only the full
+check runs it):
+
+- `test/support/wave7_remember_and_know_helper.exs`: grant
+  `SELECT, INSERT, DELETE ON <p>.elzoo_memory_current` next to the two
+  memory-record grants (lines 572-573 on main) and add
+  `elzoo_memory_current` to the tables that `TenantIsolation.verify/3`
+  checks as `elzoo_app` (line 541).
+- `test/wave7_remember_and_know_test.exs`: add
+  `"#{p}.elzoo_memory_current" => "DELETE,INSERT,SELECT"` to the expected
+  grants of the setup test (lines 177-178). Nothing else in the root test
+  changes.
+
+Paths: `pieces/state/memory-record/**`, the two shared test files above, its `entries` row in
 `docs/plans/release-plan.json` (`manifest_sha256` and `note` equal to
 `contract`; primary `job` kept), and the generated index files (`LEDGER.md`,
 `docs/plans/views.md`, `docs/plans/dependencies.mmd`). New external
@@ -146,10 +161,16 @@ dependencies: none.
   without `NO FORCE` (the backfill finds no rows; the upgrade case fails).
 - Concurrency cases pass one `mix test <file> --repeat-until-failure 100`
   launch.
-- Run `mix test pieces/state/memory-record/test` against PostgreSQL 19, `mix
-  check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`;
-  report the commands and exit codes (or the exact local-service limitation
-  per `AGENTS.md`). Durable-state, row-security and concurrency Piece: local
-  small gate, full independent review, green exact-head hosted `check-piece`
-  and the automated review pass (or its authorized replacement) before the
-  merge queue.
+- `test/wave7_remember_and_know_test.exs` passes with the two shared-path
+  changes: the setup test's grant map holds the new table, and every write,
+  recall, forget and erasure in it runs as `elzoo_app`.
+- Run `mix test pieces/state/memory-record/test` and `mix test
+  test/wave7_remember_and_know_test.exs` against PostgreSQL 19, then the
+  shared-path gate `mix check --affected origin/main` (it selects the full
+  check; take the one database-server slot) and `git diff --check`; report
+  the commands and exit codes (or the exact local-service limitation per
+  `AGENTS.md`). The change touches a root test path, so the hosted check is
+  the full check, not `check-piece`. Durable-state, row-security and
+  concurrency Piece: full independent review, green exact-head hosted full
+  check and the automated review pass (or its authorized replacement) before
+  the merge queue.

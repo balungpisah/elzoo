@@ -47,6 +47,14 @@ instead of cancelling the work:
    and the task's own outcome settles it, through the existing delivery path
    (`accept_local_work_input/3`, including the keep-until-recovery-finishes
    rule of `pending_local`).
+   The engine drops a key from `s.work` when its slot settles, by any path
+   (the task's outcome, a cancel, an expiry pass, an Attempt change or the
+   end of the Run), so `s.work` names only tasks of slots that are still
+   `:running`. A held task whose single AsyncWork offer is lost (a `wrap`
+   failure, an absent owner, or a delivery that raises and is dropped by the
+   rescue of `handle_info({:durable_unit_input, ...})`, about lines
+   2112-2131) leaves its slot `:running` until its slot deadline, at a
+   replacement Unit as without one; the README states this limit.
 3. An outcome kept in `pending_local` when a further replacement happens is
    kept, and is committed by its actual outcome once that recovery finishes,
    not lost and not settled `local_restart`.
@@ -71,7 +79,8 @@ pattern that retries.
    1-3 (among them the paragraph on losses an outcome the engine gives
    itself, the "Observed" sentence after it, the recovery-order text, the
    unfinished-replacement-recovery text and the descriptions of the tests
-   changed below); a `## Changes` entry.
+   changed below); the lost-offer limit of item 2 in Limits; a `## Changes`
+   entry.
 6. `piece.json`: `contract`, `limits` and `grounding` for the same rule and
    the new tests.
 7. `## Changes` entry, **breaking** (an output changes): a replacement Unit
@@ -104,11 +113,25 @@ pattern that retries.
      unfinished (the existing read-fault Store), then a second Unit stop
      before that recovery finishes: the outcome is committed by its actual
      outcome once recovery finishes.
+   - a held task whose outcome was settled (completed), then a replacement
+     Unit: its key is no longer in `s.work` (read with `:sys.get_state/1`,
+     test-only access).
 9. Existing tests that assert a `local_restart` at a replacement Unit for a
    task that the same engine process started change to the new rule; each
    keeps its other assertions (recovery order, no halt, uncommitted input,
    no repeated recovery record), using another recovery record as the order
-   marker where the `local_restart` record served as one. Found on `main`:
+   marker where the `local_restart` record served as one. The rule decides
+   which tests change: a test changes when the same engine process started a
+   `local_work` task, its Unit was then replaced while that slot was
+   `:running`, and the test asserts `local_restart` (or `failed`) for that
+   slot. The pull request lists every test it changed and why. Found on
+   `main` (not a closed list; the implementer checks every test that calls
+   `DynamicUnits.stop/2` while a local task runs):
+   - `run_engine_test.exs`, "targeted cancel closes before controller
+     cancellation; Unit replacement records loss before queued result" (the
+     `:replace` branch: the slot stays `:running` after the wake and settles
+     by the task's own outcome once `:finish` is sent; the `:cancel` branch is
+     unchanged);
    - `run_engine_v2_source_test.exs`, "fresh outside events recover a
      replacement Unit before admission" (its expected map has
      `local_restart_record?: true` with `local_task_alive?: true`: the orphan
@@ -139,16 +162,18 @@ beyond those. New external dependencies: none.
   AsyncWork at `max_concurrency: 1`.
 - The changed tests of item 9 pass and assert the new rule; no assertion of
   theirs other than the `local_restart` one is removed.
-- Every other run-engine test passes unchanged, and the tests of the ready
-  Pieces that depend on `assembly/run-engine` (among them
-  `assembly/run-host`, `runtime/recipe-test`, `workflow/eval`) pass in the
-  small gate.
+- Every run-engine test that does not meet the condition of item 9 passes
+  unchanged, and the tests of the ready Pieces that depend on
+  `assembly/run-engine` (`assembly/run-host`, `delivery/room`,
+  `runtime/recipe-test`, and their dependents such as `workflow/eval`) pass
+  in the small gate.
 - `rg 'work: %\{\}' pieces/assembly/run-engine/lib` finds the engine's
   initial state and its fence path only, not `checked_unit/1`.
 - Negative controls, recorded and reverted: (a) reset `work` in
   `checked_unit/1` again: the first new test fails (a `local_restart` record,
   then a `local_unavailable` at the second dispatch); (b) reset
-  `pending_local` there again: the third new test fails.
+  `pending_local` there again: the third new test fails; (c) stop dropping
+  the key at settlement: the fourth new test fails.
 - `README.md`, `piece.json` and the index rows are updated and consistent;
   no README sentence still says that a replacement Unit records
   `local_restart` for work the engine holds.

@@ -1,4 +1,4 @@
-# ELZ-461 — integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`
+# ELZ-461 — integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export` and the package Jason
 
 - Dependencies: none
 
@@ -11,14 +11,14 @@ lists, `test/elzoo/observability_copy_test.exs`. No library, Cure, example, READ
 Contract or index change. It is published as an ordinary task for a
 claimed worker, not through the coordinator one-PR path.
 
-The copy test does its work only when `Code.ensure_loaded?(Elzoo.Registry)` is true (line 7), that is in the repository. Inside that branch it calls the root harness modules `Elzoo.Registry` and `Elzoo.Export`, which are never copied. ELZ-463 makes compile warnings fatal in the
+The copy test does its work only when `Code.ensure_loaded?(Elzoo.Registry)` is true (line 7), that is in the repository. Inside that branch it calls the root harness modules `Elzoo.Registry` and `Elzoo.Export`, which are never copied, and `Jason.decode!/1` (line 26), although Jason is no provider of this Piece's closure (providers `prometheus`, `ddskerl`, `telemetry`, `elixir`, `otp`; dependency `runtime/telemetry`, providers `telemetry`, `elixir`, `otp`). ELZ-463 makes compile warnings fatal in the
 copied consumer, and Elixir 1.20 warns on every remote call to a module that
 is not available, also behind `Code.ensure_loaded?` and also through a
 variable bound to the module (`old = Elzoo.X; old.f()`). So this file would
-stop every consumer whose closure holds `integration/observability` but not the root harness modules `Elzoo.Registry` and `Elzoo.Export`.
+stop every consumer whose closure holds `integration/observability` (none of them holds the root harness modules or Jason).
 
 1. Make each guarded call to the root harness modules `Elzoo.Registry` and `Elzoo.Export` a call through `apply/3` with the same
-   module, function and arguments: `Elzoo.Registry.load!()` (line 25), `Elzoo.Export.plan!/3` (line 34) and `Elzoo.Export.write!/1` (line 35); `Code.ensure_loaded?(Elzoo.Application)` at line 77 is no call and stays. Keep each
+   module, function and arguments: `Elzoo.Registry.load!()` (line 25), `Elzoo.Export.plan!/3` (line 34) and `Elzoo.Export.write!/1` (line 35); `Code.ensure_loaded?(Elzoo.Application)` at line 77 is no call and stays. Replace `Jason.decode!()` at line 26 with OTP's `:json.decode/1` (OTP 27 and later, part of `stdlib`, so no declaration is needed), which gives the same map for `piece.json`. Keep each
    `Code.ensure_loaded?` guard and the branch it selects exactly as now; no
    assertion, value or test name changes.
 2. Add one comment above the first changed call: the module is optional in a
@@ -33,7 +33,8 @@ Paths: `pieces/integration/observability/test/elzoo/observability_copy_test.exs`
 - `mix test pieces/integration/observability/test` passes with the same tests at the root, where
   the guarded branch runs.
 - `rg -n 'Elzoo\.(Registry|Export)\.' <the file>` prints nothing: no direct call to the optional
-  module is left. Record the output.
+  module is left, and `rg -n 'Jason\.' <the file>` prints nothing. Record
+  both outputs.
 - The compile in a copied consumer with fatal warnings is shown by
   ELZ-463, which depends on this task and runs the
   copied consumer of this Piece; this task makes no claim about it.

@@ -48,7 +48,7 @@ New external dependencies: none.
   equals the SHA-256 of the bytes of `piece.json` at the head.
 - `mix test pieces/domain/recipe-package/test` passes unchanged.
 - Piece task: run `mix check --piece "$(git merge-base origin/main HEAD)"`
-  and `git diff --check`; report the commands and exit codes. The Piece has no weight listed in `AGENTS.md` section 5 for this change, so the hosted `check-piece` may stand for the local small gate as that section allows.
+  and `git diff --check`; report the commands and exit codes. The Piece carries `AGENTS.md` section 5 weight (`decode/1` checks package declarations from outside the host), and section 5 judges the Piece, not the change, so it keeps the local small gate.
   Exact-head hosted `check-piece`, the review that `AGENTS.md` section 6
   requires (manifest and README only), and the automated review pass (or its
   authorized replacement) before the merge queue.

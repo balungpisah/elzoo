@@ -33,7 +33,7 @@ separate total bound beside the inactivity bound, with the vocabulary of
   Task.shutdown(task, :brutal_kill)`.
   - Inside that process the call is wrapped so that it never exits abnormally.
     A raise, throw or exit there becomes the existing `adapter_error`.
-  - An overrun is the existing tag `:timeout`: Contract outcome `{:unknown,
+  - An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`; an `{:exit, _}` before the bound (a process linked to the call crashed) is the existing `adapter_error`. `:timeout` is Contract outcome `{:unknown,
     :timeout}`, delivery result `timed_out / unknown / unclassified`. No new
     tag or Cure change is needed.
   - `decode/2` and the interface's checks run afterwards in the send task.
@@ -56,7 +56,7 @@ separate total bound beside the inactivity bound, with the vocabulary of
     3,000; `stopped == true`.
   - The stub meaning of `:stall` and the meaning of `exchange_stopped` are
     those of the text kit (ELZ-473), written out in
-    this kit's moduledoc. The kit keeps no stub server and no process.
+    this kit's moduledoc. `scenario/1`, `request/3`, `stub/2` and `items/2` also resolve the ids of `deadline_scenarios/0`; `scenarios/0` and `ids/0` stay unchanged. The kit keeps no stub server and no process.
 - README:
   - Call path: name both bounds.
   - Failure tags: an overrun is `timeout`.
@@ -87,8 +87,7 @@ separate total bound beside the inactivity bound, with the vocabulary of
 `receive_timeout_ms + 10,000` and its embed step deadline as
 `receive_timeout_ms + 30,000` (`knowledge_ingest.ex` `wait_ms/1` and
 `__deadlines__/1`). It already kills the send under its own supervisor when
-that wait ends. With the default `total_timeout_ms` that wait stays the shorter
-bound, and its README claims only its own wait.
+that wait ends. With the defaults (`receive_timeout_ms` 60,000, `total_timeout_ms` 600,000) that wait (70,000 ms) is the shorter bound. A host that sets `receive_timeout_ms` above 590,000 lets the interface's bound end the call first, with `{:unknown, :timeout}`; knowledge-ingest already records a missing delivery as unknown too, and its README claims only its own wait.
 
 Paths:
 
@@ -129,7 +128,7 @@ New external dependencies: none.
   send still running when the step's deadline kills the work is killed with
   it". The call process is now a linked child of the send task. Repeat those
   two tests in one launch with `--repeat-until-failure 50` against a disposable
-  PostgreSQL database, and record the result.
+  PostgreSQL database, and record the result. All 50 runs must pass. If any fails, stop and comment on the issue: the coordinator then publishes a `knowledge-ingest` test task (wait for the call process's `:DOWN` instead of `refute Process.alive?`), and this task depends on it.
 - Negative control (record it, then revert it): restore the direct
   `provider.call/2`. The stall case then fails.
 - Run:

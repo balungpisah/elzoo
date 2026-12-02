@@ -14,7 +14,8 @@ Change `pieces/runtime/durable-unit/**` under the existing Piece ID
 It starts its Writer with `checkpoint: %{fold_version: 1, decode: ...}`, which
 reaches `Elzoo.Checkpoint` only through the Writer's hidden `apply`.
 
-1. Read the model with `Writer.query(writer, & &1, timeout)` (the model only,
+1. Read the model with `Writer.query(writer, & &1)` (default 5,000 ms call
+   timeout, the one `Writer.snapshot/1` used; the model only,
    not the cursor or `seen`). An exit of that call keeps today's mapping
    (`{:indeterminate, :storage_unknown}` in `append/4`; recovery failure in
    `init/1`); `{:error, :query_failed}` cannot occur for the identity
@@ -23,7 +24,7 @@ reaches `Elzoo.Checkpoint` only through the Writer's hidden `apply`.
    &Checkpoint.recover/5, take: &Checkpoint.take/4}`.
 3. Tests stop calling `Writer.snapshot/1`
    (`test/elzoo/durable_unit_test.exs`, the snapshot-gap scenario): read the
-   cursor with `:sys.get_state/1` on the Writer, which is test-only access.
+   cursor with `:sys.get_state(writer).replay`, which is test-only access.
 4. `README.md` and `piece.json`: no Contract change (inputs, outputs, stored
    format and guarantees unchanged); record the internal change in the
    grounding text.
@@ -42,12 +43,13 @@ dependencies: none.
 - `rg 'Writer\.snapshot' pieces/runtime/durable-unit` finds nothing.
 - All existing durable-unit tests pass, including checkpoint, recovery,
   pruned-recovery and snapshot-gap scenarios.
-- A test shows that `checkpoint/1` and a restart recover through the supplied
-  `recover`/`take` functions (a counting Store sees the checkpoint read and a
-  tail read from the checkpoint sequence + 1).
-- Negative control, recorded and reverted: start the Writer without the
-  `recover:`/`take:` keys and replace them with functions that refuse; the
-  hook test fails.
+- A test asserts that the Unit's Writer was started with the hook:
+  `:sys.get_state(writer).checkpoint` holds `recover:
+  &Elzoo.Checkpoint.recover/5` and `take: &Elzoo.Checkpoint.take/4`.
+- Negative control, recorded and reverted: temporarily pass `recover: fn _,
+  _, _, _, _ -> {:error, :unavailable} end` in `durable_unit.ex`; the Unit's
+  start and restart fail with the recovery-failure reason
+  (`{:shutdown, :durable_unit_recovery_failed}`), so the scenarios fail.
 - Run `mix test pieces/runtime/durable-unit/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`; report the
   commands and exit codes. Durable-state Piece: local small gate, full

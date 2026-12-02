@@ -13463,7 +13463,7 @@
       ],
       "issue": 1130,
       "url": "https://github.com/balungpisah/elzoo/issues/1130",
-      "issue_body_sha256": "1ac16be905c7f2c2a52a62c9bb19f0de113e3b4ec1338fdae03ed0123f6a3d0a"
+      "issue_body_sha256": "60635b3d324d55ba805929d5feebf6ab8a41f7746017d17173a1d4870ddf16f2"
     },
     {
       "id": "ELZ-453",
@@ -13492,7 +13492,7 @@
       ],
       "issue": 1131,
       "url": "https://github.com/balungpisah/elzoo/issues/1131",
-      "issue_body_sha256": "fe3713d043b2f1c6980ebe90923f8d582ab32f3938fa40520cc76a5f188f3fc3"
+      "issue_body_sha256": "0d5b2d9cb077abb12c4ddba631a2e264abe88521d44553343791a83dde36047a"
     },
     {
       "id": "ELZ-454",
@@ -13521,7 +13521,7 @@
       ],
       "issue": 1132,
       "url": "https://github.com/balungpisah/elzoo/issues/1132",
-      "issue_body_sha256": "5b590e1a6cca358a8dae6ebdadf80983ef7c4fbe1e6e038dfe689472f4b4c54d"
+      "issue_body_sha256": "a311a13eb1b788c3f573cebb5a28efab0f81a8599eb7cb90faa81cc463548254"
     },
     {
       "id": "ELZ-455",
@@ -13551,7 +13551,7 @@
       ],
       "issue": 1134,
       "url": "https://github.com/balungpisah/elzoo/issues/1134",
-      "issue_body_sha256": "4495b00d75f2db3826f94f3317f8915ec1c8a57225d955c93b987698c43ae221"
+      "issue_body_sha256": "a045ed38532b1ec2cdcc5668403888137b14ad28dcf008db964385d337409609"
     },
     {
       "id": "ELZ-456",
@@ -13580,7 +13580,7 @@
       ],
       "issue": 1135,
       "url": "https://github.com/balungpisah/elzoo/issues/1135",
-      "issue_body_sha256": "3550311b083fa4b5a2c9663f230b339319d8c71e9762864d363a5b83f2f968d8"
+      "issue_body_sha256": "cd026abce7cb267058d9d0149d40366bd76d3f915e77bcc0c8005eb1a4cad7ff"
     },
     {
       "id": "ELZ-457",
@@ -13609,7 +13609,7 @@
       ],
       "issue": 1136,
       "url": "https://github.com/balungpisah/elzoo/issues/1136",
-      "issue_body_sha256": "4b45c5562099109a0c14464bdc7344740e0fd2c1d60d6e35bda8e1dc6160f8d5"
+      "issue_body_sha256": "2fc318d2c377dff491637a808d6d5e73a56955a48e052a0d17dc72b8d794516b"
     },
     {
       "id": "ELZ-458",
@@ -13696,7 +13696,7 @@
     },
     {
       "id": "ELZ-461",
-      "title": "ELZ-461 \u2014 integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`",
+      "title": "ELZ-461 \u2014 integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export` and the package Jason",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -13719,7 +13719,7 @@
       ],
       "issue": 1140,
       "url": "https://github.com/balungpisah/elzoo/issues/1140",
-      "issue_body_sha256": "dfadd6050c140d9ff64c861e2b136903e728343df9e00dc57fb63fea2f6805fb"
+      "issue_body_sha256": "1f76d9a8d7ebdeec21dfb2bb12d14a75541981b2a7c16610b93f037a15bfac7c"
     },
     {
       "id": "ELZ-462",
@@ -13772,7 +13772,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "be3c031ebd93bbd3b2bc1a469083ed8a85ba6075e984e193897d776a89b86561"
+      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
     },
     {
       "id": "ELZ-464",
@@ -13799,7 +13799,7 @@
       ],
       "issue": 1143,
       "url": "https://github.com/balungpisah/elzoo/issues/1143",
-      "issue_body_sha256": "7a2d7c9568ce163119ce3e7b1c7fa1d5081c1ce2f6d47c678678b083a9afd047"
+      "issue_body_sha256": "08e67dd80aeb6ecbc8fe8d67af8c9962543bbb07bf4ae0c2474e430c1830fd63"
     },
     {
       "id": "ELZ-465",
@@ -13853,7 +13853,7 @@
       ],
       "issue": 1145,
       "url": "https://github.com/balungpisah/elzoo/issues/1145",
-      "issue_body_sha256": "8f72b522b6b357ae12b09292e5236ab1d2b6d5d8b7459f0c61e9d646d7c3d39e"
+      "issue_body_sha256": "24a9e24b6579b2b063da3a271fdfcbc08cc90b86c0129a9b1ea3a3ebfaf068c1"
     },
     {
       "id": "ELZ-467",
@@ -13936,7 +13936,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "eb8692de32e9326e8061a48e86f269a4f2927d5139ab06ef9db4689becbbe66a"
+      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
     },
     {
       "id": "ELZ-470",
@@ -13965,7 +13965,7 @@
       ],
       "issue": 1149,
       "url": "https://github.com/balungpisah/elzoo/issues/1149",
-      "issue_body_sha256": "cf59e6745b41d61915cce7ea1f31cf8a9f2b9001f62cc806845bc5f5ddde75cb"
+      "issue_body_sha256": "3af43e70b3f6fe1511af9a319a19ea3a41c9e30fdb207864a2713ace8a530343"
     },
     {
       "id": "ELZ-471",
@@ -13995,7 +13995,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "630e29fd7a8904fd471e98d92abb91db1259dea1e76f94159f290416f1370459"
+      "issue_body_sha256": "6f964e5da9a2d0232e197941bc92e31efb8c3e51491bf1975cf60fe880914ba3"
     },
     {
       "id": "ELZ-472",
@@ -14005,7 +14005,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-442",
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-492"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14025,7 +14026,7 @@
       ],
       "issue": 1151,
       "url": "https://github.com/balungpisah/elzoo/issues/1151",
-      "issue_body_sha256": "a2a825238ff7256a913ab431137cbf68200a684a91c657867241cdfd961316d8"
+      "issue_body_sha256": "9eb66b6f2ceb8b24f9778d759c60e1e0c823c3066b3ed5b6ed9968ce467a67ad"
     },
     {
       "id": "ELZ-473",
@@ -14054,7 +14055,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "3cd250ff77ab8220622e7dde334760ab0472d181502091ce7194cc2756445a0c"
+      "issue_body_sha256": "8bf07e2e88592d01fce4bd5529b862bb814e060a6a3a1e73ba99f24d801cb1d5"
     },
     {
       "id": "ELZ-474",
@@ -14083,7 +14084,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "2b4f11f48af5a94aa8295134417b5dd3163695f0958c5ae824efcb2aa9a5f59c"
+      "issue_body_sha256": "2b346421b9fb5f1b6d2ac9afcb7a789a80918268aa29bda00185b5ffda6aa834"
     },
     {
       "id": "ELZ-475",
@@ -14112,7 +14113,7 @@
       ],
       "issue": 1154,
       "url": "https://github.com/balungpisah/elzoo/issues/1154",
-      "issue_body_sha256": "bcb540f54774cff15cbda59afe397623d8a71bfbedd6e501b9f6f1681761cf8a"
+      "issue_body_sha256": "e45a7e873e746dbfcd4accc3a6b6758fcd0f77eb9399c8b04e39dde183fb077c"
     },
     {
       "id": "ELZ-476",
@@ -14141,7 +14142,7 @@
       ],
       "issue": 1155,
       "url": "https://github.com/balungpisah/elzoo/issues/1155",
-      "issue_body_sha256": "08495268e21658f4e53099fa17c70778121d826af4b9aa11fb60aa79c22a0a01"
+      "issue_body_sha256": "dd2c96c8b10d2d5304f86fe1b3f4d3a6543bf1e19793e5928c91061903e62a35"
     },
     {
       "id": "ELZ-477",
@@ -14170,7 +14171,7 @@
       ],
       "issue": 1156,
       "url": "https://github.com/balungpisah/elzoo/issues/1156",
-      "issue_body_sha256": "403131d0cda4af261bfb77f4dab62f4cc43e562500862a82f521261e00872996"
+      "issue_body_sha256": "7c31eb962eec366d0abed89c54dfb6522f2f1c18aa2042004c82e0bd0ad3ea37"
     },
     {
       "id": "ELZ-478",
@@ -14197,7 +14198,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "b3558b5d6f1369459c622187d669e7f246895760deaabab1b88c0e1c00a98a9a"
+      "issue_body_sha256": "79b3166494eb1b395a4e1cf58903615a6faac9cf795b10f060b1a7630108ea8a"
     },
     {
       "id": "ELZ-479",
@@ -14226,7 +14227,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "8b2ee7eaa170f3087d13ae0a96f4c03fff454b286fb0d97e29ec10a9226b46c4"
+      "issue_body_sha256": "e3f79b5854f2aab0a5886c6710212c88c79ded485932d1aff5f0f9d03b3d6ffe"
     },
     {
       "id": "ELZ-480",
@@ -14253,7 +14254,7 @@
       ],
       "issue": 1159,
       "url": "https://github.com/balungpisah/elzoo/issues/1159",
-      "issue_body_sha256": "b0645f7b36e0fcfb6ead15f2b955962af4b71a1c53d5c47109e5eee76e7d798e"
+      "issue_body_sha256": "b2873901725d2821e86f57cdf6d77ddcaee7647d69a13540bdbc88366af4f578"
     },
     {
       "id": "ELZ-481",
@@ -14309,7 +14310,7 @@
       ],
       "issue": 1161,
       "url": "https://github.com/balungpisah/elzoo/issues/1161",
-      "issue_body_sha256": "7b44606c43237aeb3d567bff08606717fa0f3e11d9a1c7e82674271297327c0b"
+      "issue_body_sha256": "8edf868b5d7b0e28e6cf193e02ba804edaa94d7d1454d2b2610526d2cfded3d9"
     },
     {
       "id": "ELZ-483",
@@ -14336,7 +14337,7 @@
       ],
       "issue": 1162,
       "url": "https://github.com/balungpisah/elzoo/issues/1162",
-      "issue_body_sha256": "4bed44fc3b7ebce551840287c7e131a99ccfee793db0c0c44bb83dea50b14d3d"
+      "issue_body_sha256": "5199c949316ab27191ebbfad5ed5f21205bc013630d28132a016ad3734da736f"
     },
     {
       "id": "ELZ-484",
@@ -14345,7 +14346,8 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-207"
+        "ELZ-207",
+        "ELZ-494"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14365,7 +14367,7 @@
       ],
       "issue": 1163,
       "url": "https://github.com/balungpisah/elzoo/issues/1163",
-      "issue_body_sha256": "b28e9e2c4d368e4ea4226c82856005cf2d47d466ed39921fda1ce76f8954fd0c"
+      "issue_body_sha256": "f7d92b584bfb75119495b8e0f3cc8d9562bab95eae17728006ace445c0fb7dda"
     },
     {
       "id": "ELZ-485",
@@ -14392,7 +14394,7 @@
       ],
       "issue": 1164,
       "url": "https://github.com/balungpisah/elzoo/issues/1164",
-      "issue_body_sha256": "4b522173e0fc79077eaeeab1674b839311d6ceb5e82fa1fb31395df1f72063e1"
+      "issue_body_sha256": "daa36f67e8a8ccf4458fbe793d1cb54f41ddb3b02b247df1ce3fe565e7ee6cf1"
     },
     {
       "id": "ELZ-486",
@@ -14419,7 +14421,7 @@
       ],
       "issue": 1165,
       "url": "https://github.com/balungpisah/elzoo/issues/1165",
-      "issue_body_sha256": "6f1874f27ab3ea241955b697855329c58aacf5d480872d268c49d6afd220c026"
+      "issue_body_sha256": "533c395173c29884e3c38550f0c2744d4559d36954df630bdd5397e2567a551a"
     },
     {
       "id": "ELZ-487",
@@ -14446,7 +14448,7 @@
       ],
       "issue": 1166,
       "url": "https://github.com/balungpisah/elzoo/issues/1166",
-      "issue_body_sha256": "e2696f25e8b4c8c0a91a915614f9df9e7dc54a42485ec69aed62723826974f5c"
+      "issue_body_sha256": "21e7ac309225f660a95bc4b708f873311405896fee8dbeae7cc3d73cc730b0de"
     },
     {
       "id": "ELZ-488",
@@ -14475,7 +14477,7 @@
       ],
       "issue": 1167,
       "url": "https://github.com/balungpisah/elzoo/issues/1167",
-      "issue_body_sha256": "1b56cd91852ec47e2118258ba81bd7fa356754e9f67251428e556eb24099ae05"
+      "issue_body_sha256": "c7f986ac794166d343b5f5d0ffa673a0ae6973b3f23bbfce490f103000626efa"
     },
     {
       "id": "ELZ-489",
@@ -14558,7 +14560,94 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "434bab2438e6c5e8a65c2047335b27f2fe5a7bd9e8d281263049978ce9ec4dc5"
+      "issue_body_sha256": "7b92b0b423a3340e1debfa0ec85fc0157e5c2acfbd5902ca20ecc9a59077aa8e"
+    },
+    {
+      "id": "ELZ-492",
+      "title": "ELZ-492 \u2014 integration/ai-text-google: G3 accepts either refusal of an in-place reference cycle",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-416"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-492-ai-text-google-cycle-refusal-test.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-google",
+          "role": "G3 test accepts either refusal of an in-place $ref cycle so it holds before and after ELZ-472; provider cycle check kept covered by a property-cycle case (#1113 prerequisite)."
+        }
+      ],
+      "acceptance": "G3 passes on main (unsupported_feature) and with ELZ-472's Schema applied locally (invalid_request); the new property-cycle case stays unsupported_feature in both; Piece gate, light independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1172,
+      "url": "https://github.com/balungpisah/elzoo/issues/1172",
+      "issue_body_sha256": "c3fed8846d95a62b5104b66fa1986247b91cb4196b6a09a382f0f136e9bec7ef"
+    },
+    {
+      "id": "ELZ-493",
+      "title": "ELZ-493 \u2014 workflow/tool-registry: check untrusted MCP descriptor schemas with the bounded checker",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-493-tool-registry-untrusted-schema.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/tool-registry",
+          "role": "Untrusted MCP descriptor schemas built and checked with the bounded checker of core/payload-schema (#1113 part)."
+        }
+      ],
+      "acceptance": "Cyclic descriptor schemas give invalid_descriptor under a deadline; recursive property schemas accepted; fan-out check returns budget_exceeded within bound; dependent workflow Piece tests pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1173,
+      "url": "https://github.com/balungpisah/elzoo/issues/1173",
+      "issue_body_sha256": "334c924b07442d49a6fda36c1bb580cdfe444bc3f24fc592d48f52f4905ec35a"
+    },
+    {
+      "id": "ELZ-494",
+      "title": "ELZ-494 \u2014 assembly/run-engine: a cleanup descriptor read while its resource is closed is consumed, not a halt",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-482"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-494-run-engine-closed-cleanup.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "A cleanup descriptor read while its resource is already closed is consumed instead of halting the Run (prerequisite of ELZ-484, #1116)."
+        }
+      ],
+      "acceptance": "closed_cleanup_is_consumed (no halt, no dispatch, cursor passes, nothing consumed twice on restart) and closing_cleanup_unchanged; existing tests pass; negative control, Piece gate, independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1174,
+      "url": "https://github.com/balungpisah/elzoo/issues/1174",
+      "issue_body_sha256": "f0ab8d7e4e98f07a2034bbcde4d132833184afc2df285522372d04c26955d887"
     }
   ],
   "entries": [

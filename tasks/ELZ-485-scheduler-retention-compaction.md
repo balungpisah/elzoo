@@ -17,8 +17,9 @@ limit "Streams are bounded only by consumer retention" and the assumption
 checkpoint of the stream exists at or above `through`
 (`state/event-log` `memory.ex` `execute(:retain, ...)`;
 `integration/sql` `postgres.ex` has the same anchor rule), and a consumer
-gets one from `Elzoo.Checkpoint.take/4` over a Writer, because the scheduler
-kinds are `:non_state_bearing`. After such a retention a paused schedule reads
+gets one from `Elzoo.Checkpoint.take/4` (with a Writer pid, or with the tuple
+form `{store, replay_state, limits}` over a replay of the visible rows),
+because the scheduler kinds are `:non_state_bearing`. After such a retention a paused schedule reads
 as active, a schedule pruned through its last record vanishes from `get`,
 `status`, `list`, `tick` and `reap`, and a schedule with an admitted
 occurrence makes `tick/2` raise `BadMapError` (`acc.definition.dispatch` on
@@ -66,18 +67,25 @@ The fix makes the scheduler the owner of its retention:
      checkpoint is ignored on an unpruned stream (full replay from 1) and
      makes a pruned stream `:unreadable`. Without a checkpoint, an unpruned
      stream projects exactly as today.
-   - A checkpoint of another version (for example the consumer's own Writer
-     checkpoint) is never used as a seed.
+   - A checkpoint of another version (for example a consumer's own checkpoint
+     of the stream) is never used as a seed.
 
 3. **Retention is a scheduler operation (structural).**
    - New `Elzoo.Scheduler.compact(scheduler, schedule_id)` and
      `Elzoo.Scheduler.compact_index(scheduler)`: load the projection at head
      revision `R`, write the scheduler checkpoint at `R`, read it back and
      verify that it decodes to the same projection, and only then call the
-     Store's `retain(stream, low_water, R, nonce)`. Returns
-     `{:ok, %{stream: stream, retained_through: R, revision: R}}`; nothing to retain
-     (`R == low_water`) is `{:ok, ...}` with no write. A Store conflict is
-     `:contended`; a Store refusal is `{:error, {:invalid, reason}}`
+     Store's `retain(stream, low_water, R, nonce)`. When `put_checkpoint`
+     reports a conflict at `R` (a scheduler checkpoint already exists there,
+     for example after a crash between an earlier compaction's checkpoint
+     write and its `retain`), read the existing checkpoint at `R`; if it is a
+     usable seed (the checks of item 2) continue with `retain`, otherwise
+     return `:watermark_invalid`. Compaction never stays stuck on its own
+     earlier checkpoint. Returns
+     `{:ok, %{stream: stream, retained_through: R, revision: R}}`; nothing to
+     retain (`R == low_water`) is `{:ok, ...}` with no write. A `retain`
+     conflict (another retention moved `low_water`) is `:contended`; a Store
+     refusal is `{:error, {:invalid, reason}}`
      (for example `:checkpoint_too_large`); unavailability is
      `:store_unavailable`. A deleted schedule refuses `:not_found` (its
      repeatable delete still needs every occurrence).
@@ -86,8 +94,10 @@ The fix makes the scheduler the owner of its retention:
      `completed`, `discarded` or `cancelled`; expired after the same
      best-effort `Elzoo.Jobs.cancel/3` that each reap repeats returns
      `{:ok, _}`; replaced or redefined with a recorded job id whose
-     `Elzoo.Jobs.state_by_id/2` is `completed`, `discarded` or `cancelled`,
-     or reports the job row absent (`{:ok, :absent}`).
+     `Elzoo.Jobs.state_by_id/2` returns `{:ok, {id, state}}` with `state` one
+     of the strings `"completed"`, `"discarded"` or `"cancelled"`, or reports
+     the job row absent with `{:ok, :absent}` (`integration/jobs`
+     `lib/elzoo/jobs.ex:80-86`).
      Every other terminal occurrence is kept. This bounds the history that
      reap's cancellation retry and replay walk.
    - Terminal occurrences stay sticky after compaction: in a projection
@@ -97,13 +107,14 @@ The fix makes the scheduler the owner of its retention:
      with a slot at or below the snapshot's `last_recorded` is ignored.
 
 4. **Contract and documents.**
-   - `piece.json` `contract`, `limits` and the assumption replace "bounded
-     only by consumer retention" / "bounds retention" with: streams are
+   - `piece.json` `limits` and the assumption replace "bounded only by
+     consumer retention" / "bounds retention" (the only places these phrases
+     appear) with the text below, and `contract` adds `compact/2`,
+     `compact_index/1` and the fail-closed rule: streams are
      bounded by `compact/2` and `compact_index/1`; the consumer never retains
      a `scheduler` stream through the Store directly; such a retention, or any
      pruned stream without a usable scheduler checkpoint, fails closed as
-     `:watermark_invalid` and the schedule must be defined again (data below
-     `low_water` cannot be recovered). Add the `state/checkpoint` dependency,
+     `:watermark_invalid` (data below `low_water` cannot be recovered). Add the `state/checkpoint` dependency,
      the new grounding and the `refused: :exception` / `list/2` error entries.
    - `README.md`: the same text, and a new `## Changes` section with an
      entry for this task: what changes for a copy (a pruned stream now
@@ -111,9 +122,13 @@ The fix makes the scheduler the owner of its retention:
      `list/2` reports unreadable schedules; new `compact/2`,
      `compact_index/1`, `checkpoint_version/0`; new dependency
      `state/checkpoint`) and how to move (replace direct Store retention of
-     `scheduler` streams with `compact/2` and `compact_index/1`; a stream
-     already pruned that way must be redefined with `put_schedule/2` after
-     the stale stream is handled by the consumer). No stored record format
+     `scheduler` streams with `compact/2` and `compact_index/1`). Data below
+     `low_water` cannot be recovered. A schedule whose stream was pruned that
+     way must be defined again under a new `schedule_id`; the old id keeps
+     failing closed (`put_schedule/2` on it returns `:watermark_invalid`, and
+     the Store has no call to delete a stream). A pruned index stream cannot
+     be repaired in place: the consumer moves the scheduler to a new Store
+     namespace. No stored record format
      changes: existing streams without a checkpoint keep projecting by full
      replay, so no migration step is needed for them.
 
@@ -128,8 +143,10 @@ on it for correctness. New external dependencies: none.
 ## Acceptance
 
 - Regression, case A (issue #1124): `put_schedule("digest")`, `pause`,
-  `put_schedule` generation 2, a consumer Writer checkpoint through
-  `Elzoo.Checkpoint.take/4` and a Store `retain` through 3: `status/2` returns
+  `put_schedule` generation 2, a consumer-side checkpoint built with the
+  tuple form `Elzoo.Checkpoint.take({store, replay, limits}, stream, 1,
+  encode)` over `Elzoo.DurableLog.replay/3` of the visible rows with the
+  consumer fold (not with a Writer pid), and a Store `retain` through 3: `status/2` returns
   `{:error, :watermark_invalid}`, never `state: :active`. The test fails on
   the base commit.
 - Regression, case B: the same retention through the stream tail: `get/2`
@@ -152,6 +169,11 @@ on it for correctness. New external dependencies: none.
 - Fail-closed seeding: a damaged scheduler checkpoint on a pruned stream is
   `:watermark_invalid`; on an unpruned stream it is ignored and the full
   replay result is returned; a foreign-version checkpoint is never a seed.
+- Crash resume: a compaction whose `retain` fails after its checkpoint was
+  written leaves `low_water` unchanged; the next `compact/2` at the same
+  revision `R` meets the `put_checkpoint` conflict, verifies the existing
+  checkpoint and retains through `R` (not `:contended`); the same for
+  `compact_index/1`.
 - Compaction races: a concurrent append between checkpoint and retain keeps
   the new record and the projection; a concurrent retention conflict is
   `:contended`; an oversize snapshot is `{:error, {:invalid,
@@ -159,11 +181,14 @@ on it for correctness. New external dependencies: none.
 - PostgreSQL with real Oban: compaction drops a completed occurrence, keeps
   an in-flight one, and keeps an expired one whose cancellation fails; tick
   and reap after compaction match the uncompacted behaviour; consumer
-  retention without a scheduler checkpoint fails closed on PostgreSQL too.
-- Negative controls, recorded and reverted: restore the pruned-prefix skip
-  (cases A–C fail); seed from a checkpoint of any version (foreign-seed case
-  fails); drop all terminal occurrences without the cancellation/state check
-  (the PostgreSQL keep case fails).
+  retention without a scheduler checkpoint (the same tuple-form consumer
+  checkpoint) fails closed on PostgreSQL too.
+- Negative controls, recorded and reverted: the base commit's `lib/`
+  (cases A–C fail); restore the pruned-prefix skip and the default start of
+  an unseeded pruned stream (case A fails); remove the stickiness rule for
+  ids the seed does not hold (the stale-record case fails); drop expired
+  occurrences without a successful cancellation (the PostgreSQL keep case
+  fails).
 - `README.md` (with `## Changes`), `piece.json` and the index files are
   updated and consistent.
 - Run `mix test pieces/state/scheduler/test`, `mix check --piece

@@ -44,9 +44,12 @@ dependencies: none.
 
 ## Acceptance
 
-- `recover/5` over 3,001 rows with a checkpoint at 1,000 returns the same
-  replay as before (existing tests unchanged), and a tail of 5,000 rows is
-  read in 5 pages of 1,000 (counted through a counting Store).
+- A new test: with a checkpoint at 1,000 and 5,000 more rows, the Writer's
+  recovery through `recover/5` equals a full `DurableLog.replay/3` of the
+  6,000 rows (model and cursor), and the tail is read in five full pages of
+  1,000 and one empty terminating read (6 `read` calls, from 1,001 to 6,001,
+  counted through a counting Store), each row once. Existing tests pass
+  unchanged.
 - The hook scenario of item 2 passes. Negative control, recorded and
   reverted: in the test, supply a `recover` function that returns
   `{:error, :unavailable}`; the Writer refuses to start, which shows that the

@@ -12,15 +12,26 @@ their behaviour. This gives `assembly/durable-job` a uniqueness check whose
 cost does not grow with the number of keys in a stream, and a Writer that
 does not replay a stream whose fold state it does not need.
 
-1. **Lookup key on a record.** `Elzoo.DurableLog.Record` gains the field
-   `lookup_key` (default `nil`). A key is a binary of 1..512 bytes, valid
+1. **Lookup key on a record.** A keyed record carries the map entry
+   `:lookup_key`; it is **not** a new field of the `Elzoo.DurableLog.Record`
+   struct, whose fields stay as they are (adding a struct field changes every
+   Record term: persisted Record terms such as the frozen rows of
+   `assembly/run-engine` stop comparing equal, and `assembly/checked-command`,
+   which checks the exact keys of `Map.from_struct/1` of a row, refuses every
+   request). An unkeyed record is exactly the struct it is today. A key is a
+   binary of 1..512 bytes, valid
    UTF-8, without NUL. It is **not** part of `canonical_bytes/1` or
    `digest/1`: digests of every existing and new record are unchanged, so a
    Store can add keys to existing rows by a migration. `Writer.append/4`
    accepts `{kind, version, payload, lookup_key}` beside
    `{kind, version, payload}`; `preflight/3` refuses an invalid key, or two
    records of one batch with the same key, with
-   `{:rejected, :invalid_lookup_key}`.
+   `{:rejected, :invalid_lookup_key}`. New `Elzoo.DurableLog.record_tuple/1`
+   gives a record's preflight tuple with its key when set; the Memory append
+   (today it reduces records to 3-tuples, `memory.ex` `append_preflight/5` and
+   `execute(:append, ...)`) uses it, so a duplicate key within one batch is
+   `{:rejected, :invalid_lookup_key}` also when the Store is called directly.
+   Across batches the reason is `{:rejected, :duplicate_lookup_key}` (item 2).
 2. **Store operation `lookup(store, stream, key)`**, an optional callback of
    `Elzoo.DurableLog.Store`: `{:ok, row}` for the committed record of
    `stream` with that key (at or below the head revision, above `low_water`;
@@ -32,7 +43,10 @@ does not replay a stream whose fold state it does not need.
    records it deletes. `Store.classify_write/2` accepts
    `:invalid_lookup_key`, `:duplicate_lookup_key` and `:lookup_unsupported`
    (a Store that cannot store keys, for example a database without the
-   lookup migration; Memory never returns it) from any Store.
+   lookup migration; Memory never returns it) from any Store. `Store.read/3`
+   (today it accepts only the `:unavailable`, `:malformed` and
+   `:caller_transaction` errors, `store.ex` `read_reply?/2`) accepts a
+   `:lookup` reply `{:ok, row | :absent}` and `{:error, :lookup_unsupported}`.
 3. **`Elzoo.DurableLog.lookup(store, stream, key, fold, limits)`**: calls the
    Store and validates the row (`validate_row/3`, same stream, same key).
    Returns `{:ok, row}`, `{:ok, :absent}`, `{:error, {:damaged, reason}}` for a
@@ -46,14 +60,22 @@ does not replay a stream whose fold state it does not need.
    (default `:replay`): `init` reconciles and repairs a torn staged tail as
    today, then reads only the head and starts at `cursor:
    {head.revision, false, []}` with `fold.initial` as the model, without
-   reading earlier records. A conflict re-reads the head the same way. It is
+   reading earlier records, and after each of its appends it keeps no `seen`
+   index (it never replays a record below its cursor again), so its state
+   does not grow with the records it writes. A conflict re-reads the head the
+   same way. It is
    refused with `:invalid_start` together with `:checkpoint`. Such a Writer
    does not detect damage in records written before it started; that is
    stated in the README.
-6. **Conformance.** `Elzoo.DurableLog.Conformance` gains lookup cases that run
-   for a Store exporting `lookup/3`: lookup of a committed key, absent key,
-   other stream, staged tail, pruned record, duplicate refusal (also within a
-   batch), conflict before duplicate, and a key freed by retention.
+6. **Conformance.** New `Elzoo.DurableLog.Conformance.lookup_checks/0`,
+   separate from `checks/0` (which every Store must pass, so an existing
+   provider is not failed by it), for a Store exporting `lookup/3`: lookup of
+   a committed key, an absent key and another stream; duplicate refusal across
+   batches (`:duplicate_lookup_key`), within one batch and for an invalid key
+   (`:invalid_lookup_key`); conflict before duplicate, and concurrent
+   same-key appends commit once; an append rolled back by the `:rollback`
+   fault hook is invisible to lookup; a key freed by retention (the pruned
+   record reads `:absent` and the key can be appended again).
 7. **Documents.** `README.md` and `piece.json` (`contract`, `limits`,
    `grounding`); a `## Changes` entry: additive, nothing to move; a
    third-party Store needs `lookup/3` only for a consumer that uses lookup
@@ -74,8 +96,8 @@ dependencies: none.
 
 ## Acceptance
 
-- The conformance lookup cases of item 6 pass on Memory, in both
-  `append_visibility` modes.
+- `lookup_checks/0` of item 6 passes on Memory, in both `append_visibility`
+  modes.
 - Digest stability: a record with a `lookup_key` has the same
   `canonical_bytes/1` and `digest/1` as the same record without one.
 - Cost: on Memory with 1 and with 20,000 keyed records in a stream, one
@@ -83,11 +105,17 @@ dependencies: none.
   operations (asserted by reductions of the Store process within a fixed
   factor), not a scan.
 - Head-start Writer: started on a stream of 5,000 records it issues one head
-  read and no `read` of records 1..5,000 (counting Store); `append/4` then
-  commits at 5,001; a conflict caused by another writer re-reads the head and
-  the retry commits; a torn staged tail is repaired as with `:replay`;
+  read and one `read` from 5,001 (the read above the head that finds a staged
+  torn tail) and no `read` of records 1..5,000 (counting Store); `append/4`
+  then commits at 5,001; a conflict caused by another writer re-reads the head
+  the same way and the retry commits; after its appends its replay state holds
+  an empty `seen` map; a torn staged tail is repaired as with `:replay`;
   `start: :head` with `:checkpoint` stops with `:invalid_start`.
-- Existing event-log tests pass unchanged.
+- Existing event-log tests pass unchanged, and the tests of every ready Piece
+  that depends on `state/event-log` pass (in particular
+  `assembly/checked-command`, `domain/kill-switch`,
+  `workflow/tenant-lifecycle` and the frozen rows of `assembly/run-engine`,
+  which a new Record struct field breaks).
 - Negative controls, recorded and reverted: put `lookup_key` into
   `canonical_bytes/1` (digest stability fails); drop the duplicate check in
   Memory (the duplicate conformance case fails); let the head-start Writer

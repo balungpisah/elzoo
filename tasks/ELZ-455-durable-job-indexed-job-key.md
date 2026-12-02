@@ -29,12 +29,16 @@ Writer through `Writer.snapshot/1`.
    `{:error, :damaged}`.
 2. **No restart replay (structural).** The submission Writer starts with
    `start: :head`: its start reads the head and repairs a torn tail, and does
-   not read earlier records. `Run.submission_fold/0` keeps validating each
+   not read earlier records, and it keeps no `seen` index after its appends
+   (ELZ-453), so its state does not grow with the submits it writes.
+   `Run.submission_fold/0` keeps validating each
    appended request but no longer accumulates keys (its model is `nil`).
    No submission checkpoint is written and `Run.limits/0` is unchanged.
 3. **Migration guard.** When its Writer starts on a stream with records, the
    Submitter reads the last record (`read_at` of the head revision) and looks
-   its `job_key` up; unless the lookup returns that same record, `known?` and
+   its `job_key` up; unless the lookup returns a validated row with the head
+   revision as its `sequence` (one row per sequence, so the same record),
+   `known?` and
    `submit` return `{:error, :unmigrated}` and nothing is appended. This
    refuses a stream written before this task whose keys were not backfilled
    (a backfill sets every key of a stream in one statement, so the last record
@@ -46,8 +50,10 @@ Writer through `Writer.snapshot/1`.
    statement; it fails, and changes nothing, if two records of one stream
    share a key (the unique index refuses). Memory is volatile and needs none.
 5. **Run Writer.** `Elzoo.DurableJob` reads the Run model with
-   `Writer.query(writer, & &1, cfg.writer_timeout)` instead of
-   `Writer.snapshot/1`; exits keep today's mapping in `with_writer/3`.
+   `Writer.query(writer, & &1)` instead of `Writer.snapshot/1`
+   (`defp model(writer)` keeps its signature; the default 5,000 ms call
+   timeout is the one `Writer.snapshot/1` used, and only this process calls
+   the Writer); exits keep today's mapping in `with_writer/3`.
 6. **Contract and documents.** `piece.json` (`contract`, `limits`,
    `grounding`, the `state/event-log` and `integration/sql` Needs) and
    `README.md`: replace "Submitter memory grows with distinct job keys" by the
@@ -64,8 +70,11 @@ Writer through `Writer.snapshot/1`.
 
 Files changed in `assembly/durable-job`: `lib/elzoo/durable_job.ex`,
 `lib/elzoo/durable_job/submitter.ex`, `lib/elzoo/durable_job/run.ex`, new
-`lib/elzoo/durable_job/lookup_backfill.ex`, the tests under `test/elzoo/`,
-`README.md`, `piece.json`.
+`lib/elzoo/durable_job/lookup_backfill.ex`, the tests under `test/elzoo/`
+(a new `test/elzoo/durable_job_lookup_test.exs` listed in `files`),
+`test/support/durable_job_test_helper.exs` (its `TestMigration` also runs
+`Elzoo.DurableLog.Postgres.LookupMigration.up/0`), `README.md`,
+`piece.json`.
 
 Paths: `pieces/assembly/durable-job/**`, its `entries` row in
 `docs/plans/release-plan.json` (`manifest_sha256` and `note` equal to
@@ -76,14 +85,17 @@ dependencies: none.
 ## Acceptance
 
 - Regression, restart (issue #1125): a counting Store over a queue with
-  20,000 submissions; a fresh Submitter's first `known?` issues no `read` of
-  the stream's records (head, one `read_at` and lookups only). Fails on the
-  base commit (it reads 20 pages and replays them).
+  20,000 submissions; a fresh Submitter's first `known?` issues no `read`
+  below the head revision: its only `read` is the one from 20,001 that finds a
+  staged torn tail, besides the head, one `read_at` of the last record and
+  lookups. Fails on the base commit (it reads every page: 21 `read` calls,
+  and replays them).
 - Regression, per-call copy (issue #1125): with 20,000 keys in the queue, the
-  median of 15 `known?`, new `submit` and duplicate `submit` calls is within a
-  stated factor of the same medians at 100 keys, and the Submitter's Writer
-  state size (`:erts_debug.flat_size/1` of `:sys.get_state/1`) does not grow
-  with the number of keys. Fails on the base commit.
+  median of 15 `known?`, new `submit` and duplicate `submit` calls is below
+  4 times the same median at 100 keys plus 2 ms, and the Submitter's Writer
+  state size (`:erts_debug.flat_size/1` of `:sys.get_state/1`) is equal at
+  100 and at 20,000 keys and equal before and after the 15 new submits of
+  that Submitter (no growth per submit). Fails on the base commit.
 - Semantics kept: duplicate, conflict, deadline, invalid, contended,
   indeterminate and `status` of an unstarted Run return what they return
   today (existing tests pass unchanged except where they assert the removed

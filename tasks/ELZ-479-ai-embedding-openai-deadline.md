@@ -43,14 +43,13 @@ Under the existing Piece ID `integration/ai-embedding-openai`:
     `Task.async/1`.
   - Assert that `Task.yield(task, 2_000)` returns `nil`: the per-wait bound
     did not end the drip.
-  - After `Task.shutdown(task, :brutal_kill)`, assert that the server observes
-    `{:error, :closed}` within 1,000 ms.
+  - After `Task.shutdown(task, :brutal_kill)`, assert within 1,000 ms that the server sees the close: a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}` (as `ai_text_anthropic_bound_test.exs` already accepts).
   - Close the listener in `on_exit`.
 - README:
   - "What the Piece owns and what it adopts" describes `receive_timeout`. Add:
     it is Req's per-wait inactivity bound, and the interface's
     `total_timeout_ms` ends the call.
-  - "Grounding and limits": add both tests to **Tests**.
+  - "Grounding and limits": add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): one deadline test uses a loopback socket; still no live call.
 - `## Changes` entry, **non-breaking**: the provider is now tested against the
   interface's total deadline. Take it together with the `integration/ai-embedding`
   revision from ELZ-478 or later.

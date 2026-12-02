@@ -29,8 +29,7 @@ cannot reach the send task.
 Design. A separate total bound, as `delivery/provider-stream` has
 (`total_timeout_ms` beside the inactivity bound `receive_timeout_ms`).
 `receive_timeout_ms` is not redefined as a total bound. A host-written provider
-can stream through `call/2`: `assembly/run-host` and `assembly/durable-job`
-inject an `on_stream` emitter into `provider_config`. Such a call can run much
+can stream through `call/2`: `assembly/run-host` injects an `on_stream` emitter into `provider_config`. Such a call can run much
 longer than any inactivity bound. With a single knob, a host would have to
 loosen the inactivity bound to allow a long stream.
 
@@ -48,8 +47,7 @@ Under the existing Piece ID `integration/ai-text`:
   Task.shutdown(task, :brutal_kill)`, as
   `integration/webhook-out`'s adapter does. Inside that process the call is
   wrapped so that it never exits abnormally: a raise, throw or exit there
-  becomes the existing `adapter_error`. An overrun (`nil` from shutdown, or
-  `{:exit, _}`) is the existing tag `:timeout`. That tag is Contract outcome
+  becomes the existing `adapter_error`. An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`. An `{:exit, _}` before the bound (for example a process linked to the call crashed) is not an overrun: it is the existing `adapter_error`. That tag is Contract outcome
   `{:unknown, :timeout}`, delivery result `timed_out / unknown / unclassified`
   in `Elzoo.AiText.Outcome`. No new tag or Cure change is needed. `decode/2`
   and the interface's checks run after the call returns, in the send task, as
@@ -80,6 +78,7 @@ Under the existing Piece ID `integration/ai-text`:
   - `exchange_stopped` is what the provider's test observed by the time the
     sink delivery arrived. For a plug: the process that ran the plug is dead.
     For a socket: the client closed the connection.
+  - `scenario/1` and `request/2` also resolve the ids of `deadline_scenarios/0` (provider tests build the request with `Conformance.request(s.id, model)`); `scenarios/0` and `ids/0` stay unchanged.
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
 - README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
@@ -88,8 +87,7 @@ Under the existing Piece ID `integration/ai-text`:
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
   artifact resolution, `translate/2`, `decode/2` and the interface's checks run
-  outside it, so a send task can last somewhat longer than
-  `total_timeout_ms`. Update the grounding.
+  outside it, so a send task can last longer than `total_timeout_ms` by up to 2,000 ms (the build and check limits of ELZ-470's checker) per tool proposal and per structured output, plus the time of the credential and artifact Needs. Update the grounding.
 - `## Changes` entry (the section is created by ELZ-472). This
   is a **breaking** change. What breaks:
   1. A provider call that runs longer than `total_timeout_ms` (600,000 by
@@ -163,10 +161,7 @@ the dependency; nothing else changes.
   dispatch.
 - No regression:
   - The existing `pieces/integration/ai-text/test` pass unchanged.
-  - The tests of every ready dependent pass unchanged: `ai-batch`, the four
-    `ai-text-*` providers, `assembly/run-host` (its stream tests observe the
-    provider process through `self()`), `assembly/knowledge-ingest`,
-    `delivery/provider-stream` and `delivery/model-routing`.
+  - The tests of every ready Piece that depends on `integration/ai-text` pass unchanged (on `main`: `ai-batch`, `ai-token-count`, the four `ai-text-*` providers, `assembly/run-host`, whose stream tests observe the provider process through `self()`, `delivery/provider-stream`, `delivery/model-routing`, `workflow/agent-loop`, `workflow/prompt-assembly` and `workflow/tool-registry`).
   - `mix check --piece` selects these tests.
 - Negative control (record it, then revert it): restore the direct
   `provider.call/2` in `exchange/4`. The stall case then fails: no delivery

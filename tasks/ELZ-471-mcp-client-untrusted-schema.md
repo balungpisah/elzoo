@@ -33,16 +33,22 @@ Under the existing Piece ID `integration/mcp-client`:
   :budget_exceeded}` all map to the existing `{:error, :invalid_arguments}`,
   so `admission/3` returns `{:error, {:refused, :invalid_arguments}}` and
   sends nothing. The refusal shape and its classification row do not change.
-  The admission's own process never runs schema code; it waits at most the
-  checker's 1,000 ms budget for build plus 1,000 ms for check.
+  JSV build and validation never run in the admission's process; only the
+  `$id` scan and the linear dialect-keyword walk below do, after `build/1`
+  has bounded the schema's depth. The admission waits at most the checker's
+  1,000 ms budget for build plus 1,000 ms for check.
 - Remove `local_only?/1` and every use of `ExJsonSchema` from the Piece; the
   untrusted checker owns the reference rules (local JSON Pointer `$ref` only;
-  no `$id`, anchors or dynamic references; no in-place reference cycle).
+  no anchors or dynamic references; no in-place reference cycle). `Snapshot`
+  keeps this Piece's existing rule that a `$id` key anywhere is refused
+  (the existing T6 case stays), checked after `build/1` has bounded the
+  schema's depth.
 - Add `core/payload-schema` to `dependencies` in
   `pieces/integration/mcp-client/piece.json`; replace `ex_json_schema` with
-  `jsv` in `providers`. Update the Credential fixed-string list in
-  `lib/elzoo/mcp_client/credential.ex` if the BEAM literal test (T32) requires
-  it after the `ExJsonSchema` module names leave the Piece.
+  `jsv` in `providers`. Add `"Elixir.Elzoo.PayloadSchema.Untrusted"` to
+  `@fixed` in `lib/elzoo/mcp_client/credential.ex` (T32 requires every
+  literal of 24 bytes or more in the Piece's modules to be listed); the two
+  `ExJsonSchema` entries may be removed.
 - Declared dialects, decided (owner condition: no, draft-07 and 2020-12 keep
   working, each with a test; no schema is read under another dialect's
   keyword meanings). What a host sees at `admission/3`:
@@ -51,12 +57,15 @@ Under the existing Piece ID `integration/mcp-client`:
   | --- | --- | --- |
   | absent | checked as draft-07 (ex_json_schema's default) | checked as 2020-12 (the MCP default); refused when it uses a keyword that draft-07 reads differently (see below) |
   | `https://json-schema.org/draft/2020-12/schema` (with or without `#`) | every call `refused{invalid_arguments}` (`UnsupportedSchemaVersionError`) | checked as 2020-12 |
-  | `http://json-schema.org/draft-07/schema` (with or without `#`) | checked as draft-07 | checked as draft-07 |
+  | `http://` or `https://json-schema.org/draft-07/schema` (with or without `#`) | checked as draft-07 | checked as draft-07 (ELZ-470 hands the `https://` spelling to JSV as the `http://` one) |
+  | unversioned `http(s)://json-schema.org/schema` (with or without `#`), or any other value that starts with `http(s)://json-schema.org/draft-07/schema` and is not one of the four spellings above (for example `http://json-schema.org/draft-07/schemaXYZ`) | checked as draft-07 (ex_json_schema 0.11.5 matches the draft-07 and current-draft URLs by prefix after rewriting `https` to `http`, `deps/ex_json_schema/lib/ex_json_schema/schema.ex:165-174`) | every call `refused{invalid_arguments}` (the unversioned URL means the latest dialect, so it is not guessed) |
   | draft-04 or draft-06 | checked as that draft | every call `refused{invalid_arguments}` |
-  | 2019-09 or any other value | every call `refused{invalid_arguments}` | every call `refused{invalid_arguments}` |
+  | 2019-09, or any other value | every call `refused{invalid_arguments}` | every call `refused{invalid_arguments}` |
 
   A schema with no `$schema` changes reading from draft-07 to 2020-12. So that
-  no keyword gets a new meaning, `Snapshot` refuses such a schema when any
+  no draft-07 keyword is read with a different 2020-12 meaning (keywords new
+  in 2020-12, and the `format` assertion, change as stated below), `Snapshot`
+  refuses such a schema when any
   subschema (walked through `properties`, `patternProperties`, `definitions`,
   `$defs`, `dependentSchemas`, `allOf`/`anyOf`/`oneOf`/`prefixItems` items,
   `items`, `additionalProperties`, `not`, `if`/`then`/`else`, `contains`,
@@ -74,19 +83,23 @@ Under the existing Piece ID `integration/mcp-client`:
   keyword-by-keyword translation would be a new validator, not a fix. The
   tool is still listed by discovery; only its calls are refused.
 - Other new refusals, all `refused{invalid_arguments}` with nothing sent: an
-  in-place reference cycle, a `$id`, `$anchor` or dynamic-reference key
-  anywhere, a `$ref` that is not a local JSON Pointer resolving to a schema, a
-  schema over 65,536 encoded bytes or 64 levels, and a check over the worker
-  budget. Validation now follows JSV for the accepted dialects
+  in-place reference cycle, an `$anchor` or dynamic-reference key anywhere, a
+  `$ref` that is not a local JSON Pointer resolving to a schema, a schema
+  deeper than 64 levels (its size is already bounded by
+  `max_descriptor_bytes`), and a check over the worker budget. A `$id` stays
+  refused, as before. Validation now follows JSV for the accepted dialects
   (`prefixItems` and `unevaluatedProperties` are enforced; `format` is not
   asserted), as recorded in the `core/payload-schema` README fit table.
 - Add a `## Changes` entry to `pieces/integration/mcp-client/README.md` with
-  the table above in words: what breaks (draft-04/06 schemas, the new
-  refusals, the JSV semantics), what now works (2020-12 schemas), that the
-  refusal shape and classification are unchanged, and how to move (take this
-  revision with `core/payload-schema` and `core/port` at the revision that
-  adds `Elzoo.PayloadSchema.Untrusted`, replace the `ex_json_schema` provider
-  with `jsv`; for a server that sends draft-04/06 schemas, check the arguments
+  the table above in words: what breaks (draft-04/06 schemas; the unversioned
+  and prefix-matched draft-07 values; schemas with no `$schema` that use the
+  draft-07 keywords above; the new refusals; the JSV semantics), what now
+  works (2020-12 schemas), that the refusal shape and classification are
+  unchanged, and how to move (take this revision with `core/payload-schema`
+  and `core/port` at the revision that adds `Elzoo.PayloadSchema.Untrusted`,
+  replace the `ex_json_schema` provider with `jsv`; have a server declare
+  exactly `http://json-schema.org/draft-07/schema#` to keep a draft-07
+  reading; for a server that sends draft-04/06 schemas, check the arguments
   before `admission/3`, or drop the `$schema` line only when the keywords mean
   the same under 2020-12). Add a "Snapshot schemas" section with the same
   table to the README interface text.
@@ -117,9 +130,11 @@ external dependencies: none.
   refusals, remote `$ref` and `$id` refused, a valid call admitted), a
   recursive `properties` self-reference schema admits a matching object, and
   a draft-07 `$schema` tool admits a matching call.
-- Dialects, each through `admission/3`: no `$schema`, draft-07 and 2020-12
-  admit a matching call and refuse a non-matching one; draft-04 and draft-06
-  refuse a matching call `invalid_arguments`. Without `$schema`, a top-level
+- Dialects, each through `admission/3`: no `$schema`, `http://` draft-07,
+  `https://` draft-07 and 2020-12 admit a matching call and refuse a
+  non-matching one; draft-04, draft-06, `http://json-schema.org/schema#` and
+  `http://json-schema.org/draft-07/schemaXYZ` refuse a matching call
+  `invalid_arguments`. Without `$schema`, a top-level
   `dependencies`, a nested `additionalItems` and a `$ref` with a `required`
   sibling are refused; the same `$ref` schema with the draft-07 `$schema`, and
   a schema with a *property named* `dependencies`, are admitted.

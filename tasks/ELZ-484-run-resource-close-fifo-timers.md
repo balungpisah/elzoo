@@ -1,6 +1,6 @@
 # ELZ-484 — workflow/run-resource: a close of an unsent open releases, a settled queued use frees the FIFO, and idle timers write nothing
 
-- Dependencies: ELZ-207
+- Dependencies: ELZ-207, ELZ-494
 
 Closes #1116, #1117 and #1118.
 
@@ -9,6 +9,8 @@ Closes #1116, #1117 and #1118.
 A repair of the ready Piece `workflow/run-resource`, in place under the same
 Piece ID, that closes bug issues #1116, #1117 and #1118 completely (tactical
 and structural parts). One Piece directory; no other Piece and no shared path.
+The change of `assembly/run-engine` that the release from `closing` needs is
+its own prerequisite task (the second Dependency), which merges first.
 
 Facts checked on `main` at 5eb2d6fd (lines of
 `lib/elzoo/run_resource.ex`; confirm each when you start, and if one
@@ -30,8 +32,15 @@ differs, stop and ask):
   included, as one record per command; a `:tick` is always `applied` (615).
 - `assembly/run-engine` sends `:pause`/`:continue` to every resource on each
   Run input (`run_engine.ex` 5317 to 5330) and treats `{:ok, _}` from a
-  resource dispatch as success (4398 to 4404); it reads entries by cursor and
-  never reads the resource stream's records itself.
+  resource dispatch as success (4398 to 4404). It never reads the resource
+  stream's records itself; it reads entries by cursor once per consumption
+  (4668) and reads `state.phase` and `state.run_ended` through
+  `RunResource.read/2` (4641, 4936). It halts `:unknown_resource_intent` when
+  it consumes a cleanup descriptor while the phase is not `:closing`
+  (4936 to 4963). `entry_view/2` (1175 to 1193) lists a descriptor only while
+  its intent is `ready` and dispatchable, so a cleanup made obsolete before the
+  entries are read is not listed; one made obsolete between that read and the
+  phase read is, which is why the prerequisite task exists.
 
 ### The repair
 
@@ -52,17 +61,30 @@ differs, stop and ask):
 2. **One owner of the active slot and the FIFO (#1117).** Every transition and
    every internal record ends in one function that alone changes `active` and
    `waiting`: a settled use leaves the FIFO in the same transition, the active
-   use frees its slot when its intent is `resolved`, closure frees both, and
-   only then the head of the FIFO starts. Admission only appends. A
+   use frees its slot when its intent is `resolved`, entering `closed` frees
+   `active` and `waiting`, entering `closing` empties `waiting` (each queued
+   use is settled first) and keeps `active`, and only then the head of the
+   FIFO starts. Admission only appends. A
    version-1 state that kept a settled use queued is read and healed by the
    same function; a version-2 record that breaks the slot rules is refused at
    recovery.
 3. **Idle timers write nothing; records are patches (#1118).** A `:renew` or
    `:deadline` message renews the lease and commits only due expiry (the
    existing internal record); no tick command, receipt or usage update.
-   Renewal continues after closure, because `assembly/run-engine` sends
-   controls to closed resources for the rest of the Run and an expired lease
-   would make those `{:error, :ownership_lost}`. Structural: new state records
+   Closed is terminal and write-free, whoever sends input: once `closed`, the
+   owner stops renewing and arms no timer, and a new command is answered from
+   the state with no renewal and no Store write. Pre-admission refusals still
+   apply, and every new action, `resource_close` included, is
+   `{:refused, :closed}` (today a close of a closed resource is accepted and
+   settled `completed`, `run_resource.ex` 534 and 570 to 572). Controls and
+   Run end are `:applied`; dispatch, observation and event are `:late`; the
+   receipt's seq names the last record; the answer is not retained, so a
+   reused ID with changed contents is not `:id_conflict` there.
+   `assembly/run-engine` keeps sending `:pause`/`:continue` and Run end to a
+   closed resource (`run_engine.ex` 4641 to 4650 and 5317 to 5330) and
+   accepts any `{:ok, _}`; it settles a refused close action itself as
+   `refused` (`run_engine.ex` 4228 to 4236), so it needs no change for this.
+   Structural: new state records
    are payload version 2 (inside the unchanged Store kind
    `run_resource_state`, record version 1): the first holds the complete
    state, each later one only the changed top-level fields and the changed
@@ -70,10 +92,13 @@ differs, stop and ask):
    receipt; internal ones appear in entries only. Recovery folds the patches,
    validates each record's changed members and the whole-state rules, reads
    version-1 records (complete state) in any mix, and drops their internal and
-   timer receipts.
+   timer receipts. Until closure, renewal adds one small Lease record per half
+   TTL; after closure the stream does not grow.
 
-Breaking for a consumer copy, so `README.md` gets a `## Changes` entry for
-this task: the observable entries for an unsent open, the late dispatch of an
+Breaking for a consumer copy, so add a `## Changes` section to `README.md`
+(it has none yet) with an entry for this task, and rewrite its record-format
+and growth paragraphs (`README.md` 104 to 113) for the patch records, the
+dropped receipts and the write-free closed state. The entry names: the observable entries for an unsent open, the late dispatch of an
 obsolete open, no timer entries, the new record payload version and that
 earlier code cannot recover a stream with version-2 records. Stored
 version-1 streams need no migration step (the reader stays). `piece.json`:
@@ -92,14 +117,16 @@ dependency.
 Freeing the slot of a use that failed after dispatch (`failed :dispatched`):
 the Contract keeps it until completion or cleanup (issue #1117, separate
 note). A completed open reported after a never-opened closure. Any change to
-`assembly/run-engine` or another Piece.
+`assembly/run-engine` (the prerequisite task owns it) or another Piece.
 
 ## Acceptance
 
 Named acceptance groups.
 
-The seven existing groups stay and pass (the record-mutation cases of
-`orphan_cleanup_requires_host_grant` address the version-2 `patch`). Three new
+The seven existing groups stay and pass, with two changes: the
+record-mutation cases of `orphan_cleanup_requires_host_grant` address the
+version-2 `patch`, and in `run_end_close_and_late_event` a close action sent
+after the confirmed close is `{:refused, :closed}` with no outcome. Three new
 named tests:
 
 1. **`unsent_open_close_releases`**: for each source (explicit close, Run end,
@@ -108,7 +135,7 @@ named tests:
    budget command, no cleanup descriptor in any stored entry, the open settled
    once (`refused`, `expired`, or `resource_lost` on recovery), a later
    dispatch of the open `:late` with no provider call, a later
-   not-dispatched report and deadline adding nothing, and recovery giving an
+   not-dispatched report (`:late`) and deadline adding nothing, and recovery giving an
    equal snapshot. A dispatched open, then close (closing, cleanup emitted, no
    budget command), then authoritative not-dispatched: `closed`, one
    `release`, open `failed`, close `completed`, no visible effect, cleanup
@@ -121,11 +148,19 @@ named tests:
    and dispatches; a later use is accepted into the free slot. An unsent
    active use reported unknown keeps the slot and is never sent. A version-2
    record whose FIFO holds a settled use is refused at recovery; a version-1
-   state with a settled use in the slot is read and healed.
+   state whose slot holds a settled use whose intent is `resolved` (here B
+   after `failed :not_dispatched`) is read and healed. A `failed :dispatched`
+   use keeps the slot (Contract), so it is not such a state.
 3. **`idle_timer_keeps_records_bounded`**: for a closed, an open and a closing
    resource, 200 `:renew`/`:deadline` messages with the lease clock advancing
-   leave the snapshot and the state records unchanged while the Store
-   revision advances (lease renewed) and a later command still succeeds.
+   leave the snapshot and the state records unchanged; the Store revision
+   advances for open and closing (lease renewed) and stays equal for closed,
+   and a later command still succeeds. A closed resource whose lease has
+   lapsed then receives 50 rounds of pause, continue, tick, Run end, event,
+   cleanup dispatch, cleanup observation, close action and a wrong-Run input:
+   each answers as stated (`:applied`, `:late`, `{:refused, :closed}`,
+   `{:refused, :wrong_run}`), no provider call happens, and the snapshot,
+   the state records (count and bytes) and the Store head stay equal.
    Sixty host ticks give records whose sizes differ only by digits; all are
    version 2; recovery reproduces the entries and receipts. A version-1
    record with timer and internal receipts is read, the receipts are dropped,
@@ -133,11 +168,12 @@ named tests:
 
 Negative control, by a temporary edit that is reverted: with `main`'s
 `lib/elzoo/run_resource.ex`, each of the three new groups fails (closing
-instead of closed; `["B", "C", "D"]` instead of `["C", "D"]`; a changed
-snapshot after the timers).
+instead of closed; after B's report `["B", "C", "D"]` instead of
+`["C", "D"]`; a changed snapshot after the timers).
 
 Run `mix test pieces/workflow/run-resource/test`, the tests of the ready
-Pieces that depend on it (`assembly/run-engine`,
+Pieces that depend on it (including the prerequisite's scenario of a cleanup
+made obsolete between the engine's entries read and its phase read) (`assembly/run-engine`,
 `workflow/run-approval-release`, with a disposable PostgreSQL), then
 `mix check --piece "$(git merge-base origin/main HEAD)"` and
 `git diff --check`. One independent full review: durable state, recovery and

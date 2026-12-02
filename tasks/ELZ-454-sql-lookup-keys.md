@@ -22,19 +22,21 @@ lookup-key rules of ELZ-453 in
    it refuses a key already held by a committed, unpruned record of the
    stream with `{:rejected, :duplicate_lookup_key}` inside the same
    transaction that locks the head, after the CAS check, and writes nothing.
-   `lookup/3` returns the committed row at or below the head and above
-   `low_water`, never a staged tail row. `read` and `read_at` do not select
+   `lookup/3` returns the committed row, with its `lookup_key` set, at or
+   below the head and above `low_water`, never a staged tail row (it selects
+   the record columns plus `lookup_key`; `@record_fields` has no key
+   column). `read` and `read_at` do not select
    the new column, so a database without `LookupMigration` keeps working for
    every existing operation; `lookup/3` or a keyed append on such a database
    returns `{:error, :lookup_unsupported}` / `{:rejected, :lookup_unsupported}`:
    the statement's `undefined_column` error (SQLSTATE 42703) rolls back the
    transaction before any write, and the provider maps it to that reason.
 3. **Tests.** The lookup conformance cases run on PostgreSQL 19; a database
-   migrated with `Migration` only keeps passing the existing suite; the
-   `durable_log_postgres_test.exs` scenario that compares
-   `Writer.snapshot(writer) == before` reads the Writer state with
-   `:sys.get_state/1` instead (test-only access), so nothing in this Piece
-   calls `Writer.snapshot/1`.
+   migrated with `Migration` only keeps append, read, read_at and head
+   working; the `durable_log_postgres_test.exs` scenario that compares
+   `Writer.snapshot(writer) == before` asserts
+   `:sys.get_state(writer).replay == before` instead (test-only access), so
+   nothing in this Piece calls `Writer.snapshot/1`.
 4. **Documents.** `README.md` and `piece.json`; a `## Changes` entry with the
    migration step: add a consumer Ecto migration that calls
    `Elzoo.DurableLog.Postgres.LookupMigration.up/0` (and `down/0`); nothing
@@ -54,19 +56,23 @@ dependencies: none.
 
 ## Acceptance
 
-- Lookup conformance cases pass on disposable PostgreSQL 19, including two
-  concurrent keyed appends of the same key on one stream from two connections
-  (one commits, the other is a conflict or `:duplicate_lookup_key`, never two
-  rows with that key).
+- `Conformance.lookup_checks/0` passes on disposable PostgreSQL 19,
+  including concurrent keyed appends of the same key on one stream from
+  separate connections (one commits, the others are conflicts decided by the
+  head CAS, never two rows with that key).
 - `EXPLAIN` of the lookup statement uses the unique index (asserted in a
   test), so the cost does not grow with the number of keyed rows.
-- A database with only `Migration` passes the existing suite unchanged and
-  returns `{:error, :lookup_unsupported}` for `lookup/3`.
+- On a schema with only `Migration`, unkeyed `append`, `read`, `read_at` and
+  `head` work as before, `lookup/3` returns `{:error, :lookup_unsupported}`
+  and a keyed append `{:rejected, :lookup_unsupported}` with nothing written
+  (the head revision is unchanged).
 - `LookupMigration.down/0` then `up/0` round-trips.
 - `rg 'Writer\.snapshot' pieces/integration/sql` finds nothing.
 - Negative control, recorded and reverted: drop the duplicate check in the
-  append transaction (the duplicate and the concurrent cases fail; the unique
-  index still prevents two rows, which the test reports as indeterminate).
+  append transaction; the sequential duplicate case fails (the unique index
+  turns the append into `{:conflict, %{observed: :unknown}}` instead of
+  `{:rejected, :duplicate_lookup_key}`). The concurrent case is decided by
+  the head CAS and is not part of this control.
 - Run `mix test pieces/integration/sql/test` against PostgreSQL 19, `mix check
   --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`; report
   the commands and exit codes (or the exact local-service limitation per

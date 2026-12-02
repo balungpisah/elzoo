@@ -72,8 +72,13 @@ dependencies: none.
   `{:ok, :deleted}` and the key is gone; the mark is written once.
 - The existing `delete_mark_before_artifact` cases keep their results (a
   refused artifact append still gives `{:delete_incomplete, {:commit_failed,
-  %{rejected: :invalid_revision}}}` and a second delete completes), and the
-  mark is still committed before any artifact record changes.
+  %{rejected: :invalid_revision}}}`, the bare `interrupted` reason of
+  ELZ-487, and a second delete completes), except that the two-version case
+  (`recipe_store_test.exs:593-610`) now sees one deleting append that moves
+  both versions (`max_batch_size` 500 in the test helper), so its
+  `length(deletes) == 2` becomes 1; every deleting append still sees the
+  mark, and the mark is still committed before any artifact record
+  changes.
 - `put/3` after a mark that appeared during its artifact write leaves no
   version that is not `:deleted`.
 - `pin_and_delete_one_winner`, `reap_keeps_recipes` and the generation

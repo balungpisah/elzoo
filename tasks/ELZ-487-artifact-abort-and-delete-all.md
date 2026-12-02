@@ -24,17 +24,24 @@ Change `pieces/state/artifact/**` under the existing Piece ID
 1. **put/5 aborts what it abandons.** After a successful stage, when the
    commit of that version returns `{:error, reason}` with a definite reason —
    `{:commit_failed, %{expected: _, observed: _}}` (before the retry and when
-   the retries are spent), `{:commit_failed, %{evidence: _}}`,
-   `:staging_expired`, `:access_denied` or `:expired` — `put` calls
+   the retries are spent), `{:commit_failed, %{evidence: :object_mismatch}}`,
+   `{:commit_failed, %{evidence: :size_mismatch}}`, `{:commit_failed,
+   %{evidence: :absent}}` of a version whose record says `upload:
+   :committed`, `:staging_expired`, `:access_denied` or `:expired` — `put` calls
    `abort/3` on that version (it reloads; a version that became committed or
    deleted meanwhile is refused by the step table and left as it is) before
    it retries or returns. The abort's outcome does not change `put`'s
    result; it is reported by the existing `[:elzoo, :artifact, :deleted]`
-   event with cause `:abort`. On `{:commit_failed, :indeterminate}`,
-   `{:object_store_unknown, _}`, `{:object_store_refused, _}`,
-   `:store_unavailable`, `{:store_damaged, _}` and `:caller_transaction` the
-   staged version is kept, because a later `commit/4` or `status/3` may
-   still settle it; `delete_all/3` and `reap/3` (after `staging_ttl_ms`)
+   event with cause `:abort`. On `{:commit_failed, %{evidence: :absent}}`
+   of a version whose record says `upload: :uncertain` (the object put had
+   an unknown outcome and may still land), on `{:commit_failed,
+   :indeterminate}`, `{:object_store_unknown, _}`,
+   `{:object_store_refused, _}`, `:store_unavailable`, `{:store_damaged, _}`
+   and `:caller_transaction`, and on every other `{:error, _}` (for example
+   `{:commit_failed, %{rejected: _}}`, `:too_large`, `{:invalid, _}`,
+   `:deleted`, `:not_found`) the staged version is kept, because a later
+   `commit/4` or `status/3` may still settle it or the version is already
+   gone; `delete_all/3` and `reap/3` (after `staging_ttl_ms`)
    remove it. `put/5`'s results are unchanged.
 2. **`delete_all(art, caller, artifact_id)`.** Moves every recorded version
    that is not `:deleted` to `:deleted`, whatever `versions/3` would show
@@ -50,7 +57,9 @@ Change `pieces/state/artifact/**` under the existing Piece ID
      batches of `max_batch_size`, chained through the expected revision as
      `reap/3` does. On a CAS conflict it reloads and recomputes the
      remaining versions (a version staged meanwhile is included), at most
-     `@put_retries` more times; then it stops with `interrupted: reason`.
+     `@put_retries` more times; then it stops with `interrupted: reason`,
+     where `reason` is the bare reason of the failing append (for example
+     `{:commit_failed, %{rejected: r}}`), not `{:error, reason}`.
      Any other append failure stops at once the same way.
    - Then a best-effort object delete for each version it moved (event
      `[:elzoo, :artifact, :deleted]` with cause `:abort`, `:reap` or
@@ -103,10 +112,15 @@ dependencies: none.
   does): A's `put` returns the committed later version, v1 is `:deleted`
   with object outcome `:deleted` in the telemetry event, and no version that
   A staged is left `:staging`. Same for a commit that fails verification
-  (`{:commit_failed, %{evidence: :absent}}`) and for spent retries.
-- `put/5` keeps the staged version on `{:commit_failed, :indeterminate}`
-  and on `{:object_store_unknown, _}` (injected), and its result is
-  unchanged in every case.
+  (`{:commit_failed, %{evidence: :object_mismatch}}`, and
+  `{:commit_failed, %{evidence: :absent}}` on a version whose upload was
+  acknowledged, made by deleting the object before the commit) and for
+  spent retries.
+- `put/5` keeps the staged version on `{:commit_failed, :indeterminate}`,
+  on `{:object_store_unknown, _}` (injected) and on `{:commit_failed,
+  %{evidence: :absent}}` after an unknown object put (`upload:
+  :uncertain`, injected as a PUT 500), and its result is unchanged in every
+  case.
 - `delete_all/3`: an artifact with a staging v1, committed v2 and v3, and a
   deleted v4 gives `deleted: [1, 2, 3]`, `cleanup` for v4, `complete: true`;
   then every version is `:deleted` and `ObjectStore.head` of every recorded
@@ -132,7 +146,11 @@ dependencies: none.
   object case fails).
 - The tests of the dependent ready Pieces that the small gate selects
   (`state/recipe-store`, `workflow/tool-result-limit` and the others it
-  lists) pass unchanged.
+  lists) pass unchanged. `workflow/tool-result-limit`'s
+  `store_refused_unknown_or_too_large` (a PUT 500, then `status/3` of
+  version 1 as `%{state: :staging, upload: :uncertain}`,
+  `tool_result_limit_test.exs:404-413`) holds because an absent object
+  after an unknown put keeps the version.
 - Run `mix test pieces/state/artifact/test` against PostgreSQL 19 and the S3
   test server, `mix check --piece "$(git merge-base origin/main HEAD)"` and
   `git diff --check`; report the commands and exit codes (or the exact

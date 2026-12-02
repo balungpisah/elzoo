@@ -47,8 +47,7 @@ Under the existing Piece ID `integration/ai-text-compatible`:
   - Configure the interface with `Elzoo.AiText.Conformance.deadline_options/0`
     (`receive_timeout_ms` 1,000, `total_timeout_ms` 2,000).
   - The server answers a 200 chunked head, then one body byte every
-    `drip_interval_ms/0` (250 ms) for 20 s. It records when its send or
-    receive first fails with `{:error, :closed}`.
+    `drip_interval_ms/0` (250 ms) for 20 s. It records when it first sees the close: a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}`.
   - Drive one call through `Elzoo.AiText` and the EffectIntent owner.
   - Pass `%{elapsed_ms, exchange_stopped}` to
     `Elzoo.AiText.Conformance.check_deadline/4`. `elapsed_ms` runs from
@@ -60,8 +59,7 @@ Under the existing Piece ID `integration/ai-text-compatible`:
 - Host pool. Repeat the first case once with a transport Need that also returns
   `finch: name`, a Finch pool that the test starts, which the adapter function's
   `Req.Finch.run/1` then uses. When the call
-  ends, the pool's connection to the stalled server is closed: the server sees
-  `{:error, :closed}` within 1,000 ms. This shows that a tenant's stalled call
+  ends, the pool's connection to the stalled server is closed: the server sees the close (a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}`) within 1,000 ms. This shows that a tenant's stalled call
   does not keep a slot of the host's pool.
 - README:
   - "Connection options" step 3: "the interface's receive timeout" becomes

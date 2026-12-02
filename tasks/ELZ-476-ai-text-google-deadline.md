@@ -38,9 +38,9 @@ Under the existing Piece ID `integration/ai-text-google`:
 - Socket case. This Piece has no socket test yet. Add a disposable loopback `:gen_tcp` listener on 127.0.0.1, as `integration/ai-text-openai` does, in the same test file. Translate the request, then set `config: %{base_url: url}` on the translated wire; the construction-time HTTPS check of `provider_config` stays intact. The server sends a 200 chunked head, then one body byte every 250 ms for 20 s.
   - Run `Google.call/2` with `receive_timeout_ms: 1_000` inside `Task.async/1`.
   - Assert that `Task.yield(task, 2_000)` returns `nil`.
-  - After `Task.shutdown(task, :brutal_kill)`, assert that the server observes `{:error, :closed}` within 1,000 ms.
+  - After `Task.shutdown(task, :brutal_kill)`, assert within 1,000 ms that the server sees the close: a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}` (as `ai_text_anthropic_bound_test.exs` already accepts).
   - Close the listener in `on_exit`.
-- README: in "Grounding and limits", add both tests to **Tests**. Add a line
+- README: in "Grounding and limits", add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): one deadline test uses a loopback socket; still no live call. Add a line
   naming the bound: the interface's `total_timeout_ms` ends each call;
   `receive_timeout_ms` is the per-wait inactivity bound that Req applies.
 - `## Changes` entry, **non-breaking** (no behavior of this Piece changes).

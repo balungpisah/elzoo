@@ -520,7 +520,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-470](https://github.com/balungpisah/elzoo/issues/1149) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-492](https://github.com/balungpisah/elzoo/issues/1172) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470, ELZ-492 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-473](https://github.com/balungpisah/elzoo/issues/1152) | V2 / later | ELZ-472 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-474](https://github.com/balungpisah/elzoo/issues/1153) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-475](https://github.com/balungpisah/elzoo/issues/1154) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -532,7 +533,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-481](https://github.com/balungpisah/elzoo/issues/1160) | V2 / later | ELZ-480 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-482](https://github.com/balungpisah/elzoo/issues/1161) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-483](https://github.com/balungpisah/elzoo/issues/1162) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-484](https://github.com/balungpisah/elzoo/issues/1163) | V2 / later | ELZ-207 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-494](https://github.com/balungpisah/elzoo/issues/1174) | V2 / later | ELZ-482 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-484](https://github.com/balungpisah/elzoo/issues/1163) | V2 / later | ELZ-207, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-485](https://github.com/balungpisah/elzoo/issues/1164) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-486](https://github.com/balungpisah/elzoo/issues/1165) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-487](https://github.com/balungpisah/elzoo/issues/1166) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -540,6 +542,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-489](https://github.com/balungpisah/elzoo/issues/1168) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6197,7 +6200,7 @@ Publication copy: [tasks/ELZ-460-data-stream-copy-test-warnings.md](../../tasks/
 
 ### ELZ-461
 
-ELZ-461 — integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`
+ELZ-461 — integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export` and the package Jason
 
 Publication copy: [tasks/ELZ-461-observability-copy-test-warnings.md](../../tasks/ELZ-461-observability-copy-test-warnings.md).
 
@@ -6562,3 +6565,39 @@ Publication copy: [tasks/ELZ-491-artifact-record-before-upload.md](../../tasks/E
 **Acceptance:** Every key under an artifact prefix is named by a record after every case; stage and put races leave no unrecorded object; rejected or indeterminate appends upload nothing; refused upload aborts its record; old committed records still work; sweep_unrecorded paging, scope and concurrent-stage cases; Memory and PostgreSQL with S3; negative controls, Piece gate, full independent review.
 
 **Secondary contribution:** state/artifact — stage/4 appends the staging record before any upload, and sweep_unrecorded/4 removes objects that earlier revisions left with no record (closes #1133, breaking).
+
+### ELZ-492
+
+ELZ-492 — integration/ai-text-google: G3 accepts either refusal of an in-place reference cycle
+
+Publication copy: [tasks/ELZ-492-ai-text-google-cycle-refusal-test.md](../../tasks/ELZ-492-ai-text-google-cycle-refusal-test.md).
+
+**Product aims:** P09.
+
+**Acceptance:** G3 passes on main (unsupported_feature) and with ELZ-472's Schema applied locally (invalid_request); the new property-cycle case stays unsupported_feature in both; Piece gate, light independent review.
+
+**Secondary contribution:** integration/ai-text-google — G3 test accepts either refusal of an in-place $ref cycle so it holds before and after ELZ-472; provider cycle check kept covered by a property-cycle case (#1113 prerequisite).
+
+### ELZ-493
+
+ELZ-493 — workflow/tool-registry: check untrusted MCP descriptor schemas with the bounded checker
+
+Publication copy: [tasks/ELZ-493-tool-registry-untrusted-schema.md](../../tasks/ELZ-493-tool-registry-untrusted-schema.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cyclic descriptor schemas give invalid_descriptor under a deadline; recursive property schemas accepted; fan-out check returns budget_exceeded within bound; dependent workflow Piece tests pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** workflow/tool-registry — Untrusted MCP descriptor schemas built and checked with the bounded checker of core/payload-schema (#1113 part).
+
+### ELZ-494
+
+ELZ-494 — assembly/run-engine: a cleanup descriptor read while its resource is closed is consumed, not a halt
+
+Publication copy: [tasks/ELZ-494-run-engine-closed-cleanup.md](../../tasks/ELZ-494-run-engine-closed-cleanup.md).
+
+**Product aims:** P09.
+
+**Acceptance:** closed_cleanup_is_consumed (no halt, no dispatch, cursor passes, nothing consumed twice on restart) and closing_cleanup_unchanged; existing tests pass; negative control, Piece gate, independent review.
+
+**Secondary contribution:** assembly/run-engine — A cleanup descriptor read while its resource is already closed is consumed instead of halting the Run (prerequisite of ELZ-484, #1116).

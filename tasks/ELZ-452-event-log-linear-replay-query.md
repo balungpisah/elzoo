@@ -57,12 +57,14 @@ dependencies: none.
 
 ## Acceptance
 
-- Regression (issue #1125): a test replays 20,000 valid rows through
-  `DurableLog.replay/3` and 40,000 rows, and asserts that the second run takes
-  less than four times the first plus a fixed allowance; it fails on the base
-  commit (quadratic, about 4x per doubling) and passes after the fix. A
-  second test counts reductions instead of time if wall-clock proves unstable
-  on hosted runners; the PR records which one is kept.
+- Regression (issue #1125): a test counts the process reductions of
+  `DurableLog.replay/3` over 4,000 and over 16,000 valid rows (four times the
+  rows) and asserts that the second count is less than 7 times the first.
+  Linear work gives about 4x plus the sort's log factor; the base commit's
+  per-row `length(rows)` gives about 16x for four times the rows (measured
+  locally: 18,221,987 against 1,563,643 reductions, 11.7x), so the test fails
+  on the base and passes after the fix. Reductions are deterministic, unlike
+  wall time on hosted runners, so no wall-clock variant is kept.
 - Replay results are unchanged: the existing replay, Writer and conformance
   tests pass unchanged.
 - `Writer.query/3`: returns `fun.(model)`; a raising, throwing and exiting

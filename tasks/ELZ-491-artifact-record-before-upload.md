@@ -54,10 +54,15 @@ record, so two stages never upload under one key.
      fails, the record stays staging and `reap/3` or `delete_all/3` remove
      it.
    The tenant index entry is written after the record, as today.
-2. **Record format.** Unchanged. A new staging record always says
-   `upload: :uncertain`; `upload: :committed` appears only on records that
-   earlier revisions wrote, which decode, commit, read and delete
-   unchanged.
+2. **Record format.** Unchanged. Every record of a version staged by this
+   revision (staging, committed and deleted: `transition/5` copies `upload`
+   from the staging record) carries `upload: :uncertain`; `upload:
+   :committed` appears only on records of versions that earlier revisions
+   staged, which decode, commit, read and delete unchanged. So the ELZ-487
+   rule of `put/5` (an absent object after `upload: :uncertain` keeps the
+   staged version) applies to every version staged by this revision: such a
+   version stays `:staging` and `reap/3` (after `staging_ttl_ms`) or
+   `delete_all/3` removes it.
 3. **Objects written by earlier revisions.**
    `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`: one bounded page
    of `Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`
@@ -76,12 +81,12 @@ record, so two stages never upload under one key.
    any byte and which obligation covers each failure; the Limits text and
    `piece.json` `limits[0]`, which claimed that `status` exposes orphan
    states, replaced by the true statement; the meaning of `upload`, now
-   always `:uncertain` on a new staging record; `sweep_unrecorded/4` and its
+   `:uncertain` on every record of a version staged by this revision; `sweep_unrecorded/4` and its
    `list` Need), `examples/elzoo/artifact.exs` if it shows `upload`,
    `piece.json` (`contract`, `limits`, `grounding`), and a `## Changes`
    entry. It is a **breaking change** by `AGENTS.md` section 4 (an output
-   changes): a new staging record says `upload: :uncertain` where a
-   successful upload used to record `:committed`, and a refused
+   changes): every record of a newly staged version says `upload:
+   :uncertain` where a successful upload used to record `:committed`, and a refused
    upload now leaves a `:deleted` version that uses a version number where
    it left no version. To move: read the upload outcome from the staged
    event or from `status/3`, not from the record's `upload` field. The entry gives the migration step: after every copy
@@ -149,9 +154,13 @@ dependencies: none.
   with a staging version left).
 - The tests of the dependent ready Pieces that the small gate selects
   (`state/recipe-store`, `workflow/tool-result-limit` and the others it
-  lists) pass unchanged (`workflow/tool-result-limit`'s
-  `store_refused_unknown_or_too_large` reads `upload: :uncertain` after an
-  unknown put, which this design keeps). A dependent test that this change
+  lists) pass unchanged. `workflow/tool-result-limit`'s
+  `store_refused_unknown_or_too_large` (`tool_result_limit_test.exs:404-413`)
+  injects a PUT 500 and then reads version 1 as `%{state: :staging, upload:
+  :uncertain}`: under this design the record is appended with `upload:
+  :uncertain` before the one PUT, the commit finds the object absent, and
+  ELZ-487's `put/5` keeps that version, so the assertion and the PUT count
+  hold. A dependent test that this change
   would break is another Piece's directory: stop and comment on the issue
   instead of editing it.
 - Run `mix test pieces/state/artifact/test` against PostgreSQL 19 and the S3

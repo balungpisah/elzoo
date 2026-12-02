@@ -65,7 +65,7 @@ Fix it at the host, for the whole start, not callback by callback:
    existing rules (`:ok` once the reservation is freed,
    `{:error, :release_unconfirmed}` when the release is not confirmed); the
    start's own caller gets `{:error, :reaped}` (`start_run/3`) or
-   `{run_ref, {:error, :reaped}}` (`wake/2`). `reap/3` with the current
+   `[{run_ref, {:error, :reaped}}]` in `wake/2`'s list of dispositions. `reap/3` with the current
    reservation's incarnation does the same; any other incarnation keeps
    `{:error, :not_running}` and changes nothing. A `{:started, ...}` or a
    `{:runner, ...}` call from the worker that reaches the host after the reap
@@ -77,8 +77,12 @@ Fix it at the host, for the whole start, not callback by callback:
    process, a host task or the Run's worker calls: `spec` (worker at a wake;
    caller's own process for `read_result/4` and `read_transcript/4`),
    `fencing_proof` (worker), `on_terminal` and `on_lost` (host tasks of the
-   Run), `clock` (worker: pause operand and wake timer), `spec.context`
-   (worker: pause operand), `on_stream` (the stream forwarder). Each row
+   Run), `clock` (worker: pause operand and wake timer; also passed to the
+   engine, the EffectIntent startup bindings and the AI bindings, and to the
+   cold-read options, `runner.ex` about lines 71, 437 and 665),
+   `spec.context` (worker: pause operand; also the engine's `context`
+   option, `runner.ex` about line 667), `on_stream` (the stream
+   forwarder). Each row
    names the process the function runs in, what bounds it (the start
    deadline, a reap, the forwarder's isolation, the caller's own time), and
    what waits on it meanwhile. It states that the host process itself calls
@@ -128,13 +132,17 @@ not.
    the start deadline, `{:error, :start_timeout}`, the reap of a starting Run
    and `{:error, :reaped}` (replacing "A Run that is not live gives
    `{:error, :not_running}`" for `reap`; `status/2` and the other reads keep
-   `:not_running` for a starting Run); the held-delivery text in "AI model
+   `:not_running` for a starting Run); rows for `:start_timeout` and
+   `:reaped` in the README's table of start and wake reasons (beside
+   `:capacity` and `:identity_in_use`); the held-delivery text in "AI model
    calls" extended to local outcomes; the "Consumer callbacks" section;
    Limits updated (a start is bounded; the self-wake from `on_lost` still
    waits on itself, as stated); a `## Changes` entry (below).
 7. `piece.json`: `contract` (the new option, start deadline, reap of a
    starting Run, held local outcomes), `limits`, the `config` operation
-   (`start_timeout_ms`), and `grounding` claims for the new tests.
+   (`start_timeout_ms`), the `control` operation (`reap/2` and `reap/3` of a
+   starting Run, the start and wake reasons `:start_timeout` and `:reaped`),
+   and `grounding` claims for the new tests.
 8. `## Changes` entry, **breaking**: a start or wake that takes longer than
    `start_timeout_ms` (default 60,000 ms), which used to wait for ever, now
    fails `{:error, :start_timeout}` and releases what it claimed; `reap/2`
@@ -180,8 +188,8 @@ Memory unless stated; the lease cases also on disposable PostgreSQL 19.
   the key free) and another owner can claim it; the reservation is freed.
 - **Reap of a starting Run:** with a hung `spec` (no claim) and with a hung
   `fencing_proof` (claim confirmed) and a large `start_timeout_ms`:
-  `reap(host, ref)` returns `:ok`, the waiting wake gets
-  `{ref, {:error, :reaped}}`, the callback's process is dead, the
+  `reap(host, ref)` returns `:ok`, the waiting `wake/2` answers
+  `[{ref, {:error, :reaped}}]`, the callback's process is dead, the
   reservation is freed and, in the claimed case, the lease is released.
   `reap(host, ref, incarnation)` with the reservation's incarnation (read
   from the host state) does the same; with another incarnation it returns

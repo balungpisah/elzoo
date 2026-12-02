@@ -38,7 +38,12 @@ the compiled root that every gate runs.
      names passed as values.
    - **Applications.** For each Piece-owned module, the modules of its import
      table (external calls), each mapped to the application that holds its
-     BEAM (by code path, with expanded paths). The baseline needs no
+     BEAM (by code path, with expanded paths). Two kinds of module have no
+     application `ebin` on the code path: a `Cure.Std.*` module (the Cure
+     standard library BEAMs under the `cure` package's `priv/ebin`, imported by
+     `domain/money`, `state/lease` and `workflow/dependency-graph`) belongs to
+     the application `cure`, and a preloaded module (`:code.which/1` returns
+     `:preloaded`, for example `:erlang`) belongs to `erts`. The baseline needs no
      declaration: `erts`, `kernel`, `stdlib`, `compiler`, `elixir`, `logger`
      (the applications of a default `mix new` project). Another application of
      OTP or Elixir must be in the `applications` of a Piece of the closure,
@@ -105,7 +110,9 @@ Paths: `lib/elzoo/piece_references.ex` (new),
   - one module claimed by `x` and `y`;
   and finds none for: the same calls from `z` into `y`; `:crypto.hash/2` from
   `z` when only `y` declares `crypto`; a `Logger` call with no declaration; a
-  call into an application of a declared provider's `.app` tree.
+  call into an application of a declared provider's `.app` tree; and, on the real
+  repository, the `Cure.Std.*` imports of `domain/money`, `state/lease` and
+  `workflow/dependency-graph` (provider `cure`) and calls into `:erlang`.
 - The real-repository test of part 2 passes, and the regression test of
   part 3 passes.
 - Negative controls, each recorded and reverted: (a) add

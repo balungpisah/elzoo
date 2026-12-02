@@ -36,7 +36,10 @@ alone before its merge.
    gives a warning and either `--warnings-as-errors` is in its arguments or the
    project sets `elixirc_options: [warnings_as_errors: true]`; otherwise it
    prints them as today. A failed compile writes no manifest, so the next run
-   compiles again. The root project already sets that option (`mix.exs:21`),
+   compiles again. Whether warnings are fatal is an input of the fingerprint
+   (`lib/mix/tasks/compile_cure.ex:11-18` lists the inputs today; add it there
+   and in the moduledoc), so a passing run without the setting cannot make a
+   later run with it look up to date. The root project already sets that option (`mix.exs:21`),
    so root Cure warnings become fatal as well. This file is copied into every
    consumer of a Cure Piece (`lib/elzoo/export.ex:43`): record the behaviour in
    `docs/consuming.md` ("the copied Cure compiler treats Cure warnings as errors
@@ -70,8 +73,9 @@ that warns (the one out-of-closure reference, `state/event-log` →
 by ELZ-459). The 64 Cure sources compile with no
 Cure warning. Three Piece test files call modules that a consumer of that
 Piece lacks, through a guard or a variable, which Elixir 1.20 still reports as
-a warning: `delivery/data-stream` and `integration/observability` (the root
-`Elzoo.Registry` and `Elzoo.Export`) and `workflow/run-approval-release`
+a warning: `delivery/data-stream` (the root `Elzoo.Registry` and `Elzoo.Export`),
+`integration/observability` (the root `Elzoo.Registry` and `Elzoo.Export`,
+and `Jason.decode!/1`, as Jason is no provider of its closure) and `workflow/run-approval-release`
 (`Elzoo.Run`). The three dependencies of this task repair them. The
 aggregate consumer holds the first two today, so this task must merge after
 them. ELZ-458 also edits
