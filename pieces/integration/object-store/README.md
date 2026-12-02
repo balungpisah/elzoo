@@ -41,7 +41,7 @@ operations or `prefix` for `list`.
 
 | Result | Meaning |
 | --- | --- |
-| `committed{etag, bytes, sha256}` | put: HTTP 200 **and** the provider echoed the SHA-256 checksum that was sent (`:gcs`: confirmed the MD5, see below); delete: 204 (`:gcs` also 404 `NoSuchKey`), which acknowledges the request, not that an object existed or that absence persists |
+| `committed{etag, bytes, sha256}` | put: HTTP 200 **and** the provider echoed the SHA-256 checksum that was sent (`:gcs`: confirmed the MD5, see below); delete: 204 (`:gcs` also a 404 followed by a bucket HEAD 200), which acknowledges the request, not that an object existed or that absence persists |
 | `found{metadata, body}` / `found{metadata}` | get (body ≤ `max_object_bytes`, SHA-256 compared when stored) / head |
 | `absent` | get/head: `NoSuchKey` only |
 | `listed{keys, truncated, continuation}` | one bounded page; `continuation` is the next token when `truncated` |
@@ -71,7 +71,7 @@ Req's AWS SigV4 with an HMAC key; set `endpoint` to the provider's XML API endpo
 | `put/4`, `if_absent: true` | `refused{invalid_request}`, origin `:local`, no connection: under SigV4 the provider has no create-only header (`If-None-Match: *` overwrites; `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers) |
 | `presign/3`, `method: :put` | `refused{invalid_request}`, origin `:local`, decided with the method and expiry check before the credential resolves: an object uploaded through such a URL would carry no `x-amz-meta-elzoo-sha256`. `method: :get` is unchanged |
 | `get/3`, `head/3` | `metadata.sha256` comes from `x-amz-meta-elzoo-sha256` with the same decode rule (absent: `nil`; not Base64 of 32 bytes: `unknown{integrity}`); `x-amz-checksum-sha256` is never read. A get still compares its body with `metadata.sha256` |
-| `delete/3` | 404 `NoSuchKey` (the provider's answer for a missing key) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204, only when all of these hold: the error body was read whole (under the 64 KiB error-body bound); it is one well-formed XML document under OTP's SAX parser with entities disallowed, with only whitespace after the root; the root element's local name is `Error`; and the root has exactly one direct child element with the local name `Code`, whose text content (character data and CDATA, references resolved) is exactly `NoSuchKey`. Namespaces, attributes, a byte-order mark, CRLF and comments inside the document do not change the row. Any other 404 takes the `:s3` rows (404 `NoSuchBucket` stays `refused{no_such_bucket}`; a truncated or ambiguous document is `unknown{unexpected}` or another `:s3` row, never `committed`) |
+| `delete/3` | a 404 whose error code (read as for `:s3`) is `NoSuchBucket` is `refused{no_such_bucket}`. Any other 404 (GCS answers 404 `NoSuchKey` for a missing key, where S3 answers 204) sends exactly one bucket HEAD, the same request as the head fallback: bucket 200 is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204; bucket 404 is `refused{no_such_bucket}`; any other status is classified as for the delete (403 `refused{denied}`, 5xx `unknown{server_error}`); a dropped connection or the deadline gives the usual `unknown` rows. The body text never makes a delete `committed` |
 
 A missing-key head (404 with no code, then the one bucket HEAD), `list/3`, `reconcile_put/4` (through
 head) and the Binding take the existing paths. These rows are decided in the request before
@@ -87,8 +87,7 @@ head) and the Binding take the existing paths. These rows are decided in the req
   process at each call and never stored in the Config; the Piece never reads global configuration or
   the environment for it. Do not put the secret itself in `args`. A failing Need is
   `refused{credentials_unavailable}` and its term is not echoed.
-- **Applications**: `:req` (Req's Finch pool, or a Finch pool named by `finch:`), `:crypto`, `:xmerl`
-  (already started by `req_s3`; its SAX parser reads list responses and the `:gcs` delete 404 body).
+- **Applications**: `:req` (Req's Finch pool, or a Finch pool named by `finch:`), `:crypto`.
 
 The secret access key never appears in any Adapter result, error, `inspect` value, Adapter log or
 Adapter event. The access-key ID is an identifier: it occurs in a returned presigned URL (a bearer
@@ -168,6 +167,8 @@ The `:gcs` dialect:
 - Every missing-key head sends the bucket HEAD, so the HMAC key's role needs read access to the
   bucket; otherwise a missing key is `refused{denied}`, not `absent`. This reaches
   `reconcile_put/4` and the delete Binding's poll.
+- A delete of a missing key sends a second request, the bucket HEAD, and needs the same bucket
+  read access; otherwise it is `refused{denied}`, not `committed`.
 
 ## Changes
 

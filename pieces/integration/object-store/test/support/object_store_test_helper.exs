@@ -79,8 +79,6 @@ defmodule Elzoo.ObjectStoreTestHelper do
   @doc """
   Start a one-shot loopback server. `mode`:
   `{:reply, raw_response}` reads the request head (and the declared body) and answers;
-  `{:reply_chunks, raw_response, size}` answers the same way but writes the response in pieces
-  of `size` bytes, pausing briefly between them;
   `:silent` reads and never answers; `{:sequence, [raw_response, ...]}` answers each accepted
   connection with the next response of the list, in order (a connection after the last one is
   closed unanswered); `{:proxy, port, cut_after}` forwards the first `cut_after` request bytes
@@ -129,20 +127,6 @@ defmodule Elzoo.ObjectStoreTestHelper do
   defp serve(socket, {:reply, response}, to) do
     report(to, read_request(socket))
     :gen_tcp.send(socket, response)
-    :gen_tcp.close(socket)
-  end
-
-  defp serve(socket, {:reply_chunks, response, size}, to) do
-    report(to, read_request(socket))
-    :ok = :inet.setopts(socket, nodelay: true)
-
-    for <<chunk::binary-size(^size) <- response>> do
-      :gen_tcp.send(socket, chunk)
-      Process.sleep(1)
-    end
-
-    rest = rem(byte_size(response), size)
-    :gen_tcp.send(socket, binary_part(response, byte_size(response) - rest, rest))
     :gen_tcp.close(socket)
   end
 

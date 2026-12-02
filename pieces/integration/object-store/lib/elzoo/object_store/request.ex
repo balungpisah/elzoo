@@ -155,9 +155,7 @@ defmodule Elzoo.ObjectStore.Request do
       {404, nil} ->
         # The provider omitted the error code: one documented bucket HEAD decides between a
         # missing key and a missing bucket before `absent` is answered.
-        bucket = Req.request!(req, method: :head, url: "s3://#{config.bucket}")
-
-        case bucket.status do
+        case bucket_head(req, config).status do
           200 -> Map.put(base, :status, :absent)
           404 -> Result.refused(base, :no_such_bucket, :provider)
           status -> Result.classify_error(base, status, nil, :head)
@@ -195,78 +193,29 @@ defmodule Elzoo.ObjectStore.Request do
         into: capped(@error_body_cap)
       )
 
-    dialect = Config.dialect(config)
-
     cond do
       resp.status == 204 ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
-      # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204; as for S3, the
-      # committed row acknowledges the request, not that an object existed. It is decided only
-      # from a whole, well-formed error document (no_such_key_document?/1); every other 404
-      # takes the :s3 rows below.
-      dialect == :gcs and resp.status == 404 and no_such_key_document?(resp) ->
-        Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
+      # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. The body text
+      # decides nothing here but a NoSuchBucket refusal: as for a head 404 without a code, one
+      # bucket HEAD decides. A bucket 200 commits (as for S3, the committed row acknowledges the
+      # request, not that an object existed); a bucket 404 is no_such_bucket.
+      Config.dialect(config) == :gcs and resp.status == 404 and
+          body_code(resp) != "NoSuchBucket" ->
+        case bucket_head(req, config).status do
+          200 -> Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
+          404 -> Result.refused(base, :no_such_bucket, :provider)
+          status -> Result.classify_error(base, status, nil, :delete)
+        end
 
       true ->
         Result.classify_error(base, resp.status, body_code(resp), :delete)
     end
   end
 
-  # True only when the error body was collected whole (the collector's cap was not reached) and
-  # is one well-formed XML document under OTP's SAX parser (entities disallowed, no external
-  # entities, the options req_s3 uses) whose root element has the local name `Error` and exactly
-  # one direct child element with the local name `Code`, whose text content (character data and
-  # CDATA, references resolved by the parser) is exactly `NoSuchKey`. Anything after the root
-  # but whitespace, a parse error or a truncated body is false. The body is at most
-  # @error_body_cap bytes, so the parse is bounded by that size.
-  defp no_such_key_document?(resp) do
-    with false <- resp.private[:elzoo_over] == true,
-         {:ok, %{roots: 1, root: ~c"Error", codes: [code]}, rest} <- sax_error(collected(resp)),
-         "" <- rest |> IO.iodata_to_binary() |> String.trim() do
-      code == "NoSuchKey"
-    else
-      _ -> false
-    end
-  catch
-    _, _ -> false
-  end
-
-  defp sax_error(body) do
-    :xmerl_sax_parser.stream(body, [
-      :disallow_entities,
-      event_fun: &error_event/3,
-      event_state: %{depth: 0, roots: 0, root: nil, code: nil, codes: []},
-      external_entities: :none,
-      fail_undeclared_ref: false
-    ])
-  end
-
-  # `code` is the text collected inside a direct `Code` child of the root; an element nested in
-  # it makes it `:invalid`. `codes` holds one entry per direct `Code` child.
-  defp error_event({:startElement, _uri, name, _qname, _attrs}, _loc, %{depth: 0} = st),
-    do: %{st | depth: 1, roots: st.roots + 1, root: name}
-
-  defp error_event({:startElement, _uri, ~c"Code", _qname, _attrs}, _loc, %{depth: 1} = st),
-    do: %{st | depth: 2, code: []}
-
-  defp error_event({:startElement, _uri, _name, _qname, _attrs}, _loc, st),
-    do: %{st | depth: st.depth + 1, code: if(st.code, do: :invalid, else: nil)}
-
-  defp error_event({:endElement, _uri, _name, _qname}, _loc, %{depth: 2, code: code} = st)
-       when code != nil do
-    text = if code == :invalid, do: :invalid, else: code |> Enum.reverse() |> List.to_string()
-    %{st | depth: 1, code: nil, codes: st.codes ++ [text]}
-  end
-
-  defp error_event({:endElement, _uri, _name, _qname}, _loc, st),
-    do: %{st | depth: st.depth - 1}
-
-  defp error_event({:characters, chars}, _loc, %{depth: 2, code: code} = st)
-       when is_list(code),
-       do: %{st | code: [chars | code]}
-
-  defp error_event(_event, _loc, st), do: st
+  # The one documented bucket HEAD of a head 404 without an error code and of a :gcs delete 404.
+  defp bucket_head(req, config), do: Req.request!(req, method: :head, url: "s3://#{config.bucket}")
 
   # The checksum headers of a put and the check of a 200 response. `:s3` sends the SHA-256 as
   # `x-amz-checksum-sha256` and needs it echoed. `:gcs` sends Content-MD5 (checked by the

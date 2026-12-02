@@ -266,135 +266,126 @@ defmodule Elzoo.ObjectStoreGcsTest do
     refute_received {:stub_connection, ^ref}
   end
 
-  test "G9 a :gcs delete 404 NoSuchKey is committed; 404 NoSuchBucket stays refused{no_such_bucket}" do
-    {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], error("NoSuchKey")))
+  test "G9 a :gcs delete 404 is decided by one bucket HEAD; NoSuchBucket refuses with one request" do
+    decl = "<?xml version='1.0' encoding='UTF-8'?>"
+    xml = [{"content-type", "application/xml"}]
+    bucket = fn status -> H.response(status, []) end
+    committed = %{status: :committed, etag: nil, bytes: 0, sha256: nil}
+    no_bucket = %{status: :refused, reason: :no_such_bucket, origin: :provider}
 
-    assert %{status: :committed, etag: nil, bytes: 0, sha256: nil, key: "k"} =
-             checked(OS.delete(c, "k"))
+    # Both requests are read: the DELETE of the key, then the HEAD of the bucket.
+    two = fn body, bucket_status, expected, name ->
+      {c, ref} = gcs({:sequence, [H.response(404, xml, body), bucket.(bucket_status)]})
+      r = checked(OS.delete(c, "k"))
+      got = Map.take(r, [:status, :reason, :origin, :etag, :bytes, :sha256])
+      assert got == expected, "#{name} + bucket #{bucket_status}: #{inspect(got)}"
+      {delete, _} = request!(ref)
+      {head, _} = request!(ref)
+      assert delete =~ ~r{\ADELETE /stub-bucket/k HTTP/1.1\z}
+      assert head =~ ~r{\AHEAD /stub-bucket/? HTTP/1.1\z}
+      assert_received {:stub_connection, ^ref}
+      assert_received {:stub_connection, ^ref}
+      refute_received {:stub_connection, ^ref}
+    end
 
-    {line, _} = request!(ref)
-    assert line =~ ~r{\ADELETE /stub-bucket/k HTTP/1.1\z}
+    two.(error("NoSuchKey"), 404, no_bucket, "NoSuchKey")
+    two.(error("NoSuchKey"), 200, committed, "NoSuchKey")
 
-    {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], error("NoSuchBucket")))
+    two.(
+      error("NoSuchKey"),
+      403,
+      %{status: :refused, reason: :denied, origin: :provider},
+      "NoSuchKey"
+    )
+
+    two.(error("NoSuchKey"), 500, %{status: :unknown, reason: :server_error}, "NoSuchKey")
+
+    # 404 NoSuchBucket: refused through classify_error/4, no second request.
+    {c, ref} = gcs({:sequence, [H.response(404, xml, error("NoSuchBucket")), bucket.(200)]})
 
     assert %{status: :refused, reason: :no_such_bucket, origin: :provider} =
              checked(OS.delete(c, "k"))
 
-    request!(ref)
+    {line, _} = request!(ref)
+    assert line =~ ~r{\ADELETE /stub-bucket/k HTTP/1.1\z}
+    assert_received {:stub_connection, ^ref}
+    refute_received {:stub_connection, ^ref}
+    refute_received {:stub_request, ^ref, _}
 
-    {c, ref} = gcs(reply(204, []))
+    # A 204 is committed with one request, as for :s3.
+    {c, ref} = gcs({:sequence, [H.response(204, []), bucket.(404)]})
     assert %{status: :committed, bytes: 0} = checked(OS.delete(c, "k"))
     request!(ref)
+    assert_received {:stub_connection, ^ref}
+    refute_received {:stub_connection, ^ref}
 
-    # The reviewer's table of DELETE 404 bodies. Committed only for one whole, well-formed
-    # document whose root is `Error` with exactly one direct `Code` child whose text content is
-    # NoSuchKey; every other 404 takes the :s3 rows (body_code/1 and classify_error/4 unchanged).
-    decl = "<?xml version='1.0' encoding='UTF-8'?>"
-    big = String.duplicate(" ", 70 * 1024)
+    # The crafted bodies of the review passes: the body text no longer decides a commit. Each
+    # with a bucket 404 is refused{no_such_bucket}, never committed; each with a bucket 200 is
+    # committed (the bucket exists and the provider answered 404 for the key).
+    utf16 =
+      :unicode.characters_to_binary(
+        decl <> "<Error><Code>NoSuchKey</Code></Error>",
+        :utf8,
+        {:utf16, :little}
+      )
 
-    committed = [
-      bom: "\uFEFF" <> decl <> "<Error><Code>NoSuchKey</Code></Error>",
-      attribute: decl <> "<Error id='1'><Code>NoSuchKey</Code></Error>",
-      default_namespace: decl <> "<Error xmlns='urn:example'><Code>NoSuchKey</Code></Error>",
-      prefix: decl <> "<s:Error xmlns:s='urn:example'><s:Code>NoSuchKey</s:Code></s:Error>",
-      crlf: decl <> "\r\n<Error>\r\n  <Code>NoSuchKey</Code>\r\n</Error>\r\n",
-      comment_before_root: decl <> "<!-- c --><Error><Code>NoSuchKey</Code></Error>",
-      comment_before_code: decl <> "<Error><!-- c --><Code>NoSuchKey</Code></Error>",
-      comment_after_code: decl <> "<Error><Code>NoSuchKey</Code><!-- c --></Error>",
-      cdata: decl <> "<Error><Code><![CDATA[NoSuchKey]]></Code></Error>",
-      char_reference: decl <> "<Error><Code>&#78;oSuchKey</Code></Error>",
-      comment_inside_code: decl <> "<Error><Code>NoSuch<!-- c -->Key</Code></Error>",
-      code_after_message: decl <> "<Error><Message>m</Message><Code>NoSuchKey</Code></Error>",
-      bucket_named_in_comment:
-        decl <> "<Error><!-- <Code>NoSuchBucket</Code> --><Code>NoSuchKey</Code></Error>"
-    ]
-
-    for {name, body} <- committed do
-      {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], body))
-      r = checked(OS.delete(c, "k"))
-
-      assert match?(%{status: :committed, etag: nil, bytes: 0, sha256: nil}, r),
-             "#{name}: #{inspect(r)}"
-
-      request!(ref)
-    end
-
-    # {body, the row it takes}. Most fall to unknown{unexpected}: either body_code/1 finds no
-    # code, or it finds a NoSuchKey text, which classify_error/4 answers unexpected for a delete.
-    unexpected = %{status: :unknown, reason: :unexpected}
-
-    not_committed = [
-      truncated_after_code: {decl <> "<Error><Code>NoSuchKey</Code>", unexpected},
+    crafted = [
+      key_comment_then_bucket_code:
+        decl <> "<Error><!-- <Code>NoSuchKey</Code> --><Code>NoSuchBucket</Code></Error>",
+      key_comment_before_root:
+        decl <> "<!-- <Code>NoSuchKey</Code> --><Error><Code>NoSuchBucket</Code></Error>",
+      truncated_after_code: decl <> "<Error><Code>NoSuchKey</Code>",
       second_root:
-        {decl <> "<Error><Code>NoSuchKey</Code></Error><Error><Code>NoSuchBucket</Code></Error>",
-         unexpected},
-      trailing_text: {decl <> "<Error><Code>NoSuchKey</Code></Error>junk", unexpected},
-      # The parser returns anything after the root end tag, a comment included, as leftover
-      # content; only whitespace may follow the root.
-      comment_after_root: {decl <> "<Error><Code>NoSuchKey</Code></Error><!-- c -->\n", unexpected},
-      two_codes:
-        {decl <> "<Error><Code>NoSuchKey</Code><Code>NoSuchKey</Code></Error>", unexpected},
-      two_different_codes:
-        {decl <> "<Error><Code>NoSuchKey</Code><Code>NoSuchBucket</Code></Error>", unexpected},
-      nested_only_code:
-        {decl <> "<Error><Details><Code>NoSuchKey</Code></Details></Error>", unexpected},
-      element_inside_code: {decl <> "<Error><Code><b>NoSuchKey</b></Code></Error>", unexpected},
-      other_text: {decl <> "<Error><Code> NoSuchKey </Code></Error>", unexpected},
-      other_root: {"<Other><Code>NoSuchKey</Code></Other>", unexpected},
-      entity:
-        {"<!DOCTYPE Error [<!ENTITY k 'NoSuchKey'>]><Error><Code>&k;</Code></Error>", unexpected},
-      empty: {"", unexpected},
+        decl <> "<Error><Code>NoSuchKey</Code></Error><Error><Code>NoSuchBucket</Code></Error>",
+      two_codes: decl <> "<Error><Code>NoSuchKey</Code><Code>NoSuchBucket</Code></Error>",
+      nested_only_code: decl <> "<Error><Details><Code>NoSuchKey</Code></Details></Error>",
+      split_by_comments: decl <> "<Error><Code>NoSuch<!-- --> <!-- -->Key</Code></Error>",
+      spaces_beside_comments: decl <> "<Error><Code> <!-- -->NoSuchKey<!-- --> </Code></Error>",
+      nbsp_after_root: decl <> "<Error><Code>NoSuchKey</Code></Error> ",
+      vt_after_root: decl <> "<Error><Code>NoSuchKey</Code></Error>\v",
+      utf8_bom: "﻿" <> decl <> "<Error><Code>NoSuchKey</Code></Error>",
+      utf8_bom_utf16_decl:
+        "﻿<?xml version='1.0' encoding='UTF-16'?><Error><Code>NoSuchKey</Code></Error>",
+      utf16_bom_utf8_decl: <<0xFF, 0xFE>> <> utf16,
+      utf16_bom_trailing_newline: <<0xFF, 0xFE>> <> utf16 <> <<?\n, 0>>,
+      undeclared_reference: decl <> "<Error><Code>NoSuchKey</Code><Message>&x;</Message></Error>",
+      trailing_comment: decl <> "<Error><Code>NoSuchKey</Code></Error><!-- c -->",
+      trailing_processing_instruction: decl <> "<Error><Code>NoSuchKey</Code></Error><?pi x?>",
+      entity: "<!DOCTYPE Error [<!ENTITY k 'NoSuchKey'>]><Error><Code>&k;</Code></Error>",
+      other_root: "<Other><Code>NoSuchKey</Code></Other>",
+      empty: "",
       over_cap:
-        {decl <> "<Error><Code>NoSuchKey</Code><Message>" <> big <> "</Message></Error>",
-         unexpected},
-      key_in_comment_bucket_code:
-        {decl <> "<Error><!-- <Code>NoSuchKey</Code> --><Code>NoSuchBucket</Code></Error>",
-         unexpected},
-      key_in_comment_before_root:
-        {decl <> "<!-- <Code>NoSuchKey</Code> --><Error><Code>NoSuchBucket</Code></Error>",
-         unexpected},
-      no_such_bucket:
-        {error("NoSuchBucket"), %{status: :refused, reason: :no_such_bucket, origin: :provider}}
+        decl <>
+          "<Error><Code>NoSuchKey</Code><Message>" <>
+          String.duplicate("x", 70 * 1024) <> "</Message></Error>"
     ]
 
-    for {name, {body, row}} <- not_committed do
-      {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], body))
-      r = checked(OS.delete(c, "k"))
-      assert Map.take(r, Map.keys(row)) == row, "#{name}: #{inspect(r)}"
-      request!(ref)
+    for {name, body} <- crafted do
+      two.(body, 404, no_bucket, name)
+      two.(body, 200, committed, name)
     end
-  end
 
-  test "G16 a :gcs delete 404 over the body cap gives the same row in one chunk or 4 KiB chunks" do
-    # NoSuchKey comes first; the document is larger than the 64 KiB error-body cap.
-    body =
-      "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code><Message>" <>
-        String.duplicate("x", 200 * 1024) <> "</Message></Error>"
-
-    response = H.response(404, [{"content-type", "application/xml"}], body)
-
-    results =
-      for mode <- [{:reply, response}, {:reply_chunks, response, 4096}] do
-        {c, ref} = gcs(mode)
-        r = checked(OS.delete(c, "k"))
-        request!(ref)
-        Map.take(r, [:status, :reason])
-      end
-
-    assert results == [
-             %{status: :unknown, reason: :unexpected},
-             %{status: :unknown, reason: :unexpected}
-           ]
-
-    # Under the cap, the same document is committed whether it comes in one chunk or many.
-    small = "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code></Error>"
-    response = H.response(404, [{"content-type", "application/xml"}], small)
-
-    for mode <- [{:reply, response}, {:reply_chunks, response, 7}] do
-      {c, ref} = gcs(mode)
-      assert %{status: :committed} = checked(OS.delete(c, "k"))
+    # A body whose first <Code> text is NoSuchBucket is refused with one request, even when a
+    # NoSuchKey code follows: the unchanged body_code/1 reads the first <Code> text.
+    for body <- [
+          decl <> "<!-- <Code>NoSuchBucket</Code> --><Error><Code>NoSuchKey</Code></Error>",
+          decl <> "<Error><Code>NoSuchBucket</Code><Code>NoSuchKey</Code></Error>"
+        ] do
+      {c, ref} = gcs({:sequence, [H.response(404, xml, body), bucket.(200)]})
+      assert %{status: :refused, reason: :no_such_bucket} = checked(OS.delete(c, "k"))
       request!(ref)
+      assert_received {:stub_connection, ^ref}
+      refute_received {:stub_connection, ^ref}
     end
+
+    # A connection lost on the bucket HEAD is the existing unknown{transport} row.
+    {c, ref} = gcs({:sequence, [H.response(404, xml, error("NoSuchKey"))]})
+
+    assert %{status: :unknown, reason: :transport} =
+             checked(OS.delete(c, "k", deadline_ms: 3_000))
+
+    request!(ref)
+    request!(ref)
   end
 
   test "G10 :gcs reconcile_put: match, mismatch and absent through the metadata SHA-256" do
@@ -468,6 +459,8 @@ defmodule Elzoo.ObjectStoreGcsTest do
     {c, ref} = s3(reply(404, [{"content-type", "application/xml"}], error("NoSuchKey")))
     assert %{status: :unknown, reason: :unexpected} = checked(OS.delete(c, "k"))
     request!(ref)
+    assert_received {:stub_connection, ^ref}
+    refute_received {:stub_connection, ^ref}
 
     {c, ref} =
       s3(
@@ -517,11 +510,14 @@ defmodule Elzoo.ObjectStoreGcsTest do
       {absent_then_bucket, &OS.head(&1, "k"), &match?(%{status: :absent}, &1), 2},
       {reply(200, [{"content-type", "application/xml"}], list_body), &OS.list(&1, "p/"),
        &match?(%{status: :listed, keys: ["p/a"]}, &1), 1},
-      {reply(404, [], error("NoSuchKey")), &OS.delete(&1, "k"), &match?(%{status: :committed}, &1),
-       1},
+      {{:sequence, [H.response(404, [], error("NoSuchKey")), H.response(200, [])]},
+       &OS.delete(&1, "k"), &match?(%{status: :committed}, &1), 2},
       {reply(204, []), &OS.delete(&1, "k"), &match?(%{status: :committed, bytes: 0}, &1), 1},
-      {reply(404, [], "<?xml version='1.0'?><Error><Code>NoSuchKey</Code>"), &OS.delete(&1, "k"),
-       &match?(%{status: :unknown, reason: :unexpected}, &1), 1},
+      {{:sequence,
+        [
+          H.response(404, [], "<?xml version='1.0'?><Error><Code>NoSuchKey</Code>"),
+          H.response(404, [])
+        ]}, &OS.delete(&1, "k"), &match?(%{status: :refused, reason: :no_such_bucket}, &1), 2},
       {reply(404, [], error("NoSuchBucket")), &OS.delete(&1, "k"),
        &match?(%{status: :refused, reason: :no_such_bucket}, &1), 1},
       {reply(200, [{"x-amz-meta-elzoo-sha256", Base.encode64(sha)}]),

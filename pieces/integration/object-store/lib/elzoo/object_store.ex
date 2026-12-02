@@ -10,7 +10,8 @@ defmodule Elzoo.ObjectStore do
   MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, region `auto`). Under `:gcs`
   a put sends `Content-MD5` and the SHA-256 as the object metadata `x-amz-meta-elzoo-sha256`
   instead of `x-amz-checksum-sha256`; get and head read the SHA-256 from that metadata; a delete
-  answered 404 `NoSuchKey` is `committed`; a streamed put, `if_absent: true` and a presigned PUT
+  answered 404 (any code but `NoSuchBucket`) sends one bucket HEAD and is `committed` when the
+  bucket answers 200; a streamed put, `if_absent: true` and a presigned PUT
   are refused before any connection.
 
   Local checks (key, body, bounds, arguments, deadline) are decided in the caller before any
@@ -109,7 +110,9 @@ defmodule Elzoo.ObjectStore do
 
   @doc """
   Delete the object at `key`. `committed` on the provider's 204, which acknowledges the delete
-  request, not that an object existed or that absence persists.
+  request, not that an object existed or that absence persists. Under `:gcs`, a 404 whose error
+  code is not `NoSuchBucket` sends one bucket HEAD: 200 is `committed` (the same fields as the 204
+  row), 404 is `refused{no_such_bucket}`, any other status is classified as for the delete.
   """
   def delete(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :delete, %{key: key})
