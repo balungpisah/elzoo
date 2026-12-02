@@ -755,8 +755,11 @@ defmodule Elzoo.AuditLog.PostgresTest do
     Ecto.Migrator.up(repo, version, ConcurrentStep, log: false, prefix: c.carbonite)
   end
 
-  # Copies the audit transaction `tx` and its changes `n` times (as the audit owner).
-  defp grow!(c, tx, n) do
+  # Copies the audit transaction `tx` and its changes `n` times (as the audit owner), as
+  # transactions first..first + n - 1 (default: right after `tx`).
+  defp grow!(c, tx, n, first \\ nil) do
+    first = first || tx + 1
+
     query!(TestRepo, "ALTER TABLE #{c.carbonite}.transactions DISABLE TRIGGER USER")
 
     query!(
@@ -764,7 +767,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
       """
       WITH copies AS (
         INSERT INTO #{c.carbonite}.transactions (id, xact_id, meta, inserted_at)
-        SELECT t.id + g, (t.xact_id::text::bigint + 1000000 + g)::text::xid8, t.meta, t.inserted_at
+        SELECT $3::bigint + g - 1, ($3::bigint + g + 1000000000)::text::xid8, t.meta, t.inserted_at
         FROM #{c.carbonite}.transactions t, generate_series(1, $2::int) g WHERE t.id = $1
         RETURNING id, xact_id)
       INSERT INTO #{c.carbonite}.changes (transaction_id, transaction_xact_id, op, table_prefix,
@@ -773,7 +776,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
              ch.data, ch.changed, ch.changed_from
       FROM copies, #{c.carbonite}.changes ch WHERE ch.transaction_id = $1
       """,
-      [tx, n]
+      [tx, n, first]
     )
 
     query!(TestRepo, "ALTER TABLE #{c.carbonite}.transactions ENABLE TRIGGER USER")
@@ -930,18 +933,14 @@ defmodule Elzoo.AuditLog.PostgresTest do
     changes = Enum.filter(nodes, &(&1["Relation Name"] == "changes"))
     refute Enum.any?(changes, &(&1["Node Type"] =~ "Seq Scan")), inspect(changes)
 
-    [scan] = Enum.filter(nodes, &(&1["Index Name"] == "elzoo_audit_changes_stream"))
+    [scan | _] = Enum.filter(nodes, &(&1["Index Name"] == "elzoo_audit_changes_stream"))
     assert scan["Node Type"] in ["Index Scan", "Index Only Scan"]
-    assert scan["Index Cond"] =~ "transaction_id"
+    assert scan["Index Cond"] =~ "(table_pk[2])::text"
+    assert scan["Index Cond"] =~ "transaction_id >"
     assert scan["Actual Rows"] == 0
-
-    read =
-      Enum.sum(
-        Enum.map(
-          changes,
-          &((&1["Actual Rows"] + Map.get(&1, "Rows Removed by Filter", 0)) * &1["Actual Loops"])
-        )
-      )
+    read = rows_read(changes)
+    # quiet has no change after the cursor: nothing of changes is read.
+    assert read == 0
 
     # The base revision's statement on the same data, without the stream index (dropped in a
     # transaction that is rolled back), scans changes: the issue's cost.
@@ -981,6 +980,79 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
   defp nodes(node), do: [node | Enum.flat_map(Map.get(node, "Plans", []), &nodes/1)]
 
+  defp rows_read(scans),
+    do:
+      scans
+      |> Enum.map(
+        &((&1["Actual Rows"] + Map.get(&1, "Rows Removed by Filter", 0) +
+             Map.get(&1, "Rows Removed by Index Recheck", 0)) * &1["Actual Loops"])
+      )
+      |> Enum.sum()
+
+  test "ELZ-489 a stream page reads only the stream's changes inside the page", c do
+    assert {:committed, 1} = write(c.bound, :append, ["quiet", 0, [row("quiet", 1)], []])
+    [[quiet_tx]] = query!(TestRepo, "SELECT max(id) FROM #{c.carbonite}.transactions").rows
+    assert {:committed, 1} = write(c.bound, :append, ["busy", 0, [row("busy", 1)], []])
+    [[busy_tx]] = query!(TestRepo, "SELECT max(id) FROM #{c.carbonite}.transactions").rows
+
+    # 20,000 busy transactions, then 40 quiet ones after them.
+    grow!(c, busy_tx, 20_000)
+    first = busy_tx + 20_001
+    grow!(c, quiet_tx, 40, first)
+
+    # A page of 5 from the middle of the quiet transactions: 30 quiet changes lie before the
+    # cursor and 5 after the page.
+    cursor = first + 29
+    page = read!(c, stream: "quiet", after: cursor, limit: 5)
+    assert Enum.map(page, & &1.transaction_id) == Enum.to_list((cursor + 1)..(cursor + 5))
+    assert Enum.all?(page, &match?([%{stream: "quiet"}], &1.changes))
+
+    handler = make_ref()
+    test = self()
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :audit_log, :test_repo, :query],
+      fn _, _, meta, _ -> send(test, {:sql, meta.query, meta.params}) end,
+      nil
+    )
+
+    # A page of 5, and a page whose limit (1,000) passes the 10 quiet transactions left.
+    read!(c, stream: "quiet", after: cursor, limit: 5)
+    assert length(read!(c, stream: "quiet", after: cursor, limit: 1000)) == 10
+    :telemetry.detach(handler)
+    assert_received {:sql, sql, params}
+    assert_received {:sql, ^sql, params_1000}
+
+    # The planner's own choice, a generic plan, and each join method forced in turn: the bound
+    # must hold whatever join reads the outer changes.
+    settings = [
+      [],
+      ["plan_cache_mode = force_generic_plan"],
+      ["enable_nestloop = off", "enable_hashjoin = off"],
+      ["enable_nestloop = off", "enable_mergejoin = off"]
+    ]
+
+    for {params, page} <- [{params, 5}, {params_1000, 10}], mode <- settings do
+      {:error, {:plan, [[plan]]}} =
+        TestRepo.transaction(fn ->
+          for setting <- mode, do: query!(TestRepo, "SET LOCAL #{setting}")
+
+          TestRepo.rollback(
+            {:plan, query!(TestRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params).rows}
+          )
+        end)
+
+      plan = if is_binary(plan), do: Jason.decode!(plan), else: plan
+      changes = Enum.filter(nodes(hd(plan)["Plan"]), &(&1["Relation Name"] == "changes"))
+      refute Enum.any?(changes, &(&1["Node Type"] =~ "Seq Scan")), inspect(changes)
+
+      # The page scan reads at most one more than the page; the outer read only the page's
+      # quiet changes: never one of the 31 quiet changes before the cursor.
+      assert rows_read(changes) <= page + 1 + page, inspect({mode, page, changes})
+    end
+  end
+
   test "ELZ-489 add_stream_index/1 upgrades an earlier install, and verify/3 reports a missing or invalid index",
        c do
     [installed] = index_row(c)
@@ -993,6 +1065,20 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert index_row(c) == [installed]
     assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
     assert_raise Postgrex.Error, ~r/already exists/, fn -> run_concurrently(c, add) end
+
+    # An index of that name on another table, or with other columns, is not the stream index.
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+    for ddl <- [
+          "ON #{c.carbonite}.transactions (id)",
+          "ON #{c.carbonite}.changes (transaction_id)"
+        ] do
+      query!(TestRepo, "CREATE INDEX elzoo_audit_changes_stream #{ddl}")
+      assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+      query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+    end
+
+    assert :ok = run_concurrently(c, add)
 
     # An index left invalid by a cancelled concurrent build: a writer's open transaction holds
     # a ROW EXCLUSIVE lock on changes, the build commits its catalog entry and then waits for

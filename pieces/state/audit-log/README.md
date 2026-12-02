@@ -57,17 +57,20 @@ No Cure source; nothing here needs the Cure compiler.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup: `:ok`, or
   `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
   :unavailable}`, the first that holds in this order. `:stream_index_missing` means the stream
-  index is absent or invalid: run the step above. `bind/2` does
+  index is absent, invalid, or not the index of `up/1` (on `changes`, with the key
+  `((table_pk[2])::text), transaction_id`): run the step above. `bind/2` does
   no I/O, so a binding over a schema without the migration records nothing; `verify/3` is how
   the consumer finds out.
 - `Elzoo.AuditLog.read(repo, carbonite_prefix, stream:, limit:, after:)` — audit transactions
   with their changes as plain maps. `repo` must connect as the audit owner or as an audit
   reader role (`USAGE` on the audit schema, `SELECT` on `transactions` and `changes`); the
   application role gets `{:error, :insufficient_privilege}` by design. The same holds for
-  `Retention.expired/5`. With `stream:`, a page reads the changes of that stream after the
-  cursor in transaction order through the stream index, at most the changes of the page's
-  `limit` transactions, not the whole `changes` table, and it returns only that stream's
-  changes; without it, a page reads the next `limit` transactions by primary key.
+  `Retention.expired/5`. With `stream:`, a page takes its transactions from the stream's
+  changes after the cursor in transaction order through the stream index, then reads the
+  changes of that stream between the cursor and the page's last transaction: the changes of the
+  stream in the page's transactions, through the index, not the whole `changes` table and none
+  from before the cursor. It returns only that stream's changes. Without `stream:`, a page
+  reads the next `limit` transactions by primary key.
 - `Elzoo.AuditLog.Retention` — rule `%{keep_days: 1..36_500, effective_from: Date}`. From the
   UTC date `effective_from` on, a transaction inserted more than `keep_days` days before `now`
   is past the rule; before that date nothing is. `expired?/3` is the pure decision; `expired/5`

@@ -122,17 +122,21 @@ defmodule Elzoo.AuditLog do
 
   # With a stream, the page's transactions come from the stream's changes after the cursor,
   # read in transaction order through the elzoo_audit_changes_stream index, and only changes of
-  # that stream are returned. The expression (table_pk[2])::text is the index's expression.
+  # that stream are returned. The expression (table_pk[2])::text is the index's expression. The
+  # outer read is bounded by the cursor and by the page's last transaction (an InitPlan value,
+  # usable as an index bound by any join), so it reads only the stream's changes in the page.
   defp read_sql(carbonite, _stream) do
     """
-    WITH page AS (
+    WITH page AS MATERIALIZED (
       SELECT DISTINCT c2.transaction_id AS id FROM #{carbonite}.changes c2
       WHERE (c2.table_pk[2])::text = $2 AND c2.transaction_id > $1
       ORDER BY c2.transaction_id LIMIT $3)
     SELECT #{@columns}
     FROM page
     JOIN #{carbonite}.transactions t ON t.id = page.id
-    JOIN #{carbonite}.changes c ON c.transaction_id = t.id AND (c.table_pk[2])::text = $2
+    JOIN #{carbonite}.changes c
+      ON c.transaction_id = t.id AND (c.table_pk[2])::text = $2
+     AND c.transaction_id > $1 AND c.transaction_id <= (SELECT max(id) FROM page)
     ORDER BY t.id, c.id
     """
   end
@@ -149,8 +153,8 @@ defmodule Elzoo.AuditLog do
   @doc """
   Checks that the migration is installed for `store_prefix` and `carbonite_prefix`: both
   triggers present and enabled on `elzoo_log_records`, and both trigger functions
-  `SECURITY DEFINER` with the fixed `search_path`, and the stream index of `read/3` present and
-  valid. `bind/2` performs no I/O, so a consumer calls this at startup; a binding over a schema
+  `SECURITY DEFINER` with the fixed `search_path`, and the stream index of `read/3` present,
+  valid and on `changes` with its key. `bind/2` performs no I/O, so a consumer calls this at startup; a binding over a schema
   without the migration records nothing. Returns `:ok` or
   `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing | :unavailable}`.
   """
@@ -191,9 +195,16 @@ defmodule Elzoo.AuditLog do
           """
           SELECT i.indisvalid FROM pg_index i
           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = $1 AND c.relname = $2
+          JOIN pg_class t ON t.oid = i.indrelid
+          WHERE n.nspname = $1 AND c.relname = $2 AND t.relname = 'changes'
+            AND t.relnamespace = n.oid
+            AND pg_get_indexdef(i.indexrelid) LIKE $3
           """,
-          [carbonite_prefix, Elzoo.AuditLog.Migration.stream_index_name()],
+          [
+            carbonite_prefix,
+            Elzoo.AuditLog.Migration.stream_index_name(),
+            "%USING btree (((table_pk[2])::text), transaction_id)"
+          ],
           log: false
         ).rows
 
