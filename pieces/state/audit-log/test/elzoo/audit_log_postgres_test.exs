@@ -1175,6 +1175,40 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
   end
 
+  test "ELZ-489 the identity check holds under quote_all_identifiers", c do
+    [installed] = index_row(c)
+
+    assert {:error, {:ok, :ok}} =
+             TestRepo.transaction(fn ->
+               query!(TestRepo, "SET LOCAL quote_all_identifiers = on")
+               TestRepo.rollback({:ok, AuditLog.verify(TestRepo, c.prefix, c.carbonite)})
+             end)
+
+    query!(SingleTestRepo, "SET quote_all_identifiers = on")
+    add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
+
+    try do
+      assert :ok = run_concurrently(c, add, SingleTestRepo)
+      # The setting is forced off only inside the reading statement's transaction.
+      assert [["on"]] = query!(SingleTestRepo, "SHOW quote_all_identifiers").rows
+      assert :ok = AuditLog.verify(SingleTestRepo, c.prefix, c.carbonite)
+    after
+      query!(SingleTestRepo, "RESET quote_all_identifiers")
+    end
+
+    assert index_row(c) == [installed]
+
+    # Off, and with the audit schema on the search_path (which drops the table's qualification
+    # from pg_get_indexdef, before USING), verify/3 is :ok too.
+    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+
+    assert {:error, {:ok, :ok}} =
+             TestRepo.transaction(fn ->
+               query!(TestRepo, "SET LOCAL search_path TO #{c.carbonite}, public")
+               TestRepo.rollback({:ok, AuditLog.verify(TestRepo, c.prefix, c.carbonite)})
+             end)
+  end
+
   test "ELZ-489 down then up keeps the stream index", c do
     opts = [store_prefix: c.prefix, carbonite_prefix: c.carbonite]
     run_as_migration(fn -> Elzoo.AuditLog.Migration.down(opts) end)

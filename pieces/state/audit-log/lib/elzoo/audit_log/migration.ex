@@ -115,16 +115,19 @@ defmodule Elzoo.AuditLog.Migration do
   # `:mismatch` when one has its name but is not the index of `up/1`: it must be a non-unique
   # index on `changes` of the same schema whose `pg_get_indexdef` text after `USING` (method,
   # key expressions and columns in order, collations, predicate) is
-  # `btree (((table_pk[2])::text), transaction_id)`; `:invalid` when it is that index but
+  # `btree (((table_pk[2])::text), transaction_id)`, read with quote_all_identifiers off for this
+  # statement's transaction only; `:invalid` when it is that index but
   # invalid; else `:valid`. `query` runs one statement with its parameters and returns the rows.
   def stream_index_state(query, carbonite) do
     case query.(
            """
+           WITH unquoted AS MATERIALIZED (
+             SELECT set_config('quote_all_identifiers', 'off', true) AS setting)
            SELECT i.indisvalid,
                   t.relname = 'changes' AND t.relnamespace = n.oid AND NOT i.indisunique
                     AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) =
                           'btree (((table_pk[2])::text), transaction_id)'
-           FROM pg_index i
+           FROM unquoted, pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
            JOIN pg_class t ON t.oid = i.indrelid
            WHERE n.nspname = $1 AND c.relname = $2
