@@ -22,8 +22,10 @@ and sorts, on every call. The query shape is right; the index is missing.
    needs a change of its text to use the index; its results stay the same.
 2. **Existing installs.** New `Migration.add_resolved_index(prefix)`: issues
    `CREATE INDEX CONCURRENTLY` of the same index. It reads the catalog
-   first: when a valid `elzoo_dead_letters_resolved` already exists it does
-   nothing and returns `:ok`; when an invalid one exists (a failed
+   first: when a valid index of that name with `install/1`'s definition
+   (non-unique, on `elzoo_dead_letters`, same columns, collations and
+   predicate) exists it does nothing and returns `:ok`; a same-named index
+   with another definition makes it raise; when an invalid one exists (a failed
    concurrent build) it raises instead of skipping it; only when none exists
    does it build. So both migration histories succeed: an upgrade (the
    earlier install migration, already run, then this step, which builds the
@@ -81,7 +83,9 @@ dependencies: none.
   both flags leaves a valid index (`indisvalid`) equal in definition to the
   one `install/1` creates (`pg_get_indexdef` compared), and the plan case
   above holds; a repeat call on the valid index is a no-op and leaves the
-  same valid index. Fresh database: `install/1` and then
+  same valid index; a valid index of that name with another definition
+  (for example without the predicate) makes it raise. Fresh database:
+  `install/1` and then
   `add_resolved_index/1` through `Ecto.Migrator` succeeds and leaves the one
   valid index of `install/1`. An index left invalid by a failed concurrent
   build makes `add_resolved_index/1` raise instead of skipping it; after
