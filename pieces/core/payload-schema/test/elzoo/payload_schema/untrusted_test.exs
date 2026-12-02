@@ -1,0 +1,1433 @@
+# SPDX-License-Identifier: Apache-2.0
+defmodule Elzoo.PayloadSchema.UntrustedTest do
+  use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
+  alias Elzoo.PayloadSchema.Untrusted
+
+  # Each call runs in a monitored process with a deadline, so a regression to
+  # an unbounded validator fails the test instead of hanging the suite.
+  defp within(ms, fun) do
+    task = Task.async(fn -> {:timer.tc(fun), Process.info(self(), :message_queue_len)} end)
+
+    case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {{micros, result}, {:message_queue_len, 0}}} -> {result, div(micros, 1_000)}
+      {:ok, {_, queue}} -> flunk("messages left in the caller: #{inspect(queue)}")
+      nil -> flunk("no result within #{ms} ms")
+    end
+  end
+
+  # The caller of `Untrusted.run/2` monitors one process, the guard; the guard
+  # is linked to one process, the worker.
+  defp guard_and_worker(caller) do
+    Enum.find_value(1..400, fn _ ->
+      with {:monitors, [{:process, guard}]} <- Process.info(caller, :monitors),
+           {:links, [worker]} <- Process.info(guard, :links) do
+        {guard, worker}
+      else
+        _ -> Process.sleep(1) && nil
+      end
+    end)
+  end
+
+  defp worker_of(caller), do: caller |> guard_and_worker() |> elem(1)
+
+  defp build(schema), do: within(3_000, fn -> Untrusted.build(schema) end) |> elem(0)
+
+  defp check(schema, value) do
+    {:ok, checked} = build(schema)
+    within(3_000, fn -> Untrusted.check(checked, value) end) |> elem(0)
+  end
+
+  @definitions_cycle %{
+    "definitions" => %{
+      "a" => %{"$ref" => "#/definitions/b"},
+      "b" => %{"$ref" => "#/definitions/a"}
+    },
+    "$ref" => "#/definitions/a"
+  }
+
+  test "in-place reference cycles are refused promptly" do
+    for schema <- [
+          %{"$ref" => "#"},
+          %{"allOf" => [%{"$ref" => "#"}]},
+          %{"anyOf" => [%{"type" => "string"}, %{"$ref" => "#"}]},
+          %{"oneOf" => [%{"$ref" => "#"}]},
+          %{"not" => %{"$ref" => "#"}},
+          %{"if" => %{"type" => "object"}, "then" => %{"$ref" => "#"}},
+          %{"if" => %{"$ref" => "#"}},
+          %{"else" => %{"$ref" => "#"}},
+          %{"dependentSchemas" => %{"x" => %{"$ref" => "#"}}},
+          %{
+            "$schema" => "http://json-schema.org/draft-07/schema#",
+            "dependencies" => %{"x" => %{"$ref" => "#"}}
+          },
+          @definitions_cycle,
+          %{
+            "$defs" => %{
+              "a" => %{"$ref" => "#/$defs/b"},
+              "b" => %{"allOf" => [%{"$ref" => "#/$defs/a"}]}
+            },
+            "type" => "object",
+            "properties" => %{"x" => %{"$ref" => "#/$defs/a"}}
+          },
+          %{
+            "type" => "object",
+            "properties" => %{"x" => %{"allOf" => [%{"$ref" => "#/properties/x"}]}}
+          }
+        ] do
+      assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(schema) end)
+      assert ms < 500, "#{inspect(schema)} took #{ms} ms"
+    end
+  end
+
+  test "recursion that descends into the instance is accepted and validates" do
+    self_property = %{
+      "type" => "object",
+      "properties" => %{"child" => %{"$ref" => "#"}, "n" => %{"type" => "integer"}}
+    }
+
+    assert :ok = check(self_property, %{"child" => %{"child" => %{"n" => 1}}})
+    assert {:error, :schema_mismatch} = check(self_property, %{"child" => %{"n" => "one"}})
+
+    tree = %{
+      "$defs" => %{
+        "node" => %{
+          "type" => "object",
+          "required" => ["v"],
+          "properties" => %{
+            "v" => %{"type" => "integer"},
+            "kids" => %{"type" => "array", "items" => %{"$ref" => "#/$defs/node"}}
+          }
+        }
+      },
+      "$ref" => "#/$defs/node"
+    }
+
+    assert :ok = check(tree, %{"v" => 1, "kids" => [%{"v" => 2, "kids" => []}]})
+    assert {:error, :schema_mismatch} = check(tree, %{"v" => 1, "kids" => [%{}]})
+
+    # A non-cyclic in-place DAG (two references to one definition) is fine.
+    shared = %{
+      "$defs" => %{"o" => %{"type" => "object"}},
+      "allOf" => [%{"$ref" => "#/$defs/o"}, %{"$ref" => "#/$defs/o"}]
+    }
+
+    assert :ok = check(shared, %{})
+    assert {:error, :schema_mismatch} = check(shared, [])
+  end
+
+  test "ordinary schemas behave as JSV and keep the caller's value" do
+    schema = %{
+      "type" => "object",
+      "required" => ["x"],
+      "properties" => %{"x" => %{"type" => "string"}, "n" => %{"type" => "integer"}},
+      "additionalProperties" => false
+    }
+
+    value = %{"x" => "a", "n" => 3.0}
+    assert :ok = check(schema, value)
+    assert value == %{"x" => "a", "n" => 3.0}
+
+    for bad <- [%{}, %{"x" => 1}, %{"x" => "a", "y" => 2}, [1], "x"] do
+      assert {:error, :schema_mismatch} = check(schema, bad)
+    end
+
+    assert {:error, :schema_mismatch} = Untrusted.check(:forged, %{})
+    assert {:error, :schema_mismatch} = Untrusted.check({Untrusted, :forged}, %{})
+  end
+
+  test "references must be local JSON Pointers to a schema" do
+    for schema <- [
+          %{"$ref" => "http://127.0.0.1:1/schema.json"},
+          %{"$ref" => "other.json#/a"},
+          %{"$ref" => "#foo"},
+          %{"$ref" => "jsv:module:Elixir.Kernel"},
+          %{"$ref" => 1},
+          %{"$ref" => "#/$defs/none"},
+          %{"$defs" => %{"a" => %{"enum" => [1]}}, "$ref" => "#/$defs/a/enum"},
+          %{"$defs" => %{"a" => [%{}]}, "$ref" => "#/$defs/a/01"},
+          %{"$id" => "#foo", "type" => "object"},
+          %{"$id" => "urn:example:x#", "type" => "object"},
+          %{"$id" => 1, "type" => "object"},
+          %{"$anchor" => "foo"},
+          %{"$dynamicRef" => "#"},
+          %{"$dynamicAnchor" => "x"},
+          %{"$recursiveRef" => "#"},
+          %{"$recursiveAnchor" => true},
+          # Inside a nested `$id` resource, `#/$defs/a` means that resource's
+          # own `$defs`, which does not exist here.
+          %{
+            "$defs" => %{"a" => %{"type" => "string"}},
+            "properties" => %{"x" => %{"$id" => "http://x/", "$ref" => "#/$defs/a"}}
+          }
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+    end
+
+    escaped = %{
+      "$defs" => %{
+        "a/b" => %{"type" => "integer"},
+        "c~d" => %{"minimum" => 1},
+        "e f" => %{"maximum" => 5}
+      },
+      "allOf" => [
+        %{"$ref" => "#/$defs/a~1b"},
+        %{"$ref" => "#/$defs/c~0d"},
+        %{"$ref" => "#/$defs/e%20f"}
+      ]
+    }
+
+    assert :ok = check(escaped, 3)
+    assert {:error, :schema_mismatch} = check(escaped, 9)
+
+    # `$id` starts a resource: references inside it resolve against it, and a
+    # cycle through it is found by the same rule.
+    scoped = %{
+      "$defs" => %{"a" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/inner",
+          "$defs" => %{"a" => %{"type" => "integer"}},
+          "type" => "object",
+          "properties" => %{"q" => %{"$ref" => "#/$defs/a"}}
+        },
+        "r" => %{"$ref" => "#/$defs/a"}
+      }
+    }
+
+    assert :ok = check(scoped, %{"p" => %{"q" => 1}, "r" => "s"})
+    assert {:error, :schema_mismatch} = check(scoped, %{"p" => %{"q" => "s"}})
+    assert {:error, :schema_mismatch} = check(scoped, %{"r" => 1})
+    assert {:ok, _} = build(%{"$id" => "urn:example:root", "type" => "object"})
+
+    scoped_cycle = %{
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/inner",
+          "$defs" => %{"a" => %{"allOf" => [%{"$ref" => "#"}]}},
+          "$ref" => "#/$defs/a"
+        }
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(scoped_cycle)
+
+    indexed = %{"$defs" => %{"a" => [%{"type" => "integer"}]}, "$ref" => "#/$defs/a/0"}
+    assert :ok = check(indexed, 1)
+    assert {:error, :schema_mismatch} = check(indexed, "1")
+  end
+
+  test "the validator follows the target the scan resolved, for escaped pointers" do
+    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. Where JSV
+    # 0.28.1's order (split, ~1, ~0, then percent-decode) reads the same
+    # segments, the validator follows that target.
+    defs = %{"a/b" => %{"type" => "integer"}, "a~1b" => %{"type" => "string"}}
+
+    for {ref, good, bad} <- [
+          {"#/$defs/a~1b", 1, "s"},
+          {"#/$defs/a~01b", "s", 1}
+        ] do
+      schema = %{"$defs" => defs, "allOf" => [%{"$ref" => ref}]}
+      assert :ok = check(schema, good), ref
+      assert {:error, :schema_mismatch} = check(schema, bad), ref
+    end
+
+    spaced = %{
+      "$defs" => %{"x y" => %{"type" => "integer"}},
+      "allOf" => [%{"$ref" => "#/$defs/x%20y"}]
+    }
+
+    assert :ok = check(spaced, 1)
+    assert {:error, :schema_mismatch} = check(spaced, "s")
+
+    # A percent-encoded `~` or `/` is read differently by the two orders
+    # (`a%7E1b` is `a/b` in RFC 6901 and `a~1b` in JSV): ambiguous, refused,
+    # with both definitions present.
+    for ref <- ["#/$defs/a%7E1b", "#/$defs/a%7E01b", "#/$defs/a%2Fb"] do
+      assert {:error, :invalid_schema} = build(%{"$defs" => defs, "allOf" => [%{"$ref" => ref}]}),
+             ref
+    end
+
+    # A cycle through an escaped target is found.
+    cyclic = %{
+      "$defs" => %{
+        "a/b" => %{"allOf" => [%{"$ref" => "#/$defs/a~1b"}]},
+        "a~1b" => %{"type" => "string"}
+      },
+      "$ref" => "#/$defs/a~1b"
+    }
+
+    assert {:error, :invalid_schema} = build(cyclic)
+
+    # `#/` names the member "" in RFC 6901 but the root in JSV; a `~` that is
+    # not `~0` or `~1` is not an escape. Both are refused, even with a match.
+    assert {:error, :invalid_schema} = build(%{"" => %{"type" => "string"}, "$ref" => "#/"})
+
+    assert {:error, :invalid_schema} =
+             build(%{"$defs" => %{"a~2b" => %{"type" => "string"}}, "$ref" => "#/$defs/a~2b"})
+  end
+
+  test "draft-07: a $ref beside a nested $id resolves against the enclosing resource" do
+    d07 = "http://json-schema.org/draft-07/schema#"
+
+    scoped = %{
+      "$schema" => d07,
+      "$id" => "https://example.invalid/root",
+      "definitions" => %{"count" => %{"type" => "integer"}},
+      "type" => "object",
+      "properties" => %{
+        "p" => %{"$id" => "https://example.invalid/child", "$ref" => "#/definitions/count"}
+      }
+    }
+
+    assert :ok = check(scoped, %{"p" => 1})
+    assert {:error, :schema_mismatch} = check(scoped, %{"p" => "x"})
+
+    # In 2020-12 the sibling $id is the base, which has no `definitions/count`.
+    assert {:error, :invalid_schema} = build(Map.delete(scoped, "$schema"))
+
+    # A cycle that only the enclosing-resource reading finds: p -> root loop -> p.
+    # Reading p's $ref against p itself would reach the acyclic child `loop`.
+    cyclic = %{
+      "$schema" => d07,
+      "$id" => "https://example.invalid/root",
+      "definitions" => %{"loop" => %{"$ref" => "#/properties/p"}},
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/child",
+          "$ref" => "#/definitions/loop",
+          "definitions" => %{"loop" => %{"type" => "string"}}
+        }
+      }
+    }
+
+    assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(cyclic) end)
+    assert ms < 500
+
+    # Without a root $id, JSV resolves that $ref against the sibling $id: the
+    # child's own string `loop`, no cycle.
+    sibling = Map.delete(cyclic, "$id")
+    assert :ok = check(sibling, %{"p" => "s"})
+    assert {:error, :schema_mismatch} = check(sibling, %{"p" => 1})
+  end
+
+  test "a nested $schema and a $ref or $id inside const or enum data are refused" do
+    for schema <- [
+          %{
+            "properties" => %{"x" => %{"$schema" => "https://json-schema.org/draft/2019-09/schema"}}
+          },
+          %{
+            "properties" => %{
+              "x" => %{"$id" => "https://x.invalid/", "$schema" => "https://example.invalid/d"}
+            }
+          },
+          %{"const" => %{"$ref" => "#"}},
+          %{"enum" => [%{"a" => %{"$id" => "urn:x"}}]},
+          # A property named `$schema`, and a `$schema` inside const or enum data.
+          %{"type" => "object", "properties" => %{"$schema" => %{"type" => "string"}}},
+          %{"const" => %{"$schema" => "https://json-schema.org/draft/2020-12/schema"}},
+          %{"enum" => [%{"a" => %{"$schema" => "x"}}]}
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+    end
+
+    # A property or definition merely named `const` or `enum` is a schema, not
+    # literal data: its $ref is resolved and followed like any other.
+    named = %{
+      "$defs" => %{"n" => %{"type" => "integer"}, "const" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{
+        "const" => %{"$ref" => "#/$defs/n"},
+        "enum" => %{"$ref" => "#/$defs/const"}
+      }
+    }
+
+    assert :ok = check(named, %{"const" => 1, "enum" => "s"})
+    assert {:error, :schema_mismatch} = check(named, %{"const" => "x"})
+    assert {:error, :schema_mismatch} = check(named, %{"enum" => 1})
+
+    # A property named `const` whose schema is an in-place cycle is still found.
+    assert {:error, :invalid_schema} =
+             build(%{
+               "properties" => %{"const" => %{"allOf" => [%{"$ref" => "#/properties/const"}]}}
+             })
+
+    # A $ref to a name map itself (not to one of its schemas) is refused: the
+    # validator would read the names `const`/`enum` as keywords.
+    for ref <- ["#/properties", "#/$defs", "#/properties/p/properties", "#/definitions"] do
+      schema = %{
+        "$defs" => %{"d" => %{"type" => "string"}},
+        "definitions" => %{"e" => %{"type" => "string"}},
+        "properties" => %{
+          "const" => %{"type" => "string"},
+          "p" => %{"properties" => %{"enum" => %{"type" => "integer"}}}
+        },
+        "allOf" => [%{"$ref" => ref}]
+      }
+
+      assert {:error, :invalid_schema} = build(schema), ref
+      assert Untrusted.explain(schema) == :targets, ref
+    end
+
+    # A property literally named `properties` is a schema, so a $ref to it is fine.
+    assert :ok =
+             check(
+               %{
+                 "properties" => %{"properties" => %{"type" => "integer"}},
+                 "allOf" => [%{"$ref" => "#/properties/properties"}]
+               },
+               1
+             )
+
+    # The keyword `const` inside such a property is still literal data.
+    assert {:error, :invalid_schema} =
+             build(%{"properties" => %{"enum" => %{"const" => %{"$ref" => "#"}}}})
+
+    # Literal data without those keys is kept as it is.
+    schema = %{"const" => %{"a" => ["#", %{"b" => 1}]}}
+    assert :ok = check(schema, %{"a" => ["#", %{"b" => 1}]})
+    assert {:error, :schema_mismatch} = check(schema, %{"a" => []})
+  end
+
+  test "two subschemas that register the same resolved $id with different content are refused" do
+    same = %{
+      "type" => "object",
+      "properties" => %{
+        "a" => %{"$id" => "https://example.invalid/value", "type" => "integer"},
+        "b" => %{"$id" => "https://example.invalid/value", "type" => "string"}
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(same)
+
+    # A relative $id that resolves against its enclosing resource to the same URI.
+    relative = %{
+      "$id" => "https://example.invalid/root/",
+      "properties" => %{
+        "a" => %{"$id" => "https://example.invalid/root/v", "type" => "integer"},
+        "b" => %{"$id" => "v", "type" => "string"}
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(relative)
+
+    # A bundler can inline one $id definition twice: equal content is accepted,
+    # as JSV 0.28.1 accepts it.
+    inlined = %{"$id" => "https://example.invalid/count", "type" => "integer", "minimum" => 0}
+
+    bundled = %{
+      "type" => "object",
+      "properties" => %{"a" => inlined, "b" => inlined}
+    }
+
+    assert :ok = check(bundled, %{"a" => 1, "b" => 2})
+    assert {:error, :schema_mismatch} = check(bundled, %{"b" => -1})
+
+    # Equal $id, content differing only in one keyword: refused.
+    assert {:error, :invalid_schema} =
+             build(put_in(bundled, ["properties", "b", "minimum"], 1))
+
+    # The same relative $id under two different resources resolves differently.
+    distinct = %{
+      "type" => "object",
+      "properties" => %{
+        "x" => %{
+          "$id" => "https://example.invalid/x/",
+          "properties" => %{"p" => %{"$id" => "v", "type" => "integer"}}
+        },
+        "y" => %{
+          "$id" => "https://example.invalid/y/",
+          "properties" => %{"p" => %{"$id" => "v", "type" => "string"}}
+        }
+      }
+    }
+
+    assert :ok = check(distinct, %{"x" => %{"p" => 1}, "y" => %{"p" => "s"}})
+    assert {:error, :schema_mismatch} = check(distinct, %{"x" => %{"p" => "s"}})
+  end
+
+  test "an $id is refused where JSV would refuse it or register another spelling" do
+    integer = %{"type" => "integer"}
+
+    for schema <- [
+          # A relative $id with no base, or under a base without an authority.
+          %{"properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          %{"$id" => "urn:x:root", "properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          %{"$id" => "tag:x,2020:a/", "properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          # Another spelling of an absolute URI, alone or as a hidden duplicate.
+          %{
+            "$id" => "HTTPS://example.invalid/v",
+            "$ref" => "#/properties/q",
+            "properties" => %{"q" => true}
+          },
+          %{
+            "properties" => %{
+              "a" => %{"$id" => "HTTPS://example.invalid/value", "type" => "integer"},
+              "b" => %{"$id" => "https://example.invalid/value", "type" => "string"}
+            }
+          }
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+      assert Untrusted.explain(schema) == :ids, inspect(schema)
+    end
+
+    # A relative root $id is an opaque key (tool schemas use names such as
+    # `CreateIssueInput`), as JSV 0.28.1 builds it; a relative $id below it
+    # has no base and is refused, an absolute one below it is fine.
+    named = %{
+      "$id" => "CreateIssueInput",
+      "$defs" => %{"t" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{"title" => %{"$ref" => "#/$defs/t"}}
+    }
+
+    assert :ok = check(named, %{"title" => "x"})
+    assert {:error, :schema_mismatch} = check(named, %{"title" => 1})
+
+    below = put_in(named, ["properties", "body"], %{"$id" => "v", "type" => "string"})
+    assert {:error, :invalid_schema} = build(below)
+    assert Untrusted.explain(below) == :ids
+
+    assert {:ok, _} =
+             build(put_in(named, ["properties", "body"], %{"$id" => "https://example.invalid/b"}))
+
+    # A network-path root id (an authority without a scheme) is not opaque:
+    # JSV's own namespace merge fails on it.
+    network_path = Map.put(named, "$id", "//example.invalid/tool")
+    assert {:error, :invalid_schema} = build(network_path)
+    assert Untrusted.explain(network_path) == :ids
+
+    for base <- ["https://example.invalid/root/", "file:///schemas/"] do
+      schema = %{"$id" => base, "properties" => %{"p" => Map.put(integer, "$id", "v")}}
+      assert :ok = check(schema, %{"p" => 1}), base
+    end
+  end
+
+  test "draft-07: equal duplicate $id copies with a sibling $ref are refused" do
+    d07 = "http://json-schema.org/draft-07/schema#"
+    shared = %{"$id" => "https://example.invalid/shared", "$ref" => "#/definitions/value"}
+
+    resource = fn id, type ->
+      %{
+        "$id" => id,
+        "definitions" => %{"value" => %{"type" => type}},
+        "properties" => %{"value" => shared}
+      }
+    end
+
+    bundle = %{
+      "$schema" => d07,
+      "type" => "object",
+      "properties" => %{
+        "r1" => resource.("https://example.invalid/r1", "integer"),
+        "r2" => resource.("https://example.invalid/r2", "string")
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(bundle)
+    assert Untrusted.explain(bundle) == :ids
+
+    # Equal copies without a sibling $ref stay acceptable.
+    plain = %{"$id" => "https://example.invalid/shared", "type" => "integer"}
+    ok = %{"$schema" => d07, "properties" => %{"a" => plain, "b" => plain}}
+    assert :ok = check(ok, %{"a" => 1, "b" => 2})
+  end
+
+  test "absent, 2020-12 and draft-07 dialects build; others are refused" do
+    for dialect <- [
+          nil,
+          "https://json-schema.org/draft/2020-12/schema",
+          "https://json-schema.org/draft/2020-12/schema#",
+          "http://json-schema.org/draft-07/schema",
+          "http://json-schema.org/draft-07/schema#",
+          "https://json-schema.org/draft-07/schema",
+          "https://json-schema.org/draft-07/schema#"
+        ] do
+      schema = %{"type" => "object", "required" => ["x"]}
+      schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
+      assert :ok = check(schema, %{"x" => 1}), inspect(dialect)
+      assert {:error, :schema_mismatch} = check(schema, %{}), inspect(dialect)
+    end
+
+    for dialect <- [
+          "http://json-schema.org/draft-04/schema#",
+          "http://json-schema.org/draft-06/schema#",
+          "https://json-schema.org/draft/2019-09/schema",
+          "http://json-schema.org/schema#",
+          "https://json-schema.org/schema",
+          "http://json-schema.org/draft-07/schemaXYZ",
+          "https://example.com/my-dialect",
+          1
+        ] do
+      assert {:error, :invalid_schema} = build(%{"$schema" => dialect, "type" => "object"}),
+             inspect(dialect)
+    end
+  end
+
+  test "non-JSON schema data, size and depth bounds" do
+    for schema <- [
+          nil,
+          [],
+          "{}",
+          %{type: "object"},
+          %{"type" => :object},
+          %{"enum" => [{1, 2}]},
+          %{"const" => <<255>>},
+          %{<<255>> => 1},
+          %{"minimum" => :infinity},
+          URI.parse("http://x")
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+    end
+
+    %{max_bytes: max_bytes, max_depth: max_depth} = Untrusted.limits()
+    pad = fn n -> %{"description" => String.duplicate("a", n - 18)} end
+    assert byte_size(Jason.encode!(pad.(max_bytes))) == max_bytes
+    assert {:ok, _} = build(pad.(max_bytes))
+    assert {:error, :invalid_schema} = build(pad.(max_bytes + 1))
+
+    # `depth` containers, the innermost holding a scalar: only containers count.
+    nest = fn depth ->
+      Enum.reduce(2..depth//1, %{"type" => "string"}, fn _, inner -> %{"not" => inner} end)
+    end
+
+    assert {:ok, at_bound} = build(nest.(max_depth))
+
+    assert {:error, :schema_mismatch} =
+             within(3_000, fn -> Untrusted.check(at_bound, "s") end) |> elem(0)
+
+    assert :ok = within(3_000, fn -> Untrusted.check(at_bound, 1) end) |> elem(0)
+    assert {:error, :invalid_schema} = build(nest.(max_depth + 1))
+  end
+
+  test "exponential in-place fan-out is stopped by the work budget, not the caller" do
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
+    %{backstop_ms: backstop} = Untrusted.limits()
+
+    logs =
+      capture_log(fn ->
+        # Stopped by reductions long before the wall-clock backstop, and no
+        # process the check started is left.
+        {micros, result} =
+          :timer.tc(fn -> traced(fn -> Untrusted.check(checked, %{}) end) end)
+
+        assert result == {:error, :budget_exceeded}
+        assert div(micros, 1_000) < backstop / 3
+      end)
+
+    assert logs == ""
+  end
+
+  test "a build that exceeds the heap budget is budget_exceeded, not invalid_schema" do
+    # About 1.6 MB encoded: the copy and scan alone pass the heap budget before
+    # the byte bound is even checked.
+    props =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    assert {{:error, :budget_exceeded}, _} =
+             within(3_000, fn -> Untrusted.build(%{"type" => "object", "properties" => props}) end)
+  end
+
+  test "a caller that dies during a check leaves no worker running past the budget" do
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
+    caller = spawn(fn -> Untrusted.check(checked, %{}) end)
+
+    {guard, worker} = guard_and_worker(caller)
+    worker_ref = Process.monitor(worker)
+    guard_ref = Process.monitor(guard)
+    Process.sleep(200)
+    Process.exit(caller, :kill)
+    refute Process.alive?(caller)
+    # The guard kills the worker as soon as the caller is gone, and ends with it.
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 1_000
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 1_000
+  end
+
+  # Runs `fun` (which calls `Untrusted.run/2` and friends in this process)
+  # with this process traced (`:procs`, `:send`, `:receive`, `:set_on_spawn`,
+  # so the guard and the worker are traced too) to a collector, and asserts the
+  # lifecycle deterministically, from what happened rather than from timing:
+  # this process ends with the monitors and messages it started with; every
+  # process spawned during the call has ended; and a guard that forwarded an
+  # answer received it as its worker's exit reason, so after the worker ended.
+  defp traced(fun) do
+    test = self()
+
+    collector =
+      spawn(fn ->
+        collect = fn collect, acc ->
+          receive do
+            {:report, to} -> send(to, {:events, Enum.reverse(acc)})
+            event -> collect.(collect, [event | acc])
+          end
+        end
+
+        collect.(collect, [])
+      end)
+
+    {:monitors, monitors} = Process.info(self(), :monitors)
+    flags = [:procs, :send, :receive, :set_on_spawn, {:tracer, collector}]
+    1 = :erlang.trace(self(), true, flags)
+
+    result =
+      try do
+        fun.()
+      after
+        :erlang.trace(self(), false, [:all])
+      end
+
+    delivered = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^delivered}
+    send(collector, {:report, self()})
+    assert_receive {:events, events}
+    Process.exit(collector, :kill)
+
+    assert Process.info(self(), :monitors) == {:monitors, monitors}
+    assert Process.info(self(), :messages) == {:messages, []}
+
+    spawned = for {:trace, _, :spawn, pid, _} <- events, do: pid
+    assert spawned != [], "the call spawned no process to check"
+    for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(pid)} is still running")
+
+    # A guard that forwarded an answer received it as its worker's exit reason.
+    guards = for {:trace, ^test, :spawn, pid, _} <- events, do: pid
+
+    for guard <- guards,
+        {:trace, ^guard, :send, {_, :result, _} = answer, ^test} <- events do
+      assert Enum.any?(events, &match?({:trace, ^guard, :receive, {:EXIT, _, ^answer}}, &1)),
+             "the guard forwarded an answer that was not its worker's exit reason"
+    end
+
+    result
+  end
+
+  test "run/2 returns only after its worker and guard have ended, on every path" do
+    %{max_reductions: max, heap_words: heap_words} = Untrusted.limits()
+    test = self()
+
+    burn = fn limit ->
+      fn ->
+        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+        |> Enum.find(fn {:reductions, n} -> n > limit end)
+
+        send(test, :burned)
+        :done
+      end
+    end
+
+    capture_log(fn ->
+      # The worker answers.
+      assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+      # Overrun: the caller's sample sees the work bound passed.
+      assert :overrun = traced(fn -> Untrusted.run(burn.(max * 2)) end)
+      flush_burned()
+
+      # Overrun: the worker's own check. The caller is held at :worker_known
+      # until the worker has worked past the bound, so no sample sees it.
+      hold = fn
+        :worker_known -> assert_receive :burned, 30_000
+        _ -> :ok
+      end
+
+      assert :overrun =
+               traced(fn -> Untrusted.run(burn.(max + 1_000_000), [], %{caller: hold}) end)
+
+      # Overrun: the wall-clock backstop.
+      assert :overrun =
+               traced(fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
+
+      # Overrun: the heap cap.
+      assert :overrun =
+               traced(fn -> Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) end) end)
+
+      # The worker crashes before it answers.
+      assert :overrun = traced(fn -> Untrusted.run(fn -> exit(:boom) end) end)
+    end)
+  end
+
+  # Holds the guard at :before_exit (after its worker ended and any answer was
+  # forwarded) and checks that run/2 has not returned while the guard is alive;
+  # then releases it and checks that run/2 returns.
+  defp held_guard(fun) do
+    test = self()
+
+    hold = fn :before_exit ->
+      send(test, {:held, self()})
+      receive do: (:release -> :ok)
+    end
+
+    caller =
+      spawn(fn -> send(test, {:returned, Untrusted.run(fun, [], %{guard: hold})}) end)
+
+    assert_receive {:held, guard}, 30_000
+    refute_receive {:returned, _}, 1_000
+    assert Process.alive?(guard)
+    send(guard, :release)
+    assert_receive {:returned, result}, 5_000
+    refute Process.alive?(guard)
+    ref = Process.monitor(caller)
+    assert_receive {:DOWN, ^ref, :process, ^caller, _}
+    result
+  end
+
+  test "run/2 does not return while its guard is alive, on the answer and on the overrun path" do
+    %{max_reductions: max} = Untrusted.limits()
+
+    burn = fn ->
+      Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+      |> Enum.find(fn {:reductions, n} -> n > max * 2 end)
+    end
+
+    assert {:ok, 3} = held_guard(fn -> 1 + 2 end)
+    assert :overrun = held_guard(burn)
+    assert :overrun = held_guard(fn -> exit(:boom) end)
+  end
+
+  test "options other than backstop_ms are refused, so no test hook is reachable through them" do
+    {:ok, checked} = Untrusted.build(%{"type" => "object"})
+
+    for opts <- [[on_step: fn _ -> :ok end], [hooks: %{}], [backstop_ms: 1_000, extra: 1], [:bad]] do
+      assert_raise ArgumentError, fn -> Untrusted.build(%{"type" => "object"}, opts) end
+      assert_raise ArgumentError, fn -> Untrusted.check(checked, %{}, opts) end
+      assert_raise ArgumentError, fn -> Untrusted.run(fn -> :ok end, opts) end
+    end
+  end
+
+  test "a raise in the caller after the guard started leaves no worker, guard, monitor or message" do
+    for step <- [:guard_started, :worker_known, :sampling] do
+      raising = fn s -> if s == step, do: raise("hook at #{s}"), else: :ok end
+
+      # traced/1 checks the lifecycle after the call; the raise goes on through run/2.
+      result =
+        traced(fn ->
+          try do
+            Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: raising})
+          rescue
+            e in RuntimeError -> {:raised, e.message}
+          end
+        end)
+
+      assert result == {:raised, "hook at #{step}"}
+    end
+  end
+
+  defp flush_burned do
+    receive do
+      :burned -> flush_burned()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "a caller killed at any step leaves neither guard nor worker running" do
+    for step <- [:guard_started, :worker_known, :sampling] do
+      test = self()
+
+      collector =
+        spawn(fn ->
+          collect = fn collect, acc ->
+            receive do
+              {:report, to} ->
+                send(to, {:spawned, acc})
+                collect.(collect, acc)
+
+              {:trace, _, :spawn, pid, _} ->
+                collect.(collect, [pid | acc])
+
+              _ ->
+                collect.(collect, acc)
+            end
+          end
+
+          collect.(collect, [])
+        end)
+
+      kill_at = fn s -> if s == step, do: Process.exit(self(), :kill), else: :ok end
+
+      caller =
+        spawn(fn ->
+          receive do: (:go -> :ok)
+          Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: kill_at})
+          send(test, :returned)
+        end)
+
+      1 = :erlang.trace(caller, true, [:procs, :set_on_spawn, {:tracer, collector}])
+      caller_ref = Process.monitor(caller)
+      send(caller, :go)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+
+      # The guard was spawned before the kill at every step; it ends, and the
+      # worker, if it was started, ended before it.
+      [guard | _] =
+        Enum.find_value(1..400, fn _ ->
+          delivered = :erlang.trace_delivered(:all)
+          assert_receive {:trace_delivered, :all, ^delivered}
+          send(collector, {:report, self()})
+          assert_receive {:spawned, spawned}
+          (spawned != [] && Enum.reverse(spawned)) || (Process.sleep(1) && nil)
+        end)
+
+      guard_ref = Process.monitor(guard)
+      assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 1_000
+      delivered = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^delivered}
+      send(collector, {:report, self()})
+      assert_receive {:spawned, spawned}
+      Process.exit(collector, :kill)
+      for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(step)}: #{inspect(pid)} runs")
+      refute_received :returned
+    end
+  end
+
+  test "the heap budget kills a worker that allocates too much and the caller survives" do
+    %{heap_words: heap_words} = Untrusted.limits()
+
+    logs =
+      capture_log(fn ->
+        {result, _ms} =
+          within(10_000, fn ->
+            Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) |> length() end)
+          end)
+
+        assert result == :overrun
+      end)
+
+    assert logs == ""
+    # Neither the worker nor the guard is left when run/2 returns.
+    assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+    refute_received _
+  end
+
+  ## Differential: the checker against JSV 0.28.1 on the original schema.
+
+  # Fixed-seed generator of small schemas over draft-07 and 2020-12 that
+  # combine `$id` (absolute, relative, a relative root id, differing only in
+  # spelling, duplicated equal and unequal, and the RFC 3986 reference forms:
+  # network-path `//host/...`, absolute-path, query-only, fragment-only and
+  # empty), `$ref` (root, pointer, escaped,
+  # array index, beside `$id`, into name maps), `definitions` and `$defs`, the
+  # in-place keywords (`allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`,
+  # `dependentSchemas`), the descending keywords (`properties`,
+  # `patternProperties`, `items`, `additionalProperties`, `contains`,
+  # `propertyNames`) and `const`/`enum` data. The suite keeps a small count;
+  # set ELZOO_UNTRUSTED_DIFF_COUNT to run more locally.
+  @diff_seed {470, 1113, 2026}
+  @ids [
+    "https://example.invalid/v",
+    "HTTPS://example.invalid/v",
+    "https://example.invalid:443/v",
+    "v",
+    "w",
+    "https://example.invalid/root/v",
+    "urn:x:v",
+    "./v",
+    "x/../v",
+    "//example.invalid/v",
+    "?q=1",
+    "#frag",
+    "",
+    "/abs/v",
+    "v?x=1"
+  ]
+  @root_ids [
+    "https://example.invalid/root/",
+    "CreateIssueInput",
+    "urn:x:root",
+    "https://example.invalid/v",
+    "//example.invalid/tool",
+    "?q=1",
+    "#root",
+    "",
+    "/abs/root/"
+  ]
+  @names ["a", "b", "a/b", "a~1b", "x y", "properties", "const", "value"]
+  @refs [
+    "#",
+    "#/$defs/a",
+    "#/definitions/a",
+    "#/$defs/a~1b",
+    "#/$defs/a%7E1b",
+    "#/$defs/a~01b",
+    "#/$defs/x%20y",
+    "#/definitions/value",
+    "#/$defs/value",
+    "#/properties",
+    "#/$defs",
+    "#/properties/p",
+    "#/properties/q",
+    "#/properties/p/definitions/value",
+    "#/",
+    "#/$defs/const",
+    "#/allOf/0",
+    "#/anyOf/1",
+    "#/allOf/01",
+    "#/properties/p/items",
+    "#/$defs/a/not",
+    "#/enum/0"
+  ]
+  @good_refs ["#/$defs/a", "#/definitions/a", "#/definitions/value", "#/$defs/value", "#/allOf/0"]
+  @leaves [
+    %{"type" => "integer"},
+    %{"type" => "string"},
+    %{"minimum" => 0},
+    %{"type" => "object", "required" => ["p"]},
+    %{"const" => 1},
+    %{"enum" => ["s", 1]},
+    true,
+    %{}
+  ]
+  @instances [
+    1,
+    -1,
+    "s",
+    nil,
+    %{},
+    %{"p" => 1},
+    %{"p" => "s"},
+    %{"p" => 1, "q" => "s"},
+    %{"p" => %{"value" => 1}},
+    %{"q" => -2},
+    [1],
+    [1, "s"],
+    %{"x1" => 1}
+  ]
+
+  defp pick(list), do: Enum.at(list, :rand.uniform(length(list)) - 1)
+
+  defp gen_schema(0), do: pick(@leaves)
+
+  defp gen_schema(depth) do
+    sub = fn -> gen_schema(depth - 1) end
+
+    case :rand.uniform(24) do
+      n when n <= 7 -> pick(@leaves)
+      8 -> %{"$ref" => pick(@refs)}
+      9 -> %{"$ref" => pick(@good_refs)}
+      10 -> %{"$id" => pick(@ids), "$ref" => pick(@refs)}
+      11 -> Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
+      12 -> %{"allOf" => [sub.(), sub.()]}
+      13 -> %{"anyOf" => [sub.(), sub.()]}
+      14 -> %{"oneOf" => [sub.(), sub.()]}
+      15 -> %{"not" => sub.()}
+      16 -> %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
+      17 -> %{"dependentSchemas" => %{"p" => sub.()}}
+      18 -> %{"type" => "array", "items" => sub.(), "contains" => sub.()}
+      19 -> %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
+      20 -> %{"patternProperties" => %{"^x" => sub.()}}
+      21 -> %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
+      _ -> gen_object(depth - 1)
+    end
+  end
+
+  defp gen_object(depth) do
+    defs_key = pick(["$defs", "definitions"])
+
+    # Usually define `a` and `value`, so that the common references resolve.
+    defs =
+      for name <- ["a", "value" | Enum.take_random(@names, :rand.uniform(2))],
+          into: %{},
+          do: {name, gen_schema(max(depth - 1, 0))}
+
+    props =
+      for name <- Enum.take_random(["p", "q"], :rand.uniform(2)),
+          into: %{},
+          do: {name, gen_schema(depth)}
+
+    object = %{defs_key => defs, "type" => "object", "properties" => props}
+
+    if :rand.uniform(4) == 1,
+      do: Map.put(object, "allOf", [gen_schema(max(depth - 1, 0)), gen_schema(0)]),
+      else: object
+  end
+
+  defp gen_root do
+    root = gen_object(3)
+
+    root =
+      case :rand.uniform(4) do
+        1 -> Map.put(root, "$id", pick(@ids))
+        2 -> Map.put(root, "$id", pick(@root_ids))
+        _ -> root
+      end
+
+    root =
+      if :rand.uniform(4) == 1,
+        do:
+          Map.put(
+            root,
+            "$ref",
+            pick(["#/$defs/a", "#/definitions/value", "#/properties/p" | @refs])
+          ),
+        else: root
+
+    # Duplicate an existing subschema (equal copy) under another property, sometimes.
+    root =
+      case {:rand.uniform(3), root["properties"]} do
+        {1, %{"p" => p}} -> put_in(root, ["properties", "q"], p)
+        _ -> root
+      end
+
+    if :rand.uniform(2) == 1,
+      do: Map.put(root, "$schema", "http://json-schema.org/draft-07/schema#"),
+      else: root
+  end
+
+  @jsv_opts [resolver: [], formats: false, atoms: false, warnings: :silence]
+
+  # JSV on the original schema, bounded by the same worker budget. A raise of
+  # the validator on the original (for example a merge onto a relative base)
+  # counts as the validator refusing that schema, and as nothing else: in the
+  # comparison below a refusal of a schema the checker accepts fails the test.
+  defp jsv_original(schema, builder) do
+    build = fn ->
+      try do
+        builder.(schema, @jsv_opts)
+      rescue
+        _ -> :raised
+      end
+    end
+
+    case Untrusted.run(build) do
+      {:ok, {:ok, root}} -> {:ok, root}
+      _ -> :refused
+    end
+  end
+
+  defp jsv_valid?(root, value) do
+    case Untrusted.run(fn -> match?({:ok, _}, JSV.validate(value, root, cast: false)) end) do
+      {:ok, result} -> result
+      :overrun -> :overrun
+    end
+  end
+
+  # The refusal classes the README names ("Untrusted schemas").
+  @named_classes [:shape, :json, :size, :dialect, :refs, :ids, :targets, :cycle, :budget]
+
+  # One differential case: fails the test on any disagreement, else returns
+  # the updated tally.
+  defp diff_case(i, schema, tally, builder \\ &JSV.build/2) do
+    original = jsv_original(schema, builder)
+
+    case Untrusted.build(schema) do
+      {:ok, checked} ->
+        root =
+          case original do
+            {:ok, root} ->
+              root
+
+            :refused ->
+              flunk("case #{i}: accepted, but JSV refuses the original: #{inspect(schema)}")
+          end
+
+        for value <- @instances do
+          ours = Untrusted.check(checked, value) == :ok
+          theirs = jsv_valid?(root, value)
+
+          assert ours == theirs,
+                 "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
+        end
+
+        %{tally | accepted: tally.accepted + 1}
+
+      {:error, _} ->
+        over =
+          case original do
+            {:ok, _} ->
+              class = Untrusted.explain(schema)
+
+              assert class in @named_classes,
+                     "case #{i}: refused as #{inspect(class)}, which no README rule names, while JSV builds it: #{inspect(schema)}"
+
+              Map.update(tally.over, class, 1, &(&1 + 1))
+
+            :refused ->
+              tally.over
+          end
+
+        %{tally | refused: tally.refused + 1, over: over}
+    end
+  end
+
+  test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
+    count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
+    :rand.seed(:exsss, @diff_seed)
+
+    tally =
+      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}}, fn i, tally ->
+        diff_case(i, gen_root(), tally)
+      end)
+
+    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
+
+    # The generator must exercise both outcomes.
+    assert tally.accepted > count / 10, inspect(tally)
+    assert tally.refused > count / 10, inspect(tally)
+  end
+
+  test "differential: a validator raise is a refusal of that schema and cannot hide a disagreement" do
+    empty = %{accepted: 0, refused: 0, over: %{}}
+    raising = fn _schema, _opts -> raise ArgumentError, "validator raised" end
+
+    # The checker accepts this schema; a raise of the validator on it is a
+    # disagreement and fails the comparison.
+    assert_raise ExUnit.AssertionError, ~r/accepted, but JSV refuses the original/, fn ->
+      diff_case(1, %{"type" => "object"}, empty, raising)
+    end
+
+    # On a schema the checker refuses too, the raise is the validator refusing
+    # it: no over-refusal is counted.
+    assert %{refused: 1, over: over} = diff_case(2, %{"$ref" => "#"}, empty, raising)
+    assert over == %{}
+  end
+
+  ## Load independence: the work bound does not depend on how busy the node is.
+
+  defp saturate(fun) do
+    hogs =
+      for _ <- 1..(System.schedulers_online() * 4) do
+        spawn(fn -> Stream.repeatedly(fn -> :erlang.phash2(make_ref()) end) |> Stream.run() end)
+      end
+
+    try do
+      fun.()
+    after
+      Enum.each(hogs, &Process.exit(&1, :kill))
+    end
+  end
+
+  # A few hundred nested properties and references: an ordinary, larger schema.
+  defp ordinary_schema do
+    props =
+      Map.new(1..300, fn i ->
+        {"p#{i}",
+         %{
+           "type" => "object",
+           "properties" => %{"n" => %{"$ref" => "#/$defs/count"}, "s" => %{"type" => "string"}},
+           "required" => ["n"]
+         }}
+      end)
+
+    %{
+      "$defs" => %{"count" => %{"type" => "integer", "minimum" => 0}},
+      "type" => "object",
+      "properties" => props
+    }
+  end
+
+  test "an ordinary schema builds and checks while every scheduler is saturated" do
+    schema = ordinary_schema()
+    value = %{"p1" => %{"n" => 1, "s" => "x"}, "p300" => %{"n" => 2}}
+
+    {{built, checked_result}, ms} =
+      within(60_000, fn ->
+        saturate(fn ->
+          case Untrusted.build(schema) do
+            {:ok, checked} -> {:ok, Untrusted.check(checked, value)}
+            other -> {other, nil}
+          end
+        end)
+      end)
+
+    assert built == :ok, "build under saturation took #{ms} ms and returned #{inspect(built)}"
+    assert checked_result == :ok
+
+    # The exponential schema is still cut off by work under the same load.
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    {:ok, fan} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
+    %{backstop_ms: backstop} = Untrusted.limits()
+
+    assert {{:error, :budget_exceeded}, _} =
+             within(backstop + 5_000, fn -> saturate(fn -> Untrusted.check(fan, %{}) end) end)
+  end
+
+  test "work that crosses the bound between two samples is still an overrun" do
+    %{max_reductions: max} = Untrusted.limits()
+    test = self()
+
+    burn = fn limit ->
+      fn ->
+        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+        |> Enum.find(fn {:reductions, n} -> n > limit end)
+
+        :done
+      end
+    end
+
+    # The caller is suspended while its worker works past the bound and
+    # finishes, so no sample can see the work: the worker's own check must.
+    caller = spawn(fn -> send(test, {:result, Untrusted.run(burn.(max + 1_000_000))}) end)
+
+    worker = worker_of(caller)
+
+    :erlang.suspend_process(caller)
+    ref = Process.monitor(worker)
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 30_000
+    :erlang.resume_process(caller)
+    assert_receive {:result, :overrun}, 5_000
+
+    # Work under the bound still answers.
+    assert {:ok, :done} = Untrusted.run(burn.(div(max, 4)))
+  end
+
+  test "explain/1 names the refusal class of each rule" do
+    long = String.duplicate("a", 1_100_000)
+
+    heavy =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    for {class, schema} <- [
+          shape: [],
+          json: %{"enum" => [{:not, :json}]},
+          size: %{"description" => long},
+          dialect: %{"$schema" => "http://json-schema.org/draft-04/schema#"},
+          refs: %{"$anchor" => "a"},
+          ids: %{
+            "properties" => %{
+              "a" => %{"$id" => "https://example.invalid/v", "type" => "integer"},
+              "b" => %{"$id" => "https://example.invalid/v", "type" => "string"}
+            }
+          },
+          targets: %{"$ref" => "#/$defs/none"},
+          cycle: %{"$ref" => "#"},
+          budget: %{"type" => "object", "properties" => heavy}
+        ] do
+      assert Untrusted.explain(schema) == class, inspect(class)
+    end
+
+    assert Untrusted.explain(%{"type" => "object"}) == :accepted
+  end
+
+  test "the default backstop is 30,000 ms" do
+    assert %{backstop_ms: 30_000} = Untrusted.limits()
+
+    # Without the option, an idle worker is still running well past 1,000 ms.
+    test = self()
+    caller = spawn(fn -> send(test, {:result, Untrusted.run(fn -> Process.sleep(60_000) end)}) end)
+
+    worker = worker_of(caller)
+
+    Process.sleep(1_500)
+    assert Process.alive?(worker)
+    refute_received {:result, _}
+    ref = Process.monitor(worker)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, 1_000
+  end
+
+  test "backstop_ms accepts 1,000..600,000 and raises ArgumentError otherwise" do
+    for ms <- [1_000, 600_000] do
+      assert {:ok, _} = Untrusted.build(%{"type" => "object"}, backstop_ms: ms)
+      assert {:ok, :done} = Untrusted.run(fn -> :done end, backstop_ms: ms)
+    end
+
+    {:ok, checked} = Untrusted.build(%{"type" => "object"})
+
+    for ms <- [999, 600_001, 1_000.0, "1000", nil] do
+      assert_raise ArgumentError, fn -> Untrusted.build(%{"type" => "object"}, backstop_ms: ms) end
+      assert_raise ArgumentError, fn -> Untrusted.check(checked, %{}, backstop_ms: ms) end
+    end
+  end
+
+  test "the canonical copy JSV builds has no $id, canonical root pointers, unchanged const and enum" do
+    schema = %{
+      "$id" => "https://example.invalid/root/",
+      "$defs" => %{"a/b" => %{"type" => "integer"}, "x y" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/inner",
+          "$defs" => %{"n" => %{"minimum" => 0}},
+          "properties" => %{"q" => %{"$ref" => "#/$defs/n"}}
+        },
+        "r" => %{"$ref" => "#/$defs/a~1b"},
+        "s" => %{"allOf" => [%{"$ref" => "#/$defs/x%20y"}, %{"$ref" => "#"}]},
+        "c" => %{"const" => %{"k" => ["#", 1]}},
+        "e" => %{"enum" => ["$ref", %{"z" => 1}]},
+        "d" => %{"default" => %{"$ref" => "#/$defs/x%20y"}}
+      }
+    }
+
+    assert {:ok, {Untrusted, %JSV.Root{raw: copy}}} = build(schema)
+
+    ids = fn ids, data ->
+      case data do
+        %{} = map ->
+          Enum.flat_map(map, fn {k, v} -> if(k == "$id", do: [v], else: []) ++ ids.(ids, v) end)
+
+        list when is_list(list) ->
+          Enum.flat_map(list, &ids.(ids, &1))
+
+        _ ->
+          []
+      end
+    end
+
+    assert ids.(ids, copy) == []
+
+    # Every $ref is the canonical root pointer of the target the scan resolved:
+    # segments ~0/~1-escaped, then percent-encoded except unreserved characters.
+    assert get_in(copy, ["properties", "p", "properties", "q", "$ref"]) ==
+             "#/properties/p/%24defs/n"
+
+    assert get_in(copy, ["properties", "r", "$ref"]) == "#/%24defs/a~1b"
+
+    assert get_in(copy, ["properties", "s", "allOf"]) ==
+             [%{"$ref" => "#/%24defs/x%20y"}, %{"$ref" => "#"}]
+
+    assert get_in(copy, ["properties", "d", "default", "$ref"]) == "#/%24defs/x%20y"
+    assert get_in(copy, ["properties", "c", "const"]) == %{"k" => ["#", 1]}
+    assert get_in(copy, ["properties", "e", "enum"]) == ["$ref", %{"z" => 1}]
+
+    # And the copy validates as the original reads.
+    {:ok, checked} = build(schema)
+
+    assert :ok =
+             Untrusted.check(checked, %{
+               "p" => %{"q" => 1},
+               "r" => 2,
+               "c" => %{"k" => ["#", 1]},
+               "e" => "$ref"
+             })
+
+    assert {:error, :schema_mismatch} = Untrusted.check(checked, %{"p" => %{"q" => -1}})
+  end
+
+  test "the wall-clock backstop stops a worker that does no work, and is configurable" do
+    {result, ms} =
+      within(5_000, fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
+
+    assert result == :overrun
+    assert ms >= 900 and ms < 3_000
+    assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 10) end
+    assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 600_001) end
+  end
+end
