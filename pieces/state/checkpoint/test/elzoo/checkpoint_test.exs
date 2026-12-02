@@ -376,9 +376,7 @@ defmodule Elzoo.CheckpointTest do
 
     counting = {Counting, Map.put(opts, :parent, self())}
     writer = start.(counting, hook)
-    assert Writer.query(writer, & &1) == 12_000
-    full = Log.replay(Enum.map(1..6_000, &row/1), 6_000, fold())
-    assert :sys.get_state(writer).replay.cursor == full.cursor
+    recovered = :sys.get_state(writer).replay
     GenServer.stop(writer)
 
     calls =
@@ -391,16 +389,24 @@ defmodule Elzoo.CheckpointTest do
       end)
       |> Enum.take_while(& &1)
 
-    assert {:latest_checkpoint, ["s", 1]} in calls
+    # The full replay of what the Store holds, read straight from Memory.
+    stored =
+      Enum.flat_map(0..5, fn page ->
+        {:ok, rows, _} = Memory.read(s, "s", page * 1_000 + 1, 1_000)
+        rows
+      end)
 
-    assert for({:read, ["s", from, 1_000]} <- calls, do: from) == [
-             1_001,
-             2_001,
-             3_001,
-             4_001,
-             5_001,
-             6_001
-           ]
+    assert length(stored) == 6_000
+    full = Log.replay(stored, 6_000, fold())
+    assert {recovered.model, recovered.cursor} == {full.model, full.cursor}
+    assert full.model == 12_000
+
+    # Exactly one latest_checkpoint read, and exactly six reads in all: five
+    # full pages of the tail and one empty terminating read, each row once.
+    assert for({:latest_checkpoint, args} <- calls, do: args) == [["s", 1]]
+
+    assert for({:read, args} <- calls, do: args) ==
+             Enum.map([1_001, 2_001, 3_001, 4_001, 5_001, 6_001], &["s", &1, 1_000])
 
     failing = %{hook | recover: fn _, _, _, _, _ -> {:error, :unavailable} end}
 
