@@ -1,0 +1,360 @@
+# SPDX-License-Identifier: Apache-2.0
+defmodule Elzoo.PayloadSchema.Untrusted do
+  @moduledoc """
+  Bounded JSON Schema checking for schemas the caller does not own, such as a
+  tool schema announced by a remote server. Not bound to a Port.
+
+  `build/1` refuses, before JSV sees the schema, anything that is not plain
+  JSON data, a compact encoding over 1,048,576 bytes, container depth over 64,
+  an unknown root `$schema` (2020-12 and draft-07 are known; the https spelling
+  of draft-07 is read as draft-07), an anchor or dynamic reference key anywhere, a
+  `$id` that is not a string without `#`, a `$ref` that is not a local JSON
+  Pointer resolving to a schema within its enclosing `$id` resource, and an
+  in-place reference cycle. Building and validation run in an unlinked worker
+  with a fixed heap and time budget, so no schema can make the caller loop or
+  allocate without bound.
+  """
+
+  @max_bytes 1_048_576
+  @max_depth 64
+  @heap_words 4_194_304
+  @time_ms 1_000
+  @dialects [
+    "https://json-schema.org/draft/2020-12/schema",
+    "https://json-schema.org/draft/2020-12/schema#",
+    "http://json-schema.org/draft-07/schema",
+    "http://json-schema.org/draft-07/schema#"
+  ]
+  # The https spelling of draft-07, which JSV 0.28.1 does not know, is the same
+  # dialect: it is handed to JSV as the http spelling.
+  @draft07_https [
+    "https://json-schema.org/draft-07/schema",
+    "https://json-schema.org/draft-07/schema#"
+  ]
+  @reserved ~w($anchor $dynamicAnchor $dynamicRef $recursiveRef $recursiveAnchor)
+  @in_place_lists ~w(allOf anyOf oneOf)
+  @in_place_single ~w(not if then else)
+  @in_place_maps ~w(dependentSchemas dependencies)
+
+  @doc "Fixed budgets: `%{max_bytes:, max_depth:, heap_words:, time_ms:}`."
+  def limits,
+    do: %{max_bytes: @max_bytes, max_depth: @max_depth, heap_words: @heap_words, time_ms: @time_ms}
+
+  @doc """
+  Compile an untrusted decoded schema object: `{:ok, checked}`,
+  `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
+  hit its heap or time budget.
+  """
+  def build(schema) do
+    case run(fn -> compile(schema) end) do
+      {:ok, {:ok, root}} -> {:ok, {__MODULE__, root}}
+      {:ok, _} -> {:error, :invalid_schema}
+      :overrun -> {:error, :budget_exceeded}
+    end
+  end
+
+  @doc "Validate `value`: `:ok`, `{:error, :schema_mismatch}` or `{:error, :budget_exceeded}`."
+  def check({__MODULE__, root}, value) do
+    case run(fn -> validate(root, value) end) do
+      {:ok, result} -> result
+      :overrun -> {:error, :budget_exceeded}
+    end
+  end
+
+  def check(_, _), do: {:error, :schema_mismatch}
+
+  @doc false
+  # Runs `fun` in an unlinked worker with the fixed heap and time budget.
+  # Returns `{:ok, result}` or `:overrun`; leaves no process or message behind.
+  def run(fun) when is_function(fun, 0) do
+    caller = self()
+    tag = make_ref()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        Process.flag(:max_heap_size, %{
+          size: @heap_words,
+          kill: true,
+          error_logger: false,
+          include_shared_binaries: true
+        })
+
+        send(caller, {tag, fun.()})
+      end)
+
+    receive do
+      {^tag, result} ->
+        Process.demonitor(monitor, [:flush])
+        {:ok, result}
+
+      {:DOWN, ^monitor, :process, ^pid, _} ->
+        :overrun
+    after
+      @time_ms ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+        end
+
+        receive do
+          {^tag, _} -> :ok
+        after
+          0 -> :ok
+        end
+
+        :overrun
+    end
+  end
+
+  defp compile(schema) do
+    with true <- is_map(schema) and not is_struct(schema),
+         :ok <- json(schema, 1),
+         {:ok, encoded} <- Jason.encode(schema),
+         true <- byte_size(encoded) <= @max_bytes,
+         {:ok, schema} <- dialect(schema),
+         {:ok, refs} <- refs(schema, [], [], []),
+         {:ok, targets} <- resolve_all(schema, refs),
+         :ok <- acyclic(schema, targets) do
+      case JSV.build(schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
+        {:ok, root} -> {:ok, root}
+        _ -> :error
+      end
+    else
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
+
+  defp dialect(%{"$schema" => d} = schema) when d in @draft07_https,
+    do: {:ok, Map.put(schema, "$schema", "http://json-schema.org/draft-07/schema#")}
+
+  defp dialect(schema) do
+    if Map.get(schema, "$schema", hd(@dialects)) in @dialects, do: {:ok, schema}, else: :error
+  end
+
+  defp validate(root, value) do
+    case JSV.validate(value, root, cast: false) do
+      {:ok, _discarded} -> :ok
+      _ -> {:error, :schema_mismatch}
+    end
+  rescue
+    _ -> {:error, :schema_mismatch}
+  catch
+    _, _ -> {:error, :schema_mismatch}
+  end
+
+  # Plain JSON data with UTF-8 string keys, container depth at most @max_depth.
+  defp json(_, depth) when depth > @max_depth, do: :error
+
+  defp json(%{} = map, depth) when not is_struct(map) do
+    Enum.reduce_while(map, :ok, fn
+      {key, value}, :ok when is_binary(key) ->
+        if String.valid?(key) and json(value, depth + 1) == :ok,
+          do: {:cont, :ok},
+          else: {:halt, :error}
+
+      _, _ ->
+        {:halt, :error}
+    end)
+  end
+
+  defp json(list, depth) when is_list(list) do
+    if Enum.all?(list, &(json(&1, depth + 1) == :ok)), do: :ok, else: :error
+  end
+
+  defp json(value, _) when is_binary(value), do: if(String.valid?(value), do: :ok, else: :error)
+  defp json(value, _) when is_number(value) or value in [nil, true, false], do: :ok
+  defp json(_, _), do: :error
+
+  # Every `$ref` in the document (conservatively, also inside literal data),
+  # as `{holder path, resource base path, parsed local JSON Pointer}`. A map
+  # with a `$id` starts a new resource: its `#...` references resolve inside
+  # it, as JSV resolves them. Paths are reversed segment lists.
+  defp refs(%{} = map, path, base, acc) do
+    base =
+      case Map.fetch(map, "$id") do
+        {:ok, id} when is_binary(id) -> if String.contains?(id, "#"), do: :error, else: path
+        {:ok, _} -> :error
+        :error -> base
+      end
+
+    if base == :error do
+      :error
+    else
+      Enum.reduce_while(map, {:ok, acc}, fn
+        {key, _}, _ when key in @reserved ->
+          {:halt, :error}
+
+        {"$ref", "#" <> fragment}, {:ok, acc} ->
+          case pointer(fragment) do
+            {:ok, target} -> {:cont, {:ok, [{path, base, target} | acc]}}
+            :error -> {:halt, :error}
+          end
+
+        {"$ref", _}, _ ->
+          {:halt, :error}
+
+        {key, value}, {:ok, acc} ->
+          case refs(value, [key | path], base, acc) do
+            {:ok, acc} -> {:cont, {:ok, acc}}
+            :error -> {:halt, :error}
+          end
+      end)
+    end
+  end
+
+  defp refs(list, path, base, acc) when is_list(list) do
+    list
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, acc}, fn {value, index}, {:ok, acc} ->
+      case refs(value, [index | path], base, acc) do
+        {:ok, acc} -> {:cont, {:ok, acc}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp refs(_, _, _, acc), do: {:ok, acc}
+
+  # RFC 6901 pointer inside a URI fragment: percent-decoding first, then
+  # `~1` -> `/` and `~0` -> `~`. Segments are kept as strings.
+  defp pointer(""), do: {:ok, []}
+
+  defp pointer("/" <> rest) do
+    decoded = URI.decode(rest)
+
+    if String.valid?(decoded) do
+      {:ok,
+       decoded
+       |> String.split("/")
+       |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))}
+    else
+      :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp pointer(_), do: :error
+
+  # Map of referring schema path (reversed segments) => resolved target path.
+  defp resolve_all(schema, refs) do
+    Enum.reduce_while(refs, {:ok, %{}}, fn {from, base, segments}, {:ok, acc} ->
+      case locate(get_in_path(schema, Enum.reverse(base)), segments, base) do
+        {:ok, target} -> {:cont, {:ok, Map.put(acc, from, target)}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp locate(node, [], path) when is_map(node) or is_boolean(node), do: {:ok, path}
+  defp locate(_, [], _), do: :error
+
+  defp locate(%{} = map, [segment | rest], path) do
+    case Map.fetch(map, segment) do
+      {:ok, child} -> locate(child, rest, [segment | path])
+      :error -> :error
+    end
+  end
+
+  defp locate(list, [segment | rest], path) when is_list(list) do
+    case Integer.parse(segment) do
+      {index, ""} when index >= 0 and index < length(list) ->
+        if Integer.to_string(index) == segment,
+          do: locate(Enum.at(list, index), rest, [index | path]),
+          else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp locate(_, _, _), do: :error
+
+  # An in-place cycle must pass through a `$ref` edge (every other in-place
+  # edge goes strictly deeper), so a depth-first search from each reference
+  # target finds every such cycle.
+  defp acyclic(schema, targets) do
+    starts = targets |> Map.values() |> Enum.uniq()
+
+    result =
+      Enum.reduce_while(starts, %{}, fn start, colours ->
+        case visit(schema, targets, start, colours) do
+          {:ok, colours} -> {:cont, colours}
+          :cycle -> {:halt, :cycle}
+        end
+      end)
+
+    if result == :cycle, do: :error, else: :ok
+  end
+
+  defp visit(schema, targets, path, colours) do
+    case Map.get(colours, path) do
+      :done ->
+        {:ok, colours}
+
+      :open ->
+        :cycle
+
+      nil ->
+        colours = Map.put(colours, path, :open)
+
+        path
+        |> successors(schema, targets)
+        |> Enum.reduce_while({:ok, colours}, fn next, {:ok, colours} ->
+          case visit(schema, targets, next, colours) do
+            {:ok, colours} -> {:cont, {:ok, colours}}
+            :cycle -> {:halt, :cycle}
+          end
+        end)
+        |> case do
+          {:ok, colours} -> {:ok, Map.put(colours, path, :done)}
+          :cycle -> :cycle
+        end
+    end
+  end
+
+  # Subschemas applied to the same instance as the schema at `path`.
+  defp successors(path, schema, targets) do
+    case get_in_path(schema, Enum.reverse(path)) do
+      %{} = node ->
+        ref = if Map.has_key?(targets, path), do: [Map.fetch!(targets, path)], else: []
+
+        lists =
+          for key <- @in_place_lists,
+              items = Map.get(node, key),
+              is_list(items),
+              {item, index} <- Enum.with_index(items),
+              is_map(item),
+              do: [index, key | path]
+
+        singles =
+          for key <- @in_place_single, is_map(Map.get(node, key)), do: [key | path]
+
+        maps =
+          for key <- @in_place_maps,
+              entries = Map.get(node, key),
+              is_map(entries),
+              {name, value} <- entries,
+              is_map(value),
+              do: [name, key | path]
+
+        ref ++ lists ++ singles ++ maps
+
+      _ ->
+        []
+    end
+  end
+
+  defp get_in_path(node, []), do: node
+  defp get_in_path(%{} = map, [key | rest]), do: get_in_path(Map.get(map, key), rest)
+
+  defp get_in_path(list, [index | rest]) when is_list(list) and is_integer(index),
+    do: get_in_path(Enum.at(list, index), rest)
+
+  defp get_in_path(_, _), do: nil
+end

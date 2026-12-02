@@ -50,6 +50,86 @@ No library messages, raw errors, exceptions, payload fragments, key names,
 schema locations or required/additional-property arguments are returned.
 No logs or telemetry are emitted.
 
+## Untrusted schemas
+
+`Elzoo.PayloadSchema.Untrusted` checks a decoded JSON Schema that the caller
+does **not** own, for example a tool `inputSchema` announced by a remote MCP
+server, a tool schema copied from one into a model request, or a model
+output's requested schema. It is not bound to a Port and does not change
+`build/2` or `check/3`.
+
+`Elzoo.PayloadSchema.Untrusted.build(schema)` returns `{:ok, checked}`,
+`{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
+below hits its heap or time budget. `checked` is opaque and caller-owned, as for
+`build/2`. Before JSV sees the schema, `build/1` refuses:
+
+- anything that is not a non-struct map whose keys are UTF-8 strings and whose
+  values are JSON values (null, booleans, integers, finite floats, UTF-8
+  strings, proper lists, such maps);
+- a compact JSON encoding over **1,048,576 bytes**, or container depth over
+  **64** (root container depth 1); a caller with a tighter input bound keeps
+  it (for example `integration/mcp-client`'s descriptor bound);
+- a root `$schema` other than absent,
+  `https://json-schema.org/draft/2020-12/schema` (with or without a trailing
+  `#`) or `http://json-schema.org/draft-07/schema` (with or without a trailing
+  `#`; the `https://` spelling of draft-07, which JSV 0.28.1 does not know, is
+  handed to JSV as the `http://` spelling, the same dialect). Draft-04, draft-06, 2019-09 and every other declared dialect are
+  refused: their keywords can be read with a different meaning by a 2020-12 or
+  draft-07 validator, so they are not guessed;
+- anywhere in the document, an `$anchor`, `$dynamicAnchor`, `$dynamicRef`,
+  `$recursiveRef` or `$recursiveAnchor` key, a `$id` that is not a string or
+  contains `#` (a draft-07 plain-name anchor), or a `$ref` whose
+  value is not `#` or `#/` followed by a JSON Pointer (RFC 6901, after
+  percent-decoding of the fragment; `~1` is `/`, `~0` is `~`, array indices
+  are canonical decimals). The scan is conservative: it also refuses these
+  keys inside literal data and as property names;
+- a `$ref` whose pointer does not resolve to a map or boolean in its
+  resource: a subschema with a `$id` starts a new resource, and a `#...`
+  reference below it resolves against that subschema, as JSV resolves it (no
+  document is fetched; a reference by the `$id` URI itself is not local and is
+  refused above);
+- an **in-place reference cycle**: a cycle in the graph whose edges go from a
+  subschema to each subschema applied to the *same* instance: its `$ref`
+  target, its `allOf`/`anyOf`/`oneOf` items, `not`, `if`, `then`, `else`, the
+  values of `dependentSchemas`, and the schema values of draft-07
+  `dependencies`. `{"$ref":"#"}`, `{"allOf":[{"$ref":"#"}]}` and an `a -> b ->
+  a` pair through `definitions` or `$defs` are such cycles. A reference reached
+  only through a keyword that descends into the instance (`properties`,
+  `items`, `prefixItems`, `additionalProperties`, `patternProperties`,
+  `contains`, `propertyNames`, `unevaluated*`, ...) consumes one level of a
+  finite value, so recursive tree schemas such as
+  `{"type":"object","properties":{"child":{"$ref":"#"}}}` stay accepted.
+
+`Elzoo.PayloadSchema.Untrusted.check(checked, value)` returns `:ok`,
+`{:error, :schema_mismatch}` or `{:error, :budget_exceeded}`. Anything other
+than a value from `build/1` is `{:error, :schema_mismatch}`. The caller keeps
+its original value; JSV runs with `cast: false`.
+
+The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run in
+a fresh worker started with `spawn_monitor` (never linked), with
+`:max_heap_size` **4,194,304 words** (shared binaries included, `kill: true`,
+no error log) and a **1,000 ms** wall-clock limit after which the caller kills
+it. The caller receives only the result, flushes the monitor and leaves no
+process or message behind. A worker killed by either limit is
+`{:error, :budget_exceeded}` from `build/1` and `check/2`; an exception inside
+JSV is `:invalid_schema` or a mismatch, not an overrun. The heap budget counts
+the worker's own copy of the schema, so a schema well under the byte bound can
+still be `:budget_exceeded` (about 1.6 MB of small nested objects is, in the
+tests).
+`Elzoo.PayloadSchema.Untrusted.limits/0` returns the fixed budgets; they are
+not options. No logs or telemetry are emitted.
+
+The reference scan and the cycle search are linear in the schema size: the
+search visits each subschema at most once (a depth-first search that marks
+finished nodes), so the 30-level `allOf` fan-out is scanned in linear time and
+only its validation is exponential. The cycle rule is syntactic: it removes every schema on which JSV 0.28.1 or a
+validator that follows references eagerly can recurse without consuming the
+value. An acyclic schema can still be expensive (for example nested `allOf`
+pairs that double the work at each level); the budget stops it. The budget
+bounds one call's worker heap and wall time, not the scheduler time other
+processes lose while the worker runs, nor the copy of the schema and value
+into the worker.
+
 ## Reuse, trust and limits
 
 JSV 0.28.1 is used with `resolver: [], formats: false, atoms: false,
@@ -71,9 +151,14 @@ is no timeout, isolation or complexity engine. No injected runtime Need or
 external I/O; no process, cache, persistence, effects or delivery guarantee.
 Telemetry, Config and Control are `not_applicable`.
 
-Ready ai-text still decides structured outputs/tool proposals; ready mcp-client
-still decides pre-send admission. RC-52/RC-55 own disagreement outcomes. None
-of those callers, their results or their validators is changed here.
+`build/2` and `check/3` are for host-approved schemas; callers that check a
+schema they do not own use `Elzoo.PayloadSchema.Untrusted`. Ready ai-text still
+decides structured outputs/tool proposals; ready mcp-client still decides
+pre-send admission. RC-52/RC-55 own disagreement outcomes. Each caller of a
+schema it does not own (`integration/mcp-client`, `integration/ai-text`,
+`workflow/tool-registry`) adopts the untrusted checker in its own task; their
+results are decided there. `integration/mcp-server` keeps `build/2`: its bot
+start schemas come from the host's `bots` Need, so they are host-approved.
 `examples/elzoo/payload_schema.exs` checks values for module-function, recipe-node,
 tool-argument and model-output roles through the same API with explicit input
 and output bindings; it executes none of those boundaries.
@@ -82,26 +167,26 @@ and output bindings; it executes none of those boundaries.
 
 The test `pinned validator fit cases and integer controls have the documented
 divergence` exercises JSV 0.27.0 with the settings above and ex_json_schema
-0.11.5 using direct resolve/validate. The repository-only Snapshot probe uses
-the unchanged `Elzoo.McpClient.Snapshot.check/3` with a single-tool snapshot.
-Scalar/array rows concern that helper, not full MCP argument admission.
-`invalid` means validation refusal; all builds succeed except the stated Ex
-dialect refusal. Snapshot reports policy/validation refusal as `invalid_arguments`.
+0.11.5 using direct resolve/validate. `invalid` means validation refusal; all builds succeed except the stated Ex
+dialect refusal. (An earlier revision of this table also had a column for the
+repository-only `Elzoo.McpClient.Snapshot.check/3` probe; it was never
+test-backed and was removed when the untrusted checker was added.
+`integration/mcp-client` states its own validator.)
 
-| Schema JSON | Payload JSON | JSV | Ex | Snapshot |
-| --- | --- | --- | --- | --- |
-| `{"type":"integer"}` | `3` | valid | valid | valid |
-| `{"type":"integer"}` | `"3"` | invalid | invalid | invalid_arguments |
-| `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}` | `{}` | valid | UnsupportedSchemaVersionError at build | invalid_arguments |
-| `{"type":"object","properties":{"ok":{"type":"integer"}},"unevaluatedProperties":false}` | `{"ok":1,"extra":2}` | invalid | valid | valid |
-| `{"type":"array","prefixItems":[{"type":"integer"}]}` | `["wrong"]` | invalid | valid | valid |
-| `{"type":"string","format":"email"}` | `"not-an-email"` | valid | invalid | invalid_arguments |
-| `{"$id":"urn:example:payload","type":"object"}` | `{}` | valid | valid | invalid_arguments |
+| Schema JSON | Payload JSON | JSV | Ex |
+| --- | --- | --- | --- |
+| `{"type":"integer"}` | `3` | valid | valid |
+| `{"type":"integer"}` | `"3"` | invalid | invalid |
+| `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}` | `{}` | valid | UnsupportedSchemaVersionError at build |
+| `{"type":"object","properties":{"ok":{"type":"integer"}},"unevaluatedProperties":false}` | `{"ok":1,"extra":2}` | invalid | valid |
+| `{"type":"array","prefixItems":[{"type":"integer"}]}` | `["wrong"]` | invalid | valid |
+| `{"type":"string","format":"email"}` | `"not-an-email"` | valid | invalid |
+| `{"$id":"urn:example:payload","type":"object"}` | `{}` | valid | valid |
 
 Integer control `3.0` validates in all three; JSV returns integer `3`, which this
 Piece discards. String `"3"` is refused, not coerced. Dialect differs at build;
 unevaluated properties/prefix items omit `$schema` to expose defaults; JSV
-disables format assertions. `$id` differs only in Snapshot policy. These finite
+disables format assertions. These finite
 observations support JSV here, not a compatibility theorem or broad benchmark.
 
 `test/elzoo/payload_schema_test.exs` covers declared types, malformed shapes,
@@ -119,8 +204,8 @@ claim is made.
 Use `mix elzoo.take core/payload-schema --to ../my_app` and the existing source
 copy/install/receipt checks. The closure includes `core/port` and its Cure build
 support. Declare recorded providers from the install snippet: ex_json_schema
-and telemetry are for copied tests, not production validation. The Snapshot
-comparison is repository-only; it adds no mcp-client runtime dependency.
+and telemetry are for copied tests, not production validation. The validator
+comparison is repository-only.
 The copied example/test paths follow the existing bundle layout.
 
 The application owns one coordinated revision of `Elzoo.PayloadSchema` and the
@@ -134,3 +219,10 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
 - ELZ-416 (2026-11-26): the validator is JSV 0.28.1 (before 0.27.0) with the
   same options; the Piece's tests pass on it. A consumer moves its lock to jsv
   0.28.1 with this revision. No code or API change.
+- ELZ-470 (#1113): new additive operation `Elzoo.PayloadSchema.Untrusted`
+  (`build/1`, `check/2`, `limits/0`): bounded checking of schemas the caller
+  does not own, with the reference, dialect, size, depth and in-place cycle
+  rules and the worker budget above. `build/2` and `check/3` are unchanged;
+  nothing changes for an existing caller, so there is nothing to move. A
+  consumer that takes this revision copies the new file
+  `lib/elzoo/payload_schema/untrusted.ex` with it.

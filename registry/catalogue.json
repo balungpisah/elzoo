@@ -1108,7 +1108,7 @@
       "phase": "demand-led",
       "status": "ready",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "reason": "Bot platform wave 1 (P13). One schema value per Port direction, keyed by the schema_id and schema_version of core/port, with a bounded violation result, shared by a module function, a recipe node, a tool argument and a model output. Reuse one pinned validator; ready integration/ai-text (jsv) and integration/mcp-client (ex_json_schema) keep their own validators and results."
+      "reason": "Bot platform wave 1 (P13). One schema value per Port direction, keyed by the schema_id and schema_version of core/port, with a bounded violation result, shared by a module function, a recipe node, a tool argument and a model output. Reuse one pinned validator. Elzoo.PayloadSchema.Untrusted is the bounded checker for schemas a caller does not own (#1113); integration/mcp-client, integration/ai-text and workflow/tool-registry move onto it in their own tasks and keep their own results."
     },
     {
       "id": "runtime/durable-unit",
