@@ -53,6 +53,32 @@ reply, `:DOWN` or `:EXIT` message from a call, and an exit signal sent to a
 caller during a call acts on it exactly as without the call. A provider does its
 whole exchange in the callback's process (or in processes linked to it).
 
+The mechanism, exactly:
+
+- The caller starts the guard with `spawn_monitor/1`: the caller monitors the
+  guard and is not linked to it. The caller's trap-exit flag is never read or
+  changed.
+- The guard traps exits, monitors the caller and starts the callback's process
+  with `spawn_link/1` (linked to the guard only). The callback's process has
+  the caller in `$callers`.
+- The callback returns: the callback's process sends the result to the guard
+  and ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+  caller takes the result and waits for the guard's `:DOWN`.
+- A raise, throw or exit inside the callback: caught in the callback's process
+  and reported as a crash.
+- The callback's process ends before it sent a result (a crashed process linked
+  to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+- The guard ends without reporting: the caller sees its `:DOWN` and takes a
+  crash. A crash is `adapter_error` for submit and cancel and
+  `{:error, :provider_error}` for status and results.
+- The bound runs out: the caller sends the guard a stop and waits for its
+  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. A
+  result the guard sent before it saw the stop arrives before the `:DOWN` and
+  is taken; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
+  `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
+- The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
+  callback's process and ends.
+
 ### Submit
 
 The declaration (capability `integration/ai-batch`, operation `submit`, command
@@ -196,9 +222,11 @@ the socket closed by the client). The kit keeps no stub server and no process.
   four provider calls that never returns ends at `total_timeout_ms` with its
   process dead; a results call that drips below the receive timeout is ended
   too; a caller that traps exits keeps no message from a read; a caller is never
-  linked to the call and its trap-exit flag is not changed during it; 1,000
-  exit signals racing the end of a read either end the caller or leave it with
-  trap-exit false and no `:EXIT` message; calls within the
+  linked to the call and its trap-exit flag is not changed during it (the
+  design control); a stress of 1,000 exit signals sent around the end of a read
+  leaves a non-trapping caller either ended by the signal or with trap-exit
+  false and no `:EXIT` message (a stress, not a detector of a narrow trap
+  window); calls within the
   bound give their normal results; a raise, throw or exit inside a callback, a
   crashed process linked to it and a kill of it give the existing results with
   no credential in the logs, in a trapping and a non-trapping caller; a reader
@@ -237,6 +265,6 @@ the socket closed by the client). The kit keeps no stub server and no process.
   of their own under a guard, not in the caller itself. How to move: set
   `total_timeout_ms` (up to 3,600,000) for large submissions or deep result
   scans on slow links; a host-written provider does its whole exchange in the
-  calling process (or in processes linked to it) and does not rely on `self()`
-  being the caller; recopy `integration/ai-batch-anthropic` at its revision
+  callback's process that the interface starts for it (or in processes linked
+  to that process) and does not rely on `self()` being the caller; recopy `integration/ai-batch-anthropic` at its revision
   from ELZ-481 or later, whose test uses `deadline_scenarios/0`.

@@ -541,7 +541,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
   end
 
-  test "B13 an exit signal racing the end of a read: a non-trapping caller either dies with it or returns with trap_exit false and no :EXIT message (1,000 runs)",
+  test "B13 stress, not the design control (B14 is): 1,000 exit signals sent around the end of a read; a non-trapping caller either dies with the signal or returns with trap_exit false and no :EXIT message",
        ctx do
     test = self()
     c = config(ctx, fn op, arg -> answer(op, arg) end)
