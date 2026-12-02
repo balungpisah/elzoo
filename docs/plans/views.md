@@ -572,6 +572,13 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-521](https://github.com/balungpisah/elzoo/issues/1245) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-522](https://github.com/balungpisah/elzoo/issues/1246) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-523](https://github.com/balungpisah/elzoo/issues/1247) | V2 / later | ELZ-459 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-524](https://github.com/balungpisah/elzoo/issues/1254) | V2 / later | ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-526](https://github.com/balungpisah/elzoo/issues/1256) | V2 / later | ELZ-489 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-527](https://github.com/balungpisah/elzoo/issues/1257) | V2 / later | ELZ-488, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-528](https://github.com/balungpisah/elzoo/issues/1258) | V2 / later | ELZ-491, ELZ-520, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-529](https://github.com/balungpisah/elzoo/issues/1259) | V2 / later | ELZ-455, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-530](https://github.com/balungpisah/elzoo/issues/1260) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6975,3 +6982,87 @@ Publication copy: [tasks/ELZ-523-checkpoint-take-calls-writer-checkpoint.md](../
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** state/checkpoint — Take/4 with a Writer pid calls Writer.checkpoint/4.
+
+### ELZ-524
+
+ELZ-524 — integration/sql: state the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed
+
+Publication copy: [tasks/ELZ-524-sql-quote-all-identifiers-need.md](../../tasks/ELZ-524-sql-quote-all-identifiers-need.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/sql — State the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed.
+
+### ELZ-525
+
+ELZ-525 — state/lease: the OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was
+
+Publication copy: [tasks/ELZ-525-lease-schema-check-unquoted.md](../../tasks/ELZ-525-lease-schema-check-unquoted.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/lease — The OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was.
+
+### ELZ-526
+
+ELZ-526 — state/audit-log: verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified
+
+Publication copy: [tasks/ELZ-526-audit-log-verify-search-path-forms.md](../../tasks/ELZ-526-audit-log-verify-search-path-forms.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/audit-log — Verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified.
+
+### ELZ-527
+
+ELZ-527 — state/recipe-store: the test database guard says what failed, through integration/sql's harness, instead of "unreachable" for every error
+
+Publication copy: [tasks/ELZ-527-recipe-store-test-db-failure-message.md](../../tasks/ELZ-527-recipe-store-test-db-failure-message.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/recipe-store — The test database guard says what failed, through integration/sql's harness, instead of "unreachable" for every error.
+
+### ELZ-528
+
+ELZ-528 — state/artifact: the test database guard says what failed, through integration/sql's harness, instead of "unreachable" for every error
+
+Publication copy: [tasks/ELZ-528-artifact-test-db-failure-message.md](../../tasks/ELZ-528-artifact-test-db-failure-message.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — The test database guard says what failed, through integration/sql's harness, instead of "unreachable" for every error.
+
+### ELZ-529
+
+ELZ-529 — assembly/durable-job: the test database check says what failed, through integration/sql's harness, instead of "unreachable" for every error
+
+Publication copy: [tasks/ELZ-529-durable-job-test-db-failure-message.md](../../tasks/ELZ-529-durable-job-test-db-failure-message.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/durable-job — The test database check says what failed, through integration/sql's harness, instead of "unreachable" for every error.
+
+### ELZ-530
+
+ELZ-530 — integration/jobs: the test database check says what failed instead of "unreachable" for every error
+
+Publication copy: [tasks/ELZ-530-jobs-test-db-failure-message.md](../../tasks/ELZ-530-jobs-test-db-failure-message.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/jobs — The test database check says what failed instead of "unreachable" for every error.
