@@ -15056,7 +15056,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/delivery/dead-letter-store/piece.json",
-      "manifest_sha256": "792ef0d34cfdccb13f3e09c26b453205746e954256370016ffb92508c2a5c03d"
+      "manifest_sha256": "ce824057eec36f0e0f87ccf48fcccd0148549ba00be69db9f2b7778374df0fb7"
     },
     {
       "id": "workflow/eval",
