@@ -1189,7 +1189,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     try do
       assert :ok = run_concurrently(c, add, SingleTestRepo)
-      # The setting is forced off only inside the reading statement's transaction.
+      # The step leaves the session's setting as it found it.
       assert [["on"]] = query!(SingleTestRepo, "SHOW quote_all_identifiers").rows
       assert :ok = AuditLog.verify(SingleTestRepo, c.prefix, c.carbonite)
     after
@@ -1207,6 +1207,57 @@ defmodule Elzoo.AuditLog.PostgresTest do
                query!(TestRepo, "SET LOCAL search_path TO #{c.carbonite}, public")
                TestRepo.rollback({:ok, AuditLog.verify(TestRepo, c.prefix, c.carbonite)})
              end)
+  end
+
+  test "ELZ-489 the identity check sets the caller's quote_all_identifiers back", c do
+    show = fn repo -> query!(repo, "SHOW quote_all_identifiers").rows end
+
+    # verify/3 in an explicit transaction, with the value from SET LOCAL and from the session,
+    # for the index that is there and for a schema with no index.
+    for {repo, set_local?} <- [{TestRepo, true}, {SingleTestRepo, false}] do
+      if not set_local?, do: query!(repo, "SET quote_all_identifiers = on")
+
+      try do
+        {:ok, after_check} =
+          repo.transaction(fn ->
+            if set_local?, do: query!(repo, "SET LOCAL quote_all_identifiers = on")
+            assert [["on"]] = show.(repo)
+            assert :ok = AuditLog.verify(repo, c.prefix, c.carbonite)
+            assert [["on"]] = show.(repo)
+
+            assert :missing =
+                     Elzoo.AuditLog.Migration.stream_index_state(
+                       &query!(repo, &1, &2).rows,
+                       "elzoo_absent_schema"
+                     )
+
+            show.(repo)
+          end)
+
+        assert after_check == [["on"]]
+      after
+        query!(repo, "RESET quote_all_identifiers")
+      end
+    end
+
+    # Off stays off.
+    {:ok, off} =
+      TestRepo.transaction(fn ->
+        {AuditLog.verify(TestRepo, c.prefix, c.carbonite), show.(TestRepo)}
+      end)
+
+    assert off == {:ok, [["off"]]}
+
+    # The add-index step inside the migration's transaction, after SET LOCAL.
+    test = self()
+
+    run_as_migration(fn ->
+      TestRepo.query!("SET LOCAL quote_all_identifiers = on", [], log: false)
+      :ok = Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite)
+      send(test, {:after_step, TestRepo.query!("SHOW quote_all_identifiers", [], log: false).rows})
+    end)
+
+    assert_receive {:after_step, [["on"]]}
   end
 
   test "ELZ-489 down then up keeps the stream index", c do
