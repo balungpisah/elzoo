@@ -605,8 +605,133 @@ defmodule Elzoo.RecipeStoreTest do
       assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
       assert {:ok, [%{state: :deleted}, %{state: :deleted}]} = artifact_versions(art, c, id)
 
+      # ELZ-488: Artifact.delete_all/3 moves both versions in one deleting append (the batch
+      # bound is 500), and that append sees the mark.
       deletes = for {true, marked} <- Agent.get(probe, & &1.seen), do: marked
-      assert length(deletes) == 2 and Enum.all?(deletes, & &1)
+      assert length(deletes) == 1 and Enum.all?(deletes, & &1)
+    end
+
+    dual "a staging version left by a lost commit no longer stops the delete (#1120)",
+         %{store: store, c: c, stream: stream} do
+      {probe, hook} = mark_probe(store, stream)
+      # A short staging_ttl_ms: a never-committed version is unsettled until it has passed
+      # (always so once the staging record precedes the upload, ELZ-491).
+      %{rs: rs, art: art} = H.build(store, artifact_hook: hook, staging_ttl_ms: 200)
+      pkg = H.package()
+      id = pkg["identity"]
+
+      # The package bytes staged and never committed (as a concurrent put whose commit lost its
+      # CAS leaves them), then the recipe's own put commits the next version.
+      canonical = H.canonical_bytes(pkg)
+
+      assert {:ok, %{version: 1}} =
+               Artifact.stage(art, c, H.artifact_id(id), %{
+                 bytes: canonical,
+                 media_type: "application/json"
+               })
+
+      assert {:ok, ^id} = RecipeStore.put(rs, c, pkg)
+      assert {:ok, [%{state: :staging}, %{state: :committed}]} = artifact_versions(art, c, id)
+      {:ok, recs} = artifact_versions(art, c, id)
+      Process.sleep(250)
+
+      assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
+      assert {:ok, [%{state: :deleted}, %{state: :deleted}]} = artifact_versions(art, c, id)
+
+      for rec <- recs,
+          do: assert(%{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key))
+
+      deletes = for {true, marked} <- Agent.get(probe, & &1.seen), do: marked
+      assert deletes != [] and Enum.all?(deletes, & &1)
+    end
+
+    dual "a staging version whose upload is unknown is uploads_unsettled until staging_ttl_ms",
+         %{store: store, c: c, stream: stream} do
+      # An injected artifact clock, so that the settle time passes without waiting.
+      clock = Agent.start_link(fn -> 1_800_000_000_000 end) |> elem(1)
+      now = fn -> Agent.get(clock, & &1) end
+      %{rs: rs, art: art} = H.build(store, clock: now, staging_ttl_ms: 60_000)
+      pkg = H.package()
+      id = pkg["identity"]
+      assert {:ok, ^id} = RecipeStore.put(rs, c, pkg)
+
+      # A staged version whose object PUT the server answers with 500 (an unknown outcome),
+      # as an interrupted concurrent put leaves it.
+      down = %{art | object_store: H.put_500_object_store!()}
+
+      assert {:ok, %{version: 2, upload: :uncertain}} =
+               Artifact.stage(down, c, H.artifact_id(id), %{
+                 bytes: H.canonical_bytes(pkg),
+                 media_type: "application/json"
+               })
+
+      assert {:error, {:delete_incomplete, {:uploads_unsettled, [2]}}} =
+               RecipeStore.delete(rs, c, id)
+
+      # One millisecond before created_at_unix_ms + staging_ttl_ms it is still unsettled.
+      Agent.update(clock, &(&1 + 59_999))
+
+      assert {:error, {:delete_incomplete, {:uploads_unsettled, [2]}}} =
+               RecipeStore.delete(rs, c, id)
+
+      Agent.update(clock, &(&1 + 1))
+      assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
+      assert length(H.kinds(store, stream, "recipe_deleted")) == 1
+    end
+
+    dual "a refused object delete is objects_pending until a second delete removes the bytes",
+         %{store: store, c: c, stream: stream} do
+      %{rs: rs, art: art} = H.build(store)
+      id = put!(rs, c, H.package())
+      {:ok, [rec]} = artifact_versions(art, c, id)
+
+      # The same handle with credentials the test server refuses: every object call is refused.
+      refusing =
+        Map.put(art.object_store, :credentials, fn ->
+          {:ok, %{access_key_id: "elzoo-refused", secret_access_key: "elzoo-refused-secret"}}
+        end)
+
+      %{rs: rs_refused} = H.build(store, object_store: refusing)
+
+      assert {:error, {:delete_incomplete, {:objects_pending, [1]}}} =
+               RecipeStore.delete(rs_refused, c, id)
+
+      assert {:ok, [%{state: :deleted}]} = artifact_versions(art, c, id)
+      assert {:error, :deleted} = RecipeStore.get(rs, c, id)
+      assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+
+      assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
+      assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+      assert length(H.kinds(store, stream, "recipe_deleted")) == 1
+    end
+
+    dual "a put that sees a mark after its artifact write leaves no version that is not deleted",
+         %{store: store, c: c, stream: stream} do
+      pkg = H.package()
+      id = pkg["identity"]
+      %{rs: rs0, art: art} = H.build(store)
+      flag = make_ref()
+
+      # Before this put's first artifact append, another caller stores the package and deletes
+      # it: the mark appears while this put writes its artifact version.
+      hook = fn s, _, records ->
+        if H.artifact_stream?(s) and Process.get(flag) == nil do
+          Process.put(flag, true)
+          assert {:ok, ^id} = RecipeStore.put(rs0, c, pkg)
+          assert {:ok, :deleted} = RecipeStore.delete(rs0, c, id)
+        end
+
+        _ = records
+        :pass
+      end
+
+      %{rs: rs} = H.build(store, artifact_hook: hook)
+      assert {:error, :deleted} = RecipeStore.put(rs, c, pkg)
+
+      {:ok, versions} = artifact_versions(art, c, id)
+      assert length(versions) >= 2
+      assert Enum.all?(versions, &(&1.state == :deleted)), inspect(versions)
+      assert length(H.kinds(store, stream, "recipe_deleted")) == 1
     end
 
     dual "a pinned or published version has no artifact record deleted and no mark",

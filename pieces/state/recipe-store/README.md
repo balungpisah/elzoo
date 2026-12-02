@@ -63,14 +63,22 @@ upper cost). `publish/3` needs a stored, checked, live version; go-back is a
 publish of an older version. `pin/4` and `unpin/4` keep one record for each
 version and Run ID (1 to 128 bytes). `delete/3` is refused while a pin record
 exists and while the version is published; it commits the delete mark first and
-only then calls `Artifact.delete/4` for each version that `Artifact.versions/3`
-lists. `versions/2` is folded from the live generation only, in the order of the
+only then calls `Artifact.delete_all/3`, which moves every artifact version
+(staging ones included) to deleted and deletes its bytes. The delete is complete
+when that call finds no version or reports `complete: true`. `versions/2` is folded from the live generation only, in the order of the
 `stored` records.
 
 Reasons, as `{:error, reason}`: `:not_found` (also for a version of another
 tenant), `:invalid_package`, `:not_checked`, `:deleted`, `:pinned`,
 `:published`, `:contended`, `:indeterminate`, `:stream_full`,
-`{:artifact, reason}`, `{:log, reason}`, `{:delete_incomplete, reason}`,
+`{:artifact, reason}`, `{:log, reason}`, `{:delete_incomplete, reason}` (the
+`reason`, in this order: the error of `Artifact.delete_all/3`, the bare reason
+of its interruption, `{:refused, %{version => reason}}`,
+`{:uploads_unsettled, versions}` for versions never committed whose upload
+outcome is unknown and younger than the artifact's `staging_ttl_ms` (their
+bytes may still arrive; a `delete/3` after that time finishes), or
+`{:objects_pending, versions}` for the ascending versions whose object or
+cleanup delete is still `:refused` or `:unknown`; call `delete/3` again),
 `:integrity_mismatch` and `{:invalid, field}` (`:opts`, `:artifact`, `:log`,
 `:store`, `:caller`, `:identity`, `:run_id`). When several refusals hold the
 first of this order is given: `:not_found`, `:deleted`, `:not_checked`,
@@ -127,13 +135,16 @@ state is too large, not the history.
   `:deleted`. A second `delete/3` completes an incomplete delete.
 - `put/3` after an interrupted `put/3` adopts the bytes; several artifact
   versions of equal bytes may exist. `Artifact.reap/3` removes none of them
-  (access expiry and retention are `:never`). A staging version left by an
-  interrupted artifact `put` makes `delete/3` report
-  `{:delete_incomplete, {:invalid, :state}}` until `Artifact.reap/3` removes it.
+  (access expiry and retention are `:never`). A concurrent `put/3` of the same
+  package, or an artifact commit that failed after its stage, can leave a
+  staging artifact version; `delete/3` aborts it with the committed versions
+  through `Artifact.delete_all/3`. An incomplete delete (an interrupted append,
+  or an object delete that the object store refused or left unknown) is
+  finished by calling `delete/3` again.
 - A pin record is a record, not a lease: a Run that never unpins keeps the
   version. The host pins before a Run starts, unpins when it has ended (also
-  after a crash) and never calls `delete` or `reap` of `state/artifact` on a
-  recipe artifact directly.
+  after a crash) and never calls `delete`, `delete_all` or `reap` of
+  `state/artifact` on a recipe artifact directly.
 - The check verdict is that of the facts given then. No listing across
   tenants, no search, no settings. Publishing changes no running Run.
 - The caller is consumer-vouched attribution. No package content appears in an
@@ -181,3 +192,15 @@ state is too large, not the history.
 
 Proofs, finite tests, upstream contracts and host assumptions are distinct: a
 selected law is not a proof of the fold or of the storage.
+
+## Changes
+
+- ELZ-488 (2026-12-02): `delete/3` deletes the artifact versions through
+  `Artifact.delete_all/3` (ELZ-487). It now finishes when a staging version is
+  left (issue #1120), where it returned `{:error, {:delete_incomplete,
+  {:invalid, :state}}}` on every retry, and it reports bytes that are still in
+  the object store. **Breaking:** `delete/3` returns `{:error,
+  {:delete_incomplete, {:objects_pending, versions}}}` where it returned
+  `{:ok, :deleted}` while a version's object delete was refused or unknown. To
+  move: treat `{:objects_pending, _}` like any `:delete_incomplete` and call
+  `delete/3` again later; nothing else.
