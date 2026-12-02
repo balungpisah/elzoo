@@ -14504,7 +14504,7 @@
       ],
       "issue": 1168,
       "url": "https://github.com/balungpisah/elzoo/issues/1168",
-      "issue_body_sha256": "e2adfc47b0c208b0af6067850b4234d89e7bd2a094c72b9af8365e1a10c02259"
+      "issue_body_sha256": "255e21470cc89b80a1113c290752f59a3e85d25f94c5e2d01d66a59421e14687"
     },
     {
       "id": "ELZ-490",
@@ -14531,7 +14531,7 @@
       ],
       "issue": 1169,
       "url": "https://github.com/balungpisah/elzoo/issues/1169",
-      "issue_body_sha256": "394b72b87d6631800a7f4473375b1ad67f3c1fe037c843253bd669cdae56c156"
+      "issue_body_sha256": "3e4a194ec5e07c09d3f29393509ea2e8667e1654b97c45d8cb71773f12d458cc"
     },
     {
       "id": "ELZ-491",
@@ -15837,12 +15837,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay and conservative Store confirmation boundary, owning Writer shell and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query and an explicit checkpoint hook, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "b921b12d44998f9fbc6e510e0796a6ae2ac022de0c88a3f6a452d6a299e548f0"
+      "manifest_sha256": "67f70bf080aec5cca8a38719280d1a2052dce77998256ff98fb08dc5023bf867"
     },
     {
       "id": "state/lease",
