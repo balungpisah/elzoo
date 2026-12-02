@@ -28,20 +28,43 @@ separate total bound beside the inactivity bound, with the vocabulary of
     `{:error, :configuration}`.
   - It has no ordering rule against `receive_timeout_ms`.
   - Add `:total_timeout_ms` to `@options` and to `Elzoo.AiEmbedding.Config`.
-- `exchange/4` runs `provider.call/2` in a process linked to the send task
-  (`Task.async/1`). It waits with `Task.yield(task, c.total_timeout_ms) ||
-  Task.shutdown(task, :brutal_kill)`.
-  - Inside that process the call is wrapped so that it never exits abnormally.
-    A raise, throw or exit there becomes the existing `adapter_error`.
-  - An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`; an `{:exit, _}` before the bound (a process linked to the call crashed) is the existing `adapter_error`. `:timeout` is Contract outcome `{:unknown,
-    :timeout}`, delivery result `timed_out / unknown / unclassified`. No new
-    tag or Cure change is needed.
+- `exchange/4` runs `provider.call/2` under an unlinked guard and waits at
+  most `c.total_timeout_ms`. The mechanism, exactly:
+  - The send task starts the guard with `spawn_monitor/1`: it monitors the
+    guard and is not linked to it. Its trap-exit flag is never read or
+    changed.
+  - The guard traps exits, monitors the send task and starts the call process
+    with `spawn_link/1` (linked to the guard only). The call process has the
+    send task in `$callers`.
+  - `call/2` returns: the call process sends the result to the guard and
+    ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+    send task takes the result and waits for the guard's `:DOWN`.
+  - A raise, throw or exit inside `call/2`: caught in the call process and
+    reported as a crash.
+  - The call process ends before it sent a result (a crashed process linked
+    to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+  - The guard ends without reporting: the send task sees its `:DOWN` and
+    takes a crash; the call process, linked to the guard, ends through that
+    link unless it traps exits. A crash is the existing tag `adapter_error` (Contract
+    outcome `unknown{provider_error}`, delivery result
+    `unknown / unknown / unclassified`).
+  - The bound runs out: the send task sends the guard a stop and waits for
+    its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
+    If the guard received the call's result before it read the stop, it
+    forwards that result, which arrives before its `:DOWN` and is taken; a
+    crash report the guard sent before it read the stop is taken the same way
+    and gives a crash, not a timeout; otherwise the tag is the existing `:timeout`:
+    Contract outcome `{:unknown, :timeout}`, delivery result
+    `timed_out / unknown / unclassified`. No new tag or Cure change is
+    needed.
+  - The send task ends (any reason): the guard sees the send task's `:DOWN`,
+    kills the call process and ends.
   - `decode/2` and the interface's checks run afterwards in the send task.
   - The call options stay `%{credential, receive_timeout_ms}`.
 - `Elzoo.AiEmbedding.Provider` docs:
   - `call/2` runs in a process that the interface kills at `total_timeout_ms`.
   - It must do its whole exchange in that process, or in processes linked to
-    it.
+    it, so that the kill stops the exchange and frees its connection.
   - `receive_timeout_ms` is the inactivity bound of one wait.
 - Conformance kit (`Elzoo.AiEmbedding.Conformance`), apart from `scenarios/0`:
   - `deadline_scenarios/0` returns `[%{id: :stall_past_total, inputs: 3, stub:
@@ -66,7 +89,8 @@ separate total bound beside the inactivity bound, with the vocabulary of
   - Add a new `## Changes` section with this **breaking** entry. What breaks:
     1. A provider call that runs longer than `total_timeout_ms` (600,000 by
        default) in total is now `{:unknown, :timeout}`.
-    2. `call/2` runs in a process linked to the send task.
+    2. `call/2` runs in a process linked only to a guard that the send task
+       starts with `spawn_monitor/1`, not in the send task itself.
 
     How to move:
     1. Set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
@@ -115,7 +139,10 @@ New external dependencies: none.
 - Under the bound. A `call/2` that answers after 1,500 ms with
   `total_timeout_ms` 2,000 completes normally.
 - Failures inside the call. A `call/2` that raises, throws or exits is
-  `{:unknown, :adapter_error}`, and the send task returns normally. Under
+  the tag `adapter_error` (Contract outcome `unknown{provider_error}`), and
+  the send task returns normally; so is a call process that a linked process
+  kills before the bound. The send task's trap-exit flag is unchanged after
+  every case. Under
   `ExUnit.CaptureLog`, neither this case nor the overrun logs the credential.
 - Configuration edges. 0, 3,600,001, `1.0` and `:infinity` are refused. 1 and
   3,600,000 are accepted. The default is 600,000.
@@ -126,7 +153,8 @@ New external dependencies: none.
   scripted call process is dead right after the job returns: "3 an unknown
   outcome and a provider that never answers fail :embedding_unknown" and "3 a
   send still running when the step's deadline kills the work is killed with
-  it". The call process is now a linked child of the send task. Repeat those
+  it". The call process now runs under the guard, which kills it when the
+  send task ends. Repeat those
   two tests in one launch with `--repeat-until-failure 50` against a disposable
   PostgreSQL database, and record the result. All 50 runs must pass. If any fails, stop and comment on the issue: the coordinator then publishes a `knowledge-ingest` test task (wait for the call process's `:DOWN` instead of `refute Process.alive?`), and this task depends on it.
 - Negative control (record it, then revert it): restore the direct
