@@ -341,4 +341,69 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     Process.exit(sender, :normal)
     assert_receive {:sent, {:error, :timeout, :ai_embedding}}, 3_000
   end
+
+  test "D9 the send task is never linked to the call and its trap-exit flag is never changed during the call",
+       ctx do
+    test = self()
+
+    observe = fn req ->
+      [owner | _] = Process.get(:"$callers")
+      {:links, links} = Process.info(owner, :links)
+      send(test, {:seen, owner, Process.info(owner, :trap_exit), self() in links})
+      answer(req)
+    end
+
+    {delivery, _, _} = dispatch(config(observe), ctx, "observe")
+    assert {:outcome, _, {:completed, _}} = delivery
+    assert_received {:seen, owner, {:trap_exit, false}, false}
+    assert is_pid(owner)
+  end
+
+  test "D10 an exit signal racing the end of a send: the send task either dies with it or returns with trap-exit false and no :EXIT message (1,000 runs)",
+       _ctx do
+    test = self()
+    c = config(fn req -> answer(req) end)
+    drain()
+
+    outcomes =
+      for i <- 1..1_000 do
+        sender =
+          spawn(fn ->
+            result = send_effect(c)
+            {:messages, messages} = Process.info(self(), :messages)
+            send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+          end)
+
+        sender_ref = Process.monitor(sender)
+        if rem(i, 4) != 0, do: :erlang.yield()
+        if rem(i, 3) == 0, do: Process.sleep(0)
+        Process.exit(sender, :shutdown)
+
+        receive do
+          {:done, ^sender, result, messages, trap} ->
+            assert is_map(result)
+            assert trap == {:trap_exit, false}
+            refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+            assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 1_000
+            assert reason in [:normal, :shutdown]
+            :returned
+
+          {:DOWN, ^sender_ref, :process, ^sender, :shutdown} ->
+            :died
+        after
+          5_000 -> flunk("run #{i}: no end of the sender")
+        end
+      end
+
+    assert :died in outcomes
+    flush_all()
+  end
+
+  defp flush_all do
+    receive do
+      _ -> flush_all()
+    after
+      0 -> :ok
+    end
+  end
 end

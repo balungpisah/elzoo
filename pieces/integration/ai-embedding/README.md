@@ -36,18 +36,21 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    advances `:dispatch`. `Elzoo.AiEmbedding.Adapter.send_effect/1` calls the
    credential Need, the provider's pure `translate/2`, exactly one `call/2`,
    then `decode/2` or `classify_failure/1`, then the interface's response
-   checks. The Adapter never retries. `call/2` runs in a process linked to the
-   send task; when it has not returned within `total_timeout_ms` the Adapter
-   kills that process and the outcome is `unknown{timeout}`. A provider does its
-   whole exchange in that process (or in processes linked to it), so the kill
-   stops the exchange and frees its connection. A raise, throw or exit inside
-   `call/2`, or an exit of that process before the bound, is the tag
-   `adapter_error` (Contract outcome `unknown{provider_error}`). While it waits for the call, the send task
-   traps exits, so such an exit is observed and reported, never lost with the
-   send task; an exit signal from another process (the owner shutting the send
-   task down) kills the call process first and then ends the send task with
-   that reason, and a kill of the send task reaches the call process through
-   the link.
+   checks. The Adapter never retries. `call/2` runs in a process of its own,
+   never in the send task, and the send task is never linked to it: the send
+   task starts a guard with `spawn_monitor/1`; the guard traps exits, monitors
+   the send task and runs `call/2` in a process linked to the guard. When the
+   call has not returned within `total_timeout_ms`, the guard kills that
+   process and the outcome is `unknown{timeout}`. A provider does its whole
+   exchange in that process (or in processes linked to it), so the kill stops
+   the exchange and frees its connection. A raise, throw or exit inside
+   `call/2`, or an exit of that process before the bound (a crashed process
+   linked to it, a kill), is the tag `adapter_error` (Contract outcome
+   `unknown{provider_error}`): the guard observes the exit and the send task
+   survives it. When the send task goes down, the guard kills the call
+   process. The send task's trap-exit flag is never changed and no link to it
+   is made, so an exit signal sent to the send task during the call acts on it
+   exactly as without the call, and no `:EXIT` message reaches it.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -208,14 +211,17 @@ no stub server and no process.
   completes; a raise, throw or exit inside it, a crashed process linked to
   it and a kill of it are the tag `adapter_error` (reaching the sink) with no
   credential in the logs; a send task shut down or killed during the call takes
-  the call process with it; the `total_timeout_ms` edges; the kit's deadline check. Finite
+  the call process with it; the send task is never linked to the call and its
+  trap-exit flag is not changed during it; 1,000 exit signals racing the end
+  of a send either end the send task or leave it with trap-exit false and no
+  `:EXIT` message; the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
-  Elixir 1.20.4 and OTP 29.1.2 (`:crypto` HMAC). The total bound relies on
-  Elixir `Task.async/1`, `Task.shutdown/2` with `:brutal_kill` (unlinks, then
-  kills, and returns a reply that arrived first), trap-exit and
-  `Process.unlink/1` (no later `:EXIT` from the link once it returns).
+  Elixir 1.20.5 and OTP 29.1.3 (`:crypto` HMAC). The total bound relies on
+  OTP `spawn_monitor/1`, links, trap-exit in the guard and the ordering of
+  signals between one pair of processes (a message sent before an exit arrives
+  before that exit's `:EXIT` or `:DOWN`).
 - Telemetry `planned` (no Elzoo event). Config `supported` at construction only.
   Control `not_applicable`: dispatch, rearm and expiry are the EffectIntent
   owner's Control; a deadline cannot erase a dispatched call.
@@ -234,7 +240,7 @@ no stub server and no process.
   unclassified`); before, it ran on as long as each wait for data stayed
   shorter than `receive_timeout_ms`, so a body that drips one byte at a time
   held the call, its connection and the send task with no limit. `call/2` now
-  runs in a process linked to the send task, not in the send task itself. How
+  runs in a process of its own under a guard, not in the send task itself. How
   to move: set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
   longer than 600,000 ms; a host-written provider does its whole exchange in
   the calling process (or in processes linked to it) and does not rely on

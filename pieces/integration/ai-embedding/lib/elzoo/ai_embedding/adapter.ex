@@ -110,82 +110,107 @@ defmodule Elzoo.AiEmbedding.Adapter do
     _, _ -> {:failure, :adapter_error, %{}}
   end
 
-  # `call/2` runs in a process linked to the send task and is killed when it
-  # has not returned within `total_timeout_ms` (Req's receive timeout bounds
-  # only one wait for data). While it waits, the send task traps exits, so an
-  # exit of the call process before the bound (a raise, throw or exit inside
-  # the call is caught there; a crashed process linked to it or a kill is not)
-  # is observed and returned as `:crashed`, never taking the send task down.
-  # An exit signal from any other process (the owner's task supervisor
-  # shutting the send task down) kills the call process first and then ends
-  # the send task with that reason, as an untrapped signal would. A kill of the
-  # send task reaches the call process through the link. A result is
-  # `{:returned, result}`, so no value the provider returns reads as a bound.
+  # `call/2` runs bounded by `total_timeout_ms` (Req's receive timeout bounds
+  # only one wait for data), without linking to or changing the send task:
+  #
+  # - The send task starts a guard with `spawn_monitor/1` (no link) and waits
+  #   for its result or its `:DOWN`. The send task's trap-exit flag is never
+  #   touched and no link to it exists, so an exit signal sent to it acts as
+  #   without the call, and no `:EXIT` message can reach it from the call.
+  # - The guard traps exits, monitors the send task and runs `call/2` in a
+  #   process linked to the guard. A raise, throw or exit inside `call/2` is
+  #   `:crashed`; an exit of that process before it sent a result (a crashed
+  #   process linked to it, a kill) reaches the guard as `{:EXIT, pid, _}` and
+  #   the send task as `:crashed`.
+  # - When the send task goes down, the guard sees `:DOWN` and kills the call
+  #   process. When the bound runs out, the send task tells the guard to stop;
+  #   the guard kills the call process and ends, and the send task waits for
+  #   that `:DOWN`. A result the guard sent before it saw the stop is still
+  #   taken (it is ordered before the `:DOWN`); otherwise the call is
+  #   `:overrun`.
+  # - The guard forwards a result only after the call process ended.
+  #
+  # A result is `{:returned, result}`, so no value the provider returns reads
+  # as a bound. The call process gets the send task in `$callers`.
   defp bounded_call(provider, wire, call_opts, total_ms) do
-    trapping = Process.flag(:trap_exit, true)
+    owner = self()
+    ref = make_ref()
+    callers = [owner | Process.get(:"$callers", [])]
+    run = fn -> provider.call(wire, call_opts) end
+    {guard, monitor} = spawn_monitor(fn -> guard(owner, ref, callers, run) end)
+    deadline = System.monotonic_time(:millisecond) + total_ms
 
-    task =
-      Task.async(fn ->
-        try do
-          {:returned, provider.call(wire, call_opts)}
-        catch
-          _, _ -> :crashed
-        end
-      end)
-
-    result = await(task, System.monotonic_time(:millisecond) + total_ms, trapping)
-    Process.flag(:trap_exit, trapping)
-    result
-  end
-
-  defp await(%Task{pid: pid, ref: ref} = task, deadline, trapping) do
     receive do
-      {^ref, reply} ->
-        Process.demonitor(ref, [:flush])
-        unlink(pid)
-        reply(reply)
+      {^ref, result} ->
+        await_down(monitor)
+        result
 
-      {:DOWN, ^ref, :process, _, _} ->
-        unlink(pid)
+      {:DOWN, ^monitor, :process, _, _} ->
         :crashed
-
-      {:EXIT, from, reason} when not trapping and from != pid ->
-        if reason == :normal do
-          await(task, deadline, trapping)
-        else
-          _ = Task.shutdown(task, :brutal_kill)
-          unlink(pid)
-          Process.flag(:trap_exit, false)
-          Process.exit(self(), reason)
-          Process.sleep(:infinity)
-        end
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
+        send(guard, {ref, :stop})
+        await_down(monitor)
+
+        receive do
+          {^ref, result} -> result
+        after
+          0 -> :overrun
+        end
+    end
+  end
+
+  defp await_down(monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} -> :ok
+    end
+  end
+
+  defp guard(owner, ref, callers, run) do
+    Process.flag(:trap_exit, true)
+    owner_monitor = Process.monitor(owner)
+    guard = self()
+
+    call =
+      spawn_link(fn ->
+        Process.put(:"$callers", callers)
+
         result =
-          case Task.shutdown(task, :brutal_kill) do
-            {:ok, reply} -> reply(reply)
-            _ -> :overrun
+          try do
+            {:returned, run.()}
+          catch
+            _, _ -> :crashed
           end
 
-        unlink(pid)
-        result
-    end
-  end
-
-  # Removes the link to the finished call process and drops the `:EXIT` message
-  # it may have left; no later one can arrive once `Process.unlink/1` returned.
-  defp unlink(pid) do
-    Process.unlink(pid)
+        send(guard, {ref, :result, result})
+      end)
 
     receive do
-      {:EXIT, ^pid, _} -> :ok
-    after
-      0 -> :ok
+      {^ref, :result, result} ->
+        receive do
+          {:EXIT, ^call, _} -> :ok
+        end
+
+        send(owner, {ref, result})
+
+      {:EXIT, ^call, _} ->
+        send(owner, {ref, :crashed})
+
+      {^ref, :stop} ->
+        stop(call)
+
+      {:DOWN, ^owner_monitor, :process, _, _} ->
+        stop(call)
     end
   end
 
-  defp reply({:returned, _} = returned), do: returned
-  defp reply(_), do: :crashed
+  defp stop(call) do
+    Process.exit(call, :kill)
+
+    receive do
+      {:EXIT, ^call, _} -> :ok
+    end
+  end
 
   defp decode(c, provider, request, exchange) do
     case provider.decode(exchange, request) do

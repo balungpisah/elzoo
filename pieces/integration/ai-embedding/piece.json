@@ -63,7 +63,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_embedding_deadline_test.exs",
-      "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2, a crashed process linked to it and a kill of it are the tag adapter_error (Contract outcome unknown{provider_error}) delivered to the sink with no credential in the logs; a send task shut down or killed during the call takes the call process with it, and a normal exit signal is ignored; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
+      "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2, a crashed process linked to it and a kill of it are the tag adapter_error (Contract outcome unknown{provider_error}) delivered to the sink with no credential in the logs; a send task shut down or killed during the call takes the call process with it, and a normal exit signal is ignored; the send task is never linked to the call and its trap-exit flag is not changed during it; 1,000 exit signals racing the end of a send either end the send task or leave it with trap-exit false and no :EXIT message; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -79,9 +79,9 @@
     },
     {
       "kind": "upstream",
-      "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/Task.html",
-      "claim": "Elixir Task.async/1, Task.shutdown/2 with :brutal_kill (unlinks before it kills, returns a reply that arrived before the kill, else nil or {:exit, _}), process trap_exit and Process.unlink/1 (no {:EXIT, _, _} from the link arrives after it returns; one already queued is flushed) are upstream contracts that the total bound of each provider call relies on."
+      "provider": "otp",
+      "reference": "https://www.erlang.org/doc/apps/erts/erlang.html",
+      "claim": "OTP spawn_monitor/1, links, trap_exit in the guard process, Process.exit/2 with :kill and the ordering of signals between one pair of processes (a message sent before an exit arrives before that exit's {:EXIT, _, _} or :DOWN) are upstream contracts that the total bound of each provider call relies on."
     },
     {
       "kind": "assumption",
