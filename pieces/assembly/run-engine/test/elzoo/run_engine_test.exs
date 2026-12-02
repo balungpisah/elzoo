@@ -2005,7 +2005,7 @@ defmodule Elzoo.RunEngineTest do
       end
     end
 
-    test "targeted cancel closes before controller cancellation; Unit replacement records loss before queued result" do
+    test "targeted cancel closes before controller cancellation; a Unit replacement keeps the held task, whose own result settles it" do
       for operation <- [:cancel, :replace] do
         c = fixture(pattern: {TestPattern, :step, %{requests: [request([action("slow")])]}})
         parent = self()
@@ -2036,13 +2036,40 @@ defmodule Elzoo.RunEngineTest do
             assert {:ok, :applied} = RunEngine.input(engine, "wake", wake(), verified())
         end
 
-        assert view(engine).slots[{1, 0}].outcome == "failed"
-        send(task, :finish)
+        case operation do
+          :cancel ->
+            assert view(engine).slots[{1, 0}].outcome == "failed"
+            send(task, :finish)
 
-        assert {:ok, :applied} =
-                 RunEngine.input(engine, "late", result("slow"), verified(%{occurrence: {1, 0}}))
+            assert {:ok, :applied} =
+                     RunEngine.input(
+                       engine,
+                       "late",
+                       result("slow"),
+                       verified(%{occurrence: {1, 0}})
+                     )
 
-        assert view(engine).slots[{1, 0}].outcome == "failed"
+            assert view(engine).slots[{1, 0}].outcome == "failed"
+
+          # ELZ-482: the replacement records no loss for the task that this engine holds;
+          # the task's own result settles the slot, and a later result does not again.
+          :replace ->
+            assert view(engine).slots[{1, 0}].phase == :running
+            send(task, :finish)
+            wait_for(engine, &(&1.slots[{1, 0}].phase == :settled))
+            assert view(engine).slots[{1, 0}].outcome == "completed"
+
+            assert {:ok, :applied} =
+                     RunEngine.input(
+                       engine,
+                       "late",
+                       result("slow"),
+                       verified(%{occurrence: {1, 0}})
+                     )
+
+            assert view(engine).slots[{1, 0}].outcome == "completed"
+        end
+
         assert view(engine).joins[1].closed
       end
     end

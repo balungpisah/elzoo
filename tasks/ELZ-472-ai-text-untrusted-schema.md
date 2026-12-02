@@ -57,8 +57,14 @@ Under the existing Piece ID `integration/ai-text`:
 - `$id`: accepted as before, with references inside a `$id` subschema
   resolved against it (ELZ-470), so the nested `$id` cases of
   `integration/ai-text-google`'s G3 test still reach the provider and stay
-  `unsupported_feature`. Only a `$id` that contains `#` or is not a string is
-  newly refused.
+  `unsupported_feature`. Newly refused are only these `$id` cases of ELZ-470
+  (classes `:refs` and `:ids`): a `$id` that contains `#` or is not a string, one inside
+  `const` or `enum` data, an absolute `$id` not in reserialised form, a
+  relative `$id` below the root without a base that has an authority, a
+  network-path root `$id`, and a second subschema that registers the same
+  resolved `$id` with different content (in draft-07 also an equal copy with
+  a sibling `$ref`). A relative root `$id` such as `CreateIssueInput` is
+  accepted.
 - Size: the bound is 1,048,576 encoded bytes (ELZ-470), above the
   87,653-byte OpenAI responses schema that the `integration/ai-text-openai`
   test builds through `Elzoo.AiText.Schema.build/1` (its `setup_all`), and
@@ -69,9 +75,13 @@ Under the existing Piece ID `integration/ai-text`:
   to `pieces/integration/ai-text/README.md`: a request whose `output_schema`
   or tool `input_schema` has an in-place reference cycle (for example
   `{"$ref":"#"}`, `{"allOf":[{"$ref":"#"}]}` or a two-node `definitions`
-  cycle), a `$ref` other than a local JSON Pointer to a schema (including
-  `jsv:module:` references), an `$anchor` or dynamic-reference key, a `$id`
-  containing `#`, more than 1,048,576 encoded bytes or more than 64 levels, or
+  cycle), a `$ref` other than a local, unambiguous JSON Pointer to a schema
+  (including `jsv:module:` references, `#/` alone and a bad `~` escape), a
+  `$ref` whose target is a name map itself (for example `#/properties`), an
+  `$anchor` or dynamic-reference key, a `$schema` key below the root, a
+  `$ref`, `$id` or `$schema` inside the value of a `const` or `enum`
+  keyword, a `$id` that ELZ-470 refuses (above), more than 1,048,576 encoded
+  bytes or more than 64 levels, or
   whose build exceeds the checker's budget, is now refused `invalid_request`
   (`integration/ai-batch` items too, since it admits each item through
   `Elzoo.AiText.check/2`; no ai-batch edit); a validation that exceeds the
@@ -111,7 +121,8 @@ New external dependencies: none.
   `invalid_request`.
 - Budget: an acyclic tool schema with exponential in-place fan-out is
   admitted; `Elzoo.AiText.Schema.validate/2` on it returns `{:error,
-  :schema_mismatch}` within the checker's budget plus 1,000 ms, and a
+  :schema_mismatch}` once the checker's work bound is reached (well before
+  its 30,000 ms default backstop), and a
   dispatched tool proposal for that tool is `malformed: :schema_mismatch`.
 - No over-refusal: the existing ai-text, ai-batch and provider Piece tests
   pass with ELZ-492 merged; the `integration/ai-text-openai` test still

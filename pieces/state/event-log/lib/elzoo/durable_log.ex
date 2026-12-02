@@ -115,6 +115,9 @@ defmodule Elzoo.DurableLog do
         _ -> false
       end)
 
+    # Computed once: evaluating length(rows) per row made replay O(n²) (#1125).
+    last = length(rows) - 1
+
     {result, stopped} =
       if(terminal, do: [], else: rows)
       |> Enum.with_index()
@@ -122,7 +125,7 @@ defmodule Elzoo.DurableLog do
       |> Enum.with_index()
       |> Enum.reduce_while({state, terminal}, fn {{row, _}, index}, {state, _} ->
         cond do
-          torn?(row, head, index == length(rows) - 1) ->
+          torn?(row, head, index == last) ->
             {:halt, {%{state | tail: :torn}, false}}
 
           true ->
