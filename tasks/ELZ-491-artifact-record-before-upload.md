@@ -58,11 +58,15 @@ record, so two stages never upload under one key.
    revision (staging, committed and deleted: `transition/5` copies `upload`
    from the staging record) carries `upload: :uncertain`; `upload:
    :committed` appears only on records of versions that earlier revisions
-   staged, which decode, commit, read and delete unchanged. So the ELZ-487
-   rule of `put/5` (an absent object after `upload: :uncertain` keeps the
-   staged version) applies to every version staged by this revision: such a
-   version stays `:staging` and `reap/3` (after `staging_ttl_ms`) or
-   `delete_all/3` removes it.
+   staged, which decode, commit, read and delete unchanged. `put/5` decides
+   the ELZ-487 absent rule from the upload outcome that its own `stage`
+   observed in this call (the staged event's `upload` value: `:committed`
+   aborts on `{:commit_failed, %{evidence: :absent}}`, `:uncertain` keeps),
+   not from the record field, which is now always `:uncertain`; ELZ-487's
+   acknowledged-absent abort case passes unchanged. A version kept that way
+   (unknown upload, object absent) stays `:staging` until `commit/4`
+   settles it or `reap/3` (after `staging_ttl_ms`) or `delete_all/3`
+   removes it.
 3. **Objects written by earlier revisions.**
    `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`: one bounded page
    of `Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`
@@ -135,6 +139,11 @@ dependencies: none.
   (forced) leaves an `:uncertain` record that `reap/3` removes after
   `staging_ttl_ms`; one that stops after the upload leaves an object that
   the record names and that `reap/3` deletes.
+- ELZ-487's `put/5` cases pass unchanged: an acknowledged upload whose
+  object is gone before the commit (`{:commit_failed, %{evidence: :absent}}`)
+  still aborts the staged version, although its record now says `upload:
+  :uncertain`; an unknown upload (PUT 500) whose object is absent still
+  keeps it.
 - Records with `upload` `"committed"` written by the base revision still
   load, commit, read and delete.
 - `sweep_unrecorded/4`: objects put directly under the prefix with no

@@ -40,9 +40,12 @@ Under the existing Piece ID `integration/ai-text`:
   `:invalid_json`.
 - `Elzoo.AiText.Schema.validate/2` uses `Elzoo.PayloadSchema.Untrusted.check/2`;
   `{:error, :schema_mismatch}` and `{:error, :budget_exceeded}` both map to
-  the existing `{:error, :schema_mismatch}`. Function names, arities and
-  result shapes of `Elzoo.AiText.Schema` stay unchanged, so `Prepare`,
-  `Adapter` and `integration/ai-batch` need no edit.
+  the existing `{:error, :schema_mismatch}`. Function names and arities of
+  `Elzoo.AiText.Schema` stay; `build/1` can also return `{:error,
+  :schema_mismatch}` (a budget overrun), which `Prepare` (`prepare.ex:183`
+  matches `{:ok, _}`), `Adapter` (`adapter.ex:179-205`) and
+  `integration/ai-batch` (`completion.ex:84-107`) already handle, so they
+  need no edit.
 - Add `core/payload-schema` to `dependencies` in
   `pieces/integration/ai-text/piece.json`.
 - Declared dialects: JSV 0.28.1 already builds only no `$schema`, 2020-12

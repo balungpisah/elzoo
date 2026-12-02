@@ -32,14 +32,22 @@ Under the existing Piece ID `workflow/tool-registry`:
   narrows). A schema that the untrusted checker refuses or that exceeds its
   budget makes `snapshot/1` and `refresh/3` return the existing `{:error,
   :invalid_descriptor}`.
-- `check(tool, arguments)` builds the tool's `input_schema` with
-  `Untrusted.build/1` and checks the arguments with `Untrusted.check/2`; it
-  returns `:ok` or `{:error, {:validator_disagreement, reason}}` with `reason`
-  one of `:invalid_schema`, `:schema_mismatch` or `:budget_exceeded`. The
-  argument Port and `PayloadSchema.check/3` are no longer used by `check/2`.
-  `outcome_note/1` and the resolution are unchanged.
-- `piece.json`: the `contract` says the argument check runs through the
-  bounded untrusted checker and names the three reasons, and its "No listing,
+- `check(tool, arguments)` first keeps the argument bounds of
+  `PayloadSchema.check/3` (`pieces/core/payload-schema/lib/elzoo/payload_schema.ex`
+  lines 69-75): with the tool's argument Port, it runs `PayloadSchema.check/3`
+  against `PayloadSchema.build(port, %{})`, a schema that accepts any JSON
+  value, so an argument value that is not a JSON value, is deeper than 32, or
+  whose JSON encoding is over 65,536 bytes is `{:error,
+  {:validator_disagreement, :invalid_payload | :too_deep | :too_large}}` as
+  today, and `one_validation_result`'s `:too_large` assertion
+  (`tool_registry_test.exs:214-215`) stays. Then it builds the tool's
+  `input_schema` with `Untrusted.build/1` and checks the arguments with
+  `Untrusted.check/2`, so the other reasons are `:invalid_schema`,
+  `:schema_mismatch` or `:budget_exceeded`. `outcome_note/1` and the
+  resolution are unchanged.
+- `piece.json`: the `contract` says the argument check keeps the argument
+  bounds of `PayloadSchema.check/3` and then runs through the bounded
+  untrusted checker, and names the reasons, and its "No listing,
   dispatch, process, clock or storage" becomes "no long-lived process" (the
   checker starts one short-lived, unlinked worker per build or check); the
   limit "no bound on schema complexity, validation time or snapshot bytes"
@@ -51,10 +59,10 @@ Under the existing Piece ID `workflow/tool-registry`:
   admission"), the "has no process" sentence, the needs text that says
   `core/payload-schema` "assumes approved schema complexity", the upstream
   JSV version (0.28.1), the limits, and a new `## Changes` section. Its
-  entry says what breaks: the inner reason of `validator_disagreement` is now
-  `:invalid_schema`, `:schema_mismatch` or `:budget_exceeded` (before: the
-  error of `PayloadSchema.check/3`, such as `{:violations, list}` or
-  `:too_large`); a descriptor whose schema has an in-place reference cycle, an
+  entry says that the argument bounds (`:invalid_payload`, `:too_deep`,
+  `:too_large`) stay, and what breaks: a value that fails the schema now
+  gives the inner reason `:schema_mismatch` instead of `{:violations, list}`,
+  and `:invalid_schema` and `:budget_exceeded` are new inner reasons; a descriptor whose schema has an in-place reference cycle, an
   anchor or dynamic reference, a non-local `$ref`, or exceeds the checker's
   budget is now `invalid_descriptor`. How to move: match only
   `{:validator_disagreement, _}`, as the ready callers do
@@ -80,7 +88,12 @@ external dependencies: none.
   is accepted; `check/2` returns `:ok` for a matching value and
   `{:error, {:validator_disagreement, :schema_mismatch}}` for a non-matching
   one. The existing groups pass, with `one_validation_result` asserting
-  `{:error, {:validator_disagreement, :schema_mismatch}}` for a wrong type.
+  `{:error, {:validator_disagreement, :schema_mismatch}}` for a wrong type
+  (the only changed assertion: it replaces the `{:violations, list}` one and
+  no longer builds the Port schema itself) and still `{:error,
+  {:validator_disagreement, :too_large}}` for a 65,536-byte argument; new
+  assertions give `:too_deep` for an argument nested past 32 levels and
+  `:invalid_payload` for a non-JSON value.
 - Budget: a descriptor with exponential in-place fan-out (30 `$defs` levels,
   each `allOf` two references to the next) is accepted, and `check/2` on it
   returns `{:error, {:validator_disagreement, :budget_exceeded}}` within two

@@ -26,22 +26,26 @@ Change `pieces/state/artifact/**` under the existing Piece ID
    `{:commit_failed, %{expected: _, observed: _}}` (before the retry and when
    the retries are spent), `{:commit_failed, %{evidence: :object_mismatch}}`,
    `{:commit_failed, %{evidence: :size_mismatch}}`, `{:commit_failed,
-   %{evidence: :absent}}` of a version whose record says `upload:
-   :committed`, `:staging_expired`, `:access_denied` or `:expired` — `put` calls
+   %{evidence: :absent}}` when the object put of this call's own stage was
+   acknowledged (`:committed`), `:staging_expired`, `:access_denied` or `:expired` — `put` calls
    `abort/3` on that version (it reloads; a version that became committed or
    deleted meanwhile is refused by the step table and left as it is) before
    it retries or returns. The abort's outcome does not change `put`'s
    result; it is reported by the existing `[:elzoo, :artifact, :deleted]`
    event with cause `:abort`. On `{:commit_failed, %{evidence: :absent}}`
-   of a version whose record says `upload: :uncertain` (the object put had
-   an unknown outcome and may still land), on `{:commit_failed,
+   when the object put of this call's own stage had an unknown outcome
+   (`:uncertain`; the object may still land), on `{:commit_failed,
    :indeterminate}`, `{:object_store_unknown, _}`,
    `{:object_store_refused, _}`, `:store_unavailable`, `{:store_damaged, _}`
    and `:caller_transaction`, and on every other `{:error, _}` (for example
    `{:commit_failed, %{rejected: _}}`, `:too_large`, `{:invalid, _}`,
    `:deleted`, `:not_found`) the staged version is kept, because a later
    `commit/4` or `status/3` may still settle it or the version is already
-   gone; `delete_all/3` and `reap/3` (after `staging_ttl_ms`)
+   gone. `put` takes that upload outcome from its own `stage` in the same
+   call (internally; the public `stage/4` result does not change), not from
+   a later read of the record: on main the two agree (the record's `upload`
+   is set from that outcome, `artifact.ex:228,239`), and ELZ-491 makes the
+   record field always `:uncertain` while this rule stays as written; `delete_all/3` and `reap/3` (after `staging_ttl_ms`)
    remove it. `put/5`'s results are unchanged.
 2. **`delete_all(art, caller, artifact_id)`.** Moves every recorded version
    that is not `:deleted` to `:deleted`, whatever `versions/3` would show

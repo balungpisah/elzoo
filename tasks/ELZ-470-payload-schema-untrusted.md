@@ -169,8 +169,12 @@ external dependencies: none (JSV 0.28.1 and Jason are already providers).
   `https://json-schema.org/schema`, `http://json-schema.org/draft-07/schemaXYZ`,
   an unknown URI and a non-string are refused.
 - Size and depth: a schema over 1,048,576 encoded bytes and one deeper than
-  64 are refused; one at each bound builds. A schema of about 1.6 MB of small
-  nested objects is `{:error, :budget_exceeded}` from `build/1`.
+  64 are refused; one at each bound builds. The byte and depth checks run
+  inside the budget worker after the schema is copied there, so a schema whose
+  copy or encoding exceeds the heap budget is `{:error, :budget_exceeded}`
+  before its byte count is known (about 1.6 MB of small nested objects is,
+  in the test), while a schema over the byte bound that fits the heap is
+  `{:error, :invalid_schema}`.
 - Budget: an acyclic schema with exponential in-place fan-out (30 `$defs`
   levels, each `allOf` two references to the next) builds, and `check/2`
   returns `{:error, :budget_exceeded}` after at least the 1,000 ms limit and

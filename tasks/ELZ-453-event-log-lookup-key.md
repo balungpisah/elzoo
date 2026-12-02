@@ -18,7 +18,12 @@ does not replay a stream whose fold state it does not need.
    Record term: persisted Record terms such as the frozen rows of
    `assembly/run-engine` stop comparing equal, and `assembly/checked-command`,
    which checks the exact keys of `Map.from_struct/1` of a row, refuses every
-   request). An unkeyed record is exactly the struct it is today. A key is a
+   request). An unkeyed record is exactly the struct it is today. Code reads
+   the key only from a value that is not pattern-matched as `%Record{}` (for
+   example a helper taking a plain map, a Store reply, or a `%{lookup_key:
+   key}` map pattern), because the Elixir 1.20 type checker warns on
+   `.lookup_key` and on `Map.get/2` of a `%Record{}`-typed value, and
+   warnings are errors at the root (`mix.exs`). A key is a
    binary of 1..512 bytes, valid
    UTF-8, without NUL. It is **not** part of `canonical_bytes/1` or
    `digest/1`: digests of every existing and new record are unchanged, so a
