@@ -121,6 +121,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
          true <- byte_size(encoded) <= @max_bytes,
          {:ok, schema} <- dialect(schema),
          {:ok, refs} <- refs(schema, [], {[], []}, {draft07?(schema), false}, []),
+         :ok <- unique_ids(schema),
          {:ok, targets} <- resolve_all(schema, refs),
          :ok <- acyclic(schema, targets) do
       # JSV gets a copy in which every `$ref` is the canonical root pointer of
@@ -256,6 +257,67 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   defp refs(_, _, _, _, acc), do: {:ok, acc}
+
+  # No two subschemas may register the same resource URI (JSV 0.28.1 refuses
+  # such a schema; the canonical copy has no `$id`, so the check is made here).
+  # Each `$id` is resolved against its enclosing resource: with `URI.merge/2`
+  # when that base is absolute, otherwise kept under the enclosing raw chain.
+  # Runs after `refs/5`, so every `$id` is a string without `#`.
+  defp unique_ids(schema) do
+    case ids(schema, nil, false, MapSet.new()) do
+      {:ok, _} -> :ok
+      :error -> :error
+    end
+  end
+
+  defp ids(%{} = map, base, names, seen) do
+    {base, seen} =
+      case map do
+        %{"$id" => id} when not names ->
+          uri = resolve_id(base, id)
+          if MapSet.member?(seen, uri), do: {:error, seen}, else: {uri, MapSet.put(seen, uri)}
+
+        _ ->
+          {base, seen}
+      end
+
+    if base == :error do
+      :error
+    else
+      Enum.reduce_while(map, {:ok, seen}, fn
+        {key, _}, acc when key in ["const", "enum"] and not names ->
+          {:cont, acc}
+
+        {key, value}, {:ok, seen} ->
+          case ids(value, base, not names and key in @name_maps, seen) do
+            {:ok, seen} -> {:cont, {:ok, seen}}
+            :error -> {:halt, :error}
+          end
+      end)
+    end
+  end
+
+  defp ids(list, base, _names, seen) when is_list(list) do
+    Enum.reduce_while(list, {:ok, seen}, fn value, {:ok, seen} ->
+      case ids(value, base, false, seen) do
+        {:ok, seen} -> {:cont, {:ok, seen}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp ids(_, _, _, seen), do: {:ok, seen}
+
+  defp resolve_id(base, id) do
+    cond do
+      is_binary(base) and URI.parse(base).scheme != nil -> URI.to_string(URI.merge(base, id))
+      URI.parse(id).scheme != nil -> id
+      is_binary(base) -> base <> " " <> id
+      true -> id
+    end
+  rescue
+    _ -> {base, id}
+  end
 
   # Literal data with no key that the rewritten copy would change.
   defp literal?(%{} = map),

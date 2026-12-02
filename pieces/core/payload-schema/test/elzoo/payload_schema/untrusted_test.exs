@@ -349,6 +349,47 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:error, :schema_mismatch} = check(schema, %{"a" => []})
   end
 
+  test "two subschemas that register the same resolved $id are refused" do
+    same = %{
+      "type" => "object",
+      "properties" => %{
+        "a" => %{"$id" => "https://example.invalid/value", "type" => "integer"},
+        "b" => %{"$id" => "https://example.invalid/value", "type" => "string"}
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(same)
+
+    # A relative $id that resolves against its enclosing resource to the same URI.
+    relative = %{
+      "$id" => "https://example.invalid/root/",
+      "properties" => %{
+        "a" => %{"$id" => "https://example.invalid/root/v", "type" => "integer"},
+        "b" => %{"$id" => "v", "type" => "string"}
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(relative)
+
+    # The same relative $id under two different resources resolves differently.
+    distinct = %{
+      "type" => "object",
+      "properties" => %{
+        "x" => %{
+          "$id" => "https://example.invalid/x/",
+          "properties" => %{"p" => %{"$id" => "v", "type" => "integer"}}
+        },
+        "y" => %{
+          "$id" => "https://example.invalid/y/",
+          "properties" => %{"p" => %{"$id" => "v", "type" => "string"}}
+        }
+      }
+    }
+
+    assert :ok = check(distinct, %{"x" => %{"p" => 1}, "y" => %{"p" => "s"}})
+    assert {:error, :schema_mismatch} = check(distinct, %{"x" => %{"p" => "s"}})
+  end
+
   test "absent, 2020-12 and draft-07 dialects build; others are refused" do
     for dialect <- [
           nil,

@@ -96,6 +96,12 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
   draft-07 `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
+- two subschemas that register the same resource URI: each `$id` is resolved
+  against its enclosing resource (`URI.merge/2` when that base is absolute,
+  otherwise kept under the enclosing `$id` chain), and a second subschema with
+  an already registered URI is refused, as JSV 0.28.1 itself refuses such a
+  schema. The same relative `$id` under two different resources resolves to
+  two URIs and is fine;
 - a `$ref` whose resolved target is a name map itself rather than one of its
   schemas, for example `#/properties` or `#/$defs` (the value of one of the
   name-map keywords above at a keyword position): the validator would read its
