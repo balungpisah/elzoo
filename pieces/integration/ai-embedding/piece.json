@@ -63,7 +63,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_embedding_deadline_test.exs",
-      "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2 is the tag adapter_error (Contract outcome unknown{provider_error}) with no credential in the logs; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
+      "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2, a crashed process linked to it and a kill of it are the tag adapter_error (Contract outcome unknown{provider_error}) delivered to the sink with no credential in the logs; a send task shut down or killed during the call takes the call process with it, and a normal exit signal is ignored; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",

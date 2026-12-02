@@ -42,7 +42,12 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    whole exchange in that process (or in processes linked to it), so the kill
    stops the exchange and frees its connection. A raise, throw or exit inside
    `call/2`, or an exit of that process before the bound, is the tag
-   `adapter_error` (Contract outcome `unknown{provider_error}`).
+   `adapter_error` (Contract outcome `unknown{provider_error}`). While it waits for the call, the send task
+   traps exits, so such an exit is observed and reported, never lost with the
+   send task; an exit signal from another process (the owner shutting the send
+   task down) kills the call process first and then ends the send task with
+   that reason, and a kill of the send task reaches the call process through
+   the link.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -200,8 +205,10 @@ no stub server and no process.
   (`test/elzoo/ai_embedding_deadline_test.exs`): a call that never returns and
   a call that drips below the receive timeout both end `unknown{timeout}` at
   `total_timeout_ms` with the call's process dead; a call within the bound
-  completes; a raise, throw or exit is the tag `adapter_error` with no
-  credential in the logs; the `total_timeout_ms` edges; the kit's deadline check. Finite
+  completes; a raise, throw or exit inside it, a crashed process linked to
+  it and a kill of it are the tag `adapter_error` (reaching the sink) with no
+  credential in the logs; a send task shut down or killed during the call takes
+  the call process with it; the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,

@@ -88,6 +88,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert_receive {AiEmbedding, ^key, delivery}, 10_000
     elapsed = System.monotonic_time(:millisecond) - started
     assert_received {:call, @secret, 1_000}
+    # One send: no second call of the provider for this dispatch.
+    assert calls() == 0
     caller = receive(do: ({:caller, p} -> p), after: (0 -> nil))
     {delivery, elapsed, caller}
   end
@@ -112,6 +114,17 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     })
   end
 
+  # Drops the messages of a direct send_effect/1 so the next dispatch counts
+  # only its own call.
+  defp drain do
+    receive do
+      {:call, _, _} -> drain()
+      {:caller, _} -> drain()
+    after
+      0 -> :ok
+    end
+  end
+
   defp stall(test) do
     fn _req ->
       send(test, {:caller, self()})
@@ -129,7 +142,6 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert {:outcome, _, {:unknown, :timeout}} = delivery
     assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
     assert is_pid(caller) and not Process.alive?(caller)
-    assert calls() == 0
 
     assert :ok ==
              Conformance.check_deadline(id, delivery, 1, %{
@@ -199,6 +211,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           # The tag adapter_error is Contract outcome unknown{provider_error}.
           assert {:outcome, _, {:unknown, :provider_error}} = delivery
           assert {:error, :adapter_error, :ai_embedding} == send_effect(config(fail))
+          drain()
         end)
 
       refute log =~ @secret
@@ -262,5 +275,70 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
              Conformance.check_deadline(id, good, 1, %{seen | exchange_stopped: false})
 
     assert {:error, :other, :unknown_scenario} = Conformance.check_deadline(:other, good, 1, seen)
+    # check/4 is for scenarios/0 only and refuses the deadline id explicitly.
+    assert {:error, ^id, :unknown_scenario} = Conformance.check(id, good, 1, 4)
+  end
+
+  test "D7 an exit of the call process before the bound (a crashed linked process, a kill) is the tag adapter_error and reaches the sink; the send task survives",
+       ctx do
+    test = self()
+
+    linked_crash = fn _req ->
+      send(test, {:caller, self()})
+      spawn_link(fn -> exit({:boom, @secret}) end)
+      Process.sleep(20_000)
+      {:transport, :timeout}
+    end
+
+    self_kill = fn _req ->
+      send(test, {:caller, self()})
+      Process.exit(self(), :kill)
+      Process.sleep(20_000)
+      {:transport, :timeout}
+    end
+
+    for {respond, i} <- Enum.with_index([linked_crash, self_kill]) do
+      log =
+        capture_log([level: :debug], fn ->
+          {delivery, elapsed, caller} = dispatch(config(respond), ctx, "early-#{i}")
+          # The tag adapter_error is Contract outcome unknown{provider_error}.
+          assert {:outcome, _, {:unknown, :provider_error}} = delivery
+          assert elapsed < 1_500, "elapsed #{elapsed} ms"
+          refute Process.alive?(caller)
+          assert {:error, :adapter_error, :ai_embedding} == send_effect(config(respond))
+          drain()
+        end)
+
+      refute log =~ @secret
+    end
+
+    # The process that ran send_effect/1 keeps no message of the call and its
+    # trap-exit flag is restored.
+    assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+  end
+
+  test "D8 a send task shut down or killed while the call runs takes the call process with it; no orphan",
+       _ctx do
+    test = self()
+
+    for reason <- [:shutdown, :kill, {:shutdown, :owner}] do
+      c = config(stall(test))
+      sender = spawn(fn -> send(test, {:sent, send_effect(c)}) end)
+      assert_receive {:caller, caller}, 2_000
+      call_ref = Process.monitor(caller)
+      sender_ref = Process.monitor(sender)
+      Process.exit(sender, reason)
+      expected = if reason == :kill, do: :killed, else: reason
+      assert_receive {:DOWN, ^sender_ref, :process, ^sender, ^expected}, 1_000
+      assert_receive {:DOWN, ^call_ref, :process, ^caller, _}, 1_000
+      refute_received {:sent, _}
+    end
+
+    # A normal exit signal from another process is ignored, as without trapping.
+    c = config(stall(test), receive_timeout_ms: 1_000, total_timeout_ms: 1_000)
+    sender = spawn(fn -> send(test, {:sent, send_effect(c)}) end)
+    assert_receive {:caller, _}, 2_000
+    Process.exit(sender, :normal)
+    assert_receive {:sent, {:error, :timeout, :ai_embedding}}, 3_000
   end
 end

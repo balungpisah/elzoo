@@ -175,7 +175,7 @@ defmodule Elzoo.AiEmbedding.Conformance do
   """
   def check(id, delivery, requests, dims) do
     cond do
-      scenario(id) == nil -> {:error, id, :unknown_scenario}
+      Enum.find(@scenarios, &(&1.id == id)) == nil -> {:error, id, :unknown_scenario}
       requests != 1 -> {:error, id, {:requests, requests}}
       true -> expect(id, outcome(delivery), dims) |> result(id)
     end

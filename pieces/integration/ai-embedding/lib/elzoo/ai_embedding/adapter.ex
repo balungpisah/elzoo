@@ -112,12 +112,18 @@ defmodule Elzoo.AiEmbedding.Adapter do
 
   # `call/2` runs in a process linked to the send task and is killed when it
   # has not returned within `total_timeout_ms` (Req's receive timeout bounds
-  # only one wait for data). The process never exits abnormally: a raise,
-  # throw or exit inside the call is returned as `:crashed`. An exit of the
-  # process before the bound (a process linked to the call crashed) is
-  # `:crashed` too; only the bound running out is `:overrun`. A result is
+  # only one wait for data). While it waits, the send task traps exits, so an
+  # exit of the call process before the bound (a raise, throw or exit inside
+  # the call is caught there; a crashed process linked to it or a kill is not)
+  # is observed and returned as `:crashed`, never taking the send task down.
+  # An exit signal from any other process (the owner's task supervisor
+  # shutting the send task down) kills the call process first and then ends
+  # the send task with that reason, as an untrapped signal would. A kill of the
+  # send task reaches the call process through the link. A result is
   # `{:returned, result}`, so no value the provider returns reads as a bound.
   defp bounded_call(provider, wire, call_opts, total_ms) do
+    trapping = Process.flag(:trap_exit, true)
+
     task =
       Task.async(fn ->
         try do
@@ -127,18 +133,54 @@ defmodule Elzoo.AiEmbedding.Adapter do
         end
       end)
 
-    case Task.yield(task, total_ms) do
-      {:ok, reply} ->
+    result = await(task, System.monotonic_time(:millisecond) + total_ms, trapping)
+    Process.flag(:trap_exit, trapping)
+    result
+  end
+
+  defp await(%Task{pid: pid, ref: ref} = task, deadline, trapping) do
+    receive do
+      {^ref, reply} ->
+        Process.demonitor(ref, [:flush])
+        unlink(pid)
         reply(reply)
 
-      {:exit, _} ->
+      {:DOWN, ^ref, :process, _, _} ->
+        unlink(pid)
         :crashed
 
-      nil ->
-        case Task.shutdown(task, :brutal_kill) do
-          {:ok, reply} -> reply(reply)
-          _ -> :overrun
+      {:EXIT, from, reason} when not trapping and from != pid ->
+        if reason == :normal do
+          await(task, deadline, trapping)
+        else
+          _ = Task.shutdown(task, :brutal_kill)
+          unlink(pid)
+          Process.flag(:trap_exit, false)
+          Process.exit(self(), reason)
+          Process.sleep(:infinity)
         end
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        result =
+          case Task.shutdown(task, :brutal_kill) do
+            {:ok, reply} -> reply(reply)
+            _ -> :overrun
+          end
+
+        unlink(pid)
+        result
+    end
+  end
+
+  # Removes the link to the finished call process and drops the `:EXIT` message
+  # it may have left; no later one can arrive once `Process.unlink/1` returned.
+  defp unlink(pid) do
+    Process.unlink(pid)
+
+    receive do
+      {:EXIT, ^pid, _} -> :ok
+    after
+      0 -> :ok
     end
   end
 
