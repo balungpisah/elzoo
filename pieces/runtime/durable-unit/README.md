@@ -136,9 +136,11 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 ## Changes
 
 - ELZ-457 (#1125): internal; no Contract change and nothing to move. The Unit
-  reads its model through `Writer.query/3` instead of `Writer.snapshot/1`,
-  which copied the Writer's whole replay state (model, cursor and the
-  per-record `seen` index) into the Unit after every append, and starts its
+  reads its model through `Writer.query/3` instead of the Writer's snapshot
+  call, which copied the Writer's whole replay state (model, cursor and the
+  per-record `seen` index) into the Unit after every append; a query that
+  fails inside the Writer is handled as a failed read (a recovery failure at
+  start, `{:indeterminate, :storage_unknown}` after an append). It starts its
   Writer with the explicit `recover`/`take` checkpoint hook instead of the
   Writer's hidden call into `Elzoo.Checkpoint`. Inputs, outputs, records,
   checkpoints and failure results are unchanged.

@@ -34,7 +34,6 @@ defmodule Elzoo.DurableUnitTest do
     for {name, arity} <- [
           capabilities: 0,
           head: 1,
-          read: 3,
           read_at: 2,
           latest_checkpoint: 2,
           read_checkpoint: 3,
@@ -54,6 +53,17 @@ defmodule Elzoo.DurableUnitTest do
     def put_checkpoint({__MODULE__, opts}, checkpoint) do
       send(Agent.get(Probe, & &1.observer), {:checkpoint, checkpoint})
       Memory.put_checkpoint({Memory, opts}, checkpoint)
+    end
+
+    def read({__MODULE__, opts}, stream, from, limit) do
+      %{observer: observer} = probe = Agent.get(Probe, & &1)
+
+      if Map.get(probe, :read_block) do
+        send(observer, {:read, self()})
+        receive do: (:continue -> :ok)
+      end
+
+      Memory.read({Memory, opts}, stream, from, limit)
     end
 
     def append({__MODULE__, opts}, stream, expected, records, items) do
@@ -155,6 +165,47 @@ defmodule Elzoo.DurableUnitTest do
     assert hook.fold_version == 1
     assert hook.recover == (&Checkpoint.recover/5)
     assert hook.take == (&Checkpoint.take/4)
+  end
+
+  # Queue a state change in the Writer that makes its next query raise (no
+  # model), behind whatever it is doing now, then let it continue.
+  defp fail_next_query(writer) do
+    spawn(fn -> :sys.replace_state(writer, &%{&1 | replay: Map.delete(&1.replay, :model)}) end)
+    wait_queued(writer)
+    send(writer, :continue)
+  end
+
+  defp wait_queued(pid) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, n} when n > 0 -> :ok
+      _ -> wait_queued(pid)
+    end
+  end
+
+  test "#1125 a failed model query at start is a recovery failure", ctx do
+    probe(%{read_block: true})
+
+    starter =
+      Task.async(fn ->
+        Process.flag(:trap_exit, true)
+        DurableUnit.start_link(ctx.opts)
+      end)
+
+    assert_receive {:read, writer}
+    probe(%{read_block: false})
+    fail_next_query(writer)
+    assert {:error, {:shutdown, :durable_unit_recovery_failed}} = Task.await(starter)
+  end
+
+  test "#1125 a failed model query after an append is indeterminate", ctx do
+    probe(%{append: %{0 => :block}})
+    unit = start(ctx.opts)
+    ref = Process.monitor(unit)
+    call_step(unit, "A", {3, 5, "QUERY"})
+    assert_receive {:append, writer, 0, [%{stream: "unit"}], []}
+    fail_next_query(writer)
+    assert_receive {:reply, {:indeterminate, :storage_unknown}}
+    assert_receive {:DOWN, ^ref, :process, ^unit, {:shutdown, :durable_unit_indeterminate}}
   end
 
   test "DU1 both intake forms, validation and inclusive input bound inspect committed rows", ctx do

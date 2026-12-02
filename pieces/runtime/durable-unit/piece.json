@@ -5,19 +5,9 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "adapter",
-  "providers": [
-    "elixir",
-    "otp"
-  ],
-  "dependencies": [
-    "core/operator",
-    "state/event-log",
-    "state/checkpoint",
-    "state/outbox"
-  ],
-  "applications": [
-    "crypto"
-  ],
+  "providers": ["elixir", "otp"],
+  "dependencies": ["core/operator", "state/event-log", "state/checkpoint", "state/outbox"],
+  "applications": ["crypto"],
   "contract": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries.",
   "limits": [
     "Finite DU1–DU8 scenarios, not universal recovery or exactly-once proofs; no new Cure law for the shell.",
@@ -36,7 +26,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/durable_unit_test.exs",
-      "claim": "Named DU1–DU8 scenarios: both intakes/validation, crashes before input and before/after result, unresolved restarts, offers/ack/64-item passes, checkpoint fault reconciliation/version/pruning/size, FIFO retention, both conflict stages, poison/format/storage uncertainty and transient shutdown; finite Memory scenarios, not disk durability or universal proofs. ELZ-457: the Unit's Writer holds the explicit hook recover: &Elzoo.Checkpoint.recover/5 and take: &Elzoo.Checkpoint.take/4, and the scenarios run with it and Writer.query/3 (a refusing recover hook fails all eight, recorded as a negative control)."
+      "claim": "Named DU1–DU8 scenarios: both intakes/validation, crashes before input and before/after result, unresolved restarts, offers/ack/64-item passes, checkpoint fault reconciliation/version/pruning/size, FIFO retention, both conflict stages, poison/format/storage uncertainty and transient shutdown; finite Memory scenarios, not disk durability or universal proofs. ELZ-457: the Unit's Writer holds the explicit hook recover: &Elzoo.Checkpoint.recover/5 and take: &Elzoo.Checkpoint.take/4, and the scenarios run with it and Writer.query/3 (a refusing recover hook fails all eight, recorded as a negative control); a model query that fails inside the Writer is a recovery failure at start and {:indeterminate, :storage_unknown} after an append."
     },
     {
       "kind": "upstream",
@@ -63,16 +53,12 @@
     "config": {
       "status": "supported",
       "contract": "Required store, stream, operator, retention_count, max_record_bytes, max_checkpoint_bytes and offer fixed at start; optional ordinary OTP name; positive integer inclusive byte limits, FIFO completed-input count; no hot reconfiguration.",
-      "evidence": [
-        "test/elzoo/durable_unit_test.exs"
-      ]
+      "evidence": ["test/elzoo/durable_unit_test.exs"]
     },
     "control": {
       "status": "supported",
       "contract": "checkpoint returns ready Checkpoint.take/4 result unchanged (indeterminate stops); offer_pending returns {:ok, offered_count} or {:error, :offer_unavailable}, at most 64 offers per pass. Ordinary OTP lifecycle; no pause/drain/resume.",
-      "evidence": [
-        "test/elzoo/durable_unit_test.exs"
-      ]
+      "evidence": ["test/elzoo/durable_unit_test.exs"]
     }
   }
 }
