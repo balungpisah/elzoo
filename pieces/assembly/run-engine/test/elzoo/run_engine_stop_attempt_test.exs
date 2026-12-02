@@ -924,6 +924,54 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       end
     end
 
+    test "late_offer_time_expires_other_waits: a late offer settles its own slot nothing again, and its expiry pass expires another wait whose deadline its time has reached, as any input at that time would" do
+      for version <- [1, 2] do
+        label = "v#{version}"
+        script = fn frame -> [frame.([action("slow"), action("ask", "ask_person")])] end
+        c = run_fixture(script, version, max_concurrency: 1)
+
+        # The ask's deadline (45,000) is later than the local work's (40,000).
+        bindings =
+          Map.update!(c.opts[:bindings], "ask_person", fn b ->
+            Map.put(b, :facts, fn a -> %{b.facts.(a) | deadline_ms: 45_000} end)
+          end)
+
+        engine = start(c, bindings: bindings)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # A wake at 40,000 expires the local work; AsyncWork does not answer, so the cancel
+        # call exits at its call limit and stays queued there. The ask stays waiting.
+        :sys.suspend(c.async)
+        Agent.update(c.clock, fn _ -> 40_000 end)
+        assert {:ok, :applied} = RunEngine.input(engine, "wake-40000", input(c, "wake"), verified())
+        assert {_, %{phase: :settled, outcome: "expired"}} = slot_of(view(engine), "slow"), label
+        assert {_, %{phase: :waiting}} = slot_of(view(engine), "ask"), label
+        {slow_key, _} = slot_of(view(engine), "slow")
+        slow = unit_state(c).slots[slow_key]
+
+        # AsyncWork answers at 45,000: the queued cancel kills the task, and its late offer
+        # carries 45,000. Its own slot stays as the closure left it; its expiry pass expires
+        # the ask, whose deadline 45,000 has reached.
+        Agent.update(c.clock, fn _ -> 45_000 end)
+        :sys.resume(c.async)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        wait_late(c, "slow")
+        assert [{"failed", :killed, "local_lost"}] = local_outcomes(c, "slow"), label
+        assert unit_state(c).slots[slow_key] == slow, label
+
+        assert {_, %{phase: :settled, outcome: "expired"}} =
+                 slot_of(
+                   wait_for(engine, &match?({_, %{phase: :settled}}, slot_of(&1, "ask"))),
+                   "ask"
+                 ),
+               label
+
+        GenServer.stop(engine)
+      end
+    end
+
     test "late_offer_refused: the one late offer of a cancelled task, in either order, is committed classified late and changes nothing" do
       for order <- [:cancel_first, :completion_first], version <- [1, 2] do
         label = "#{order} v#{version}"

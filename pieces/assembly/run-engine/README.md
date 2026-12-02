@@ -943,7 +943,10 @@ engine and sends no cancel. The closing record (`failed`/`local_closed`, or `exp
 is the slot's only record; the cancel adds none. AsyncWork kills the task and offers
 its one terminal outcome, `{:lost, :killed}` or a `{:completed, _}` that crossed the
 cancel; that late offer is committed as a protocol input classified late, which settles
-nothing again and changes no slot, Budget or pattern state. A side effect that the
+its own slot nothing again: it changes neither that slot, nor its Budget, nor what the
+pattern is given. Like every input it carries the time at which it was offered, and its
+expiry pass settles any other wait whose deadline that time has reached, exactly as any
+input at that time would. A side effect that the
 task had already started is neither undone nor reported: local work is trusted, bounded
 computation with no external effect (AsyncWork's Need), and work with an external
 effect belongs in `tool_call` with EffectIntent. The pattern of a closed Attempt or an
@@ -3131,7 +3134,9 @@ fail). Listed finite scenarios, not a proof.
   pass, is cancelled as soon as that record commits; it used to run on to its own
   deadline, and only a `cancel` control cancelled tasks. The closing record is the
   slot's only record, as before, and the killed task's late offer is committed
-  classified late, changing nothing. A slot that a request-cap stop retains keeps its
+  classified late, settling its own slot nothing again; like every input it carries
+  the time at which it was offered, and its expiry pass settles any other wait whose
+  deadline that time has reached. A slot that a request-cap stop retains keeps its
   task. How to move: a consumer whose local work must finish after its Attempt or Run
   ended moves that work out of `local_work`: an external effect into `tool_call` with
   EffectIntent, or the work outside the Run. No stored format changes.
