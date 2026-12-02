@@ -69,7 +69,8 @@ The mechanism, exactly:
 - The callback's process ends before it sent a result (a crashed process linked
   to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
 - The guard ends without reporting: the caller sees its `:DOWN` and takes a
-  crash. A crash is `adapter_error` for submit and cancel and
+  crash; the callback's process, linked to the guard, ends through that link
+  unless it traps exits. A crash is `adapter_error` for submit and cancel and
   `{:error, :provider_error}` for status and results.
 - The bound runs out: the caller sends the guard a stop and waits for its
   `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. If the guard received the

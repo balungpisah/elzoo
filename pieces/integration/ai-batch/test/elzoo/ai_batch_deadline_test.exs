@@ -541,10 +541,16 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
   end
 
-  test "B13 stress, not the design control (B14 is): 1,000 exit signals sent around the end of a read; a non-trapping caller either dies with the signal or returns with trap_exit false and no :EXIT message",
+  test "B13 stress (B14 is the design control): 1,000 exit signals 0..8 ms into a read; at least 50 return and 50 die; no :EXIT left",
        ctx do
     test = self()
-    c = config(ctx, fn op, arg -> answer(op, arg) end)
+    # A read that takes about 1 ms, and signals spaced from 0 to 8 ms after
+    # its start, so that some runs die mid-read and others return first.
+    c =
+      config(ctx, fn op, arg ->
+        Process.sleep(1)
+        answer(op, arg)
+      end)
 
     outcomes =
       for i <- 1..1_000 do
@@ -556,9 +562,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
           end)
 
         reader_ref = Process.monitor(reader)
-        # Spread the signal over the read's start, wait and return.
-        if rem(i, 4) != 0, do: :erlang.yield()
-        if rem(i, 3) == 0, do: Process.sleep(0)
+        delay = Enum.at([0, 0, 1, 2, 3, 4, 6, 8], rem(i, 8))
+        if delay > 0, do: Process.sleep(delay)
         Process.exit(reader, :boom)
 
         receive do
@@ -579,7 +584,11 @@ defmodule Elzoo.AiBatchDeadlineTest do
         end
       end
 
-    assert :died in outcomes
+    # Both paths are exercised: a real share of runs ends a read, and a real
+    # share is ended mid-read; a reader that raised would end neither way.
+    returned = Enum.count(outcomes, &(&1 == :returned))
+    died = Enum.count(outcomes, &(&1 == :died))
+    assert returned >= 50 and died >= 50, inspect(%{returned: returned, died: died})
     flush()
     _ = calls(:status)
   end
