@@ -91,17 +91,20 @@ defmodule Elzoo.DeadLetterStore.Migration do
   # The identity of the purge index in schema `prefix`: :missing when no index has its name;
   # :mismatch when one has its name but is not the index of install/1 (a non-unique index on
   # elzoo_dead_letters of the same schema whose pg_get_indexdef text after USING is
-  # @resolved_definition: method, columns in order, collations, predicate); :invalid when it is
+  # @resolved_definition: method, columns in order, collations, predicate, read with
+  # quote_all_identifiers off for this statement's transaction only); :invalid when it is
   # that index but invalid; else :valid. `query` runs one statement and returns the rows.
   def resolved_index_state(query, prefix) do
     _ = prefix!(prefix)
 
     case query.(
            """
+           WITH unquoted AS MATERIALIZED (
+             SELECT set_config('quote_all_identifiers', 'off', true) AS setting)
            SELECT i.indisvalid,
                   t.relname = 'elzoo_dead_letters' AND t.relnamespace = n.oid AND NOT i.indisunique
                     AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) = $2
-           FROM pg_index i
+           FROM unquoted, pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
            JOIN pg_class t ON t.oid = i.indrelid
            WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'

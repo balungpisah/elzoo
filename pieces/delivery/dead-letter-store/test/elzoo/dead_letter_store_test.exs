@@ -1065,6 +1065,37 @@ defmodule Elzoo.DeadLetterStoreTest do
                :valid
     end
 
+    test "the identity check holds under quote_all_identifiers", %{prefix: p} do
+      quoted = &q!(Elzoo.DeadLetterStore.QuotedRepo, &1, &2)
+      assert [["on"]] = quoted.("SHOW quote_all_identifiers", [])
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(quoted, p) == :valid
+      [[def, true]] = index_row(p)
+      :persistent_term.put({TestMigration, :prefix}, p)
+
+      :ok =
+        Ecto.Migrator.up(Elzoo.DeadLetterStore.QuotedRepo, 30, TestResolvedIndex,
+          prefix: p,
+          log: false
+        )
+
+      assert [[^def, true]] = index_row(p)
+      # The setting is forced off only inside the reading statement's transaction.
+      assert [["on"]] = quoted.("SHOW quote_all_identifiers", [])
+
+      # Off, and with the schema on the search_path (which drops the table's qualification
+      # from pg_get_indexdef, before USING), the check is the same.
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p) ==
+               :valid
+
+      {:ok, state} =
+        OwnerRepo.transaction(fn ->
+          q!(OwnerRepo, ~s(SET LOCAL search_path TO "#{p}", public))
+          Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p)
+        end)
+
+      assert state == :valid
+    end
+
     test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do
       # The consumer's migration history after an upgrade, replayed on an empty schema: the
       # install migration (which now creates the index), then the step.

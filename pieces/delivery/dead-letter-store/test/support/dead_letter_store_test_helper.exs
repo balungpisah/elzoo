@@ -25,6 +25,12 @@ defmodule Elzoo.DeadLetterStore.TimeoutRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The owner with quote_all_identifiers on (ELZ-490: pg_get_indexdef then quotes every
+# identifier).
+defmodule Elzoo.DeadLetterStore.QuotedRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # Never started: every call on it fails.
 defmodule Elzoo.DeadLetterStore.DownRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
@@ -56,7 +62,8 @@ defmodule Elzoo.DeadLetterStore.Harness do
   @moduledoc false
   import ExUnit.Assertions
   alias Ecto.Adapters.SQL
-  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, RaceRepo, TestMigration, TimeoutRepo}
+  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, QuotedRepo, RaceRepo}
+  alias Elzoo.DeadLetterStore.{TestMigration, TimeoutRepo}
 
   @doc """
   Fail-closed target guard before any schema or data effect: ELZOO_TEST_DATABASE_URL must name a
@@ -99,6 +106,7 @@ defmodule Elzoo.DeadLetterStore.Harness do
     for {repo, opts} <- [
           {OwnerRepo, []},
           {TimeoutRepo, [parameters: [statement_timeout: "2000"]]},
+          {QuotedRepo, [parameters: [quote_all_identifiers: "on"]]},
           {AppRepo, app.([]) ++ [telemetry_prefix: [:elzoo_dls_app]]},
           {RaceRepo, app.([]) ++ [parameters: [application_name: race]]},
           {IsoRepo,
