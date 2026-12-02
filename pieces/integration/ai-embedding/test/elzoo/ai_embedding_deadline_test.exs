@@ -359,10 +359,17 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert is_pid(owner)
   end
 
-  test "D10 stress, not the design control (D9 is): 1,000 exit signals sent around the end of a send; the send task either dies with the signal or returns with trap-exit false and no :EXIT message",
+  test "D10 stress (D9 is the design control): 1,000 exit signals 0..8 ms into a send; at least 50 return and 50 die; no :EXIT left",
        _ctx do
     test = self()
-    c = config(fn req -> answer(req) end)
+    # A call that takes about 1 ms, and signals spaced from 0 to 8 ms after the
+    # send starts, so that some runs die mid-send and others return first.
+    c =
+      config(fn req ->
+        Process.sleep(1)
+        answer(req)
+      end)
+
     drain()
 
     outcomes =
@@ -375,8 +382,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           end)
 
         sender_ref = Process.monitor(sender)
-        if rem(i, 4) != 0, do: :erlang.yield()
-        if rem(i, 3) == 0, do: Process.sleep(0)
+        delay = Enum.at([0, 0, 1, 2, 3, 4, 6, 8], rem(i, 8))
+        if delay > 0, do: Process.sleep(delay)
         Process.exit(sender, :shutdown)
 
         receive do
@@ -396,7 +403,11 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
         end
       end
 
-    assert :died in outcomes
+    # Both paths are exercised: a real share of runs ends a send, and a real
+    # share is ended mid-send; a sender that raised would end neither way.
+    returned = Enum.count(outcomes, &(&1 == :returned))
+    died = Enum.count(outcomes, &(&1 == :died))
+    assert returned >= 50 and died >= 50, inspect(%{returned: returned, died: died})
     flush_all()
   end
 

@@ -66,7 +66,8 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    - The call process ends before it sent a result (a crashed process linked
      to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
    - The guard ends without reporting: the send task sees its `:DOWN` and
-     takes a crash. A crash is the tag `adapter_error`.
+     takes a crash; the call process, linked to the guard, ends through that
+     link unless it traps exits. A crash is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
      If the guard received the call's result before it read the stop, it forwards
