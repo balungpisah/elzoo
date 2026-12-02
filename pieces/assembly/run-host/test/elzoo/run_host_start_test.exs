@@ -243,7 +243,7 @@ defmodule Elzoo.RunHostStartTest do
       {host, _} = host(env, start_timeout_ms: 500)
       spec = spec("live", stub([]))
       assert :ok = RunHost.start_run(host, :live, spec)
-      # The deadline's timer is cancelled once the Run is live.
+      # The deadline's timer is cancelled (synchronously) before start_run/3 is answered.
       assert Process.read_timer(run(host, :live).start_timer) == false
       Process.sleep(1_000)
       assert {:ok, _} = RunHost.status(host, :live)

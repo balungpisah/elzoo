@@ -232,7 +232,9 @@ wake caller therefore waits at most `start_timeout_ms` plus the teardown.
 running (phase `:starting`), the same way: the reap joins the teardown, the lease that
 the start claimed or inherited is released, the reap is answered by the rules above
 (`:ok` once the reservation is freed, `{:error, :release_unconfirmed}` when the release
-is not confirmed), and the start's caller gets `{:error, :reaped}` (`wake/2`:
+is not confirmed; unlike a reaped live Run's, a reaped start's unconfirmed release,
+claimed or inherited, is tried again every second like a failed start's, with no later
+reap needed), and the start's caller gets `{:error, :reaped}` (`wake/2`:
 `[{run_ref, {:error, :reaped}}]`). So every phase of a reservation (starting, live,
 tearing down, awaiting, releasing) can be ended by `reap/2`, and a start ends by its
 deadline without one, except while the directory is still opening the Run's Unit (Limits:

@@ -640,7 +640,8 @@ defmodule Elzoo.RunHost do
   def handle_info({:started, run_ref, token}, s) do
     case s.runs[run_ref] do
       %{token: ^token, phase: :starting, admission: nil} = run ->
-        cancel(run.start_timer)
+        # Cancelled before the start's caller is answered (a synchronous cancel).
+        Process.cancel_timer(run.start_timer)
         s = %{s | receipts: Map.delete(s.receipts, run_ref)}
         s = put_in(s.runs[run_ref], %{run | phase: :live, admission: :open, waiters: []})
         {:noreply, Enum.reduce(run.waiters, s, &answer(&2, &1, :started))}
@@ -1499,7 +1500,7 @@ defmodule Elzoo.RunHost do
   # renewal's reading) are cancelled: nothing of the lease is due any more.
   defp teardown(s, run_ref, run) do
     token = run.token
-    cancel(run.start_timer)
+    Process.cancel_timer(run.start_timer)
     for {_, {:expiry, ^run_ref, ^token, r}} <- s.jobs, do: Process.exit(r.pid, :kill)
 
     with %{timers: timers, chase: chase} <- run.lease do
@@ -1606,8 +1607,9 @@ defmodule Elzoo.RunHost do
   # A release that is not confirmed keeps the reservation, and with it the
   # responsibility for the lease: each waiting reap gets {:error, :release_unconfirmed}
   # and a failed start's caller its start error. A start or wake of the Run already
-  # waiting takes the key over (handover/3); otherwise a failed start's release is tried
-  # again every second, whoever joined its wait, and a reaped Run's by a later reap.
+  # waiting takes the key over (handover/3); otherwise a failed start's release, and a
+  # reaped start's, is tried again every second, whoever joined its wait, and a reaped
+  # live Run's by a later reap.
   defp unreleased(s, run_ref, run) do
     {reaps, waiters} = Enum.split_with(run.waiters, &match?({:reap, _}, &1))
     s = Enum.reduce(reaps, s, &answer(&2, &1, {:error, :release_unconfirmed}))
