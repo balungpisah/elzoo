@@ -138,6 +138,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
           %{"$dynamicRef" => "#"},
           %{"$dynamicAnchor" => "x"},
           %{"$recursiveRef" => "#"},
+          %{"$recursiveAnchor" => true},
           # Inside a nested `$id` resource, `#/$defs/a` means that resource's
           # own `$defs`, which does not exist here.
           %{
@@ -255,8 +256,17 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:ok, _} = build(pad.(max_bytes))
     assert {:error, :invalid_schema} = build(pad.(max_bytes + 1))
 
-    nest = fn depth -> Enum.reduce(2..depth//1, %{}, fn _, inner -> %{"not" => inner} end) end
-    assert {:ok, _} = build(nest.(max_depth))
+    # `depth` containers, the innermost holding a scalar: only containers count.
+    nest = fn depth ->
+      Enum.reduce(2..depth//1, %{"type" => "string"}, fn _, inner -> %{"not" => inner} end)
+    end
+
+    assert {:ok, at_bound} = build(nest.(max_depth))
+
+    assert {:error, :schema_mismatch} =
+             within(3_000, fn -> Untrusted.check(at_bound, "s") end) |> elem(0)
+
+    assert :ok = within(3_000, fn -> Untrusted.check(at_bound, 1) end) |> elem(0)
     assert {:error, :invalid_schema} = build(nest.(max_depth + 1))
   end
 
@@ -295,6 +305,37 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert {{:error, :budget_exceeded}, _} =
              within(3_000, fn -> Untrusted.build(%{"type" => "object", "properties" => props}) end)
+  end
+
+  test "a caller that dies during a check leaves no worker running past the budget" do
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
+    %{time_ms: time_ms} = Untrusted.limits()
+    caller = spawn(fn -> Untrusted.check(checked, %{}) end)
+
+    # The caller monitors exactly one process: the worker.
+    worker =
+      Enum.find_value(1..100, fn _ ->
+        case Process.info(caller, :monitors) do
+          {:monitors, [{:process, pid}]} -> pid
+          _ -> Process.sleep(5) && nil
+        end
+      end)
+
+    assert is_pid(worker)
+    worker_ref = Process.monitor(worker)
+    Process.sleep(200)
+    Process.exit(caller, :kill)
+    refute Process.alive?(caller)
+    assert Process.alive?(worker)
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, time_ms
   end
 
   test "the heap budget kills a worker that allocates too much and the caller survives" do

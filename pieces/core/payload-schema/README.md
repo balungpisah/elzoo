@@ -67,15 +67,18 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   values are JSON values (null, booleans, integers, finite floats, UTF-8
   strings, proper lists, such maps);
 - a compact JSON encoding over **1,048,576 bytes**, or container depth over
-  **64** (root container depth 1); a caller with a tighter input bound keeps
+  **64** (root container depth 1; only maps and lists count, so a scalar
+  inside a container at depth 64 is fine); a caller with a tighter input bound keeps
   it (for example `integration/mcp-client`'s descriptor bound);
 - a root `$schema` other than absent,
   `https://json-schema.org/draft/2020-12/schema` (with or without a trailing
   `#`) or `http://json-schema.org/draft-07/schema` (with or without a trailing
   `#`; the `https://` spelling of draft-07, which JSV 0.28.1 does not know, is
-  handed to JSV as the `http://` spelling, the same dialect). Draft-04, draft-06, 2019-09 and every other declared dialect are
-  refused: their keywords can be read with a different meaning by a 2020-12 or
-  draft-07 validator, so they are not guessed;
+  handed to JSV as the `http://` spelling, the same dialect). A root
+  `$schema` of draft-04, draft-06, 2019-09 or any other value is refused: its
+  keywords can be read with a different meaning by a 2020-12 or draft-07
+  validator, so it is not guessed. Only the root `$schema` is checked here; a
+  nested one is left to JSV;
 - anywhere in the document, an `$anchor`, `$dynamicAnchor`, `$dynamicRef`,
   `$recursiveRef` or `$recursiveAnchor` key, a `$id` that is not a string or
   contains `#` (a draft-07 plain-name anchor), or a `$ref` whose
@@ -109,7 +112,9 @@ The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run in
 a fresh worker started with `spawn_monitor` (never linked), with
 `:max_heap_size` **4,194,304 words** (shared binaries included, `kill: true`,
 no error log) and a **1,000 ms** wall-clock limit after which the caller kills
-it. The caller receives only the result, flushes the monitor and leaves no
+it. The worker also arms its own kill timer for the same limit
+(`:timer.kill_after/2`), so a caller that dies during a call does not leave it
+running past the budget. The caller receives only the result, flushes the monitor and leaves no
 process or message behind. A worker killed by either limit is
 `{:error, :budget_exceeded}` from `build/1` and `check/2`; an exception inside
 JSV is `:invalid_schema` or a mismatch, not an overrun. The heap budget counts

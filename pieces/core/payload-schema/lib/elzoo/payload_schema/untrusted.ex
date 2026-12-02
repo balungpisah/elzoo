@@ -66,12 +66,16 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @doc false
   # Runs `fun` in an unlinked worker with the fixed heap and time budget.
   # Returns `{:ok, result}` or `:overrun`; leaves no process or message behind.
+  # The worker bounds itself too (`:timer.kill_after/2`), so a caller that dies
+  # during the call does not leave it running past the budget.
   def run(fun) when is_function(fun, 0) do
     caller = self()
     tag = make_ref()
 
     {pid, monitor} =
       spawn_monitor(fn ->
+        {:ok, _} = :timer.kill_after(@time_ms, self())
+
         Process.flag(:max_heap_size, %{
           size: @heap_words,
           kill: true,
@@ -148,7 +152,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   # Plain JSON data with UTF-8 string keys, container depth at most @max_depth.
-  defp json(_, depth) when depth > @max_depth, do: :error
+  # Only maps and lists count: a scalar inside the deepest container is fine.
+  defp json(value, depth) when depth > @max_depth and (is_map(value) or is_list(value)),
+    do: :error
 
   defp json(%{} = map, depth) when not is_struct(map) do
     Enum.reduce_while(map, :ok, fn
