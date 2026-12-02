@@ -359,7 +359,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert is_pid(owner)
   end
 
-  test "D10 an exit signal racing the end of a send: the send task either dies with it or returns with trap-exit false and no :EXIT message (1,000 runs)",
+  test "D10 stress, not the design control (D9 is): 1,000 exit signals sent around the end of a send; the send task either dies with the signal or returns with trap-exit false and no :EXIT message",
        _ctx do
     test = self()
     c = config(fn req -> answer(req) end)

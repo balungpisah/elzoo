@@ -69,8 +69,9 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      takes a crash. A crash is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
-     A result the guard sent before it saw the stop arrives before the
-     `:DOWN` and is taken; otherwise the tag is `timeout`.
+     If the guard received the call's result before it read the stop, it forwards
+     that result, which arrives before its `:DOWN` and is taken; otherwise the
+     tag is `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
 4. The typed outcome goes to the **volatile result sink** once per attempt
@@ -234,9 +235,10 @@ no stub server and no process.
   it and a kill of it are the tag `adapter_error` (reaching the sink) with no
   credential in the logs; a send task shut down or killed during the call takes
   the call process with it; the send task is never linked to the call and its
-  trap-exit flag is not changed during it; 1,000 exit signals racing the end
-  of a send either end the send task or leave it with trap-exit false and no
-  `:EXIT` message; the `total_timeout_ms` edges; the kit's deadline check. Finite
+  trap-exit flag is not changed during it (the design control); a stress of
+  1,000 exit signals sent around the end of a send leaves the send task either
+  ended by the signal or with trap-exit false and no `:EXIT` message (a stress,
+  not a detector of a narrow trap window); the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
