@@ -47,7 +47,8 @@ Required options, with no defaults:
 | `lease_ttl_ms` | 1..86,400,000 |
 | `spec` | `fn run_ref -> {:ok, spec} \| {:error, reason} end`, building a Run's spec again from the caller's durable facts |
 
-Optional: `fencing_proof` (`fn run_ref -> :fenced \| :unproven end`, Recovery),
+Optional: `start_timeout_ms` (1..86,400,000, default 60,000: the start deadline of every
+Run, Runs), `fencing_proof` (`fn run_ref -> :fenced \| :unproven end`, Recovery),
 `on_terminal` (`fn run_ref, outcome -> _ end` or `fn run_ref, outcome, incarnation -> _ end`),
 `on_lost` (`fn run_ref, reason -> _ end`), `allow_volatile` (`true` passes EffectIntent's
 explicit `allow_volatile: true` for a Memory namespace) and `name`. Anything else, a list
@@ -211,9 +212,32 @@ once, and its new tenure owes the old lease's release until its own claim succee
 then the key stays reserved by that tenure, also while its `spec` callback runs: another
 Run that asks for the same Unit gets `{:error, :identity_in_use}`. A tenure that ends
 before its claim (a `spec` callback that fails, for example) releases that lease, tried
-every second until confirmed, like a failed start. A Run that is not live gives
-`{:error, :not_running}`. A terminal Run that is not reaped counts against
-`max_runs`.
+every second until confirmed, like a failed start. A terminal Run that is not reaped
+counts against `max_runs`.
+
+Every start is bounded (ELZ-483). The host arms one start deadline, `start_timeout_ms`
+after it reserves the Run (`start_run/3` or `wake/2`); a Run that has not been announced
+started by then (its `spec` callback, its claim, its predecessor check through
+`fencing_proof`, its Store reads, its engine start and its route verification included)
+fails as a failed start: its caller gets `{:error, :start_timeout}` (`wake/2`:
+`[{run_ref, {:error, :start_timeout}}]`), the teardown stops its worker and every process
+of the Run, a callback that runs in the worker included, and the lease that it claimed or
+inherited is released by the rules of a failed start above (tried every second until
+confirmed, or taken over by a start or wake of the Run). A start that the host loses
+before its deadline (`:lease_lost`, the claim's own bound included) keeps its rules
+below: nothing is released. A deadline after the Run went live does nothing. A start or
+wake caller therefore waits at most `start_timeout_ms` plus the teardown.
+
+`reap/2`, and `reap/3` with the reservation's incarnation, also end a start that is still
+running (phase `:starting`), the same way: the reap joins the teardown, the lease that
+the start claimed or inherited is released, the reap is answered by the rules above
+(`:ok` once the reservation is freed, `{:error, :release_unconfirmed}` when the release
+is not confirmed), and the start's caller gets `{:error, :reaped}` (`wake/2`:
+`[{run_ref, {:error, :reaped}}]`). So every phase of a reservation (starting, live,
+tearing down, awaiting, releasing) can be ended by `reap/2`, and a start ends by its
+deadline without one. A reap with no reservation, or `reap/3` with another incarnation,
+gives `{:error, :not_running}`; `status/2` and the other reads give
+`{:error, :not_running}` for a Run that is not live, a starting one included.
 
 A start that the host loses (`:lease_lost`: a reading during the start showed the lease
 lost or expired, a reading that the host processed while the claim was still pending
@@ -305,13 +329,35 @@ Run's callbacks have ended.
 So recovery after a loss starts outside `on_lost`. A callback that calls `wake/2` or
 `start_run/3` for its own Run waits on itself: the request is deferred until the teardown
 frees the reservation, and the teardown waits for that callback to end; neither goes on
-(both calls have no timeout) until a reap stops the callback, after which the deferred
+(both calls have no timeout, and a deferred request has no start deadline until it
+starts) until a reap stops the callback, after which the deferred
 request runs with no caller to answer. A callback instead hands the recovery off and
 returns: it sends the Run reference to an independent consumer (a process that it does not
 link to, for example one of the caller's own processes, which a reap or the teardown does
 not stop) and does not wait for it. The consumer's `wake/2` is deferred until the
 callback has ended and the reservation is freed, then runs as any wake (a predecessor
 check first, Recovery).
+
+### Consumer callbacks
+
+The host process itself calls no consumer function. Each consumer function that a host
+task or the Run's worker calls, where it runs, what bounds it and what waits on it
+(ELZ-483):
+
+| Function | Runs in | Bound | What waits on it meanwhile |
+| --- | --- | --- | --- |
+| `spec` at `wake/2` | the Run's worker | the start deadline (`start_timeout_ms`), or a reap | the start's caller; the Run's reservation |
+| `spec` at `read_result/4`, `read_transcript/4` | the caller's own process | the caller's own time (no host state is held) | that caller only |
+| `fencing_proof` | the Run's worker | the start deadline, or a reap | the start's caller; the reservation and, after the claim, the lease (renewed meanwhile) |
+| `on_terminal`, `on_lost` | a task of the Run (host task supervisor) | a reap stops it; a teardown that is not a reap waits for it | after a teardown that is not a reap, the freeing of the reservation |
+| `clock` | the Run's worker (pause operand, wake timer); also the engine, the EffectIntent startup bindings and the AI bindings, and the cold-read options | during a start the start deadline; for a live Run a reap (an engine call ends by the engine's own call limit) | the worker, and the caller inputs and controls that it serializes |
+| `spec.context` | the Run's worker (pause operand); also the engine's `context` option | during a start the start deadline; for a live Run a reap (an engine call ends by the engine's own call limit) | the worker, and the caller inputs and controls that it serializes |
+| `on_stream` | the Run's stream forwarder | isolated: the forwarder is never waited on; a teardown kills it | nothing (its mailbox grows, Limits) |
+
+Functions that the engine calls (the gate, the bindings, the AI descriptors) are bounded
+by the `assembly/run-engine` Contract (its call limit, and the slot deadline of
+`local_work`). Every phase of a reservation can be ended by `reap/2`, and a start ends by
+its deadline without one.
 
 ## AI model calls
 
@@ -356,7 +402,12 @@ AgentLoop's first model call); the binding's result is `elzoo.ai-text.result` ve
   action ID, occurrence and schema ID) and the stable binding configuration, never from
   `status/1` alone, and then calls `RunEngine.input/4`. At a start or a wake the
   deliveries of a Run are held until that Run's route is verified (read once its engine
-  has started). The worker then announces the Run as started to the host before it
+  has started), and so is every local work outcome that AsyncWork offers meanwhile
+  (ELZ-483: the engine's start can dispatch local work), in one buffer in their order of
+  arrival; once the Run is announced started, a held local work outcome goes through the
+  lease admission of any local work outcome. When the start fails instead (a route that
+  cannot be read, the start deadline, a reap or a lost lease), held local work outcomes
+  go with the Run, and the next start's engine records that work's loss. The worker then announces the Run as started to the host before it
   submits any held delivery, so a terminal outcome that such a delivery gives reaches the
   host after the Run is live there and calls `on_terminal`. `start_run/3` and `wake/2`
   answer only once every Run of the call has finished its route verification (verified,
@@ -478,6 +529,8 @@ The other Runs of a batch go on whatever one of them gives.
 | `:incompatible_recovery` | the engine refused the journal for another fingerprint (another gate version, request cap, binding, schema, pattern, ...) |
 | `:fencing_unproven` | no fresh `:fenced` from `fencing_proof` (or no `fencing_proof`) before an engine on an existing journal (below) |
 | `{:route, reason}` | the route of the Run's model calls cannot be read for good at the start or wake, also after reads that failed for a moment (AI model calls) |
+| `:start_timeout` | the Run was not announced started within `start_timeout_ms` of its reservation (Runs) |
+| `:reaped` | a `reap/2` or matching `reap/3` ended the start (Runs) |
 | `:lease_lost` | the lease was lost during the start |
 | `{:start_failed, {role, reason}}` | a process of the Run did not start (`:tasks`, `:owner`, `:evidence`, `:async`, `:engine`) or a Run command or read answered otherwise (`:create`, `:begin_attempt`, `:status`, `:unit_head`); `{:start_failed, reason}` when the worker ended otherwise |
 
@@ -1060,6 +1113,13 @@ Cure outcome table and the engine's results.
 
 ## Limits
 
+- A start is bounded by `start_timeout_ms` (ELZ-483): a start that legitimately takes
+  longer (a slow `spec` or `fencing_proof`, an engine that replays a long journal) fails
+  `{:error, :start_timeout}`; such a host sets a larger value. A start that times out
+  while its lease claim has not returned releases nothing that it did not see claimed: a
+  claim that committed with no reply stays in the Store, this owner's, until it expires
+  by its `until`, as for a start that the host loses. A start or wake waiting behind a
+  teardown or a release (deferred) has no deadline until it starts.
 - The host fences processes of its own Runs only (by their group leader; a process that
   changes its own group leader escapes it), and no Store write: every predecessor check
   rests on the caller's `fencing_proof`, which this Piece cannot check. Two hosts in one
@@ -1126,6 +1186,22 @@ Cure outcome table and the engine's results.
 
 ## Changes
 
+- ELZ-483 (2026-12-02): breaking. A start or wake is bounded: the new optional
+  `start_timeout_ms` (1..86,400,000, default 60,000) ends a Run that has not been
+  announced started by then as a failed start, `{:error, :start_timeout}`, releasing
+  what it claimed or inherited; a start used to wait for ever (a `spec` or
+  `fencing_proof` callback that blocks, a route read that stays transient), holding its
+  slot, its caller and, after the claim, its lease. `reap/2` and a matching `reap/3` of a
+  starting Run, which answered `{:error, :not_running}` and changed nothing, now end it
+  by the same teardown, and the start's caller gets `{:error, :reaped}`. A local work
+  outcome that AsyncWork offers before the Run is announced started is now held with the
+  AI deliveries and given once the Run is live; it was dropped, leaving its slot running
+  until its deadline. README "Consumer callbacks" lists the bound of every consumer
+  function. What breaks: a start slower than `start_timeout_ms` now fails, and a reap
+  during a start now tears it down. How to move: a host whose starts can legitimately
+  take longer (a slow `spec` or `fencing_proof`, a very long journal) sets
+  `start_timeout_ms`; a caller that reaped while a start was running and relied on
+  `:not_running` to leave it alone checks `status/2` first. No stored format changes.
 - ELZ-451 (2026-11-30): additive, non-breaking. Added cold read entrypoints
   `Elzoo.RunHost.read_result/4` and `Elzoo.RunHost.read_transcript/4` delegating to
   `Elzoo.RunEngine.read_result/3` and `Elzoo.RunEngine.read_transcript/3` without

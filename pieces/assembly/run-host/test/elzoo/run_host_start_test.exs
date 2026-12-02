@@ -1,0 +1,327 @@
+# SPDX-License-Identifier: Apache-2.0
+Code.require_file("../support/run_host_test_helper.exs", __DIR__)
+
+defmodule Elzoo.RunHostStartTest.Pattern do
+  # The root asks for local work "lw1" at the start; once an outcome of "lw1" arrives
+  # (the loss that a wake records for it), for local work "lw2"; once "lw2" completes,
+  # it finishes naming "lw2".
+  def step(state, %{"kind" => "start"}), do: ask(state, "lw1")
+
+  def step(state, %{"kind" => "action_outcome", "action_id" => "lw1"}), do: ask(state, "lw2")
+
+  def step(state, %{"kind" => "action_outcome", "action_id" => "lw2", "outcome" => "completed"}) do
+    finish = %{
+      "id" => "done",
+      "kind" => "finish",
+      "schema_id" => "result",
+      "schema_version" => 1,
+      "payload" => %{"action_id" => "lw2"}
+    }
+
+    {:Transition, state, {:some, %{"type" => "request", "version" => 1, "actions" => [finish]}}}
+  end
+
+  def step(state, _), do: {:Transition, state, :none}
+
+  defp ask(state, id) do
+    action = %{
+      "id" => id,
+      "kind" => "local_work",
+      "schema_id" => "result",
+      "schema_version" => 1,
+      "payload" => %{"computed" => id}
+    }
+
+    {:Transition, state, {:some, %{"type" => "request", "version" => 1, "actions" => [action]}}}
+  end
+
+  # Work of "lw1": it never ends by itself (the reap stops it).
+  def blocked(test) do
+    send(test, {:lw1_started, self()})
+    receive do: (:never -> :ok)
+  end
+
+  # Work of "lw2": it ends once the one-shot read fault that its dispatch armed was
+  # consumed (by the worker's first route read), so its outcome reaches the worker while
+  # the route is unverified.
+  def after_fault(store, test, payload) do
+    wait_consumed(store)
+    send(test, {:lw2_done, self()})
+    payload
+  end
+
+  defp wait_consumed(store) do
+    if Map.has_key?(Elzoo.DurableLog.Memory.inspect_state(store).faults, :read) do
+      Process.sleep(1)
+      wait_consumed(store)
+    else
+      :ok
+    end
+  end
+end
+
+defmodule Elzoo.RunHostStartTest do
+  # ELZ-483: a bounded, reapable start (#1126) and no dropped local_work outcome during
+  # the start (#1127).
+  use ExUnit.Case, async: false
+  import Elzoo.RunHost.TestHelper
+  alias Elzoo.{Lease, RunHost}
+  alias Elzoo.DurableLog.Memory
+  alias Elzoo.RunHostStartTest.Pattern
+
+  setup_all do
+    repo = database()
+    on_exit(fn -> if Process.alive?(repo), do: Supervisor.stop(repo) end)
+  end
+
+  setup do
+    Process.flag(:trap_exit, true)
+    :ok
+  end
+
+  describe "start_timeout_option" do
+    test "start_timeout_ms is 1..86,400,000, 60,000 by default; any other value is invalid_options" do
+      env = memory()
+
+      for bad <- [0, 86_400_001, 1.5, :infinity, nil] do
+        {opts, _} = host_options(env, start_timeout_ms: bad)
+        assert {:error, :invalid_options} = RunHost.start_link(opts), inspect(bad)
+      end
+
+      for good <- [1, 86_400_000] do
+        {opts, _} = host_options(env, start_timeout_ms: good)
+        assert {:ok, host} = RunHost.start_link(opts)
+        assert state(host).c.start_timeout_ms == good
+        GenServer.stop(host)
+      end
+
+      {host, _} = host(env)
+      assert state(host).c.start_timeout_ms == 60_000
+    end
+  end
+
+  describe "start_deadline" do
+    test "a wake whose spec callback never returns fails start_timeout, frees its slot and kills the callback" do
+      env = memory()
+      test = self()
+      {specs_fun, specs} = held_specs(test, [:r1])
+      {host, _} = host(env, max_runs: 1, start_timeout_ms: 300, spec: specs_fun)
+
+      wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
+      assert_receive {:spec_held, :r1, callback}, 5_000
+      assert %{phase: :starting} = run(host, :r1)
+
+      assert [r1: {:error, :start_timeout}] = Task.await(wake, 10_000)
+      refute Process.alive?(callback)
+      eventually(fn -> run(host, :r1) == nil end)
+
+      # The slot is free: another Run starts (max_runs 1).
+      spec = spec("r2", stub([]))
+      remember(specs, :r2, spec)
+      assert :ok = RunHost.start_run(host, :r2, spec)
+      assert :ok = RunHost.reap(host, :r2)
+    end
+
+    test "a wake whose fencing_proof never returns after a confirmed claim fails start_timeout and releases the lease, on Memory and PostgreSQL" do
+      for env <- [memory(), postgres()] do
+        {host, spec, mode} = proof_host(env, start_timeout_ms: 2_000, lease_ttl_ms: 400)
+        Agent.update(mode, fn _ -> :hang end)
+
+        wake = Task.async(fn -> RunHost.wake(host, [:held]) end)
+        assert_receive {:proof_held, proof_pid}, 5_000
+        %{lease: %{generation: first}} = run(host, :held)
+        assert first != nil
+
+        # The lease is renewed while the start hangs.
+        eventually(fn ->
+          match?(
+            %{phase: :starting, lease: %{generation: g}} when g not in [nil, first],
+            run(host, :held)
+          )
+        end)
+
+        assert [held: {:error, :start_timeout}] = Task.await(wake, 10_000)
+        refute Process.alive?(proof_pid)
+        eventually(fn -> run(host, :held) == nil end)
+        assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/" <> spec.unit)
+        assert {:held, _} = Lease.claim(env.lease, "run/" <> spec.unit, "other-node", 60_000)
+        GenServer.stop(host)
+      end
+    end
+
+    test "a deadline after the Run went live does nothing" do
+      env = memory()
+      {host, _} = host(env, start_timeout_ms: 500)
+      spec = spec("live", stub([]))
+      assert :ok = RunHost.start_run(host, :live, spec)
+      Process.sleep(1_000)
+      assert {:ok, _} = RunHost.status(host, :live)
+      assert %{phase: :live} = run(host, :live)
+      assert :ok = RunHost.reap(host, :live)
+    end
+  end
+
+  describe "reap_starting" do
+    test "a reap of a Run whose spec callback hangs ends the start: reaped, callback killed, slot freed" do
+      env = memory()
+      test = self()
+      {specs_fun, specs} = held_specs(test, [:r1])
+      {host, _} = host(env, max_runs: 1, spec: specs_fun)
+
+      wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
+      assert_receive {:spec_held, :r1, callback}, 5_000
+
+      assert :ok = RunHost.reap(host, :r1)
+      assert [r1: {:error, :reaped}] = Task.await(wake, 10_000)
+      refute Process.alive?(callback)
+      assert run(host, :r1) == nil
+
+      spec = spec("r2", stub([]))
+      remember(specs, :r2, spec)
+      assert :ok = RunHost.start_run(host, :r2, spec)
+      assert :ok = RunHost.reap(host, :r2)
+    end
+
+    test "a reap of a Run whose fencing_proof hangs after a confirmed claim releases the lease, on Memory and PostgreSQL" do
+      for env <- [memory(), postgres()] do
+        {host, spec, mode} = proof_host(env, [])
+        Agent.update(mode, fn _ -> :hang end)
+
+        wake = Task.async(fn -> RunHost.wake(host, [:held]) end)
+        assert_receive {:proof_held, proof_pid}, 5_000
+        assert %{phase: :starting, lease: %{generation: g}} = run(host, :held)
+        assert g != nil
+
+        assert :ok = RunHost.reap(host, :held)
+        assert [held: {:error, :reaped}] = Task.await(wake, 10_000)
+        refute Process.alive?(proof_pid)
+        assert run(host, :held) == nil
+        assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/" <> spec.unit)
+        GenServer.stop(host)
+      end
+    end
+
+    test "a conditional reap of a starting Run: another incarnation changes nothing, its own ends the start" do
+      env = memory()
+      test = self()
+      {specs_fun, _specs} = held_specs(test, [:r1])
+      {host, _} = host(env, spec: specs_fun)
+
+      wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
+      assert_receive {:spec_held, :r1, callback}, 5_000
+      %{incarnation: incarnation} = run(host, :r1)
+
+      assert {:error, :not_running} = RunHost.reap(host, :r1, make_ref())
+      assert %{phase: :starting} = run(host, :r1)
+      assert Process.alive?(callback)
+
+      assert :ok = RunHost.reap(host, :r1, incarnation)
+      assert [r1: {:error, :reaped}] = Task.await(wake, 10_000)
+      refute Process.alive?(callback)
+      assert run(host, :r1) == nil
+    end
+  end
+
+  describe "held_local_outcome" do
+    test "a local_work outcome that reaches the worker before its route is verified is held and given once the Run is live" do
+      env = memory()
+      test = self()
+      {host, specs} = host(env, notify() ++ [fencing_proof: fn _ -> :fenced end])
+      base = spec("held-local", stub([]))
+      armed = start_supervised!({Agent, fn -> false end}, id: make_ref())
+
+      local_binding = %{
+        id: "local",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn _ -> %{estimate: 1, unit: "tokens", deadline_ms: clock() + 600_000} end,
+        work: fn
+          %{"id" => "lw1"} ->
+            {Pattern, :blocked, [test]}
+
+          # Called by the engine while it dispatches "lw2" in its start: the next Store
+          # read fails once, which is the worker's first route read.
+          %{"id" => "lw2"} = action ->
+            unless Agent.get_and_update(armed, &{&1, true}),
+              do: :ok = Memory.fault(env.store, :read, :unavailable)
+
+            {Pattern, :after_fault, [env.store, test, action["payload"]]}
+        end
+      }
+
+      spec =
+        base
+        |> Map.put(:pattern, {Pattern, :step, %{}})
+        |> Map.put(:bindings, Map.put(base.bindings, "local_work", local_binding))
+
+      remember(specs, :held_local, spec)
+      assert :ok = RunHost.start_run(host, :held_local, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :held_local, "start", start_input(), verified(spec))
+
+      assert_receive {:lw1_started, _}, 5_000
+      assert :ok = RunHost.reap(host, :held_local)
+
+      # The wake records the loss of "lw1"; the pattern asks for "lw2", which the engine
+      # dispatches in its start; its outcome comes while the route is read again.
+      assert [held_local: :woken] = RunHost.wake(host, [:held_local])
+      assert_receive {:lw2_done, _}, 5_000
+      refute Map.has_key?(Memory.inspect_state(env.store).faults, :read)
+
+      assert_receive {:terminal, :held_local, :completed}, 5_000
+
+      assert {:ok, %{action_id: "lw2", payload: %{"computed" => "lw2"}}} =
+               RunHost.result(host, :held_local, scope(spec), limits())
+
+      assert :ok = RunHost.reap(host, :held_local)
+    end
+  end
+
+  # A spec callback that answers from `specs`, except for the refs in `held`: for those it
+  # reports its own process and never returns.
+  defp held_specs(test, held) do
+    specs = specs()
+
+    fun = fn ref ->
+      if ref in held do
+        send(test, {:spec_held, ref, self()})
+        receive do: (:never -> {:error, :never})
+      else
+        case Agent.get(specs, &Map.fetch(&1, ref)) do
+          {:ok, spec} -> {:ok, spec}
+          :error -> {:error, :unknown_run}
+        end
+      end
+    end
+
+    {fun, specs}
+  end
+
+  # A host whose Run :held exists (started, then reaped), with a fencing_proof that
+  # proves (`:ok`) or reports its process and never returns (`:hang`).
+  defp proof_host(env, opts) do
+    test = self()
+    mode = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+    proof = fn _ref ->
+      case Agent.get(mode, & &1) do
+        :hang ->
+          send(test, {:proof_held, self()})
+          receive do: (:never -> :fenced)
+
+        :ok ->
+          :fenced
+      end
+    end
+
+    {host, specs} = host(env, [fencing_proof: proof] ++ opts)
+    spec = spec("held-#{env.kind}-#{System.unique_integer([:positive])}", stub([]))
+    remember(specs, :held, spec)
+    assert :ok = RunHost.start_run(host, :held, spec)
+    assert :ok = RunHost.reap(host, :held)
+    {host, spec, mode}
+  end
+end
