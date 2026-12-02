@@ -15788,7 +15788,7 @@
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "cf43794912f2fea9063980fc9f9ab84fe8cd4ae0c036f15da04b6209fcfee93b"
+      "manifest_sha256": "67f70bf080aec5cca8a38719280d1a2052dce77998256ff98fb08dc5023bf867"
     },
     {
       "id": "state/lease",

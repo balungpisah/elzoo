@@ -90,12 +90,12 @@
     {
       "kind": "test",
       "file": "test/elzoo/durable_log_memory_test.exs",
-      "claim": "Volatile CAS, uncertainty/readback and staged-tail fault scenarios; ELZ-427: retention deletes the stream's checkpoints below through and keeps the rest, an exact retry and refused retention delete nothing, a put below low-water is refused through Store.write. ELZ-452: a paged read returns only its stream's rows in order, also after retention."
+      "claim": "Volatile CAS, uncertainty/readback and staged-tail fault scenarios; ELZ-427: retention deletes the stream's checkpoints below through and keeps the rest, an exact retry and refused retention delete nothing, a put below low-water is refused through Store.write. ELZ-452: a paged read returns only its stream's rows in order, also after retention, and its reductions do not grow with 20,000 records of another stream."
     },
     {
       "kind": "test",
       "file": "test/elzoo/durable_log_writer_test.exs",
-      "claim": "Owning init, uniform damaged-seed refusal, conflict, indeterminate shutdown and post-commit failure scenarios. ELZ-452: query/3 replies with the fun's result, survives a raising, throwing or exiting fun and refuses a non-function; the explicit checkpoint hook is the only recover/take path, and an incomplete or malformed hook stops init."
+      "claim": "Owning init, uniform damaged-seed refusal, conflict, indeterminate shutdown and post-commit failure scenarios. ELZ-452: query/3 replies with the fun's result, survives a raising, throwing or exiting fun and refuses a non-function; the explicit checkpoint hook is the only recover/take path (a call trace sees no call into Elzoo.Checkpoint), and an incomplete or malformed hook stops init."
     },
     {
       "kind": "test",

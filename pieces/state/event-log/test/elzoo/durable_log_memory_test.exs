@@ -458,4 +458,34 @@ defmodule Elzoo.DurableLogMemoryTest do
     assert {:ok, rows, _} = Memory.read(s, "t", 1, 10)
     assert Enum.map(rows, & &1.sequence) == Enum.to_list(1..7)
   end
+
+  # #1125: a page costs work in its own rows, not in the records of other
+  # streams (before, every read filtered and sorted every record).
+  test "#1125 a paged read does not walk the records of other streams", %{store: {_, opts} = s} do
+    other = fn seq ->
+      r = %{row(seq, <<div(seq + 7, 8)::128>>) | stream: "other"}
+      %{r | digest: Log.digest(r)}
+    end
+
+    for seq <- 1..10,
+        do: {:committed, ^seq} = Memory.append(s, "s", seq - 1, [row(seq, <<seq::128>>)], [])
+
+    work = fn ->
+      :erlang.garbage_collect(opts.pid)
+      {:reductions, before} = Process.info(opts.pid, :reductions)
+      {:ok, rows, _} = Memory.read(s, "s", 3, 5)
+      {:reductions, done} = Process.info(opts.pid, :reductions)
+      {Enum.map(rows, & &1.sequence), done - before}
+    end
+
+    {[3, 4, 5, 6, 7], small} = work.()
+
+    for first <- 1..20_000//8 do
+      batch = Enum.map(first..min(first + 7, 20_000), other)
+      {:committed, _} = Memory.append(s, "other", first - 1, batch, [])
+    end
+
+    {[3, 4, 5, 6, 7], large} = work.()
+    assert large < 3 * small + 2_000, "#{large} reductions vs #{small}"
+  end
 end

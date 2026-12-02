@@ -411,6 +411,13 @@ defmodule Elzoo.DurableLog.WriterTest do
     end
 
     hook = %{fold_version: 7, decode: &{:ok, &1}, recover: recover, take: take}
+    # Trace every call into Elzoo.Checkpoint (by name: this Piece does not
+    # depend on it) from new processes, so the hidden path would be seen.
+    checkpoint = :"Elixir.Elzoo.Checkpoint"
+    # A trace pattern covers loaded modules only; absent in a copy is fine.
+    _ = Code.ensure_loaded(checkpoint)
+    :erlang.trace_pattern({checkpoint, :_, :_}, true, [:local])
+    :erlang.trace(:new_processes, true, [:call, {:tracer, self()}])
     {:ok, writer} = start_writer(s, checkpoint: hook)
     assert_receive {:recover, {Memory, _}, "writer", 7, {:ok, "x"}}
     assert Writer.query(writer, & &1) == 2
@@ -424,6 +431,10 @@ defmodule Elzoo.DurableLog.WriterTest do
              {:rejected, :invalid_stream}
 
     refute_received {:take, _, _, _, _, _, _}
+    :erlang.trace(:new_processes, false, [:call])
+    :erlang.trace(writer, false, [:call])
+    :erlang.trace_pattern({checkpoint, :_, :_}, false, [:local])
+    refute_received {:trace, _, :call, {^checkpoint, _, _}}
 
     failing = %{hook | recover: fn _, _, _, _, _ -> {:error, :unavailable} end}
     assert {:error, {:storage, :unavailable}} = start_writer(s, checkpoint: failing)
