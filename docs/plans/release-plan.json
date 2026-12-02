@@ -15745,12 +15745,12 @@
     {
       "id": "state/audit-log",
       "job": "ELZ-055",
-      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection.",
+      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install and verify/3 reporting a missing or invalid index as stream_index_missing.",
       "baseline_status": "deferred",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "839c402b1eac01713466bf83512dda59b58e63127ec33c6b30949bfe8b0dc179"
+      "manifest_sha256": "331468bb21c7e9b5365d6a1dd0557ab02c328023b28f1f0460ed1eebd630b80c"
     },
     {
       "id": "state/checkpoint",
