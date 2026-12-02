@@ -96,12 +96,16 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
   draft-07 `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
-- two subschemas that register the same resource URI: each `$id` is resolved
-  against its enclosing resource (`URI.merge/2` when that base is absolute,
-  otherwise kept under the enclosing `$id` chain), and a second subschema with
-  an already registered URI is refused, as JSV 0.28.1 itself refuses such a
-  schema. The same relative `$id` under two different resources resolves to
-  two URIs and is fine;
+- two subschemas that register the same resource URI with different content:
+  each `$id` is resolved against its enclosing resource (`URI.merge/2` when
+  that base is absolute, otherwise kept under the enclosing `$id` chain), and
+  a second subschema with an already registered URI is refused unless it is
+  equal to the first (a bundler can inline one `$id` definition twice; JSV
+  0.28.1 accepts equal content and refuses different content). The same
+  relative `$id` under two different resources resolves to two URIs and is
+  fine. The walk counts every `$id` outside `const` and `enum` data, literal
+  data such as `examples` included, and does not normalise dot segments below
+  a relative base, so it can refuse an unusual schema that JSV accepts;
 - a `$ref` whose resolved target is a name map itself rather than one of its
   schemas, for example `#/properties` or `#/$defs` (the value of one of the
   name-map keywords above at a keyword position): the validator would read its

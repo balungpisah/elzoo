@@ -349,7 +349,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:error, :schema_mismatch} = check(schema, %{"a" => []})
   end
 
-  test "two subschemas that register the same resolved $id are refused" do
+  test "two subschemas that register the same resolved $id with different content are refused" do
     same = %{
       "type" => "object",
       "properties" => %{
@@ -370,6 +370,22 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     }
 
     assert {:error, :invalid_schema} = build(relative)
+
+    # A bundler can inline one $id definition twice: equal content is accepted,
+    # as JSV 0.28.1 accepts it.
+    inlined = %{"$id" => "https://example.invalid/count", "type" => "integer", "minimum" => 0}
+
+    bundled = %{
+      "type" => "object",
+      "properties" => %{"a" => inlined, "b" => inlined}
+    }
+
+    assert :ok = check(bundled, %{"a" => 1, "b" => 2})
+    assert {:error, :schema_mismatch} = check(bundled, %{"b" => -1})
+
+    # Equal $id, content differing only in one keyword: refused.
+    assert {:error, :invalid_schema} =
+             build(put_in(bundled, ["properties", "b", "minimum"], 1))
 
     # The same relative $id under two different resources resolves differently.
     distinct = %{

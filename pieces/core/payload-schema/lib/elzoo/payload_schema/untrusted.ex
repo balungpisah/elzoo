@@ -258,13 +258,15 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   defp refs(_, _, _, _, acc), do: {:ok, acc}
 
-  # No two subschemas may register the same resource URI (JSV 0.28.1 refuses
-  # such a schema; the canonical copy has no `$id`, so the check is made here).
+  # Two subschemas may register the same resource URI only with equal content
+  # (a bundler can inline one `$id` definition twice; JSV 0.28.1 accepts that and
+  # refuses different content; the canonical copy has no `$id`, so the check is
+  # made here).
   # Each `$id` is resolved against its enclosing resource: with `URI.merge/2`
   # when that base is absolute, otherwise kept under the enclosing raw chain.
   # Runs after `refs/5`, so every `$id` is a string without `#`.
   defp unique_ids(schema) do
-    case ids(schema, nil, false, MapSet.new()) do
+    case ids(schema, nil, false, %{}) do
       {:ok, _} -> :ok
       :error -> :error
     end
@@ -275,7 +277,12 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       case map do
         %{"$id" => id} when not names ->
           uri = resolve_id(base, id)
-          if MapSet.member?(seen, uri), do: {:error, seen}, else: {uri, MapSet.put(seen, uri)}
+
+          case Map.fetch(seen, uri) do
+            {:ok, ^map} -> {uri, seen}
+            {:ok, _different} -> {:error, seen}
+            :error -> {uri, Map.put(seen, uri, map)}
+          end
 
         _ ->
           {base, seen}
