@@ -92,26 +92,40 @@ defmodule Elzoo.DeadLetterStore.Migration do
   # :mismatch when one has its name but is not the index of install/1 (a non-unique index on
   # elzoo_dead_letters of the same schema whose pg_get_indexdef text after USING is
   # @resolved_definition: method, columns in order, collations, predicate, read with
-  # quote_all_identifiers off for this statement's transaction only); :invalid when it is
-  # that index but invalid; else :valid. `query` runs one statement and returns the rows.
+  # quote_all_identifiers off); :invalid when it is that index but invalid; else :valid.
+  # `query` runs one statement and returns the rows. The statement saves the caller's
+  # quote_all_identifiers, turns it off, reads the definition, then sets the saved value back
+  # (each step a MATERIALIZED CTE that the next one reads, so they run in that order), so
+  # after it returns current_setting reads what it read before, inside an explicit
+  # transaction too. If the statement raises, its transaction is aborted and the rollback
+  # restores the setting.
   def resolved_index_state(query, prefix) do
     _ = prefix!(prefix)
 
     case query.(
            """
-           WITH unquoted AS MATERIALIZED (
-             SELECT set_config('quote_all_identifiers', 'off', true) AS setting)
-           SELECT i.indisvalid,
-                  t.relname = 'elzoo_dead_letters' AND t.relnamespace = n.oid AND NOT i.indisunique
-                    AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) = $2
-           FROM unquoted, pg_index i
-           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-           JOIN pg_class t ON t.oid = i.indrelid
-           WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'
+           WITH saved AS MATERIALIZED (
+             SELECT current_setting('quote_all_identifiers') AS value),
+           unquoted AS MATERIALIZED (
+             SELECT set_config('quote_all_identifiers', 'off', true) AS setting FROM saved),
+           found AS MATERIALIZED (
+             SELECT i.indisvalid AS valid,
+                    t.relname = 'elzoo_dead_letters' AND t.relnamespace = n.oid
+                      AND NOT i.indisunique
+                      AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) = $2 AS same
+             FROM unquoted, pg_index i
+             JOIN pg_class c ON c.oid = i.indexrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_class t ON t.oid = i.indrelid
+             WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'),
+           restored AS MATERIALIZED (
+             SELECT set_config('quote_all_identifiers', saved.value, true) AS setting
+             FROM saved, (SELECT count(*) FROM found) AS read)
+           SELECT found.valid, found.same FROM restored LEFT JOIN found ON true
            """,
            [prefix, @resolved_definition]
          ) do
-      [] -> :missing
+      [[nil, nil]] -> :missing
       [[_, false]] -> :mismatch
       [[false, true]] -> :invalid
       [[true, true]] -> :valid

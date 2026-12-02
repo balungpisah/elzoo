@@ -1079,7 +1079,7 @@ defmodule Elzoo.DeadLetterStoreTest do
         )
 
       assert [[^def, true]] = index_row(p)
-      # The setting is forced off only inside the reading statement's transaction.
+      # The check and the step leave the session's setting as they found it.
       assert [["on"]] = quoted.("SHOW quote_all_identifiers", [])
 
       # Off, and with the schema on the search_path (which drops the table's qualification
@@ -1094,6 +1094,48 @@ defmodule Elzoo.DeadLetterStoreTest do
         end)
 
       assert state == :valid
+    end
+
+    test "the identity check sets the caller's quote_all_identifiers back", %{prefix: p} do
+      alias Elzoo.DeadLetterStore.{QuotedRepo, TestResolvedIndexInTransaction}
+
+      check = fn repo ->
+        Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(repo, &1, &2), p)
+      end
+
+      show = fn repo -> q!(repo, "SHOW quote_all_identifiers", []) end
+
+      # In an explicit transaction, with the value from the session and from SET LOCAL, for an
+      # index that is there and one that is not.
+      for {repo, set_local?} <- [{QuotedRepo, false}, {OwnerRepo, true}],
+          name <- [p, "elzoo_absent_schema"] do
+        {:ok, after_check} =
+          repo.transaction(fn ->
+            if set_local?, do: q!(repo, "SET LOCAL quote_all_identifiers = on", [])
+            assert [["on"]] = show.(repo)
+
+            assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(repo, &1, &2), name) ==
+                     if(name == p, do: :valid, else: :missing)
+
+            show.(repo)
+          end)
+
+        assert after_check == [["on"]]
+      end
+
+      # Off stays off.
+      {:ok, off} = OwnerRepo.transaction(fn -> {check.(OwnerRepo), show.(OwnerRepo)} end)
+      assert off == {:valid, [["off"]]}
+
+      # The add-index step inside the migration's transaction.
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :persistent_term.put({TestMigration, :pid}, self())
+
+      for {{repo, set_local?}, n} <- Enum.with_index([{QuotedRepo, false}, {OwnerRepo, true}]) do
+        :persistent_term.put({TestMigration, :set_local}, set_local?)
+        :ok = Ecto.Migrator.up(repo, 7 + n, TestResolvedIndexInTransaction, prefix: p, log: false)
+        assert_receive {:after_step, "on"}
+      end
     end
 
     test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do

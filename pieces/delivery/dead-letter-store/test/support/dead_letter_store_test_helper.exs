@@ -58,6 +58,25 @@ defmodule Elzoo.DeadLetterStore.TestResolvedIndex do
       )
 end
 
+# The same step inside the migration's transaction (ELZ-490): the index is valid, so the step
+# only reads the catalog. With {TestMigration, :set_local} true it first runs SET LOCAL
+# quote_all_identifiers = on; after the step it sends the test the setting it then reads.
+defmodule Elzoo.DeadLetterStore.TestResolvedIndexInTransaction do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up do
+    t = Elzoo.DeadLetterStore.TestMigration
+
+    if :persistent_term.get({t, :set_local}),
+      do: repo().query!("SET LOCAL quote_all_identifiers = on", [], log: false)
+
+    :ok = Elzoo.DeadLetterStore.Migration.add_resolved_index(:persistent_term.get({t, :prefix}))
+    %{rows: [[value]]} = repo().query!("SHOW quote_all_identifiers", [], log: false)
+    send(:persistent_term.get({t, :pid}), {:after_step, value})
+  end
+end
+
 defmodule Elzoo.DeadLetterStore.Harness do
   @moduledoc false
   import ExUnit.Assertions
