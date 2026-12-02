@@ -20,7 +20,7 @@ defmodule Elzoo.ObjectStore.Result do
   `integrity`, `adapter_error`.
 
   No result carries the Config's `dialect`. The `:gcs` rows (a put verified by MD5, a delete
-  404 decided by one bucket HEAD) are decided in the request before `classify_error/4`, whose clauses
+  404 whose error code is `NoSuchKey`) are decided in the request before `classify_error/4`, whose clauses
   keep their `:s3` meaning.
   """
 

@@ -155,7 +155,9 @@ defmodule Elzoo.ObjectStore.Request do
       {404, nil} ->
         # The provider omitted the error code: one documented bucket HEAD decides between a
         # missing key and a missing bucket before `absent` is answered.
-        case bucket_head(req, config).status do
+        bucket = Req.request!(req, method: :head, url: "s3://#{config.bucket}")
+
+        case bucket.status do
           200 -> Map.put(base, :status, :absent)
           404 -> Result.refused(base, :no_such_bucket, :provider)
           status -> Result.classify_error(base, status, nil, :head)
@@ -197,25 +199,17 @@ defmodule Elzoo.ObjectStore.Request do
       resp.status == 204 ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
-      # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. The body text
-      # decides nothing here but a NoSuchBucket refusal: as for a head 404 without a code, one
-      # bucket HEAD decides. A bucket 200 commits (as for S3, the committed row acknowledges the
-      # request, not that an object existed); a bucket 404 is no_such_bucket.
-      Config.dialect(config) == :gcs and resp.status == 404 and
-          body_code(resp) != "NoSuchBucket" ->
-        case bucket_head(req, config).status do
-          200 -> Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
-          404 -> Result.refused(base, :no_such_bucket, :provider)
-          status -> Result.classify_error(base, status, nil, :delete)
-        end
+      # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. As for S3, the
+      # committed row acknowledges the request, not that an object existed. The code is read
+      # like the read rows (body_code/1: the first <Code> in the kept body); the Piece trusts the
+      # provider's error document as it trusts its status codes. Any other 404 takes the :s3 row.
+      Config.dialect(config) == :gcs and resp.status == 404 and body_code(resp) == "NoSuchKey" ->
+        Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       true ->
         Result.classify_error(base, resp.status, body_code(resp), :delete)
     end
   end
-
-  # The one documented bucket HEAD of a head 404 without an error code and of a :gcs delete 404.
-  defp bucket_head(req, config), do: Req.request!(req, method: :head, url: "s3://#{config.bucket}")
 
   # The checksum headers of a put and the check of a 200 response. `:s3` sends the SHA-256 as
   # `x-amz-checksum-sha256` and needs it echoed. `:gcs` sends Content-MD5 (checked by the
