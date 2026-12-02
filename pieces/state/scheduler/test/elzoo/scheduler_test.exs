@@ -855,6 +855,9 @@ defmodule ConflictStore do
   def head(store, stream), do: Memory.head(inner(store), stream)
   def read(store, stream, from, limit), do: Memory.read(inner(store), stream, from, limit)
 
+  def latest_checkpoint(store, stream, version),
+    do: Memory.latest_checkpoint(inner(store), stream, version)
+
   def append(store, stream, expected, records, items) do
     if :persistent_term.get({__MODULE__, :armed}, false) and
          :persistent_term.get({__MODULE__, :stream}) == stream do
