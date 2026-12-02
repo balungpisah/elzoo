@@ -31,7 +31,10 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
     `:terminal`, about line 757).
 - `close_run/2` skips every slot that a request-cap stop retains
   (`retains?/3`). A retained slot stays `:running` after the Run ends, and
-  its task's own outcome settles it (test `losing_cancel_keeps_the_work`).
+  its task's own outcome settles it (test "a cancel control that loses to a
+  request-cap stop that its current/1 took from a Resource outcome cancels no
+  work", in the `losing_cancel_keeps_the_work` describe block,
+  `run_engine_stop_attempt_test.exs:658`).
 - The expiry pass (`expire_waits/2`, about lines 1677-1712) settles a
   `local_work` slot whose `deadline_ms` the input's `at_ms` has reached as
   `expired` (correlation `loss: :timed_out`). It uses the engine clock. The
@@ -71,11 +74,19 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
    not closed, so its task runs on and settles it, as today. A cancel that
    loses to a pending stop closes nothing, so it cancels nothing, as today.
    A duplicate (`{:ok, :unchanged}`) or a refused record cancels nothing.
+   ELZ-482 drops a key from `s.work` when its slot settles, so the rule takes
+   the refs of the slots that were `:running` before the record from
+   `s.work` before the step, and cancels those whose slot the record closed.
 2. **When.** The cancel follows the commit of the closing record at once,
    before the engine dispatches anything after that record in the same call
    or drain. So a new Attempt's first `local_work` finds the capacity
    already free. The cancel is never sent before the closing record has
-   committed: a failed commit leaves both the slot and its task running.
+   committed. A refusal before the step (for example a failed lookup of the
+   input's ID, `{:error, :unavailable}` with no halt) commits nothing and
+   cancels nothing. A failed or indeterminate Unit step halts the engine
+   (`storage_failure/2`, `run_engine.ex` about lines 5410-5424, or
+   `:delivery_unknown`) and sends no cancel; that task then runs to its own
+   deadline, as item 3 says under "If the cancel is lost".
    `closed_local/3` and the `cancel_work` argument are removed, and the
    cancel control uses the same rule.
 3. **What "cancelled" means.** The record that closed the slot is the
@@ -88,10 +99,12 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      with external effects belongs in `tool_call` and EffectIntent, and the
      README says so beside this rule. The engine claims nothing about how
      far a killed task got.
-   - **Late outcome:** the `{:lost, :killed}` offer that the cancel
-     produces, and a `{:completed, _}` offer that crossed it, reach a slot
-     that is already settled. The existing rule refuses them as late, writes
-     nothing, and settles nothing again. The key has already left `s.work`
+   - **Late outcome:** AsyncWork gives each work exactly one offer (first
+     terminal decision wins). It is `{:lost, :killed}` when the cancel came
+     first, or `{:completed, _}` when the completion crossed the cancel (then
+     `cancel/2` returns `{:error, :late}` and offers nothing more). That one
+     offer reaches a slot that is already settled. The existing rule refuses
+     it as late, writes nothing, and settles nothing again. The key has already left `s.work`
      (ELZ-482).
    - **Retry:** the pattern of a closed Attempt or an ended Run gets no
      further turn, so nothing retries in it. A Budget entry of the closed
@@ -238,9 +251,11 @@ fixture supports v1 local work, in v1.
      that closes it (a finish of another branch, or a terminal Run view).
    - Asserts: the slot settles `failed`/`local_closed`, and the task is
      killed after the terminal record commits, not before.
-   - The request-cap case, in the same group:
-     `losing_cancel_keeps_the_work` still passes unchanged. The retained
-     task stays alive and settles `completed`.
+   - The request-cap case, in the same group: the test "a cancel control
+     that loses to a request-cap stop that its current/1 took from a
+     Resource outcome cancels no work" (`losing_cancel_keeps_the_work`,
+     `run_engine_stop_attempt_test.exs:658`) still passes unchanged. The
+     retained task stays alive and settles `completed`.
    - Negative control: also cancel retained slots. That test fails.
 3. **`expiry_cancels`.**
    - Setup: the engine clock set to a running slot's `deadline_ms` while its
@@ -256,22 +271,34 @@ fixture supports v1 local work, in v1.
      - an input with `cancel_work: true` that settles nothing leaves a
        running task alive;
      - a cancel control that loses to a pending stop cancels nothing (the
-       existing `losing_cancel_keeps_the_work` test).
+       existing test at `run_engine_stop_attempt_test.exs:658`).
    - Negative control: skip the cancel for `expired` settlements. The task
      stays alive.
 4. **`cancel_after_commit`.**
-   - Setup: the Unit step of a closing Run view fails without a halt (the
-     existing read-fault or Unit-stop fixtures).
-   - Asserts: the task is still alive and the slot `:running`. When the same
-     closure commits later, the task is cancelled once.
-   - Negative control: cancel before the commit. The task is dead while the
-     slot is still `:running`.
+   - Setup: a cancel control on a running `local_work` slot whose journal
+     lookup read fails (the read-fault fixture of
+     `run_engine_read_failure_test.exs`, "pause, continue and cancel give
+     unavailable, commit nothing and apply after the fault"). The control
+     returns `{:error, :unavailable}`, the engine does not halt, and nothing
+     is committed.
+   - Asserts: the task is still alive and the slot `:running`. After the
+     fault clears, the same cancel commits and the task is cancelled once.
+   - A failed Unit step itself halts the engine (`storage_failure/2`), so it
+     is not this group's setup. For an indeterminate step the cancel is not
+     sent and the task runs to its deadline (item 3, "If the cancel is
+     lost").
+   - Negative control: cancel the slots that the input would close before
+     its ingest (before the lookup). The task is dead while the slot is
+     still `:running`.
 5. **`late_offer_refused`.**
    - Setup: a task that completes at the moment it is cancelled (its
      completion offer crosses the cancel).
-   - Asserts: the closure stands; the late `completed` and `{:lost, :killed}`
-     offers write nothing and settle nothing again; the pattern receives the
-     closure outcome once, or none when its callable is closed.
+   - Asserts: the closure stands. The one late offer writes nothing and
+     settles nothing again: `{:completed, _}` when the completion crossed the
+     cancel (then `cancel/2` returns `{:error, :late}`), otherwise
+     `{:lost, :killed}`. The pattern receives the closure outcome once, or
+     none when its callable is closed. Run the test for each of the two
+     orders.
    - Negative control: let the late offer through the settled-slot check.
      The test fails.
 6. Every existing test passes, except the tests that assert a closed task

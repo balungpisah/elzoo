@@ -33,8 +33,9 @@ named `check-hosted` and report it green. The fix has two parts, and both are
 required.
 
 1. **No skip of a required check (workflows and guard).**
-   - `check-hosted`: its `if:` becomes `${{ always() }}`. Its first step,
-     before "Verify the GitHub-hosted runner", is a step named
+   - `check-hosted`: its `if:` becomes `${{ always() }}`. Its second step,
+     immediately after the pinned "Verify the GitHub-hosted runner" step, is a
+     step named
      `Refuse a fork pull request` that reads `EVENT: ${{ github.event_name }}`,
      `HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}` and
      `REPO: ${{ github.repository }}` from `env:` and exits 1 with the message
@@ -43,20 +44,35 @@ required.
      (an empty `HEAD_REPO`, for a deleted fork, also fails). For every other
      case it exits 0.
    - `gleam-hosted`: the `if:` line is removed; the same step, with the same
-     text, is its first step (with `working-directory: /`, as the runner check
-     has).
+     text and `working-directory: /` (as the runner check has), immediately
+     follows its identity gate, before checkout.
+   - The refusal step reads only `env:` values, so its place after the runner
+     check changes nothing for a fork: the job fails either way. The identity
+     gate stays the first step of every hosted job.
    - `check-plan` keeps its fork gate, so a fork pull request still runs no
      work job and uses no database or runner time beyond the two refusals.
    - `scripts/check-ci-runners.py`: pin the new `AGG_IF`, pin that
      `gleam-hosted` has no `if:`, and pin the refusal step's exact lines as the
-     first step of both jobs. Remove `HOSTED_GLEAM_GATE`. A pinned job of the
+     step right after the identity gate in both jobs. Keep the identity gate
+     (`HOSTED_BACKEND_GATE_STEP`, `HOSTED_GLEAM_GATE_STEP`, `:645-657`) as the
+     first step of every job. For `gleam-hosted`, change the pinned step prefix
+     (`:683-695`) to identity gate, refusal, checkout, runtime, BEAM setup, and
+     the rule "the identity gate step must end at its pinned text, right before
+     checkout" to "right before the refusal step" (the refusal step then ends
+     right before checkout). Remove `HOSTED_GLEAM_GATE`. A pinned job of the
      two that has an `if:` other than the pinned one, or lacks the step, is
      refused.
-   - `scripts/test-ci-runners.py`: replace the two `..._job_gate_cannot_be_removed`
-     tests with tests that refuse (a) the old skip `if:` restored on
+   - `scripts/test-ci-runners.py`: replace `test_fork_pr_job_gate_cannot_be_removed`
+     (`:145`), `test_gleam_fork_pr_job_gate_cannot_be_removed` (`:154`) and the
+     `check-hosted` and `gleam-hosted` cases of `test_job_gates_are_pinned`
+     (`:977`, which edit the `if:` lines that this task removes) with tests
+     that refuse (a) the old skip `if:` restored on
      `check-hosted`, (b) any `if:` added to `gleam-hosted`, (c) the refusal step
      removed, moved after another step, or with its condition or `exit 1`
-     changed, in each job. Add a test that extracts the step's `run:` script
+     changed, in each job.
+     `test_every_backend_job_keeps_the_identity_gate_first` (`:1419`) and
+     `test_hosted_identity_gate_cannot_change` (`:960`) stay unchanged and
+     pass. Add a test that extracts the step's `run:` script
      from each workflow and runs it with `bash` under these environments:
      `pull_request` + same repository → 0; `pull_request` + another repository
      → 1 with the message; `pull_request` + empty `HEAD_REPO` → 1; `push` and
