@@ -1228,7 +1228,12 @@ refuses a dispatch as not open, paused, closing or closed leaves the action
 with the Resource; every other reply of the dispatch halts the engine with
 `resource_dispatch_unknown`. Resource cursor advance follows destination
 input/Budget commit (or stable-ID dedup). All five Run endings drive that
-cleanup; unknown/read-only is not closed. Completed and pattern-failed Run
+cleanup; unknown/read-only is not closed. The cleanup is read with its entry and
+the Resource's phase is read again before it is dispatched: in `:closing` it is
+dispatched once; in `:closed` it is consumed with no intent owner and no dispatch
+(a confirmed close ran it, or a release closed a Resource that was never opened),
+and the entry's cursor is committed as for any other entry (ELZ-494); any other
+phase halts `:unknown_resource_intent`. Completed and pattern-failed Run
 evidence is an actual Writer-appended canonical map correlating Run, operation,
 Attempt and the completed source action or the failing finish action, never DU's
 tuple or an invented sequence.
@@ -3081,3 +3086,11 @@ fail). Listed finite scenarios, not a proof.
   consumer that treats `local_restart` as a loss; a consumer that relied on a
   Unit replacement to end long local work sends a `cancel` control or bounds
   the work by its slot deadline. No stored format changes.
+- ELZ-494 (2026-12-02): non-breaking. A cleanup descriptor that the engine
+  reads with its entry while the Resource reports `phase: :closed` (the Resource
+  closed between the entries read and the phase read, for example by a release
+  of a Resource that was never opened) is consumed: no EffectIntent owner, no
+  dispatch command, no halt, and the entry's cursor is committed. Such a Run
+  halted `:unknown_resource_intent` before; it now continues. `:closing` keeps
+  its dispatch, and any other phase still halts `:unknown_resource_intent`. What
+  breaks: nothing; no input is newly refused. How to move: nothing.
