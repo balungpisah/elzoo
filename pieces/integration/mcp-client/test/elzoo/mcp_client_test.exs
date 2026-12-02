@@ -391,6 +391,253 @@ defmodule Elzoo.McpClientTest do
     assert requests() == []
   end
 
+  # Runs `fun` in a monitored process with a deadline: a schema that makes the
+  # check loop fails the test instead of hanging the suite or the node.
+  defp within(ms, fun) do
+    task = Task.async(fn -> :timer.tc(fun) end)
+
+    case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {micros, result}} -> {result, div(micros, 1_000)}
+      nil -> flunk("no result within #{ms} ms")
+    end
+  end
+
+  # Runs `fun` in a fresh process traced for every process it (or a child)
+  # spawns. Returns the result, the elapsed ms, that process's messages,
+  # monitors and links before and after the call, and the spawned pids. A
+  # call that does not return within `ms` fails the test.
+  defp traced_call(ms, fun) do
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        receive do
+          :go -> :ok
+        end
+
+        before = Process.info(self(), [:messages, :monitors, :links])
+        {micros, result} = :timer.tc(fun)
+        after_call = Process.info(self(), [:messages, :monitors, :links])
+        send(parent, {:traced, self(), result, div(micros, 1_000), before, after_call})
+      end)
+
+    :erlang.trace(pid, true, [:procs, :set_on_spawn])
+    send(pid, :go)
+
+    reply =
+      receive do
+        {:traced, ^pid, result, elapsed, before, after_call} ->
+          {result, elapsed, before, after_call}
+      after
+        ms ->
+          Process.exit(pid, :kill)
+          flunk("no result within #{ms} ms")
+      end
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 1_000
+    trace_ref = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^trace_ref}, 1_000
+
+    spawned =
+      Stream.repeatedly(fn ->
+        receive do
+          {:trace, _, :spawn, child, _} -> {:spawn, child}
+          {:trace, _, _, _} -> :other
+          {:trace, _, _, _, _} -> :other
+        after
+          0 -> :done
+        end
+      end)
+      |> Enum.take_while(&(&1 != :done))
+      |> Enum.flat_map(fn
+        {:spawn, child} -> [child]
+        :other -> []
+      end)
+
+    Tuple.append(reply, spawned)
+  end
+
+  defp untrusted_snapshot(tools) do
+    descriptors =
+      for {name, schema} <- tools do
+        {:ok, d} =
+          Elzoo.McpClient.Discovery.descriptor(%{"name" => name, "inputSchema" => schema}, 65_536)
+
+        assert d["trust"] == "untrusted"
+        d
+      end
+
+    %{tools: descriptors}
+  end
+
+  test "T6b untrusted snapshot schemas: cycles and fan-out refused invalid_arguments within the budget, before any send; dialect rules (admission; #1113)",
+       ctx do
+    s = session(ctx)
+    requests()
+
+    cycles = [
+      {"root", %{"$ref" => "#"}},
+      {"pair",
+       %{
+         "definitions" => %{
+           "a" => %{"$ref" => "#/definitions/b"},
+           "b" => %{"$ref" => "#/definitions/a"}
+         },
+         "$ref" => "#/definitions/a"
+       }},
+      {"allof", %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}}
+    ]
+
+    snap = untrusted_snapshot(cycles)
+
+    for {name, _} <- cycles do
+      assert {{:error, :invalid_arguments}, _} =
+               within(3_000, fn -> Elzoo.McpClient.Snapshot.check(snap, name, %{"x" => 1}) end)
+
+      assert {{:error, {:refused, :invalid_arguments}}, _} =
+               within(3_000, fn ->
+                 McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), snap)
+               end)
+    end
+
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    fan_schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
+    fan = untrusted_snapshot([{"fan", fan_schema}])
+
+    # Acyclic, so the build accepts it; the 2^30 in-place fan-out is stopped
+    # by the checker's work bound (20,000,000 reductions, about a second of the
+    # worker's own CPU), far below the 30,000 ms wall-clock backstop.
+    assert {:ok, checked} = Elzoo.PayloadSchema.Untrusted.build(fan_schema)
+    assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.check(checked, %{})
+
+    # One build wait and one check wait, each bounded by the work budget; the
+    # margin allows a loaded host.
+    budget = 3_000
+
+    assert {{:error, {:refused, :invalid_arguments}}, ms, before, after_call, spawned} =
+             traced_call(budget * 2 + 4_000, fn ->
+               McpClient.admission(s.config, declaration(payload("fan", %{})), fan)
+             end)
+
+    assert ms < budget * 2 + 1_000
+    assert ms < Elzoo.PayloadSchema.Untrusted.limits().backstop_ms
+    assert before[:messages] == [] and after_call[:messages] == []
+    assert after_call[:monitors] == before[:monitors]
+    assert after_call[:links] == before[:links]
+    # A guard and a worker for the build and for the check, all ended.
+    assert length(spawned) >= 4
+    assert Enum.all?(spawned, &(not Process.alive?(&1)))
+    refute_received _
+
+    object = %{
+      "type" => "object",
+      "properties" => %{"x" => %{"type" => "string"}},
+      "required" => ["x"]
+    }
+
+    dialects =
+      untrusted_snapshot([
+        {"none", object},
+        {"d07", Map.put(object, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"d2020", Map.put(object, "$schema", "https://json-schema.org/draft/2020-12/schema")},
+        {"d04", Map.put(object, "$schema", "http://json-schema.org/draft-04/schema#")},
+        {"d06", Map.put(object, "$schema", "http://json-schema.org/draft-06/schema#")},
+        {"d07s", Map.put(object, "$schema", "https://json-schema.org/draft-07/schema")},
+        {"latest", Map.put(object, "$schema", "http://json-schema.org/schema#")},
+        {"d07x", Map.put(object, "$schema", "http://json-schema.org/draft-07/schemaXYZ")},
+        {"tree",
+         %{
+           "type" => "object",
+           "properties" => %{"x" => %{"type" => "string"}, "child" => %{"$ref" => "#"}}
+         }}
+      ])
+
+    for name <- ["none", "d07", "d07s", "d2020"] do
+      assert {:ok, _} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => "a"})), dialects)
+
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), dialects)
+    end
+
+    for name <- ["d04", "d06", "latest", "d07x"] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => "a"})), dialects)
+    end
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("tree", %{"x" => "a", "child" => %{"child" => %{}}})),
+               dialects
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("tree", %{"child" => %{"x" => 1}})),
+               dialects
+             )
+
+    # No $schema is read as 2020-12; keywords that draft-07 (this Piece's earlier
+    # default) reads differently are refused, not given a new meaning.
+    sibling = %{
+      "type" => "object",
+      "definitions" => %{"s" => %{"type" => "object"}},
+      "properties" => %{"x" => %{"$ref" => "#/definitions/s", "required" => ["y"]}}
+    }
+
+    ambiguous =
+      untrusted_snapshot([
+        {"deps", %{"type" => "object", "dependencies" => %{"x" => ["y"]}}},
+        {"addl", %{"type" => "object", "properties" => %{"x" => %{"additionalItems" => false}}}},
+        {"sibling", sibling},
+        {"sibling07", Map.put(sibling, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"named",
+         %{
+           "type" => "object",
+           "definitions" => %{"s" => %{"type" => "string"}},
+           "properties" => %{
+             "dependencies" => %{"$ref" => "#/definitions/s", "description" => "a name"}
+           }
+         }}
+      ])
+
+    # Each call matches its schema under either reading, so the refusal is the
+    # dialect rule, not a mismatch.
+    for {name, args} <- [
+          {"deps", %{"x" => 1, "y" => 2}},
+          {"addl", %{"x" => %{}}},
+          {"sibling", %{"x" => %{"y" => 1}}}
+        ] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, args)), ambiguous)
+    end
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("sibling07", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("named", %{"dependencies" => "a"})),
+               ambiguous
+             )
+
+    assert requests() == []
+  end
+
   test "T7 too-large arguments are refused pre-send at admission and at send (admission; Adapter)",
        ctx do
     s = session(ctx, max_request_bytes: 512)
