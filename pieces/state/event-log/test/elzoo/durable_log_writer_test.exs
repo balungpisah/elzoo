@@ -70,6 +70,25 @@ defmodule Elzoo.DurableLog.WriterTest do
     end
   end
 
+  defmodule Counting do
+    @moduledoc false
+    for {op, args} <- [
+          head: [:stream],
+          capabilities: [],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :seq],
+          repair_torn_tail: [:stream, :expected, :staged, :nonce],
+          append: [:stream, :expected, :rows, :items]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)) do
+        send(opts.parent, {:store_call, unquote(op), [unquote_splicing(variables)]})
+        apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)])
+      end
+    end
+  end
+
   test "empty init, committed append and static rejection preserve the authoritative snapshot", %{
     store: s
   } do
@@ -458,5 +477,68 @@ defmodule Elzoo.DurableLog.WriterTest do
         ] do
       assert {:error, :invalid_checkpoint} = start_writer(s, checkpoint: option)
     end
+  end
+
+  test "#1125 start: :head reads only the head and the row above it, also after a conflict", %{
+    store: {_, opts} = s
+  } do
+    for first <- 1..5_000//8 do
+      batch = Enum.map(first..min(first + 7, 5_000), &row/1)
+      assert {:committed, _} = Memory.append(s, "writer", first - 1, batch, [])
+    end
+
+    counting = {Counting, Map.put(opts, :parent, self())}
+    {:ok, writer} = start_writer(counting, start: :head)
+    assert_received {:store_call, :head, ["writer"]}
+    assert_received {:store_call, :read, ["writer", 5_001, 2]}
+    refute_received {:store_call, :read, _}
+    assert Writer.query(writer, & &1) == 0
+
+    assert {:committed, 5_001} = Writer.append(writer, [{"added", 1, "event", "k1"}])
+
+    assert {:ok, %{sequence: 5_001, lookup_key: "k1"}} =
+             Log.lookup(s, "writer", "k1", fold(), @limits)
+
+    assert {:committed, 5_002} = Memory.append(s, "writer", 5_001, [row(5_002)], [])
+    assert {:conflict, 5_002} = Writer.append(writer, [{"added", 1, "event"}])
+    assert_received {:store_call, :read, ["writer", 5_003, 2]}
+    refute_received {:store_call, :read, _}
+    assert {:committed, 5_003} = Writer.append(writer, [{"added", 1, "event", "k2"}])
+
+    assert {:rejected, :duplicate_lookup_key} =
+             Writer.append(writer, [{"added", 1, "event", "k1"}])
+
+    assert {:rejected, :invalid_lookup_key} =
+             Writer.append(writer, [{"added", 1, "event", "k3"}, {"added", 1, "event", "k3"}])
+
+    assert {:committed, 5_004} = Writer.append(writer, [{"added", 1, "event", "k3"}])
+    assert %{cursor: {5_004, false, []}, seen: seen} = :sys.get_state(writer).replay
+    assert seen == %{}
+  end
+
+  test "#1125 start: :head repairs a staged torn tail like a replaying start", %{store: s} do
+    assert {:committed, 1} = Memory.append(s, "writer", 0, [row(1)], [])
+    staged = row(2, <<9::128>>)
+    Memory.fault(s, :append, :stage)
+    assert {:indeterminate, _} = Memory.append(s, "writer", 1, [staged], [])
+    {:ok, writer} = start_writer(s, start: :head)
+    assert {:ok, %{revision: 1}} = Memory.head(s, "writer")
+    assert {:conflict, _} = Memory.release(s, staged.nonce)
+    assert {:committed, 2} = Writer.append(writer, [{"added", 1, "event"}])
+    assert {:ok, stored, _} = Memory.read_at(s, "writer", 2)
+    refute stored.nonce == staged.nonce
+  end
+
+  test "#1125 start: :head refuses a checkpoint option and an unknown start", %{store: s} do
+    hook = %{
+      fold_version: 1,
+      decode: &{:ok, &1},
+      recover: fn _, _, _, _, _ -> :unused end,
+      take: fn _, _, _, _ -> :unused end
+    }
+
+    assert {:error, :invalid_start} = start_writer(s, start: :head, checkpoint: hook)
+    assert {:error, :invalid_start} = start_writer(s, start: :tail)
+    assert {:ok, _} = start_writer(s, start: :replay)
   end
 end

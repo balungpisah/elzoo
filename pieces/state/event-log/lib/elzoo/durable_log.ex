@@ -21,8 +21,65 @@ defmodule Elzoo.DurableLog do
   end
 
   defmodule Record do
-    @moduledoc "An immutable record with a format-version-1 SHA-256 digest."
+    @moduledoc """
+    An immutable record with a format-version-1 SHA-256 digest.
+
+    A keyed record also carries the map entry `:lookup_key` (not a struct
+    field, so the fields of every record are unchanged), which names it for
+    `Elzoo.DurableLog.lookup/5`. The key is not part of `canonical_bytes/1` or
+    `digest/1`, so a Store can add keys to existing rows; a caller that finds a
+    row by key checks its payload.
+    """
     defstruct [:stream, :sequence, :kind, :schema_version, :payload, :nonce, :digest]
+  end
+
+  @doc "The preflight tuple of a record: `{kind, version, payload}`, with its lookup key when set."
+  def record_tuple(record) do
+    case Map.get(record, :lookup_key) do
+      nil ->
+        {Map.get(record, :kind), Map.get(record, :schema_version), Map.get(record, :payload)}
+
+      key ->
+        {Map.get(record, :kind), Map.get(record, :schema_version), Map.get(record, :payload), key}
+    end
+  end
+
+  @doc """
+  The committed record of `stream` whose `lookup_key` is `key`, validated.
+
+  Returns `{:ok, row}`, `{:ok, :absent}`, `{:error, {:damaged, reason}}` for a
+  row that fails `validate_row/3` or names another stream or key,
+  `{:error, :lookup_unsupported}` when the Store has no `lookup/3`, or the
+  Store's `{:error, reason}`.
+  """
+  def lookup({module, _} = store, stream, key, fold, limits) do
+    alias Elzoo.DurableLog.Store
+
+    cond do
+      not (Code.ensure_loaded?(module) and function_exported?(module, :lookup, 3)) ->
+        {:error, :lookup_unsupported}
+
+      not (valid_stream?(stream) and Codec.lookup_key?(key)) ->
+        {:error, :invalid_lookup_key}
+
+      true ->
+        case Store.read(store, :lookup, [stream, key]) do
+          {:ok, :absent} ->
+            {:ok, :absent}
+
+          {:ok, row} ->
+            with :ok <- validate_row(row, fold, limits),
+                 true <- row.stream == stream and Map.get(row, :lookup_key) == key do
+              {:ok, row}
+            else
+              false -> {:error, {:damaged, :lookup_key_mismatch}}
+              {:error, reason} -> {:error, {:damaged, reason}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
   end
 
   defdelegate canonical_bytes(row), to: Codec
@@ -62,26 +119,46 @@ defmodule Elzoo.DurableLog do
       request.records
       |> Enum.with_index(1)
       |> Enum.find_value(fn
-        {{kind, version, payload}, offset} ->
-          row = %Record{
-            stream: request.stream,
-            sequence: request.expected + offset,
-            kind: kind,
-            schema_version: version,
-            payload: payload,
-            nonce: <<0::128>>
-          }
+        {{kind, version, payload, key}, offset} ->
+          if Codec.lookup_key?(key),
+            do: record_error(request, {kind, version, payload}, offset, fold, limits),
+            else: :invalid_lookup_key
 
-          case Codec.validate_row_fields(row, fold, limits) do
-            :ok -> nil
-            {:error, :malformed_row} -> :record_too_large
-            {:error, reason} -> reason
-          end
+        {{kind, version, payload}, offset} ->
+          record_error(request, {kind, version, payload}, offset, fold, limits)
 
         _ ->
           :unknown_kind
       end)
 
+    keys = for {_, _, _, key} <- request.records, do: key
+
+    error =
+      if error == nil and length(keys) != length(Enum.uniq(keys)),
+        do: :invalid_lookup_key,
+        else: error
+
+    preflight_outbox(error, request, fold, limits)
+  end
+
+  defp record_error(request, {kind, version, payload}, offset, fold, limits) do
+    row = %Record{
+      stream: request.stream,
+      sequence: request.expected + offset,
+      kind: kind,
+      schema_version: version,
+      payload: payload,
+      nonce: <<0::128>>
+    }
+
+    case Codec.validate_row_fields(row, fold, limits) do
+      :ok -> nil
+      {:error, :malformed_row} -> :record_too_large
+      {:error, reason} -> reason
+    end
+  end
+
+  defp preflight_outbox(error, request, fold, limits) do
     cond do
       error != nil ->
         {:rejected, error}
