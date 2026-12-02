@@ -230,6 +230,9 @@ defmodule Elzoo.DurableLog.Memory do
      %{
        heads: %{},
        records: %{},
+       # Per-stream ordered set of the record sequences, so a paged read
+       # walks only its page instead of every record (#1125).
+       order: %{},
        items: %{},
        checkpoints: %{},
        receipts: %{},
@@ -263,7 +266,7 @@ defmodule Elzoo.DurableLog.Memory do
 
     if Map.has_key?(state.records, key),
       do: {:reply, {:error, :duplicate}, state},
-      else: {:reply, :ok, put_in(state.records[key], row)}
+      else: {:reply, :ok, put_record(state, row)}
   end
 
   def handle_call({:owning_repair, [stream, expected, staged_nonce, nonce] = args}, from, state) do
@@ -357,6 +360,37 @@ defmodule Elzoo.DurableLog.Memory do
     end
   end
 
+  defp order(state, stream), do: Map.get(state.order, stream, :gb_sets.empty())
+
+  defp put_record(state, row) do
+    %{
+      state
+      | records: Map.put(state.records, {row.stream, row.sequence}, row),
+        order:
+          Map.put(state.order, row.stream, :gb_sets.add(row.sequence, order(state, row.stream)))
+    }
+  end
+
+  # The rows of stream from sequence `from` on, in order, at most `limit`. A
+  # sequence whose record was removed directly (tests replace state) is skipped.
+  defp page(state, stream, from, limit) do
+    from
+    |> :gb_sets.iterator_from(order(state, stream))
+    |> Stream.unfold(fn iterator ->
+      case :gb_sets.next(iterator) do
+        {seq, next} -> {seq, next}
+        :none -> nil
+      end
+    end)
+    |> Stream.flat_map(fn seq ->
+      case Map.fetch(state.records, {stream, seq}) do
+        {:ok, row} -> [row]
+        :error -> []
+      end
+    end)
+    |> Enum.take(limit)
+  end
+
   defp conflict(expected, observed), do: {:conflict, %{expected: expected, observed: observed}}
   defp execute(:capabilities, [], state), do: {%{append_visibility: state.visibility}, state}
   defp execute(:head, [stream], state), do: {{:ok, stream_head(state, stream)}, state}
@@ -367,11 +401,7 @@ defmodule Elzoo.DurableLog.Memory do
     if from <= h.low_water do
       {{:error, {:pruned, h.low_water}}, state}
     else
-      rows =
-        state.records
-        |> Enum.filter(fn {{s, seq}, _} -> s == stream and seq >= from end)
-        |> Enum.sort_by(fn {{_, seq}, _} -> seq end)
-        |> Enum.map(&elem(&1, 1))
+      rows = page(state, stream, from, limit)
 
       {rows, h} =
         case Map.get(state.staged, stream) do
@@ -434,6 +464,12 @@ defmodule Elzoo.DurableLog.Memory do
           state
           | heads: Map.put(state.heads, stream, %{h | revision: revision}),
             records: Enum.reduce(records, state.records, &Map.put(&2, {stream, &1.sequence}, &1)),
+            order:
+              Map.put(
+                state.order,
+                stream,
+                Enum.reduce(records, order(state, stream), &:gb_sets.add(&1.sequence, &2))
+              ),
             items: Enum.reduce(items, state.items, &Map.put(&2, &1.idempotency_key, &1)),
             staged: Map.delete(state.staged, stream)
         }
@@ -543,7 +579,10 @@ defmodule Elzoo.DurableLog.Memory do
             i.stream == stream and i.sequence <= through and i.state == :acked
           end)
 
-        records = Map.reject(state.records, fn {{s, seq}, _} -> s == stream and seq <= through end)
+        {kept, dropped} =
+          state |> order(stream) |> :gb_sets.to_list() |> Enum.split_with(&(&1 > through))
+
+        records = Map.drop(state.records, Enum.map(dropped, &{stream, &1}))
 
         checkpoints =
           Map.reject(state.checkpoints, fn {{s, seq, _}, _} -> s == stream and seq < through end)
@@ -554,6 +593,7 @@ defmodule Elzoo.DurableLog.Memory do
           state
           | items: items,
             records: records,
+            order: Map.put(state.order, stream, :gb_sets.from_list(kept)),
             checkpoints: checkpoints,
             heads:
               Map.put(

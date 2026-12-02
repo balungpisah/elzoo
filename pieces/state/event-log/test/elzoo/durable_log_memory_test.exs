@@ -425,4 +425,67 @@ defmodule Elzoo.DurableLogMemoryTest do
     assert {:rejected, :checkpoint_beyond_tail} =
              Store.write(s, :put_checkpoint, [beyond], put_request(beyond))
   end
+
+  # #1125: read walked every record of every stream for each page. It now walks
+  # only the page of its stream; the rows it returns are unchanged.
+  test "#1125 paged read returns only its stream's rows in order, across retention", %{
+    store: s
+  } do
+    keyed = fn stream, seq ->
+      r = %{row(seq, <<seq::128>>) | stream: stream}
+      %{r | digest: Log.digest(r)}
+    end
+
+    for seq <- 1..7 do
+      assert {:committed, ^seq} = Memory.append(s, "s", seq - 1, [keyed.("s", seq)], [])
+      assert {:committed, ^seq} = Memory.append(s, "t", seq - 1, [keyed.("t", seq)], [])
+    end
+
+    sequences = fn from, limit ->
+      {:ok, rows, %{revision: 7}} = Memory.read(s, "s", from, limit)
+      Enum.map(rows, &{&1.stream, &1.sequence})
+    end
+
+    assert sequences.(1, 3) == [{"s", 1}, {"s", 2}, {"s", 3}]
+    assert sequences.(5, 10) == [{"s", 5}, {"s", 6}, {"s", 7}]
+    assert sequences.(8, 10) == []
+
+    state = Log.replay(Enum.map(1..4, &keyed.("s", &1)), 4, fold())
+    assert {:committed, 4} = Memory.put_checkpoint(s, checkpoint(state, 4))
+    assert {:committed, 4} = Memory.retain(s, "s", 0, 4, <<9::128>>)
+    assert {:error, {:pruned, 4}} = Memory.read(s, "s", 4, 10)
+    assert sequences.(5, 2) == [{"s", 5}, {"s", 6}]
+    assert {:ok, rows, _} = Memory.read(s, "t", 1, 10)
+    assert Enum.map(rows, & &1.sequence) == Enum.to_list(1..7)
+  end
+
+  # #1125: a page costs work in its own rows, not in the records of other
+  # streams (before, every read filtered and sorted every record).
+  test "#1125 a paged read does not walk the records of other streams", %{store: {_, opts} = s} do
+    other = fn seq ->
+      r = %{row(seq, <<div(seq + 7, 8)::128>>) | stream: "other"}
+      %{r | digest: Log.digest(r)}
+    end
+
+    for seq <- 1..10,
+        do: {:committed, ^seq} = Memory.append(s, "s", seq - 1, [row(seq, <<seq::128>>)], [])
+
+    work = fn ->
+      :erlang.garbage_collect(opts.pid)
+      {:reductions, before} = Process.info(opts.pid, :reductions)
+      {:ok, rows, _} = Memory.read(s, "s", 3, 5)
+      {:reductions, done} = Process.info(opts.pid, :reductions)
+      {Enum.map(rows, & &1.sequence), done - before}
+    end
+
+    {[3, 4, 5, 6, 7], small} = work.()
+
+    for first <- 1..20_000//8 do
+      batch = Enum.map(first..min(first + 7, 20_000), other)
+      {:committed, _} = Memory.append(s, "other", first - 1, batch, [])
+    end
+
+    {[3, 4, 5, 6, 7], large} = work.()
+    assert large < 3 * small + 2_000, "#{large} reductions vs #{small}"
+  end
 end
