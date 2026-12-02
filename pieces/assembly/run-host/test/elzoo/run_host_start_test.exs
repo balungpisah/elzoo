@@ -124,9 +124,13 @@ defmodule Elzoo.RunHostStartTest do
       assert :ok = RunHost.reap(host, :r2)
     end
 
-    test "a wake whose fencing_proof never returns after a confirmed claim fails start_timeout and releases the lease, on Memory and PostgreSQL" do
+    test "a wake whose fencing_proof never returns after a confirmed claim fails start_timeout and releases the lease (real renewal timer; deadline message delivered by the test), on Memory and PostgreSQL" do
       for env <- [memory(), postgres()] do
-        {host, spec, mode} = proof_host(env, start_timeout_ms: 2_000, lease_ttl_ms: 400)
+        # The renewal is the host's real timer, half the 3 s TTL in, so the claim and the
+        # renewal are confirmed with wide margins under load. The start deadline is the
+        # test's own message once the renewal is seen (its real timer is tested by the
+        # hung-spec test), so the order cannot depend on load.
+        {host, spec, mode} = proof_host(env, lease_ttl_ms: 3_000)
         Agent.update(mode, fn _ -> :hang end)
 
         wake = Task.async(fn -> RunHost.wake(host, [:held]) end)
@@ -142,6 +146,8 @@ defmodule Elzoo.RunHostStartTest do
           )
         end)
 
+        %{token: token} = run(host, :held)
+        send(host, {:start_deadline, :held, token})
         assert [held: {:error, :start_timeout}] = Task.await(wake, 10_000)
         refute Process.alive?(proof_pid)
         eventually(fn -> run(host, :held) == nil end)
@@ -151,14 +157,17 @@ defmodule Elzoo.RunHostStartTest do
       end
     end
 
-    test "a start lost before its deadline keeps the lost-start rules: lease_lost, nothing released, and the later deadline does nothing" do
+    test "a start lost before its deadline keeps the lost-start rules: lease_lost, nothing released, and the later deadline does nothing (real lease fence; deadline message delivered by the test)" do
       env = memory()
-      {host, spec, mode} = proof_host(env, start_timeout_ms: 2_500, lease_ttl_ms: 400)
+      # The loss is the host's real fence at the lease deadline (3 s TTL); the start
+      # deadline is the test's own message after the loss, with its real timer at 60 s.
+      {host, spec, mode} = proof_host(env, lease_ttl_ms: 3_000)
       Agent.update(mode, fn _ -> :hang end)
 
       wake = Task.async(fn -> RunHost.wake(host, [:held]) end)
       assert_receive {:proof_held, _proof_pid}, 5_000
       eventually(fn -> match?(%{lease: %{generation: g}} when g != nil, run(host, :held)) end)
+      %{token: token} = run(host, :held)
 
       # The lease clock cannot be read: no renewal or reading confirms the lease, and the Run
       # is fenced at its deadline (lost :expired), long before its start deadline.
@@ -166,16 +175,17 @@ defmodule Elzoo.RunHostStartTest do
       assert [held: {:error, :lease_lost}] = Task.await(wake, 10_000)
       eventually(fn -> run(host, :held) == nil end)
 
-      # Past the start deadline, the lost start's lease is still this owner's: nothing
-      # released it.
-      Process.sleep(2_600)
+      # The start deadline of the lost tenure comes now and does nothing: the lost start's
+      # lease is still this owner's, nothing released it.
+      send(host, {:start_deadline, :held, token})
+      _ = state(host)
       :ok = Lease.Clock.fail(env.clock, false)
 
       assert {:ok, %{status: :active, holder: %{owner: "node-a"}}} =
                Lease.status(env.lease, "run/" <> spec.unit)
     end
 
-    test "a claim that commits after a reap of its start stays this owner's with no renewal, until its TTL; this node re-claims it at once" do
+    test "a claim that commits after a reap of its start stays this owner's with no renewal (real 2 s watch), until its TTL on the advanced lease clock; this node re-claims it at once" do
       test = self()
       {:ok, cell} = Agent.start_link(fn -> MapSet.new() end)
 
@@ -192,7 +202,7 @@ defmodule Elzoo.RunHostStartTest do
       end
 
       env = memory(lease: [test_hook: hook])
-      {host, _} = host(env, lease_ttl_ms: 400)
+      {host, _} = host(env, lease_ttl_ms: 3_000)
 
       for {name, ref} <- [{"late-a", :late_a}, {"late-b", :late_b}] do
         spec = spec(name, stub([]))
@@ -217,15 +227,16 @@ defmodule Elzoo.RunHostStartTest do
           )
         end)
 
+        # A renewal would be due 1.5 s in: none comes.
         {:ok, %{revision: revision}} = Lease.status(env.lease, key)
-        Process.sleep(1_000)
+        Process.sleep(2_000)
         assert {:ok, %{revision: ^revision, status: :active}} = Lease.status(env.lease, key)
         assert {:lease_refused, %{reason: :active}} = Lease.claim(env.lease, key, "node-b", 60_000)
 
         case ref do
           # Another node takes the key once its TTL passed on the lease clock.
           :late_a ->
-            :ok = Lease.Clock.advance(env.clock, 401_000)
+            :ok = Lease.Clock.advance(env.clock, 3_001_000)
             assert {:held, _} = Lease.claim(env.lease, key, "node-b", 60_000)
 
           # This node's own next start re-claims it at once and releases it at its reap.

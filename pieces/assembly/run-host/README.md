@@ -1124,8 +1124,10 @@ Cure outcome table and the engine's results.
   answers the stop only once the Unit's start returns. A Unit that opens on a pending
   input replays the pattern step in its own initialization, outside the Run's group
   leader, so a pattern step that does not return there holds the directory: the start
-  deadline and a reap then begin the teardown, which is tried again every second, but
-  neither the start's caller nor the reap is answered, nor the reservation freed, until
+  deadline and a reap then begin the teardown. Each try of it waits in
+  `DynamicUnits.stop/2` up to that directory's 60,000 ms call limit before it fails, and
+  the next try comes a second later, so a try runs about every 61 s while the directory
+  is held. Neither the start's caller nor the reap is answered, nor the reservation freed, until
   that replay returns (and the shared directory starts or stops no other Unit
   meanwhile). Making a Unit's start cancellable needs a change of `runtime/dynamic-units`
   (or `runtime/durable-unit`), outside this Piece.
