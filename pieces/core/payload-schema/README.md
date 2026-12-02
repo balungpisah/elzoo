@@ -69,7 +69,9 @@ agrees`) checks it against JSV on generated schemas.
 
 `Elzoo.PayloadSchema.Untrusted.build(schema)` returns `{:ok, checked}`,
 `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
-below hits its heap or time budget. `checked` is opaque and caller-owned, as for
+below hits its work, heap or backstop budget. Both `build/2` and
+`check/3` of this module take one option, `backstop_ms` (default 30,000, at
+least 1,000 and at most 600,000); any other value raises `ArgumentError`. `checked` is opaque and caller-owned, as for
 `build/2`. Before JSV sees the schema, `build/1` refuses:
 
 - anything that is not a non-struct map whose keys are UTF-8 strings and whose
@@ -111,10 +113,12 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
 - a `$id` that JSV would not register as written: an absolute `$id` that is
   not already in its parsed and reserialised form (for example
   `HTTPS://example.invalid/v`, which JSV registers raw but resolves through
-  `https://...`), and a relative `$id` with no enclosing base or under a base
-  without an authority (`urn:`, `tag:`, `mailto:`; JSV refuses that merge). A
-  relative `$id` under a base with an authority (`https://...`, `file://...`)
-  is resolved with `URI.merge/2`;
+  `https://...`), and a relative `$id` below the root with no enclosing base,
+  under a relative root `$id`, or under a base without an authority (`urn:`,
+  `tag:`, `mailto:`; JSV refuses that merge). A relative `$id` under a base
+  with an authority (`https://...`, `file://...`) is resolved with
+  `URI.merge/2`. A relative root `$id` (for example `CreateIssueInput`, as
+  tool schemas use) is accepted as an opaque key, as JSV builds it;
 - two subschemas that register the same resource URI with different content;
   a second subschema with an already registered URI is accepted only when it
   is equal to the first (a bundler can inline one `$id` definition twice; JSV
@@ -170,20 +174,31 @@ other literal data has no effect on validation (`default` and `examples` are
 annotations, unknown keywords are ignored).
 
 The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run in
-a fresh worker started with `spawn_monitor` (never linked), with
-`:max_heap_size` **4,194,304 words** (shared binaries included, `kill: true`,
-no error log) and a **1,000 ms** wall-clock limit after which the caller kills
-it. The worker also arms its own kill timer for the same limit
-(`:timer.kill_after/2`), so a caller that dies during a call does not leave it
-running past the budget. The caller receives only the result, flushes the monitor and leaves no
-process or message behind. A worker killed by either limit is
-`{:error, :budget_exceeded}` from `build/1` and `check/2`; an exception inside
+a fresh worker started with `spawn_monitor` (never linked). The worker is
+bounded by the work it does, not by how busy the node is:
+
+- **Work:** the caller samples the worker's reduction count every 5 ms while it
+  waits, and kills it past **20,000,000 reductions** (JSV builds the 87,653-byte
+  OpenAI responses schema in about 1,000,000; the 30-level `allOf` fan-out
+  reaches the bound in about a second of its own CPU time). A saturated node
+  slows the worker but does not change its reduction count, so an ordinary
+  schema is not refused because the node is busy.
+- **Memory:** `:max_heap_size` **4,194,304 words** (shared binaries included,
+  `kill: true`, no error log).
+- **Wall clock, as a backstop only:** `backstop_ms` (default **30,000 ms**,
+  1,000..600,000) for a worker that is starved or blocked without doing work.
+  The worker arms its own `:timer.kill_after/2` for the same backstop.
+- **Caller death:** a small guard process monitors the caller and the worker
+  and kills the worker as soon as the caller dies; it ends with the worker.
+
+The caller receives only the result, flushes the monitor and leaves no process
+or message behind. A worker killed by any of these bounds is
+`{:error, :budget_exceeded}` from `build/2` and `check/3`; an exception inside
 JSV is `:invalid_schema` or a mismatch, not an overrun. The heap budget counts
 the worker's own copy of the schema, so a schema well under the byte bound can
 still be `:budget_exceeded` (about 1.6 MB of small nested objects is, in the
-tests).
-`Elzoo.PayloadSchema.Untrusted.limits/0` returns the fixed budgets; they are
-not options. No logs or telemetry are emitted.
+tests). `Elzoo.PayloadSchema.Untrusted.limits/0` returns the bounds and the
+default backstop. No logs or telemetry are emitted.
 
 The reference scan and the cycle search are linear in the schema size: the
 search visits each subschema at most once (a depth-first search that marks
@@ -191,10 +206,25 @@ finished nodes), so the 30-level `allOf` fan-out is scanned in linear time and
 only its validation is exponential. The cycle rule is syntactic: it removes every schema on which JSV 0.28.1 or a
 validator that follows references eagerly can recurse without consuming the
 value. An acyclic schema can still be expensive (for example nested `allOf`
-pairs that double the work at each level); the budget stops it. The budget
-bounds one call's worker heap and wall time, not the scheduler time other
-processes lose while the worker runs, nor the copy of the schema and value
-into the worker.
+pairs that double the work at each level); the work bound stops it. The bounds
+cover one call's worker reductions, heap and (as a backstop) wall time, not
+the scheduler time other processes lose while the worker runs, nor the copy
+of the schema and value into the worker.
+
+**Refusal classes.** Each refusal belongs to one rule above, and the tests
+name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
+data, or too deep), `:size`, `:dialect`, `:refs` (reserved, anchor or
+dynamic keys; a nested `$schema`; keys inside `const` or `enum` data; a `$id`
+value that is not a string without `#`; a `$ref` that is not a local,
+unambiguous JSON Pointer), `:ids` (an `$id` that JSV would not register as
+written, a relative `$id` without a base, a conflicting duplicate), `:targets`
+(an unresolved pointer or a name-map target), `:cycle`, and `:budget`. The
+differential test asserts that every schema the checker refuses while JSV
+builds the original falls into one of these classes. Known over-refusals of
+this kind are rare: for example an `$id` with an explicit default port
+(`https://example.invalid:443/v`, which JSV accepts but registers in another
+spelling) and a pointer with a percent-encoded `~` (`%7E`) that is not an
+escape.
 
 ## Reuse, trust and limits
 
@@ -286,9 +316,10 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   same options; the Piece's tests pass on it. A consumer moves its lock to jsv
   0.28.1 with this revision. No code or API change.
 - ELZ-470 (#1113): new additive operation `Elzoo.PayloadSchema.Untrusted`
-  (`build/1`, `check/2`, `limits/0`): bounded checking of schemas the caller
-  does not own, with the reference, dialect, size, depth and in-place cycle
-  rules and the worker budget above. `build/2` and `check/3` are unchanged;
+  (`build/1,2`, `check/2,3`, `limits/0`; the optional argument is
+  `backstop_ms`): bounded checking of schemas the caller does not own, under
+  the governing rule, the refusal rules and the work, heap and backstop bounds
+  above. `build/2` and `check/3` are unchanged;
   nothing changes for an existing caller, so there is nothing to move. A
   consumer that takes this revision copies the new file
   `lib/elzoo/payload_schema/untrusted.ex` with it.

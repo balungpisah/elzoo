@@ -451,6 +451,25 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       assert {:error, :invalid_schema} = build(schema), inspect(schema)
     end
 
+    # A relative root $id is an opaque key (tool schemas use names such as
+    # `CreateIssueInput`), as JSV 0.28.1 builds it; a relative $id below it
+    # has no base and is refused, an absolute one below it is fine.
+    named = %{
+      "$id" => "CreateIssueInput",
+      "$defs" => %{"t" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{"title" => %{"$ref" => "#/$defs/t"}}
+    }
+
+    assert :ok = check(named, %{"title" => "x"})
+    assert {:error, :schema_mismatch} = check(named, %{"title" => 1})
+
+    assert {:error, :invalid_schema} =
+             build(put_in(named, ["properties", "body"], %{"$id" => "v", "type" => "string"}))
+
+    assert {:ok, _} =
+             build(put_in(named, ["properties", "body"], %{"$id" => "https://example.invalid/b"}))
+
     for base <- ["https://example.invalid/root/", "file:///schemas/"] do
       schema = %{"$id" => base, "properties" => %{"p" => Map.put(integer, "$id", "v")}}
       assert :ok = check(schema, %{"p" => 1}), base
@@ -553,7 +572,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:error, :invalid_schema} = build(nest.(max_depth + 1))
   end
 
-  test "exponential in-place fan-out is stopped by the time budget, not the caller" do
+  test "exponential in-place fan-out is stopped by the work budget, not the caller" do
     levels = 30
 
     defs =
@@ -563,15 +582,16 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       end
 
     assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
-    %{time_ms: time_ms} = Untrusted.limits()
+    %{backstop_ms: backstop} = Untrusted.limits()
     processes = Process.list() |> length()
 
     logs =
       capture_log(fn ->
+        # Stopped by reductions long before the wall-clock backstop.
         assert {{:error, :budget_exceeded}, ms} =
-                 within(time_ms + 2_000, fn -> Untrusted.check(checked, %{}) end)
+                 within(backstop, fn -> Untrusted.check(checked, %{}) end)
 
-        assert ms >= time_ms and ms < time_ms + 1_000
+        assert ms < backstop / 3
       end)
 
     assert logs == ""
@@ -600,7 +620,6 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       end
 
     assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
-    %{time_ms: time_ms} = Untrusted.limits()
     caller = spawn(fn -> Untrusted.check(checked, %{}) end)
 
     # The caller monitors exactly one process: the worker.
@@ -617,22 +636,21 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     Process.sleep(200)
     Process.exit(caller, :kill)
     refute Process.alive?(caller)
-    assert Process.alive?(worker)
-    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, time_ms
+    # The guard kills the worker as soon as the caller is gone.
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 1_000
   end
 
   test "the heap budget kills a worker that allocates too much and the caller survives" do
-    %{heap_words: heap_words, time_ms: time_ms} = Untrusted.limits()
+    %{heap_words: heap_words} = Untrusted.limits()
 
     logs =
       capture_log(fn ->
-        {result, ms} =
-          within(time_ms + 2_000, fn ->
+        {result, _ms} =
+          within(10_000, fn ->
             Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) |> length() end)
           end)
 
         assert result == :overrun
-        assert ms < time_ms
       end)
 
     assert logs == ""
@@ -642,21 +660,32 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   ## Differential: the checker against JSV 0.28.1 on the original schema.
 
-  # Fixed-seed generator of small schemas that combine `$id` (absolute,
-  # relative, differing only in spelling, duplicated equal and unequal), `$ref`
-  # (root, pointer, escaped, beside `$id`, into name maps), `definitions` and
-  # `$defs`, in draft-07 and 2020-12. The suite keeps a small count; set
-  # ELZOO_UNTRUSTED_DIFF_COUNT to run more locally.
+  # Fixed-seed generator of small schemas over draft-07 and 2020-12 that
+  # combine `$id` (absolute, relative, a relative root id, differing only in
+  # spelling, duplicated equal and unequal), `$ref` (root, pointer, escaped,
+  # array index, beside `$id`, into name maps), `definitions` and `$defs`, the
+  # in-place keywords (`allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`,
+  # `dependentSchemas`), the descending keywords (`properties`,
+  # `patternProperties`, `items`, `additionalProperties`, `contains`,
+  # `propertyNames`) and `const`/`enum` data. The suite keeps a small count;
+  # set ELZOO_UNTRUSTED_DIFF_COUNT to run more locally.
   @diff_seed {470, 1113, 2026}
   @ids [
     "https://example.invalid/v",
     "HTTPS://example.invalid/v",
+    "https://example.invalid:443/v",
     "v",
     "w",
     "https://example.invalid/root/v",
     "urn:x:v",
     "./v",
     "x/../v"
+  ]
+  @root_ids [
+    "https://example.invalid/root/",
+    "CreateIssueInput",
+    "urn:x:root",
+    "https://example.invalid/v"
   ]
   @names ["a", "b", "a/b", "a~1b", "x y", "properties", "const", "value"]
   @refs [
@@ -675,13 +704,22 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     "#/properties/q",
     "#/properties/p/definitions/value",
     "#/",
-    "#/$defs/const"
+    "#/$defs/const",
+    "#/allOf/0",
+    "#/anyOf/1",
+    "#/allOf/01",
+    "#/properties/p/items",
+    "#/$defs/a/not",
+    "#/enum/0"
   ]
+  @good_refs ["#/$defs/a", "#/definitions/a", "#/definitions/value", "#/$defs/value", "#/allOf/0"]
   @leaves [
     %{"type" => "integer"},
     %{"type" => "string"},
     %{"minimum" => 0},
     %{"type" => "object", "required" => ["p"]},
+    %{"const" => 1},
+    %{"enum" => ["s", 1]},
     true,
     %{}
   ]
@@ -696,7 +734,9 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     %{"p" => 1, "q" => "s"},
     %{"p" => %{"value" => 1}},
     %{"q" => -2},
-    [1]
+    [1],
+    [1, "s"],
+    %{"x1" => 1}
   ]
 
   defp pick(list), do: Enum.at(list, :rand.uniform(length(list)) - 1)
@@ -704,27 +744,25 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   defp gen_schema(0), do: pick(@leaves)
 
   defp gen_schema(depth) do
-    case :rand.uniform(14) do
-      n when n <= 6 ->
-        pick(@leaves)
+    sub = fn -> gen_schema(depth - 1) end
 
-      7 ->
-        %{"$ref" => pick(@refs)}
-
-      8 ->
-        %{"$ref" => pick(["#/$defs/a", "#/definitions/a", "#/definitions/value", "#/$defs/value"])}
-
-      9 ->
-        %{"$id" => pick(@ids), "$ref" => pick(@refs)}
-
-      10 ->
-        Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
-
-      11 ->
-        %{"allOf" => [gen_schema(depth - 1), gen_schema(depth - 1)]}
-
-      _ ->
-        gen_object(depth - 1)
+    case :rand.uniform(24) do
+      n when n <= 7 -> pick(@leaves)
+      8 -> %{"$ref" => pick(@refs)}
+      9 -> %{"$ref" => pick(@good_refs)}
+      10 -> %{"$id" => pick(@ids), "$ref" => pick(@refs)}
+      11 -> Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
+      12 -> %{"allOf" => [sub.(), sub.()]}
+      13 -> %{"anyOf" => [sub.(), sub.()]}
+      14 -> %{"oneOf" => [sub.(), sub.()]}
+      15 -> %{"not" => sub.()}
+      16 -> %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
+      17 -> %{"dependentSchemas" => %{"p" => sub.()}}
+      18 -> %{"type" => "array", "items" => sub.(), "contains" => sub.()}
+      19 -> %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
+      20 -> %{"patternProperties" => %{"^x" => sub.()}}
+      21 -> %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
+      _ -> gen_object(depth - 1)
     end
   end
 
@@ -742,16 +780,20 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
           into: %{},
           do: {name, gen_schema(depth)}
 
-    %{defs_key => defs, "type" => "object", "properties" => props}
+    object = %{defs_key => defs, "type" => "object", "properties" => props}
+
+    if :rand.uniform(4) == 1,
+      do: Map.put(object, "allOf", [gen_schema(max(depth - 1, 0)), gen_schema(0)]),
+      else: object
   end
 
   defp gen_root do
     root = gen_object(3)
 
     root =
-      case :rand.uniform(3) do
+      case :rand.uniform(4) do
         1 -> Map.put(root, "$id", pick(@ids))
-        2 -> Map.put(root, "$id", "https://example.invalid/root/")
+        2 -> Map.put(root, "$id", pick(@root_ids))
         _ -> root
       end
 
@@ -794,18 +836,22 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
-  test "differential: an accepted schema is one JSV builds, and every instance agrees" do
+  # The refusal classes the README names ("Untrusted schemas").
+  @named_classes [:shape, :json, :size, :dialect, :refs, :ids, :targets, :cycle, :budget]
+
+  test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
     count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
     :rand.seed(:exsss, @diff_seed)
 
     tally =
-      Enum.reduce(1..count, %{accepted: 0, refused: 0}, fn i, tally ->
+      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}}, fn i, tally ->
         schema = gen_root()
+        original = jsv_original(schema)
 
         case Untrusted.build(schema) do
           {:ok, checked} ->
             root =
-              case jsv_original(schema) do
+              case original do
                 {:ok, root} ->
                   root
 
@@ -824,12 +870,105 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             %{tally | accepted: tally.accepted + 1}
 
           {:error, _} ->
-            %{tally | refused: tally.refused + 1}
+            over =
+              case original do
+                {:ok, _} ->
+                  class = Untrusted.explain(schema)
+
+                  assert class in @named_classes,
+                         "case #{i}: refused as #{inspect(class)}, which no README rule names, while JSV builds it: #{inspect(schema)}"
+
+                  Map.update(tally.over, class, 1, &(&1 + 1))
+
+                :refused ->
+                  tally.over
+              end
+
+            %{tally | refused: tally.refused + 1, over: over}
         end
       end)
+
+    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
 
     # The generator must exercise both outcomes.
     assert tally.accepted > count / 10, inspect(tally)
     assert tally.refused > count / 10, inspect(tally)
+  end
+
+  ## Load independence: the work bound does not depend on how busy the node is.
+
+  defp saturate(fun) do
+    hogs =
+      for _ <- 1..(System.schedulers_online() * 4) do
+        spawn(fn -> Stream.repeatedly(fn -> :erlang.phash2(make_ref()) end) |> Stream.run() end)
+      end
+
+    try do
+      fun.()
+    after
+      Enum.each(hogs, &Process.exit(&1, :kill))
+    end
+  end
+
+  # A few hundred nested properties and references: an ordinary, larger schema.
+  defp ordinary_schema do
+    props =
+      Map.new(1..300, fn i ->
+        {"p#{i}",
+         %{
+           "type" => "object",
+           "properties" => %{"n" => %{"$ref" => "#/$defs/count"}, "s" => %{"type" => "string"}},
+           "required" => ["n"]
+         }}
+      end)
+
+    %{
+      "$defs" => %{"count" => %{"type" => "integer", "minimum" => 0}},
+      "type" => "object",
+      "properties" => props
+    }
+  end
+
+  test "an ordinary schema builds and checks while every scheduler is saturated" do
+    schema = ordinary_schema()
+    value = %{"p1" => %{"n" => 1, "s" => "x"}, "p300" => %{"n" => 2}}
+
+    {{built, checked_result}, ms} =
+      within(60_000, fn ->
+        saturate(fn ->
+          case Untrusted.build(schema) do
+            {:ok, checked} -> {:ok, Untrusted.check(checked, value)}
+            other -> {other, nil}
+          end
+        end)
+      end)
+
+    assert built == :ok, "build under saturation took #{ms} ms and returned #{inspect(built)}"
+    assert checked_result == :ok
+
+    # The exponential schema is still cut off by work under the same load.
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    {:ok, fan} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
+    %{backstop_ms: backstop} = Untrusted.limits()
+
+    assert {{:error, :budget_exceeded}, _} =
+             within(backstop + 5_000, fn -> saturate(fn -> Untrusted.check(fan, %{}) end) end)
+  end
+
+  test "the wall-clock backstop stops a worker that does no work, and is configurable" do
+    {result, ms} =
+      within(5_000, fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
+
+    assert result == :overrun
+    assert ms >= 900 and ms < 3_000
+    assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 10) end
+    assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 600_001) end
   end
 end

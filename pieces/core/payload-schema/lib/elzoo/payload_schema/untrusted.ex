@@ -4,21 +4,24 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   Bounded JSON Schema checking for schemas the caller does not own, such as a
   tool schema announced by a remote server. Not bound to a Port.
 
-  `build/1` refuses, before JSV sees the schema, anything that is not plain
-  JSON data, a compact encoding over 1,048,576 bytes, container depth over 64,
-  an unknown root `$schema` (2020-12 and draft-07 are known; the https spelling
-  of draft-07 is read as draft-07), an anchor or dynamic reference key anywhere, a
-  `$id` that is not a string without `#`, a `$ref` that is not a local JSON
-  Pointer resolving to a schema within its enclosing `$id` resource, and an
-  in-place reference cycle. Building and validation run in an unlinked worker
-  with a fixed heap and time budget, so no schema can make the caller loop or
-  allocate without bound.
+  Governing rule: every schema `build/2` accepts is validated as its canonical
+  copy (every `$id` removed, every `$ref` the canonical root pointer of the
+  target the scan resolved), which validates every value as JSV 0.28.1 does
+  against the original; where JSV would refuse the original, or its meaning is
+  ambiguous, `build/2` refuses. The refusal rules are listed in the Piece
+  README ("Untrusted schemas"). Building and validation run in an unlinked
+  worker bounded by its reductions and heap, with the wall clock only as a
+  backstop, so no schema can make the caller loop or allocate without bound,
+  and a busy node does not refuse an ordinary schema.
   """
 
   @max_bytes 1_048_576
   @max_depth 64
   @heap_words 4_194_304
-  @time_ms 1_000
+  @max_reductions 20_000_000
+  @backstop_ms 30_000
+  @backstop_range 1_000..600_000
+  @sample_ms 5
   @dialects [
     "https://json-schema.org/draft/2020-12/schema",
     "https://json-schema.org/draft/2020-12/schema#",
@@ -39,45 +42,76 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # keywords, so a property named `const` or `enum` is a schema like any other.
   @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
 
-  @doc "Fixed budgets: `%{max_bytes:, max_depth:, heap_words:, time_ms:}`."
+  @doc """
+  The budgets of one build or check: `%{max_bytes:, max_depth:, heap_words:,
+  max_reductions:, backstop_ms:}`. `backstop_ms` is the default wall-clock
+  backstop; the work itself is bounded by `max_reductions` and `heap_words`.
+  """
   def limits,
-    do: %{max_bytes: @max_bytes, max_depth: @max_depth, heap_words: @heap_words, time_ms: @time_ms}
+    do: %{
+      max_bytes: @max_bytes,
+      max_depth: @max_depth,
+      heap_words: @heap_words,
+      max_reductions: @max_reductions,
+      backstop_ms: @backstop_ms
+    }
 
   @doc """
   Compile an untrusted decoded schema object: `{:ok, checked}`,
   `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
-  hit its heap or time budget.
+  hit its reduction, heap or wall-clock budget. Option `backstop_ms`
+  (1,000..600,000, default 30,000) sets the wall-clock backstop.
   """
-  def build(schema) do
-    case run(fn -> compile(schema) end) do
+  def build(schema, opts \\ []) do
+    case run(fn -> compile(schema) end, opts) do
       {:ok, {:ok, root}} -> {:ok, {__MODULE__, root}}
       {:ok, _} -> {:error, :invalid_schema}
       :overrun -> {:error, :budget_exceeded}
     end
   end
 
-  @doc "Validate `value`: `:ok`, `{:error, :schema_mismatch}` or `{:error, :budget_exceeded}`."
-  def check({__MODULE__, root}, value) do
-    case run(fn -> validate(root, value) end) do
+  @doc """
+  Validate `value`: `:ok`, `{:error, :schema_mismatch}` or
+  `{:error, :budget_exceeded}`. Takes the same `backstop_ms` option.
+  """
+  def check(checked, value, opts \\ [])
+
+  def check({__MODULE__, root}, value, opts) do
+    case run(fn -> validate(root, value) end, opts) do
       {:ok, result} -> result
       :overrun -> {:error, :budget_exceeded}
     end
   end
 
-  def check(_, _), do: {:error, :schema_mismatch}
+  def check(_, _, _), do: {:error, :schema_mismatch}
 
   @doc false
-  # Runs `fun` in an unlinked worker with the fixed heap and time budget.
+  # Runs `fun` in an unlinked worker bounded by work done, not by load: the
+  # owner samples the worker's reductions every #{@sample_ms} ms and kills it
+  # past `max_reductions`; `:max_heap_size` kills it past `heap_words`. A
+  # wall-clock backstop (`backstop_ms`) is kept only for a worker that is
+  # starved or stuck. A guard process kills the worker if the owner dies, and
+  # the worker's own `:timer.kill_after/2` backstop covers a dead guard.
   # Returns `{:ok, result}` or `:overrun`; leaves no process or message behind.
-  # The worker bounds itself too (`:timer.kill_after/2`), so a caller that dies
-  # during the call does not leave it running past the budget.
-  def run(fun) when is_function(fun, 0) do
+  def run(fun, opts \\ []) when is_function(fun, 0) do
+    backstop = backstop(opts)
     caller = self()
     tag = make_ref()
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        {:ok, _} = :timer.kill_after(@time_ms, self())
+        {:ok, _} = :timer.kill_after(backstop, self())
+        worker = self()
+
+        spawn(fn ->
+          caller_ref = Process.monitor(caller)
+          worker_ref = Process.monitor(worker)
+
+          receive do
+            {:DOWN, ^caller_ref, :process, _, _} -> Process.exit(worker, :kill)
+            {:DOWN, ^worker_ref, :process, _, _} -> :ok
+          end
+        end)
 
         Process.flag(:max_heap_size, %{
           size: @heap_words,
@@ -89,6 +123,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         send(caller, {tag, fun.()})
       end)
 
+    deadline = System.monotonic_time(:millisecond) + backstop
+    await(pid, monitor, tag, deadline)
+  end
+
+  defp await(pid, monitor, tag, deadline) do
     receive do
       {^tag, result} ->
         Process.demonitor(monitor, [:flush])
@@ -97,33 +136,57 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       {:DOWN, ^monitor, :process, ^pid, _} ->
         :overrun
     after
-      @time_ms ->
-        Process.exit(pid, :kill)
+      @sample_ms ->
+        over_work =
+          case Process.info(pid, :reductions) do
+            {:reductions, n} -> n > @max_reductions
+            nil -> false
+          end
 
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+        if over_work or System.monotonic_time(:millisecond) >= deadline do
+          stop(pid, monitor, tag)
+        else
+          await(pid, monitor, tag, deadline)
         end
-
-        receive do
-          {^tag, _} -> :ok
-        after
-          0 -> :ok
-        end
-
-        :overrun
     end
   end
 
+  defp stop(pid, monitor, tag) do
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+    end
+
+    receive do
+      {^tag, _} -> :ok
+    after
+      0 -> :ok
+    end
+
+    :overrun
+  end
+
+  defp backstop(opts) do
+    case Keyword.get(opts, :backstop_ms, @backstop_ms) do
+      ms when is_integer(ms) and ms in @backstop_range -> ms
+      _ -> raise ArgumentError, "backstop_ms must be an integer in 1000..600000"
+    end
+  end
+
+  # Returns `{:ok, root}` or `{:error, class}`, the class naming the rule
+  # (README "Untrusted schemas") that refused the schema.
   defp compile(schema) do
-    with true <- is_map(schema) and not is_struct(schema),
-         :ok <- json(schema, 1),
-         {:ok, encoded} <- Jason.encode(schema),
-         true <- byte_size(encoded) <= @max_bytes,
-         {:ok, schema} <- dialect(schema),
-         {:ok, refs} <- refs(schema, [], {[], false, [], false}, {draft07?(schema), false}, []),
-         :ok <- unique_ids(schema),
-         {:ok, targets} <- resolve_all(schema, refs),
-         :ok <- acyclic(schema, targets) do
+    with {:shape, true} <- {:shape, is_map(schema) and not is_struct(schema)},
+         {:json, :ok} <- {:json, json(schema, 1)},
+         {:json, {:ok, encoded}} <- {:json, Jason.encode(schema)},
+         {:size, true} <- {:size, byte_size(encoded) <= @max_bytes},
+         {:dialect, {:ok, schema}} <- {:dialect, dialect(schema)},
+         {:refs, {:ok, refs}} <-
+           {:refs, refs(schema, [], {[], false, [], false}, {draft07?(schema), false}, [])},
+         {:ids, :ok} <- {:ids, unique_ids(schema)},
+         {:targets, {:ok, targets}} <- {:targets, resolve_all(schema, refs)},
+         {:cycle, :ok} <- {:cycle, acyclic(schema, targets)} do
       # JSV gets a copy in which every `$ref` is the canonical root pointer of
       # the target the scan resolved and no `$id` is left, so the validator
       # follows exactly the edges the cycle scan checked.
@@ -131,15 +194,28 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
       case JSV.build(jsv_schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
         {:ok, root} -> {:ok, root}
-        _ -> :error
+        _ -> {:error, :jsv_copy}
       end
     else
-      _ -> :error
+      {class, _} -> {:error, class}
     end
   rescue
-    _ -> :error
+    _ -> {:error, :exception}
   catch
-    _, _ -> :error
+    _, _ -> {:error, :exception}
+  end
+
+  @doc false
+  # The refusal class of `build/1` for tests: `:accepted`, `:budget` or one of
+  # `:shape`, `:json`, `:size`, `:dialect`, `:refs`, `:ids`, `:targets`,
+  # `:cycle` (the README's refusal rules), or `:jsv_copy` / `:exception`,
+  # which no schema should reach.
+  def explain(schema, opts \\ []) do
+    case run(fn -> compile(schema) end, opts) do
+      {:ok, {:ok, _}} -> :accepted
+      {:ok, {:error, class}} -> class
+      :overrun -> :budget
+    end
   end
 
   defp dialect(%{"$schema" => d} = schema) when d in @draft07_https,
@@ -280,7 +356,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # when that base is absolute, otherwise kept under the enclosing raw chain.
   # Runs after `refs/5`, so every `$id` is a string without `#`.
   defp unique_ids(schema) do
-    case ids(schema, nil, false, %{draft07: draft07?(schema), seen: %{}}) do
+    case ids(schema, :root, false, %{draft07: draft07?(schema), seen: %{}}) do
       {:ok, _} -> :ok
       :error -> :error
     end
@@ -302,6 +378,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
             {:ok, _different} -> {:error, state}
             :error -> {uri, %{state | seen: Map.put(state.seen, uri, map)}}
           end
+
+        _ when base == :root ->
+          {nil, state}
 
         _ ->
           {base, state}
@@ -334,9 +413,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   defp ids(_, _, _, state), do: {:ok, state}
 
-  # A relative `$id` needs an enclosing base with an authority (`https://...`,
-  # `file://...`), as JSV 0.28.1 requires: it refuses the merge under no base
-  # or under a base such as `urn:` or `tag:`. An absolute `$id` must already be
+  # A relative root `$id` (for example `CreateIssueInput`) is an opaque key, as
+  # JSV 0.28.1 builds it. A relative `$id` below the root needs an enclosing
+  # base with an authority (`https://...`, `file://...`), as JSV requires: it
+  # refuses the merge under no base, under a relative root `$id`, or under a
+  # base such as `urn:` or `tag:`. An absolute `$id` must already be
   # in the form JSV registers it in (parsed and reserialised: scheme
   # lowercased); JSV 0.28.1 registers some other spellings raw and resolves
   # through the normalised one, so another spelling (`HTTPS://...`) is
@@ -344,6 +425,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp resolve_id(base, id) do
     cond do
       URI.parse(id).scheme != nil -> if URI.to_string(URI.parse(id)) == id, do: id, else: :error
+      base == :root -> {:relative_root, id}
       is_binary(base) and URI.parse(base).host != nil -> URI.to_string(URI.merge(base, id))
       true -> :error
     end
