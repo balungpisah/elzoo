@@ -94,7 +94,8 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
       submit!(env, t, r)
       Task.await(held, 60_000)
       rows = fn -> "#{name}: #{inspect(Harness.jobs(env))}" end
-      assert %{state: :indexed} = settled(env, t, r, [:indexed, :failed]), rows.()
+      status = settled(env, t, r, [:indexed, :failed])
+      assert match?(%{state: :indexed}, status), "#{rows.()} status: #{inspect(status)}"
       assert stored(env, t, "doc-1") == [1], rows.()
       assert Harness.staged(env, t) == 0, rows.()
       # the rescued job ran again (attempt 2)
