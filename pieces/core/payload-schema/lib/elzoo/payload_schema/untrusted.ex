@@ -120,7 +120,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
          {:ok, encoded} <- Jason.encode(schema),
          true <- byte_size(encoded) <= @max_bytes,
          {:ok, schema} <- dialect(schema),
-         {:ok, refs} <- refs(schema, [], {[], []}, {draft07?(schema), false}, []),
+         {:ok, refs} <- refs(schema, [], {[], false, [], false}, {draft07?(schema), false}, []),
          :ok <- unique_ids(schema),
          {:ok, targets} <- resolve_all(schema, refs),
          :ok <- acyclic(schema, targets) do
@@ -197,19 +197,33 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # or `enum` data (JSV gets a rewritten copy, which must not change literals).
   # `mode` is `{draft07, names}`: `names` is true for the value of a name-map
   # keyword (`@name_maps`), whose keys are names rather than keywords.
-  defp refs(%{} = map, path, {base, _} = bases, {draft07, names}, acc) do
+  # `bases` is `{resource, resource has $id, enclosing, enclosing has $id}`.
+  defp refs(%{} = map, path, {base, base_id, _, _} = bases, {draft07, names}, acc) do
     inner =
       case Map.fetch(map, "$id") do
-        {:ok, id} when is_binary(id) -> if String.contains?(id, "#"), do: :error, else: {path, base}
-        {:ok, _} -> :error
-        :error -> bases
+        {:ok, id} when is_binary(id) ->
+          if String.contains?(id, "#"), do: :error, else: {path, true, base, base_id}
+
+        {:ok, _} ->
+          :error
+
+        :error ->
+          bases
       end
 
+    # Draft-07 in JSV 0.28.1: a `$ref` beside a nested `$id` resolves against
+    # the enclosing resource when that resource has a `$id` of its own, and
+    # against the sibling `$id` otherwise.
     ref_base =
       case inner do
-        {^path, outer} when draft07 and path != [] and is_map_key(map, "$ref") -> outer
-        {own, _} -> own
-        :error -> :error
+        {^path, true, outer, true} when draft07 and path != [] and is_map_key(map, "$ref") ->
+          outer
+
+        {own, _, _, _} ->
+          own
+
+        :error ->
+          :error
       end
 
     if inner == :error do
@@ -266,64 +280,75 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # when that base is absolute, otherwise kept under the enclosing raw chain.
   # Runs after `refs/5`, so every `$id` is a string without `#`.
   defp unique_ids(schema) do
-    case ids(schema, nil, false, %{}) do
+    case ids(schema, nil, false, %{draft07: draft07?(schema), seen: %{}}) do
       {:ok, _} -> :ok
       :error -> :error
     end
   end
 
-  defp ids(%{} = map, base, names, seen) do
-    {base, seen} =
+  # `state` is `%{draft07: boolean, seen: %{uri => subschema}}`. In draft-07
+  # an equal copy with a sibling `$ref` is refused too: JSV keeps one cached
+  # copy, whose `$ref` resolves against only one of the enclosing resources.
+  defp ids(%{} = map, base, names, state) do
+    {base, state} =
       case map do
         %{"$id" => id} when not names ->
           uri = resolve_id(base, id)
 
-          case Map.fetch(seen, uri) do
-            {:ok, ^map} -> {uri, seen}
-            {:ok, _different} -> {:error, seen}
-            :error -> {uri, Map.put(seen, uri, map)}
+          case uri != :error and Map.fetch(state.seen, uri) do
+            false -> {:error, state}
+            {:ok, ^map} when state.draft07 and is_map_key(map, "$ref") -> {:error, state}
+            {:ok, ^map} -> {uri, state}
+            {:ok, _different} -> {:error, state}
+            :error -> {uri, %{state | seen: Map.put(state.seen, uri, map)}}
           end
 
         _ ->
-          {base, seen}
+          {base, state}
       end
 
     if base == :error do
       :error
     else
-      Enum.reduce_while(map, {:ok, seen}, fn
+      Enum.reduce_while(map, {:ok, state}, fn
         {key, _}, acc when key in ["const", "enum"] and not names ->
           {:cont, acc}
 
-        {key, value}, {:ok, seen} ->
-          case ids(value, base, not names and key in @name_maps, seen) do
-            {:ok, seen} -> {:cont, {:ok, seen}}
+        {key, value}, {:ok, state} ->
+          case ids(value, base, not names and key in @name_maps, state) do
+            {:ok, state} -> {:cont, {:ok, state}}
             :error -> {:halt, :error}
           end
       end)
     end
   end
 
-  defp ids(list, base, _names, seen) when is_list(list) do
-    Enum.reduce_while(list, {:ok, seen}, fn value, {:ok, seen} ->
-      case ids(value, base, false, seen) do
-        {:ok, seen} -> {:cont, {:ok, seen}}
+  defp ids(list, base, _names, state) when is_list(list) do
+    Enum.reduce_while(list, {:ok, state}, fn value, {:ok, state} ->
+      case ids(value, base, false, state) do
+        {:ok, state} -> {:cont, {:ok, state}}
         :error -> {:halt, :error}
       end
     end)
   end
 
-  defp ids(_, _, _, seen), do: {:ok, seen}
+  defp ids(_, _, _, state), do: {:ok, state}
 
+  # A relative `$id` needs an enclosing base with an authority (`https://...`,
+  # `file://...`), as JSV 0.28.1 requires: it refuses the merge under no base
+  # or under a base such as `urn:` or `tag:`. An absolute `$id` must already be
+  # in the form JSV registers it in (parsed and reserialised: scheme
+  # lowercased); JSV 0.28.1 registers some other spellings raw and resolves
+  # through the normalised one, so another spelling (`HTTPS://...`) is
+  # ambiguous and refused.
   defp resolve_id(base, id) do
     cond do
-      is_binary(base) and URI.parse(base).scheme != nil -> URI.to_string(URI.merge(base, id))
-      URI.parse(id).scheme != nil -> id
-      is_binary(base) -> base <> " " <> id
-      true -> id
+      URI.parse(id).scheme != nil -> if URI.to_string(URI.parse(id)) == id, do: id, else: :error
+      is_binary(base) and URI.parse(base).host != nil -> URI.to_string(URI.merge(base, id))
+      true -> :error
     end
   rescue
-    _ -> {base, id}
+    _ -> :error
   end
 
   # Literal data with no key that the rewritten copy would change.
@@ -336,19 +361,25 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp literal?(_), do: true
 
   # RFC 6901 pointer in its URI fragment form (section 6): percent-decode the
-  # fragment, split on `/`, then `~1` -> `/` and `~0` -> `~`. A `~` not
-  # followed by `0` or `1` is refused, and so is `#/` (the member named "",
-  # which JSV 0.28.1 reads as the root). JSV never parses these strings: it
-  # gets the canonical pointer of the resolved target (`canonical/3`).
+  # fragment, split on `/`, then `~1` -> `/` and `~0` -> `~`. JSV 0.28.1 splits
+  # first and percent-decodes last, so a pointer that the two orders read
+  # differently (a percent-encoded `~` or `/`) is ambiguous and refused, as are
+  # a `~` not followed by `0` or `1` and `#/` (the member named "", which JSV
+  # reads as the root). JSV never parses these strings: it gets the canonical
+  # pointer of the resolved target (`canonical/4`).
   defp pointer(""), do: {:ok, []}
   defp pointer("/"), do: :error
 
   defp pointer("/" <> rest) do
     decoded = URI.decode(rest)
     segments = String.split(decoded, "/")
+    unescape = &(&1 |> String.replace("~1", "/") |> String.replace("~0", "~"))
+    rfc = Enum.map(segments, unescape)
+    jsv = rest |> String.split("/") |> Enum.map(&(&1 |> unescape.() |> URI.decode()))
 
-    if String.valid?(decoded) and not Enum.any?(segments, &Regex.match?(~r/~(?![01])/, &1)) do
-      {:ok, Enum.map(segments, &(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))}
+    if String.valid?(decoded) and rfc == jsv and
+         not Enum.any?(segments, &Regex.match?(~r/~(?![01])/, &1)) do
+      {:ok, rfc}
     else
       :error
     end

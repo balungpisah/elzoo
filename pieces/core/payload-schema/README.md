@@ -58,6 +58,15 @@ server, a tool schema copied from one into a model request, or a model
 output's requested schema. It is not bound to a Port and does not change
 `build/2` or `check/3`.
 
+**Governing rule.** Every schema the checker accepts is validated as its
+canonical copy (below), and that copy validates every value as JSV 0.28.1
+validates it against the original schema. Where JSV would refuse the
+original, or where the original's meaning is ambiguous (two readings of a
+reference, of a resource URI or of a scope), the checker refuses. The rules
+below are the cases of this rule; a seeded differential test
+(`differential: an accepted schema is one JSV builds, and every instance
+agrees`) checks it against JSV on generated schemas.
+
 `Elzoo.PayloadSchema.Untrusted.build(schema)` returns `{:ok, checked}`,
 `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
 below hits its heap or time budget. `checked` is opaque and caller-owned, as for
@@ -86,9 +95,12 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `#` (a draft-07 plain-name anchor); and a `$ref` key whose value is not `#`
   or `#/` followed by a JSON Pointer in its URI fragment form (RFC 6901
   section 6: percent-decode the fragment, split on `/`, then `~1` is `/` and
-  `~0` is `~`; array indices are canonical decimals). `#/` alone (the member
-  named "", which JSV 0.28.1 reads as the root) and a `~` not followed by `0`
-  or `1` are refused. Since a property's value is a schema, not a string, a
+  `~0` is `~`; array indices are canonical decimals). JSV 0.28.1 splits first
+  and percent-decodes last, so a pointer that the two orders read differently
+  (a percent-encoded `~` or `/`, such as `#/$defs/a%7E1b`) is ambiguous and
+  refused; `#/$defs/x%20y` and `#/$defs/a~1b` read the same both ways and are
+  fine. `#/` alone (the member named "", which JSV reads as the root) and a
+  `~` not followed by `0` or `1` are refused. Since a property's value is a schema, not a string, a
   property named `$id` or `$ref` is refused by these rules;
 - a `$ref`, `$id` or `$schema` key anywhere inside the value of a `const` or
   `enum` keyword. Only the keyword counts: a property, pattern property or
@@ -96,14 +108,21 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
   draft-07 `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
-- two subschemas that register the same resource URI with different content:
-  each `$id` is resolved against its enclosing resource (`URI.merge/2` when
-  that base is absolute, otherwise kept under the enclosing `$id` chain), and
-  a second subschema with an already registered URI is refused unless it is
-  equal to the first (a bundler can inline one `$id` definition twice; JSV
-  0.28.1 accepts equal content and refuses different content). The same
-  relative `$id` under two different resources resolves to two URIs and is
-  fine. The walk can refuse an unusual schema that JSV accepts: it counts
+- a `$id` that JSV would not register as written: an absolute `$id` that is
+  not already in its parsed and reserialised form (for example
+  `HTTPS://example.invalid/v`, which JSV registers raw but resolves through
+  `https://...`), and a relative `$id` with no enclosing base or under a base
+  without an authority (`urn:`, `tag:`, `mailto:`; JSV refuses that merge). A
+  relative `$id` under a base with an authority (`https://...`, `file://...`)
+  is resolved with `URI.merge/2`;
+- two subschemas that register the same resource URI with different content;
+  a second subschema with an already registered URI is accepted only when it
+  is equal to the first (a bundler can inline one `$id` definition twice; JSV
+  0.28.1 accepts equal content and refuses different content). In draft-07 an
+  equal copy that has a sibling `$ref` is refused as well: JSV keeps one
+  cached copy, whose `$ref` resolves against only one of the enclosing
+  resources. The same relative `$id` under two different resources resolves
+  to two URIs and is fine. The walk can refuse an unusual schema that JSV accepts: it counts
   every `$id` outside `const` and `enum` data, literal data such as `examples`
   included, and below an absolute base `URI.merge/2` normalises dot segments,
   so `x/../b` and `b` are one URI to the walk while JSV keeps them apart;
@@ -117,8 +136,10 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `default` or `examples`) whose pointer does not resolve to a map or boolean
   in its resource: a subschema with a `$id` starts a new resource, and a `#...`
   reference below it resolves against that subschema. In draft-07, a `$ref`
-  beside a nested `$id` resolves against the enclosing resource instead, as
-  JSV 0.28.1 reads draft-07 (`JSV.Vocabulary.V7.Core`). No document is
+  beside a nested `$id` resolves against the enclosing resource instead when
+  that resource has a `$id` of its own, and against the sibling `$id`
+  otherwise, as JSV 0.28.1 reads draft-07 (`JSV.Vocabulary.V7.Core`, which
+  uses the parent namespace only when it is a URI). No document is
   fetched; a reference by the `$id` URI itself is not local and is refused
   above;
 - an **in-place reference cycle**: a cycle in the graph whose edges go from a

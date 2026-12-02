@@ -204,29 +204,43 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   end
 
   test "the validator follows the target the scan resolved, for escaped pointers" do
-    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. JSV 0.28.1
-    # alone would percent-decode last and read `a%7E1b` as `a~1b`.
+    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. Where JSV
+    # 0.28.1's order (split, ~1, ~0, then percent-decode) reads the same
+    # segments, the validator follows that target.
     defs = %{"a/b" => %{"type" => "integer"}, "a~1b" => %{"type" => "string"}}
 
     for {ref, good, bad} <- [
-          {"#/$defs/a%7E1b", 1, "s"},
           {"#/$defs/a~1b", 1, "s"},
-          {"#/$defs/a~01b", "s", 1},
-          {"#/$defs/a%7E01b", "s", 1}
+          {"#/$defs/a~01b", "s", 1}
         ] do
       schema = %{"$defs" => defs, "allOf" => [%{"$ref" => ref}]}
       assert :ok = check(schema, good), ref
       assert {:error, :schema_mismatch} = check(schema, bad), ref
     end
 
-    # A cycle through the RFC target is found, though JSV's own reading of the
-    # same string would have led to the acyclic `a~1b`.
+    spaced = %{
+      "$defs" => %{"x y" => %{"type" => "integer"}},
+      "allOf" => [%{"$ref" => "#/$defs/x%20y"}]
+    }
+
+    assert :ok = check(spaced, 1)
+    assert {:error, :schema_mismatch} = check(spaced, "s")
+
+    # A percent-encoded `~` or `/` is read differently by the two orders
+    # (`a%7E1b` is `a/b` in RFC 6901 and `a~1b` in JSV): ambiguous, refused,
+    # with both definitions present.
+    for ref <- ["#/$defs/a%7E1b", "#/$defs/a%7E01b", "#/$defs/a%2Fb"] do
+      assert {:error, :invalid_schema} = build(%{"$defs" => defs, "allOf" => [%{"$ref" => ref}]}),
+             ref
+    end
+
+    # A cycle through an escaped target is found.
     cyclic = %{
       "$defs" => %{
-        "a/b" => %{"allOf" => [%{"$ref" => "#/$defs/a%7E1b"}]},
+        "a/b" => %{"allOf" => [%{"$ref" => "#/$defs/a~1b"}]},
         "a~1b" => %{"type" => "string"}
       },
-      "$ref" => "#/$defs/a%7E1b"
+      "$ref" => "#/$defs/a~1b"
     }
 
     assert {:error, :invalid_schema} = build(cyclic)
@@ -262,6 +276,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     # Reading p's $ref against p itself would reach the acyclic child `loop`.
     cyclic = %{
       "$schema" => d07,
+      "$id" => "https://example.invalid/root",
       "definitions" => %{"loop" => %{"$ref" => "#/properties/p"}},
       "properties" => %{
         "p" => %{
@@ -274,6 +289,12 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(cyclic) end)
     assert ms < 500
+
+    # Without a root $id, JSV resolves that $ref against the sibling $id: the
+    # child's own string `loop`, no cycle.
+    sibling = Map.delete(cyclic, "$id")
+    assert :ok = check(sibling, %{"p" => "s"})
+    assert {:error, :schema_mismatch} = check(sibling, %{"p" => 1})
   end
 
   test "a nested $schema and a $ref or $id inside const or enum data are refused" do
@@ -404,6 +425,65 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert :ok = check(distinct, %{"x" => %{"p" => 1}, "y" => %{"p" => "s"}})
     assert {:error, :schema_mismatch} = check(distinct, %{"x" => %{"p" => "s"}})
+  end
+
+  test "an $id is refused where JSV would refuse it or register another spelling" do
+    integer = %{"type" => "integer"}
+
+    for schema <- [
+          # A relative $id with no base, or under a base without an authority.
+          %{"properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          %{"$id" => "urn:x:root", "properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          %{"$id" => "tag:x,2020:a/", "properties" => %{"p" => Map.put(integer, "$id", "v")}},
+          # Another spelling of an absolute URI, alone or as a hidden duplicate.
+          %{
+            "$id" => "HTTPS://example.invalid/v",
+            "$ref" => "#/properties/q",
+            "properties" => %{"q" => true}
+          },
+          %{
+            "properties" => %{
+              "a" => %{"$id" => "HTTPS://example.invalid/value", "type" => "integer"},
+              "b" => %{"$id" => "https://example.invalid/value", "type" => "string"}
+            }
+          }
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+    end
+
+    for base <- ["https://example.invalid/root/", "file:///schemas/"] do
+      schema = %{"$id" => base, "properties" => %{"p" => Map.put(integer, "$id", "v")}}
+      assert :ok = check(schema, %{"p" => 1}), base
+    end
+  end
+
+  test "draft-07: equal duplicate $id copies with a sibling $ref are refused" do
+    d07 = "http://json-schema.org/draft-07/schema#"
+    shared = %{"$id" => "https://example.invalid/shared", "$ref" => "#/definitions/value"}
+
+    resource = fn id, type ->
+      %{
+        "$id" => id,
+        "definitions" => %{"value" => %{"type" => type}},
+        "properties" => %{"value" => shared}
+      }
+    end
+
+    bundle = %{
+      "$schema" => d07,
+      "type" => "object",
+      "properties" => %{
+        "r1" => resource.("https://example.invalid/r1", "integer"),
+        "r2" => resource.("https://example.invalid/r2", "string")
+      }
+    }
+
+    assert {:error, :invalid_schema} = build(bundle)
+
+    # Equal copies without a sibling $ref stay acceptable.
+    plain = %{"$id" => "https://example.invalid/shared", "type" => "integer"}
+    ok = %{"$schema" => d07, "properties" => %{"a" => plain, "b" => plain}}
+    assert :ok = check(ok, %{"a" => 1, "b" => 2})
   end
 
   test "absent, 2020-12 and draft-07 dialects build; others are refused" do
@@ -558,5 +638,198 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert logs == ""
     assert {:ok, 3} = Untrusted.run(fn -> 1 + 2 end)
     refute_received _
+  end
+
+  ## Differential: the checker against JSV 0.28.1 on the original schema.
+
+  # Fixed-seed generator of small schemas that combine `$id` (absolute,
+  # relative, differing only in spelling, duplicated equal and unequal), `$ref`
+  # (root, pointer, escaped, beside `$id`, into name maps), `definitions` and
+  # `$defs`, in draft-07 and 2020-12. The suite keeps a small count; set
+  # ELZOO_UNTRUSTED_DIFF_COUNT to run more locally.
+  @diff_seed {470, 1113, 2026}
+  @ids [
+    "https://example.invalid/v",
+    "HTTPS://example.invalid/v",
+    "v",
+    "w",
+    "https://example.invalid/root/v",
+    "urn:x:v",
+    "./v",
+    "x/../v"
+  ]
+  @names ["a", "b", "a/b", "a~1b", "x y", "properties", "const", "value"]
+  @refs [
+    "#",
+    "#/$defs/a",
+    "#/definitions/a",
+    "#/$defs/a~1b",
+    "#/$defs/a%7E1b",
+    "#/$defs/a~01b",
+    "#/$defs/x%20y",
+    "#/definitions/value",
+    "#/$defs/value",
+    "#/properties",
+    "#/$defs",
+    "#/properties/p",
+    "#/properties/q",
+    "#/properties/p/definitions/value",
+    "#/",
+    "#/$defs/const"
+  ]
+  @leaves [
+    %{"type" => "integer"},
+    %{"type" => "string"},
+    %{"minimum" => 0},
+    %{"type" => "object", "required" => ["p"]},
+    true,
+    %{}
+  ]
+  @instances [
+    1,
+    -1,
+    "s",
+    nil,
+    %{},
+    %{"p" => 1},
+    %{"p" => "s"},
+    %{"p" => 1, "q" => "s"},
+    %{"p" => %{"value" => 1}},
+    %{"q" => -2},
+    [1]
+  ]
+
+  defp pick(list), do: Enum.at(list, :rand.uniform(length(list)) - 1)
+
+  defp gen_schema(0), do: pick(@leaves)
+
+  defp gen_schema(depth) do
+    case :rand.uniform(14) do
+      n when n <= 6 ->
+        pick(@leaves)
+
+      7 ->
+        %{"$ref" => pick(@refs)}
+
+      8 ->
+        %{"$ref" => pick(["#/$defs/a", "#/definitions/a", "#/definitions/value", "#/$defs/value"])}
+
+      9 ->
+        %{"$id" => pick(@ids), "$ref" => pick(@refs)}
+
+      10 ->
+        Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
+
+      11 ->
+        %{"allOf" => [gen_schema(depth - 1), gen_schema(depth - 1)]}
+
+      _ ->
+        gen_object(depth - 1)
+    end
+  end
+
+  defp gen_object(depth) do
+    defs_key = pick(["$defs", "definitions"])
+
+    # Usually define `a` and `value`, so that the common references resolve.
+    defs =
+      for name <- ["a", "value" | Enum.take_random(@names, :rand.uniform(2))],
+          into: %{},
+          do: {name, gen_schema(max(depth - 1, 0))}
+
+    props =
+      for name <- Enum.take_random(["p", "q"], :rand.uniform(2)),
+          into: %{},
+          do: {name, gen_schema(depth)}
+
+    %{defs_key => defs, "type" => "object", "properties" => props}
+  end
+
+  defp gen_root do
+    root = gen_object(3)
+
+    root =
+      case :rand.uniform(3) do
+        1 -> Map.put(root, "$id", pick(@ids))
+        2 -> Map.put(root, "$id", "https://example.invalid/root/")
+        _ -> root
+      end
+
+    root =
+      if :rand.uniform(4) == 1,
+        do:
+          Map.put(
+            root,
+            "$ref",
+            pick(["#/$defs/a", "#/definitions/value", "#/properties/p" | @refs])
+          ),
+        else: root
+
+    # Duplicate an existing subschema (equal copy) under another property, sometimes.
+    root =
+      case {:rand.uniform(3), root["properties"]} do
+        {1, %{"p" => p}} -> put_in(root, ["properties", "q"], p)
+        _ -> root
+      end
+
+    if :rand.uniform(2) == 1,
+      do: Map.put(root, "$schema", "http://json-schema.org/draft-07/schema#"),
+      else: root
+  end
+
+  # JSV on the original schema, bounded by the same worker budget.
+  defp jsv_original(schema) do
+    opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+
+    case Untrusted.run(fn -> JSV.build(schema, opts) end) do
+      {:ok, {:ok, root}} -> {:ok, root}
+      _ -> :refused
+    end
+  end
+
+  defp jsv_valid?(root, value) do
+    case Untrusted.run(fn -> match?({:ok, _}, JSV.validate(value, root, cast: false)) end) do
+      {:ok, result} -> result
+      :overrun -> :overrun
+    end
+  end
+
+  test "differential: an accepted schema is one JSV builds, and every instance agrees" do
+    count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
+    :rand.seed(:exsss, @diff_seed)
+
+    tally =
+      Enum.reduce(1..count, %{accepted: 0, refused: 0}, fn i, tally ->
+        schema = gen_root()
+
+        case Untrusted.build(schema) do
+          {:ok, checked} ->
+            root =
+              case jsv_original(schema) do
+                {:ok, root} ->
+                  root
+
+                :refused ->
+                  flunk("case #{i}: accepted, but JSV refuses the original: #{inspect(schema)}")
+              end
+
+            for value <- @instances do
+              ours = Untrusted.check(checked, value) == :ok
+              theirs = jsv_valid?(root, value)
+
+              assert ours == theirs,
+                     "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
+            end
+
+            %{tally | accepted: tally.accepted + 1}
+
+          {:error, _} ->
+            %{tally | refused: tally.refused + 1}
+        end
+      end)
+
+    # The generator must exercise both outcomes.
+    assert tally.accepted > count / 10, inspect(tally)
+    assert tally.refused > count / 10, inspect(tally)
   end
 end
