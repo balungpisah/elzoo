@@ -113,7 +113,7 @@ defmodule Elzoo.ObjectStore do
   code is `NoSuchKey` is `committed` with the fields of the 204 row; any other 404 keeps its `:s3`
   row (`NoSuchBucket` is `refused{no_such_bucket}`, no code or another code `unknown{unexpected}`).
   The code is the first `<Code>…</Code>` in the kept part of the body whose value is 1 to 64
-  letters, digits or dots; the collector keeps only whole received chunks within the first
+  ASCII letters, digits or dots; the collector keeps only whole received chunks within the first
   64 KiB, so a code at or near that boundary can be missed; when no such code is read, the 404
   gets the existing row `unknown{unexpected}`. The Piece trusts the provider's error document as
   it trusts its status codes; a misleading error body can give a wrong row. One request.

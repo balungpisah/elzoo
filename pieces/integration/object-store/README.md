@@ -71,7 +71,7 @@ Req's AWS SigV4 with an HMAC key; set `endpoint` to the provider's XML API endpo
 | `put/4`, `if_absent: true` | `refused{invalid_request}`, origin `:local`, no connection: under SigV4 the provider has no create-only header (`If-None-Match: *` overwrites; `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers) |
 | `presign/3`, `method: :put` | `refused{invalid_request}`, origin `:local`, decided with the method and expiry check before the credential resolves: an object uploaded through such a URL would carry no `x-amz-meta-elzoo-sha256`. `method: :get` is unchanged |
 | `get/3`, `head/3` | `metadata.sha256` comes from `x-amz-meta-elzoo-sha256` with the same decode rule (absent: `nil`; not Base64 of 32 bytes: `unknown{integrity}`); `x-amz-checksum-sha256` is never read. A get still compares its body with `metadata.sha256` |
-| `delete/3` | a 404 whose error code is `NoSuchKey` (GCS's answer for a missing key, where S3 answers 204) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204. Any other 404 keeps its `:s3` row: `NoSuchBucket` is `refused{no_such_bucket}`, no code or another code is `unknown{unexpected}`. The error code is the first `<Code>…</Code>` in the kept part of the body whose value is 1 to 64 letters, digits or dots; the collector keeps only whole received chunks within the first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the 404 gets the existing row `unknown{unexpected}`. One request |
+| `delete/3` | a 404 whose error code is `NoSuchKey` (GCS's answer for a missing key, where S3 answers 204) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204. Any other 404 keeps its `:s3` row: `NoSuchBucket` is `refused{no_such_bucket}`, no code or another code is `unknown{unexpected}`. The error code is the first `<Code>…</Code>` in the kept part of the body whose value is 1 to 64 ASCII letters, digits or dots; the collector keeps only whole received chunks within the first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the 404 gets the existing row `unknown{unexpected}`. One request |
 
 A missing-key head (404 with no code, then the one bucket HEAD), `list/3`, `reconcile_put/4` (through
 head) and the Binding take the existing paths. These rows are decided in the request before
@@ -168,7 +168,7 @@ The `:gcs` dialect:
   bucket; otherwise a missing key is `refused{denied}`, not `absent`. This reaches
   `reconcile_put/4` and the delete Binding's poll.
 - Under `:gcs` the error code of a delete 404 is the first `<Code>…</Code>` in the kept part of
-  the body whose value is 1 to 64 letters, digits or dots. The collector keeps only whole received
+  the body whose value is 1 to 64 ASCII letters, digits or dots. The collector keeps only whole received
   chunks within the first 64 KiB, so a code at or near that boundary can be missed; when no such
   code is read, the 404 gets the existing row `unknown{unexpected}`. The Piece trusts the
   provider's error document as it trusts its status codes; a misleading error body can give a

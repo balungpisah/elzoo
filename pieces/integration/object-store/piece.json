@@ -29,7 +29,7 @@
     "Telemetry is planned (no event is emitted); no TLS certification, loopback or LAN endpoints only in the tested evidence; the :gcs rows are tested against a loopback stub (no CI job reaches GCS); other S3 implementations are an unverified assumption.",
     "The Binding seal is process-local: after a restart nothing completes a recovered attempt through this boundary; a recovered intent needs host reconciliation as delivery/effect-intent requires.",
     "Under :gcs the SHA-256 is client-written object metadata, not a provider checksum (the provider checks the MD5 on upload); an object written without it reads with sha256 nil; no create-only put, streamed put or presigned PUT.",
-    "Under :gcs the error code of a delete 404 is the first <Code>…</Code> in the kept part of the body whose value is 1 to 64 letters, digits or dots; the collector keeps only whole received chunks within the first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the 404 gets the existing row unknown{unexpected}. The Piece trusts the provider's error document as it trusts its status codes; a misleading error body can give a wrong row."
+    "Under :gcs the error code of a delete 404 is the first <Code>…</Code> in the kept part of the body whose value is 1 to 64 ASCII letters, digits or dots; the collector keeps only whole received chunks within the first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the 404 gets the existing row unknown{unexpected}. The Piece trusts the provider's error document as it trusts its status codes; a misleading error body can give a wrong row."
   ],
   "files": [
     "examples/object_store.exs",

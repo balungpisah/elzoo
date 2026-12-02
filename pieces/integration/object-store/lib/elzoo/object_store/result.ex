@@ -21,7 +21,7 @@ defmodule Elzoo.ObjectStore.Result do
 
   No result carries the Config's `dialect`. The `:gcs` rows (a put verified by MD5; a delete 404
   whose code is `NoSuchKey`: the first `<Code>…</Code>` in the kept part of the body whose value
-  is 1 to 64 letters, digits or dots; the collector keeps only whole received chunks within the
+  is 1 to 64 ASCII letters, digits or dots; the collector keeps only whole received chunks within the
   first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the
   404 gets the existing row `unknown{unexpected}`) are decided in the request before
   `classify_error/4`, whose clauses keep their `:s3` meaning.
