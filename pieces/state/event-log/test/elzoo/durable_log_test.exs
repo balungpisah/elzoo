@@ -266,4 +266,26 @@ defmodule Elzoo.DurableLogTest do
                Log.replay([row(1), row(2)], head, fold())
     end
   end
+
+  # #1125: replay evaluated length(rows) once per row, so doubling the rows
+  # quadrupled the work. Process reductions count that work deterministically
+  # (length/1 bumps reductions in proportion to the list it walks).
+  test "#1125 replay work grows linearly with the number of rows" do
+    rows = fn n -> Enum.map(1..n, &row/1) end
+    small = rows.(4_000)
+    large = rows.(16_000)
+
+    work = fn rows ->
+      :erlang.garbage_collect()
+      {:reductions, before} = Process.info(self(), :reductions)
+      %{cursor: {n, false, []}} = Log.replay(rows, length(rows), fold())
+      {:reductions, done} = Process.info(self(), :reductions)
+      {n, done - before}
+    end
+
+    {4_000, small_work} = work.(small)
+    {16_000, large_work} = work.(large)
+    # Linear: about 4x for 4x the rows (sorting adds a log factor); quadratic: about 16x.
+    assert large_work < 7 * small_work, "#{large_work} reductions vs #{small_work}"
+  end
 end
