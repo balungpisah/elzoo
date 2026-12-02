@@ -254,7 +254,11 @@ record, so a stage whose PUT lands before the check and whose record lands after
 it leaves bytes that only that record names, and a stage whose record append
 never lands (a lost CAS, a rejection, an indeterminate append that did not
 commit) leaves bytes that no record names, which no operation of this revision
-finds; ELZ-491 closes both by appending the record before any byte is put.
+finds; and two concurrent stages of one version with equal bytes (for example
+a client retrying `put/5` concurrently with the same input) share one key, so
+the loser's PUT can put back bytes under a key that the winner's record names
+after `delete_all` reported `complete: true`, even when the Need below holds.
+ELZ-491 closes all three by appending the record before any byte is put.
 
 **Need of the host (late uploads).** `delete_all` decides "settled" from one
 clock reading per pass, taken before that pass's object deletes, and in its
@@ -272,7 +276,8 @@ request it has accepted, which is the host's own estimate, not a bound the
 store states. This Piece uses no presigned uploads. If the Need does not hold,
 `delete_all` can report `complete: true` while a PUT is still installed
 afterwards; it then promises only that every recorded version was `:deleted`
-and every recorded key absent at its final check. An S3 store answers a DELETE of an absent key with
+and every recorded key absent at its final check. On this revision the equal-bytes, same-version stages above can put bytes back
+even when the Need holds (ELZ-491 closes it). An S3 store answers a DELETE of an absent key with
 204, so its outcome is `:deleted` there as well (`:absent` appears only where
 the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid

@@ -1173,6 +1173,65 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
       if late == :after,
         do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
     end
+
+    # Probe C: three passes, v2 staged and committed after pass 1's append, v3 staged after
+    # pass 2's, and v1's late PUT during pass 3's erase; the readings are 2, 4 and 6.
+    for jump <- [6, 7] do
+      aid = id("art")
+      H.fake_fail_once(fake, :put, 500)
+
+      assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+               Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+      reads = make_ref()
+      appends = make_ref()
+
+      clock = fn ->
+        n = Process.get(reads, 0) + 1
+        Process.put(reads, n)
+        if n >= jump, do: created + fx.art.staging_ttl_ms, else: created
+      end
+
+      {m, _} = inner = fx.art.store
+
+      hook = fn stream, expected, records ->
+        if "artifact_deleted" in kinds(records) do
+          n = Process.get(appends, 0) + 1
+          Process.put(appends, n)
+          reply = m.append(inner, stream, expected, records, [])
+
+          case n do
+            1 -> assert {:ok, %{state: :committed}} = Artifact.put(fx.art, c, aid, H.input("v2"))
+            2 -> assert {:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v3"))
+            3 -> assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1")
+            _ -> :ok
+          end
+
+          {:reply, reply}
+        else
+          :pass
+        end
+      end
+
+      assert {:ok, result} =
+               Artifact.delete_all(hooked(%{fx.art | clock: clock}, hook), c, aid)
+
+      label = inspect({:probe_c, jump, result})
+
+      if jump == 6 do
+        assert result.complete, label
+        {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+        for r <- recs,
+            do:
+              assert(
+                %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key),
+                label
+              )
+      else
+        assert %{complete: false, unsettled: [1]} = result, label
+      end
+    end
   end
 
   @doc """
