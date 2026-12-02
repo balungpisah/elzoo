@@ -785,9 +785,13 @@ defmodule Elzoo.DeadLetterStoreTest do
         end
       end
 
-      for bad <- ["Bad", "x;drop", "", nil, :atom, String.duplicate("a", 64)] do
+      for bad <- ["Bad", "x;drop", "", nil, :atom, String.duplicate("a", 64)],
+          ddl <- [
+            &Elzoo.DeadLetterStore.Migration.install/1,
+            &Elzoo.DeadLetterStore.Migration.add_resolved_index/1
+          ] do
         assert_raise ArgumentError, "invalid dead letter store prefix or options", fn ->
-          Elzoo.DeadLetterStore.Migration.install(bad)
+          ddl.(bad)
         end
       end
     end
@@ -934,18 +938,31 @@ defmodule Elzoo.DeadLetterStoreTest do
       scan
     end
 
-    test "purge reads the calling tenant's resolved rows through the index", %{prefix: p} = ctx do
+    # The plan case: 5,000 resolved and 5,000 open rows of T1 and 5,000 resolved rows of T2,
+    # then limit 1,000, a cutoff below the limit and limit 1.
+    defp plan_case!(p, store) do
+      rows = length(Harness.truth(p))
       seed!(p, [{"T1", "resolved", 5_000}, {"T1", "open", 5_000}, {"T2", "resolved", 5_000}])
-      sql = purge_sql(ctx.store, %{before_ms: 4_000, limit: 1000})
+      sql = purge_sql(store, %{before_ms: 4_000, limit: 1000})
 
       for {before, limit} <- [{4_000, 1_000}, {50, 1_000}, {4_000, 1}] do
         scan = assert_resolved_index_plan(plan(sql, "T1", ["T1", before, limit]), limit)
-        assert scan["Actual Rows"] == min(limit, before - 1)
+
+        eligible =
+          Enum.count(Harness.truth(p), fn [t, _, _, state, _, _, at | _] ->
+            t == "T1" and state == "resolved" and at < before
+          end)
+
+        assert scan["Actual Rows"] == min(limit, eligible)
       end
 
       # Nothing was purged by the rolled-back plans.
-      assert length(Harness.truth(p)) == 15_000
+      assert length(Harness.truth(p)) == rows + 15_000
     end
+
+    test("purge reads the calling tenant's resolved rows through the index", ctx,
+      do: plan_case!(ctx.prefix, ctx.store)
+    )
 
     test "purge order is (resolved_at_ms, source bytes, message_id bytes)", %{store: s, prefix: p} do
       keys = [{"b", "a"}, {"B", "a"}, {"a", "b"}, {"a", "B"}, {"a", "_"}]
@@ -974,9 +991,13 @@ defmodule Elzoo.DeadLetterStoreTest do
         ])
 
       q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
-      for id <- ~w(x y z), do: {:ok, :applied} = put(s, "T1", "src", record(id), nil, 0)
-      {:ok, :applied} = resolve(s, "T1", "src", "x", :replayed, "op", 3)
-      {:ok, :applied} = put(s, "T2", "src", record("t2"), nil, 0)
+      # Open and resolved rows of two tenants before the build.
+      for t <- ["T1", "T2"],
+          id <- ~w(x y z),
+          do: {:ok, :applied} = put(s, t, "src", record(id), nil, 0)
+
+      for t <- ["T1", "T2"],
+          do: {:ok, :applied} = resolve(s, t, "src", "x", :replayed, "op", 3)
 
       :persistent_term.put({TestMigration, :prefix}, p)
       :ok = Ecto.Migrator.up(OwnerRepo, 2, TestResolvedIndex, prefix: p, log: false)
@@ -988,9 +1009,8 @@ defmodule Elzoo.DeadLetterStoreTest do
                  ["#{p}.elzoo_dead_letters_resolved"]
                )
 
-      seed!(p, [{"T1", "resolved", 3_000}, {"T2", "resolved", 3_000}])
-      sql = purge_sql(s, %{before_ms: 2_000, limit: 100})
-      assert_resolved_index_plan(plan(sql, "T1", ["T1", 2_000, 100]), 100)
+      # The plan case holds on the rebuilt index.
+      plan_case!(p, s)
 
       # A second build fails: the index exists (no IF NOT EXISTS).
       assert_raise Postgrex.Error, ~r/already exists/, fn ->
