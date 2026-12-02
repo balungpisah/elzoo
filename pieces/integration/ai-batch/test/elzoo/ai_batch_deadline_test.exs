@@ -699,6 +699,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
     {_task, callback, guard} =
       run_under(sup, fn -> Elzoo.AiBatch.CancelAdapter.send_effect(req) end)
+
     :erlang.suspend_process(guard)
 
     spawn(fn ->
