@@ -1288,7 +1288,8 @@ defmodule Elzoo.RunApprovalReleaseTest do
     old =
       if Code.ensure_loaded?(old_module) do
         # Elzoo.Run is optional in a copied consumer, so the calls go through apply/3 to
-        # compile there without a warning. A library file must not do this.
+        # compile there without a warning. A library file must not do this;
+        # ELZ-469 refuses it in lib/.
         old_store =
           Elzoo.DurableLog.Postgres.store(c.repo,
             prefix: c.prefix,
