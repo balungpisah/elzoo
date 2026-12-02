@@ -319,6 +319,7 @@ defmodule Elzoo.RunEngine.TestHelper do
     {grant, overrides} = Keyword.pop(overrides, :grant, fn _prefix -> :ok end)
     protocol_version_set? = Keyword.has_key?(overrides, :protocol_version)
     {protocol_version, overrides} = Keyword.pop(overrides, :protocol_version, 1)
+    {max_concurrency, overrides} = Keyword.pop(overrides, :max_concurrency, 4)
     event_source_set? = Keyword.has_key?(overrides, :event_source)
     {event_source, overrides} = Keyword.pop(overrides, :event_source)
 
@@ -372,7 +373,8 @@ defmodule Elzoo.RunEngine.TestHelper do
 
     async =
       ExUnit.Callbacks.start_supervised!(
-        {Elzoo.AsyncWork, owner: name, task_supervisor: task_supervisor, max_concurrency: 4},
+        {Elzoo.AsyncWork,
+         owner: name, task_supervisor: task_supervisor, max_concurrency: max_concurrency},
         id: make_ref()
       )
 
