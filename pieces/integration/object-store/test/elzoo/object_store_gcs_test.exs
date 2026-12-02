@@ -289,7 +289,8 @@ defmodule Elzoo.ObjectStoreGcsTest do
       # Main's :s3 rows for these statuses: classify_error/4 is unchanged.
       {"500 carrying NoSuchKey", H.response(500, xml, error("NoSuchKey")),
        %{status: :unknown, reason: :server_error}},
-      {"202 with an empty body", H.response(202, []), unexpected}
+      {"202 with an empty body", H.response(202, []), unexpected},
+      {"202 carrying NoSuchKey", H.response(202, xml, error("NoSuchKey")), unexpected}
     ]
 
     # Every row runs; the rows that do not match are reported together.
@@ -305,10 +306,11 @@ defmodule Elzoo.ObjectStoreGcsTest do
         refute_received {:stub_request, ^ref, _}
         # The full result map: the row plus the operation, store, bucket and key of the call.
         want = Map.merge(%{operation: :delete, store: "stub", bucket: "stub-bucket", key: "k"}, row)
-        if r == want, do: [], else: [{name, r}]
+        # Strict equality: 0 and 0.0 differ.
+        if r === want, do: [], else: [{name, r}]
       end)
 
-    assert length(rows) == 9
+    assert length(rows) == 10
     assert mismatches == []
   end
 

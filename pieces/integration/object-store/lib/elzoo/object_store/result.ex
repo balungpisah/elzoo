@@ -20,10 +20,11 @@ defmodule Elzoo.ObjectStore.Result do
   `integrity`, `adapter_error`.
 
   No result carries the Config's `dialect`. The `:gcs` rows (a put verified by MD5; a delete 404
-  whose first literal `<Code>…</Code>` text in the kept part of the error body is `NoSuchKey`, the
-  collector keeping only whole received chunks within the first 64 KiB, so a code near that
-  boundary can be missed and then gives `unknown{unexpected}`, never `committed`) are decided in
-  the request before `classify_error/4`, whose clauses keep their `:s3` meaning.
+  whose code is `NoSuchKey`: the first `<Code>…</Code>` in the kept part of the body whose value
+  is 1 to 64 letters, digits or dots; the collector keeps only whole received chunks within the
+  first 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the
+  404 gets the existing row `unknown{unexpected}`) are decided in the request before
+  `classify_error/4`, whose clauses keep their `:s3` meaning.
   """
 
   @refusals ~w(denied no_such_bucket precondition_failed too_large invalid_key checksum_mismatch invalid_request credentials_unavailable)a
