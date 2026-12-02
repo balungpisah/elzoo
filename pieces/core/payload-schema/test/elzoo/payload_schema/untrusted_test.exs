@@ -16,6 +16,24 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
+  # The caller of `Untrusted.run/2` monitors two processes: the worker, which
+  # monitors nothing, and the guard, which monitors the caller and the worker.
+  defp worker_of(caller) do
+    Enum.find_value(1..400, fn _ ->
+      with {:monitors, [_, _] = monitors} <- Process.info(caller, :monitors),
+           [worker] <-
+             for(
+               {:process, pid} <- monitors,
+               Process.info(pid, :monitors) == {:monitors, []},
+               do: pid
+             ) do
+        worker
+      else
+        _ -> Process.sleep(1) && nil
+      end
+    end)
+  end
+
   defp build(schema), do: within(3_000, fn -> Untrusted.build(schema) end) |> elem(0)
 
   defp check(schema, value) do
@@ -598,19 +616,19 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
     %{backstop_ms: backstop} = Untrusted.limits()
-    processes = Process.list() |> length()
 
     logs =
       capture_log(fn ->
-        # Stopped by reductions long before the wall-clock backstop.
-        assert {{:error, :budget_exceeded}, ms} =
-                 within(backstop, fn -> Untrusted.check(checked, %{}) end)
+        # Stopped by reductions long before the wall-clock backstop, and no
+        # process the check started is left.
+        {micros, result} =
+          :timer.tc(fn -> nothing_left(fn -> Untrusted.check(checked, %{}) end) end)
 
-        assert ms < backstop / 3
+        assert result == {:error, :budget_exceeded}
+        assert div(micros, 1_000) < backstop / 3
       end)
 
     assert logs == ""
-    assert Process.list() |> length() <= processes
   end
 
   test "a build that exceeds the heap budget is budget_exceeded, not invalid_schema" do
@@ -637,22 +655,90 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
     caller = spawn(fn -> Untrusted.check(checked, %{}) end)
 
-    # The caller monitors exactly one process: the worker.
-    worker =
-      Enum.find_value(1..100, fn _ ->
-        case Process.info(caller, :monitors) do
-          {:monitors, [{:process, pid}]} -> pid
-          _ -> Process.sleep(5) && nil
-        end
-      end)
+    worker = worker_of(caller)
 
     assert is_pid(worker)
+    {:monitors, monitors} = Process.info(caller, :monitors)
+    [guard] = for {:process, pid} <- monitors, pid != worker, do: pid
     worker_ref = Process.monitor(worker)
+    guard_ref = Process.monitor(guard)
     Process.sleep(200)
     Process.exit(caller, :kill)
     refute Process.alive?(caller)
-    # The guard kills the worker as soon as the caller is gone.
+    # The guard kills the worker as soon as the caller is gone, and ends with it.
     assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 1_000
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 1_000
+  end
+
+  # Runs `fun` and asserts that every process the calling process spawned
+  # during it has ended when it returns. The spawns are traced (`:procs`) to a
+  # collector process, so other processes of the node starting or ending do
+  # not count.
+  defp nothing_left(fun) do
+    test = self()
+
+    collector =
+      spawn(fn ->
+        collect = fn collect, acc ->
+          receive do
+            {:trace, ^test, :spawn, pid, _} -> collect.(collect, [pid | acc])
+            {:report, to} -> send(to, {:spawned, acc})
+            _ -> collect.(collect, acc)
+          end
+        end
+
+        collect.(collect, [])
+      end)
+
+    1 = :erlang.trace(self(), true, [:procs, {:tracer, collector}])
+
+    result =
+      try do
+        fun.()
+      after
+        :erlang.trace(self(), false, [:procs])
+      end
+
+    delivered = :erlang.trace_delivered(self())
+    assert_receive {:trace_delivered, _, ^delivered}
+    send(collector, {:report, self()})
+    assert_receive {:spawned, spawned}
+    Process.exit(collector, :kill)
+    assert spawned != [], "the call spawned no process to check"
+    for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(pid)} is still running")
+    result
+  end
+
+  test "run/2 returns only after its worker and guard have ended, on every path" do
+    %{max_reductions: max} = Untrusted.limits()
+
+    burn = fn ->
+      Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+      |> Enum.find(fn {:reductions, n} -> n > max * 2 end)
+    end
+
+    capture_log(fn ->
+      # The worker answers.
+      assert {:ok, 3} = nothing_left(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+      # Overrun: the caller's sample sees the work bound passed.
+      assert :overrun = nothing_left(fn -> Untrusted.run(burn) end)
+      # Overrun: the wall-clock backstop.
+      assert :overrun =
+               nothing_left(fn ->
+                 Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000)
+               end)
+
+      # Overrun: the heap cap.
+      %{heap_words: heap_words} = Untrusted.limits()
+
+      assert :overrun =
+               nothing_left(fn -> Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) end) end)
+
+      # The worker crashes before it answers.
+      assert :overrun = nothing_left(fn -> Untrusted.run(fn -> exit(:boom) end) end)
+    end)
+
+    refute_received _
   end
 
   test "the heap budget kills a worker that allocates too much and the caller survives" do
@@ -669,7 +755,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       end)
 
     assert logs == ""
-    assert {:ok, 3} = Untrusted.run(fn -> 1 + 2 end)
+    # Neither the worker nor the guard is left when run/2 returns.
+    assert {:ok, 3} = nothing_left(fn -> Untrusted.run(fn -> 1 + 2 end) end)
     refute_received _
   end
 
@@ -847,11 +934,22 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       else: root
   end
 
-  # JSV on the original schema, bounded by the same worker budget.
-  defp jsv_original(schema) do
-    opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+  @jsv_opts [resolver: [], formats: false, atoms: false, warnings: :silence]
 
-    case Untrusted.run(fn -> JSV.build(schema, opts) end) do
+  # JSV on the original schema, bounded by the same worker budget. A raise of
+  # the validator on the original (for example a merge onto a relative base)
+  # counts as the validator refusing that schema, and as nothing else: in the
+  # comparison below a refusal of a schema the checker accepts fails the test.
+  defp jsv_original(schema, builder) do
+    build = fn ->
+      try do
+        builder.(schema, @jsv_opts)
+      rescue
+        _ -> :raised
+      end
+    end
+
+    case Untrusted.run(build) do
       {:ok, {:ok, root}} -> {:ok, root}
       _ -> :refused
     end
@@ -867,53 +965,58 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   # The refusal classes the README names ("Untrusted schemas").
   @named_classes [:shape, :json, :size, :dialect, :refs, :ids, :targets, :cycle, :budget]
 
+  # One differential case: fails the test on any disagreement, else returns
+  # the updated tally.
+  defp diff_case(i, schema, tally, builder \\ &JSV.build/2) do
+    original = jsv_original(schema, builder)
+
+    case Untrusted.build(schema) do
+      {:ok, checked} ->
+        root =
+          case original do
+            {:ok, root} ->
+              root
+
+            :refused ->
+              flunk("case #{i}: accepted, but JSV refuses the original: #{inspect(schema)}")
+          end
+
+        for value <- @instances do
+          ours = Untrusted.check(checked, value) == :ok
+          theirs = jsv_valid?(root, value)
+
+          assert ours == theirs,
+                 "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
+        end
+
+        %{tally | accepted: tally.accepted + 1}
+
+      {:error, _} ->
+        over =
+          case original do
+            {:ok, _} ->
+              class = Untrusted.explain(schema)
+
+              assert class in @named_classes,
+                     "case #{i}: refused as #{inspect(class)}, which no README rule names, while JSV builds it: #{inspect(schema)}"
+
+              Map.update(tally.over, class, 1, &(&1 + 1))
+
+            :refused ->
+              tally.over
+          end
+
+        %{tally | refused: tally.refused + 1, over: over}
+    end
+  end
+
   test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
     count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
     :rand.seed(:exsss, @diff_seed)
 
     tally =
       Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}}, fn i, tally ->
-        schema = gen_root()
-        original = jsv_original(schema)
-
-        case Untrusted.build(schema) do
-          {:ok, checked} ->
-            root =
-              case original do
-                {:ok, root} ->
-                  root
-
-                :refused ->
-                  flunk("case #{i}: accepted, but JSV refuses the original: #{inspect(schema)}")
-              end
-
-            for value <- @instances do
-              ours = Untrusted.check(checked, value) == :ok
-              theirs = jsv_valid?(root, value)
-
-              assert ours == theirs,
-                     "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
-            end
-
-            %{tally | accepted: tally.accepted + 1}
-
-          {:error, _} ->
-            over =
-              case original do
-                {:ok, _} ->
-                  class = Untrusted.explain(schema)
-
-                  assert class in @named_classes,
-                         "case #{i}: refused as #{inspect(class)}, which no README rule names, while JSV builds it: #{inspect(schema)}"
-
-                  Map.update(tally.over, class, 1, &(&1 + 1))
-
-                :refused ->
-                  tally.over
-              end
-
-            %{tally | refused: tally.refused + 1, over: over}
-        end
+        diff_case(i, gen_root(), tally)
       end)
 
     if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
@@ -921,6 +1024,22 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     # The generator must exercise both outcomes.
     assert tally.accepted > count / 10, inspect(tally)
     assert tally.refused > count / 10, inspect(tally)
+  end
+
+  test "differential: a validator raise is a refusal of that schema and cannot hide a disagreement" do
+    empty = %{accepted: 0, refused: 0, over: %{}}
+    raising = fn _schema, _opts -> raise ArgumentError, "validator raised" end
+
+    # The checker accepts this schema; a raise of the validator on it is a
+    # disagreement and fails the comparison.
+    assert_raise ExUnit.AssertionError, ~r/accepted, but JSV refuses the original/, fn ->
+      diff_case(1, %{"type" => "object"}, empty, raising)
+    end
+
+    # On a schema the checker refuses too, the raise is the validator refusing
+    # it: no over-refusal is counted.
+    assert %{refused: 1, over: over} = diff_case(2, %{"$ref" => "#"}, empty, raising)
+    assert over == %{}
   end
 
   ## Load independence: the work bound does not depend on how busy the node is.
@@ -1007,13 +1126,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     # finishes, so no sample can see the work: the worker's own check must.
     caller = spawn(fn -> send(test, {:result, Untrusted.run(burn.(max + 1_000_000))}) end)
 
-    worker =
-      Enum.find_value(1..200, fn _ ->
-        case Process.info(caller, :monitors) do
-          {:monitors, [{:process, pid}]} -> pid
-          _ -> Process.sleep(1) && nil
-        end
-      end)
+    worker = worker_of(caller)
 
     :erlang.suspend_process(caller)
     ref = Process.monitor(worker)
@@ -1062,13 +1175,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     test = self()
     caller = spawn(fn -> send(test, {:result, Untrusted.run(fn -> Process.sleep(60_000) end)}) end)
 
-    worker =
-      Enum.find_value(1..200, fn _ ->
-        case Process.info(caller, :monitors) do
-          {:monitors, [{:process, pid}]} -> pid
-          _ -> Process.sleep(5) && nil
-        end
-      end)
+    worker = worker_of(caller)
 
     Process.sleep(1_500)
     assert Process.alive?(worker)

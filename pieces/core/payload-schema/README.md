@@ -192,8 +192,10 @@ bounded by the work it does, not by how busy the node is:
 - **Wall clock, as a backstop only:** `backstop_ms` (default **30,000 ms**,
   1,000..600,000) for a worker that is starved or blocked without doing work.
   The worker arms its own `:timer.kill_after/2` for the same backstop.
-- **Caller death:** a small guard process monitors the caller and the worker
-  and kills the worker as soon as the caller dies; it ends with the worker.
+- **Caller death:** a small guard process, started and monitored by the
+  caller, monitors the caller and the worker and kills the worker as soon as
+  the caller dies; it ends with the worker, and the caller returns only after
+  both the worker and the guard are gone.
 
 The caller receives only the result, flushes the monitor and leaves no process
 or message behind. A worker killed by any of these bounds is

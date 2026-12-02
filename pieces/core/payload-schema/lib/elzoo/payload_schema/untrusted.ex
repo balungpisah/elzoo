@@ -100,18 +100,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        {:ok, _} = :timer.kill_after(backstop, self())
-        worker = self()
-
-        spawn(fn ->
-          caller_ref = Process.monitor(caller)
-          worker_ref = Process.monitor(worker)
-
-          receive do
-            {:DOWN, ^caller_ref, :process, _, _} -> Process.exit(worker, :kill)
-            {:DOWN, ^worker_ref, :process, _, _} -> :ok
-          end
-        end)
+        {:ok, timer} = :timer.kill_after(backstop, self())
 
         Process.flag(:max_heap_size, %{
           size: @heap_words,
@@ -125,20 +114,45 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         # The same work bound, checked by the worker itself before it answers,
         # so work that crosses the bound between two samples is still an overrun.
         case Process.info(self(), :reductions) do
-          {:reductions, n} when n > @max_reductions -> exit(:budget_exceeded)
-          _ -> send(caller, {tag, result})
+          {:reductions, n} when n > @max_reductions ->
+            exit(:budget_exceeded)
+
+          _ ->
+            {:ok, :cancel} = :timer.cancel(timer)
+            send(caller, {tag, result})
+        end
+      end)
+
+    # The guard kills the worker if the caller dies, and ends with the worker.
+    {guard, guard_monitor} =
+      spawn_monitor(fn ->
+        caller_ref = Process.monitor(caller)
+        worker_ref = Process.monitor(pid)
+
+        receive do
+          {:DOWN, ^caller_ref, :process, _, _} -> Process.exit(pid, :kill)
+          {:DOWN, ^worker_ref, :process, _, _} -> :ok
         end
       end)
 
     deadline = System.monotonic_time(:millisecond) + backstop
-    await(pid, monitor, tag, deadline)
+    outcome = await(pid, monitor, tag, deadline)
+
+    # Return only when neither the worker nor the guard is left.
+    receive do
+      {:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok
+    end
+
+    outcome
   end
 
+  # Returns once the worker is gone (its monitor message consumed).
   defp await(pid, monitor, tag, deadline) do
     receive do
       {^tag, result} ->
-        Process.demonitor(monitor, [:flush])
-        {:ok, result}
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _} -> {:ok, result}
+        end
 
       {:DOWN, ^monitor, :process, ^pid, _} ->
         :overrun
