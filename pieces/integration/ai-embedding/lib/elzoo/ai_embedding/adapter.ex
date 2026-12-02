@@ -137,7 +137,7 @@ defmodule Elzoo.AiEmbedding.Adapter do
     ref = make_ref()
     callers = [owner | Process.get(:"$callers", [])]
     run = fn -> provider.call(wire, call_opts) end
-    {guard, monitor} = spawn_monitor(fn -> guard(owner, ref, callers, run) end)
+    {guard, monitor} = start_guard(fn -> guard(owner, ref, callers, run) end)
     deadline = System.monotonic_time(:millisecond) + total_ms
 
     receive do
@@ -158,6 +158,33 @@ defmodule Elzoo.AiEmbedding.Adapter do
           0 -> :overrun
         end
     end
+  end
+
+  # The guard is started under the Task.Supervisor that owns the send task
+  # (the head of its `$ancestors`, as for a task of `Task.Supervisor.async_nolink/3`),
+  # as a temporary child, so that stopping that supervisor (by `Supervisor.stop/1`
+  # or because its parent was killed) waits for the guard, and the guard ends
+  # only after the call process ended: the call never outlives the supervisor
+  # that owns the send. The send task is still neither linked to the guard nor
+  # changed. When the head of `$ancestors` is not a live `Task.Supervisor` (read
+  # from its `$initial_call` without calling it), or `start_child` is refused or
+  # exits, the guard is started with `spawn_monitor/1` instead; no error of that
+  # attempt reaches the send.
+  defp start_guard(fun) do
+    with [sup | _] when is_pid(sup) <- Process.get(:"$ancestors"),
+         true <- task_supervisor?(sup),
+         {:ok, guard} <- Task.Supervisor.start_child(sup, fun, restart: :temporary) do
+      {guard, Process.monitor(guard)}
+    else
+      _ -> spawn_monitor(fun)
+    end
+  catch
+    _, _ -> spawn_monitor(fun)
+  end
+
+  defp task_supervisor?(pid) do
+    :erlang.process_info(pid, {:dictionary, :"$initial_call"}) ==
+      {{:dictionary, :"$initial_call"}, {:supervisor, Task.Supervisor, 1}}
   end
 
   defp await_down(monitor) do
@@ -201,6 +228,13 @@ defmodule Elzoo.AiEmbedding.Adapter do
 
       {:DOWN, ^owner_monitor, :process, _, _} ->
         stop(call)
+
+      # Under a Task.Supervisor the guard is its linked child: a shutdown of
+      # the supervisor arrives as a message (the guard traps exits); the call
+      # process is killed and has ended before the guard ends with that reason.
+      {:EXIT, _supervisor, reason} ->
+        stop(call)
+        exit(reason)
     end
   end
 

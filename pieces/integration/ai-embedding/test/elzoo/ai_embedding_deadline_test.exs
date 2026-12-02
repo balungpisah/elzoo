@@ -469,4 +469,166 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       0 -> :ok
     end
   end
+
+  # A call that reports :entered and blocks until :go; for the supervisor tests.
+  defp blocking(test) do
+    config(fn req ->
+      send(test, {:entered, self()})
+
+      receive do
+        :go -> answer(req)
+      end
+    end)
+  end
+
+  # Starts send_effect/1 as a task of `sup`, as the EffectIntent owner does, and
+  # returns {send task, call process, guard}.
+  defp send_under(sup, c, others \\ []) do
+    test = self()
+    task = Task.Supervisor.async_nolink(sup, fn -> send(test, {:sent, send_effect(c)}) end)
+    assert_receive {:entered, call}, 5_000
+    # The guard is the one process the send task monitors.
+    {:monitors, [{:process, guard}]} = Process.info(task.pid, :monitors)
+    _ = others
+    {task.pid, call, guard}
+  end
+
+  test "D11 invariant: when the Task.Supervisor that owns the send has stopped (Supervisor.stop), the call process is dead; the stop waits for a delayed guard",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    {_send, call, guard} = send_under(sup, blocking(test))
+
+    # Delay the guard's cleanup: suspended, it cannot handle the shutdown.
+    :erlang.suspend_process(guard)
+
+    stopper =
+      spawn(fn ->
+        Process.unlink(sup)
+        :ok = Supervisor.stop(sup)
+        send(test, {:stopped, Process.alive?(call)})
+      end)
+
+    _ = stopper
+    # The stop waits for the guard, which waits for the call.
+    refute_receive {:stopped, _}, 300
+    assert Process.alive?(call)
+    :erlang.resume_process(guard)
+    assert_receive {:stopped, false}, 5_000
+    refute Process.alive?(call)
+    drain()
+  end
+
+  test "D12 invariant: when the Task.Supervisor that owns the send stops because its parent was killed, the call process is dead by the supervisor's :DOWN",
+       _ctx do
+    test = self()
+
+    parent =
+      spawn(fn ->
+        {:ok, sup} = Task.Supervisor.start_link()
+        send(test, {:sup, sup})
+
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    assert_receive {:sup, sup}, 5_000
+    {_send, call, guard} = send_under(sup, blocking(test))
+    :erlang.suspend_process(guard)
+    sup_ref = Process.monitor(sup)
+    Process.exit(parent, :kill)
+    refute_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 300
+    assert Process.alive?(call)
+    :erlang.resume_process(guard)
+    assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 5_000
+    refute Process.alive?(call)
+    drain()
+  end
+
+  test "D13 the guard as a child: a normal call leaves no child behind; a killed guard is a crash of this send only and takes no sibling or the supervisor down",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    sibling = Task.Supervisor.async_nolink(sup, fn -> Process.sleep(:infinity) end)
+
+    # A normal call: the result returns and only the sibling stays a child.
+    {send_task, call, guard} = send_under(sup, blocking(test), [sibling.pid])
+    send(call, :go)
+    assert_receive {:sent, envelope}, 5_000
+    assert is_map(envelope)
+    ref = Process.monitor(send_task)
+    assert_receive {:DOWN, ^ref, :process, ^send_task, _}, 5_000
+    refute Process.alive?(guard)
+    assert Task.Supervisor.children(sup) == [sibling.pid]
+
+    # During a call the guard is a child of the supervisor that owns the send.
+    {_send, call, guard} = send_under(sup, blocking(test), [sibling.pid])
+    assert guard in Task.Supervisor.children(sup)
+    send(call, :go)
+    assert_receive {:sent, _}, 5_000
+    Process.sleep(50)
+    assert Task.Supervisor.children(sup) == [sibling.pid]
+
+    # A guard killed during the call: the send gets adapter_error; the
+    # supervisor and the sibling live on and no child is left from the send.
+    {send_task, call, guard} = send_under(sup, blocking(test), [sibling.pid])
+    call_ref = Process.monitor(call)
+    Process.exit(guard, :kill)
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+    assert_receive {:DOWN, ^call_ref, :process, ^call, _}, 5_000
+    ref = Process.monitor(send_task)
+    assert_receive {:DOWN, ^ref, :process, ^send_task, _}, 5_000
+    assert Process.alive?(sup) and Process.alive?(sibling.pid)
+    assert Task.Supervisor.children(sup) == [sibling.pid]
+    drain()
+  end
+
+  test "D14 fallback: when the head of $ancestors is not a live Task.Supervisor that accepts the child, the guard is started with spawn_monitor and the send completes",
+       _ctx do
+    test = self()
+
+    dead = spawn(fn -> :ok end)
+    ref = Process.monitor(dead)
+    assert_receive {:DOWN, ^ref, :process, ^dead, _}
+    {:ok, agent} = Agent.start_link(fn -> :ok end)
+    {:ok, dynamic} = DynamicSupervisor.start_link(strategy: :one_for_one)
+
+    # A Task.Supervisor that refuses the child: its only slot is the sender.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+
+    # A process that claims to be a Task.Supervisor and exits on the call.
+    fake =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+
+        receive do
+          _ -> exit(:boom)
+        end
+      end)
+
+    c = config(fn req -> answer(req) end)
+
+    run = fn ancestors ->
+      spawn(fn ->
+        Process.put(:"$ancestors", ancestors)
+        send(test, {:fallback, send_effect(c)})
+      end)
+    end
+
+    for ancestors <- [[dead], [agent], [dynamic], [fake], [:a_name], []] do
+      _ = run.(ancestors)
+      assert_receive {:fallback, envelope}, 5_000
+      assert is_map(envelope), inspect(ancestors)
+    end
+
+    # The full supervisor: the send runs as its only child, so start_child is
+    # refused ({:error, :max_children}) and the guard is started standalone.
+    task = Task.Supervisor.async_nolink(full, fn -> send_effect(c) end)
+    assert {:ok, envelope} = Task.yield(task, 5_000)
+    assert is_map(envelope)
+    assert Process.alive?(full) and Process.alive?(dynamic) and Process.alive?(agent)
+    assert DynamicSupervisor.which_children(dynamic) == []
+    flush_all()
+  end
 end

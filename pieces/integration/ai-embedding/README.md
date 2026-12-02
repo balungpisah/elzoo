@@ -52,9 +52,21 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    is made, so an exit signal sent to the send task during the call acts on it
    exactly as without the call, and no `:EXIT` message reaches it.
    The mechanism, exactly:
-   - The send task starts the guard with `spawn_monitor/1`: it monitors the
-     guard and is not linked to it. Its trap-exit flag is never read or
-     changed.
+   - Where the guard starts: when the head of the send task's `$ancestors` is
+     a live `Task.Supervisor` (its `$initial_call` is
+     `{:supervisor, Task.Supervisor, 1}`, read without calling it), as for a
+     task of `Task.Supervisor.async_nolink/3` like the EffectIntent owner's
+     send task, the guard is started there with
+     `Task.Supervisor.start_child/3` as a temporary child, and the send task
+     monitors it. Why: stopping that supervisor (by `Supervisor.stop/1`, or
+     because its parent was killed) then waits for the guard, and the guard
+     ends only after the call process ended, so the call never outlives the
+     supervisor that owns the send (for example `assembly/knowledge-ingest`'s
+     per-step supervisor). Otherwise (no such head, not alive, not a
+     `Task.Supervisor`, `start_child` refused or exiting) the guard is started
+     with `spawn_monitor/1`, and no error of the first attempt reaches the
+     send. Either way the send task is not linked to the guard, and its
+     trap-exit flag is never read or changed.
    - The guard traps exits, monitors the send task and starts the call process
      with `spawn_link/1` (linked to the guard only). The call process has the
      send task in `$callers`.
@@ -76,6 +88,12 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      crash, not a timeout; otherwise the tag is `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
+   - The supervisor that owns the send stops (only for a guard started
+     there): the guard, which traps exits, receives `{:EXIT, supervisor,
+     reason}`, kills the call process, waits for its `:EXIT` and ends with
+     that reason. A guard started there is a temporary child: it is never
+     restarted, its crash takes only its own call (the send gets a crash),
+     and after a normal call it leaves no child behind.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -241,7 +259,12 @@ no stub server and no process.
   progress (the call reports that it entered) each end the send task and the call,
   100 sent after the send returned each find trap-exit false and no `:EXIT`
   message, and 500 jittered signals check the same per run (a stress, not a
-  detector of a narrow trap window); the `total_timeout_ms` edges; the kit's deadline check. Finite
+  detector of a narrow trap window); when the `Task.Supervisor` that owns the
+  send stops (`Supervisor.stop/1` or its parent killed), the call process is
+  dead by then, also with the guard's cleanup delayed; a normal call leaves no
+  child behind and a killed guard is a crash of that send only; every fallback
+  case starts the guard standalone; the `total_timeout_ms` edges; the kit's
+  deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
@@ -267,7 +290,9 @@ no stub server and no process.
   unclassified`); before, it ran on as long as each wait for data stayed
   shorter than `receive_timeout_ms`, so a body that drips one byte at a time
   held the call, its connection and the send task with no limit. `call/2` now
-  runs in a process of its own under a guard, not in the send task itself. How
+  runs in a process of its own under a guard (a temporary child of the
+  `Task.Supervisor` that owns the send task when it has one), not in the send
+  task itself. How
   to move: set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
   longer than 600,000 ms; a host-written provider does its whole exchange in
   the call process that the interface starts for it (or in processes linked
