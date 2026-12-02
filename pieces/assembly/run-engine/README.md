@@ -255,7 +255,9 @@ records `local_restart` only for running local work whose task the engine does n
 the engine holds stays `:running`, and the task's own outcome settles it through the
 ordinary delivery (`{:completed, value}` as `completed`; an AsyncWork loss as `failed`
 with reason `local_lost`), kept until an unfinished recovery finishes, also across a
-further replacement Unit. A late outcome cannot settle a slot again. The engine forgets a
+further replacement Unit. A late outcome cannot settle a slot again. The replacement's release stage does
+not release or dispatch again running local work whose task the engine holds (an
+approved one included). The engine forgets a
 task once its slot settles, by any path (its outcome, a cancel, an expiry pass, a change
 of Attempt or the end of the Run). A slot that a change of Attempt or the end of the Run
 closes during the recovery keeps the existing rule: only a cancel control cancels a task,

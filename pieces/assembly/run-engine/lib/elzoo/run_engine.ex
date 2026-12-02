@@ -5087,10 +5087,13 @@ defmodule Elzoo.RunEngine do
     Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
       # A running slot whose loss recovery holds in `lost` (queued behind a retained input
       # or report, or refused for room) is owned by that loss: its approval is not
-      # released again, so its work is not dispatched a second time.
+      # released again, so its work is not dispatched a second time. Nor is running local
+      # work whose task this engine holds (`work`, kept across a replacement Unit,
+      # ELZ-482): that task is still running and its own outcome settles the slot.
       recovering =
         slot.phase in [:running, :reconcile] and not Map.has_key?(acc.lost, key) and
           not MapSet.member?(acc.released, key) and
+          not (slot.kind == "local_work" and Map.has_key?(acc.work, key)) and
           (id in ["startup", "replacement"] or
              slot.kind in ["resource_open", "resource_use", "resource_close"])
 

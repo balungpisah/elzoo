@@ -149,6 +149,39 @@ defmodule Elzoo.RunEngineReplacementLocalWorkTest do
       end
     end
 
+    test "an approved local work that a replacement Unit finds running is not released or dispatched again; its own outcome settles it" do
+      for version <- [1, 2] do
+        {c, engine} = held_run(version, approval: true)
+        {:ok, run} = Elzoo.RunApprovalRelease.status(c.run, "run")
+        [%{request_key: key}] = run.approvals
+
+        assert {:ok, :applied} =
+                 RunEngine.control(
+                   engine,
+                   "consent",
+                   %{kind: :approval_evidence, request_key: key, evidence: consent(key)},
+                   verified()
+                 )
+
+        assert_receive {:local_started, task}, 5_000
+        assert view(engine).slots[{1, 0}].phase == :running
+
+        # The Unit is replaced; the next input recovers it, and its release stage leaves
+        # the held work alone: no second task, no local_unavailable.
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        assert {:ok, :applied} = RunEngine.input(engine, "wake", wake(version), verified())
+        refute_receive {:local_started, _}, 500
+        assert view(engine).slots[{1, 0}].phase == :running, "v#{version}"
+        assert map_size(:sys.get_state(c.async).work) == 1
+
+        send(task, :finish)
+        slot = wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).slots[{1, 0}]
+        assert slot.outcome == "completed", "v#{version}"
+        assert local_reasons(c) == [], "v#{version}"
+        GenServer.stop(engine)
+      end
+    end
+
     test "a task whose slot a cancel control closes leaves the engine's work" do
       for version <- [1, 2] do
         {_c, engine} = held_run(version)
@@ -171,7 +204,7 @@ defmodule Elzoo.RunEngineReplacementLocalWorkTest do
     end
   end
 
-  defp held_run(version) do
+  defp held_run(version, opts \\ []) do
     c =
       fixture(
         protocol_version: version,
@@ -179,10 +212,14 @@ defmodule Elzoo.RunEngineReplacementLocalWorkTest do
         pattern: {Pattern, :step, %{version: version}}
       )
 
+    approval? = Keyword.get(opts, :approval, false)
+    if approval?, do: require_approval(c)
     parent = self()
 
     bindings =
       Map.update!(c.opts[:bindings], "local_work", fn binding ->
+        binding = if approval?, do: %{binding | effect_class: "publish"}, else: binding
+
         Map.put(binding, :work, fn
           %{"id" => "slow"} = a -> {Pattern, :held, [parent, a["payload"]]}
           a -> {Elzoo.RunEngine.TestPattern, :work, [a["payload"]]}
