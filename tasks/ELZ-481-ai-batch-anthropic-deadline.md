@@ -17,8 +17,8 @@ the upload of a create body of up to 256,000,000 bytes (#1114; confirmed by
 reading the code only).
 
 After ELZ-480, the interface runs `submit/2`, `cancel/2`,
-`status/2` and `results/3` each in a linked process, and kills it at
-`total_timeout_ms`. The provider's code needs no change: each callback calls
+`status/2` and `results/3` each in a process linked only to an unlinked
+guard, and the guard kills it at `total_timeout_ms`. The provider's code needs no change: each callback calls
 `Req.request/1` synchronously in the calling process. Confirm this on `main`
 before you start; if it fails, stop and comment on the issue.
 
