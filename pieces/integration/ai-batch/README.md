@@ -55,9 +55,19 @@ whole exchange in the callback's process (or in processes linked to it).
 
 The mechanism, exactly:
 
-- The caller starts the guard with `spawn_monitor/1`: the caller monitors the
-  guard and is not linked to it. The caller's trap-exit flag is never read or
-  changed.
+- Where the guard starts: when the head of the caller's `$ancestors` is a
+  live `Task.Supervisor` (its `$initial_call` is
+  `{:supervisor, Task.Supervisor, 1}`, read without calling it), as for a task
+  of `Task.Supervisor.async_nolink/3` like the EffectIntent owner's send task,
+  the guard is started there with `Task.Supervisor.start_child/3` as a
+  temporary child, and the caller monitors it. Why: stopping that supervisor
+  (by `Supervisor.stop/1`, or because its parent was killed) then waits for the
+  guard, and the guard ends only after the callback's process ended, so a call
+  never outlives the supervisor that owns its caller. Otherwise (no such head,
+  not alive, not a `Task.Supervisor`, `start_child` refused or exiting) the
+  guard is started with `spawn_monitor/1`, and no error of the first attempt
+  reaches the caller. Either way the caller is not linked to the guard, and
+  its trap-exit flag is never read or changed.
 - The guard traps exits, monitors the caller and starts the callback's process
   with `spawn_link/1` (linked to the guard only). The callback's process has
   the caller in `$callers`.
@@ -81,6 +91,12 @@ The mechanism, exactly:
   `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
 - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
   callback's process and ends.
+- The supervisor that owns the caller stops (only for a guard started there):
+  the guard, which traps exits, receives `{:EXIT, supervisor, reason}`, kills
+  the callback's process, waits for its `:EXIT` and ends with that reason. A
+  guard started there is a temporary child: it is never restarted, its crash
+  takes only its own call (the caller gets a crash), and after a normal call it
+  leaves no child behind.
 
 ### Submit
 
@@ -236,7 +252,12 @@ the socket closed by the client). The kit keeps no stub server and no process.
   no credential in the logs, in a trapping and a non-trapping caller; a reader
   shut down or killed takes the callback's process with it, and a trapping
   caller keeps another link's EXIT; a cancel write in a trapping process keeps
-  no message of the call; the `total_timeout_ms` edges; the
+  no message of the call; when the `Task.Supervisor` that owns a cancel send
+  or a reader stops (`Supervisor.stop/1` or its parent killed), the callback's
+  process is dead by then, also with the guard's cleanup delayed; a normal
+  call leaves no child behind and a killed guard is a crash of that call only;
+  every fallback case starts the guard standalone; the `total_timeout_ms`
+  edges; the
   kit's deadline check. Finite scenarios, not proofs; equality is claimed for
   the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
@@ -266,7 +287,8 @@ the socket closed by the client). The kit keeps no stub server and no process.
   `status/2` and `results/4` `{:error, :timeout}`); before, an upload of the
   create body had no time bound and a response only had the per-wait
   `receive_timeout_ms`. The four provider callbacks now run in a process
-  of their own under a guard, not in the caller itself. How to move: set
+  of their own under a guard (a temporary child of the `Task.Supervisor` that
+  owns the caller when it has one), not in the caller itself. How to move: set
   `total_timeout_ms` (up to 3,600,000) for large submissions or deep result
   scans on slow links; a host-written provider does its whole exchange in the
   callback's process that the interface starts for it (or in processes linked

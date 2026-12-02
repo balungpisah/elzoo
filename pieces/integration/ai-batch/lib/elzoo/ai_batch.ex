@@ -549,7 +549,8 @@ defmodule Elzoo.AiBatch do
   # changing the calling process (the send task for submit and cancel, the
   # host's process for status and results):
   #
-  # - The caller starts a guard with `spawn_monitor/1` (no link) and waits for
+  # - The caller starts a guard (see `start_guard/1`: under the Task.Supervisor
+  #   that owns the caller, else with `spawn_monitor/1`; never linked) and waits for
   #   its result or its `:DOWN`. The caller's trap-exit flag is never touched
   #   and no link to it exists, so no exit signal is turned into a message and
   #   no `:EXIT` message can reach it from the call.
@@ -574,7 +575,7 @@ defmodule Elzoo.AiBatch do
     caller = self()
     ref = make_ref()
     callers = [caller | Process.get(:"$callers", [])]
-    {guard, monitor} = spawn_monitor(fn -> guard(caller, ref, callers, fun) end)
+    {guard, monitor} = start_guard(fn -> guard(caller, ref, callers, fun) end)
     deadline = System.monotonic_time(:millisecond) + total
 
     receive do
@@ -595,6 +596,34 @@ defmodule Elzoo.AiBatch do
           0 -> :overrun
         end
     end
+  end
+
+  # The guard is started under the Task.Supervisor that owns the caller (the
+  # head of its `$ancestors`, as for a task of `Task.Supervisor.async_nolink/3`,
+  # like the EffectIntent owner's send task), as a temporary child, so that
+  # stopping that supervisor (by `Supervisor.stop/1` or because its parent was
+  # killed) waits for the guard, and the guard ends only after the callback's
+  # process ended: the call never outlives the supervisor that owns the caller.
+  # The caller is still neither linked to the guard nor changed. When the head
+  # of `$ancestors` is not a live `Task.Supervisor` (read from its
+  # `$initial_call` without calling it), or `start_child` is refused or exits,
+  # the guard is started with `spawn_monitor/1` instead; no error of that
+  # attempt reaches the caller.
+  defp start_guard(fun) do
+    with [sup | _] when is_pid(sup) <- Process.get(:"$ancestors"),
+         true <- task_supervisor?(sup),
+         {:ok, guard} <- Task.Supervisor.start_child(sup, fun, restart: :temporary) do
+      {guard, Process.monitor(guard)}
+    else
+      _ -> spawn_monitor(fun)
+    end
+  catch
+    _, _ -> spawn_monitor(fun)
+  end
+
+  defp task_supervisor?(pid) do
+    :erlang.process_info(pid, {:dictionary, :"$initial_call"}) ==
+      {{:dictionary, :"$initial_call"}, {:supervisor, Task.Supervisor, 1}}
   end
 
   defp await_down(monitor) do
@@ -638,6 +667,14 @@ defmodule Elzoo.AiBatch do
 
       {:DOWN, ^caller_monitor, :process, _, _} ->
         stop(call)
+
+      # Under a Task.Supervisor the guard is its linked child: a shutdown of
+      # the supervisor arrives as a message (the guard traps exits); the
+      # callback's process is killed and has ended before the guard ends with
+      # that reason.
+      {:EXIT, _supervisor, reason} ->
+        stop(call)
+        exit(reason)
     end
   end
 
