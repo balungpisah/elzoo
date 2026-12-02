@@ -14,6 +14,7 @@ defmodule Elzoo.DurableLog.PostgresTest do
     PostgresHarness,
     Record,
     Store,
+    TestLookupMigration,
     TestMigration,
     TestRepo,
     UnreachableRepo,
@@ -111,6 +112,7 @@ defmodule Elzoo.DurableLog.PostgresTest do
     prefix = "elzoo_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
     :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+    :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
     store = PostgresHarness.attach(TestRepo, prefix, fold(), @limits, controller)
 
     on_exit(fn ->
@@ -141,6 +143,87 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
+  for {{name, _}, index} <- Enum.with_index(Conformance.lookup_checks(), 1) do
+    test "#1125 L#{index} #{name} against PostgreSQL", %{store: store} do
+      opts = %{
+        fold: fold(),
+        limits: @limits,
+        record: {"added", 1, "event"},
+        destination: "sink",
+        encode: &Integer.to_string/1,
+        hook: &PostgresHarness.hook/3
+      }
+
+      check = Keyword.fetch!(Conformance.lookup_checks(), unquote(name))
+      assert :ok == check.(fn -> {store, opts} end)
+    end
+  end
+
+  test "#1125 lookup reads the row through the unique key index", %{prefix: prefix} do
+    {:ok, plan} =
+      TestRepo.transaction(fn ->
+        SQL.query!(TestRepo, "SET LOCAL enable_seqscan = off", [], log: false)
+
+        SQL.query!(
+          TestRepo,
+          "EXPLAIN SELECT stream, sequence FROM #{prefix}.elzoo_log_records WHERE stream = $1 AND lookup_key = $2 AND sequence > $3 AND sequence <= $4",
+          ["pg", "k", 0, 10],
+          log: false
+        ).rows
+        |> List.flatten()
+        |> Enum.join("\n")
+      end)
+
+    assert plan =~ "elzoo_log_records_lookup_key"
+  end
+
+  test "#1125 a database without LookupMigration keeps every operation and refuses keys", %{
+    store: s
+  } do
+    prefix = "elzoo_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
+
+    try do
+      :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+      old = read_store(prefix, nil)
+      assert {:committed, 1} = Postgres.append(old, "pg", 0, [row(1)], [])
+      assert {:ok, [read], %{revision: 1}} = Postgres.read(old, "pg", 1, 10)
+      assert read.digest == row(1).digest
+      assert {:error, :lookup_unsupported} = Postgres.lookup(old, "pg", "k")
+      assert {:error, :lookup_unsupported} = Log.lookup(old, "pg", "k", fold(), @limits)
+
+      keyed = Map.put(row(2, <<2::128>>), :lookup_key, "k")
+      assert {:rejected, :lookup_unsupported} = Postgres.append(old, "pg", 1, [keyed], [])
+      assert {:ok, %{revision: 1}} = Postgres.head(old, "pg")
+      assert {:ok, :absent, _} = Postgres.read_at(old, "pg", 2)
+      assert {:committed, 2} = Postgres.append(old, "pg", 1, [row(2, <<2::128>>)], [])
+
+      :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+
+      assert {:committed, 3} =
+               Postgres.append(
+                 old,
+                 "pg",
+                 2,
+                 [%{keyed | sequence: 3, digest: row(3, <<2::128>>).digest}],
+                 []
+               )
+
+      assert {:ok, %{sequence: 3, lookup_key: "k"}} = Log.lookup(old, "pg", "k", fold(), @limits)
+
+      :ok = Ecto.Migrator.down(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+      assert {:error, :lookup_unsupported} = Postgres.lookup(old, "pg", "k")
+      assert {:ok, rows, %{revision: 3}} = Postgres.read(old, "pg", 1, 10)
+      assert Enum.map(rows, & &1.sequence) == [1, 2, 3]
+      :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+      assert {:ok, :absent} = Postgres.lookup(old, "pg", "k")
+    after
+      SQL.query!(TestRepo, "DROP SCHEMA #{Postgres.identifier(prefix)} CASCADE", [], log: false)
+    end
+
+    assert {:ok, :absent} = Postgres.lookup(s, "pg", "k")
+  end
+
   test "D11 Repo/pool restart preserves checkpoint fold and pending identities", %{store: s} do
     rows = [row(1), row(2)]
     items = Enum.map(rows, &Outbox.new("pg", &1.sequence, 1, "sink", "effect", &1.nonce))
@@ -158,7 +241,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
 
     assert Outbox.pending(s, "pg", 10) == {:ok, pending}
     {:ok, writer} = start_writer(s)
-    assert Writer.snapshot(writer) == before
+    # Test-only read of the Writer's replay state.
+    assert :sys.get_state(writer).replay == before
   end
 
   test "K6/D15 real first head INSERT and existing-head CAS stay unknown before late COMMIT", %{

@@ -13,6 +13,12 @@ defmodule Elzoo.DurableLog.TestMigration do
   def down, do: Elzoo.DurableLog.Postgres.Migration.down()
 end
 
+defmodule Elzoo.DurableLog.TestLookupMigration do
+  use Ecto.Migration
+  def up, do: Elzoo.DurableLog.Postgres.LookupMigration.up()
+  def down, do: Elzoo.DurableLog.Postgres.LookupMigration.down()
+end
+
 defmodule Elzoo.DurableLog.PostgresHarness do
   @moduledoc false
   alias Elzoo.DurableLog.{Postgres, Store}
