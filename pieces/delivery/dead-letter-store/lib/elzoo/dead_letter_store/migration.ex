@@ -18,6 +18,8 @@ defmodule Elzoo.DeadLetterStore.Migration do
 
   @message "invalid dead letter store prefix or options"
   @table "elzoo_dead_letters"
+  @mismatched_index "elzoo_dead_letters_resolved exists with another definition than install/1's: drop it and run add_resolved_index/1 again"
+  @resolved_definition ~s|btree (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE (state = 'resolved'::text)|
   @invalid_index "elzoo_dead_letters_resolved is invalid (a failed concurrent build): drop it concurrently and run add_resolved_index/1 again"
 
   @doc "Install the readers, the table, its indexes and the tenant floor in schema `prefix`."
@@ -77,18 +79,43 @@ defmodule Elzoo.DeadLetterStore.Migration do
   def add_resolved_index(prefix) do
     p = prefix!(prefix)
 
-    case repo().query!(
+    case resolved_index_state(&repo().query!(&1, &2, log: false).rows, prefix) do
+      :valid -> :ok
+      :invalid -> raise @invalid_index
+      :mismatch -> raise @mismatched_index
+      :missing -> execute(resolved_index(p, " CONCURRENTLY"))
+    end
+  end
+
+  @doc """
+  The identity of the purge index in schema `prefix`: `:missing` when no index has its name;
+  `:mismatch` when one has its name but is not the index of `install/1`: it must be a
+  non-unique index on `elzoo_dead_letters` of the same schema whose `pg_get_indexdef` text
+  after `USING` (method, columns in order, collations, predicate) is
+  `btree (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE (state =
+  'resolved'::text)`; `:invalid` when it is that index but invalid; else `:valid`. `query`
+  runs one statement with its parameters and returns the rows; `add_resolved_index/1` uses it,
+  and a consumer can call it at startup.
+  """
+  def resolved_index_state(query, prefix) do
+    _ = prefix!(prefix)
+
+    case query.(
            """
-           SELECT i.indisvalid FROM pg_index i
+           SELECT i.indisvalid,
+                  t.relname = 'elzoo_dead_letters' AND t.relnamespace = n.oid AND NOT i.indisunique
+                    AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) = $2
+           FROM pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_class t ON t.oid = i.indrelid
            WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'
            """,
-           [prefix],
-           log: false
-         ).rows do
-      [[true]] -> :ok
-      [[false]] -> raise @invalid_index
-      [] -> execute(resolved_index(p, " CONCURRENTLY"))
+           [prefix, @resolved_definition]
+         ) do
+      [] -> :missing
+      [[_, false]] -> :mismatch
+      [[false, true]] -> :invalid
+      [[true, true]] -> :valid
     end
   end
 

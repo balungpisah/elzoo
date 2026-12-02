@@ -1017,6 +1017,42 @@ defmodule Elzoo.DeadLetterStoreTest do
       assert [[^def, true]] = index_row(p)
     end
 
+    test "a same-named index with another definition is refused, not taken as done",
+         %{prefix: p} do
+      [[def, true]] = index_row(p)
+      t = ~s("#{p}".elzoo_dead_letters)
+      :persistent_term.put({TestMigration, :prefix}, p)
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+
+      for {ddl, n} <-
+            Enum.with_index([
+              "ON #{t} (tenant)",
+              ~s|ON #{t} (tenant, resolved_at_ms, source, message_id) WHERE state = 'resolved'|,
+              ~s|ON #{t} (resolved_at_ms, tenant, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|,
+              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C")|,
+              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'open'|
+            ]) do
+        q!(OwnerRepo, "CREATE INDEX elzoo_dead_letters_resolved #{ddl}")
+
+        assert Elzoo.DeadLetterStore.Migration.resolved_index_state(
+                 &q!(OwnerRepo, &1, &2),
+                 p
+               ) == :mismatch
+
+        assert_raise RuntimeError, ~r/another definition/, fn ->
+          Ecto.Migrator.up(OwnerRepo, 10 + n, TestResolvedIndex, prefix: p, log: false)
+        end
+
+        q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      end
+
+      :ok = Ecto.Migrator.up(OwnerRepo, 20, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p) ==
+               :valid
+    end
+
     test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do
       # The consumer's migration history after an upgrade, replayed on an empty schema: the
       # install migration (which now creates the index), then the step.
