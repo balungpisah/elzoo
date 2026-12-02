@@ -148,6 +148,27 @@ defmodule Elzoo.RunEngineReplacementLocalWorkTest do
         GenServer.stop(engine)
       end
     end
+
+    test "a task whose slot a cancel control closes leaves the engine's work" do
+      for version <- [1, 2] do
+        {_c, engine} = held_run(version)
+        assert_receive {:local_started, task}, 5_000
+        assert Map.has_key?(:sys.get_state(engine).work, {1, 0})
+
+        assert {:ok, :applied} =
+                 RunEngine.control(
+                   engine,
+                   "cancel",
+                   %{kind: :cancel, attempt_id: "attempt"},
+                   verified()
+                 )
+
+        assert view(engine).slots[{1, 0}].phase == :settled, "v#{version}"
+        refute Map.has_key?(:sys.get_state(engine).work, {1, 0}), "v#{version}"
+        refute Process.alive?(task)
+        GenServer.stop(engine)
+      end
+    end
   end
 
   defp held_run(version) do

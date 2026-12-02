@@ -3405,7 +3405,8 @@ defmodule Elzoo.RunEngine do
   # recovery step fails without a halt, the returned state keeps the live replacement PID,
   # committed recovery records and the unfinished stage (`recovering`), so the next call
   # resumes from that stage without re-running `recover_local/1` or `recover_intents/1`
-  # against the live replacement. The engine's own tasks (`work`) and the local-work
+  # against the live replacement (a task that the replacement started is also held in
+  # `work`, which keeps it from `local_restart` by itself). The engine's own tasks (`work`) and the local-work
   # outcomes it keeps for delivery (`pending_local`) belong to the engine, not to the
   # Unit: they are kept across the replacement, so a task that this engine holds settles
   # its slot by its own outcome (recover_local/1).

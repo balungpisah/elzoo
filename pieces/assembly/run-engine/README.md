@@ -1299,9 +1299,10 @@ replacement Unit PID, every recovery record committed so far, and the unfinished
 recovery stage—and records that replacement recovery is unfinished. While
 recovery is unfinished, every path that would take input or drain first resumes
 the unfinished recovery steps without re-running `recover_local/1` or
-`recover_intents/1` against the live replacement (so work started by the
+`recover_intents/1` against the live replacement (work started by the
 replacement, such as a `local_work` task whose `:running` continuation
-committed, is not reclassified as `local_restart`). If a `local_work` task's
+committed, is held by the engine, so the held-work rule of ELZ-482 also keeps it
+from `local_restart`). If a `local_work` task's
 result arrives while a non-halting fault persists and recovery is unfinished,
 the engine keeps it and settles it by its actual outcome once recovery finishes,
 before taking the next call's input, also when a further replacement Unit comes
@@ -2742,13 +2743,17 @@ the cancel error left to `:cancel_unknown` (`control_lookup_fails` fails), the
 cancel's `halted: nil` guard removed (`cancel_halts_after_commit` gets
 `{:error, :unavailable}`), the halted state of a local-work delivery dropped
 (`local_work_delivery_halts` sees no halt), the unfinished-recovery marker
-dropped (five tests fail: `local_work_delivery_without_halt` commits its outcome
-and four `unfinished_replacement_recovery` tests commit the next call's input
-before recovery), `recover_local/1` run again on the live replacement (the
-replacement-started `local_work` test fails: the task becomes `local_restart`),
-the pre-call state restored on a replacement failure in `with_current_unit/2`
-(two tests fail: the outbox-item case observes the restored stopped PID and the
-replacement-started `local_work` task becomes `local_restart`), the pre-call
+dropped (seven tests fail, ELZ-482: `local_work_delivery_without_halt` sees the
+held work settled, four `unfinished_replacement_recovery` tests commit the call's
+own input before the recovery (the four-caller, outbox-between, outbox-item and
+replacement-started tests), and the two kept-outcome tests find no kept outcome), `recover_local/1` run again on the live replacement with
+the held-work guard of ELZ-482 removed (seven tests fail: the held local work is
+settled `local_restart`; with the guard kept, running `recover_local/1` again no
+longer fails any test, since the engine holds the replacement-started task), the
+pre-call state restored on a replacement failure in `with_current_unit/2` (three
+tests fail: the outbox-item case observes the restored stopped PID, and in the
+replacement-started `local_work` test and the buffered-result test the task,
+whose ref the restored state does not hold, is settled `local_restart`), the pre-call
 state restored on a same-Unit failure (the same-Unit test fails: `status/1`
 shows the previous view), the failed admission read taken as
 no admission, in its lookup or in the recheck (`{:error, :input_id_conflict}`),
