@@ -15,7 +15,9 @@ defmodule Elzoo.DataStream.CopyTest do
 
     plan =
       if Code.ensure_loaded?(Elzoo.Registry) do
-        registry = Elzoo.Registry.load!()
+        # Elzoo.Registry and Elzoo.Export are optional in a copied consumer, so these calls go
+        # through apply/3 to compile there without a warning. A library file must not do this.
+        registry = apply(Elzoo.Registry, :load!, [])
         # In-memory registration permits evidence before serialized shared edits.
         piece =
           Path.expand("../../piece.json", __DIR__)
@@ -24,8 +26,8 @@ defmodule Elzoo.DataStream.CopyTest do
           |> Map.put("directory", "pieces/delivery/data-stream")
 
         registry = %{registry | entries: Map.put(registry.entries, "delivery/data-stream", piece)}
-        plan = Elzoo.Export.plan!(registry, ["delivery/data-stream"], destination)
-        Elzoo.Export.write!(plan)
+        plan = apply(Elzoo.Export, :plan!, [registry, ["delivery/data-stream"], destination])
+        apply(Elzoo.Export, :write!, [plan])
         plan
       else
         copied_selection(destination)

@@ -182,7 +182,8 @@ Effects and is not business cancellation.
 
 Pieces: `core/envelope` (result validation), `delivery/time` (clock/deadline
 vocabulary the caller wires). Providers: pinned Cure (via `core/envelope`),
-Elixir/OTP. Copy this source bundle with its dependencies using
+Elixir/OTP, and the OTP application `crypto`, declared in `piece.json`
+(add `:crypto` to `extra_applications`). Copy this source bundle with its dependencies using
 [the consumption instructions](../../../docs/consuming.md). Isolated consumer
 tests compile and run without `Elzoo.Application`; the runner needs only a
 caller-supplied `Task.Supervisor`. No new Hex dependency.
@@ -229,3 +230,12 @@ caller-supplied `Task.Supervisor`. No new Hex dependency.
 
 Apache-2.0 covers this copied source; upstream packages retain their licenses.
 Evidence concerns these recorded bytes and named claims, not downstream edits.
+
+## Changes
+
+- ELZ-464 (2026-12-02): `piece.json` now declares the OTP application
+  `crypto` (`"applications": ["crypto"]`), so the install text of
+  `mix elzoo.take` lists `:crypto` under `extra_applications`. The code
+  already called `:crypto`; only the declaration was missing, so this is not
+  a breaking change. To move: a consumer that copied an earlier revision adds
+  `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
