@@ -2848,9 +2848,7 @@ defmodule Elzoo.RunEngine do
 
           case drain(s) do
             {:ok, s} ->
-              Enum.each(closed, fn key ->
-                if ref = s.work[key], do: AsyncWork.cancel(s.opts.async_work, ref)
-              end)
+              Enum.each(closed, fn ref -> AsyncWork.cancel(s.opts.async_work, ref) end)
 
               {{:ok, disposition}, s}
 
@@ -2877,12 +2875,16 @@ defmodule Elzoo.RunEngine do
   # stop keeps its work. No other input cancels a task here.
   defp closed_local(s, before, true) do
     if is_nil(before.control.stop_pending) do
+      # The refs are taken before the read: the read drops the keys of settled slots.
+      work = s.work
       {after_state, s} = read_state(s)
 
       closed =
         for {key, %{kind: "local_work", phase: :running}} <- before.slots,
             match?(%{phase: :settled}, Map.get(after_state.slots, key)),
-            do: key
+            ref = work[key],
+            ref != nil,
+            do: ref
 
       {closed, s}
     else
@@ -3403,7 +3405,11 @@ defmodule Elzoo.RunEngine do
   # recovery step fails without a halt, the returned state keeps the live replacement PID,
   # committed recovery records and the unfinished stage (`recovering`), so the next call
   # resumes from that stage without re-running `recover_local/1` or `recover_intents/1`
-  # against the live replacement.
+  # against the live replacement (a task that the replacement started is also held in
+  # `work`, which keeps it from `local_restart` by itself). The engine's own tasks (`work`) and the local-work
+  # outcomes it keeps for delivery (`pending_local`) belong to the engine, not to the
+  # Unit: they are kept across the replacement, so a task that this engine holds settles
+  # its slot by its own outcome (recover_local/1).
   defp checked_unit(s) do
     case start_unit(s.opts.directory, s.opts.identity) do
       {:ok, pid} when pid == s.unit ->
@@ -3415,13 +3421,11 @@ defmodule Elzoo.RunEngine do
         %{
           s
           | unit: pid,
-            work: %{},
             lost: %{},
             state: nil,
             decoded: %{},
             recovering: :stop,
-            released: MapSet.new(),
-            pending_local: []
+            released: MapSet.new()
         }
         |> resume_recovery()
 
@@ -3532,12 +3536,14 @@ defmodule Elzoo.RunEngine do
   defp renewals_only?(_, _), do: false
 
   # The loss of running local work whose task this engine does not hold, `local_restart`,
-  # at a start and at a replacement Unit (recover_loss/5).
+  # at a start (no task is held) and at a replacement Unit (recover_loss/5). A slot whose
+  # task this engine holds (`work`) stays running: the task's own outcome settles it.
   defp recover_local(s) do
     {state, s} = read_state(s)
 
     Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
-      if slot.kind == "local_work" and slot.phase == :running do
+      if slot.kind == "local_work" and slot.phase == :running and
+           not Map.has_key?(acc.work, key) do
         case recover_loss(acc, key, "failed", "local_restart", %{loss: :unavailable}) do
           {:ok, acc} -> {:cont, {:ok, acc}}
           other -> {:halt, other}
@@ -4933,35 +4939,7 @@ defmodule Elzoo.RunEngine do
             end
           end
         else
-          with {:ok, %{state: %{phase: :closing}}} <- RunResource.read(owner, 0),
-               {:ok, acc, effect} <- intent(acc, key, %{intent: descriptor}) do
-            status = EffectIntent.status(effect)
-
-            if status.active and status.attempts == 0 do
-              result =
-                RunResource.command(owner, %{
-                  id: stable_id("resource-dispatch:", key),
-                  at_ms: acc.opts.clock.(),
-                  body: {:dispatch, descriptor.identity, effect}
-                })
-
-              if match?({:ok, _}, result),
-                do: {:ok, acc},
-                else:
-                  {:error, :cleanup_pending,
-                   %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
-            else
-              {:error, :cleanup_pending,
-               %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
-            end
-          else
-            {:error, _, _} = error ->
-              error
-
-            _ ->
-              {:error, :unknown_resource_intent,
-               %{acc | halted: :unknown_resource_intent, state: nil, decoded: %{}}}
-          end
+          cleanup(acc, owner, key, descriptor)
         end
 
       case result do
@@ -4969,6 +4947,47 @@ defmodule Elzoo.RunEngine do
         other -> {:halt, other}
       end
     end)
+  end
+
+  # The Resource's cleanup (a descriptor with no originating slot), read with its entry.
+  # The Resource's phase is read again: in :closing the cleanup is dispatched once; in
+  # :closed it needs none (a confirmed close ran it, or a release closed a Resource that
+  # was never opened, which makes it obsolete; ELZ-494), so the entry is consumed with no
+  # intent owner and no dispatch; any other answer halts :unknown_resource_intent.
+  defp cleanup(acc, owner, key, descriptor) do
+    case RunResource.read(owner, 0) do
+      {:ok, %{state: %{phase: :closed}}} ->
+        {:ok, acc}
+
+      {:ok, %{state: %{phase: :closing}}} ->
+        closing_cleanup(acc, owner, key, descriptor)
+
+      _ ->
+        {:error, :unknown_resource_intent,
+         %{acc | halted: :unknown_resource_intent, state: nil, decoded: %{}}}
+    end
+  end
+
+  defp closing_cleanup(acc, owner, key, descriptor) do
+    with {:ok, acc, effect} <- intent(acc, key, %{intent: descriptor}) do
+      status = EffectIntent.status(effect)
+
+      if status.active and status.attempts == 0 do
+        result =
+          RunResource.command(owner, %{
+            id: stable_id("resource-dispatch:", key),
+            at_ms: acc.opts.clock.(),
+            body: {:dispatch, descriptor.identity, effect}
+          })
+
+        if match?({:ok, _}, result),
+          do: {:ok, acc},
+          else:
+            {:error, :cleanup_pending, %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
+      else
+        {:error, :cleanup_pending, %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
+      end
+    end
   end
 
   defp apply_control(s, id, %{kind: kind} = command, context, _at)
@@ -5081,10 +5100,13 @@ defmodule Elzoo.RunEngine do
     Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
       # A running slot whose loss recovery holds in `lost` (queued behind a retained input
       # or report, or refused for room) is owned by that loss: its approval is not
-      # released again, so its work is not dispatched a second time.
+      # released again, so its work is not dispatched a second time. Nor is running local
+      # work whose task this engine holds (`work`, kept across a replacement Unit,
+      # ELZ-482): that task is still running and its own outcome settles the slot.
       recovering =
         slot.phase in [:running, :reconcile] and not Map.has_key?(acc.lost, key) and
           not MapSet.member?(acc.released, key) and
+          not (slot.kind == "local_work" and Map.has_key?(acc.work, key)) and
           (id in ["startup", "replacement"] or
              slot.kind in ["resource_open", "resource_use", "resource_close"])
 
@@ -5591,10 +5613,15 @@ defmodule Elzoo.RunEngine do
   end
 
   defp read_state(%{halted: nil, state: state} = s) when not is_nil(state) do
-    if Process.alive?(s.unit), do: {state, s}, else: read_state(%{s | state: nil})
+    if Process.alive?(s.unit), do: {state, held_work(s, state)}, else: read_state(%{s | state: nil})
   end
 
   defp read_state(s) do
+    {state, s} = read_unit_state(s)
+    {state, held_work(s, state)}
+  end
+
+  defp read_unit_state(s) do
     if Process.alive?(s.unit) do
       try do
         state = DurableUnit.snapshot(s.unit)
@@ -5610,6 +5637,21 @@ defmodule Elzoo.RunEngine do
       {recover_snapshot(s), %{s | state: nil}}
     end
   end
+
+  # `work` names only the tasks of local work that is still running: a key leaves it once
+  # its slot settles, by any path (its task's outcome, a cancel, an expiry pass, a change
+  # of Attempt or the end of the Run), at the next read of the state.
+  defp held_work(%{work: work} = s, state) when map_size(work) > 0 do
+    %{
+      s
+      | work:
+          Map.filter(work, fn {key, _ref} ->
+            match?(%{kind: "local_work", phase: :running}, state.slots[key])
+          end)
+    }
+  end
+
+  defp held_work(s, _state), do: s
 
   defp recover_snapshot(s) do
     {_, %{fold: fold}} = s.opts.store
