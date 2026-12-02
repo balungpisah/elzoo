@@ -299,12 +299,17 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert_receive {:local_started, task}, 5_000
       assert view(engine).slots[{1, 1}].phase == :ready
 
-      # The delivery's current/1 recovers a replacement Unit (the running local work is
-      # settled local_restart) and its drain ends at the wait_event, with no halt.
+      # The delivery's current/1 recovers a replacement Unit (ELZ-482: the local work that
+      # this engine holds stays running, with no local_restart loss) and its drain ends at
+      # the wait_event, with no halt: the outcome is kept, not committed.
       assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      local_id = stable_id("local:", {1, "run", {1, 0}})
       send(task, :finish)
-      assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).reconciliation == nil
-      refute stable_id("local:", {1, "run", {1, 0}}) in input_ids(c)
+      wait_for_buffered_local(engine, local_id)
+      assert view(engine).reconciliation == nil
+      assert view(engine).slots[{1, 0}].phase == :running
+      refute local_id in input_ids(c)
+      assert local_restart_ids(c) == []
 
       # The next input runs that recovery again before it is taken, so it is not committed.
       wake = Map.put(wake(), "version", 2)
@@ -628,13 +633,15 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert {:error, :source_unavailable} =
                RunEngine.input(engine, "start", start_input_v2(), verified())
 
-      assert_receive {:local_started, _}, 5_000
+      assert_receive {:local_started, task}, 5_000
       {:ok, [pending | _]} = Elzoo.Outbox.pending(c2.store, c2.prefix, 64)
       item = struct(Elzoo.Outbox.Item, pending)
 
       assert :ok = DynamicUnits.stop(c2.directory, c2.prefix)
       send(engine, item)
-      assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).reconciliation == nil
+      # ELZ-482: the replacement keeps the local work that this engine holds.
+      assert view(engine).reconciliation == nil
+      assert view(engine).slots[{1, 0}].phase == :running
       {:ok, replacement_pid} = DynamicUnits.find(c2.directory, c2.prefix)
       assert Process.alive?(replacement_pid)
       assert :sys.get_state(engine).unit == replacement_pid
@@ -645,8 +652,13 @@ defmodule Elzoo.RunEngineReadFailureTest do
                RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
 
       assert [_] = event_activations(c2)
-      assert [_] = local_restart_ids(c2)
+      assert local_restart_ids(c2) == []
       assert activation_sequence(c2) < input_sequence(c2, "next-call")
+
+      send(task, :finish)
+
+      assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).slots[{1, 0}].outcome ==
+               "completed"
     end
 
     test "a local_work task started by the replacement Unit before the failure settles by its actual outcome both after recovery and when arriving while the fault persists" do
@@ -753,6 +765,104 @@ defmodule Elzoo.RunEngineReadFailureTest do
 
         send(opening, {:result, %{}})
       end
+    end
+
+    test "a kept local_work outcome survives a second replacement Unit before the recovery finishes, and settles by its actual outcome" do
+      parent = self()
+      payload = %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+      head_fault = start_supervised!({Agent, fn -> :ok end}, id: make_ref())
+
+      source = %{
+        id: "events",
+        version: 1,
+        head: fn _ ->
+          case Agent.get(head_fault, & &1) do
+            :ok -> {:ok, %{revision: 0, low_water: 0}}
+            :fail -> {:error, :unavailable}
+          end
+        end,
+        read: fn _, _ -> {:error, :not_found} end
+      }
+
+      script = [
+        request_v2([action("open", "resource_open", payload)]),
+        request_v2([action("slow", "local_work"), action("w2", "wait_event")])
+      ]
+
+      c =
+        fixture(
+          protocol_version: 2,
+          max_concurrency: 1,
+          event_source: source,
+          pattern: {TestPattern, :scripted, %{name: "root", script: script}}
+        )
+
+      {owner, bindings} = resource(c)
+
+      bindings =
+        Map.update!(
+          bindings,
+          "local_work",
+          &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+        )
+
+      engine = start(c, resources: %{"document" => owner}, bindings: bindings)
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+      assert_receive {:effect_started, opening, _}, 5_000
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "opened",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      # The open's outcome starts `slow`; its drain then fails at the wait_event's source.
+      Agent.update(head_fault, fn _ -> :fail end)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
+
+      assert_receive {:local_started, task}, 5_000
+      assert view(engine).slots[{2, 0}].phase == :running
+
+      # A first replacement: its recovery fails at the source, and the task's outcome,
+      # which arrives meanwhile, is kept.
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "fail-1", Map.put(wake(), "version", 2), verified())
+
+      local_id = stable_id("local:", {1, "run", {2, 0}})
+      task_ref = Process.monitor(task)
+      send(task, :finish)
+      assert_receive {:DOWN, ^task_ref, :process, ^task, :normal}, 5_000
+      wait_for_buffered_local(engine, local_id)
+
+      # A second replacement before that recovery finishes: the kept outcome stays kept,
+      # and no local_restart loss is recorded for the work that this engine held.
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+      assert {:error, :source_unavailable} =
+               RunEngine.input(engine, "fail-2", Map.put(wake(), "version", 2), verified())
+
+      assert Enum.any?(:sys.get_state(engine).pending_local, fn {id, _} -> id == local_id end)
+      assert view(engine).slots[{2, 0}].phase == :running
+      refute local_id in input_ids(c)
+      assert local_restart_ids(c) == []
+
+      Agent.update(head_fault, fn _ -> :ok end)
+
+      assert {:ok, :applied} =
+               RunEngine.input(engine, "next-call", Map.put(wake(), "version", 2), verified())
+
+      assert view(engine).slots[{2, 0}].outcome == "completed"
+      assert local_id in input_ids(c)
+      assert input_sequence(c, local_id) < input_sequence(c, "next-call")
+      assert local_restart_ids(c) == []
+      send(opening, {:result, %{}})
     end
 
     test "same-Unit non-halting failure after a committed Run view keeps status/1 showing the committed view, and a halt in the same position shows the halt" do
@@ -1229,10 +1339,14 @@ defmodule Elzoo.RunEngineReadFailureTest do
 
           {"fail-ev", {"next-ev", outside_input, outside_context}}
 
+        # ELZ-482: the replacement keeps the task that this engine holds, so its outcome
+        # is kept until the recovery finishes, with no local_restart loss.
         :accept_local_work ->
+          local_id = stable_id("local:", {1, "run", {1, 0}})
           send(task, :finish)
-          assert wait_for(engine, &(&1.slots[{1, 0}].phase == :settled)).reconciliation == nil
-          {stable_id("local:", {1, "run", {1, 0}}), "next-after-local"}
+          wait_for_buffered_local(engine, local_id)
+          assert view(engine).slots[{1, 0}].phase == :running
+          {local_id, "next-after-local"}
       end
 
     refute fail_id in input_ids(c)
@@ -1270,7 +1384,10 @@ defmodule Elzoo.RunEngineReadFailureTest do
     end
 
     if caller == :accept_local_work do
-      assert [_] = local_restart_ids(c)
+      assert local_restart_ids(c) == []
+      assert view(engine).slots[{1, 0}].outcome == "completed"
+      assert fail_id in input_ids(c)
+      assert input_sequence(c, fail_id) < input_sequence(c, next_id)
     end
 
     assert view(engine).reconciliation == nil
@@ -1348,10 +1465,13 @@ defmodule Elzoo.RunEngineReadFailureTest do
 
           {"fail-v1-ctrl", "next-v1-ctrl"}
 
+        # ELZ-482: the held task's outcome is kept until the recovery finishes.
         :v1_local_work ->
+          local_id = stable_id("local:", {1, "run", {1, 1}})
           send(task, :finish)
-          assert wait_for(engine, &(&1.slots[{1, 1}].phase == :settled)).reconciliation == nil
-          {stable_id("local:", {1, "run", {1, 1}}), "next-v1-after-local"}
+          wait_for_buffered_local(engine, local_id)
+          assert view(engine).slots[{1, 1}].phase == :running
+          {local_id, "next-v1-after-local"}
       end
 
     refute fail_id in input_ids(c)
@@ -1382,7 +1502,10 @@ defmodule Elzoo.RunEngineReadFailureTest do
     assert Enum.at(cursors, during_fail_cursors).sequence < input_sequence(c, next_id)
 
     if caller == :v1_local_work do
-      assert [_] = local_restart_ids(c)
+      assert local_restart_ids(c) == []
+      assert view(engine).slots[{1, 1}].outcome == "completed"
+      assert fail_id in input_ids(c)
+      assert input_sequence(c, fail_id) < input_sequence(c, next_id)
     end
 
     send(opening, {:result, %{}})

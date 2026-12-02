@@ -223,7 +223,7 @@ Resource entry's input is not committed, and its entry stays unconsumed for a la
 pass (see the limits of the invocation entries). An outcome that the engine gives
 itself (a refusal, a nested parent's outcome, whose actual admission counted when it
 admitted the child, the `local_restart` loss that a start or a replacement Unit records
-for running local work, and the `lost_outcome` of a model or tool call whose intent was
+for running local work whose task the engine does not hold, and the `lost_outcome` of a model or tool call whose intent was
 already tried) is not written, and its slot stays as it is. A refusal or a nested
 outcome is given again by a later drain; a `local_restart` or `lost_outcome` loss, which
 no drain selects again, is kept by the engine and given again by the drain, one loss per
@@ -238,14 +238,31 @@ ends after one try of each. Recovery that finds a loss
 while a retained input or held report can already be given (a continue committed before a
 crash) keeps the loss for the drain instead of recording it first. An engine that stops
 forgets a kept loss; the next start or replacement Unit finds it again only by the same
-recovery: running local work (`local_restart`), and a non-Approval model or tool call in
+recovery: running local work whose task the engine does not hold (`local_restart`), and a non-Approval model or tool call in
 `:running` or `:reconcile` whose intent owner is active again with a tried attempt
 (`lost_outcome`). A read-only intent owner moves the slot to `:reconcile` with
 `reconciliation: :read_only` instead, which no drain selects; a call held for Approval
 (`request_key`) is routed by the Run's release, not by this recovery. Observed: a v2
 tool call whose active owner was recovered at an engine restart, and v2 local work at a
-restart and at a same-Attempt replacement Unit; model calls, v1 and a read-only owner at
-that point are not exercised. Every ingress refusal that `input/4` gives after it has
+restart and, after a restart, at a same-Attempt replacement Unit; model calls, v1 and a read-only owner at
+that point are not exercised.
+
+A replacement Unit keeps the local work that the engine holds (ELZ-482). The engine's
+AsyncWork tasks and the local-work outcomes it keeps for delivery belong to the engine
+process, not to its Unit: at a replacement Unit the engine keeps both, and its recovery
+records `local_restart` only for running local work whose task the engine does not hold
+(at a start of a new engine process that is every running local work). A slot whose task
+the engine holds stays `:running`, and the task's own outcome settles it through the
+ordinary delivery (`{:completed, value}` as `completed`; an AsyncWork loss as `failed`
+with reason `local_lost`), kept until an unfinished recovery finishes, also across a
+further replacement Unit. A late outcome cannot settle a slot again. The engine forgets a
+task once its slot settles, by any path (its outcome, a cancel, an expiry pass, a change
+of Attempt or the end of the Run). A slot that a change of Attempt or the end of the Run
+closes during the recovery keeps the existing rule: only a cancel control cancels a task,
+so that task runs on to its own deadline and its late outcome is refused. Observed:
+`replacement_keeps_held_work` (v1 and v2, AsyncWork at `max_concurrency: 1`).
+
+Every ingress refusal that `input/4` gives after it has
 reconciled the owner's Run view and the Resources (`current/1`): a record that is too
 large, an ID conflict, an invalid correlation or payload, `record_size`, writes nothing of
 the refused input, and the reply is that refusal; the drain then serves what `current/1`
@@ -377,7 +394,8 @@ read (see Failure, size and audit limits). They append no record of the
 submitted event and do not settle its wait. A failure after the source read
 keeps what `current/1` committed after the read: a Run-view synchronization and,
 when it recovered a replacement Unit, the records of that recovery and its drain
-(running local work settled `local_restart`, for one). The same
+(running local work whose task the engine does not hold settled `local_restart`, for
+one). The same
 `{:error, :unavailable}` is also the reply when the event committed and the
 drain after it halted on a failed winner read: `status/1` shows
 `reconciliation: nil` after the failed lookup (the call added no record, and the
@@ -1199,8 +1217,10 @@ does not halt. (3) Every other reply settles the slot `refused` with reason
 request from the decision, so a second ask makes no second request.
 
 AsyncWork wraps exact `{:durable_unit_input, stable_id, record}` messages to the
-registered dispatcher. Startup/replacement records ordinary local loss before
-queued results; late completion cannot settle again. Resources retain their
+registered dispatcher. A start records ordinary local loss before queued results; a
+replacement Unit records it only for local work whose task the engine does not hold, and
+keeps the engine's own tasks and their queued results; late completion cannot settle
+again. Resources retain their
 own grants, FIFO, pause/deadline, usage and immutable cleanup. A Resource that
 refuses a dispatch as not open, paused, closing or closed leaves the action
 with the Resource; every other reply of the dispatch halts the engine with
@@ -1284,7 +1304,8 @@ replacement, such as a `local_work` task whose `:running` continuation
 committed, is not reclassified as `local_restart`). If a `local_work` task's
 result arrives while a non-halting fault persists and recovery is unfinished,
 the engine keeps it and settles it by its actual outcome once recovery finishes,
-before taking the next call's input. A non-halting error on the same-Unit branch
+before taking the next call's input, also when a further replacement Unit comes
+before that recovery finishes. A non-halting error on the same-Unit branch
 keeps the returned state, so a Run view committed by `sync_run/1` stays visible
 in `status/1`. A halted
 engine answers later `input/4` and `control/4` calls with its halt, with one
@@ -1340,6 +1361,12 @@ view of the version-1 plain data; runtime additionally enforces UTF-8 byte bound
 
 ## Grounding and limits
 
+Limit (ELZ-482): AsyncWork offers each outcome once. A task that the engine holds whose
+offer is lost (a `wrap` failure, an absent owner, or a delivery that raises and is
+dropped) leaves its slot `:running` until the slot's deadline, at a replacement Unit as
+without one: the engine still holds that task, so no `local_restart` loss is recorded
+for it.
+
 The PostgreSQL-backed `native outbox acknowledgement reconciliation` tests exercise
 a real acknowledgement before its reply is hidden, confirmation with the original
 key and nonce, a rolled-back acknowledgement, an unavailable confirmation read,
@@ -1349,7 +1376,8 @@ restart stops the engine, Unit and Run owner after confirming no task is active,
 reopens database connections, then compares Run, Attempt, Unit, result, work, Budget
 and outbox state.
 This finite fixture does not establish universal process/network cancellation or
-volatile-work recovery; local work retains the existing `local_restart` semantics.
+volatile-work recovery; local work keeps the `local_restart` semantics for a task that
+the engine does not hold (a start), and the held-work rule at a replacement Unit.
 
 `mix test pieces/assembly/run-engine/test` exercises the published 13 named
 groups and the eight nested-result groups `nested_result_reaches_parent`,
@@ -2669,9 +2697,10 @@ local-work outcome whose fenced lookup reads and whose Run-view winner read in
 `current/1` fails leaves the engine halted `:unavailable` with the outcome not
 committed), `local_work_delivery_without_halt` (a v2 local-work outcome
 delivered after the Unit was stopped: its `current/1` recovers a replacement
-Unit, settles the running local work `local_restart` and ends at a `wait_event`
-whose source head fails, with no halt; the outcome is not committed, and the next
-input resumes that recovery first and is not committed), `fresh_event_lookup_fails`
+Unit, keeps the running local work that the engine holds (no `local_restart`) and
+ends at a `wait_event` whose source head fails, with no halt; the outcome is kept,
+not committed, and the next input resumes that recovery first and is not
+committed), `fresh_event_lookup_fails`
 (the v2 source read arms the fault, so it meets the lookup after the read: for
 each fault the outside event returns
 `{:error, :unavailable}`, the journal gains only the Run view that `current/1`
@@ -3031,3 +3060,17 @@ fail). Listed finite scenarios, not a proof.
   for malformed, duplicate, or unknown option keys. Live `result/3` and
   `transcript/3` are unchanged. What breaks: nothing. How to move: callers may
   use `read_result/3` and `read_transcript/3` directly on persisted stores.
+- ELZ-482 (2026-12-02): breaking (an output changes). A replacement Unit no
+  longer settles running local work that the engine holds as
+  `failed`/`local_restart`: the engine keeps its AsyncWork tasks and the
+  local-work outcomes it keeps for delivery across the replacement, that work
+  keeps running, and its own outcome (`completed`, or the AsyncWork loss as
+  `failed`/`local_lost`) settles the slot. A start of a new engine process
+  still records `local_restart` for every running local work. The engine
+  forgets a task once its slot settles. Before, the orphaned task kept its
+  AsyncWork capacity until its deadline (under `assembly/run-host`, one task,
+  so later local work failed `local_unavailable`) and could still have its
+  effect after the slot was recorded failed. How to move: nothing for a
+  consumer that treats `local_restart` as a loss; a consumer that relied on a
+  Unit replacement to end long local work sends a `cancel` control or bounds
+  the work by its slot deadline. No stored format changes.
