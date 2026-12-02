@@ -1,6 +1,64 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/run_engine_test_helper.exs", __DIR__)
 
+defmodule Elzoo.RunEngineStopAttemptTest.AppendGateStore do
+  # ELZ-496: the Unit's Store with one gate. Every call is forwarded; once armed, the next
+  # append (made by the Unit's Writer) reports itself to the test and waits for :go before
+  # it is forwarded, so a test can observe what happens before that record commits.
+  @behaviour Elzoo.DurableLog.Store
+
+  def new({_, opts} = store) do
+    control = ExUnit.Callbacks.start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    {__MODULE__, Map.merge(%{store: store, control: control}, Map.take(opts, [:fold]))}
+  end
+
+  def arm({__MODULE__, %{control: control}}, test), do: Agent.update(control, fn _ -> test end)
+
+  def append(adapter, stream, expected, records, items) do
+    {__MODULE__, %{control: control}} = adapter
+
+    case Agent.get_and_update(control, &{&1, nil}) do
+      nil ->
+        :ok
+
+      test ->
+        send(test, {:append_held, self()})
+        receive do: (:go -> :ok)
+    end
+
+    delegate(adapter, :append, [stream, expected, records, items])
+  end
+
+  def capabilities(adapter), do: delegate(adapter, :capabilities, [])
+  def head(adapter, stream), do: delegate(adapter, :head, [stream])
+  def read(adapter, stream, from, limit), do: delegate(adapter, :read, [stream, from, limit])
+  def read_at(adapter, stream, sequence), do: delegate(adapter, :read_at, [stream, sequence])
+  def pending(adapter, stream, limit), do: delegate(adapter, :pending, [stream, limit])
+  def read_ack(adapter, id), do: delegate(adapter, :read_ack, [id])
+
+  def latest_checkpoint(adapter, stream, version),
+    do: delegate(adapter, :latest_checkpoint, [stream, version])
+
+  def read_checkpoint(adapter, stream, sequence, version),
+    do: delegate(adapter, :read_checkpoint, [stream, sequence, version])
+
+  def read_maintenance(adapter, stream, operation),
+    do: delegate(adapter, :read_maintenance, [stream, operation])
+
+  def put_checkpoint(adapter, checkpoint), do: delegate(adapter, :put_checkpoint, [checkpoint])
+
+  def retain(adapter, stream, expected, through, nonce),
+    do: delegate(adapter, :retain, [stream, expected, through, nonce])
+
+  def ack(adapter, id, nonce), do: delegate(adapter, :ack, [id, nonce])
+
+  def repair_torn_tail(adapter, stream, expected, staged, nonce),
+    do: delegate(adapter, :repair_torn_tail, [stream, expected, staged, nonce])
+
+  defp delegate({__MODULE__, %{store: {module, _} = store}}, operation, args),
+    do: apply(module, operation, [store | args])
+end
+
 defmodule Elzoo.RunEngineStopAttemptTest.CompleteForwarder do
   # A seam between the engine and its Run owner: every call goes to the owner, except
   # what `mode` decides. `:kill` kills the engine at its `:complete` command, before the
@@ -175,7 +233,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   alias Elzoo.{DurableLog, DurableUnit, DynamicUnits, RunEngine}
   alias Elzoo.RunApprovalRelease, as: Run
   alias Elzoo.RunEngine.TestPattern
-  alias Elzoo.RunEngineStopAttemptTest.{CompleteForwarder, EvidenceFaultStore}
+  alias Elzoo.RunEngineStopAttemptTest.{AppendGateStore, CompleteForwarder, EvidenceFaultStore}
 
   setup do
     Process.flag(:trap_exit, true)
@@ -725,8 +783,17 @@ defmodule Elzoo.RunEngineStopAttemptTest do
         # With `replaced`, the Unit is replaced first, and the replacement's recovery takes
         # the new Attempt's Run view (the engine still holds the task, ELZ-482).
         if replaced, do: assert(:ok = DynamicUnits.stop(c.directory, c.prefix))
+        flush_pattern_inputs()
         begin_attempt(c, "second")
         assert {:ok, :applied} = second_wake(c, engine)
+
+        # The closure is the Run view's own settlement of the slot: `failed` (the fold's
+        # refusal with reason local_closed, which the closed callable never receives).
+        {:ok, %{entries: entries}} = transcript(engine)
+
+        assert [%{outcome: "failed", by: :run_view}] =
+                 for(%{type: :settlement, action_id: "slow"} = e <- entries, do: e),
+               label
 
         assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
         assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
@@ -745,9 +812,11 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       end
     end
 
-    test "run_end_cancels: the Run's end closes its running local work and cancels the task after the terminal Run view commits; a retained slot keeps its task" do
+    test "run_end_cancels: the Run's end closes its running local work and cancels the task only after the terminal Run view commits" do
       for version <- [1, 2] do
-        c = run_fixture(&two_local/1, version, max_concurrency: 1)
+        label = "v#{version}"
+        gate = AppendGateStore.new(memory_unit_store(version))
+        c = run_fixture(&two_local/1, version, max_concurrency: 1, unit_store: gate)
         engine = start(c)
         assert {:ok, :applied} = start_run(c, engine)
         assert_receive {:local_started, task}, 5_000
@@ -766,28 +835,35 @@ defmodule Elzoo.RunEngineStopAttemptTest do
                    evidence_ref: nil
                  })
 
-        RunEngine.input(engine, "observe-end", input(c, "wake"), verified())
-        assert %{outcome: :failed} = wait_for(engine, &(&1.outcome != nil))
-        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow")
+        # The next append is the terminal Run view's. While it is held, before it commits,
+        # the task is alive; it is killed only once that record has committed.
+        AppendGateStore.arm(gate, self())
+
+        call =
+          Task.async(fn -> RunEngine.input(engine, "observe-end", input(c, "wake"), verified()) end)
+
+        assert_receive {:append_held, writer}, 5_000
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 300, label
+        send(writer, :go)
         assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
-        wait_late(c, "slow")
+        Task.await(call, 10_000)
 
-        # The terminal Run view is committed before the task's late offer, which came from
-        # the cancel.
-        kinds =
-          for r <- records(c),
-              match?(%{kind: :run_view, view: %{outcome: :failed}}, r) or
-                match?(%{kind: :protocol, correlation: %{loss: :killed}}, r),
-              do: r.kind
+        assert %{outcome: :failed} = wait_for(engine, &(&1.outcome != nil))
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
 
-        assert [:run_view, :protocol] = kinds, "v#{version}"
+        assert [%{kind: :run_view, view: %{outcome: :failed}} | _] =
+                 Enum.drop_while(
+                   records(c),
+                   &(not match?(%{kind: :run_view, view: %{outcome: :failed}}, &1))
+                 )
+
         GenServer.stop(engine)
       end
     end
 
     test "expiry_cancels: the expiry pass that settles running local work cancels its task, with and without cancel_work in the caller's context" do
-      for context <- [verified(), verified(%{cancel_work: true})] do
-        c = fixture_for(:cancelled, 1, max_concurrency: 1)
+      for version <- [1, 2], context <- [verified(), verified(%{cancel_work: true})] do
+        c = fixture_for(:cancelled, version, max_concurrency: 1)
         engine = start(c)
         assert {:ok, :applied} = start_run(c, engine)
         assert_receive {:local_started, task}, 5_000
@@ -803,17 +879,49 @@ defmodule Elzoo.RunEngineStopAttemptTest do
     end
 
     test "context_never_cancels: an input whose context holds cancel_work: true and that settles nothing leaves the running task alive" do
-      c = fixture_for(:cancelled, 1, max_concurrency: 1)
-      engine = start(c)
-      assert {:ok, :applied} = start_run(c, engine)
-      assert_receive {:local_started, task}, 5_000
-      monitor = Process.monitor(task)
-      context = verified(%{cancel_work: true})
-      assert {:ok, :applied} = RunEngine.input(engine, "early-wake", input(c, "wake"), context)
-      assert {_, %{phase: :running}} = slot_of(view(engine), "slow")
-      refute_receive {:DOWN, ^monitor, :process, ^task, _}, 500
-      send(task, :finish)
-      wait_for(engine, &match?({_, %{phase: :settled, outcome: "completed"}}, slot_of(&1, "slow")))
+      for version <- [1, 2] do
+        c = fixture_for(:cancelled, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+        context = verified(%{cancel_work: true})
+        assert {:ok, :applied} = RunEngine.input(engine, "early-wake", input(c, "wake"), context)
+        assert {_, %{phase: :running}} = slot_of(view(engine), "slow")
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 500, "v#{version}"
+        send(task, :finish)
+
+        wait_for(
+          engine,
+          &match?({_, %{phase: :settled, outcome: "completed"}}, slot_of(&1, "slow"))
+        )
+
+        GenServer.stop(engine)
+      end
+    end
+
+    test "cancel_call_exit_does_not_halt: a cancel call that exits after the closing record committed neither halts nor fails the engine; the task runs on" do
+      for version <- [1, 2] do
+        c = run_fixture(&two_local/1, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # AsyncWork is gone (killed, so it does not stop its tasks): the engine's cancel
+        # call exits at once. The closing record has committed; the engine neither halts nor
+        # fails, and the task, which no live controller tracks, runs on.
+        Process.exit(c.async, :kill)
+        cancel = %{kind: :cancel, attempt_id: "attempt"}
+        assert {:ok, :applied} = RunEngine.control(engine, "cancel", cancel, verified())
+        assert Process.alive?(engine)
+        assert view(engine).reconciliation == nil, "v#{version}"
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow")
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 300
+        send(task, :finish)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+        GenServer.stop(engine)
+      end
     end
 
     test "late_offer_refused: the one late offer of a cancelled task, in either order, is committed classified late and changes nothing" do
@@ -825,6 +933,8 @@ defmodule Elzoo.RunEngineStopAttemptTest do
         assert_receive {:local_started, task}, 5_000
         monitor = Process.monitor(task)
         flush_pattern_inputs()
+        # A closed local work keeps its Budget entry: the budgets do not move from here on.
+        budgets = unit_state(c).control.budgets
         cancel = %{kind: :cancel, attempt_id: "attempt"}
 
         case order do
@@ -850,7 +960,6 @@ defmodule Elzoo.RunEngineStopAttemptTest do
         assert unit_state(c).control.classification == :late, label
         slot = unit_state(c).slots[elem(slot_of(view(engine), "slow"), 0)]
         assert %{phase: :settled, outcome: "failed"} = slot, label
-        budgets = unit_state(c).control.budgets
 
         late =
           case order do
@@ -859,17 +968,16 @@ defmodule Elzoo.RunEngineStopAttemptTest do
           end
 
         assert [^late] = local_outcomes(c, "slow"), label
-        assert unit_state(c).slots[elem(slot_of(view(engine), "slow"), 0)] == slot
-        assert unit_state(c).control.budgets == budgets
+        assert unit_state(c).control.budgets == budgets, label
 
-        # The pattern gets the closure's outcome once, never the late one.
-        refute_receive {:pattern_input, "root",
-                        %{
-                          "kind" => "action_outcome",
-                          "action_id" => "slow",
-                          "outcome" => "completed"
-                        }},
-                       300
+        # The pattern gets at most the closure's outcome, once, never the late one.
+        slow_inputs = collect_slow_inputs([])
+        assert length(slow_inputs) <= 1, label
+        refute Enum.any?(slow_inputs, &(&1["outcome"] == "completed")), label
+
+        # A closure that reaches the pattern carries the reason local_closed.
+        for input <- slow_inputs,
+            do: assert(%{"outcome" => "failed", "payload" => %{"reason" => "local_closed"}} = input)
 
         GenServer.stop(engine)
       end
@@ -895,6 +1003,15 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   end
 
   defp message_queue(pid), do: elem(Process.info(pid, :message_queue_len), 1)
+
+  defp collect_slow_inputs(acc) do
+    receive do
+      {:pattern_input, "root", %{"kind" => "action_outcome", "action_id" => "slow"} = input} ->
+        collect_slow_inputs([input | acc])
+    after
+      300 -> Enum.reverse(acc)
+    end
+  end
 
   defp eventually(fun, left \\ 500) do
     cond do

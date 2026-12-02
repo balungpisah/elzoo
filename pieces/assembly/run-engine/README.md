@@ -953,15 +953,18 @@ first, from a Resource outcome for one) closes and cancels nothing, and the loca
 that a request-cap stop retains is not closed: its task runs on and its own outcome
 settles it. A caller's context never cancels by itself: an input whose context holds
 `cancel_work: true` cancels exactly what the same input without it cancels. When the
-engine stops between a commit and its cancel, or AsyncWork is unavailable, the task
-runs to its own deadline and its late outcome is classified late. Tasks of an earlier
+engine stops between a commit and its cancel, or AsyncWork is unavailable (its cancel
+call exits: the engine neither halts nor fails, since the closing record has committed),
+the task runs to its own deadline, and a late outcome of it is classified late; a cancel
+call that exits on its call limit can still take effect when AsyncWork answers later. Tasks of an earlier
 engine process are the host's duty: an engine that starts on an existing journal holds
 none and cannot cancel one (AsyncWork has no listing, and its Contract makes the host
 tear down a predecessor's task subtree before it reuses a controller);
 `assembly/run-host` does so through the Run's group leader, so no such task can hold
-its single AsyncWork slot. Observed: `cancel_closed_local_work` (attempt change, also
-at a replacement Unit, Run end, expiry, context, late offers in both orders) and
-`cancel_after_commit`.
+its single AsyncWork slot. Observed, in v1 and v2: `cancel_closed_local_work` (attempt
+change, also at a replacement Unit; Run end, the task alive while the terminal Run
+view's append is held; expiry; context; a cancel call that exits; late offers in both
+orders) and `cancel_after_commit`.
 
 At a start, and when the engine takes a replacement Unit, the engine decides a
 pending stop before it writes anything of its own: before it takes the owner's Run

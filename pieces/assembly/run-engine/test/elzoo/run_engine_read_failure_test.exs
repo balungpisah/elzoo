@@ -202,8 +202,15 @@ defmodule Elzoo.RunEngineReadFailureTest do
     # the journal) commits nothing and cancels nothing; the same cancel, committed once the
     # fault clears, cancels the task once.
     test "a cancel whose lookup read fails leaves the task running; committed later, it cancels the task once" do
-      for fault <- @faults do
-        c = fixture(pattern: {TestPattern, :step, %{requests: [request([action("slow")])]}})
+      for version <- [1, 2], fault <- @faults do
+        frame = if version == 2, do: request_v2([action("slow")]), else: request([action("slow")])
+
+        c =
+          fixture(
+            protocol_version: version,
+            pattern: {TestPattern, :step, %{requests: [frame]}}
+          )
+
         parent = self()
 
         bindings =
@@ -214,7 +221,8 @@ defmodule Elzoo.RunEngineReadFailureTest do
           )
 
         {engine, store} = start_faulty(c, bindings: bindings)
-        assert {:ok, :applied} = send_input(engine)
+        start = if version == 2, do: start_input_v2(), else: start_input()
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start, verified())
         assert_receive {:local_started, task}, 5_000
         monitor = Process.monitor(task)
         cancel = %{kind: :cancel, attempt_id: "attempt"}

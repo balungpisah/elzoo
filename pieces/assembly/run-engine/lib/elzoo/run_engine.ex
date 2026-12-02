@@ -2886,9 +2886,19 @@ defmodule Elzoo.RunEngine do
     for {key, ref} <- held,
         not Map.has_key?(s.work, key),
         id != stable_id("local:", {1, s.opts.run_id, key}),
-        do: AsyncWork.cancel(s.opts.async_work, ref)
+        do: cancel_task(s, ref)
 
     s
+  end
+
+  # A cancel is best effort for work that is already closed: the closing record has
+  # committed, so a cancel call that exits neither halts nor fails the engine. With
+  # AsyncWork gone the task runs to its own deadline; a call that exits on its limit can
+  # still take effect when AsyncWork answers later. A late offer is classified late.
+  defp cancel_task(s, ref) do
+    AsyncWork.cancel(s.opts.async_work, ref)
+  catch
+    :exit, _ -> :ok
   end
 
   defp preflight_paused_event(s, %{version: 2, input: %{"kind" => "outside_event"}} = record) do
