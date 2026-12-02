@@ -1,6 +1,6 @@
 # ELZ-473 — integration/ai-text: bound each provider call by a total deadline
 
-- Dependencies: ELZ-472
+- Dependencies: ELZ-472, ELZ-507
 
 ## Outcome and scope
 
@@ -42,17 +42,22 @@ Under the existing Piece ID `integration/ai-text`:
   `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
   `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
   with `struct!/2` and does not name the field, and it must keep compiling.
-- `exchange/4` runs `provider.call/2` in a process linked to the send task
-  (`Task.async/1`). It waits with `Task.yield(task, c.total_timeout_ms) ||
-  Task.shutdown(task, :brutal_kill)`, as
-  `integration/webhook-out`'s adapter does. Inside that process the call is
-  wrapped so that it never exits abnormally: a raise, throw or exit there
-  becomes the existing `adapter_error`. An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`. An `{:exit, _}` before the bound (for example a process linked to the call crashed) is not an overrun: it is the existing `adapter_error`. That tag is Contract outcome
-  `{:unknown, :timeout}`, delivery result `timed_out / unknown / unclassified`
-  in `Elzoo.AiText.Outcome`. No new tag or Cure change is needed. `decode/2`
-  and the interface's checks run after the call returns, in the send task, as
-  today. The call options passed to the provider stay
-  `%{credential, receive_timeout_ms}`.
+- `integration/ai-text` declares `runtime/bounded-call` (ELZ-507) in
+  `piece.json` `dependencies`. `exchange/4` runs `provider.call/2` through
+  `Elzoo.BoundedCall.run(fun, c.total_timeout_ms)`. `{:ok, result}` is
+  handled as today. `{:error, :crashed}` is the existing tag `adapter_error`
+  (Contract outcome `unknown{provider_error}`, delivery result
+  `unknown / unknown / unclassified`). `{:error, :timeout}` is the existing
+  `:timeout` (Contract outcome `{:unknown, :timeout}`, delivery result
+  `timed_out / unknown / unclassified`). The properties (no link to the send
+  task, no message left, a crash as a result, the bound, the send task's
+  death stopping the call, the call process down before the return,
+  `$callers`) are `runtime/bounded-call`'s, and this Piece states them by
+  reference.
+
+  No new tag or Cure change is needed. `decode/2` and the interface's checks
+  run after the call returns, in the send task, as today. The call options
+  passed to the provider stay `%{credential, receive_timeout_ms}`.
 - `Elzoo.AiText.Provider` docs: `call/2` runs in a process that the interface
   kills at `total_timeout_ms`. It must do its whole exchange in that process,
   or in processes linked to it, so that the kill stops the exchange and frees
@@ -81,21 +86,20 @@ Under the existing Piece ID `integration/ai-text`:
   - `scenario/1` and `request/2` also resolve the ids of `deadline_scenarios/0` (provider tests build the request with `Conformance.request(s.id, model)`); `scenarios/0` and `ids/0` stay unchanged.
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
-- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
-  in a linked process bounded by `total_timeout_ms`. Add to Invariants: "Each
+- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs through `runtime/bounded-call` (`Elzoo.BoundedCall.run/2`), bounded by `total_timeout_ms`, and refers to that Piece for its properties. Add to Invariants: "Each
   provider call ends within `total_timeout_ms`; an overrun is
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
   artifact resolution, `translate/2`, `decode/2` and the interface's checks run
-  outside it, so a send task can last longer than `total_timeout_ms` by up to 2,000 ms (the build and check limits of ELZ-470's checker) per tool proposal and per structured output, plus the time of the credential and artifact Needs. Update the grounding.
+  outside it, so a send task can last longer than `total_timeout_ms` by the time of ELZ-470's checker per tool proposal and per structured output (bounded by its work bound of 20,000,000 reductions, with a 30,000 ms default `backstop_ms` per build and per check as the wall-clock limit), plus the time of the credential and artifact Needs. Update the grounding.
 - `## Changes` entry (the section is created by ELZ-472). This
   is a **breaking** change. What breaks:
   1. A provider call that runs longer than `total_timeout_ms` (600,000 by
      default) in total now ends `{:unknown, :timeout}`, with delivery result
      `timed_out / unknown / unclassified`. Before, it ran on while each wait
      for data stayed shorter than `receive_timeout_ms`.
-  2. `call/2` now runs in a process linked to the send task, not in the send
-     task itself.
+  2. `call/2` now runs in a process linked only to a guard that the send task
+     starts with `spawn_monitor/1`, not in the send task itself.
 
   How to move:
   1. A host whose calls legitimately run longer than 600,000 ms (for example a
@@ -150,8 +154,10 @@ the dependency; nothing else changes.
   `total_timeout_ms` 2,000 completes, with the same completed envelope and sink
   outcome as an immediate answer.
 - Failures inside the call. A `call/2` that raises, throws or exits is
-  `{:unknown, :adapter_error}` as before. The send task returns normally (no
-  linked crash). Under `ExUnit.CaptureLog`, neither this case nor the overrun
+  the tag `adapter_error` (Contract outcome `unknown{provider_error}`) as
+  before; so is a call process that a linked process kills before the bound.
+  The send task returns normally, and its trap-exit flag is unchanged after
+  every case. Under `ExUnit.CaptureLog`, neither this case nor the overrun
   logs the credential value.
 - Configuration edges. `total_timeout_ms` 0, 3,600,001, `1.0` and `:infinity`
   are `{:error, :configuration}`. 1 and 3,600,000 are accepted. When the option
@@ -169,6 +175,8 @@ the dependency; nothing else changes.
 - Run `mix test pieces/integration/ai-text/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
   command and its exit code.
+- `pieces/integration/ai-text/lib/**` has no `spawn_monitor`, `spawn_link`
+  or `trap_exit` (a grep in the PR record).
 - Before the merge queue, require all of:
   - a green exact-head hosted `check-piece`;
   - the independent review of `AGENTS.md` section 6 at full depth

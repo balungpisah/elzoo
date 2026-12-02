@@ -7,6 +7,7 @@
   "kind": "owned",
   "providers": ["elixir", "jason", "otp", "telemetry"],
   "dependencies": ["core/payload-schema", "domain/recipe-graph", "domain/recipe-config"],
+  "applications": ["crypto"],
   "contract": "Pure bounded v1 recipe package as decoded plain JSON data: exact name, opaque version, canonical SHA-256 content identity, declarative needs and permissions, unchanged ready graph and settings descriptor, and bounded decoded skill frontmatter and Markdown. Encode returns the exact original map; fixed redacted refusals, no loading or authority.",
   "limits": [
     "Trusted source pinning and host-approved schema complexity remain host Needs; a matching content digest authenticates nobody and byte caps do not bound schema compiler work.",

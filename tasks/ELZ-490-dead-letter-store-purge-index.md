@@ -21,8 +21,17 @@ and sorts, on every call. The query shape is right; the index is missing.
    'resolved'`. The purge statement is unchanged unless the plan test below
    needs a change of its text to use the index; its results stay the same.
 2. **Existing installs.** New `Migration.add_resolved_index(prefix)`: issues
-   `CREATE INDEX CONCURRENTLY` of the same index (no `IF NOT EXISTS`, so a
-   leftover invalid index from a failed build is reported, not skipped).
+   `CREATE INDEX CONCURRENTLY` of the same index. It reads the catalog
+   first: when a valid index of that name with `install/1`'s definition
+   (non-unique, on `elzoo_dead_letters`, same columns, collations and
+   predicate) exists it does nothing and returns `:ok`; a same-named index
+   with another definition makes it raise; when an invalid one exists (a failed
+   concurrent build) it raises instead of skipping it; only when none exists
+   does it build. So both migration histories succeed: an upgrade (the
+   earlier install migration, already run, then this step, which builds the
+   index) and a fresh database that replays the same history (this
+   revision's `install/1` already creates the index, and the step then does
+   nothing).
    Same prefix rule and fixed message as `install/1`. It must run from a
    consumer migration with `@disable_ddl_transaction true` and
    `@disable_migration_lock true`, as the table owner; `put/3`, `resolve/3`
@@ -73,7 +82,14 @@ dependencies: none.
   `add_resolved_index/1` through `Ecto.Migrator` in a migration module with
   both flags leaves a valid index (`indisvalid`) equal in definition to the
   one `install/1` creates (`pg_get_indexdef` compared), and the plan case
-  above holds; a second call fails because the index exists.
+  above holds; a repeat call on the valid index is a no-op and leaves the
+  same valid index; a valid index of that name with another definition
+  (for example without the predicate) makes it raise. Fresh database:
+  `install/1` and then
+  `add_resolved_index/1` through `Ecto.Migrator` succeeds and leaves the one
+  valid index of `install/1`. An index left invalid by a failed concurrent
+  build makes `add_resolved_index/1` raise instead of skipping it; after
+  `DROP INDEX CONCURRENTLY`, the step builds a valid index.
 - Negative control, recorded and reverted: `install/1` without the new index
   (the plan case fails with a sequential scan reading every row).
 - Run `mix test pieces/delivery/dead-letter-store/test` against PostgreSQL

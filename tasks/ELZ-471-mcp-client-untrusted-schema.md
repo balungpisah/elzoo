@@ -35,11 +35,15 @@ Under the existing Piece ID `integration/mcp-client`:
   sends nothing. The refusal shape and its classification row do not change.
   JSV build and validation never run in the admission's process; only the
   `$id` scan and the linear dialect-keyword walk below do, after `build/1`
-  has bounded the schema's depth. The admission waits at most the checker's
-  1,000 ms budget for build plus 1,000 ms for check.
+  has bounded the schema's depth. The admission waits for the checker's
+  worker once for build and once for check; each wait is bounded by the
+  checker's work bound (20,000,000 reductions) and heap, with its
+  `backstop_ms` (default 30,000 ms) as the wall-clock backstop.
 - Remove `local_only?/1` and every use of `ExJsonSchema` from the Piece; the
-  untrusted checker owns the reference rules (local JSON Pointer `$ref` only;
-  no anchors or dynamic references; no in-place reference cycle). `Snapshot`
+  untrusted checker owns the reference rules of ELZ-470 (local, unambiguous
+  JSON Pointer `$ref` only; no anchors or dynamic references; no `$schema`
+  below the root; no `$ref` inside `const` or `enum` data; no `$ref` to a
+  name map; no in-place reference cycle). `Snapshot`
   keeps this Piece's existing rule that a `$id` key anywhere is refused
   (the existing T6 case stays), checked after `build/1` has bounded the
   schema's depth.
@@ -84,7 +88,11 @@ Under the existing Piece ID `integration/mcp-client`:
   tool is still listed by discovery; only its calls are refused.
 - Other new refusals, all `refused{invalid_arguments}` with nothing sent: an
   in-place reference cycle, an `$anchor` or dynamic-reference key anywhere, a
-  `$ref` that is not a local JSON Pointer resolving to a schema, a schema
+  `$ref` that is not a local JSON Pointer resolving to a schema (`#/` alone, a
+  `~` not followed by `0` or `1`, and a pointer that JSV's decoding order
+  reads differently included), a `$ref` whose target is a name map itself (for
+  example `#/properties`), a `$ref` or `$schema` inside the value of a
+  `const` or `enum` keyword, a `$schema` key below the root, a schema
   deeper than 64 levels (its size is already bounded by
   `max_descriptor_bytes`), and a check over the worker budget. A `$id` stays
   refused, as before. Validation now follows JSV for the accepted dialects

@@ -1975,10 +1975,12 @@ defmodule Elzoo.RunEngineV2SourceTest do
       local_task_alive?: Process.alive?(local_task)
     }
 
+    # ELZ-482: the replacement keeps the local work that this engine holds; no
+    # local_restart loss is recorded, and the task's own result settles it below.
     expected = %{
-      local_phase: :settled,
-      local_outcome: "failed",
-      local_restart_record?: true,
+      local_phase: :running,
+      local_outcome: nil,
+      local_restart_record?: false,
       event_phase: :settled,
       event_outcome: "completed",
       event_ticket_unchanged?: true,
@@ -1992,6 +1994,11 @@ defmodule Elzoo.RunEngineV2SourceTest do
 
     assert actual == expected
     send(local_task, :finish)
+
+    local =
+      wait_for(engine, &(&1.slots[local_occurrence].phase == :settled)).slots[local_occurrence]
+
+    assert local.outcome == "completed"
   end
 
   test "an unpaired retry does not claim a fence when its work owner is unavailable" do

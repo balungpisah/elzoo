@@ -13,7 +13,8 @@ On `main`, `Elzoo.AiText.Google.call/2` passes the interface's `receive_timeout_
 `receive_timeout`. That is its only time setting, and it bounds each wait for
 socket data, not the call (#1114). #1114 confirmed this for this provider by
 reading the code only. After ELZ-473, the interface
-runs `call/2` in a linked process and kills it at `total_timeout_ms`. The
+runs `call/2` in a process linked only to an unlinked guard, and the
+guard kills it at `total_timeout_ms`. The
 interface's provider docs then require `call/2` to do its whole exchange in
 that process. This task proves, for this provider, that the kill ends the
 exchange and closes the connection. It also measures the root cause on this

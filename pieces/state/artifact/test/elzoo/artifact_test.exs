@@ -22,7 +22,8 @@ defmodule Elzoo.ArtifactTest do
            live_before_permits expired_at_refuses expired_after_refuses
            staged_commit_commits staged_abort_deletes staged_delete_refuses staged_reap_deletes
            committed_commit_stays committed_delete_deletes committed_reap_deletes
-           committed_abort_refuses deleted_refuses)
+           committed_abort_refuses deleted_refuses
+           staged_erase_deletes committed_due_erase_deletes committed_live_erase_deletes)
 
   defp law_line(law) do
     @source
@@ -1129,5 +1130,89 @@ defmodule Elzoo.ArtifactTest do
     end)
 
     assert_history_refused(m, fake, c, aid, :any)
+  end
+
+  # ── ELZ-487: put/5 aborts what it abandons; delete_all/3 ────────────
+
+  alias Elzoo.Artifact.DeleteAllScenarios, as: E
+
+  defp s3_memory do
+    if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
+    memory()
+  end
+
+  test "E1 put/5 aborts the version whose commit lost the CAS (#1120)",
+    do: E.put_cas_loss(s3_memory())
+
+  test "E2 put/5 aborts every version when the retries are spent",
+    do: E.put_spent_retries(s3_memory())
+
+  test "E3 put/5 aborts after a verification failure of an acknowledged upload",
+    do: E.put_verify_failures(s3_memory())
+
+  test "E4 put/5 keeps the version after unknown outcomes" do
+    {m, pid} = fake_memory()
+    E.put_keeps(m, pid)
+  end
+
+  test "E11 put/5 aborts after a size mismatch at verification" do
+    {m, pid} = fake_memory()
+    E.put_size_mismatch(m, pid)
+  end
+
+  test "E12 put/5 aborts after staging_expired, access_denied and expired",
+    do: E.put_gate_failures(s3_memory())
+
+  test "E13 put/5 tries an abort that lost its CAS again", do: E.put_abort_retry(s3_memory())
+
+  test "E14 delete_all/3 keeps an uncertain young upload unsettled until staging_ttl_ms" do
+    {m, pid} = fake_memory()
+    E.delete_all_late_upload(m, pid)
+  end
+
+  test "E16 delete_all/3 probe B: the TTL point between two passes" do
+    {m, pid} = fake_memory()
+    E.delete_all_probe_b(m, pid)
+  end
+
+  test "E17 delete_all/3 settled invariant across interleavings" do
+    {m, pid} = fake_memory()
+    E.delete_all_interleavings(m, pid)
+  end
+
+  test "E15 delete_all/3 sweeps a version staged after its last deletion append",
+    do: E.delete_all_stage_after_last_append(s3_memory())
+
+  test "E5 delete_all/3 removes staging, committed and deleted versions",
+    do: E.delete_all_versions(s3_memory())
+
+  test "E6 delete_all/3 reaps a due version and refuses a denied one",
+    do: E.delete_all_due_and_refused(s3_memory())
+
+  test "E7 delete_all/3 reports a refused object delete and retries it" do
+    {m, pid} = fake_memory()
+    E.delete_all_refused_object(m, pid)
+  end
+
+  test "E8 delete_all/3 reloads after a conflict and stops after the last try",
+    do: E.delete_all_conflicts(s3_memory())
+
+  test "E9 delete_all/3 moves more versions than max_batch_size in batches",
+    do: E.delete_all_batches(s3_memory())
+
+  test "E10 erase_event/2 matches the law-covered Cure table" do
+    cure = :"Cure.Elzoo.Artifact"
+    assert apply(cure, :erase_event, [:VStaging, true]) == :EvAbort
+    assert apply(cure, :erase_event, [:VStaging, false]) == :EvAbort
+    assert apply(cure, :erase_event, [:VCommitted, true]) == :EvReap
+    assert apply(cure, :erase_event, [:VCommitted, false]) == :EvDelete
+
+    for state <- [:VStaging, :VCommitted],
+        due <- [true, false],
+        do:
+          assert(
+            apply(cure, :step, [state, apply(cure, :erase_event, [state, due])]) ==
+              {:GoTo, :VDeleted}
+          )
   end
 end
