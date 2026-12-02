@@ -87,16 +87,12 @@ defmodule Elzoo.DeadLetterStore.Migration do
     end
   end
 
-  @doc """
-  The identity of the purge index in schema `prefix`: `:missing` when no index has its name;
-  `:mismatch` when one has its name but is not the index of `install/1`: it must be a
-  non-unique index on `elzoo_dead_letters` of the same schema whose `pg_get_indexdef` text
-  after `USING` (method, columns in order, collations, predicate) is
-  `btree (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE (state =
-  'resolved'::text)`; `:invalid` when it is that index but invalid; else `:valid`. `query`
-  runs one statement with its parameters and returns the rows; `add_resolved_index/1` uses it,
-  and a consumer can call it at startup.
-  """
+  @doc false
+  # The identity of the purge index in schema `prefix`: :missing when no index has its name;
+  # :mismatch when one has its name but is not the index of install/1 (a non-unique index on
+  # elzoo_dead_letters of the same schema whose pg_get_indexdef text after USING is
+  # @resolved_definition: method, columns in order, collations, predicate); :invalid when it is
+  # that index but invalid; else :valid. `query` runs one statement and returns the rows.
   def resolved_index_state(query, prefix) do
     _ = prefix!(prefix)
 

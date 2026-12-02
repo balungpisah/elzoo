@@ -85,8 +85,6 @@ step is not a precondition of serving this revision. The step reads the catalog 
   resolved_at_ms, source COLLATE "C", message_id COLLATE "C")` and the predicate `WHERE state =
   'resolved'`. Any other index of that name makes it raise `RuntimeError` ("exists with
   another definition"): drop it and run the step again.
-  `Migration.resolved_index_state/2` gives the same check (`:valid`, `:invalid`, `:mismatch`,
-  `:missing`) for a startup check.
 - **Failed build.** A failed concurrent build leaves an invalid index of that name; the step
   then raises `RuntimeError` ("elzoo_dead_letters_resolved is invalid ...") instead of skipping
   it. Check with `SELECT indisvalid FROM pg_index WHERE indexrelid =

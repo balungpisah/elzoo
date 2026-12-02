@@ -1017,8 +1017,16 @@ defmodule Elzoo.DeadLetterStoreTest do
       assert [[^def, true]] = index_row(p)
     end
 
+    defp create_index("UNIQUE INDEX " <> rest), do: "CREATE UNIQUE INDEX " <> rest
+    defp create_index(ddl), do: "CREATE INDEX elzoo_dead_letters_resolved #{ddl}"
+
     test "a same-named index with another definition is refused, not taken as done",
          %{prefix: p} do
+      q!(
+        OwnerRepo,
+        ~s|CREATE TABLE "#{p}".elzoo_dead_letters_copy (LIKE "#{p}".elzoo_dead_letters)|
+      )
+
       [[def, true]] = index_row(p)
       t = ~s("#{p}".elzoo_dead_letters)
       :persistent_term.put({TestMigration, :prefix}, p)
@@ -1030,9 +1038,13 @@ defmodule Elzoo.DeadLetterStoreTest do
               ~s|ON #{t} (tenant, resolved_at_ms, source, message_id) WHERE state = 'resolved'|,
               ~s|ON #{t} (resolved_at_ms, tenant, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|,
               ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C")|,
-              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'open'|
+              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'open'|,
+              # A UNIQUE copy of the right definition (only uniqueness differs).
+              ~s|UNIQUE INDEX elzoo_dead_letters_resolved ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|,
+              # The right definition on another table of the schema.
+              ~s|ON "#{p}".elzoo_dead_letters_copy (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|
             ]) do
-        q!(OwnerRepo, "CREATE INDEX elzoo_dead_letters_resolved #{ddl}")
+        q!(OwnerRepo, create_index(ddl))
 
         assert Elzoo.DeadLetterStore.Migration.resolved_index_state(
                  &q!(OwnerRepo, &1, &2),
