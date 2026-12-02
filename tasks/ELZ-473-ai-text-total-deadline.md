@@ -1,6 +1,6 @@
 # ELZ-473 — integration/ai-text: bound each provider call by a total deadline
 
-- Dependencies: ELZ-472
+- Dependencies: ELZ-472, ELZ-507
 
 ## Outcome and scope
 
@@ -42,38 +42,18 @@ Under the existing Piece ID `integration/ai-text`:
   `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
   `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
   with `struct!/2` and does not name the field, and it must keep compiling.
-- `exchange/4` runs `provider.call/2` under an unlinked guard and waits at
-  most `c.total_timeout_ms`. The mechanism, exactly (the same as
-  `integration/ai-embedding` in ELZ-478 and `integration/ai-batch` in
-  ELZ-480):
-  - The send task starts the guard with `spawn_monitor/1`: it monitors the
-    guard and is not linked to it. Its trap-exit flag is never read or
-    changed.
-  - The guard traps exits, monitors the send task and starts the call process
-    with `spawn_link/1` (linked to the guard only). The call process has the
-    send task in `$callers`.
-  - `call/2` returns: the call process sends the result to the guard and
-    ends; the guard waits for its `:EXIT`, forwards the result and ends; the
-    send task takes the result and waits for the guard's `:DOWN`.
-  - A raise, throw or exit inside `call/2`: caught in the call process and
-    reported as a crash.
-  - The call process ends before it sent a result (a crashed process linked
-    to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
-  - The guard ends without reporting: the send task sees its `:DOWN` and
-    takes a crash; the call process, linked to the guard, ends through that
-    link unless it traps exits. A crash is the existing tag `adapter_error` (Contract
-    outcome `unknown{provider_error}`, delivery result
-    `unknown / unknown / unclassified` in `Elzoo.AiText.Outcome`).
-  - The bound runs out: the send task sends the guard a stop and waits for
-    its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
-    If the guard received the call's result before it read the stop, it
-    forwards that result, which arrives before its `:DOWN` and is taken; a
-    crash report the guard sent before it read the stop is taken the same way
-    and gives a crash, not a timeout; otherwise the tag is the existing `:timeout`:
-    Contract outcome `{:unknown, :timeout}`, delivery result
-    `timed_out / unknown / unclassified`.
-  - The send task ends (any reason): the guard sees the send task's `:DOWN`,
-    kills the call process and ends.
+- `integration/ai-text` declares `runtime/bounded-call` (ELZ-507) in
+  `piece.json` `dependencies`. `exchange/4` runs `provider.call/2` through
+  `Elzoo.BoundedCall.run(fun, c.total_timeout_ms)`. `{:ok, result}` is
+  handled as today. `{:error, :crashed}` is the existing tag `adapter_error`
+  (Contract outcome `unknown{provider_error}`, delivery result
+  `unknown / unknown / unclassified`). `{:error, :timeout}` is the existing
+  `:timeout` (Contract outcome `{:unknown, :timeout}`, delivery result
+  `timed_out / unknown / unclassified`). The properties (no link to the send
+  task, no message left, a crash as a result, the bound, the send task's
+  death stopping the call, the call process down before the return,
+  `$callers`) are `runtime/bounded-call`'s, and this Piece states them by
+  reference.
 
   No new tag or Cure change is needed. `decode/2` and the interface's checks
   run after the call returns, in the send task, as today. The call options
@@ -197,6 +177,8 @@ the dependency; nothing else changes.
 - Run `mix test pieces/integration/ai-text/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
   command and its exit code.
+- `pieces/integration/ai-text/lib/**` has no `spawn_monitor`, `spawn_link`
+  or `trap_exit` (a grep in the PR record).
 - Before the merge queue, require all of:
   - a green exact-head hosted `check-piece`;
   - the independent review of `AGENTS.md` section 6 at full depth

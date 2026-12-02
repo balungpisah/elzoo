@@ -522,7 +522,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-492](https://github.com/balungpisah/elzoo/issues/1172) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470, ELZ-492 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-473](https://github.com/balungpisah/elzoo/issues/1152) | V2 / later | ELZ-472 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-507](https://github.com/balungpisah/elzoo/issues/1231) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-473](https://github.com/balungpisah/elzoo/issues/1152) | V2 / later | ELZ-472, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-474](https://github.com/balungpisah/elzoo/issues/1153) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-475](https://github.com/balungpisah/elzoo/issues/1154) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-476](https://github.com/balungpisah/elzoo/issues/1155) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -546,6 +547,31 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-496](https://github.com/balungpisah/elzoo/issues/1176) | V2 / later | ELZ-482, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-497](https://github.com/balungpisah/elzoo/issues/1213) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-498](https://github.com/balungpisah/elzoo/issues/1222) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-499](https://github.com/balungpisah/elzoo/issues/1223) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-500](https://github.com/balungpisah/elzoo/issues/1224) | V2 / later | ELZ-483 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-501](https://github.com/balungpisah/elzoo/issues/1225) | V2 / later | ELZ-457 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-502](https://github.com/balungpisah/elzoo/issues/1226) | V2 / later | ELZ-496 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-503](https://github.com/balungpisah/elzoo/issues/1227) | V2 / later | ELZ-483, ELZ-500 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-504](https://github.com/balungpisah/elzoo/issues/1228) | V2 / later | ELZ-496, ELZ-501, ELZ-502 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-505](https://github.com/balungpisah/elzoo/issues/1229) | V2 / later | ELZ-496, ELZ-504 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-506](https://github.com/balungpisah/elzoo/issues/1230) | V2 / later | ELZ-483, ELZ-500, ELZ-503 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-508](https://github.com/balungpisah/elzoo/issues/1232) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-509](https://github.com/balungpisah/elzoo/issues/1233) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-510](https://github.com/balungpisah/elzoo/issues/1234) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-511](https://github.com/balungpisah/elzoo/issues/1235) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-512](https://github.com/balungpisah/elzoo/issues/1236) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-513](https://github.com/balungpisah/elzoo/issues/1237) | V2 / later | ELZ-480, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-514](https://github.com/balungpisah/elzoo/issues/1238) | V2 / later | ELZ-478, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-515](https://github.com/balungpisah/elzoo/issues/1239) | V2 / later | ELZ-497, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-516](https://github.com/balungpisah/elzoo/issues/1240) | V2 / later | ELZ-501 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-517](https://github.com/balungpisah/elzoo/issues/1241) | V2 / later | ELZ-501, ELZ-516 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-518](https://github.com/balungpisah/elzoo/issues/1242) | V2 / later | ELZ-483, ELZ-506, ELZ-517 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-519](https://github.com/balungpisah/elzoo/issues/1243) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-520](https://github.com/balungpisah/elzoo/issues/1244) | V2 / later | ELZ-487, ELZ-491 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-521](https://github.com/balungpisah/elzoo/issues/1245) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-522](https://github.com/balungpisah/elzoo/issues/1246) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-523](https://github.com/balungpisah/elzoo/issues/1247) | V2 / later | ELZ-459 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -553,6 +579,7 @@ Baseline status is immutable inventory history, not a current planning status. R
 
 | ID | Baseline | Release / stage | Primary owner / product aims | Disposition and scoped Contract / gap |
 | --- | --- | --- | --- | --- |
+| runtime/bounded-call | not in baseline (new row, ELZ-507) | V2 / later | ELZ-507 / P09 | planned-contract: Planned runtime capability: run(fun, timeout_ms) and run(fun, timeout_ms, supervisor:) run one function in another process that is never linked to the caller, returning {:ok, v}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started}, with the call process down and no message left when it returns. |
 | [assembly/run-host](../../pieces/assembly/run-host/piece.json) | not in baseline (new row, ELZ-421) | V2 / later | ELZ-421 / P09 | ready-contract: Supervised host for the assembly/run-engine Runs of one node, for text model calls of integration/ai-text: start_link takes owner_id (1..200 bytes), max_runs (a reservation table from start_run/3 or wake/2 through confirmed teardown; the host's own Registries and dedicated Unit DynamicSupervisor with max_children max_runs for one DynamicUnits directory with idle_ms), Unit, Run, evidence, EffectIntent journal and activation Store views of one namespace whose writes are compare-and-set on their stream heads, one Lease over the Run view (clock :store on PostgreSQL, one manual-clock backend on Memory), the engine clock, lease_ttl_ms (1..86,400,000) and the spec callback, and optionally start_timeout_ms (1..86,400,000, default 60,000), fencing_proof, on_terminal (arity 2 or 3, or nil), on_lost, allow_volatile and name; an exit of its infrastructure stops the host with that reason after it stops every Run. A spec holds the stable Run, operation and first Attempt IDs, a unit of 1..155 bytes (streams unit/<unit>, run/<unit> as the lease key, evidence/<unit>), provider_refs, tenant, principal, pattern, schemas, its finish, ask_person, nested_callable, tool_call and local_work bindings (any other kind such as model_call, Resource kinds or wait_event is refused at start as outside_profile), the AI binding descriptors (supporting multiple distinct Elzoo.AiText.Provider bindings in one Run and an optional arity-2 :on_stream callback backed by a per-Run stream forwarder under the Run's group leader, injecting a non-blocking emitter into map or 1-arity builder provider_config while isolating slow/blocking/raising callbacks and preserving durable settlement, 65,536-byte/32-level payload bounds and lease fencing), optional effect_intent (non-empty map of 1..200 byte keys without collision with spec.ai or host-owned keys :store, :clock, :host, :task_supervisor, :allow_volatile, each with a valid EffectIntent.Binding, provisioned with the Run's lease-fenced StoreHost activation and task_supervisor), gate, context, Budget, budget_rule, request cap, Run deadline and the result reader's retention. start_run/3 reserves, claims the lease key, provisions the EffectIntent startup bindings once, starts the Run owner, creates the Run and begins the spec's Attempt (a retry gets {:unchanged, :duplicate, _} and begins none), and starts the evidence Writer, AsyncWork, a per-Run keep-alive and the engine with result_reader; a lease another owner holds is {:error, {:lease_refused, refusal}} with no engine. input/5, control/5, status/2, status/3 (:with_incarnation), deadlines/2, result/4 and transcript/4 pass through ({:error, :not_running} for a Run not live on this host); cold read_result/4 and read_transcript/4 resolve and validate the Run's spec and profile identically to start_run/3 and wake/2 and delegate in the caller process to Elzoo.RunEngine.read_result/3 and Elzoo.RunEngine.read_transcript/3 without reserving a max_runs slot, claiming a Lease, calling fencing_proof, or starting any RunEngine, Unit, Runner, AsyncWork, or EffectIntent process, returning identical results and transcripts for completed, reaped, and sleeping Runs (without waking a sleeping Unit) and {:error, :not_found} when absent while leaving live result/4 and transcript/4 unchanged; status(host, run_ref, :with_incarnation) selects the engine PID and its reservation's opaque local observation reference (incarnation, distinct from the private worker-control token, stable from reservation through removal including lease renewals, and distinct per reservation; not a lease revision, Attempt ID, run_ref, authority credential, durable identity, or evidence about an in-flight external effect) in one host turn, reads from that PID only without retrying on a replacement, and returns {:ok, status, incarnation} whenever the engine returns {:ok, status} (including terminal and halted status), following status/2 on errors and exits; each input and control is admitted by a sample of the lease clock against the until of its own admission snapshot ({:error, :lease_lost}, or {:error, :unavailable} without a correlated live reading that the host accepts, which it does not for a status that returned after a passed deadline, nor when the Run's deadline has passed once the reading is kept; the admission's call to the host has GenServer's default 5 s limit, past which the caller exits instead; a reading older than a confirmed renewal is admitted again); control/5 forwards every engine control, :begin_attempt and :approval_evidence included, through lease admission and Attempt refresh; after a terminal outcome input/5 and control/5 give {:error, :terminal} (also one queued before the worker read the outcome, with no engine call: after any engine start, input or control a caller's input or control is forwarded only once a read of the Run after it has succeeded, {:error, :unavailable} while that read fails, and the host's own inputs wait only for the read after a control) and on_terminal is called once per terminal notification with (run_ref, outcome) or (run_ref, outcome, incarnation) (that Run's own incarnation, without durable callback delivery); reap/2 unconditionally stops and confirms every per-Run process (by the Run's group leader, tasks and EffectIntent owners included, the callbacks it runs as Run tasks and the group leader itself, after every host task of the Run has exited: the host applies a task's result when it arrives, and frees the slot or hands the key to a next tenure only after the task's exit, a release's too; each host lease-reading task reads in its own process, is stopped at teardown or at the deadline in force when it started, and is awaited before the reservation is freed), then releases the lease and frees the slot with no attestation, or gives {:error, :release_unconfirmed} and keeps it (keeping the same incarnation so a conditional reap can retry); reap(host, run_ref, incarnation) compares incarnation with the current reservation for run_ref in the single admission host turn with no extra Store reads or writes, running the existing reap on a match and returning {:error, :not_running} without joining teardown, stopping a process, changing lease release, freeing a slot, or deferring on absence or mismatch (including stale, malformed, private control, or another Run's tokens); a failed start whose release is unconfirmed keeps the slot and retries the release, whoever joined its wait, and a start or wake of the Run, also one waiting on the release, takes the key over (keeping stable run_ref keys for reconciliation receipts and deferred release handover) and owes the old lease's release until its own claim succeeds, the key reserved by that tenure meanwhile (another Run of the same Unit is identity_in_use, also while the tenure's spec callback runs); a start that the host loses ({:error, :lease_lost}, also a claim that no reading confirmed within its bound, or one that a reading processed by the host while the claim was still pending showed superseded by a same-holder record) frees the slot and calls no Lease.release, also when a reap joins its teardown (which still waits for the confirmed teardown), its claimed lease left in the Store, this owner's, until it expires there; a same-holder re-claim that the host does not recognize while the claim is pending is not protected and can be released by key and owner (README Limits). AI bindings: the idempotency key is the SHA-256 of {run_id, attempt_id, action_id} with the Attempt the engine committed for the action (after a control nothing is forwarded until the current Attempt is read again); an ai-text admission refusal is a gate denial recorded before any intent (no intent, no provider call); facts/1 repeats the passed admission with no I/O; every sink delivery goes to the Run's worker, which routes it by the committed model_call actions of the transcript and the binding configuration (the deliveries of a Run held until that Run's route is verified at a start or wake; the worker announces the Run started to the host before it submits a held delivery, so a terminal outcome reaches a live Run and calls on_terminal; start_run/3 and wake/2 answer once every Run of the call has finished route verification, and that answer and the submission of held deliveries have no order between them (in a batch a verified Run can submit them, and even end, while another still verifies); kept across a failed read; a route that cannot be read failing a start or wake as {:route, reason}; each held delivery handled by its kind) into one action_outcome input under an ID of Run, the action's Attempt and occurrence, whose frame and whole context (a future pause_deadline from the trusted context under budget_rule :pause, taken again, right before the next submission, only after the engine refused a passed one before appending) the first submission fixes for every retry; an acknowledged input is never submitted again; completed is completed/dispatched with the descriptor's usage conversion as actual (none without reported usage), a completed view over the engine's payload bound (65,536 bytes of compact JSON or 32 levels) is refused too_large dispatched with no actual, so its reservation stays reserved, refused is not_dispatched with actual 0 only for credentials_unavailable and input_unavailable and dispatched otherwise, unknown is unknown dispatch with no actual except malformed_response (dispatched), each under elzoo.ai-text.result v1 in the README's completed or refusal view; sink_failed gives no input and is reported; the keep-alive, independent of the worker, keeps the Unit awake from each engine start, input or control until a status read shows no model_call, tool_call or local_work slot ready or running (AsyncWork runs with max_concurrency 1 and routes local_work completions through the Run's worker, which checks lease admission before forwarding and refreshes immediately plus every 200 ms while local_work is in flight, treating either a terminal deadlines or terminal status read as terminal), and an idle Run sleeps. wake/2 gives one disposition per Run (:woken or a README reason), opens only Runs with a current Attempt, rebuilds the spec (another fingerprint is incompatible_recovery with the Unit stopped and confirmed), and before any engine on an existing Run or Unit journal (wake/2, or a start_run/3 retry that opens one) requires a fresh :fenced from fencing_proof, asked at each check: no predecessor process can still act and no Store write that a predecessor submitted can still commit, on this node or another (the host's own confirmed teardown is no proof; with no fencing_proof every check fails), else fencing_unproven with no engine and no activation granted; a fresh start needs no check; an activation is granted only under a confirmed generation of its tenure (the callback runs only after the claim's confirmation) while the callback's lease reading, accepted by the host, shows this owner's lease active, before both its own until and the last confirmed one (it may show a newer same-holder record than the confirmed one), and only while the Run's deadline is still ahead once that reading is kept (otherwise the activation is refused with no grant appended). One wake timer per Run from deadlines/1 (while paused the earlier of the Run and pause deadlines), refreshed after each start, wake, input and control and never fired on a failed read, sends one wake under a digest ID of Run, current Attempt and deadline; a replaced timer sends none, and a wake the engine did not take is sent again only by its timer, at least a second later, after the deadline and Attempt are read again and, when the engine refused it for a passed pause operand, with one sampled again at that submission. The Run's deadline is the node time by which the earlier of the last confirmed until (the claim's, then each confirmed renewal's) and the until of the newest live reading of the lease passes, taken from that reading's lease-clock sample; readings are ordered by the Store's head revision, then the lease-clock sample, never by their arrival at the host, so a confirmation that arrives late never restores a longer deadline that a newer reading shortened, and a newer reading that arrives after a confirmation still shortens it. Lease renewal through RunApprovalRelease.renew/2 half the TTL (at least 1 ms) before the deadline, once per confirmed until and only while the newest reading shows the lease record that the host confirmed; a renewal that replied is confirmed by a correlated live reading begun after its reply, of its record or a later one, regardless of arrival order (the claim only by a reading of its own record; a later record in a reading that the host processes while the claim is still pending is a superseded claim, lost with no release); in the absence of such a reading the host reads again, one pending-confirmation reading at a time, until the current deadline; an expiry check min(200 ms, TTL/4) before the deadline, whose live reading moves the deadline; at the deadline, unless moved, the Run is lost :expired with no reading; every lease reading of a renewal or an expiry check runs in a reader given up at the deadline at which it started; a lease_lost, fenced, indeterminate or unknown result, a renewal that exits, a reading at or past the last confirmed until, no confirmed renewal by the deadline (the node's clock never stands in for a reading), or a reading with another holder or none stops admission ({:error, :lease_lost}), fences the Run's processes and calls on_lost once, when that result arrives and for a live Run only (after a teardown began a result only adds its receipt); only an indeterminate result keeps a receipt for reconcile:. Every start is bounded (ELZ-483): a Run not announced started within start_timeout_ms of its reservation (spec callback, claim, fencing_proof, Store reads, engine start and route verification included) fails as a failed start, {:error, :start_timeout}, its worker and every process of the Run stopped (a callback running in the worker included) and the lease that it claimed or inherited released by the failed-start rules, while a start lost before the deadline keeps its rules and a deadline after the Run went live does nothing; reap/2 and a matching reap/3 also end a starting Run by the same teardown and release (the reap answered :ok or release_unconfirmed, the start's caller {:error, :reaped}), so every phase of a reservation can be ended by reap/2, except while the shared Unit directory is still opening the Run's Unit (a pending-input replay of the pattern step in the Unit's initialization that does not return holds the teardown, README Limits); local work outcomes that AsyncWork offers before the Run is announced started are held with the AI deliveries in arrival order and given through the lease admission once the Run is live, and go with the Run when the start fails; the host process calls no consumer function, and the README lists the bound of each consumer function that a host task or the worker calls. |
 | [delivery/durable-mailbox](../../pieces/delivery/durable-mailbox/piece.json) | planned | V1B / pieces | ELZ-344 / P13 | ready-contract: Durable mail and room continuation chains over a consumer-owned Ecto Repo on PostgreSQL 19 in three Piece-owned tables (chains, links, messages) that Migration.install/1 creates and protects with the state/tenant-isolation floor. new/2 binds a declaration of 1..64 message names, each built with core/payload-schema, and its identity {id, version, SHA-256 of the canonical JSON}; verify/1 runs the floor check per table. open/3 creates a chain and its first link (equal bytes and declaration duplicate, else conflict; a held run_id or unit_identity is identity_in_use). put/3 refuses, in order and before any write, a bad shape, an undeclared name, another schema version, a payload that fails the schema, a caller transaction, another isolation level, an unknown chain, another declaration, a stored message_id with other bytes (equal bytes duplicate, wherever addressed) and a chain at max_pending open messages; mail to any link's run_id goes to the chain. Every write after open/3 takes the chain row FOR UPDATE first: claim/3 gives the delivering message again, else stopped, else the oldest pending message to the live tip; settle/3 records applied, not_applied (pending again) or one of four refusals (record_size also stops the link), repeats are duplicate or not_delivering; plan_rollover/3 records the successor's pin on the tip; rollover/3 closes the tip and inserts exactly one successor that keeps the pin unless an explicit change, refusing unknown_link, already_rolled_over (equal bytes repeat the answer), delivery_unsettled, plan_mismatch and identity_in_use. chain/3 pages links (1..256) with the tip and its carry; status/3 reads a message's state. Canonical JSON (compact Jason, keys sorted by bytes) decides every comparison and the 65,536-byte bounds; fixed error atoms, log: false, no telemetry, no Run start, engine call or timer. |
 | [workflow/turn-policy](../../pieces/workflow/turn-policy/piece.json) | planned | V1B / pieces | ELZ-345 / P13 | ready-contract: Pure pattern step in the core/operator shape over PatternStep v1 neutral maps for the root callable of a room Run: the rules addressed (lead-bot and mention-only presets, host-vouched reply-to), round_robin, bounded everyone and decided (one decision action whose untrusted pick falls back to the default member), and a pure host-rule behaviour that fails closed, its context and rule state bounded in bytes and to 30 levels of nesting; every rule keeps one open turn, members only, the max_bot_turns bound (also for bot and peer messages), escalation, handoff, a bounded window, the rollover carry and unique action IDs; check_start/2 (which also refuses a carry whose queue or bot_turns passes the bound), restart_carry/1 and pick_schema/0. No clock, I/O, store, process or model call. |
@@ -6179,7 +6206,7 @@ Publication copy: [tasks/ELZ-458-root-tests-writer-hook.md](../../tasks/ELZ-458-
 
 ### ELZ-459
 
-ELZ-459 — state/event-log: Writer.snapshot/1 non-public and no hidden call into Elzoo.Checkpoint
+ELZ-459 — state/event-log: Writer.snapshot/1 non-public, no hidden call into Elzoo.Checkpoint, and a documented Writer.checkpoint/4
 
 Publication copy: [tasks/ELZ-459-event-log-private-snapshot.md](../../tasks/ELZ-459-event-log-private-snapshot.md).
 
@@ -6638,3 +6665,313 @@ Publication copy: [tasks/ELZ-497-object-store-gcs-dialect.md](../../tasks/ELZ-49
 **Acceptance:** Stub harness reads requests and answers sequences; Config edges; GCS rows against the stub; reconcile_put rows; :s3 unchanged; secrets free; two negative controls; monitored run against a real bucket outside CI; Piece gate; full independent review.
 
 **Secondary contribution:** integration/object-store — Optional dialect :gcs: MD5-verified put with the SHA-256 as object metadata, delete of a missing key committed, local refusals for streamed put, if_absent and presigned PUT; :s3 unchanged (non-breaking).
+
+### ELZ-498
+
+ELZ-498 — delivery/circuit-breaker: C8 does not depend on a stale fuse reset timer
+
+Publication copy: [tasks/ELZ-498-circuit-breaker-c8-stale-reset.md](../../tasks/ELZ-498-circuit-breaker-c8-stale-reset.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** delivery/circuit-breaker — C8 does not depend on a stale fuse reset timer.
+
+### ELZ-499
+
+ELZ-499 — assembly/knowledge-ingest: group 6 rescues only the orphaned job, within the Lifeline Need
+
+Publication copy: [tasks/ELZ-499-knowledge-ingest-restart-lifeline.md](../../tasks/ELZ-499-knowledge-ingest-restart-lifeline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/knowledge-ingest — Group 6 rescues only the orphaned job, within the Lifeline Need.
+
+### ELZ-500
+
+ELZ-500 — assembly/run-host: time tests arm their renewal hooks by event, and the revived-reading test does its setup before the deadline window
+
+Publication copy: [tasks/ELZ-500-run-host-time-test-arming.md](../../tasks/ELZ-500-run-host-time-test-arming.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-host — Time tests arm their renewal hooks by event, and the revived-reading test does its setup before the deadline window.
+
+### ELZ-501
+
+ELZ-501 — runtime/durable-unit: a step and a snapshot take an optional call limit, which also bounds the step's own Writer calls
+
+Publication copy: [tasks/ELZ-501-durable-unit-call-timeout.md](../../tasks/ELZ-501-durable-unit-call-timeout.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/durable-unit — A step and a snapshot take an optional call limit, which also bounds the step's own Writer calls.
+
+### ELZ-502
+
+ELZ-502 — assembly/run-engine: wait for the directory to settle the killed Unit before the stop in the death-before-cursor test
+
+Publication copy: [tasks/ELZ-502-run-engine-busy-stop-death-before-cursor.md](../../tasks/ELZ-502-run-engine-busy-stop-death-before-cursor.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-engine — Wait for the directory to settle the killed Unit before the stop in the death-before-cursor test.
+
+### ELZ-503
+
+ELZ-503 — assembly/run-host: the held transcript-read test checks the keep-alive's touches and the declared outcome, not the host's scheduling
+
+Publication copy: [tasks/ELZ-503-run-host-unit-awake-held-read.md](../../tasks/ELZ-503-run-host-unit-awake-held-read.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-host — The held transcript-read test checks the keep-alive's touches and the declared outcome, not the host's scheduling.
+
+### ELZ-504
+
+ELZ-504 — assembly/run-engine: the engine waits for its Unit's steps as long as its own call limit, not GenServer's 5 s default
+
+Publication copy: [tasks/ELZ-504-run-engine-unit-call-limit.md](../../tasks/ELZ-504-run-engine-unit-call-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-engine — The engine waits for its Unit's steps as long as its own call limit, not GenServer's 5 s default.
+
+### ELZ-505
+
+ELZ-505 — assembly/run-engine: a live result or transcript read at the action bound does not replay the whole journal
+
+Publication copy: [tasks/ELZ-505-run-engine-read-cost-at-bounds.md](../../tasks/ELZ-505-run-engine-read-cost-at-bounds.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-engine — A live result or transcript read at the action bound does not replay the whole journal.
+
+### ELZ-506
+
+ELZ-506 — assembly/run-host: a node-time test seam, so the revived-reading test drives the lease deadline instead of sleeping to it
+
+Publication copy: [tasks/ELZ-506-run-host-node-time-seam.md](../../tasks/ELZ-506-run-host-node-time-seam.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-host — A node-time test seam, so the revived-reading test drives the lease deadline instead of sleeping to it.
+
+### ELZ-507
+
+ELZ-507 — runtime/bounded-call: run one function in another process under a time bound, never linked to the caller
+
+Publication copy: [tasks/ELZ-507-bounded-call.md](../../tasks/ELZ-507-bounded-call.md).
+
+**Product aims:** P09.
+
+**Acceptance:** New runtime/bounded-call: Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+### ELZ-508
+
+ELZ-508 — integration/oauth-client: the exchange runs through runtime/bounded-call, so it leaves no message in the caller and a killed exchange does not kill the caller
+
+Publication copy: [tasks/ELZ-508-oauth-client-exchange-no-link.md](../../tasks/ELZ-508-oauth-client-exchange-no-link.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/oauth-client — The exchange runs through runtime/bounded-call, so it leaves no message in the caller and a killed exchange does not kill the caller.
+
+### ELZ-509
+
+ELZ-509 — integration/webhook-out: the POST runs through runtime/bounded-call, so it leaves no message in the caller and a killed POST does not kill the caller
+
+Publication copy: [tasks/ELZ-509-webhook-out-post-no-link.md](../../tasks/ELZ-509-webhook-out-post-no-link.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/webhook-out — The POST runs through runtime/bounded-call, so it leaves no message in the caller and a killed POST does not kill the caller.
+
+### ELZ-510
+
+ELZ-510 — integration/notification: the SMTP session runs through runtime/bounded-call under the transport supervisor, so it leaves no message and a killed session does not kill the caller
+
+Publication copy: [tasks/ELZ-510-notification-transport-no-link.md](../../tasks/ELZ-510-notification-transport-no-link.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/notification — The SMTP session runs through runtime/bounded-call under the transport supervisor, so it leaves no message and a killed session does not kill the caller.
+
+### ELZ-511
+
+ELZ-511 — assembly/http-job: bounded calls run through runtime/bounded-call under their supervisors, so they leave no message and a killed call does not kill the caller
+
+Publication copy: [tasks/ELZ-511-http-job-call-no-link.md](../../tasks/ELZ-511-http-job-call-no-link.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/http-job — Bounded calls run through runtime/bounded-call under their supervisors, so they leave no message and a killed call does not kill the caller.
+
+### ELZ-512
+
+ELZ-512 — delivery/provider-stream: run/3 and each sink call run through runtime/bounded-call, so no worker is linked to the caller and an ended sink is :sink_failed
+
+Publication copy: [tasks/ELZ-512-provider-stream-adopt-bounded-call.md](../../tasks/ELZ-512-provider-stream-adopt-bounded-call.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** delivery/provider-stream — Run/3 and each sink call run through runtime/bounded-call, so no worker is linked to the caller and an ended sink is :sink_failed.
+
+### ELZ-513
+
+ELZ-513 — integration/ai-batch: the store fetch and every provider call run through runtime/bounded-call, and the Piece's own guard goes
+
+Publication copy: [tasks/ELZ-513-ai-batch-store-fetch-no-link.md](../../tasks/ELZ-513-ai-batch-store-fetch-no-link.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/ai-batch — The store fetch and every provider call run through runtime/bounded-call, and the Piece's own guard goes.
+
+### ELZ-514
+
+ELZ-514 — integration/ai-embedding: the provider call runs through runtime/bounded-call, and the Piece's own guard goes
+
+Publication copy: [tasks/ELZ-514-ai-embedding-adopt-bounded-call.md](../../tasks/ELZ-514-ai-embedding-adopt-bounded-call.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/ai-embedding — The provider call runs through runtime/bounded-call, and the Piece's own guard goes.
+
+### ELZ-515
+
+ELZ-515 — integration/object-store: each request runs through runtime/bounded-call, so the caller's death also stops it
+
+Publication copy: [tasks/ELZ-515-object-store-adopt-bounded-call.md](../../tasks/ELZ-515-object-store-adopt-bounded-call.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/object-store — Each request runs through runtime/bounded-call, so the caller's death also stops it.
+
+### ELZ-516
+
+ELZ-516 — runtime/dynamic-units: a start and a route run outside the directory, so one Unit's slow start, callback or barrier holds no other identity
+
+Publication copy: [tasks/ELZ-516-dynamic-units-start-without-wait.md](../../tasks/ELZ-516-dynamic-units-start-without-wait.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/dynamic-units — A start and a route run outside the directory, so one Unit's slow start, callback or barrier holds no other identity.
+
+### ELZ-517
+
+ELZ-517 — runtime/durable-unit: recovery runs in the started Unit, not in init, so a supervisor's start or stop of a recovering Unit does not wait for its pattern step
+
+Publication copy: [tasks/ELZ-517-durable-unit-recovery-after-start.md](../../tasks/ELZ-517-durable-unit-recovery-after-start.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/durable-unit — Recovery runs in the started Unit, not in init, so a supervisor's start or stop of a recovering Unit does not wait for its pattern step.
+
+### ELZ-518
+
+ELZ-518 — assembly/run-host: a start deadline and a reap end a Run whose Unit is replaying a pending input, and the ELZ-483 Limit about it goes
+
+Publication copy: [tasks/ELZ-518-run-host-cancellable-unit-start.md](../../tasks/ELZ-518-run-host-cancellable-unit-start.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/run-host — A start deadline and a reap end a Run whose Unit is replaying a pending input, and the ELZ-483 Limit about it goes.
+
+### ELZ-519
+
+ELZ-519 — state/lease: the holder's write and complete refuse lease record kinds
+
+Publication copy: [tasks/ELZ-519-lease-write-refuses-lease-kinds.md](../../tasks/ELZ-519-lease-write-refuses-lease-kinds.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/lease — The holder's write and complete refuse lease record kinds.
+
+### ELZ-520
+
+ELZ-520 — state/artifact: the Contract states what a list page reads, and a test pins it
+
+Publication copy: [tasks/ELZ-520-artifact-list-page-cost-declared-and-pinned.md](../../tasks/ELZ-520-artifact-list-page-cost-declared-and-pinned.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — The Contract states what a list page reads, and a test pins it.
+
+### ELZ-521
+
+ELZ-521 — domain/authorization: state that a proposal's resource and tenant are not verified
+
+Publication copy: [tasks/ELZ-521-authorization-resource-tenant-not-verified.md](../../tasks/ELZ-521-authorization-resource-tenant-not-verified.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** domain/authorization — State that a proposal's resource and tenant are not verified.
+
+### ELZ-522
+
+ELZ-522 — runtime/lua-sandbox: state that steps does not bound time inside one library call
+
+Publication copy: [tasks/ELZ-522-lua-sandbox-steps-not-a-time-bound.md](../../tasks/ELZ-522-lua-sandbox-steps-not-a-time-bound.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/lua-sandbox — State that steps does not bound time inside one library call.
+
+### ELZ-523
+
+ELZ-523 — state/checkpoint: take/4 with a Writer pid calls Writer.checkpoint/4
+
+Publication copy: [tasks/ELZ-523-checkpoint-take-calls-writer-checkpoint.md](../../tasks/ELZ-523-checkpoint-take-calls-writer-checkpoint.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/checkpoint — Take/4 with a Writer pid calls Writer.checkpoint/4.
