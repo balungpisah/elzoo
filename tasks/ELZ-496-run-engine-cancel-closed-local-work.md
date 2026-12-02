@@ -114,7 +114,8 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      today, and the engine adds no retry of its own.
    - **If the cancel is lost:** if the engine stops between the commit and
      the cancel, or AsyncWork is unavailable, the task runs to its own
-     deadline. Its late outcome is refused. Under `assembly/run-host`, the
+     deadline. Its late outcome is committed as a protocol input classified
+     late and changes nothing. Under `assembly/run-host`, the
      Run's teardown kills it.
 4. **Tasks of an earlier engine process are the host's duty.** An engine
    that starts on an existing journal holds no task of its predecessor (it
@@ -238,8 +239,9 @@ fixture supports v1 local work, in v1.
      to `second` on the Run owner; then the next input, so `sync_run/1`
      commits the Run view.
    - Asserts: the slot settles `failed`/`local_closed`; the task is down
-     (a monitor sees `:killed`); the engine writes no other record for that
-     slot; the `{:lost, :killed}` offer is refused as late. The new
+     (a monitor sees `:killed`); the slot is settled once; the
+     `{:lost, :killed}` offer is committed as a protocol input classified
+     late and changes no slot, Budget or pattern state. The new
      Attempt's first `local_work` action dispatches and completes, with no
      `local_unavailable`.
    - Second case: the same Attempt change, taken by a replacement Unit's

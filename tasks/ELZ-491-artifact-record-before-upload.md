@@ -55,23 +55,25 @@ record, so two stages never upload under one key.
      it.
    The tenant index entry is written after the record, as today.
 2. **Record format.** Unchanged. Every record of a version staged by this
-   revision carries `upload: :uncertain` (`transition/5` copies it), with
-   one exception: when `delete_all/3` finds the object of a never-committed
-   version younger than `staging_ttl_ms` before deleting it, the upload has
-   landed, and its deletion record says `upload: :committed` (the one change
-   of `upload` the fold accepts), so that version is not reported unsettled;
-   a version whose object is absent stays unsettled for `staging_ttl_ms`
-   after it was staged; `upload:
+   revision (staging, committed and deleted: `transition/5` copies `upload`
+   from the staging record) carries `upload: :uncertain`; `upload:
    :committed` appears only on records of versions that earlier revisions
-   staged, which decode, commit, read and delete unchanged. `put/5` decides
-   the ELZ-487 absent rule from the upload outcome that its own `stage`
-   observed in this call (the staged event's `upload` value: `:committed`
-   aborts on `{:commit_failed, %{evidence: :absent}}`, `:uncertain` keeps),
-   not from the record field, which is now always `:uncertain`; ELZ-487's
-   acknowledged-absent abort case passes unchanged. A version kept that way
-   (unknown upload, object absent) stays `:staging` until `commit/4`
-   settles it or `reap/3` (after `staging_ttl_ms`) or `delete_all/3`
-   removes it.
+   staged, which decode, commit, read and delete unchanged. The fold is
+   unchanged (`upload` stays immutable). `put/5` decides the ELZ-487 absent
+   rule from the upload outcome that its own `stage` observed in this call
+   (the staged event's `upload` value: `:committed` aborts on
+   `{:commit_failed, %{evidence: :absent}}`, `:uncertain` keeps), not from
+   the record field; ELZ-487's acknowledged-absent abort case passes
+   unchanged. Consequence for `delete_all/3`: a version staged by this
+   revision and never committed is unsettled until a pass's reading is at or
+   past its `created_at_unix_ms + staging_ttl_ms`, whether or not its object
+   is present, because no Contract forbids a lower layer (a host Finch pool
+   or network path) from replaying a PUT whose response was lost;
+   `delete_all` reports `complete: false` until then, and the README says
+   so, with recipe-store's `delete/3` returning `{:delete_incomplete,
+   {:uploads_unsettled, versions}}` in that time. A version kept by `put/5`
+   (unknown upload, object absent) stays `:staging` until `commit/4` settles
+   it or `reap/3` (after `staging_ttl_ms`) or `delete_all/3` removes it.
 3. **Objects written by earlier revisions.**
    `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`: one bounded page
    of `Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`
@@ -151,6 +153,12 @@ dependencies: none.
   keeps it.
 - Records with `upload` `"committed"` written by the base revision still
   load, commit, read and delete.
+- `delete_all/3` on a version staged by this revision and never committed
+  (object present, and object absent) reports it unsettled with
+  `complete: false` before `created_at_unix_ms + staging_ttl_ms`, and
+  `complete: true` with the object absent from a call whose reading is past
+  it; ELZ-487's `delete_all` cases that stage a version and expect
+  `complete: true` run their call after `staging_ttl_ms`.
 - `sweep_unrecorded/4`: objects put directly under the prefix with no
   record (as an earlier revision left them) are deleted and reported;
   recorded objects of every state are kept; `page_size` 1 over three keys

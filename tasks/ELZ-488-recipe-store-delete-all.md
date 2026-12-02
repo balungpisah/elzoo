@@ -42,11 +42,13 @@ so the bytes can stay with no error at all.
    `delete_all` or `reap` of `state/artifact` on a recipe artifact itself),
    `piece.json` (`contract`, `limits`, `grounding`), and a `## Changes`
    entry. It is a **breaking change**: `delete/3` now returns
-   `{:error, {:delete_incomplete, {:objects_pending, versions}}}` where it
+   `{:error, {:delete_incomplete, {:objects_pending, versions}}}` or
+   `{:error, {:delete_incomplete, {:uploads_unsettled, versions}}}` where it
    returned `{:ok, :deleted}` with bytes left in the object store, and it
    finishes where it used to return `{:delete_incomplete, {:invalid,
-   :state}}`. To move: treat `{:objects_pending, _}` like any
-   `:delete_incomplete` and call `delete/3` again later; nothing else.
+   :state}}`. To move: treat both like any `:delete_incomplete`
+   and call `delete/3` again later (for `:uploads_unsettled`, after the
+   artifact's `staging_ttl_ms`); nothing else.
 
 Files changed in `state/recipe-store`: `lib/elzoo/recipe_store.ex`,
 `test/elzoo/recipe_store_test.exs`,
@@ -74,7 +76,14 @@ dependencies: none.
   `{:ok, :deleted}` and the key is gone; the mark is written once.
 - A staging version whose upload outcome is unknown gives
   `{:error, {:delete_incomplete, {:uploads_unsettled, [v]}}}` until
-  `staging_ttl_ms` has passed, then `delete/3` returns `{:ok, :deleted}`.
+  `staging_ttl_ms` has passed, then `delete/3` returns `{:ok, :deleted}`
+  (the test helper gains an object-store binding that answers one PUT 500
+  and an injectable artifact `clock` / `staging_ttl_ms`).
+- The regression case (a staging version left by a lost commit) runs its
+  `delete/3` after the artifact's `staging_ttl_ms` (the test helper sets a
+  short `staging_ttl_ms`), so it holds both before and after ELZ-491; a
+  `delete/3` within that time returns `{:delete_incomplete,
+  {:uploads_unsettled, versions}}`.
 - The existing `delete_mark_before_artifact` cases keep their results (a
   refused artifact append still gives `{:delete_incomplete, {:commit_failed,
   %{rejected: :invalid_revision}}}`, the bare `interrupted` reason of

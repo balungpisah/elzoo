@@ -76,8 +76,9 @@ Change `pieces/state/artifact/**` under the existing Piece ID
    - Result `{:ok, %{deleted: [version], object: %{version => outcome},
      cleanup: %{version => outcome}, refused: %{version => reason},
      unsettled: [version], complete: boolean}}`, plus `interrupted: reason`
-     when it stopped. Each pass reads the clock once, before its object
-     deletes, and deletes the objects of the versions it moved, again those
+     when it stopped. Each pass decides `unsettled` from one clock
+     reading, taken before its object deletes (its moves read the clock
+     separately for expiry and access), and deletes the objects of the versions it moved, again those
      of the versions earlier passes moved, and those of the versions deleted
      before the call, so every delete the result relies on follows the final
      pass's reading. `unsettled` lists each version never committed whose
