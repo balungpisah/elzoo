@@ -93,7 +93,8 @@ law check; a constant render tag fails `render_format`.
 
 ## Needs and limits
 
-Needs: the host or pattern stamps `sources` and `trust` truthfully and decides
+Needs: the OTP application `crypto` for the SHA-256 tag (declared in
+`piece.json`). The host or pattern stamps `sources` and `trust` truthfully and decides
 what is content. It marks each tool result, retrieved document and member
 message before the value reaches a prompt builder, and keeps the neutral map
 whole when it stores or forwards it. For memory that `workflow/context-selection`
@@ -109,3 +110,14 @@ Telemetry, Config and Control are not applicable: these are pure functions with
 no observations, no settings (the bound is a field of each value) and no
 process. Modules are application-owned under `Elzoo.UntrustedContent` and
 `Cure.Elzoo.UntrustedContent`. Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- ELZ-468 (2026-12-02): `piece.json` now declares the OTP application
+  `crypto` (`"applications": ["crypto"]`), so the install text of
+  `mix elzoo.take` lists `:crypto` under `extra_applications`. The code
+  already called `:crypto`; only the declaration was missing, so this is not
+  a breaking change. To move: a consumer that copied an earlier revision adds
+  `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
+  The ready dependant `workflow/turn-policy` gets `:crypto` in its install
+  text through this declaration.

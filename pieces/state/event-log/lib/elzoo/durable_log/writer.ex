@@ -12,6 +12,13 @@ defmodule Elzoo.DurableLog.Writer do
 
   def snapshot(writer), do: GenServer.call(writer, :snapshot)
 
+  @doc """
+  Run `fun.(model)` inside the Writer and reply with its result only, so the
+  caller copies the answer and not the replay state. A `fun` that raises,
+  throws or exits replies `{:error, :query_failed}`; the Writer keeps its state.
+  """
+  def query(writer, fun, timeout \\ 5_000), do: GenServer.call(writer, {:query, fun}, timeout)
+
   @impl true
   def init(opts) do
     {module, config} = Keyword.fetch!(opts, :store)
@@ -26,18 +33,33 @@ defmodule Elzoo.DurableLog.Writer do
     }
 
     with true <- Codec.fold_valid?(state.fold),
+         :ok <- checkpoint_option(state.checkpoint),
          :ok <- reconcile(state.store, state.stream, Keyword.get(opts, :reconcile)),
          {:ok, replay} <- load(state, true),
          :ok <- healthy(replay) do
       {:ok, %{state | replay: replay}}
     else
       false -> {:stop, :invalid_fold}
+      :invalid_checkpoint -> {:stop, :invalid_checkpoint}
       {:error, reason} -> {:stop, reason}
     end
   end
 
   @impl true
   def handle_call(:snapshot, _, state), do: {:reply, state.replay, state}
+
+  def handle_call({:query, fun}, _, state) when is_function(fun, 1) do
+    reply =
+      try do
+        fun.(state.replay.model)
+      catch
+        _, _ -> {:error, :query_failed}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:query, _}, _, state), do: {:reply, {:error, :invalid_query}, state}
 
   def handle_call({:append, records, items}, _, state) do
     expected = elem(state.replay.cursor, 0)
@@ -52,12 +74,7 @@ defmodule Elzoo.DurableLog.Writer do
   def handle_call({:checkpoint, stream, version, encode}, _, state) do
     if stream == state.stream do
       reply =
-        apply(:"Elixir.Elzoo.Checkpoint", :take, [
-          {state.store, state.replay, state.limits},
-          stream,
-          version,
-          encode
-        ])
+        take(state.checkpoint).({state.store, state.replay, state.limits}, stream, version, encode)
 
       case reply do
         {:indeterminate, info} -> {:stop, {:shutdown, {:indeterminate_write, info}}, reply, state}
@@ -201,14 +218,14 @@ defmodule Elzoo.DurableLog.Writer do
           nil ->
             read_replay(state, 1, [])
 
-          %{fold_version: version, decode: decode} ->
-            apply(:"Elixir.Elzoo.Checkpoint", :recover, [
+          %{fold_version: version, decode: decode} = checkpoint ->
+            recover(checkpoint).(
               state.store,
               state.stream,
               Map.put(state.fold, :limits, state.limits),
               version,
               decode
-            ])
+            )
         end
       end
 
@@ -266,16 +283,42 @@ defmodule Elzoo.DurableLog.Writer do
             else: seq
         end)
 
+      # Pages are kept newest first and joined once: acc ++ rows per page
+      # copied the whole prefix each time (#1125).
       if length(rows) == 1_000 and last >= from and last <= head.revision,
-        do: read_replay(state, last + 1, acc ++ rows),
+        do: read_replay(state, last + 1, [rows | acc]),
         else:
           Log.replay(
-            acc ++ rows,
+            [rows | acc] |> Enum.reverse() |> Enum.concat(),
             head,
             state.fold |> Map.delete(:resume) |> Map.put(:limits, state.limits)
           )
     end
   end
+
+  # The :checkpoint option names its recover/5 and take/4 functions
+  # (normally &Elzoo.Checkpoint.recover/5 and &Elzoo.Checkpoint.take/4).
+  # The older two-key shape still reaches Elzoo.Checkpoint by name.
+  defp checkpoint_option(nil), do: :ok
+
+  defp checkpoint_option(%{fold_version: version, decode: decode, recover: recover, take: take})
+       when is_integer(version) and version > 0 and is_function(decode, 1) and
+              is_function(recover, 5) and is_function(take, 4),
+       do: :ok
+
+  defp checkpoint_option(option) when is_map(option) do
+    if Map.has_key?(option, :recover) or Map.has_key?(option, :take),
+      do: :invalid_checkpoint,
+      else: :ok
+  end
+
+  defp checkpoint_option(_), do: :ok
+
+  defp recover(%{recover: recover}), do: recover
+  defp recover(_), do: &apply(:"Elixir.Elzoo.Checkpoint", :recover, [&1, &2, &3, &4, &5])
+
+  defp take(%{take: take}), do: take
+  defp take(_), do: &apply(:"Elixir.Elzoo.Checkpoint", :take, [&1, &2, &3, &4])
 
   defp healthy(%{cursor: {_, false, _}}), do: :ok
   defp healthy(%{cursor: {_, true, diagnostics}}), do: {:error, {:replay_damaged, diagnostics}}

@@ -29,12 +29,24 @@ and `(table_prefix, table_name, table_pk)`), so each page scans all of
    expression must be the same, so that the planner can use the index
    (asserted below). Results for every reachable data set are unchanged.
 3. **Existing installs.** New `Migration.add_stream_index(carbonite_prefix:
-   ...)`: `CREATE INDEX CONCURRENTLY` of the same index, no `IF NOT
-   EXISTS`; from a consumer migration with `@disable_ddl_transaction true`
-   and `@disable_migration_lock true`, as the audit owner. Store appends keep
-   working during the build.
+   ...)`: `CREATE INDEX CONCURRENTLY` of the same index; from a consumer
+   migration with `@disable_ddl_transaction true` and
+   `@disable_migration_lock true`, as the audit owner. Store appends keep
+   working during the build. It reads the catalog first: when a valid index
+   of that name with `up/1`'s definition (non-unique, on
+   `<carbonite>.changes`, key `((table_pk[2])::text), transaction_id`, no
+   predicate) exists it does nothing and returns `:ok`; a same-named index
+   with another definition makes it raise, and `verify/3` reports it as
+   `:stream_index_missing`; when an invalid one exists (a failed
+   concurrent build) it raises instead of skipping it; only when none exists
+   does it build. So both migration histories succeed: an upgrade (the
+   earlier `up/1` migration, already run, then this step, which builds the
+   index) and a fresh database that replays the same history (this
+   revision's `up/1` already creates the index, and the step then does
+   nothing).
 4. **verify/3.** Also checks that the index exists on
-   `<carbonite>.changes` and is valid (`pg_index.indisvalid`); otherwise
+   `<carbonite>.changes`, is valid (`pg_index.indisvalid`) and has `up/1`'s
+   definition (the same identity check as the step of item 3); otherwise
    `{:error, :stream_index_missing}`, given after the existing checks
    (`:not_installed`, `:trigger_disabled`, `:not_secured` keep their order
    and precedence).
@@ -86,11 +98,18 @@ dependencies: none.
   `verify/3` gives `{:error, :stream_index_missing}`;
   `add_stream_index/1` through `Ecto.Migrator` with both flags gives a valid
   index whose `pg_get_indexdef` equals the one `up/1` makes, and `verify/3`
-  gives `:ok`; a second call fails because the index exists; an index left
-  invalid by a cancelled concurrent build (for example `add_stream_index/1`
-  under a `statement_timeout` too short for the grown table) gives
-  `{:error, :stream_index_missing}`, and the README recovery (drop, then
-  run again) makes `verify/3` give `:ok`.
+  gives `:ok`; a repeat call on the valid index is a no-op and leaves the
+  same valid index; a valid index of that name with another definition (for
+  example on `transaction_id` alone) makes it raise, and `verify/3` gives
+  `{:error, :stream_index_missing}` for it. Fresh database: `up/1` and then
+  `add_stream_index/1`
+  through `Ecto.Migrator` succeeds, leaves the one valid index of `up/1`,
+  and `verify/3` gives `:ok`. An index left invalid by a cancelled
+  concurrent build (for example `add_stream_index/1` under a
+  `statement_timeout` too short for the grown table) gives
+  `{:error, :stream_index_missing}` from `verify/3`, and a further
+  `add_stream_index/1` raises instead of skipping it; the README recovery
+  (drop, then run again) makes `verify/3` give `:ok`.
 - `down/1` then `up/1` round-trips with the index present.
 - Negative controls, recorded and reverted: `up/1` without the index (the
   plan case and `verify/3` fail); the outer stream filter removed (the

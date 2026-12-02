@@ -446,8 +446,9 @@ repair of the test fakes adds two more (groups 25 and 26):
 
 ## Needs
 
-An executable built by `build/2` (needs `cc` and `ar` and the installed `lua_source`
-checkout), an OS process spawn (a Port), the OS `kill` utility, and a monotonic timer.
+The OTP application `crypto` (declared in `piece.json`; source and descriptor identities
+are SHA-256), an executable built by `build/2` (needs `cc` and `ar` and the installed
+`lua_source` checkout), an OS process spawn (a Port), the OS `kill` utility, and a monotonic timer.
 No ambient clock, random, file, network or environment access is granted to Lua.
 
 ## Operations
@@ -466,6 +467,13 @@ build or install step with `Mix.Project.deps_paths()[:lua_source]` and a build d
 outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evaluates 42.
 
 ## Changes
+
+- ELZ-467 (2026-12-02): `piece.json` now declares the OTP application
+  `crypto` (`"applications": ["crypto"]`), so the install text of
+  `mix elzoo.take` lists `:crypto` under `extra_applications`. The code
+  already called `:crypto`; only the declaration was missing, so this is not
+  a breaking change. To move: a consumer that copied an earlier revision adds
+  `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
 
 - ELZ-426 (2026-11-26): the Lua runtime moves from PUC Lua 5.4.9 (revision
   `312b9efaa1061c2c4cad08554dbc1351c3270eef`) to PUC Lua 5.5.1 (revision
