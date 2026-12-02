@@ -135,4 +135,78 @@ defmodule Elzoo.ArtifactPostgresTest do
       assert {:error, :caller_transaction} = Artifact.head(art, c, aid)
     end)
   end
+
+  # ── ELZ-487 on the PostgreSQL Store ──────────────────────────────────
+
+  alias Elzoo.Artifact.DeleteAllScenarios, as: E
+
+  defp pg_fx(%{pg: f}) do
+    if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
+    %{art: f.art, clock: f.clock, store: f.art.store, object_store: S3.config!()}
+  end
+
+  defp pg_fake(%{prefix: prefix}) do
+    {config, pid} = H.fake_s3()
+    f = H.pg(TestRepo, prefix, config)
+    {%{art: f.art, clock: f.clock, store: f.art.store, object_store: config}, pid}
+  end
+
+  test("PE1 put/5 aborts the version whose commit lost the CAS", ctx,
+    do: E.put_cas_loss(pg_fx(ctx))
+  )
+
+  test("PE2 put/5 aborts every version when the retries are spent", ctx,
+    do: E.put_spent_retries(pg_fx(ctx))
+  )
+
+  test("PE3 put/5 aborts after a verification failure", ctx, do: E.put_verify_failures(pg_fx(ctx)))
+
+  test "PE4 put/5 keeps the version after unknown outcomes", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.put_keeps(fx, pid)
+  end
+
+  test "PE11 put/5 aborts after a size mismatch at verification", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.put_size_mismatch(fx, pid)
+  end
+
+  test("PE12 put/5 aborts after staging_expired, access_denied and expired", ctx,
+    do: E.put_gate_failures(pg_fx(ctx))
+  )
+
+  test("PE13 put/5 tries an abort that lost its CAS again", ctx, do: E.put_abort_retry(pg_fx(ctx)))
+
+  test "PE14 delete_all/3 keeps an uncertain young upload unsettled", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_late_upload(fx, pid)
+  end
+
+  test "PE16 delete_all/3 probe B: the TTL point between two passes", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_probe_b(fx, pid)
+  end
+
+  test "PE17 delete_all/3 settled invariant across interleavings", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_interleavings(fx, pid)
+  end
+
+  test("PE15 delete_all/3 sweeps a version staged after its last deletion append", ctx,
+    do: E.delete_all_stage_after_last_append(pg_fx(ctx))
+  )
+
+  test("PE5 delete_all/3 removes every version", ctx, do: E.delete_all_versions(pg_fx(ctx)))
+
+  test("PE6 delete_all/3 reaps a due version and refuses a denied one", ctx,
+    do: E.delete_all_due_and_refused(pg_fx(ctx))
+  )
+
+  test "PE7 delete_all/3 reports a refused object delete and retries it", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_refused_object(fx, pid)
+  end
+
+  test("PE8 delete_all/3 reloads after a conflict", ctx, do: E.delete_all_conflicts(pg_fx(ctx)))
+  test("PE9 delete_all/3 moves versions in batches", ctx, do: E.delete_all_batches(pg_fx(ctx)))
 end
