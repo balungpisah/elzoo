@@ -7,6 +7,7 @@
   "kind": "owned",
   "providers": ["cure", "elixir", "otp", "jason"],
   "dependencies": [],
+  "applications": ["crypto"],
   "contract": "Pure mark for content that must not give orders: a checked version-1 neutral map with ordered distinct sources, trust class untrusted or derived, a byte bound and UTF-8 content; decode, encode, concat and wrap keep the least trusted class, and render gives the one content-tagged block for a model request. Marking grants no authority and prevents no injection.",
   "limits": [
     "No claim that marking prevents prompt injection; that a model treats a marked block as data is an assumption, not a result of this Piece.",

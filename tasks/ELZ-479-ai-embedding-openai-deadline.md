@@ -14,8 +14,8 @@ On `main`, `Elzoo.AiEmbedding.OpenAI.call/2`
 passes `[max_retries: 0, receive_timeout: call_opts.receive_timeout_ms]` as
 `req_http_options`. Its only time setting therefore bounds each wait for socket
 data, not the call (#1114; confirmed by reading the code only). After
-ELZ-478, the interface runs `call/2` in a linked process
-and kills it at `total_timeout_ms`. The provider's code needs no change:
+ELZ-478, the interface runs `call/2` in a process linked only
+to an unlinked guard, and the guard kills it at `total_timeout_ms`. The provider's code needs no change:
 `call/2` calls `Req.request/1` synchronously in the calling process. Confirm
 this on `main` before you start; if it fails, stop and comment on the issue.
 

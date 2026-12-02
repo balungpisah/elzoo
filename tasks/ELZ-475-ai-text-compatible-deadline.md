@@ -20,8 +20,9 @@ chunks 400 ms apart. With `receive_timeout_ms` 1,000, `call/2` returned after
 8,098 ms. The base URL may be tenant-given, so a tenant can hold calls and pool
 slots this way.
 
-After ELZ-473, the interface runs `call/2` in a linked
-process and kills it at `total_timeout_ms`. The provider's code needs no
+After ELZ-473, the interface runs `call/2` in a process
+linked only to an unlinked guard, and the guard kills it at
+`total_timeout_ms`. The provider's code needs no
 change. `call/2` calls the transport Need and `Req.request/1` synchronously in
 the calling process. Confirm this on `main` before you start; if it fails, stop
 and comment on the issue.
