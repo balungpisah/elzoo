@@ -7,6 +7,7 @@
   "kind": "owned",
   "providers": ["cure", "elixir", "otp"],
   "dependencies": ["integration/ai-model"],
+  "applications": ["crypto"],
   "contract": "Pure resolution of host plan versions and a tenant's grants of them at an injected time to entitled, grace or not entitled. A grant's status is revoked > expired > grace > active > not yet, with exclusive valid_to_ms and grace_until_ms; two grants of one tenant active or in grace at once are overlap in this version. A resolution {tenant, at_ms, grants, features, allowances} lists each contributing grant with its plan_id, version, content_hash and status, the sorted union of features, and a list of unit allowances {unit, amount, period_kind :utc_month, settle_only, grant_id} over the integration/ai-model unit set, settle_only true in grace. With no contributing grant the result is revoked, else expired, else no_grant. content_hash/1 is the SHA-256 of a documented canonical plan encoding. feature/2 allows a feature of an entitled or grace resolution. Fixed error atoms in the order now, tenant, facts, plans, grants, content_hash, unknown_plan, overlap, and invalid for feature/2; none echoes an ID. Unit, period_kind, status and error sets and the returned maps may gain members. No I/O, clock, storage, billing, quota or authorization decision.",
   "limits": [
     "Facts are host-supplied; the Piece does not fetch, store or authenticate them, and a revocation reaches a gate only at its next call.",
