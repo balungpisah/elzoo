@@ -737,4 +737,319 @@ defmodule Elzoo.AuditLog.PostgresTest do
         end)
     ]
   end
+
+  # ── ELZ-489: the stream index and the read through it ──────────────────
+
+  defmodule ConcurrentStep do
+    @moduledoc false
+    use Ecto.Migration
+    @disable_ddl_transaction true
+    @disable_migration_lock true
+    def up, do: :persistent_term.get({__MODULE__, :fun}).()
+    def down, do: :ok
+  end
+
+  defp run_concurrently(c, fun, repo \\ TestRepo) do
+    :persistent_term.put({ConcurrentStep, :fun}, fun)
+    version = 2_000_000 + System.unique_integer([:positive, :monotonic])
+    Ecto.Migrator.up(repo, version, ConcurrentStep, log: false, prefix: c.carbonite)
+  end
+
+  # Copies the audit transaction `tx` and its changes `n` times (as the audit owner).
+  defp grow!(c, tx, n) do
+    query!(TestRepo, "ALTER TABLE #{c.carbonite}.transactions DISABLE TRIGGER USER")
+
+    query!(
+      TestRepo,
+      """
+      WITH copies AS (
+        INSERT INTO #{c.carbonite}.transactions (id, xact_id, meta, inserted_at)
+        SELECT t.id + g, (t.xact_id::text::bigint + 1000000 + g)::text::xid8, t.meta, t.inserted_at
+        FROM #{c.carbonite}.transactions t, generate_series(1, $2::int) g WHERE t.id = $1
+        RETURNING id, xact_id)
+      INSERT INTO #{c.carbonite}.changes (transaction_id, transaction_xact_id, op, table_prefix,
+        table_name, table_pk, data, changed, changed_from)
+      SELECT copies.id, copies.xact_id, ch.op, ch.table_prefix, ch.table_name, ch.table_pk,
+             ch.data, ch.changed, ch.changed_from
+      FROM copies, #{c.carbonite}.changes ch WHERE ch.transaction_id = $1
+      """,
+      [tx, n]
+    )
+
+    query!(TestRepo, "ALTER TABLE #{c.carbonite}.transactions ENABLE TRIGGER USER")
+    query!(TestRepo, "ANALYZE #{c.carbonite}.transactions")
+    query!(TestRepo, "ANALYZE #{c.carbonite}.changes")
+  end
+
+  # The read statement of the base revision (main at 5eb2d6fd), the oracle for the results.
+  defp base_read(c, cursor, stream, limit) do
+    query!(
+      TestRepo,
+      """
+      SELECT t.id, c.op, c.table_pk, c.data
+      FROM #{c.carbonite}.transactions t
+      JOIN #{c.carbonite}.changes c ON c.transaction_id = t.id
+      WHERE t.id IN (
+        SELECT t2.id FROM #{c.carbonite}.transactions t2
+        WHERE t2.id > $1 AND ($2::text IS NULL OR EXISTS (
+          SELECT 1 FROM #{c.carbonite}.changes c2
+          WHERE c2.transaction_id = t2.id AND c2.table_pk[2] = $2))
+        ORDER BY t2.id LIMIT $3)
+      ORDER BY t.id, c.id
+      """,
+      [cursor, stream, limit]
+    ).rows
+  end
+
+  defp flat(pages),
+    do:
+      for(
+        tx <- pages,
+        ch <- tx.changes,
+        do: [tx.transaction_id, ch.op, [Integer.to_string(ch.sequence), ch.stream], ch.data]
+      )
+
+  defp read!(c, opts) do
+    {:ok, page} = AuditLog.read(TestRepo, c.carbonite, opts)
+    page
+  end
+
+  defp index_row(c),
+    do:
+      query!(
+        TestRepo,
+        """
+        SELECT pg_get_indexdef(i.indexrelid), i.indisvalid FROM pg_index i
+        JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_namespace n ON n.oid = x.relnamespace
+        WHERE n.nspname = $1 AND x.relname = 'elzoo_audit_changes_stream'
+        """,
+        [c.carbonite]
+      ).rows
+
+  test "ELZ-489 read results equal the base statement, with and without a stream", c do
+    for n <- 1..4 do
+      assert {:committed, ^n} = write(c.bound, :append, ["quiet", n - 1, [row("quiet", n)], []])
+      batch = same_nonce([row("busy", 2 * n - 1), row("busy", 2 * n)])
+      assert {:committed, _} = write(c.bound, :append, ["busy", 2 * n - 2, batch, []])
+    end
+
+    # A retention of busy through 3 (anchored on a checkpoint, which is not audited).
+    {:ok, rows, _} = Log.Store.read(c.store, :read, ["busy", 1, 10])
+    snapshot = Log.replay(rows, 8, Harness.fold())
+
+    assert {:committed, _} =
+             Elzoo.Checkpoint.take(
+               {c.store, snapshot, Harness.limits()},
+               "busy",
+               1,
+               &Integer.to_string/1
+             )
+
+    assert {:committed, _} = write(c.bound, :retain, ["busy", 0, 3, :crypto.strong_rand_bytes(16)])
+    all = read!(c, limit: 1000)
+    assert length(all) == 9
+    middle = Enum.at(all, 4).transaction_id
+
+    for stream <- [nil, "quiet", "busy", "absent"], limit <- [1, 3, 1000], cursor <- [0, middle] do
+      opts = [limit: limit, after: cursor] ++ if(stream, do: [stream: stream], else: [])
+      assert flat(read!(c, opts)) == base_read(c, cursor, stream, limit), inspect(opts)
+    end
+
+    # A walk with limit 1 visits every transaction of the stream once, in order.
+    walk = fn stream ->
+      Stream.unfold(0, fn cursor ->
+        case read!(c, stream: stream, limit: 1, after: cursor) do
+          [] -> nil
+          [tx] -> {tx.transaction_id, tx.transaction_id}
+        end
+      end)
+      |> Enum.to_list()
+    end
+
+    busy = walk.("busy")
+    assert length(busy) == 5 and busy == Enum.sort(Enum.uniq(busy))
+
+    assert walk.("quiet") ==
+             for(tx <- read!(c, stream: "quiet", limit: 1000), do: tx.transaction_id)
+  end
+
+  test "ELZ-489 a transaction with changes of two streams returns only the asked stream's changes",
+       c do
+    assert {:committed, 1} = write(c.bound, :append, ["quiet", 0, [row("quiet", 1)], []])
+    [[tx]] = query!(TestRepo, "SELECT max(id) FROM #{c.carbonite}.transactions").rows
+
+    # As the audit owner, a second change of another stream in the same transaction.
+    query!(
+      TestRepo,
+      """
+      INSERT INTO #{c.carbonite}.changes (transaction_id, transaction_xact_id, op, table_prefix,
+        table_name, table_pk, data, changed, changed_from)
+      SELECT transaction_id, transaction_xact_id, op, table_prefix, table_name,
+             ARRAY['9', 'busy']::varchar[], data, changed, changed_from
+      FROM #{c.carbonite}.changes WHERE transaction_id = $1
+      """,
+      [tx]
+    )
+
+    assert [%{changes: [%{stream: "quiet", sequence: 1}]}] = read!(c, stream: "quiet")
+    assert [%{changes: [%{stream: "busy", sequence: 9}]}] = read!(c, stream: "busy")
+    assert [%{changes: [_, _]}] = read!(c, [])
+  end
+
+  test "ELZ-489 a stream read uses the stream index and does not scan the changes table", c do
+    assert {:committed, 1} = write(c.bound, :append, ["quiet", 0, [row("quiet", 1)], []])
+    assert {:committed, 1} = write(c.bound, :append, ["busy", 0, [row("busy", 1)], []])
+    [[busy_tx]] = query!(TestRepo, "SELECT max(id) FROM #{c.carbonite}.transactions").rows
+
+    # Grow the audit tables by copying the busy transaction and its change (as the owner).
+    grow!(c, busy_tx, 20_000)
+
+    [quiet] = read!(c, stream: "quiet")
+    assert read!(c, stream: "quiet", after: quiet.transaction_id) == []
+
+    # The statement read/3 sends, captured from the Repo's query telemetry.
+    handler = make_ref()
+    test = self()
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :audit_log, :test_repo, :query],
+      fn _, _, meta, _ -> send(test, {:sql, meta.query, meta.params}) end,
+      nil
+    )
+
+    read!(c, stream: "quiet", after: quiet.transaction_id)
+    :telemetry.detach(handler)
+    assert_received {:sql, sql, params}
+
+    [[[plan]]] =
+      [query!(TestRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params).rows]
+
+    plan = if is_binary(plan), do: Jason.decode!(plan), else: plan
+    nodes = nodes(hd(plan)["Plan"])
+    changes = Enum.filter(nodes, &(&1["Relation Name"] == "changes"))
+    refute Enum.any?(changes, &(&1["Node Type"] =~ "Seq Scan")), inspect(changes)
+
+    [scan] = Enum.filter(nodes, &(&1["Index Name"] == "elzoo_audit_changes_stream"))
+    assert scan["Node Type"] in ["Index Scan", "Index Only Scan"]
+    assert scan["Index Cond"] =~ "transaction_id"
+    assert scan["Actual Rows"] == 0
+
+    read =
+      Enum.sum(
+        Enum.map(
+          changes,
+          &((&1["Actual Rows"] + Map.get(&1, "Rows Removed by Filter", 0)) * &1["Actual Loops"])
+        )
+      )
+
+    # The base revision's statement on the same data, without the stream index (dropped in a
+    # transaction that is rolled back), scans changes: the issue's cost.
+    {:error, {:plan, [[base]]}} =
+      TestRepo.transaction(fn ->
+        query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+        TestRepo.rollback(
+          {:plan,
+           query!(
+             TestRepo,
+             """
+             EXPLAIN (ANALYZE, FORMAT JSON)
+             SELECT t.id FROM #{c.carbonite}.transactions t
+             JOIN #{c.carbonite}.changes c ON c.transaction_id = t.id
+             WHERE t.id IN (
+               SELECT t2.id FROM #{c.carbonite}.transactions t2
+               WHERE t2.id > $1 AND ($2::text IS NULL OR EXISTS (
+                 SELECT 1 FROM #{c.carbonite}.changes c2
+                 WHERE c2.transaction_id = t2.id AND c2.table_pk[2] = $2))
+               ORDER BY t2.id LIMIT $3)
+             """,
+             [quiet.transaction_id, "quiet", 100]
+           ).rows}
+        )
+      end)
+
+    base = if is_binary(base), do: Jason.decode!(base), else: base
+    base_changes = Enum.filter(nodes(hd(base)["Plan"]), &(&1["Relation Name"] == "changes"))
+    assert Enum.any?(base_changes, &(&1["Node Type"] =~ "Seq Scan"))
+
+    IO.puts(
+      "ELZ-489 stream read over 20,002 transactions: changes rows read #{read}, " <>
+        "#{hd(plan)["Execution Time"]} ms; base statement #{hd(base)["Execution Time"]} ms with a sequential scan of changes"
+    )
+  end
+
+  defp nodes(node), do: [node | Enum.flat_map(Map.get(node, "Plans", []), &nodes/1)]
+
+  test "ELZ-489 add_stream_index/1 upgrades an earlier install, and verify/3 reports a missing or invalid index",
+       c do
+    [installed] = index_row(c)
+    assert {_, true} = List.to_tuple(installed)
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+
+    add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
+    assert :ok = run_concurrently(c, add)
+    assert index_row(c) == [installed]
+    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert_raise Postgrex.Error, ~r/already exists/, fn -> run_concurrently(c, add) end
+
+    # An index left invalid by a cancelled concurrent build: a writer's open transaction holds
+    # a ROW EXCLUSIVE lock on changes, the build commits its catalog entry and then waits for
+    # that writer until the statement_timeout of the one connection of SingleTestRepo ends it.
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        TestRepo.transaction(fn ->
+          query!(TestRepo, "LOCK TABLE #{c.carbonite}.changes IN ROW EXCLUSIVE MODE")
+          send(parent, :held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :held, 5_000
+
+    cancelled =
+      try do
+        run_concurrently(
+          c,
+          fn ->
+            Ecto.Migration.execute("SET statement_timeout = '2s'")
+            add.()
+          end,
+          SingleTestRepo
+        )
+      rescue
+        e in Postgrex.Error -> e.postgres.code
+      after
+        query!(SingleTestRepo, "RESET statement_timeout")
+        send(holder.pid, :release)
+        Task.await(holder)
+      end
+
+    assert cancelled == :query_canceled
+    assert [[_, false]] = index_row(c)
+    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+
+    # The README recovery: drop the invalid index, then run the step again.
+    query!(TestRepo, "DROP INDEX CONCURRENTLY #{c.carbonite}.elzoo_audit_changes_stream")
+    assert :ok = run_concurrently(c, add)
+    assert index_row(c) == [installed]
+
+    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+  end
+
+  test "ELZ-489 down then up keeps the stream index", c do
+    opts = [store_prefix: c.prefix, carbonite_prefix: c.carbonite]
+    run_as_migration(fn -> Elzoo.AuditLog.Migration.down(opts) end)
+    assert index_row(c) == []
+    run_as_migration(fn -> Elzoo.AuditLog.Migration.up(opts) end)
+    assert [[_, true]] = index_row(c)
+    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+  end
 end

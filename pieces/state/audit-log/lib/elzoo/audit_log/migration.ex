@@ -14,7 +14,10 @@ defmodule Elzoo.AuditLog.Migration do
   `elzoo_log_records` (primary key `stream, sequence`, the excluded columns), the Elzoo
   attribution trigger, both trigger functions `SECURITY DEFINER` with
   `search_path = pg_catalog, pg_temp`, and revokes every PUBLIC privilege on the audit schema.
-  Grants to the application role are the consumer's (README). `down/1` removes both triggers,
+  Grants to the application role are the consumer's (README). It also creates the stream index
+  `elzoo_audit_changes_stream` on `changes ((table_pk[2])::text, transaction_id)` that
+  `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
+  audit schema installed by an earlier revision. `down/1` removes both triggers,
   the attribution function and Carbonite's objects; the audit schema itself is retained because
   it can contain the Ecto migrator's own `schema_migrations` table.
   """
@@ -50,6 +53,7 @@ defmodule Elzoo.AuditLog.Migration do
     )
 
     execute(attribution_function(carbonite))
+    execute(stream_index(carbonite, ""))
 
     execute("""
     CREATE TRIGGER elzoo_audit_attribution BEFORE INSERT OR UPDATE OR DELETE
@@ -73,6 +77,28 @@ defmodule Elzoo.AuditLog.Migration do
     execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA #{carbonite} FROM PUBLIC")
     execute("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA #{carbonite} FROM PUBLIC")
   end
+
+  @doc """
+  Adds the stream index of `up/1` to an audit schema installed by an earlier revision, with
+  `CREATE INDEX CONCURRENTLY` and no `IF NOT EXISTS` (an index left invalid by a failed build is
+  reported, not skipped). Option: `carbonite_prefix` (required). Run it as the audit owner from
+  a consumer migration with `@disable_ddl_transaction true` and `@disable_migration_lock true`;
+  Store appends keep working during the build.
+  """
+  def add_stream_index(opts) do
+    carbonite = Keyword.get(opts, :carbonite_prefix)
+    :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
+    execute(stream_index(carbonite, " CONCURRENTLY"))
+  end
+
+  @doc false
+  def stream_index_name, do: "elzoo_audit_changes_stream"
+
+  # The stream is the second primary-key value (sequence, stream); read/3 compares the same
+  # expression, so the planner can use this index.
+  defp stream_index(carbonite, mode),
+    do:
+      "CREATE INDEX#{mode} #{stream_index_name()} ON #{carbonite}.changes (((table_pk[2])::text), transaction_id)"
 
   def down(opts \\ []) do
     {store, carbonite, _} = options!(opts)

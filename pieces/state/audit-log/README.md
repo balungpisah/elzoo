@@ -45,16 +45,29 @@ No Cure source; nothing here needs the Cure compiler.
   must run after any later Carbonite migration (Carbonite recreates `capture_changes()` and that
   resets `SECURITY DEFINER` and the fixed `search_path`). `down/1` retains the audit schema,
   because it can contain the Ecto migrator's own `schema_migrations` table; drop it yourself if
-  wanted.
+  wanted. `up/1` also creates the stream index `elzoo_audit_changes_stream` on
+  `changes (((table_pk[2])::text), transaction_id)`, which `read/3` with `stream:` uses.
+- **Existing installs (before ELZ-489).** Add the stream index once, as the audit owner, with
+  `Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: "<audit schema>")` from a
+  consumer migration that sets `@disable_ddl_transaction true` and
+  `@disable_migration_lock true`. It runs `CREATE INDEX CONCURRENTLY`, so Store appends keep
+  working during the build. There is no `IF NOT EXISTS`: a repeat fails because the index
+  exists, and a failed build leaves an invalid index; then run
+  `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup: `:ok`, or
-  `{:error, :not_installed | :trigger_disabled | :not_secured | :unavailable}`. `bind/2` does
+  `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
+  :unavailable}`, the first that holds in this order. `:stream_index_missing` means the stream
+  index is absent or invalid: run the step above. `bind/2` does
   no I/O, so a binding over a schema without the migration records nothing; `verify/3` is how
   the consumer finds out.
 - `Elzoo.AuditLog.read(repo, carbonite_prefix, stream:, limit:, after:)` — audit transactions
   with their changes as plain maps. `repo` must connect as the audit owner or as an audit
   reader role (`USAGE` on the audit schema, `SELECT` on `transactions` and `changes`); the
   application role gets `{:error, :insufficient_privilege}` by design. The same holds for
-  `Retention.expired/5`.
+  `Retention.expired/5`. With `stream:`, a page reads the changes of that stream after the
+  cursor in transaction order through the stream index, at most the changes of the page's
+  `limit` transactions, not the whole `changes` table, and it returns only that stream's
+  changes; without it, a page reads the next `limit` transactions by primary key.
 - `Elzoo.AuditLog.Retention` — rule `%{keep_days: 1..36_500, effective_from: Date}`. From the
   UTC date `effective_from` on, a transaction inserted more than `keep_days` days before `now`
   is past the rule; before that date nothing is. `expired?/3` is the pure decision; `expired/5`
@@ -141,6 +154,15 @@ owner then stays read-only.
   checkpoints are written and not audited; an owner over the audited schema without a binding
   stays read-only and nothing is recorded.
 
+- `ELZ-489` tests in `test/elzoo/audit_log_postgres_test.exs`: stream and non-stream reads equal
+  the base statement for several limits and cursors, and a limit-1 walk visits each transaction
+  once; a transaction carrying changes of two streams returns only the asked stream's changes;
+  after growing `changes` to 20,000 copied transactions, `EXPLAIN ANALYZE` of the stream statement
+  that `read/3` sent reads `changes` through `elzoo_audit_changes_stream` with no sequential scan;
+  `add_stream_index/1` rebuilds the index of `up/1` concurrently, a repeat fails, a cancelled
+  build leaves an invalid index that `verify/3` reports, and the drop-and-rerun recovery
+  restores it; down then up keeps the index.
+
 - telemetry: **not_applicable** — audit rows are durable accountability records, not observations; no events are emitted.
 - config: **supported** — `carbonite_prefix` and `excluded_columns` at migration time; attribution per binding; retention rule per call; no hot reconfiguration.
 - control: **not_applicable** — no process or lifecycle is shipped; the consumer owns the Repo, migrations and any deletion.
@@ -149,3 +171,13 @@ See [ELZ-055](../../../docs/work/ELZ-055.md) for the provider comparison (Carbon
 `ash_paper_trail` 0.8.1 exercised and not fit for this caller), the probes and the Contract
 amendment. Proofs: none. Tests, upstream contracts and Needs are distinct; finite tests over the
 listed scenarios do not establish universal behavior.
+
+## Changes
+
+- ELZ-489 (2026-12-02): `read/3` with `stream:` reads through the new index
+  `elzoo_audit_changes_stream` instead of scanning every change after the cursor (issue #1129),
+  and returns only changes of that stream. `up/1` creates the index. **Breaking for an install
+  without it:** `verify/3` returns `{:error, :stream_index_missing}` until it exists. To move:
+  run `Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: ...)` once, as the audit
+  owner, in a migration with `@disable_ddl_transaction true` and `@disable_migration_lock true`;
+  after a failed concurrent build, drop the invalid index concurrently and run it again.

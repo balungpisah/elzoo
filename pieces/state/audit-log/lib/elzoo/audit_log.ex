@@ -72,22 +72,7 @@ defmodule Elzoo.AuditLog do
          {:ok, cursor} <- bounded(Keyword.get(opts, :after, 0), 0, 9_223_372_036_854_775_807),
          {:ok, stream} <- stream(Keyword.get(opts, :stream)) do
       rows =
-        SQL.query!(
-          repo,
-          """
-          SELECT t.id, t.xact_id::text, t.inserted_at, t.meta, c.op, c.table_prefix, c.table_name,
-                 c.table_pk, c.data
-          FROM #{carbonite_prefix}.transactions t
-          JOIN #{carbonite_prefix}.changes c ON c.transaction_id = t.id
-          WHERE t.id IN (
-            SELECT t2.id FROM #{carbonite_prefix}.transactions t2
-            WHERE t2.id > $1 AND ($2::text IS NULL OR EXISTS (
-              SELECT 1 FROM #{carbonite_prefix}.changes c2
-              WHERE c2.transaction_id = t2.id AND c2.table_pk[2] = $2))
-            ORDER BY t2.id LIMIT $3)
-          ORDER BY t.id, c.id
-          """,
-          [cursor, stream, limit],
+        SQL.query!(repo, read_sql(carbonite_prefix, stream), read_params(cursor, stream, limit),
           log: false
         ).rows
 
@@ -121,6 +106,40 @@ defmodule Elzoo.AuditLog do
     _ in DBConnection.ConnectionError -> {:error, :unavailable}
   end
 
+  @columns "t.id, t.xact_id::text, t.inserted_at, t.meta, c.op, c.table_prefix, c.table_name, c.table_pk, c.data"
+
+  # Without a stream, the page is the next `limit` transactions after the cursor.
+  defp read_sql(carbonite, nil) do
+    """
+    SELECT #{@columns}
+    FROM #{carbonite}.transactions t
+    JOIN #{carbonite}.changes c ON c.transaction_id = t.id
+    WHERE t.id IN (
+      SELECT t2.id FROM #{carbonite}.transactions t2 WHERE t2.id > $1 ORDER BY t2.id LIMIT $2)
+    ORDER BY t.id, c.id
+    """
+  end
+
+  # With a stream, the page's transactions come from the stream's changes after the cursor,
+  # read in transaction order through the elzoo_audit_changes_stream index, and only changes of
+  # that stream are returned. The expression (table_pk[2])::text is the index's expression.
+  defp read_sql(carbonite, _stream) do
+    """
+    WITH page AS (
+      SELECT DISTINCT c2.transaction_id AS id FROM #{carbonite}.changes c2
+      WHERE (c2.table_pk[2])::text = $2 AND c2.transaction_id > $1
+      ORDER BY c2.transaction_id LIMIT $3)
+    SELECT #{@columns}
+    FROM page
+    JOIN #{carbonite}.transactions t ON t.id = page.id
+    JOIN #{carbonite}.changes c ON c.transaction_id = t.id AND (c.table_pk[2])::text = $2
+    ORDER BY t.id, c.id
+    """
+  end
+
+  defp read_params(cursor, nil, limit), do: [cursor, limit]
+  defp read_params(cursor, stream, limit), do: [cursor, stream, limit]
+
   @doc false
   def privilege_or_unavailable(%Postgrex.Error{postgres: %{code: :insufficient_privilege}}),
     do: {:error, :insufficient_privilege}
@@ -130,9 +149,10 @@ defmodule Elzoo.AuditLog do
   @doc """
   Checks that the migration is installed for `store_prefix` and `carbonite_prefix`: both
   triggers present and enabled on `elzoo_log_records`, and both trigger functions
-  `SECURITY DEFINER` with the fixed `search_path`. `bind/2` performs no I/O, so a consumer
-  calls this at startup; a binding over a schema without the migration records nothing.
-  Returns `:ok` or `{:error, :not_installed | :trigger_disabled | :not_secured | :unavailable}`.
+  `SECURITY DEFINER` with the fixed `search_path`, and the stream index of `read/3` present and
+  valid. `bind/2` performs no I/O, so a consumer calls this at startup; a binding over a schema
+  without the migration records nothing. Returns `:ok` or
+  `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing | :unavailable}`.
   """
   def verify(repo, store_prefix, carbonite_prefix) do
     with :ok <- identifier(store_prefix),
@@ -165,10 +185,23 @@ defmodule Elzoo.AuditLog do
           log: false
         ).rows
 
+      index =
+        SQL.query!(
+          repo,
+          """
+          SELECT i.indisvalid FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relname = $2
+          """,
+          [carbonite_prefix, Elzoo.AuditLog.Migration.stream_index_name()],
+          log: false
+        ).rows
+
       cond do
         length(triggers) != 2 or length(functions) != 2 -> {:error, :not_installed}
         Enum.any?(triggers, fn [_, enabled] -> enabled != "O" end) -> {:error, :trigger_disabled}
         not Enum.all?(functions, &secured?/1) -> {:error, :not_secured}
+        index != [[true]] -> {:error, :stream_index_missing}
         true -> :ok
       end
     end
