@@ -404,8 +404,8 @@ defmodule Elzoo.McpClientTest do
 
   # Runs `fun` in a fresh process traced for every process it (or a child)
   # spawns. Returns the result, the elapsed ms, that process's messages,
-  # monitors and links before and after the call, and the spawned pids. A
-  # call that does not return within `ms` fails the test.
+  # monitors and links before and after the call (and its memory after), and
+  # the spawned pids. A call that does not return within `ms` fails the test.
   defp traced_call(ms, fun) do
     parent = self()
 
@@ -417,14 +417,14 @@ defmodule Elzoo.McpClientTest do
 
         before = Process.info(self(), [:messages, :monitors, :links])
         {micros, result} = :timer.tc(fun)
-        after_call = Process.info(self(), [:messages, :monitors, :links])
+        after_call = Process.info(self(), [:messages, :monitors, :links, :memory])
         send(parent, {:traced, self(), result, div(micros, 1_000), before, after_call})
       end)
 
     :erlang.trace(pid, true, [:procs, :set_on_spawn])
     send(pid, :go)
 
-    reply =
+    {result, elapsed, before, after_call} =
       receive do
         {:traced, ^pid, result, elapsed, before, after_call} ->
           {result, elapsed, before, after_call}
@@ -454,7 +454,7 @@ defmodule Elzoo.McpClientTest do
         :other -> []
       end)
 
-    Tuple.append(reply, spawned)
+    {result, elapsed, before, after_call, spawned}
   end
 
   defp untrusted_snapshot(tools) do
@@ -494,10 +494,16 @@ defmodule Elzoo.McpClientTest do
       assert {{:error, :invalid_arguments}, _} =
                within(3_000, fn -> Elzoo.McpClient.Snapshot.check(snap, name, %{"x" => 1}) end)
 
-      assert {{:error, {:refused, :invalid_arguments}}, _} =
-               within(3_000, fn ->
+      # On the base (ex_json_schema in the caller) the caller's memory grew past
+      # 700 MiB within 3 s; here the refusal leaves the caller small and every
+      # process the check started has ended.
+      assert {{:error, {:refused, :invalid_arguments}}, _, _, after_call, spawned} =
+               traced_call(3_000, fn ->
                  McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), snap)
                end)
+
+      assert after_call[:memory] < 16 * 1_048_576
+      assert spawned != [] and Enum.all?(spawned, &(not Process.alive?(&1)))
     end
 
     levels = 30
