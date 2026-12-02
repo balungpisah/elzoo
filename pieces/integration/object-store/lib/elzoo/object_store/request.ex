@@ -202,10 +202,10 @@ defmodule Elzoo.ObjectStore.Request do
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204; as for S3, the
-      # committed row acknowledges the request, not that an object existed. A success row is
-      # decided only from the code of the error document itself (root_error_code/1), never from
-      # the first `<Code>` text anywhere in the body.
-      dialect == :gcs and resp.status == 404 and root_error_code(resp) == "NoSuchKey" ->
+      # committed row acknowledges the request, not that an object existed. It is decided only
+      # from a whole, well-formed error document (no_such_key_document?/1); every other 404
+      # takes the :s3 rows below.
+      dialect == :gcs and resp.status == 404 and no_such_key_document?(resp) ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       true ->
@@ -213,21 +213,60 @@ defmodule Elzoo.ObjectStore.Request do
     end
   end
 
-  # The code of an S3 error document, read strictly: an optional XML declaration and whitespace,
-  # the root `<Error>`, and a `<Code>` element as its first child content. Anything else (a
-  # comment, another element or text first) is nil.
-  defp root_error_code(resp) do
-    body = collected(resp)
-    body = binary_part(body, 0, min(byte_size(body), @error_body_cap))
-
-    case Regex.run(
-           ~r/\A\s*(?:<\?xml[^>]*\?>\s*)?<Error>\s*<Code>([A-Za-z0-9.]{1,64})<\/Code>/,
-           body
-         ) do
-      [_, code] -> code
-      _ -> nil
+  # True only when the error body was collected whole (the collector's cap was not reached) and
+  # is one well-formed XML document under OTP's SAX parser (entities disallowed, no external
+  # entities, the options req_s3 uses) whose root element has the local name `Error` and exactly
+  # one direct child element with the local name `Code`, whose text content (character data and
+  # CDATA, references resolved by the parser) is exactly `NoSuchKey`. Anything after the root
+  # but whitespace, a parse error or a truncated body is false. The body is at most
+  # @error_body_cap bytes, so the parse is bounded by that size.
+  defp no_such_key_document?(resp) do
+    with false <- resp.private[:elzoo_over] == true,
+         {:ok, %{roots: 1, root: ~c"Error", codes: [code]}, rest} <- sax_error(collected(resp)),
+         "" <- rest |> IO.iodata_to_binary() |> String.trim() do
+      code == "NoSuchKey"
+    else
+      _ -> false
     end
+  catch
+    _, _ -> false
   end
+
+  defp sax_error(body) do
+    :xmerl_sax_parser.stream(body, [
+      :disallow_entities,
+      event_fun: &error_event/3,
+      event_state: %{depth: 0, roots: 0, root: nil, code: nil, codes: []},
+      external_entities: :none,
+      fail_undeclared_ref: false
+    ])
+  end
+
+  # `code` is the text collected inside a direct `Code` child of the root; an element nested in
+  # it makes it `:invalid`. `codes` holds one entry per direct `Code` child.
+  defp error_event({:startElement, _uri, name, _qname, _attrs}, _loc, %{depth: 0} = st),
+    do: %{st | depth: 1, roots: st.roots + 1, root: name}
+
+  defp error_event({:startElement, _uri, ~c"Code", _qname, _attrs}, _loc, %{depth: 1} = st),
+    do: %{st | depth: 2, code: []}
+
+  defp error_event({:startElement, _uri, _name, _qname, _attrs}, _loc, st),
+    do: %{st | depth: st.depth + 1, code: if(st.code, do: :invalid, else: nil)}
+
+  defp error_event({:endElement, _uri, _name, _qname}, _loc, %{depth: 2, code: code} = st)
+       when code != nil do
+    text = if code == :invalid, do: :invalid, else: code |> Enum.reverse() |> List.to_string()
+    %{st | depth: 1, code: nil, codes: st.codes ++ [text]}
+  end
+
+  defp error_event({:endElement, _uri, _name, _qname}, _loc, st),
+    do: %{st | depth: st.depth - 1}
+
+  defp error_event({:characters, chars}, _loc, %{depth: 2, code: code} = st)
+       when is_list(code),
+       do: %{st | code: [chars | code]}
+
+  defp error_event(_event, _loc, st), do: st
 
   # The checksum headers of a put and the check of a 200 response. `:s3` sends the SHA-256 as
   # `x-amz-checksum-sha256` and needs it echoed. `:gcs` sends Content-MD5 (checked by the

@@ -7,7 +7,7 @@ defmodule Elzoo.ObjectStore.Result do
 
   | status | fields |
   | --- | --- |
-  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 that was sent, which the provider echoed under `:s3`; under `:gcs` it is the client-written metadata value, which the provider confirms only through the MD5 of the body; delete: nil) |
+  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 that was sent, which the provider echoed under `:s3`; under `:gcs` it is the client-written metadata value: the provider checks the MD5 of the body, never this value; delete: nil) |
   | `:found` | `metadata` (`etag`, `size`, `content_type`, `last_modified`, `sha256`), `body` (get only) |
   | `:absent` | — |
   | `:listed` | `keys`, `truncated`, `continuation` |
@@ -20,7 +20,7 @@ defmodule Elzoo.ObjectStore.Result do
   `integrity`, `adapter_error`.
 
   No result carries the Config's `dialect`. The `:gcs` rows (a put verified by MD5, a delete
-  answered 404 `NoSuchKey`) are decided in the request before `classify_error/4`, whose clauses
+  answered 404 with a whole, well-formed `NoSuchKey` error document) are decided in the request before `classify_error/4`, whose clauses
   keep their `:s3` meaning.
   """
 

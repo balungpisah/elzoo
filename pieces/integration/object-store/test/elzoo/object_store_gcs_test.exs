@@ -286,30 +286,115 @@ defmodule Elzoo.ObjectStoreGcsTest do
     assert %{status: :committed, bytes: 0} = checked(OS.delete(c, "k"))
     request!(ref)
 
-    # The committed row is decided only from the code that is the first child of the root
-    # <Error>; a `<Code>NoSuchKey</Code>` text elsewhere (here in XML comments) never commits.
-    # These bodies then take the :s3 rows: the existing lookup reads the first <Code> text,
-    # NoSuchKey, which classify_error/4 answers unknown{unexpected} for a delete.
-    for body <- [
-          "<?xml version='1.0' encoding='UTF-8'?><Error><!-- <Code>NoSuchKey</Code> -->" <>
-            "<Code>NoSuchBucket</Code></Error>",
-          "<?xml version='1.0' encoding='UTF-8'?><!-- <Code>NoSuchKey</Code> -->" <>
-            "<Error><Code>NoSuchBucket</Code></Error>",
-          "<Other><Code>NoSuchKey</Code></Other>"
-        ] do
+    # The reviewer's table of DELETE 404 bodies. Committed only for one whole, well-formed
+    # document whose root is `Error` with exactly one direct `Code` child whose text content is
+    # NoSuchKey; every other 404 takes the :s3 rows (body_code/1 and classify_error/4 unchanged).
+    decl = "<?xml version='1.0' encoding='UTF-8'?>"
+    big = String.duplicate(" ", 70 * 1024)
+
+    committed = [
+      bom: "\uFEFF" <> decl <> "<Error><Code>NoSuchKey</Code></Error>",
+      attribute: decl <> "<Error id='1'><Code>NoSuchKey</Code></Error>",
+      default_namespace: decl <> "<Error xmlns='urn:example'><Code>NoSuchKey</Code></Error>",
+      prefix: decl <> "<s:Error xmlns:s='urn:example'><s:Code>NoSuchKey</s:Code></s:Error>",
+      crlf: decl <> "\r\n<Error>\r\n  <Code>NoSuchKey</Code>\r\n</Error>\r\n",
+      comment_before_root: decl <> "<!-- c --><Error><Code>NoSuchKey</Code></Error>",
+      comment_before_code: decl <> "<Error><!-- c --><Code>NoSuchKey</Code></Error>",
+      comment_after_code: decl <> "<Error><Code>NoSuchKey</Code><!-- c --></Error>",
+      cdata: decl <> "<Error><Code><![CDATA[NoSuchKey]]></Code></Error>",
+      char_reference: decl <> "<Error><Code>&#78;oSuchKey</Code></Error>",
+      comment_inside_code: decl <> "<Error><Code>NoSuch<!-- c -->Key</Code></Error>",
+      code_after_message: decl <> "<Error><Message>m</Message><Code>NoSuchKey</Code></Error>",
+      bucket_named_in_comment:
+        decl <> "<Error><!-- <Code>NoSuchBucket</Code> --><Code>NoSuchKey</Code></Error>"
+    ]
+
+    for {name, body} <- committed do
       {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], body))
-      assert %{status: :unknown, reason: :unexpected} = checked(OS.delete(c, "k"))
+      r = checked(OS.delete(c, "k"))
+
+      assert match?(%{status: :committed, etag: nil, bytes: 0, sha256: nil}, r),
+             "#{name}: #{inspect(r)}"
+
       request!(ref)
     end
 
-    # The provider's error document, with whitespace and a message, still commits.
-    body =
-      "<?xml version='1.0' encoding='UTF-8'?>\n<Error>\n  <Code>NoSuchKey</Code>" <>
-        "<Message>The specified key does not exist.</Message></Error>"
+    # {body, the row it takes}. Most fall to unknown{unexpected}: either body_code/1 finds no
+    # code, or it finds a NoSuchKey text, which classify_error/4 answers unexpected for a delete.
+    unexpected = %{status: :unknown, reason: :unexpected}
 
-    {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], body))
-    assert %{status: :committed, bytes: 0} = checked(OS.delete(c, "k"))
-    request!(ref)
+    not_committed = [
+      truncated_after_code: {decl <> "<Error><Code>NoSuchKey</Code>", unexpected},
+      second_root:
+        {decl <> "<Error><Code>NoSuchKey</Code></Error><Error><Code>NoSuchBucket</Code></Error>",
+         unexpected},
+      trailing_text: {decl <> "<Error><Code>NoSuchKey</Code></Error>junk", unexpected},
+      # The parser returns anything after the root end tag, a comment included, as leftover
+      # content; only whitespace may follow the root.
+      comment_after_root: {decl <> "<Error><Code>NoSuchKey</Code></Error><!-- c -->\n", unexpected},
+      two_codes:
+        {decl <> "<Error><Code>NoSuchKey</Code><Code>NoSuchKey</Code></Error>", unexpected},
+      two_different_codes:
+        {decl <> "<Error><Code>NoSuchKey</Code><Code>NoSuchBucket</Code></Error>", unexpected},
+      nested_only_code:
+        {decl <> "<Error><Details><Code>NoSuchKey</Code></Details></Error>", unexpected},
+      element_inside_code: {decl <> "<Error><Code><b>NoSuchKey</b></Code></Error>", unexpected},
+      other_text: {decl <> "<Error><Code> NoSuchKey </Code></Error>", unexpected},
+      other_root: {"<Other><Code>NoSuchKey</Code></Other>", unexpected},
+      entity:
+        {"<!DOCTYPE Error [<!ENTITY k 'NoSuchKey'>]><Error><Code>&k;</Code></Error>", unexpected},
+      empty: {"", unexpected},
+      over_cap:
+        {decl <> "<Error><Code>NoSuchKey</Code><Message>" <> big <> "</Message></Error>",
+         unexpected},
+      key_in_comment_bucket_code:
+        {decl <> "<Error><!-- <Code>NoSuchKey</Code> --><Code>NoSuchBucket</Code></Error>",
+         unexpected},
+      key_in_comment_before_root:
+        {decl <> "<!-- <Code>NoSuchKey</Code> --><Error><Code>NoSuchBucket</Code></Error>",
+         unexpected},
+      no_such_bucket:
+        {error("NoSuchBucket"), %{status: :refused, reason: :no_such_bucket, origin: :provider}}
+    ]
+
+    for {name, {body, row}} <- not_committed do
+      {c, ref} = gcs(reply(404, [{"content-type", "application/xml"}], body))
+      r = checked(OS.delete(c, "k"))
+      assert Map.take(r, Map.keys(row)) == row, "#{name}: #{inspect(r)}"
+      request!(ref)
+    end
+  end
+
+  test "G16 a :gcs delete 404 over the body cap gives the same row in one chunk or 4 KiB chunks" do
+    # NoSuchKey comes first; the document is larger than the 64 KiB error-body cap.
+    body =
+      "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code><Message>" <>
+        String.duplicate("x", 200 * 1024) <> "</Message></Error>"
+
+    response = H.response(404, [{"content-type", "application/xml"}], body)
+
+    results =
+      for mode <- [{:reply, response}, {:reply_chunks, response, 4096}] do
+        {c, ref} = gcs(mode)
+        r = checked(OS.delete(c, "k"))
+        request!(ref)
+        Map.take(r, [:status, :reason])
+      end
+
+    assert results == [
+             %{status: :unknown, reason: :unexpected},
+             %{status: :unknown, reason: :unexpected}
+           ]
+
+    # Under the cap, the same document is committed whether it comes in one chunk or many.
+    small = "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code></Error>"
+    response = H.response(404, [{"content-type", "application/xml"}], small)
+
+    for mode <- [{:reply, response}, {:reply_chunks, response, 7}] do
+      {c, ref} = gcs(mode)
+      assert %{status: :committed} = checked(OS.delete(c, "k"))
+      request!(ref)
+    end
   end
 
   test "G10 :gcs reconcile_put: match, mismatch and absent through the metadata SHA-256" do
@@ -434,6 +519,9 @@ defmodule Elzoo.ObjectStoreGcsTest do
        &match?(%{status: :listed, keys: ["p/a"]}, &1), 1},
       {reply(404, [], error("NoSuchKey")), &OS.delete(&1, "k"), &match?(%{status: :committed}, &1),
        1},
+      {reply(204, []), &OS.delete(&1, "k"), &match?(%{status: :committed, bytes: 0}, &1), 1},
+      {reply(404, [], "<?xml version='1.0'?><Error><Code>NoSuchKey</Code>"), &OS.delete(&1, "k"),
+       &match?(%{status: :unknown, reason: :unexpected}, &1), 1},
       {reply(404, [], error("NoSuchBucket")), &OS.delete(&1, "k"),
        &match?(%{status: :refused, reason: :no_such_bucket}, &1), 1},
       {reply(200, [{"x-amz-meta-elzoo-sha256", Base.encode64(sha)}]),
