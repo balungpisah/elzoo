@@ -3,8 +3,9 @@
 An object-store Adapter for the S3 API (ELZ-053) on [`req_s3`](https://hexdocs.pm/req_s3/0.2.5/ReqS3.html)
 0.2.5 and the pinned Req. One `Elzoo.ObjectStore.Config` binds one S3-compatible endpoint and one
 bucket under a named backing-store identity, in one of two dialects: `:s3` (the default, the pinned
-MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, see [GCS dialect](#gcs-dialect)). Each call performs one operation and returns one
-result of a finite table; the Adapter never retries. Contract record:
+MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, see [GCS dialect](#gcs-dialect)).
+Each call performs one operation and returns one result of a finite table; the Adapter never
+retries. Contract record:
 [docs/work/ELZ-053.md](../../../docs/work/ELZ-053.md).
 
 ## Interface
