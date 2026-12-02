@@ -22,8 +22,10 @@ defmodule Elzoo.Observability.CopyTest do
       File.mkdir_p!(Path.join(destination, "test"))
       File.write!(Path.join(destination, "test/test_helper.exs"), "ExUnit.start(seed: 0)\n")
 
-      registry = Elzoo.Registry.load!()
-      piece = Path.expand("../../piece.json", __DIR__) |> File.read!() |> Jason.decode!()
+      # Elzoo.Registry and Elzoo.Export are optional in a copied consumer, so these calls go
+      # through apply/3 to compile there without a warning. A library file must not do this.
+      registry = apply(Elzoo.Registry, :load!, [])
+      piece = Path.expand("../../piece.json", __DIR__) |> File.read!() |> :json.decode()
       piece = Map.put(piece, "directory", "pieces/integration/observability")
 
       registry = %{
@@ -31,8 +33,8 @@ defmodule Elzoo.Observability.CopyTest do
         | entries: Map.put(registry.entries, "integration/observability", piece)
       }
 
-      plan = Elzoo.Export.plan!(registry, ["integration/observability"], destination)
-      Elzoo.Export.write!(plan)
+      plan = apply(Elzoo.Export, :plan!, [registry, ["integration/observability"], destination])
+      apply(Elzoo.Export, :write!, [plan])
 
       assert Enum.sort(Enum.map(plan.pieces, & &1["id"])) == [
                "integration/observability",
