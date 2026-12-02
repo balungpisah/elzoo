@@ -15141,7 +15141,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/entitlement/piece.json",
-      "manifest_sha256": "391d5b25f5fffcce928ab879128848bc81aedff3b8f3d66d8178d485060258db"
+      "manifest_sha256": "65494726fffde3787f2ef5b2284cf835ab4036dcd2a71ddfbd7df7da825cda03"
     },
     {
       "id": "domain/journal",
