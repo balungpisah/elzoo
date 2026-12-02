@@ -57,8 +57,8 @@ Under the existing Piece ID `integration/ai-text`:
 - `$id`: accepted as before, with references inside a `$id` subschema
   resolved against it (ELZ-470), so the nested `$id` cases of
   `integration/ai-text-google`'s G3 test still reach the provider and stay
-  `unsupported_feature`. Newly refused are only the `$id` cases of ELZ-470's
-  `:ids` class: a `$id` that contains `#` or is not a string, one inside
+  `unsupported_feature`. Newly refused are only these `$id` cases of ELZ-470
+  (classes `:refs` and `:ids`): a `$id` that contains `#` or is not a string, one inside
   `const` or `enum` data, an absolute `$id` not in reserialised form, a
   relative `$id` below the root without a base that has an authority, a
   network-path root `$id`, and a second subschema that registers the same

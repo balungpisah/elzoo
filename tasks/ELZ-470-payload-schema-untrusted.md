@@ -288,8 +288,8 @@ external dependencies: none (JSV 0.28.1 and Jason are already providers).
   returns `{:error, :budget_exceeded}` by the work bound (20,000,000
   reductions), well before the backstop; no log is written and no process is
   left. Work that crosses the bound between two samples is an overrun, not a
-  result (the worker's own check before it answers). The 87,653-byte OpenAI
-  responses schema builds while the node is saturated by busy processes,
+  result (the worker's own check before it answers). An ordinary schema of
+  300 properties builds while the node is saturated by busy processes,
   because the bound counts the worker's reductions, not wall time. The heap
   limit is shown through the worker's `@doc false` runner with a function that
   allocates beyond 4,194,304 words: it is reported as an overrun, no message is
