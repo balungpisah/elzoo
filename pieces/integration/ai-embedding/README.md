@@ -212,7 +212,10 @@ no stub server and no process.
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
-  Elixir 1.20.4 and OTP 29.1.2 (`:crypto` HMAC).
+  Elixir 1.20.4 and OTP 29.1.2 (`:crypto` HMAC). The total bound relies on
+  Elixir `Task.async/1`, `Task.shutdown/2` with `:brutal_kill` (unlinks, then
+  kills, and returns a reply that arrived first), trap-exit and
+  `Process.unlink/1` (no later `:EXIT` from the link once it returns).
 - Telemetry `planned` (no Elzoo event). Config `supported` at construction only.
   Control `not_applicable`: dispatch, rearm and expiry are the EffectIntent
   owner's Control; a deadline cannot erase a dispatched call.

@@ -78,6 +78,12 @@
       "claim": "OTP 29.1.2 crypto HMAC-SHA-256 and SHA-256."
     },
     {
+      "kind": "upstream",
+      "provider": "elixir",
+      "reference": "https://hexdocs.pm/elixir/1.20.5/Task.html",
+      "claim": "Elixir Task.async/1, Task.shutdown/2 with :brutal_kill (unlinks before it kills, returns a reply that arrived before the kill, else nil or {:exit, _}), process trap_exit and Process.unlink/1 (no {:EXIT, _, _} from the link arrives after it returns; one already queued is flushed) are upstream contracts that the total bound of each provider call relies on."
+    },
+    {
       "kind": "assumption",
       "claim": "Provider Pieces implement the behaviour truthfully: one HTTP exchange per call, failure tags chosen from documented statuses, items passed on as listed, absent usage fields reported :unknown; the host keeps the credential Need truthful; a provider's documented 'rejected before work' meaning of a throttle or overload is not relied on; one model identifier names one model whose vectors stay comparable."
     }
