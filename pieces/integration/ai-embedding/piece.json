@@ -17,7 +17,7 @@
     "delivery/effect-intent",
     "delivery/retry-timeout"
   ],
-  "contract": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
+  "contract": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced; overrun unknown{timeout}); outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
   "limits": [
     "One call carries at most 65,536 bytes of canonical request JSON (the delivery/effect-intent argument bound): about 32 chunks of 2,000 ASCII graphemes or 8 of 2,000 four-byte graphemes; a caller groups inputs to fit and handles a refusal.",
     "No automatic retry of a provider-reported throttle or overload: a caller retries only with its own ground, for example a new logical request reference accepting that the first request may have been processed.",
@@ -26,6 +26,7 @@
     "The descriptor's model is the requested model identifier, which the served model must equal; model aliases and snapshots need a later Contract.",
     "Chunking, storage, similarity, int8 or binary dtypes, base64 encoding, batch-mode submission and caching are not supplied.",
     "The failure table duplicates integration/ai-text's (same tags and delivery results) so the two interfaces stay independently copyable; a shared family outcome would be a new Piece.",
+    "The total bound covers the provider's call/2 only: the credential Need, translate/2, decode/2 and the response checks run outside it, so a send task can last somewhat longer than total_timeout_ms. receive_timeout_ms is the provider's inactivity bound of one wait for data, not a call bound.",
     "Finite scenarios with a scripted test provider and a volatile store; no proof is claimed."
   ],
   "files": [
@@ -41,6 +42,7 @@
     "lib/elzoo/ai_embedding/request.ex",
     "lib/elzoo/ai_embedding/retry.ex",
     "lib/elzoo/ai_embedding/sink.ex",
+    "test/elzoo/ai_embedding_deadline_test.exs",
     "test/elzoo/ai_embedding_test.exs",
     "test/support/ai_embedding_test_helper.exs"
   ],
@@ -57,6 +59,11 @@
       "kind": "test",
       "file": "test/elzoo/ai_embedding_test.exs",
       "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: completed call path with vectors only through the sink; every conformance-kit scenario; local refusals before intent, credential and call; the canonical payload bound at exactly 65,536 and 65,537 bytes with escaping and whitespace; count, index-set, length, value and served-model defects unknown{malformed_response} with no vectors; reordering by validated index; the fixed norm tolerance on both sides; requested and native dimensions; retries (credentials_unavailable retried, throttled and overloaded unresolved and not redispatched, unknown never, also under redispatch_idempotent); second dispatch refused; classification table against Cure; envelope validation and seal; sink failures; descriptor compatibility; configuration and redaction; the batch-size example; a source audit of this Piece's own listed files. Finite scenarios, not proofs."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_embedding_deadline_test.exs",
+      "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2 is the tag adapter_error (Contract outcome unknown{provider_error}) with no credential in the logs; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -82,9 +89,10 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive timeout and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
+      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive (inactivity) timeout, total call timeout and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
       "evidence": [
-        "test/elzoo/ai_embedding_test.exs"
+        "test/elzoo/ai_embedding_test.exs",
+        "test/elzoo/ai_embedding_deadline_test.exs"
       ]
     },
     "control": {

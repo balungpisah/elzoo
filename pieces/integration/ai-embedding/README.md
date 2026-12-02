@@ -18,7 +18,11 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    zero-arity function returning `{:ok, key}`), the model allowlist (each model
    declared by the provider), bounds (inputs per call, default 128, at most
    2,048; bytes per input, default 32,768; canonical request bytes, default and
-   maximum 65,536), the receive timeout (default 60,000 ms) and the result sink.
+   maximum 65,536), two time bounds and the result sink. The receive timeout
+   (`receive_timeout_ms`, default 60,000 ms) is the provider's inactivity bound
+   of one wait for data. The total timeout (`total_timeout_ms`, 1..3,600,000,
+   default 600,000 ms) bounds the whole provider call; no ordering rule binds
+   the two.
    Fixed for its lifetime; no hot reconfiguration.
 2. `Elzoo.AiEmbedding.admission/2` takes a `core/effect` declaration (untrusted,
    capability `integration/ai-embedding`, operation `embed`, command schema
@@ -32,7 +36,13 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    advances `:dispatch`. `Elzoo.AiEmbedding.Adapter.send_effect/1` calls the
    credential Need, the provider's pure `translate/2`, exactly one `call/2`,
    then `decode/2` or `classify_failure/1`, then the interface's response
-   checks. The Adapter never retries.
+   checks. The Adapter never retries. `call/2` runs in a process linked to the
+   send task; when it has not returned within `total_timeout_ms` the Adapter
+   kills that process and the outcome is `unknown{timeout}`. A provider does its
+   whole exchange in that process (or in processes linked to it), so the kill
+   stops the exchange and frees its connection. A raise, throw or exit inside
+   `call/2`, or an exit of that process before the bound, is the tag
+   `adapter_error` (Contract outcome `unknown{provider_error}`).
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -151,6 +161,9 @@ accepting that the first request may have been processed. Only
 `credentials_unavailable` is retried automatically, after `:rearm`, within the
 policy and the deadline; `unknown` is never retried, in every policy mode.
 
+A provider call that has not returned within `total_timeout_ms` is the tag
+`timeout`, like a transport timeout after the request was sent.
+
 ## Conformance kit
 
 `Elzoo.AiEmbedding.Conformance` holds provider-neutral scenarios (single and
@@ -163,6 +176,16 @@ reason}`. A provider's own test encodes the items in its documented format and
 passes the observed request count; the kit has no ExUnit or test-only
 dependency.
 
+`deadline_scenarios/0` holds `:stall_past_total` apart from `scenarios/0`: the
+provider's test configures `deadline_options/0` (`receive_timeout_ms` 1,000,
+`total_timeout_ms` 2,000), its stub keeps the response open (a plug that sleeps
+in steps of `drip_interval_ms/0`, or a loopback socket that sends one body byte
+every `drip_interval_ms/0`), and `check_deadline/4` requires one request,
+`{:unknown, :timeout}` within 3,000 ms of `:dispatch` and the exchange stopped
+(the plug's process dead, or the socket closed by the client). `scenario/1`,
+`request/3`, `stub/2` and `items/2` resolve the deadline id too; the kit keeps
+no stub server and no process.
+
 ## Grounding, operations and limits
 
 - Type/contract check: pinned Cure compiles the outcome decision; the
@@ -173,7 +196,12 @@ dependency.
   bound at exactly 65,536 and 65,537 bytes, response defects, the tolerance edge,
   retries, one identity one send, the classification table against Cure, sink
   failures, descriptor compatibility, configuration and redaction, the
-  batch-size example and a source audit of this Piece's own files. Finite
+  batch-size example and a source audit of this Piece's own files. Tests
+  (`test/elzoo/ai_embedding_deadline_test.exs`): a call that never returns and
+  a call that drips below the receive timeout both end `unknown{timeout}` at
+  `total_timeout_ms` with the call's process dead; a call within the bound
+  completes; a raise, throw or exit is the tag `adapter_error` with no
+  credential in the logs; the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
@@ -181,5 +209,24 @@ dependency.
 - Telemetry `planned` (no Elzoo event). Config `supported` at construction only.
   Control `not_applicable`: dispatch, rearm and expiry are the EffectIntent
   owner's Control; a deadline cannot erase a dispatched call.
+- The total bound covers `call/2` only: the credential Need, `translate/2`,
+  `decode/2` and the response checks run outside it, so a send task can last
+  somewhat longer than `total_timeout_ms`.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
+
+## Changes
+
+- ELZ-478 (#1114, breaking): each provider call is bounded in total by the new
+  `total_timeout_ms` (1..3,600,000, default 600,000). What breaks: a provider
+  call that runs longer than `total_timeout_ms` in total is now
+  `{:unknown, :timeout}` (delivery result `timed_out / unknown /
+  unclassified`); before, it ran on as long as each wait for data stayed
+  shorter than `receive_timeout_ms`, so a body that drips one byte at a time
+  held the call, its connection and the send task with no limit. `call/2` now
+  runs in a process linked to the send task, not in the send task itself. How
+  to move: set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
+  longer than 600,000 ms; a host-written provider does its whole exchange in
+  the calling process (or in processes linked to it) and does not rely on
+  `self()` being the send task; recopy `integration/ai-embedding-openai` at
+  its revision from ELZ-479 or later, whose test uses `deadline_scenarios/0`.

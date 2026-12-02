@@ -91,16 +91,14 @@ defmodule Elzoo.AiEmbedding.Adapter do
     provider = c.provider
     call_opts = %{credential: secret, receive_timeout_ms: c.receive_timeout_ms}
 
-    case provider.call(wire, call_opts) do
-      {:ok, exchange} ->
-        case provider.decode(exchange, request) do
-          {:ok, raw} -> complete(c, request, raw)
-          {:failure, tag} -> {:failure, provider_tag(tag), %{}}
-          {:failure, tag, meta} -> {:failure, provider_tag(tag), meta(meta)}
-          _ -> {:failure, :malformed_response, %{}}
-        end
+    case bounded_call(provider, wire, call_opts, c.total_timeout_ms) do
+      :overrun ->
+        {:failure, :timeout, %{}}
 
-      {:transport, _} = t ->
+      {:returned, {:ok, exchange}} ->
+        decode(c, provider, request, exchange)
+
+      {:returned, {:transport, _} = t} ->
         {:failure, provider_tag(provider.classify_failure(t)), %{}}
 
       _ ->
@@ -110,6 +108,50 @@ defmodule Elzoo.AiEmbedding.Adapter do
     _ -> {:failure, :adapter_error, %{}}
   catch
     _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  # `call/2` runs in a process linked to the send task and is killed when it
+  # has not returned within `total_timeout_ms` (Req's receive timeout bounds
+  # only one wait for data). The process never exits abnormally: a raise,
+  # throw or exit inside the call is returned as `:crashed`. An exit of the
+  # process before the bound (a process linked to the call crashed) is
+  # `:crashed` too; only the bound running out is `:overrun`. A result is
+  # `{:returned, result}`, so no value the provider returns reads as a bound.
+  defp bounded_call(provider, wire, call_opts, total_ms) do
+    task =
+      Task.async(fn ->
+        try do
+          {:returned, provider.call(wire, call_opts)}
+        catch
+          _, _ -> :crashed
+        end
+      end)
+
+    case Task.yield(task, total_ms) do
+      {:ok, reply} ->
+        reply(reply)
+
+      {:exit, _} ->
+        :crashed
+
+      nil ->
+        case Task.shutdown(task, :brutal_kill) do
+          {:ok, reply} -> reply(reply)
+          _ -> :overrun
+        end
+    end
+  end
+
+  defp reply({:returned, _} = returned), do: returned
+  defp reply(_), do: :crashed
+
+  defp decode(c, provider, request, exchange) do
+    case provider.decode(exchange, request) do
+      {:ok, raw} -> complete(c, request, raw)
+      {:failure, tag} -> {:failure, provider_tag(tag), %{}}
+      {:failure, tag, meta} -> {:failure, provider_tag(tag), meta(meta)}
+      _ -> {:failure, :malformed_response, %{}}
+    end
   end
 
   defp provider_tag(tag), do: if(tag in Outcome.provider_tags(), do: tag, else: :adapter_error)

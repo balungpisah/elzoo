@@ -25,6 +25,7 @@ defmodule Elzoo.AiEmbedding do
     :max_input_bytes,
     :max_request_bytes,
     :receive_timeout_ms,
+    :total_timeout_ms,
     :sink
   ]
 
@@ -38,7 +39,10 @@ defmodule Elzoo.AiEmbedding do
   `Elzoo.AiEmbedding.Sink`), optional `max_inputs` (1..2048 and at most the
   provider's own limit, default 128), `max_input_bytes` (1..65,536, default
   32,768), `max_request_bytes` (1..65,536, default 65,536; the canonical payload
-  bound) and `receive_timeout_ms` (1..600,000, default 60,000). Fixed for the
+  bound), `receive_timeout_ms` (1..600,000, default 60,000: the provider's
+  inactivity bound of one wait for data) and `total_timeout_ms` (1..3,600,000,
+  default 600,000: the whole provider call, enforced by the Adapter, which kills
+  the call at the bound; no ordering rule against `receive_timeout_ms`). Fixed for the
   Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
   """
@@ -62,7 +66,9 @@ defmodule Elzoo.AiEmbedding do
          max when is_integer(max) and max in 1..65_536 <-
            Keyword.get(opts, :max_request_bytes, 65_536),
          timeout when is_integer(timeout) and timeout in 1..600_000 <-
-           Keyword.get(opts, :receive_timeout_ms, 60_000) do
+           Keyword.get(opts, :receive_timeout_ms, 60_000),
+         total when is_integer(total) and total in 1..3_600_000 <-
+           Keyword.get(opts, :total_timeout_ms, 600_000) do
       {:ok,
        %Config{
          binding: opts[:binding],
@@ -75,6 +81,7 @@ defmodule Elzoo.AiEmbedding do
          max_input_bytes: per,
          max_request_bytes: max,
          receive_timeout_ms: timeout,
+         total_timeout_ms: total,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)
        }}

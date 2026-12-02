@@ -12,6 +12,7 @@ defmodule Elzoo.AiEmbedding.Config do
     :max_input_bytes,
     :max_request_bytes,
     :receive_timeout_ms,
+    :total_timeout_ms,
     :sink,
     :seal_key
   ]

@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: Apache-2.0
+Code.require_file("../support/ai_embedding_test_helper.exs", __DIR__)
+
+defmodule Elzoo.AiEmbeddingDeadlineTest do
+  # The total deadline of one provider call (`total_timeout_ms`), with the
+  # scripted test provider and the EffectIntent owner on the volatile Memory
+  # store (no database).
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Elzoo.AiEmbedding
+  alias Elzoo.AiEmbedding.{Adapter, Conformance, Sink, TestHelper}
+  alias Elzoo.EffectIntent, as: Intent
+  alias Elzoo.EffectIntent.StoreHost
+  alias Elzoo.DurableLog.Memory
+
+  @secret "sk-test-SECRET-d17"
+
+  setup do
+    %{intents: start_supervised!({Task.Supervisor, name: nil}, id: :intent)}
+  end
+
+  defp request, do: Conformance.request(:stall_past_total, "test-embed", nil)
+
+  defp unit(i), do: for(k <- 0..3, do: if(k == i, do: 1.0, else: 0.0))
+
+  defp answer(req) do
+    {:ok,
+     {:raw, TestHelper.raw(for(i <- 0..(length(req.inputs) - 1), do: %{index: i, vector: unit(i)}))}}
+  end
+
+  defp config(respond, extra \\ Conformance.deadline_options()) do
+    parent = self()
+
+    {:ok, c} =
+      AiEmbedding.configure(
+        [
+          binding: Elzoo.AiEmbedding.TestBinding,
+          tenant: "tenant-a",
+          provider: Elzoo.AiEmbedding.TestProvider,
+          provider_config: %{parent: parent, respond: respond},
+          credentials: fn -> {:ok, @secret} end,
+          models: ["test-embed"],
+          sink: Sink.to_pid(parent)
+        ] ++ extra
+      )
+
+    c
+  end
+
+  defp owner(c, admission, ctx) do
+    memory =
+      start_supervised!({Memory, fold: Intent.fold(c.binding), limits: Intent.limits()},
+        id: make_ref()
+      )
+
+    host =
+      start_supervised!({Memory, fold: StoreHost.fold(), limits: StoreHost.limits()},
+        id: make_ref()
+      )
+
+    {:ok, pid} =
+      Intent.start_link(
+        binding: c.binding,
+        identity: admission.identity,
+        arguments: admission.arguments,
+        deadline: admission.deadline,
+        clock: fn -> 100 end,
+        store: Memory.store(memory),
+        host: {StoreHost, %{store: Memory.store(host), authorize: fn _, _ -> :fresh end}},
+        task_supervisor: ctx.intents,
+        adapter_context: c,
+        allow_volatile: true
+      )
+
+    pid
+  end
+
+  # One dispatch through the owner; returns the delivery, the ms from
+  # `:dispatch` to the delivery and the pid that ran `call/2`.
+  defp dispatch(c, ctx, ref) do
+    {:ok, a} = AiEmbedding.admission(c, Conformance.declaration(request(), ref, 10_000))
+    pid = owner(c, a, ctx)
+    started = System.monotonic_time(:millisecond)
+    {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    key = a.key
+    assert_receive {AiEmbedding, ^key, delivery}, 10_000
+    elapsed = System.monotonic_time(:millisecond) - started
+    assert_received {:call, @secret, 1_000}
+    caller = receive(do: ({:caller, p} -> p), after: (0 -> nil))
+    {delivery, elapsed, caller}
+  end
+
+  defp calls do
+    receive do
+      {:call, _, _} -> 1 + calls()
+    after
+      0 -> 0
+    end
+  end
+
+  defp send_effect(c) do
+    {:ok, a} = AiEmbedding.admission(c, Conformance.declaration(request(), "direct", 10_000))
+
+    Adapter.send_effect(%{
+      context: c,
+      key: a.key,
+      attempt_id: "att-1",
+      arguments: a.arguments,
+      binding: Elzoo.AiEmbedding.TestBinding.__effect_intent_binding__().digest
+    })
+  end
+
+  defp stall(test) do
+    fn _req ->
+      send(test, {:caller, self()})
+      Process.sleep(20_000)
+      {:transport, :timeout}
+    end
+  end
+
+  test "D1 a call that never returns is unknown{timeout} at total_timeout_ms; its process is dead at delivery; the kit check passes",
+       ctx do
+    c = config(stall(self()))
+    [%{id: id}] = Conformance.deadline_scenarios()
+
+    {delivery, elapsed, caller} = dispatch(c, ctx, "stall")
+    assert {:outcome, _, {:unknown, :timeout}} = delivery
+    assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
+    assert is_pid(caller) and not Process.alive?(caller)
+    assert calls() == 0
+
+    assert :ok ==
+             Conformance.check_deadline(id, delivery, 1, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: not Process.alive?(caller)
+             })
+
+    # The send result is the timeout failure, mapped by the Binding to
+    # timed_out / unknown / unclassified.
+    assert {:error, :timeout, :ai_embedding} == send_effect(config(stall(self())))
+  end
+
+  test "D2 a call that drips below the receive timeout is still ended by the total bound; nothing runs after the delivery",
+       ctx do
+    test = self()
+
+    drip = fn _req ->
+      send(test, {:caller, self()})
+
+      Stream.repeatedly(fn ->
+        Process.sleep(Conformance.drip_interval_ms()) && send(test, :tick)
+      end)
+      |> Stream.run()
+    end
+
+    {delivery, elapsed, caller} = dispatch(config(drip), ctx, "drip")
+    assert {:outcome, _, {:unknown, :timeout}} = delivery
+    assert elapsed <= 3_000
+    refute Process.alive?(caller)
+    flush_ticks()
+    refute_receive :tick, 3 * Conformance.drip_interval_ms()
+  end
+
+  defp flush_ticks do
+    receive do
+      :tick -> flush_ticks()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "D3 a call that answers within the bound completes normally", ctx do
+    slow = fn req ->
+      Process.sleep(1_500)
+      answer(req)
+    end
+
+    {delivery, elapsed, _} = dispatch(config(slow), ctx, "slow")
+    assert {:outcome, _, {:completed, %{embeddings: [_, _, _]}}} = delivery
+    assert elapsed >= 1_500
+  end
+
+  test "D4 a raise, throw or exit inside call/2 is the adapter_error tag (Contract outcome unknown{provider_error}); the send task returns; no credential in logs",
+       ctx do
+    for {kind, i} <- Enum.with_index([:raise, :throw, :exit]) do
+      fail = fn _req ->
+        case kind do
+          :raise -> raise "boom " <> @secret
+          :throw -> throw({:boom, @secret})
+          :exit -> exit({:boom, @secret})
+        end
+      end
+
+      log =
+        capture_log([level: :debug], fn ->
+          {delivery, _, _} = dispatch(config(fail), ctx, "fail-#{i}")
+          # The tag adapter_error is Contract outcome unknown{provider_error}.
+          assert {:outcome, _, {:unknown, :provider_error}} = delivery
+          assert {:error, :adapter_error, :ai_embedding} == send_effect(config(fail))
+        end)
+
+      refute log =~ @secret
+    end
+
+    log =
+      capture_log([level: :debug], fn ->
+        assert {:error, :timeout, :ai_embedding} == send_effect(config(stall(self())))
+      end)
+
+    refute log =~ @secret
+  end
+
+  test "D5 total_timeout_ms: 1..3,600,000, default 600,000, no ordering rule against receive_timeout_ms" do
+    base = [
+      binding: Elzoo.AiEmbedding.TestBinding,
+      tenant: "tenant-a",
+      provider: Elzoo.AiEmbedding.TestProvider,
+      credentials: fn -> {:ok, @secret} end,
+      models: ["test-embed"],
+      sink: fn _, _ -> :ok end
+    ]
+
+    assert {:ok, %{total_timeout_ms: 600_000}} = AiEmbedding.configure(base)
+
+    for ok <- [1, 3_600_000] do
+      assert {:ok, %{total_timeout_ms: ^ok}} =
+               AiEmbedding.configure(base ++ [total_timeout_ms: ok])
+    end
+
+    assert {:ok, %{receive_timeout_ms: 600_000, total_timeout_ms: 1_000}} =
+             AiEmbedding.configure(base ++ [receive_timeout_ms: 600_000, total_timeout_ms: 1_000])
+
+    for bad <- [0, 3_600_001, 1.0, :infinity, nil, "1000"] do
+      assert {:error, :configuration} = AiEmbedding.configure(base ++ [total_timeout_ms: bad])
+    end
+  end
+
+  test "D6 the kit resolves the deadline id and keeps scenarios/0 and ids/0 unchanged; check_deadline refuses each missing condition" do
+    [%{id: id, inputs: 3, stub: :stall}] = Conformance.deadline_scenarios()
+    refute id in Conformance.ids()
+    refute Enum.any?(Conformance.scenarios(), &(&1.id == id))
+    assert length(Conformance.scenarios()) == 18
+    assert %{"inputs" => [_, _, _]} = Conformance.request(id, "m", nil)
+    assert Conformance.stub(id, 4) == :stall
+    assert length(Conformance.items(id, 4)) == 3
+    assert Conformance.drip_interval_ms() < Conformance.deadline_options()[:receive_timeout_ms]
+
+    good = {:outcome, "a", {:unknown, :timeout}}
+    seen = %{elapsed_ms: 2_100, exchange_stopped: true}
+    assert :ok == Conformance.check_deadline(id, good, 1, seen)
+    assert {:error, ^id, {:requests, 2}} = Conformance.check_deadline(id, good, 2, seen)
+
+    assert {:error, ^id, :outcome} =
+             Conformance.check_deadline(id, {:outcome, "a", {:unknown, :transport}}, 1, seen)
+
+    assert {:error, ^id, :elapsed} =
+             Conformance.check_deadline(id, good, 1, %{seen | elapsed_ms: 3_001})
+
+    assert {:error, ^id, :exchange_running} =
+             Conformance.check_deadline(id, good, 1, %{seen | exchange_stopped: false})
+
+    assert {:error, :other, :unknown_scenario} = Conformance.check_deadline(:other, good, 1, seen)
+  end
+end
