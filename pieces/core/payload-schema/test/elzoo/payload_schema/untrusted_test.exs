@@ -313,6 +313,32 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
                "properties" => %{"const" => %{"allOf" => [%{"$ref" => "#/properties/const"}]}}
              })
 
+    # A $ref to a name map itself (not to one of its schemas) is refused: the
+    # validator would read the names `const`/`enum` as keywords.
+    for ref <- ["#/properties", "#/$defs", "#/properties/p/properties", "#/definitions"] do
+      schema = %{
+        "$defs" => %{"d" => %{"type" => "string"}},
+        "definitions" => %{"e" => %{"type" => "string"}},
+        "properties" => %{
+          "const" => %{"type" => "string"},
+          "p" => %{"properties" => %{"enum" => %{"type" => "integer"}}}
+        },
+        "allOf" => [%{"$ref" => ref}]
+      }
+
+      assert {:error, :invalid_schema} = build(schema), ref
+    end
+
+    # A property literally named `properties` is a schema, so a $ref to it is fine.
+    assert :ok =
+             check(
+               %{
+                 "properties" => %{"properties" => %{"type" => "integer"}},
+                 "allOf" => [%{"$ref" => "#/properties/properties"}]
+               },
+               1
+             )
+
     # The keyword `const` inside such a property is still literal data.
     assert {:error, :invalid_schema} =
              build(%{"properties" => %{"enum" => %{"const" => %{"$ref" => "#"}}}})

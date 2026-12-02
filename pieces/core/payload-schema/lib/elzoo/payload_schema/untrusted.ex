@@ -333,10 +333,24 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # Map of referring schema path (reversed segments) => resolved target path.
   defp resolve_all(schema, refs) do
     Enum.reduce_while(refs, {:ok, %{}}, fn {from, base, segments}, {:ok, acc} ->
-      case locate(get_in_path(schema, Enum.reverse(base)), segments, base) do
-        {:ok, target} -> {:cont, {:ok, Map.put(acc, from, target)}}
-        :error -> {:halt, :error}
+      with {:ok, target} <- locate(get_in_path(schema, Enum.reverse(base)), segments, base),
+           false <- name_map?(target) do
+        {:cont, {:ok, Map.put(acc, from, target)}}
+      else
+        _ -> {:halt, :error}
       end
+    end)
+  end
+
+  # True when the (reversed) path names the value of a name-map keyword, such as
+  # `#/properties` or `#/$defs`: a map of names, not a schema. A `$ref` to it
+  # would make the validator read its names (`const`, `enum`, ...) as keywords.
+  defp name_map?(path) do
+    path
+    |> Enum.reverse()
+    |> Enum.reduce(false, fn
+      segment, names when is_binary(segment) -> not names and segment in @name_maps
+      _index, _names -> false
     end)
   end
 

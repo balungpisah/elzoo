@@ -96,6 +96,12 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
   draft-07 `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
+- a `$ref` whose resolved target is a name map itself rather than one of its
+  schemas, for example `#/properties` or `#/$defs` (the value of one of the
+  name-map keywords above at a keyword position): the validator would read its
+  names, such as a property named `const`, as keywords. A target one level
+  further down (`#/properties/x`, or a property literally named `properties`)
+  is a schema and is fine;
 - a `$ref` (at a schema position or inside other literal data such as
   `default` or `examples`) whose pointer does not resolve to a map or boolean
   in its resource: a subschema with a `$id` starts a new resource, and a `#...`
