@@ -42,17 +42,39 @@ Under the existing Piece ID `integration/ai-text`:
   `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
   `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
   with `struct!/2` and does not name the field, and it must keep compiling.
-- `exchange/4` runs `provider.call/2` in a process linked to the send task
-  (`Task.async/1`). It waits with `Task.yield(task, c.total_timeout_ms) ||
-  Task.shutdown(task, :brutal_kill)`, as
-  `integration/webhook-out`'s adapter does. Inside that process the call is
-  wrapped so that it never exits abnormally: a raise, throw or exit there
-  becomes the existing `adapter_error`. An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`. An `{:exit, _}` before the bound (for example a process linked to the call crashed) is not an overrun: it is the existing `adapter_error`. That tag is Contract outcome
-  `{:unknown, :timeout}`, delivery result `timed_out / unknown / unclassified`
-  in `Elzoo.AiText.Outcome`. No new tag or Cure change is needed. `decode/2`
-  and the interface's checks run after the call returns, in the send task, as
-  today. The call options passed to the provider stay
-  `%{credential, receive_timeout_ms}`.
+- `exchange/4` runs `provider.call/2` under an unlinked guard and waits at
+  most `c.total_timeout_ms`. The mechanism, exactly (the same as
+  `integration/ai-embedding` in ELZ-478 and `integration/ai-batch` in
+  ELZ-480):
+  - The send task starts the guard with `spawn_monitor/1`: it monitors the
+    guard and is not linked to it. Its trap-exit flag is never read or
+    changed.
+  - The guard traps exits, monitors the send task and starts the call process
+    with `spawn_link/1` (linked to the guard only). The call process has the
+    send task in `$callers`.
+  - `call/2` returns: the call process sends the result to the guard and
+    ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+    send task takes the result and waits for the guard's `:DOWN`.
+  - A raise, throw or exit inside `call/2`: caught in the call process and
+    reported as a crash.
+  - The call process ends before it sent a result (a crashed process linked
+    to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+  - The guard ends without reporting: the send task sees its `:DOWN` and
+    takes a crash. A crash is the existing tag `adapter_error` (Contract
+    outcome `unknown{provider_error}`, delivery result
+    `unknown / unknown / unclassified` in `Elzoo.AiText.Outcome`).
+  - The bound runs out: the send task sends the guard a stop and waits for
+    its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
+    A result the guard sent before it saw the stop arrives before the
+    `:DOWN` and is taken; otherwise the tag is the existing `:timeout`:
+    Contract outcome `{:unknown, :timeout}`, delivery result
+    `timed_out / unknown / unclassified`.
+  - The send task ends (any reason): the guard sees the send task's `:DOWN`,
+    kills the call process and ends.
+
+  No new tag or Cure change is needed. `decode/2` and the interface's checks
+  run after the call returns, in the send task, as today. The call options
+  passed to the provider stay `%{credential, receive_timeout_ms}`.
 - `Elzoo.AiText.Provider` docs: `call/2` runs in a process that the interface
   kills at `total_timeout_ms`. It must do its whole exchange in that process,
   or in processes linked to it, so that the kill stops the exchange and frees
@@ -82,7 +104,8 @@ Under the existing Piece ID `integration/ai-text`:
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
 - README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
-  in a linked process bounded by `total_timeout_ms`. Add to Invariants: "Each
+  in a process linked only to the guard, bounded by `total_timeout_ms`, and
+  states the mechanism above. Add to Invariants: "Each
   provider call ends within `total_timeout_ms`; an overrun is
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
@@ -94,8 +117,8 @@ Under the existing Piece ID `integration/ai-text`:
      default) in total now ends `{:unknown, :timeout}`, with delivery result
      `timed_out / unknown / unclassified`. Before, it ran on while each wait
      for data stayed shorter than `receive_timeout_ms`.
-  2. `call/2` now runs in a process linked to the send task, not in the send
-     task itself.
+  2. `call/2` now runs in a process linked only to a guard that the send task
+     starts with `spawn_monitor/1`, not in the send task itself.
 
   How to move:
   1. A host whose calls legitimately run longer than 600,000 ms (for example a
@@ -150,8 +173,10 @@ the dependency; nothing else changes.
   `total_timeout_ms` 2,000 completes, with the same completed envelope and sink
   outcome as an immediate answer.
 - Failures inside the call. A `call/2` that raises, throws or exits is
-  `{:unknown, :adapter_error}` as before. The send task returns normally (no
-  linked crash). Under `ExUnit.CaptureLog`, neither this case nor the overrun
+  the tag `adapter_error` (Contract outcome `unknown{provider_error}`) as
+  before; so is a call process that a linked process kills before the bound.
+  The send task returns normally, and its trap-exit flag is unchanged after
+  every case. Under `ExUnit.CaptureLog`, neither this case nor the overrun
   logs the credential value.
 - Configuration edges. `total_timeout_ms` 0, 3,600,001, `1.0` and `:infinity`
   are `{:error, :configuration}`. 1 and 3,600,000 are accepted. When the option
