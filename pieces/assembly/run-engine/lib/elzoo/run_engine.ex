@@ -4939,35 +4939,7 @@ defmodule Elzoo.RunEngine do
             end
           end
         else
-          with {:ok, %{state: %{phase: :closing}}} <- RunResource.read(owner, 0),
-               {:ok, acc, effect} <- intent(acc, key, %{intent: descriptor}) do
-            status = EffectIntent.status(effect)
-
-            if status.active and status.attempts == 0 do
-              result =
-                RunResource.command(owner, %{
-                  id: stable_id("resource-dispatch:", key),
-                  at_ms: acc.opts.clock.(),
-                  body: {:dispatch, descriptor.identity, effect}
-                })
-
-              if match?({:ok, _}, result),
-                do: {:ok, acc},
-                else:
-                  {:error, :cleanup_pending,
-                   %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
-            else
-              {:error, :cleanup_pending,
-               %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
-            end
-          else
-            {:error, _, _} = error ->
-              error
-
-            _ ->
-              {:error, :unknown_resource_intent,
-               %{acc | halted: :unknown_resource_intent, state: nil, decoded: %{}}}
-          end
+          cleanup(acc, owner, key, descriptor)
         end
 
       case result do
@@ -4975,6 +4947,47 @@ defmodule Elzoo.RunEngine do
         other -> {:halt, other}
       end
     end)
+  end
+
+  # The Resource's cleanup (a descriptor with no originating slot), read with its entry.
+  # The Resource's phase is read again: in :closing the cleanup is dispatched once; in
+  # :closed it needs none (a confirmed close ran it, or a release closed a Resource that
+  # was never opened, which makes it obsolete; ELZ-494), so the entry is consumed with no
+  # intent owner and no dispatch; any other answer halts :unknown_resource_intent.
+  defp cleanup(acc, owner, key, descriptor) do
+    case RunResource.read(owner, 0) do
+      {:ok, %{state: %{phase: :closed}}} ->
+        {:ok, acc}
+
+      {:ok, %{state: %{phase: :closing}}} ->
+        closing_cleanup(acc, owner, key, descriptor)
+
+      _ ->
+        {:error, :unknown_resource_intent,
+         %{acc | halted: :unknown_resource_intent, state: nil, decoded: %{}}}
+    end
+  end
+
+  defp closing_cleanup(acc, owner, key, descriptor) do
+    with {:ok, acc, effect} <- intent(acc, key, %{intent: descriptor}) do
+      status = EffectIntent.status(effect)
+
+      if status.active and status.attempts == 0 do
+        result =
+          RunResource.command(owner, %{
+            id: stable_id("resource-dispatch:", key),
+            at_ms: acc.opts.clock.(),
+            body: {:dispatch, descriptor.identity, effect}
+          })
+
+        if match?({:ok, _}, result),
+          do: {:ok, acc},
+          else:
+            {:error, :cleanup_pending, %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
+      else
+        {:error, :cleanup_pending, %{acc | halted: :cleanup_pending, state: nil, decoded: %{}}}
+      end
+    end
   end
 
   defp apply_control(s, id, %{kind: kind} = command, context, _at)
