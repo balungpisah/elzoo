@@ -236,8 +236,9 @@ no stub server and no process.
   it and a kill of it are the tag `adapter_error` (reaching the sink) with no
   credential in the logs; a send task shut down or killed during the call takes
   the call process with it; the send task is never linked to the call and its
-  trap-exit flag is not changed during it (the design control); a stress of
-  1,000 exit signals sent around the end of a send leaves the send task either
+  trap-exit flag is not changed during it (the design control); a stress test that spreads exit signals over a
+  measured send until 50 runs return and 50 die (at most 20,000 runs)
+  leaves the send task either
   ended by the signal or with trap-exit false and no `:EXIT` message (a stress,
   not a detector of a narrow trap window); the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.

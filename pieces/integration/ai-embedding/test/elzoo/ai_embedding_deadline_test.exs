@@ -359,56 +359,85 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert is_pid(owner)
   end
 
-  test "D10 stress (D9 is the design control): 1,000 exit signals 0..8 ms into a send; at least 50 return and 50 die; no :EXIT left",
+  test "D10 stress (D9 is the design control): exit signals spread over a measured send until 50 return and 50 die (cap 20,000 runs)",
        _ctx do
     test = self()
-    # A call that takes about 1 ms, and signals spaced from 0 to 8 ms after the
-    # send starts, so that some runs die mid-send and others return first.
-    c =
-      config(fn req ->
-        Process.sleep(1)
-        answer(req)
-      end)
-
+    c = config(fn req -> answer(req) end)
     drain()
 
-    outcomes =
-      for i <- 1..1_000 do
-        sender =
-          spawn(fn ->
-            result = send_effect(c)
-            {:messages, messages} = Process.info(self(), :messages)
-            send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+    run = fn delay_us ->
+      sender =
+        spawn(fn ->
+          result = send_effect(c)
+          {:messages, messages} = Process.info(self(), :messages)
+          send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+        end)
+
+      sender_ref = Process.monitor(sender)
+      spin(delay_us)
+      Process.exit(sender, :shutdown)
+
+      receive do
+        {:done, ^sender, result, messages, trap} ->
+          assert is_map(result)
+          assert trap == {:trap_exit, false}
+          refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+          assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 1_000
+          # :noproc: it had already ended normally when the monitor was set.
+          assert reason in [:normal, :shutdown, :noproc]
+          :returned
+
+        {:DOWN, ^sender_ref, :process, ^sender, :shutdown} ->
+          :died
+      after
+        5_000 -> flunk("no end of the sender (delay #{delay_us} us)")
+      end
+    end
+
+    # The signal delays are spread from 0 to twice a send measured on this
+    # runner, re-measured for each batch, so the split does not depend on the
+    # runner's speed; batches run until both counts reach 50, up to the cap.
+    assert {:ok, counts} = race(run, fn -> measure_us(fn -> send_effect(c) end) end)
+    assert counts.returned >= 50 and counts.died >= 50
+    flush_all()
+  end
+
+  # Runs batches of 200 signals, each delay drawn from 0..2 x the measured
+  # duration, until both outcomes reached 50 or 20,000 runs were made.
+  defp race(run, measure, counts \\ %{returned: 0, died: 0, runs: 0}) do
+    cond do
+      counts.returned >= 50 and counts.died >= 50 ->
+        {:ok, counts}
+
+      counts.runs >= 20_000 ->
+        flunk("both outcomes did not reach 50 in 20,000 runs: #{inspect(counts)}")
+
+      true ->
+        span = max(2 * measure.(), 2)
+
+        counts =
+          Enum.reduce(1..200, counts, fn i, acc ->
+            outcome = run.(div(span * rem(i * 37, 200), 200))
+            %{acc | outcome => acc[outcome] + 1, runs: acc.runs + 1}
           end)
 
-        sender_ref = Process.monitor(sender)
-        delay = Enum.at([0, 0, 1, 2, 3, 4, 6, 8], rem(i, 8))
-        if delay > 0, do: Process.sleep(delay)
-        Process.exit(sender, :shutdown)
+        race(run, measure, counts)
+    end
+  end
 
-        receive do
-          {:done, ^sender, result, messages, trap} ->
-            assert is_map(result)
-            assert trap == {:trap_exit, false}
-            refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
-            assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 1_000
-            # :noproc: it had already ended normally when the monitor was set.
-            assert reason in [:normal, :shutdown, :noproc]
-            :returned
+  defp measure_us(fun) do
+    {us, _} = :timer.tc(fun)
+    us
+  end
 
-          {:DOWN, ^sender_ref, :process, ^sender, :shutdown} ->
-            :died
-        after
-          5_000 -> flunk("run #{i}: no end of the sender")
-        end
-      end
+  # Busy-waits `us` microseconds (Process.sleep/1 has millisecond steps).
+  defp spin(us) do
+    until = System.monotonic_time(:microsecond) + us
+    spin_until(until)
+  end
 
-    # Both paths are exercised: a real share of runs ends a send, and a real
-    # share is ended mid-send; a sender that raised would end neither way.
-    returned = Enum.count(outcomes, &(&1 == :returned))
-    died = Enum.count(outcomes, &(&1 == :died))
-    assert returned >= 50 and died >= 50, inspect(%{returned: returned, died: died})
-    flush_all()
+  defp spin_until(until) do
+    if System.monotonic_time(:microsecond) < until, do: spin_until(until), else: :ok
   end
 
   defp flush_all do
