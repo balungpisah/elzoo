@@ -134,8 +134,18 @@ explicit host assumptions.
 Run `mix test pieces/domain/recipe-package/test` or run the example with
 `mix run pieces/domain/recipe-package/examples/recipe_package.exs`.
 Use `mix elzoo.take domain/recipe-package --to <consumer>` and follow the existing
-copy/install/receipt instructions. Providers include OTP crypto for hashing and
-telemetry for tests only; no new pin or library. Application-owned modules and
+copy/install/receipt instructions. Providers include OTP crypto for hashing (`piece.json` declares the OTP
+application `crypto`, so the install text lists `:crypto`) and telemetry for
+tests only; no new pin or library. Application-owned modules and
 the checked tuple tag require deliberate renaming before library redistribution.
 Apache-2.0. Telemetry, Config and Control are not applicable: pure operands,
 fixed bounds, no logging, telemetry, process or lifecycle.
+
+## Changes
+
+- ELZ-466 (2026-12-02): `piece.json` now declares the OTP application
+  `crypto` (`"applications": ["crypto"]`), so the install text of
+  `mix elzoo.take` lists `:crypto` under `extra_applications`. The code
+  already called `:crypto`; only the declaration was missing, so this is not
+  a breaking change. To move: a consumer that copied an earlier revision adds
+  `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
