@@ -16043,7 +16043,7 @@
       "baseline_status": "not in baseline (new row, RC-49)",
       "disposition": "ready-contract",
       "manifest": "pieces/workflow/run-resource/piece.json",
-      "manifest_sha256": "9a97218a45a9c00e575a963fe55e2b21fdbf0880bb5219c0b8076a86450c0e47",
+      "manifest_sha256": "fa2beeb9c603e7bfea73ef0f31937d6339354137d00dfceec0d600f043dda70e",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
