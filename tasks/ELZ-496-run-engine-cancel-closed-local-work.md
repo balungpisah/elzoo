@@ -105,9 +105,13 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      `cancel/2` returns `{:error, :late}` and offers nothing more). That one
      offer reaches a slot that is already settled. The late offer is committed
      as a protocol input classified late, which does not settle its own slot again: it changes neither that slot, nor its Budget, nor what the pattern
-     is given. Like every input it carries the time at which it was offered,
-     and its expiry pass settles any other wait whose deadline that time has
-     reached, exactly as any input at that time would. The key has already left `s.work`
+     is given. Like every input it carries the time at which it was offered
+     and the Attempt of its slot. When that Attempt is still the Run's
+     Attempt, its expiry pass settles any other wait whose deadline that time
+     has reached, exactly as any input at that time would. When a change of
+     Attempt closed the slot, the offer is an input of a stale Attempt: it is
+     classified late before any expiry pass and expires nothing, and the next
+     input of the current Attempt at that time does. The key has already left `s.work`
      (ELZ-482).
    - **Retry:** the pattern of a closed Attempt or an ended Run gets no
      further turn, so nothing retries in it. A Budget entry of the closed
@@ -306,11 +310,18 @@ fixture supports v1 local work, in v1.
      `cancel/2` returns `{:error, :late}`), otherwise `{:lost, :killed}`.
      The pattern receives the closure outcome once, or none when its
      callable is closed. Run the test for each of the two orders.
-   - Second case, the offer's own time: a late offer whose time has reached
-     another wait's deadline expires that wait, exactly as any input at that
-     time would, while its own slot stays as the closure left it (a wake at
-     the local work's deadline closes it; the cancel takes effect later, so
-     the offer carries a time at or past a sibling ask's later deadline).
+   - Second case, the offer's own time: a late offer of the current Attempt
+     whose time has reached another wait's deadline expires that wait,
+     exactly as any input at that time would, while its own slot stays as
+     the closure left it (a wake at the local work's deadline closes it; the
+     cancel takes effect later, so the offer carries a time at or past a
+     sibling ask's later deadline).
+   - Third case, a closed Attempt: a late offer of local work that a change
+     of Attempt closed, whose time has reached another wait's deadline,
+     expires nothing (it is an input of a stale Attempt, classified late
+     before any expiry pass); the next input of the current Attempt at that
+     time expires the wait. Negative control: run the expiry pass before the
+     stale-Attempt guard: the late offer expires the wait.
    - Negative control: let the late offer through both the settled-slot
      check and the pattern-step tracker's refusal (the settled-slot check
      alone is not enough, because the tracker also refuses it): the slot's
