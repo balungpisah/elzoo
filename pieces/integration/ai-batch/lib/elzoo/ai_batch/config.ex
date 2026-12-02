@@ -20,6 +20,7 @@ defmodule Elzoo.AiBatch.Config do
     :max_scan_bytes,
     :receive_timeout_ms,
     :store_timeout_ms,
+    :total_timeout_ms,
     :sink,
     :seal_key
   ]

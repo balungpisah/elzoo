@@ -36,6 +36,7 @@ defmodule Elzoo.AiBatch do
     :max_scan_bytes,
     :receive_timeout_ms,
     :store_timeout_ms,
+    :total_timeout_ms,
     :sink
   ]
   @read_reasons [
@@ -84,7 +85,12 @@ defmodule Elzoo.AiBatch do
     call, including skipped lines);
   - `receive_timeout_ms`: 1..600,000, default 120,000;
   - `store_timeout_ms`: 1..60,000, default 5,000 (one submission-store fetch,
-    run in an isolated task that is killed at the bound).
+    run in an isolated task that is killed at the bound);
+  - `total_timeout_ms`: 1..3,600,000, default 600,000: the whole of each
+    provider call (`submit`, `cancel`, `status`, `results`), run in a process
+    linked to the caller and killed at the bound. `receive_timeout_ms` stays the
+    provider's inactivity bound of one wait for data; no ordering rule binds
+    the two.
 
   Fixed for the Config's lifetime; no hot update.
   """
@@ -119,7 +125,8 @@ defmodule Elzoo.AiBatch do
          {:ok, line} <- bound(opts, :max_line_bytes, 16 * @mib, @mib),
          {:ok, scan} <- bound(opts, :max_scan_bytes, 1024 * @mib, 64 * @mib),
          {:ok, timeout} <- bound(opts, :receive_timeout_ms, 600_000, 120_000),
-         {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000) do
+         {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000),
+         {:ok, total} <- bound(opts, :total_timeout_ms, 3_600_000, 600_000) do
       {:ok,
        %Config{
          submit_binding: opts[:submit_binding],
@@ -140,6 +147,7 @@ defmodule Elzoo.AiBatch do
          max_scan_bytes: scan,
          receive_timeout_ms: timeout,
          store_timeout_ms: store_timeout,
+         total_timeout_ms: total,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)
        }}
@@ -410,14 +418,20 @@ defmodule Elzoo.AiBatch do
   def status(%Config{} = c, job_ref) do
     with {:ok, ref} <- job_ref(c, job_ref),
          {:ok, secret} <- credential(c) do
-      case c.provider.status(ref.provider_job_id, call_opts(c, secret)) do
-        {:ok, state} ->
+      case bounded(c, fn -> c.provider.status(ref.provider_job_id, call_opts(c, secret)) end) do
+        :overrun ->
+          {:error, :timeout}
+
+        :crashed ->
+          {:error, :provider_error}
+
+        {:returned, {:ok, state}} ->
           case Job.validate_state(state) do
             {:ok, state} -> {:ok, %{state: state}}
             _ -> {:error, :malformed_response}
           end
 
-        {:failure, tag, _meta} ->
+        {:returned, {:failure, tag, _meta}} ->
           {:error, read_reason(tag)}
 
         _ ->
@@ -453,14 +467,23 @@ defmodule Elzoo.AiBatch do
         max_scan_bytes: c.max_scan_bytes
       }
 
-      case c.provider.results(ref.provider_job_id, page_opts, call_opts(c, secret)) do
-        {:ok, %{lines: lines, done: done}} when is_list(lines) and is_boolean(done) ->
+      case bounded(c, fn ->
+             c.provider.results(ref.provider_job_id, page_opts, call_opts(c, secret))
+           end) do
+        :overrun ->
+          {:error, :timeout}
+
+        :crashed ->
+          {:error, :provider_error}
+
+        {:returned, {:ok, %{lines: lines, done: done}}}
+        when is_list(lines) and is_boolean(done) ->
           page(c, join, cursor, lines, done)
 
-        {:failure, tag, _} when tag in [:result_line_limit, :result_scan_limit] ->
+        {:returned, {:failure, tag, _}} when tag in [:result_line_limit, :result_scan_limit] ->
           {:error, tag}
 
-        {:failure, tag, _} ->
+        {:returned, {:failure, tag, _}} ->
           {:error, read_reason(tag)}
 
         _ ->
@@ -520,6 +543,56 @@ defmodule Elzoo.AiBatch do
       _ -> :provider_error
     end
   end
+
+  @doc false
+  # One provider callback in a process linked to the calling process (the send
+  # task for submit and cancel, the host's process for status and results),
+  # killed when it has not returned within `total_timeout_ms`. The process never
+  # exits abnormally: a raise, throw or exit inside the callback is `:crashed`,
+  # and so is an exit of the process before the bound (a process linked to it
+  # crashed); only the bound running out is `:overrun`. A result is
+  # `{:returned, result}`. Whichever way the call ends, the link is removed and
+  # any `{:EXIT, pid, _}` it left is flushed, so a caller that traps exits
+  # keeps no message from the call.
+  def bounded(%Config{total_timeout_ms: total}, fun) do
+    task =
+      Task.async(fn ->
+        try do
+          {:returned, fun.()}
+        catch
+          _, _ -> :crashed
+        end
+      end)
+
+    result =
+      case Task.yield(task, total) do
+        {:ok, reply} ->
+          returned(reply)
+
+        {:exit, _} ->
+          :crashed
+
+        nil ->
+          case Task.shutdown(task, :brutal_kill) do
+            {:ok, reply} -> returned(reply)
+            _ -> :overrun
+          end
+      end
+
+    pid = task.pid
+    Process.unlink(pid)
+
+    receive do
+      {:EXIT, ^pid, _} -> :ok
+    after
+      0 -> :ok
+    end
+
+    result
+  end
+
+  defp returned({:returned, _} = r), do: r
+  defp returned(_), do: :crashed
 
   @doc false
   def call_opts(%Config{} = c, secret),

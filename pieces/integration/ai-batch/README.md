@@ -27,8 +27,26 @@ bounds: `max_output_tokens` (per item), `max_items` (1 to the provider's cap),
 `max_create_wire_bytes` (1 to the provider's cap, measured on the exact encoded
 create body), `max_submission_bytes`, `max_item_bytes` (at most 65,536),
 `page_size` (1..1,000), `max_line_bytes`, `max_scan_bytes`,
-`receive_timeout_ms` and `store_timeout_ms` (1..60,000, default 5,000: one
-submission-store fetch runs in an isolated task killed at this bound). Fixed for the Config's lifetime.
+`receive_timeout_ms` (1..600,000, default 120,000: the provider's inactivity
+bound of one wait for data), `store_timeout_ms` (1..60,000, default 5,000: one
+submission-store fetch runs in an isolated task killed at this bound) and
+`total_timeout_ms` (1..3,600,000, default 600,000: the whole of each provider
+call; no ordering rule against `receive_timeout_ms`). Fixed for the Config's lifetime.
+
+**Total bound of each provider call.** `submit/2`, `cancel/2`, `status/2` and
+`results/3` each run in a process linked to the caller (the send task for the
+two writes, the host's process for the two reads). When the call has not
+returned within `total_timeout_ms`, the process is killed: submit is
+`{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`, and
+`status/2` and `results/4` return `{:error, :timeout}` (the caller keeps its
+join unchanged). The bound covers the upload of the create body too, which a
+receive timeout does not. A raise, throw or exit inside a callback, or an exit
+of its process before the bound, gives the existing results: `adapter_error`
+for the writes, `{:error, :provider_error}` for the reads. Whichever way a call
+ends, its link is removed and any `{:EXIT, pid, _}` it left is flushed, so a
+caller that traps exits keeps no reply, `:DOWN` or `:EXIT` message from it. A
+provider does its whole exchange in that process (or in processes linked to
+it).
 
 ### Submit
 
@@ -107,7 +125,8 @@ provider in this slice offers a caller tag or receipt to reconcile by.
 ### Status and results
 
 `status/2` returns `{:ok, %{state: job_state}}` or `{:error, reason}`,
-`reason` in `read_reasons/0`. `results/4` returns `{:ok, %{items, next, join}}`
+`reason` in `read_reasons/0` (`timeout` when the provider call overran
+`total_timeout_ms`). `results/4` returns `{:ok, %{items, next, join}}`
 or `{:error, reason}`, `reason` in `results_reasons/0` (adds `malformed_page`,
 `result_line_limit`, `result_scan_limit`).
 
@@ -149,6 +168,15 @@ lost and throttled; a status sequence; mixed, unknown-id, duplicate-id and
 missing results; cancel accepted and lost; 401 and 404) and plain checks. A
 provider's own test realizes each stub meaning in its documented format.
 
+`deadline_scenarios/0` holds `:submit_stall`, `:cancel_stall`, `:status_stall`
+and `:results_stall` apart from `scenarios/0`: the provider's test configures
+`deadline_options/0` (`receive_timeout_ms` 1,000, `total_timeout_ms` 2,000),
+its stub keeps the response open (a plug that sleeps in steps of
+`drip_interval_ms/0`, or a loopback socket that sends one body byte every
+`drip_interval_ms/0`), and `check_deadline/4` requires one request, the overrun
+result within 3,000 ms and the exchange stopped (the plug's process dead, or
+the socket closed by the client). The kit keeps no stub server and no process.
+
 ## Grounding, operations and limits
 
 - Type/contract check: pinned Cure compiles the reused outcome decision; both
@@ -159,14 +187,41 @@ provider's own test realizes each stub meaning in its documented format.
   completion equality corpus against the synchronous text path (text, finishes,
   tool proposals well-formed and malformed, structured valid, invalid and
   missing, usage absent, request id absent, malformed responses), redaction and
-  a source audit. Finite scenarios, not proofs; equality is claimed for the corpus
-  only.
+  a source audit. Tests (`test/elzoo/ai_batch_deadline_test.exs`): each of the
+  four provider calls that never returns ends at `total_timeout_ms` with its
+  process dead; a results call that drips below the receive timeout is ended
+  too; a caller that traps exits keeps no message from a read; calls within the
+  bound give their normal results; a raise, throw or exit gives the existing
+  results with no credential in the logs; the `total_timeout_ms` edges; the
+  kit's deadline check. Finite scenarios, not proofs; equality is claimed for
+  the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `integration/ai-text`
   Contracts; Cure, Elixir 1.20.4, OTP 29.1.2 (`:crypto`).
 - Telemetry `planned`; Config `supported` at construction only; Control
   `not_applicable` (the owner's Control covers dispatch, rearm and expiry; cancel
   is a request to the provider, not a local drain).
+- The total bound covers the provider call only (the submission-store fetch
+  has its own `store_timeout_ms`). A multi-step provider killed during a
+  submit cannot report its orphans: the overrun reports `orphans: []`. No such
+  provider exists in this repository.
 - Not supplied: poll scheduling, durable job storage, webhooks, embeddings or
   other endpoints in batch, cost computation, retention beyond the provider's
   window.
+
+## Changes
+
+- ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
+  results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
+  default 600,000). What breaks: a call that runs longer than
+  `total_timeout_ms` in total now ends at the bound (submit
+  `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`,
+  `status/2` and `results/4` `{:error, :timeout}`); before, an upload of the
+  create body had no time bound and a response only had the per-wait
+  `receive_timeout_ms`. The four provider callbacks now run in a process
+  linked to the caller, not in the caller itself. How to move: set
+  `total_timeout_ms` (up to 3,600,000) for large submissions or deep result
+  scans on slow links; a host-written provider does its whole exchange in the
+  calling process (or in processes linked to it) and does not rely on `self()`
+  being the caller; recopy `integration/ai-batch-anthropic` at its revision
+  from ELZ-481 or later, whose test uses `deadline_scenarios/0`.
