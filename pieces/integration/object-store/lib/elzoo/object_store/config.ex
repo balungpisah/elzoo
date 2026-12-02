@@ -106,6 +106,11 @@ defmodule Elzoo.ObjectStore.Config do
   def timer_max, do: @timer_max
 
   @doc false
+  # The dialect of a Config. A struct built by a Piece revision before ELZ-497 has no `dialect`
+  # field; it is read as `:s3`, the behaviour it was built for.
+  def dialect(%__MODULE__{} = c), do: Map.get(c, :dialect, :s3)
+
+  @doc false
   def text?(v, max),
     do:
       is_binary(v) and String.valid?(v) and byte_size(v) in 1..max and

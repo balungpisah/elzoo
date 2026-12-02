@@ -70,7 +70,7 @@ defmodule Elzoo.ObjectStore.Request do
         {:stream, enum, length} -> {guarded(enum, length), length}
       end
 
-    {checksum_headers, verified?} = put_checksum(config.dialect, body, opts.sha256)
+    {checksum_headers, verified?} = put_checksum(Config.dialect(config), body, opts.sha256)
 
     headers =
       [{"content-type", opts.content_type}, {"content-length", Integer.to_string(length)}] ++
@@ -195,17 +195,37 @@ defmodule Elzoo.ObjectStore.Request do
         into: capped(@error_body_cap)
       )
 
-    case {config.dialect, resp.status, body_code(resp)} do
-      {_, 204, _} ->
+    dialect = Config.dialect(config)
+
+    cond do
+      resp.status == 204 ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204; as for S3, the
-      # committed row acknowledges the request, not that an object existed.
-      {:gcs, 404, "NoSuchKey"} ->
+      # committed row acknowledges the request, not that an object existed. A success row is
+      # decided only from the code of the error document itself (root_error_code/1), never from
+      # the first `<Code>` text anywhere in the body.
+      dialect == :gcs and resp.status == 404 and root_error_code(resp) == "NoSuchKey" ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
-      {_, status, code} ->
-        Result.classify_error(base, status, code, :delete)
+      true ->
+        Result.classify_error(base, resp.status, body_code(resp), :delete)
+    end
+  end
+
+  # The code of an S3 error document, read strictly: an optional XML declaration and whitespace,
+  # the root `<Error>`, and a `<Code>` element as its first child content. Anything else (a
+  # comment, another element or text first) is nil.
+  defp root_error_code(resp) do
+    body = collected(resp)
+    body = binary_part(body, 0, min(byte_size(body), @error_body_cap))
+
+    case Regex.run(
+           ~r/\A\s*(?:<\?xml[^>]*\?>\s*)?<Error>\s*<Code>([A-Za-z0-9.]{1,64})<\/Code>/,
+           body
+         ) do
+      [_, code] -> code
+      _ -> nil
     end
   end
 
@@ -366,7 +386,7 @@ defmodule Elzoo.ObjectStore.Request do
     # :malformed and never treated as absent (the caller reports unknown{integrity}). Under
     # `:gcs` the SHA-256 is the client-written metadata, never `x-amz-checksum-sha256`.
     sha256 =
-      case header(resp, sha256_header(config.dialect)) do
+      case header(resp, sha256_header(Config.dialect(config))) do
         nil ->
           nil
 

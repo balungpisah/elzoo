@@ -7,7 +7,7 @@ defmodule Elzoo.ObjectStore.Result do
 
   | status | fields |
   | --- | --- |
-  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 that was sent, which the provider echoed under `:s3`, or which was stored as object metadata under `:gcs` after the provider confirmed the MD5; delete: nil) |
+  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 that was sent, which the provider echoed under `:s3`; under `:gcs` it is the client-written metadata value, which the provider confirms only through the MD5 of the body; delete: nil) |
   | `:found` | `metadata` (`etag`, `size`, `content_type`, `last_modified`, `sha256`), `body` (get only) |
   | `:absent` | — |
   | `:listed` | `keys`, `truncated`, `continuation` |

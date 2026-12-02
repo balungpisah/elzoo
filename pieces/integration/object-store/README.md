@@ -66,12 +66,12 @@ Req's AWS SigV4 with an HMAC key; set `endpoint` to the provider's XML API endpo
 
 | Call | `:gcs` row |
 | --- | --- |
-| `put/4`, binary body | sends `Content-MD5` (Base64 MD5 of the body) and `x-amz-meta-elzoo-sha256` (Base64 of the SHA-256 the put computes or is given), never `x-amz-checksum-sha256`. `committed` only on 200 when `x-goog-hash` carries the sent MD5 (every header value is read, each split on `,`; an item `md5=<value>` matches when `<value>` equals the sent Base64), otherwise `unknown{unverified}`; `sha256` is the hex SHA-256 that was sent. 400 `BadDigest` (the provider's MD5 check) is `refused{checksum_mismatch}` |
+| `put/4`, binary body | sends `Content-MD5` (Base64 MD5 of the body) and `x-amz-meta-elzoo-sha256` (Base64 of the SHA-256 the put computes or is given), never `x-amz-checksum-sha256`. `committed` only on 200 when `x-goog-hash` carries the sent MD5 (every header value is read, each split on `,`; an item `md5=<value>` matches when `<value>` equals the sent Base64); a 200 without the matching MD5 is `unknown{unverified}`; `sha256` is the hex SHA-256 that was sent. 400 `BadDigest` (the provider's MD5 check) is `refused{checksum_mismatch}` |
 | `put/4`, `{:stream, _, _}` body | `refused{invalid_request}`, origin `:local`, no connection (the MD5 is not known before the body is sent); decided after every other local check |
 | `put/4`, `if_absent: true` | `refused{invalid_request}`, origin `:local`, no connection: under SigV4 the provider has no create-only header (`If-None-Match: *` overwrites; `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers) |
 | `presign/3`, `method: :put` | `refused{invalid_request}`, origin `:local`, decided with the method and expiry check before the credential resolves: an object uploaded through such a URL would carry no `x-amz-meta-elzoo-sha256`. `method: :get` is unchanged |
 | `get/3`, `head/3` | `metadata.sha256` comes from `x-amz-meta-elzoo-sha256` with the same decode rule (absent: `nil`; not Base64 of 32 bytes: `unknown{integrity}`); `x-amz-checksum-sha256` is never read. A get still compares its body with `metadata.sha256` |
-| `delete/3` | 404 `NoSuchKey` (the provider's answer for a missing key) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204; 404 `NoSuchBucket` stays `refused{no_such_bucket}` |
+| `delete/3` | 404 `NoSuchKey` (the provider's answer for a missing key) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204, only when `NoSuchKey` is the `<Code>` that is the first child of the root `<Error>` of the error document; any other 404 takes the `:s3` rows (404 `NoSuchBucket` stays `refused{no_such_bucket}`) |
 
 A missing-key head (404 with no code, then the one bucket HEAD), `list/3`, `reconcile_put/4` (through
 head) and the Binding take the existing paths. These rows are decided in the request before
@@ -153,8 +153,10 @@ multipart or TLS certification. Apache-2.0 covers this source; `req_s3` and Req 
 The `:gcs` dialect:
 
 - Its rows are tested against a loopback stub that answers like finite observations of one GCS
-  bucket, and were run once against a real GCS bucket outside CI; no CI job reaches GCS. GCS
-  behaviour (its XML API, SigV4 with HMAC keys, `x-goog-hash`, error codes) is an upstream contract.
+  bucket; no CI job reaches GCS. Monitored: one manual run of put, head, get, list, presign GET,
+  reconcile_put/4 and delete against a real GCS bucket with an HMAC key, outside CI; recorded in
+  the pull request. GCS behaviour (its XML API, SigV4 with HMAC keys, `x-goog-hash`, error codes)
+  is an upstream contract.
 - The SHA-256 is metadata written by the client, not a provider checksum: the provider checks the
   MD5 on upload, and a get compares the body with the stored SHA-256. `state/artifact` calls what
   `reconcile_put/4` checks "the stored transport checksum"; under `:gcs` that value is this

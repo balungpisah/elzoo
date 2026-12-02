@@ -195,8 +195,12 @@ defmodule Elzoo.ObjectStore do
     end
   end
 
-  defp presign_methods(%Config{dialect: :gcs}), do: [:get]
-  defp presign_methods(%Config{}), do: [:get, :put]
+  defp presign_methods(c) do
+    case Config.dialect(c) do
+      :gcs -> [:get]
+      _ -> [:get, :put]
+    end
+  end
 
   defp presigned(c, key, method, expires, now, ak, sk, base) do
     url =
@@ -356,13 +360,13 @@ defmodule Elzoo.ObjectStore do
   # `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers), and its upload check is
   # Content-MD5, which is not known before a streamed body is sent. Both are refused here, after
   # every other local check of put/4.
-  defp check_dialect_put(%Config{dialect: :gcs}, {:stream, _, _}, _if_absent, base),
-    do: Result.refused(base, :invalid_request, :local)
-
-  defp check_dialect_put(%Config{dialect: :gcs}, _body, true, base),
-    do: Result.refused(base, :invalid_request, :local)
-
-  defp check_dialect_put(%Config{}, _body, _if_absent, _base), do: :ok
+  defp check_dialect_put(c, body, if_absent, base) do
+    case {Config.dialect(c), body, if_absent} do
+      {:gcs, {:stream, _, _}, _} -> Result.refused(base, :invalid_request, :local)
+      {:gcs, _, true} -> Result.refused(base, :invalid_request, :local)
+      _ -> :ok
+    end
+  end
 
   # An ELZ-011 Effect declaration, when given, must validate, name this capability and the
   # called operation; otherwise nothing is dispatched.
