@@ -2,13 +2,18 @@
 defmodule Elzoo.CircuitBreakerTest do
   use ExUnit.Case, async: false
   alias Elzoo.CircuitBreaker, as: C
-  @name :circuit_test_primary
-  @fuse {:elzoo_circuit_breaker, @name}
+  # #1212: fuse 2.5.0 does not cancel a removed fuse's reset timer, and that timer resets any
+  # later fuse of the same name (the declared Limit: name-only resets are not generation-fenced).
+  # So no two tests, and no two repetitions under --repeat-until-failure, share an owner name.
+  setup do
+    name = :"circuit_test_#{System.unique_integer([:positive])}"
+    %{name: name, fuse: {:elzoo_circuit_breaker, name}}
+  end
 
-  defp start(opts \\ []) do
+  defp start(ctx, opts \\ []) do
     {:ok, owner} =
       C.start_link(
-        Keyword.merge([name: @name, cooldown_ms: 30, observation_timeout_ms: 2_000], opts)
+        Keyword.merge([name: ctx.name, cooldown_ms: 30, observation_timeout_ms: 2_000], opts)
       )
 
     Process.unlink(owner)
@@ -16,8 +21,8 @@ defmodule Elzoo.CircuitBreakerTest do
     owner
   end
 
-  defp closed(opts \\ []) do
-    owner = start(opts)
+  defp closed(ctx, opts) do
+    owner = start(ctx, opts)
     {:ok, p} = C.admit(owner)
     assert C.finish(owner, p, :healthy) == {:ok, :applied}
     owner
@@ -57,10 +62,11 @@ defmodule Elzoo.CircuitBreakerTest do
         )
   end
 
-  test "C3 cold probation, one failure melts once, minimum cooldown and neutral/failed recovery" do
-    owner = start()
+  test "C3 cold probation, one failure melts once, minimum cooldown and neutral/failed recovery",
+       ctx do
+    owner = start(ctx)
     assert status(owner).mode == :half_open
-    assert :fuse.ask(@fuse, :sync) == :ok
+    assert :fuse.ask(ctx.fuse, :sync) == :ok
     {:ok, probe} = C.admit(owner)
     assert C.admit(owner) == {:refused, :probe_busy}
     assert C.finish(owner, probe, :neutral) == {:ok, :applied}
@@ -70,19 +76,19 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :closed
     {:ok, first} = C.admit(owner)
     {:ok, old} = C.admit(owner)
-    before = :fuse_stats_ets.counters(@fuse)
+    before = :fuse_stats_ets.counters(ctx.fuse)
     assert C.finish(owner, first, :unhealthy) == {:ok, :applied}
-    assert :fuse.ask(@fuse, :sync) == :blown
-    assert melt_count(@fuse) == Keyword.fetch!(before, :melt) + 1
+    assert :fuse.ask(ctx.fuse, :sync) == :blown
+    assert melt_count(ctx.fuse) == Keyword.fetch!(before, :melt) + 1
     s = status(owner)
     assert s.mode == :open and s.tracked == 0 and s.epoch == 1
     assert C.finish(owner, old, :healthy) == {:error, :stale_permit}
     assert C.finish(owner, old, :unhealthy) == {:error, :stale_permit}
-    assert melt_count(@fuse) == Keyword.fetch!(before, :melt) + 1
+    assert melt_count(ctx.fuse) == Keyword.fetch!(before, :melt) + 1
     assert C.admit(owner) == {:refused, :open}
 
     eventually(fn ->
-      :fuse.ask(@fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
+      :fuse.ask(ctx.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
     end)
 
     {:ok, probe} = C.admit(owner)
@@ -94,7 +100,7 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :open
 
     eventually(fn ->
-      :fuse.ask(@fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
+      :fuse.ask(ctx.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
     end)
 
     {:ok, probe} = C.admit(owner)
@@ -107,8 +113,8 @@ defmodule Elzoo.CircuitBreakerTest do
 
   defp melt_count(name), do: :fuse_stats_ets.counters(name) |> Keyword.fetch!(:melt)
 
-  test "C4 32 concurrent requesters: delayed probe holds all other recovery admissions" do
-    owner = start()
+  test "C4 32 concurrent requesters: delayed probe holds all other recovery admissions", ctx do
+    owner = start(ctx)
     parent = self()
 
     callers =
@@ -156,9 +162,10 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :closed
   end
 
-  test "C5 exact expiry retains live probe; authenticated stale finish/abandon only retire its fence" do
+  test "C5 exact expiry retains live probe; authenticated stale finish/abandon only retire its fence",
+       ctx do
     {agent, clock} = clock(-100)
-    owner = start(clock: clock, cooldown_ms: 1, observation_timeout_ms: 10)
+    owner = start(ctx, clock: clock, cooldown_ms: 1, observation_timeout_ms: 10)
     {:ok, probe} = C.admit(owner)
     {C, incarnation, _, ref} = probe
     Agent.update(agent, fn _ -> -90 end)
@@ -167,7 +174,7 @@ defmodule Elzoo.CircuitBreakerTest do
     s = status(owner)
     assert s.mode == :open and s.epoch == 1 and s.tracked == 0
     Agent.update(agent, fn _ -> -80 end)
-    eventually(fn -> :fuse.ask(@fuse, :sync) == :ok end)
+    eventually(fn -> :fuse.ask(ctx.fuse, :sync) == :ok end)
     {:ok, probe2} = C.admit(owner)
     Agent.update(agent, fn _ -> -70 end)
     send(owner, {:circuit_expiry, incarnation, ref})
@@ -175,7 +182,7 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).recovery_probe_held
     assert status(owner).tracked == 1
     Agent.update(agent, fn _ -> -60 end)
-    eventually(fn -> :fuse.ask(@fuse, :sync) == :ok end)
+    eventually(fn -> :fuse.ask(ctx.fuse, :sync) == :ok end)
     assert C.admit(owner) == {:refused, :probe_busy}
     snapshot = status(owner)
     assert Task.async(fn -> C.abandon(owner, probe2) end) |> Task.await() == {:error, :wrong_holder}
@@ -198,8 +205,9 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :closed
   end
 
-  test "C6 saturation, authentication and malformed observations never consume a legitimate token" do
-    owner = closed(max_tracked: 1)
+  test "C6 saturation, authentication and malformed observations never consume a legitimate token",
+       ctx do
+    owner = closed(ctx, max_tracked: 1)
     {:ok, permit} = C.admit(owner)
     assert C.admit(owner) == {:refused, :tracking_saturated}
     snapshot = status(owner)
@@ -220,7 +228,7 @@ defmodule Elzoo.CircuitBreakerTest do
     assert C.finish(owner, {C, incarnation, epoch, make_ref()}, :unhealthy) ==
              {:error, :stale_permit}
 
-    other = start(name: :circuit_test_foreign)
+    other = start(ctx, name: :"circuit_test_foreign_#{System.unique_integer([:positive])}")
     {:ok, foreign} = C.admit(other)
     assert C.finish(owner, foreign, :unhealthy) == {:error, :invalid_permit}
     assert C.finish(other, foreign, :healthy) == {:ok, :applied}
@@ -236,8 +244,8 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :open
   end
 
-  test "C7 holder DOWN uses unknown policy; raw secret reason never enters observations" do
-    owner = start()
+  test "C7 holder DOWN uses unknown policy; raw secret reason never enters observations", ctx do
+    owner = start(ctx)
     parent = self()
     handler = {__MODULE__, make_ref()}
 
@@ -270,9 +278,9 @@ defmodule Elzoo.CircuitBreakerTest do
     refute inspect({measurements, metadata}) =~ "credential-value"
   end
 
-  test "C21 holder DOWN during clock failure retires the dead probe after recovery" do
+  test "C21 holder DOWN during clock failure retires the dead probe after recovery", ctx do
     {agent, clock} = clock(100)
-    owner = start(clock: clock, cooldown_ms: 1, observation_timeout_ms: 500)
+    owner = start(ctx, clock: clock, cooldown_ms: 1, observation_timeout_ms: 500)
     parent = self()
 
     holder =
@@ -297,60 +305,53 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).tracked == 0
     refute status(owner).recovery_probe_held
     Agent.update(agent, fn _ -> 102 end)
-    eventually(fn -> :fuse.ask(@fuse, :sync) == :ok end)
+    eventually(fn -> :fuse.ask(ctx.fuse, :sync) == :ok end)
     assert {:ok, probe} = C.admit(owner)
     assert C.finish(owner, probe, :healthy) == {:ok, :applied}
     assert status(owner).mode == :closed
   end
 
-  test "C8 duplicate registration cannot reset another fuse; explicit replacement is cold and rejects old tokens" do
-    owner = closed()
+  test "C8 duplicate registration cannot reset another fuse; explicit replacement is cold and rejects old tokens",
+       ctx do
+    # #1212: the owner's name is unique to this test (no stale `{reset, Name}` from an earlier
+    # fuse of that name can be pending) and its cooldown is 60 s (its own reset timer cannot
+    # fire during the test). So `:blown` after the duplicate start can fail only if the duplicate
+    # start installed, reset or fixed the fuse. Name-only resets are a declared Limit (piece.json).
+    owner = closed(ctx, cooldown_ms: 60_000)
     {:ok, permit} = C.admit(owner)
-    cooldown = System.convert_time_unit(status(owner).settings.cooldown_ms, :millisecond, :native)
+    {:ok, sample} = C.admit(owner)
+    assert C.finish(owner, sample, :unhealthy) == {:ok, :applied}
+    assert :fuse.ask(ctx.fuse, :sync) == :blown
 
-    eventually(fn ->
-      if :fuse.ask(@fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0 do
-        {:ok, sample} = C.admit(owner)
-        started = System.monotonic_time()
-        assert C.finish(owner, sample, :unhealthy) == {:ok, :applied}
-        assert C.start_link(name: @name, cooldown_ms: 60_000) == {:error, {:already_started, owner}}
-        assert status(owner).mode == :open
-        provider = :fuse.ask(@fuse, :sync)
+    assert C.start_link(name: ctx.name, cooldown_ms: 60_000) ==
+             {:error, {:already_started, owner}}
 
-        # A later auto-reset says nothing about whether the duplicate reset the fuse.
-        if System.monotonic_time() - started < cooldown do
-          assert provider == :blown
-        else
-          false
-        end
-      else
-        false
-      end
-    end)
+    assert status(owner).mode == :open
+    assert :fuse.ask(ctx.fuse, :sync) == :blown
 
-    assert C.child_spec(name: @name).restart == :temporary
+    assert C.child_spec(name: ctx.name).restart == :temporary
     GenServer.stop(owner)
-    replacement = start()
+    replacement = start(ctx)
     assert status(replacement).mode == :half_open
     assert C.finish(replacement, permit, :healthy) == {:error, :invalid_permit}
     assert C.admit(owner) == {:error, :owner_unavailable}
-    assert C.admit(@name) == {:error, :owner_unavailable}
+    assert C.admit(ctx.name) == {:error, :owner_unavailable}
   end
 
-  test "C9 injected name-only resets after melt and name reuse cannot bypass local cooldown" do
+  test "C9 injected name-only resets after melt and name reuse cannot bypass local cooldown", ctx do
     {agent, clock} = clock(-5_000)
-    owner = closed(clock: clock, cooldown_ms: 1_000)
+    owner = closed(ctx, clock: clock, cooldown_ms: 1_000)
     {:ok, permit} = C.admit(owner)
     assert C.finish(owner, permit, :unhealthy) == {:ok, :applied}
-    send(Process.whereis(:fuse_server), {:reset, @fuse})
-    assert :fuse.ask(@fuse, :sync) == :ok
+    send(Process.whereis(:fuse_server), {:reset, ctx.fuse})
+    assert :fuse.ask(ctx.fuse, :sync) == :ok
     assert C.admit(owner) == {:refused, :open}
     GenServer.stop(owner)
-    replacement = closed(clock: clock, cooldown_ms: 1_000)
+    replacement = closed(ctx, clock: clock, cooldown_ms: 1_000)
     {:ok, permit} = C.admit(replacement)
     assert C.finish(replacement, permit, :unknown) == {:ok, :applied}
-    send(Process.whereis(:fuse_server), {:reset, @fuse})
-    assert :fuse.ask(@fuse, :sync) == :ok
+    send(Process.whereis(:fuse_server), {:reset, ctx.fuse})
+    assert :fuse.ask(ctx.fuse, :sync) == :ok
     assert C.admit(replacement) == {:refused, :open}
     Agent.update(agent, fn _ -> -4_000 end)
     {:ok, probe} = C.admit(replacement)
@@ -358,9 +359,10 @@ defmodule Elzoo.CircuitBreakerTest do
     assert C.finish(replacement, probe, :healthy) == {:ok, :applied}
   end
 
-  test "C10 invalid/backward/raising clock refuses unchanged; large forward expires instead of healing" do
+  test "C10 invalid/backward/raising clock refuses unchanged; large forward expires instead of healing",
+       ctx do
     {agent, clock} = clock(-100)
-    owner = start(clock: clock, observation_timeout_ms: 100)
+    owner = start(ctx, clock: clock, observation_timeout_ms: 100)
     {:ok, p} = C.admit(owner)
 
     for bad <- [-101, nil, 1.2, :raise, :throw] do
@@ -382,8 +384,8 @@ defmodule Elzoo.CircuitBreakerTest do
     end
   end
 
-  test "C11 invalid construction is rejected before any upstream install" do
-    assert :fuse.ask(@fuse, :sync) == {:error, :not_found}
+  test "C11 invalid construction is rejected before any upstream install", ctx do
+    assert :fuse.ask(ctx.fuse, :sync) == {:error, :not_found}
 
     for opts <- [
           nil,
@@ -391,27 +393,27 @@ defmodule Elzoo.CircuitBreakerTest do
           [],
           [name: "dynamic"],
           [name: nil],
-          [name: @name, threshold: 2],
-          [name: @name, role: :secret],
-          [name: @name, clock: 1],
-          [name: @name, name: @name],
-          [name: @name, cooldown_ms: 0],
-          [name: @name, cooldown_ms: 60_001],
-          [name: @name, observation_timeout_ms: 0],
-          [name: @name, observation_timeout_ms: 60_001],
-          [name: @name, max_tracked: 0],
-          [name: @name, max_tracked: 4097],
-          [{:name, @name} | :bad]
+          [name: ctx.name, threshold: 2],
+          [name: ctx.name, role: :secret],
+          [name: ctx.name, clock: 1],
+          [name: ctx.name, name: ctx.name],
+          [name: ctx.name, cooldown_ms: 0],
+          [name: ctx.name, cooldown_ms: 60_001],
+          [name: ctx.name, observation_timeout_ms: 0],
+          [name: ctx.name, observation_timeout_ms: 60_001],
+          [name: ctx.name, max_tracked: 0],
+          [name: ctx.name, max_tracked: 4097],
+          [{:name, ctx.name} | :bad]
         ] do
       assert C.start_link(opts) == {:error, :invalid_options}
-      assert :fuse.ask(@fuse, :sync) == {:error, :not_found}
+      assert :fuse.ask(ctx.fuse, :sync) == {:error, :not_found}
     end
 
     for opts <- [
           [cooldown_ms: 1, observation_timeout_ms: 1, max_tracked: 1],
           [cooldown_ms: 60_000, observation_timeout_ms: 60_000, max_tracked: 4096]
         ] do
-      owner = start(opts)
+      owner = start(ctx, opts)
       assert status(owner).settings.cooldown_ms == opts[:cooldown_ms]
       GenServer.stop(owner)
     end
