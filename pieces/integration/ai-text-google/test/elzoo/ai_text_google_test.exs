@@ -388,9 +388,10 @@ defmodule Elzoo.AiText.GoogleTest do
        }, :unsupported_feature},
       # A $ref that names no $defs entry does not compile: ai-text refuses it.
       {%{"output_schema" => %{"$ref" => "#/$defs/missing", "$defs" => %{}}}, :invalid_request},
-      # A $ref outside root $defs, and cyclic references (also through a
-      # non-required property).
-      {%{"output_schema" => %{"$ref" => "#"}}, :unsupported_feature},
+      # A $ref outside root $defs, and cyclic references through a property
+      # (also non-required). The in-place cycle {"$ref":"#"} is checked below.
+      {%{"output_schema" => %{"type" => "object", "properties" => %{"x" => %{"$ref" => "#"}}}},
+       :unsupported_feature},
       {%{
          "output_schema" => %{
            "$defs" => %{
@@ -478,6 +479,13 @@ defmodule Elzoo.AiText.GoogleTest do
     for {extra, reason} <- cases do
       assert {:error, {:refused, ^reason}} = refused(request(extra)), inspect(extra)
     end
+
+    # An in-place reference cycle is refused before any request. The provider's
+    # own cycle check says unsupported_feature; once ai-text checks request
+    # schemas with core/payload-schema's untrusted checker (#1113), ai-text
+    # refuses it first as invalid_request. Both are a refusal before sending.
+    assert {:error, {:refused, in_place}} = refused(request(%{"output_schema" => %{"$ref" => "#"}}))
+    assert in_place in [:unsupported_feature, :invalid_request]
 
     # The provider's own check, for a "$" keyword that jsv would not compile.
     {:ok, base, _} = Elzoo.AiText.Request.decode(Jason.encode!(request()))
