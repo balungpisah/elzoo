@@ -182,6 +182,16 @@ defmodule Elzoo.ArtifactPostgresTest do
     E.delete_all_late_upload(fx, pid)
   end
 
+  test "PE16 delete_all/3 probe B: the TTL point between two passes", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_probe_b(fx, pid)
+  end
+
+  test "PE17 delete_all/3 settled invariant across interleavings", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_interleavings(fx, pid)
+  end
+
   test("PE15 delete_all/3 sweeps a version staged after its last deletion append", ctx,
     do: E.delete_all_stage_after_last_append(pg_fx(ctx))
   )

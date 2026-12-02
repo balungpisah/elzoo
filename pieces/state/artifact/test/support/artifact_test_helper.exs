@@ -1099,6 +1099,128 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(fx.art, c, aid)
   end
 
+  @doc """
+  The settled invariant across interleavings (FakeS3): an unknown PUT of v1 that the store
+  installs before the first pass's deletes, between two passes, after the call, or never; one
+  pass or two (a concurrent stage forces the second); and the clock passing the TTL point at
+  each of the call's readings (erase and pass, per pass) or never. complete is true exactly
+  when the final pass's reading is past the TTL point, and then no recorded key is left and no
+  PUT can still land (a PUT after the call only follows a reading past the TTL point).
+  """
+  def delete_all_interleavings(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+
+    for second <- [false, true],
+        late <- [:none, :before, :between, :after],
+        late != :between or second,
+        jump <- [1, 2, 3, 4, 5] do
+      aid = id("art")
+      H.fake_fail_once(fake, :put, 500)
+
+      assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+               Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+      reads = make_ref()
+      appends = make_ref()
+
+      clock = fn ->
+        n = Process.get(reads, 0) + 1
+        Process.put(reads, n)
+        if n >= jump, do: created + fx.art.staging_ttl_ms, else: created
+      end
+
+      {m, _} = inner = fx.art.store
+
+      hook = fn stream, expected, records ->
+        if "artifact_deleted" in kinds(records) do
+          n = Process.get(appends, 0) + 1
+          Process.put(appends, n)
+          reply = m.append(inner, stream, expected, records, [])
+
+          if n == 1 and second,
+            do: assert({:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v2")))
+
+          if (n == 1 and late == :before) or (n == 2 and late == :between),
+            do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+
+          {:reply, reply}
+        else
+          :pass
+        end
+      end
+
+      art = hooked(%{fx.art | clock: clock}, hook)
+      assert {:ok, result} = Artifact.delete_all(art, c, aid)
+      final = if second, do: 4, else: 2
+      label = inspect({second, late, jump, result})
+
+      # complete exactly when the final pass's reading (call `final`) is past the TTL point.
+      assert result.complete == jump <= final, label
+
+      if result.complete do
+        {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+        for r <- recs,
+            do:
+              assert(
+                %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key),
+                label
+              )
+      else
+        assert 1 in result.unsettled, label
+      end
+
+      if late == :after,
+        do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+    end
+  end
+
+  @doc """
+  Probe B: a concurrent stage forces a second pass, the TTL point falls between the passes and
+  v1's unknown PUT lands after the first pass's delete; the second pass deletes v1's object
+  again after its own reading, so complete true leaves no key.
+  """
+  def delete_all_probe_b(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+
+    assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+             Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+    reads = make_ref()
+    appends = make_ref()
+
+    clock = fn ->
+      n = Process.get(reads, 0) + 1
+      Process.put(reads, n)
+      if n >= 3, do: created + fx.art.staging_ttl_ms, else: created
+    end
+
+    {m, _} = inner = fx.art.store
+
+    hook = fn stream, expected, records ->
+      if "artifact_deleted" in kinds(records) do
+        n = Process.get(appends, 0) + 1
+        Process.put(appends, n)
+        reply = m.append(inner, stream, expected, records, [])
+        if n == 1, do: assert({:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v2")))
+
+        if n == 2,
+          do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+
+        {:reply, reply}
+      else
+        :pass
+      end
+    end
+
+    assert {:ok, %{complete: true}} =
+             Artifact.delete_all(hooked(%{fx.art | clock: clock}, hook), c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+  end
+
   @doc "A version staged after the last deletion append, before the object deletes, is swept too."
   def delete_all_stage_after_last_append(fx) do
     c = H.caller("t-#{id("t")}")

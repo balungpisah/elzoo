@@ -828,9 +828,11 @@ defmodule Elzoo.Artifact do
     {view, moved, refused, interruption, revision, tries} =
       erase(art, caller, artifact_id, view, tries, [])
 
-    # One clock reading per pass, taken before its first object delete: the settled decision of
-    # the final pass uses it, so a TTL point that falls during the deletes cannot settle a
-    # version whose unknown PUT could still land after its delete.
+    # The invariant of the result: one clock reading per pass, and every object delete that the
+    # pass's result relies on comes after it. So the pass deletes the objects of the versions it
+    # moved, again those of the versions earlier passes moved (deletes are idempotent), and those
+    # of the versions deleted before the call; a TTL point that falls during or between the
+    # deletes or the passes cannot settle a version whose unknown PUT lands after its delete.
     now = art.clock.()
 
     object =
@@ -840,7 +842,8 @@ defmodule Elzoo.Artifact do
         {rec.version, outcome}
       end)
 
-    acc = %{moved: acc.moved ++ moved, object: Map.merge(acc.object, object)}
+    again = Map.new(acc.moved, fn {rec, _} -> {rec.version, delete_object(art, rec.object_key)} end)
+    acc = %{moved: acc.moved ++ moved, object: again |> Map.merge(object)}
     moved_versions = MapSet.new(acc.moved, fn {rec, _cause} -> rec.version end)
 
     cleanup =
