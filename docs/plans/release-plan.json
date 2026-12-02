@@ -14505,7 +14505,7 @@
       ],
       "issue": 1168,
       "url": "https://github.com/balungpisah/elzoo/issues/1168",
-      "issue_body_sha256": "1259130f923da71f9d995df9b501f7933855146b8ae936d72b4870fec7882c01"
+      "issue_body_sha256": "c7c307e8783a05d7d4f1355bac90e6cf61b0d2342b2302ad9a61ba617b5c62f6"
     },
     {
       "id": "ELZ-490",
@@ -14532,7 +14532,7 @@
       ],
       "issue": 1169,
       "url": "https://github.com/balungpisah/elzoo/issues/1169",
-      "issue_body_sha256": "d7c21bbe82c0607a938fea6a3bdecc445aab91824a141aca5c365da44cb99782"
+      "issue_body_sha256": "dc47e689f62ade2c65ba53cf8444f2a6b68aa1fcb6b8c2052ad144a8a88f8edc"
     },
     {
       "id": "ELZ-491",
@@ -14702,7 +14702,7 @@
       ],
       "issue": 1176,
       "url": "https://github.com/balungpisah/elzoo/issues/1176",
-      "issue_body_sha256": "f6ac0940f8cd0c72b04face04accaa7aa5000fb9fdf3238095cbf365218358cb"
+      "issue_body_sha256": "45a4c61f9e7f183a78adabf686dd81061127d95e8c98c2352ace2182ac27b02a"
     },
     {
       "id": "ELZ-497",
@@ -14729,7 +14729,7 @@
       ],
       "issue": 1213,
       "url": "https://github.com/balungpisah/elzoo/issues/1213",
-      "issue_body_sha256": "170ae24b5789dc98cec18ca952fa88e53f298857a8dcf7b458b171b801c0eb64"
+      "issue_body_sha256": "73610edf61dfc17e90e93ef215e22a2583676b23f6e339197c8f502d71ba4f31"
     },
     {
       "id": "ELZ-498",
@@ -15481,6 +15481,212 @@
       "issue": 1247,
       "url": "https://github.com/balungpisah/elzoo/issues/1247",
       "issue_body_sha256": "35f3948920e8782c9143d8a80f8f1f19d8b7b19303f6fd4c8f5b3edba2916abc"
+    },
+    {
+      "id": "ELZ-524",
+      "title": "ELZ-524 \u2014 integration/sql: state the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-454"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-524-sql-quote-all-identifiers-need.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/sql",
+          "role": "State the quote_all_identifiers Need of the host's Repo, and make the test harness say what failed."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1254,
+      "url": "https://github.com/balungpisah/elzoo/issues/1254",
+      "issue_body_sha256": "64f337cf6c09252313760b6de86affcbd0ecd8fae2f92b7ec2c3f75f86a3d489"
+    },
+    {
+      "id": "ELZ-525",
+      "title": "ELZ-525 \u2014 state/lease: the OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-519",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-525-lease-schema-check-unquoted.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/lease",
+          "role": "The OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1255,
+      "url": "https://github.com/balungpisah/elzoo/issues/1255",
+      "issue_body_sha256": "85002ea6536dc0b1c847b4b1ef417758658d2ccdc6ceb2fff649c3942b07ecc3"
+    },
+    {
+      "id": "ELZ-526",
+      "title": "ELZ-526 \u2014 state/audit-log: verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-489"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-526-audit-log-verify-search-path-forms.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/audit-log",
+          "role": "Verify/3 accepts the fixed search_path in both stored forms, so a secure/1 run with quote_all_identifiers on is verified."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1256,
+      "url": "https://github.com/balungpisah/elzoo/issues/1256",
+      "issue_body_sha256": "75da46ddddf02604d0b2bbcfdf8feb6c8faca4166689e830d4b60b1476af4109"
+    },
+    {
+      "id": "ELZ-527",
+      "title": "ELZ-527 \u2014 state/recipe-store: the test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-488",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-527-recipe-store-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "The test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1257,
+      "url": "https://github.com/balungpisah/elzoo/issues/1257",
+      "issue_body_sha256": "8090c6cab9679f6f7668154bb457bea782914969050fcaab7bc0cd6dd91d86d3"
+    },
+    {
+      "id": "ELZ-528",
+      "title": "ELZ-528 \u2014 state/artifact: the test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-528-artifact-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "The test database guard says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1258,
+      "url": "https://github.com/balungpisah/elzoo/issues/1258",
+      "issue_body_sha256": "5f58aace4785bec861e7320cbcd7710446195af6bb28d88c3bbd609fe36147df"
+    },
+    {
+      "id": "ELZ-529",
+      "title": "ELZ-529 \u2014 assembly/durable-job: the test database check says what failed, through integration/sql's harness, instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-455",
+        "ELZ-524"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-529-durable-job-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/durable-job",
+          "role": "The test database check says what failed, through integration/sql's harness, instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1259,
+      "url": "https://github.com/balungpisah/elzoo/issues/1259",
+      "issue_body_sha256": "bc456f822bcd8551f0c1013f277e6aeddd79a26e6e7a6961dfce87a853345713"
+    },
+    {
+      "id": "ELZ-530",
+      "title": "ELZ-530 \u2014 integration/jobs: the test database check says what failed instead of \"unreachable\" for every error",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-530-jobs-test-db-failure-message.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/jobs",
+          "role": "The test database check says what failed instead of \"unreachable\" for every error."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1260,
+      "url": "https://github.com/balungpisah/elzoo/issues/1260",
+      "issue_body_sha256": "58b5e0ebe3dc4e53295b9fffe6769ffded40b96944bf9dc65dc38413fe3cd19f"
     }
   ],
   "entries": [
