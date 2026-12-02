@@ -108,8 +108,10 @@ before a dispatch. Such an intent is never dispatched; authoritative
 not-dispatched evidence resolves it. One transition step owns the active slot
 and the FIFO: a use settled while queued leaves the FIFO in the same
 transition, the active use frees its slot when its intent resolves
-(completion or not-dispatched), closure frees both, and only an unsettled use
-starts.
+(completion or not-dispatched), entering closing empties the FIFO (each queued
+use is settled first) and keeps the active use, entering closed frees both and
+makes every intent not yet sent obsolete, and only an unsettled use starts.
+Internal records (initialize, recovery, expiry) pass through the same step.
 Stay pauses admission/dequeue, not active work or time. Close, Run end,
 close-on-pause and deadline stop admission and share one cleanup descriptor.
 Queued uses are refused (expired at deadline); confirmed close settles open

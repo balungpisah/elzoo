@@ -1158,15 +1158,77 @@ defmodule Elzoo.RunResourceTest do
     Process.flag(:trap_exit, true)
     assert {:error, :incompatible_recovery} = RunResource.start_link(%{f.options | held: held})
 
-    # A version-1 state stuck with a settled use at the head is still read and is healed.
+    # A version-1 state stuck as main left it (B settled and resolved in the slot, C queued
+    # behind it) is read; the recovery record heals it through slots/1, and the healed
+    # version-2 record recovers again.
     stale = fixture(%{max_waiting: 2}) |> open()
-    assert {:ok, _} = RunResource.command(stale.owner, action(stale, "A", "resource_use"))
-    assert {:ok, _} = RunResource.command(stale.owner, action(stale, "B", "resource_use"))
+
+    for id <- ~w(A B C),
+        do: assert({:ok, _} = RunResource.command(stale.owner, action(stale, id, "resource_use")))
+
     assert {:ok, _} = observed(stale, "B-not-sent", use.("B"), {:failed, :not_dispatched, nil})
-    model = :sys.get_state(stale.owner).model |> Map.merge(%{"active" => "B", "waiting" => []})
+    a_owner = effect(stale, use.("A"))
+    assert {:ok, _} = dispatch(stale, "send-A", use.("A"), a_owner)
+    assert_receive {:provider_call, worker, _}
+    finish(stale, use.("A"), a_owner, worker, {:completed, %{"value" => 1}}, "A-done")
+    assert snapshot(stale).state.active_action_id == "C"
+    model = :sys.get_state(stale.owner).model |> Map.merge(%{"active" => "B", "waiting" => ["C"]})
     stale = legacy(stale, model, [])
-    assert snapshot(stale).state.phase == :closing
-    assert snapshot(stale).state.waiting_action_ids == []
+    healed = snapshot(stale).state
+    assert healed.phase == :closing
+    assert healed.active_action_id == nil
+    assert healed.waiting_action_ids == []
+    assert [%{"outcome" => "resource_lost"}] = outcomes(stale, "C")
+    again = restart(stale)
+    assert snapshot(again).state.active_action_id == nil
+    assert snapshot(again).state.phase == :closing
+
+    # An expiry record entering closing settles the queued use and empties the FIFO through
+    # slots/1; the active use keeps its slot, and the record recovers.
+    expiry = fixture(%{deadline_ms: 10_000}) |> open()
+    assert {:ok, _} = RunResource.command(expiry.owner, action(expiry, "A", "resource_use"))
+    assert {:ok, _} = RunResource.command(expiry.owner, action(expiry, "B", "resource_use"))
+    at(expiry, 10_000)
+    send(expiry.owner, :deadline)
+    expired = snapshot(expiry).state
+    assert expired.phase == :closing
+    assert expired.active_action_id == "A"
+    assert expired.waiting_action_ids == []
+    assert [%{"outcome" => "expired"}] = outcomes(expiry, "B")
+    assert snapshot(restart(expiry)).state.phase == :closing
+
+    # After a confirmed close, every use that was never sent is obsolete: its dispatch is
+    # late, not refused, and nothing is written or sent.
+    done = fixture() |> open()
+    assert {:ok, _} = RunResource.command(done.owner, action(done, "A", "resource_use"))
+    assert {:ok, _} = RunResource.command(done.owner, action(done, "B", "resource_use"))
+    assert {:ok, _} = RunResource.command(done.owner, action(done, "close", "resource_close"))
+    cleanup = done.options.resource.close_intent
+    granted = effect(done, cleanup)
+    assert {:ok, _} = dispatch(done, "send-close", cleanup, granted)
+    assert_receive {:provider_call, close_worker, _}
+
+    finish(
+      done,
+      cleanup,
+      granted,
+      close_worker,
+      {:completed, %{opened_at_ms: 0, closed_at_ms: 0}},
+      "closed"
+    )
+
+    assert snapshot(done).state.phase == :closed
+    records = state_records(done)
+
+    for id <- ~w(A B) do
+      assert {:ok, %{disposition: :late}} =
+               dispatch(done, "late-" <> id, use.(id), effect(done, use.(id)))
+    end
+
+    refute_receive {:provider_call, _, _}, 100
+    assert state_records(done) == records
+    before = snapshot(done)
+    assert snapshot(restart(done)) == before
   end
 
   test "idle_timer_keeps_records_bounded" do

@@ -153,8 +153,9 @@ defmodule Elzoo.RunResource do
   # write, so a closed resource's stream does not grow whatever input it receives.
   # Pre-admission refusals still apply; every other command is applied (controls and Run
   # end) or late (dispatch, observation, event), and its receipt names the last record.
+  # A dispatch is always late: no intent of a closed resource is dispatchable.
   defp execute_new(%{model: %{"phase" => "closed"}} = s, _command, [tag, _], normalized) do
-    case step(s.model, normalized, now(s)) do
+    case if(tag == "dispatch", do: :late, else: step(s.model, normalized, now(s))) do
       {:refused, reason} ->
         {{:refused, reason}, s}
 
@@ -480,6 +481,9 @@ defmodule Elzoo.RunResource do
     for id <- m["waiting"], do: true = m["actions"][id]["outcome"] == nil
     true = m["waiting"] == [] or m["phase"] == "open"
     true = m["phase"] != "closed" or active == nil
+
+    true =
+      m["phase"] != "closed" or Enum.all?(m["intents"], fn {_, r} -> r["status"] != "ready" end)
   end
 
   defp validate_key!([tag, id]) do
@@ -970,18 +974,9 @@ defmodule Elzoo.RunResource do
 
       not held?(m) ->
         # Never opened: no provider work. Open actions are settled like queued uses, close
-        # actions as completed, and every intent not yet sent becomes obsolete.
+        # actions as completed; slots/1 makes every intent not yet sent obsolete.
         refusal = if reason == "expired", do: "expired", else: "refused"
         {m, inputs} = settle_all(m, at, refusal, "completed")
-
-        m =
-          Map.update!(m, "intents", fn intents ->
-            Map.new(intents, fn
-              {k, %{"status" => "ready"} = r} -> {k, %{r | "status" => "resolved"}}
-              other -> other
-            end)
-          end)
-
         {m, budget} = release(Map.put(m, "phase", "closed"))
         {m, [], inputs, budget}
 
@@ -1004,21 +999,27 @@ defmodule Elzoo.RunResource do
 
   # The one place that changes the active slot and the FIFO. A settled use leaves the FIFO;
   # the active use frees its slot when its intent is resolved (completed or never sent);
-  # closure frees everything; then the head of the FIFO starts. It also heals a version-1
-  # state that kept a settled use queued.
+  # closure frees everything and makes every intent still ready obsolete (resolved), so
+  # nothing of a closed resource is dispatchable; then the head of the FIFO starts. It also
+  # heals a version-1 state that kept a settled use queued.
+  defp slots(%{"phase" => "closed"} = m) do
+    intents =
+      Map.new(m["intents"], fn
+        {k, %{"status" => "ready"} = r} -> {k, %{r | "status" => "resolved"}}
+        other -> other
+      end)
+
+    {%{m | "active" => nil, "waiting" => [], "intents" => intents}, []}
+  end
+
   defp slots(m) do
-    closed? = m["phase"] == "closed"
-
-    waiting =
-      if closed?, do: [], else: Enum.filter(m["waiting"], &(m["actions"][&1]["outcome"] == nil))
-
+    waiting = Enum.filter(m["waiting"], &(m["actions"][&1]["outcome"] == nil))
     active = m["active"]
 
     active =
-      if closed? or
-           (active != nil and m["intents"][m["actions"][active]["intent"]]["status"] == "resolved"),
-         do: nil,
-         else: active
+      if active != nil and m["intents"][m["actions"][active]["intent"]]["status"] == "resolved",
+        do: nil,
+        else: active
 
     m = %{m | "active" => active, "waiting" => waiting}
 
