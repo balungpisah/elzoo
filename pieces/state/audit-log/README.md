@@ -56,7 +56,9 @@ No Cure source; nothing here needs the Cure compiler.
   same history, this revision's `up/1` already created the index, and the step finds it valid
   and does nothing; a new consumer needs only `up/1`. The step and `verify/3` share one
   identity check: the index of that name must be a non-unique btree on `changes` of the audit
-  schema with the key `(((table_pk[2])::text), transaction_id)` and no predicate. A same-named
+  schema with the key `(((table_pk[2])::text), transaction_id)` and no predicate. The check
+  reads the definition with `quote_all_identifiers` off and sets the caller's value back in the
+  same statement, so it holds whatever that setting is and leaves it as it was. A same-named
   index with another definition makes the step raise ("exists with another definition": drop it
   and run the step again) and `verify/3` give `:stream_index_missing`. A failed concurrent build leaves an
   invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
