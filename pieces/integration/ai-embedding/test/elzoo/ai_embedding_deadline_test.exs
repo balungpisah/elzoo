@@ -359,22 +359,78 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert is_pid(owner)
   end
 
-  test "D10 stress (D9 is the design control): exit signals spread over a measured send until 50 return and 50 die (cap 20,000 runs)",
+  test "D10 stress (D9 is the design control): an exit signal mid-call kills the send task and the call; after return it finds no :EXIT; plus a jittered stress",
        _ctx do
     test = self()
-    c = config(fn req -> answer(req) end)
+
+    # The call reports :entered and then waits for :go, so the test knows
+    # whether the signal comes during the call or after the send returned.
+    c =
+      config(fn req ->
+        send(test, {:entered, self()})
+
+        receive do
+          :go -> answer(req)
+        end
+      end)
+
     drain()
 
-    run = fn delay_us ->
+    start = fn ->
+      spawn(fn ->
+        result = send_effect(c)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
+
+        receive do
+          :never -> :ok
+        end
+      end)
+    end
+
+    # 100 signals during the call: each send task dies with :shutdown and its
+    # call process dies with it.
+    for _ <- 1..100 do
+      sender = start.()
+      sender_ref = Process.monitor(sender)
+      assert_receive {:entered, call}, 5_000
+      call_ref = Process.monitor(call)
+      Process.exit(sender, :shutdown)
+      assert_receive {:DOWN, ^sender_ref, :process, ^sender, :shutdown}, 5_000
+      assert_receive {:DOWN, ^call_ref, :process, ^call, _}, 5_000
+      refute_received {:done, ^sender, _, _, _}
+    end
+
+    # 100 signals after the send returned: each returns its result with
+    # trap-exit false and no :EXIT message, then dies with :shutdown.
+    for _ <- 1..100 do
+      sender = start.()
+      sender_ref = Process.monitor(sender)
+      assert_receive {:entered, call}, 5_000
+      send(call, :go)
+      assert_receive {:done, ^sender, result, messages, trap}, 5_000
+      assert is_map(result)
+      assert trap == {:trap_exit, false}
+      refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+      Process.exit(sender, :shutdown)
+      assert_receive {:DOWN, ^sender_ref, :process, ^sender, :shutdown}, 5_000
+    end
+
+    # Jittered stress, no threshold: 500 signals 0..2 ms after the start of a
+    # send whose call answers at once; every run either dies with the signal
+    # or returns clean.
+    quick = config(fn req -> answer(req) end)
+
+    for i <- 1..500 do
       sender =
         spawn(fn ->
-          result = send_effect(c)
+          result = send_effect(quick)
           {:messages, messages} = Process.info(self(), :messages)
           send(test, {:done, self(), result, messages, Process.info(self(), :trap_exit)})
         end)
 
       sender_ref = Process.monitor(sender)
-      spin(delay_us)
+      spin(rem(i * 37, 2_000))
       Process.exit(sender, :shutdown)
 
       receive do
@@ -382,52 +438,18 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           assert is_map(result)
           assert trap == {:trap_exit, false}
           refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
-          assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 1_000
+          assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 5_000
           # :noproc: it had already ended normally when the monitor was set.
           assert reason in [:normal, :shutdown, :noproc]
-          :returned
 
         {:DOWN, ^sender_ref, :process, ^sender, :shutdown} ->
-          :died
+          :ok
       after
-        5_000 -> flunk("no end of the sender (delay #{delay_us} us)")
+        5_000 -> flunk("run #{i}: no end of the sender")
       end
     end
 
-    # The signal delays are spread from 0 to twice a send measured on this
-    # runner, re-measured for each batch, so the split does not depend on the
-    # runner's speed; batches run until both counts reach 50, up to the cap.
-    assert {:ok, counts} = race(run, fn -> measure_us(fn -> send_effect(c) end) end)
-    assert counts.returned >= 50 and counts.died >= 50
     flush_all()
-  end
-
-  # Runs batches of 200 signals, each delay drawn from 0..2 x the measured
-  # duration, until both outcomes reached 50 or 20,000 runs were made.
-  defp race(run, measure, counts \\ %{returned: 0, died: 0, runs: 0}) do
-    cond do
-      counts.returned >= 50 and counts.died >= 50 ->
-        {:ok, counts}
-
-      counts.runs >= 20_000 ->
-        flunk("both outcomes did not reach 50 in 20,000 runs: #{inspect(counts)}")
-
-      true ->
-        span = max(2 * measure.(), 2)
-
-        counts =
-          Enum.reduce(1..200, counts, fn i, acc ->
-            outcome = run.(div(span * rem(i * 37, 200), 200))
-            %{acc | outcome => acc[outcome] + 1, runs: acc.runs + 1}
-          end)
-
-        race(run, measure, counts)
-    end
-  end
-
-  defp measure_us(fun) do
-    {us, _} = :timer.tc(fun)
-    us
   end
 
   # Busy-waits `us` microseconds (Process.sleep/1 has millisecond steps).

@@ -71,8 +71,9 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
      If the guard received the call's result before it read the stop, it forwards
-     that result, which arrives before its `:DOWN` and is taken; otherwise the
-     tag is `timeout`.
+     that result, which arrives before its `:DOWN` and is taken; a crash report
+     the guard sent before it read the stop is taken the same way and gives a
+     crash, not a timeout; otherwise the tag is `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
 4. The typed outcome goes to the **volatile result sink** once per attempt
@@ -236,11 +237,11 @@ no stub server and no process.
   it and a kill of it are the tag `adapter_error` (reaching the sink) with no
   credential in the logs; a send task shut down or killed during the call takes
   the call process with it; the send task is never linked to the call and its
-  trap-exit flag is not changed during it (the design control); a stress test that spreads exit signals over a
-  measured send until 50 runs return and 50 die (at most 20,000 runs)
-  leaves the send task either
-  ended by the signal or with trap-exit false and no `:EXIT` message (a stress,
-  not a detector of a narrow trap window); the `total_timeout_ms` edges; the kit's deadline check. Finite
+  trap-exit flag is not changed during it (the design control); 100 exit signals sent while the call is in
+  progress (the call reports that it entered) each end the send task and the call,
+  100 sent after the send returned each find trap-exit false and no `:EXIT`
+  message, and 500 jittered signals check the same per run (a stress, not a
+  detector of a narrow trap window); the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
