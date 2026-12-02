@@ -545,6 +545,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-496](https://github.com/balungpisah/elzoo/issues/1176) | V2 / later | ELZ-482, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-497](https://github.com/balungpisah/elzoo/issues/1213) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6625,3 +6626,15 @@ Publication copy: [tasks/ELZ-496-run-engine-cancel-closed-local-work.md](../../t
 **Acceptance:** attempt_change_cancels, run_end_cancels (retained request-cap work runs on), expiry_cancels with context_never_cancels, cancel_after_commit and late_offer_refused on PostgreSQL 19 with AsyncWork at max_concurrency 1; negative controls; README and piece.json state the rule and the host duty; Piece gate, full independent review.
 
 **Secondary contribution:** assembly/run-engine — Local work closed by an Attempt change, the end of the Run or the expiry pass has its AsyncWork task cancelled after the closing record commits (breaking: delivery guarantee).
+
+### ELZ-497
+
+ELZ-497 — integration/object-store: a `gcs` dialect for Google Cloud Storage's XML API with HMAC keys
+
+Publication copy: [tasks/ELZ-497-object-store-gcs-dialect.md](../../tasks/ELZ-497-object-store-gcs-dialect.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Stub harness reads requests and answers sequences; Config edges; GCS rows against the stub; reconcile_put rows; :s3 unchanged; secrets free; two negative controls; monitored run against a real bucket outside CI; Piece gate; full independent review.
+
+**Secondary contribution:** integration/object-store — Optional dialect :gcs: MD5-verified put with the SHA-256 as object metadata, delete of a missing key committed, local refusals for streamed put, if_absent and presigned PUT; :s3 unchanged (non-breaking).
