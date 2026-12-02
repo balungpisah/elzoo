@@ -117,10 +117,15 @@ defmodule Elzoo.PayloadSchema.Untrusted do
          {:ok, encoded} <- Jason.encode(schema),
          true <- byte_size(encoded) <= @max_bytes,
          {:ok, schema} <- dialect(schema),
-         {:ok, refs} <- refs(schema, [], [], []),
+         {:ok, refs} <- refs(schema, [], {[], []}, draft07?(schema), []),
          {:ok, targets} <- resolve_all(schema, refs),
          :ok <- acyclic(schema, targets) do
-      case JSV.build(schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
+      # JSV gets a copy in which every `$ref` is the canonical root pointer of
+      # the target the scan resolved and no `$id` is left, so the validator
+      # follows exactly the edges the cycle scan checked.
+      jsv_schema = canonical(schema, [], targets)
+
+      case JSV.build(jsv_schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
         {:ok, root} -> {:ok, root}
         _ -> :error
       end
@@ -176,28 +181,47 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp json(value, _) when is_number(value) or value in [nil, true, false], do: :ok
   defp json(_, _), do: :error
 
+  defp draft07?(schema), do: Map.get(schema, "$schema", "") =~ "draft-07"
+
   # Every `$ref` in the document (conservatively, also inside literal data),
   # as `{holder path, resource base path, parsed local JSON Pointer}`. A map
-  # with a `$id` starts a new resource: its `#...` references resolve inside
-  # it, as JSV resolves them. Paths are reversed segment lists.
-  defp refs(%{} = map, path, base, acc) do
-    base =
+  # with a `$id` starts a new resource: `#...` references below it resolve
+  # inside it. `bases` is `{this resource, enclosing resource}`: in draft-07 a
+  # `$ref` beside a `$id` resolves against the enclosing resource, as JSV
+  # 0.28.1 does (`JSV.Vocabulary.V7.Core`). Paths are reversed segment lists.
+  # Refused: a `$schema` below the root, and a `$ref` or `$id` inside `const`
+  # or `enum` data (JSV gets a rewritten copy, which must not change literals).
+  defp refs(%{} = map, path, {base, _} = bases, draft07, acc) do
+    inner =
       case Map.fetch(map, "$id") do
-        {:ok, id} when is_binary(id) -> if String.contains?(id, "#"), do: :error, else: path
+        {:ok, id} when is_binary(id) -> if String.contains?(id, "#"), do: :error, else: {path, base}
         {:ok, _} -> :error
-        :error -> base
+        :error -> bases
       end
 
-    if base == :error do
+    ref_base =
+      case inner do
+        {^path, outer} when draft07 and path != [] and is_map_key(map, "$ref") -> outer
+        {own, _} -> own
+        :error -> :error
+      end
+
+    if inner == :error do
       :error
     else
       Enum.reduce_while(map, {:ok, acc}, fn
         {key, _}, _ when key in @reserved ->
           {:halt, :error}
 
+        {"$schema", _}, _ when path != [] ->
+          {:halt, :error}
+
+        {key, value}, {:ok, acc} when key in ["const", "enum"] ->
+          if literal?(value), do: {:cont, {:ok, acc}}, else: {:halt, :error}
+
         {"$ref", "#" <> fragment}, {:ok, acc} ->
           case pointer(fragment) do
-            {:ok, target} -> {:cont, {:ok, [{path, base, target} | acc]}}
+            {:ok, target} -> {:cont, {:ok, [{path, ref_base, target} | acc]}}
             :error -> {:halt, :error}
           end
 
@@ -205,7 +229,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           {:halt, :error}
 
         {key, value}, {:ok, acc} ->
-          case refs(value, [key | path], base, acc) do
+          case refs(value, [key | path], inner, draft07, acc) do
             {:ok, acc} -> {:cont, {:ok, acc}}
             :error -> {:halt, :error}
           end
@@ -213,31 +237,42 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     end
   end
 
-  defp refs(list, path, base, acc) when is_list(list) do
+  defp refs(list, path, bases, draft07, acc) when is_list(list) do
     list
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, acc}, fn {value, index}, {:ok, acc} ->
-      case refs(value, [index | path], base, acc) do
+      case refs(value, [index | path], bases, draft07, acc) do
         {:ok, acc} -> {:cont, {:ok, acc}}
         :error -> {:halt, :error}
       end
     end)
   end
 
-  defp refs(_, _, _, acc), do: {:ok, acc}
+  defp refs(_, _, _, _, acc), do: {:ok, acc}
 
-  # RFC 6901 pointer inside a URI fragment: percent-decoding first, then
-  # `~1` -> `/` and `~0` -> `~`. Segments are kept as strings.
+  # Literal data with no key that the rewritten copy would change.
+  defp literal?(%{} = map),
+    do:
+      not Enum.any?(["$ref", "$id", "$schema" | @reserved], &is_map_key(map, &1)) and
+        Enum.all?(Map.values(map), &literal?/1)
+
+  defp literal?(list) when is_list(list), do: Enum.all?(list, &literal?/1)
+  defp literal?(_), do: true
+
+  # RFC 6901 pointer in its URI fragment form (section 6): percent-decode the
+  # fragment, split on `/`, then `~1` -> `/` and `~0` -> `~`. A `~` not
+  # followed by `0` or `1` is refused, and so is `#/` (the member named "",
+  # which JSV 0.28.1 reads as the root). JSV never parses these strings: it
+  # gets the canonical pointer of the resolved target (`canonical/3`).
   defp pointer(""), do: {:ok, []}
+  defp pointer("/"), do: :error
 
   defp pointer("/" <> rest) do
     decoded = URI.decode(rest)
+    segments = String.split(decoded, "/")
 
-    if String.valid?(decoded) do
-      {:ok,
-       decoded
-       |> String.split("/")
-       |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))}
+    if String.valid?(decoded) and not Enum.any?(segments, &Regex.match?(~r/~(?![01])/, &1)) do
+      {:ok, Enum.map(segments, &(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))}
     else
       :error
     end
@@ -246,6 +281,40 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   defp pointer(_), do: :error
+
+  # The copy for JSV: `$id` removed and each `$ref` replaced by the canonical
+  # root pointer of its resolved target. Each segment is `~`/`/`-escaped and
+  # then percent-encoded except unreserved characters, which JSV decodes back
+  # in its own order (split, `~1`, `~0`, percent) to the same segment.
+  defp canonical(%{} = map, path, targets) do
+    map
+    |> Map.delete("$id")
+    |> Map.new(fn
+      {"$ref", _} -> {"$ref", ref_to(Map.fetch!(targets, path))}
+      {key, value} when key in ["const", "enum"] -> {key, value}
+      {key, value} -> {key, canonical(value, [key | path], targets)}
+    end)
+  end
+
+  defp canonical(list, path, targets) when is_list(list) do
+    list |> Enum.with_index() |> Enum.map(fn {v, i} -> canonical(v, [i | path], targets) end)
+  end
+
+  defp canonical(value, _, _), do: value
+
+  defp ref_to(target) do
+    "#" <>
+      (target
+       |> Enum.reverse()
+       |> Enum.map_join(fn
+         index when is_integer(index) ->
+           "/" <> Integer.to_string(index)
+
+         segment ->
+           escaped = segment |> String.replace("~", "~0") |> String.replace("/", "~1")
+           "/" <> URI.encode(escaped, &URI.char_unreserved?/1)
+       end))
+  end
 
   # Map of referring schema path (reversed segments) => resolved target path.
   defp resolve_all(schema, refs) do

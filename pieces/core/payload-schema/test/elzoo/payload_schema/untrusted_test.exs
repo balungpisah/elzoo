@@ -203,6 +203,101 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:error, :schema_mismatch} = check(indexed, "1")
   end
 
+  test "the validator follows the target the scan resolved, for escaped pointers" do
+    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. JSV 0.28.1
+    # alone would percent-decode last and read `a%7E1b` as `a~1b`.
+    defs = %{"a/b" => %{"type" => "integer"}, "a~1b" => %{"type" => "string"}}
+
+    for {ref, good, bad} <- [
+          {"#/$defs/a%7E1b", 1, "s"},
+          {"#/$defs/a~1b", 1, "s"},
+          {"#/$defs/a~01b", "s", 1},
+          {"#/$defs/a%7E01b", "s", 1}
+        ] do
+      schema = %{"$defs" => defs, "allOf" => [%{"$ref" => ref}]}
+      assert :ok = check(schema, good), ref
+      assert {:error, :schema_mismatch} = check(schema, bad), ref
+    end
+
+    # A cycle through the RFC target is found, though JSV's own reading of the
+    # same string would have led to the acyclic `a~1b`.
+    cyclic = %{
+      "$defs" => %{
+        "a/b" => %{"allOf" => [%{"$ref" => "#/$defs/a%7E1b"}]},
+        "a~1b" => %{"type" => "string"}
+      },
+      "$ref" => "#/$defs/a%7E1b"
+    }
+
+    assert {:error, :invalid_schema} = build(cyclic)
+
+    # `#/` names the member "" in RFC 6901 but the root in JSV; a `~` that is
+    # not `~0` or `~1` is not an escape. Both are refused, even with a match.
+    assert {:error, :invalid_schema} = build(%{"" => %{"type" => "string"}, "$ref" => "#/"})
+
+    assert {:error, :invalid_schema} =
+             build(%{"$defs" => %{"a~2b" => %{"type" => "string"}}, "$ref" => "#/$defs/a~2b"})
+  end
+
+  test "draft-07: a $ref beside a nested $id resolves against the enclosing resource" do
+    d07 = "http://json-schema.org/draft-07/schema#"
+
+    scoped = %{
+      "$schema" => d07,
+      "$id" => "https://example.invalid/root",
+      "definitions" => %{"count" => %{"type" => "integer"}},
+      "type" => "object",
+      "properties" => %{
+        "p" => %{"$id" => "https://example.invalid/child", "$ref" => "#/definitions/count"}
+      }
+    }
+
+    assert :ok = check(scoped, %{"p" => 1})
+    assert {:error, :schema_mismatch} = check(scoped, %{"p" => "x"})
+
+    # In 2020-12 the sibling $id is the base, which has no `definitions/count`.
+    assert {:error, :invalid_schema} = build(Map.delete(scoped, "$schema"))
+
+    # A cycle that only the enclosing-resource reading finds: p -> root loop -> p.
+    # Reading p's $ref against p itself would reach the acyclic child `loop`.
+    cyclic = %{
+      "$schema" => d07,
+      "definitions" => %{"loop" => %{"$ref" => "#/properties/p"}},
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/child",
+          "$ref" => "#/definitions/loop",
+          "definitions" => %{"loop" => %{"type" => "string"}}
+        }
+      }
+    }
+
+    assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(cyclic) end)
+    assert ms < 500
+  end
+
+  test "a nested $schema and a $ref or $id inside const or enum data are refused" do
+    for schema <- [
+          %{
+            "properties" => %{"x" => %{"$schema" => "https://json-schema.org/draft/2019-09/schema"}}
+          },
+          %{
+            "properties" => %{
+              "x" => %{"$id" => "https://x.invalid/", "$schema" => "https://example.invalid/d"}
+            }
+          },
+          %{"const" => %{"$ref" => "#"}},
+          %{"enum" => [%{"a" => %{"$id" => "urn:x"}}]}
+        ] do
+      assert {:error, :invalid_schema} = build(schema), inspect(schema)
+    end
+
+    # Literal data without those keys is kept as it is.
+    schema = %{"const" => %{"a" => ["#", %{"b" => 1}]}}
+    assert :ok = check(schema, %{"a" => ["#", %{"b" => 1}]})
+    assert {:error, :schema_mismatch} = check(schema, %{"a" => []})
+  end
+
   test "absent, 2020-12 and draft-07 dialects build; others are refused" do
     for dialect <- [
           nil,
