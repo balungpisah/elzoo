@@ -32,7 +32,7 @@ defmodule Elzoo.RunHost do
     :lease_ttl_ms,
     :spec
   ]
-  @optional [:fencing_proof, :on_terminal, :on_lost, :allow_volatile, :name]
+  @optional [:fencing_proof, :on_terminal, :on_lost, :allow_volatile, :name, :start_timeout_ms]
   @stores [:unit_store, :run_store, :evidence_store, :intent_store, :activation_store]
   @unit_state %{version: 1, control: nil, slots: %{}, requests: %{}}
   @lost [:lease_lost, :fenced, :indeterminate, :unknown]
@@ -270,8 +270,17 @@ defmodule Elzoo.RunHost do
          true <- optional_fun?(c[:fencing_proof], 1),
          true <- on_terminal?(c[:on_terminal]) and optional_fun?(c[:on_lost], 2),
          true <- Map.get(c, :allow_volatile, false) in [true, false],
-         true <- is_atom(Map.get(c, :name)) do
-      defaults = %{fencing_proof: nil, on_terminal: nil, on_lost: nil, allow_volatile: false}
+         true <- is_atom(Map.get(c, :name)),
+         timeout = Map.get(c, :start_timeout_ms, 60_000),
+         true <- is_integer(timeout) and timeout in 1..86_400_000 do
+      defaults = %{
+        fencing_proof: nil,
+        on_terminal: nil,
+        on_lost: nil,
+        allow_volatile: false,
+        start_timeout_ms: 60_000
+      }
+
       {:ok, Map.merge(Map.put(defaults, :name, nil), c)}
     else
       _ -> :error
@@ -537,6 +546,24 @@ defmodule Elzoo.RunHost do
     {:noreply, if(run.busy, do: put_in(s.runs[run_ref], run), else: finish(s, run_ref, run))}
   end
 
+  # A start still running is ended by the reap like a failed start: its worker, every
+  # process of the Run and a callback running in the worker are stopped, the lease that
+  # the start claimed or inherited is released, tried every second until confirmed as
+  # for a failed start (the reap itself is answered {:error, :release_unconfirmed} when
+  # its release is not confirmed), and the start's caller gets {:error, :reaped}.
+  defp admit_reap(s, run_ref, %{phase: :starting} = run, from) do
+    run = %{
+      run
+      | waiters: run.waiters ++ [{:reap, from}],
+        release: release_key(run) != nil,
+        retry: true,
+        reap: true,
+        result: run.result || {:error, :reaped}
+    }
+
+    {:noreply, teardown(s, run_ref, run)}
+  end
+
   defp admit_reap(s, _run_ref, _run, _from), do: {:reply, {:error, :not_running}, s}
 
   # A Unit identity is in use while another Run of this host has it, or owes or holds the
@@ -613,9 +640,35 @@ defmodule Elzoo.RunHost do
   def handle_info({:started, run_ref, token}, s) do
     case s.runs[run_ref] do
       %{token: ^token, phase: :starting, admission: nil} = run ->
+        # Cancelled before the start's caller is answered (a synchronous cancel).
+        Process.cancel_timer(run.start_timer)
         s = %{s | receipts: Map.delete(s.receipts, run_ref)}
         s = put_in(s.runs[run_ref], %{run | phase: :live, admission: :open, waiters: []})
         {:noreply, Enum.reduce(run.waiters, s, &answer(&2, &1, :started))}
+
+      _ ->
+        {:noreply, s}
+    end
+  end
+
+  # The start deadline of a tenure (start_timeout_ms from its reservation): a start that
+  # has not reached the host as started by then fails like a failed start, through the
+  # same teardown (the worker and every process of the Run stopped, the lease that the
+  # start claimed or inherited released, tried every second until confirmed). A deadline
+  # of another tenure, or of one that went live, was lost or is being torn down, does
+  # nothing.
+  def handle_info({:start_deadline, run_ref, token}, s) do
+    case s.runs[run_ref] do
+      %{token: ^token, phase: :starting, admission: admission} = run
+      when admission != :lease_lost ->
+        run = %{
+          run
+          | result: run.result || {:error, :start_timeout},
+            release: release_key(run) != nil,
+            retry: true
+        }
+
+        {:noreply, teardown(s, run_ref, run)}
 
       _ ->
         {:noreply, s}
@@ -934,6 +987,8 @@ defmodule Elzoo.RunHost do
       released: nil
     }
 
+    deadline = Process.send_after(self(), {:start_deadline, run_ref, token}, s.c.start_timeout_ms)
+    run = Map.put(run, :start_timer, deadline)
     s = put_in(s.workers[worker], {run_ref, token})
     s = %{s | lost: Map.delete(s.lost, run_ref)}
     put_in(s.runs[run_ref], run)
@@ -1445,6 +1500,7 @@ defmodule Elzoo.RunHost do
   # renewal's reading) are cancelled: nothing of the lease is due any more.
   defp teardown(s, run_ref, run) do
     token = run.token
+    Process.cancel_timer(run.start_timer)
     for {_, {:expiry, ^run_ref, ^token, r}} <- s.jobs, do: Process.exit(r.pid, :kill)
 
     with %{timers: timers, chase: chase} <- run.lease do
@@ -1551,8 +1607,9 @@ defmodule Elzoo.RunHost do
   # A release that is not confirmed keeps the reservation, and with it the
   # responsibility for the lease: each waiting reap gets {:error, :release_unconfirmed}
   # and a failed start's caller its start error. A start or wake of the Run already
-  # waiting takes the key over (handover/3); otherwise a failed start's release is tried
-  # again every second, whoever joined its wait, and a reaped Run's by a later reap.
+  # waiting takes the key over (handover/3); otherwise a failed start's release, and a
+  # reaped start's, is tried again every second, whoever joined its wait, and a reaped
+  # live Run's by a later reap.
   defp unreleased(s, run_ref, run) do
     {reaps, waiters} = Enum.split_with(run.waiters, &match?({:reap, _}, &1))
     s = Enum.reduce(reaps, s, &answer(&2, &1, {:error, :release_unconfirmed}))
