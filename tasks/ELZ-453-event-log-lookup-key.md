@@ -56,7 +56,9 @@ does not replay a stream whose fold state it does not need.
    Store and validates the row (`validate_row/3`, same stream, same key).
    Returns `{:ok, row}`, `{:ok, :absent}`, `{:error, {:damaged, reason}}` for a
    row that fails validation, `{:error, :lookup_unsupported}` when the Store
-   module does not export `lookup/3`, or the Store's `{:error, reason}`.
+   module does not export `lookup/3`, `{:error, :invalid_lookup_key}` for an
+   invalid key or stream (before any Store call), or the Store's
+   `{:error, reason}`.
 4. **Memory provider.** Holds an index `{stream, key} -> sequence`, maintained
    by `append` and `retain`, so `lookup` and the duplicate check are map
    lookups. `read` and `read_at` return the stored record with its

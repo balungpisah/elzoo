@@ -13492,7 +13492,7 @@
       ],
       "issue": 1131,
       "url": "https://github.com/balungpisah/elzoo/issues/1131",
-      "issue_body_sha256": "0ea0d246a424e1c59ba267af5054119fa869489319c4c9d4032132db79a9d7bf"
+      "issue_body_sha256": "dc7941f85f543759c1918acd8e401bf434c6fcae3ced82cf46b24c16eccfab9a"
     },
     {
       "id": "ELZ-454",
@@ -14448,7 +14448,7 @@
       ],
       "issue": 1166,
       "url": "https://github.com/balungpisah/elzoo/issues/1166",
-      "issue_body_sha256": "b4ac5e2f9d7ff7f04662b9f11be84df28f37b9f2abbec4a03eca99515642aa03"
+      "issue_body_sha256": "7a543d43ab8d03c9e0e07a6e6286b7976f4c5511e459247613355ff2769c8bff"
     },
     {
       "id": "ELZ-488",
@@ -14477,7 +14477,7 @@
       ],
       "issue": 1167,
       "url": "https://github.com/balungpisah/elzoo/issues/1167",
-      "issue_body_sha256": "c7f986ac794166d343b5f5d0ffa673a0ae6973b3f23bbfce490f103000626efa"
+      "issue_body_sha256": "ab31a2170bbb62f3bda6988bf32282042396c69f232c616663ba1d886478df01"
     },
     {
       "id": "ELZ-489",
@@ -14560,7 +14560,7 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "f61d59d1c3263697d0206ab404ac92abdd7cd7990ec6c4421905e8359b645546"
+      "issue_body_sha256": "0451abab95f3cef4d9fe67cec649f24376ba492512f9dd2157395aa8d2ae8479"
     },
     {
       "id": "ELZ-492",
@@ -14701,7 +14701,34 @@
       ],
       "issue": 1176,
       "url": "https://github.com/balungpisah/elzoo/issues/1176",
-      "issue_body_sha256": "1905c2bcca20fb5b37a7877335f1f0161d78fe2c09f519fc4dd37058cbd4648f"
+      "issue_body_sha256": "f6ac0940f8cd0c72b04face04accaa7aa5000fb9fdf3238095cbf365218358cb"
+    },
+    {
+      "id": "ELZ-497",
+      "title": "ELZ-497 \u2014 integration/object-store: a `gcs` dialect for Google Cloud Storage's XML API with HMAC keys",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-497-object-store-gcs-dialect.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/object-store",
+          "role": "Optional dialect :gcs: MD5-verified put with the SHA-256 as object metadata, delete of a missing key committed, local refusals for streamed put, if_absent and presigned PUT; :s3 unchanged (non-breaking)."
+        }
+      ],
+      "acceptance": "Stub harness reads requests and answers sequences; Config edges; GCS rows against the stub; reconcile_put rows; :s3 unchanged; secrets free; two negative controls; monitored run against a real bucket outside CI; Piece gate; full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1213,
+      "url": "https://github.com/balungpisah/elzoo/issues/1213",
+      "issue_body_sha256": "8109e2e9be683f058ff627c880e3a899c52f823eb04926db3a9820c4790bab5e"
     }
   ],
   "entries": [
