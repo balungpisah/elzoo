@@ -14180,7 +14180,9 @@
       "kind": "published",
       "release": "V2",
       "stage": "later",
-      "dependencies": [],
+      "dependencies": [
+        "ELZ-536"
+      ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
       "paths": [
@@ -14199,7 +14201,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "89588095f2e33d7310a07843753d8c2e63816f11908c309ca3266fe71f2a89f7"
+      "issue_body_sha256": "596f4ab15a19f95ca3f9d4d084acf87f32c90d9fc175d69a540d72ff20e48438"
     },
     {
       "id": "ELZ-479",
@@ -15718,7 +15720,7 @@
       ],
       "issue": 1268,
       "url": "https://github.com/balungpisah/elzoo/issues/1268",
-      "issue_body_sha256": "40e8a9ad1f5608943ef6cf3a2947852917334987251d45464fe18114ed9e45f5"
+      "issue_body_sha256": "eed8c5113c8669d4e0e46150c9bc718660d6ea7beb54cdb3943d965f22944dec"
     },
     {
       "id": "ELZ-532",
@@ -15751,7 +15753,7 @@
       ],
       "issue": 1269,
       "url": "https://github.com/balungpisah/elzoo/issues/1269",
-      "issue_body_sha256": "e3415c266cb944f496118ba9d193dba7057c1596324107f63245da6f5f8562f1"
+      "issue_body_sha256": "a0695970d9bdabfdb5c34b5cfe3839d12c5f6f82ac02e53acdf8ae0b939958e0"
     },
     {
       "id": "ELZ-533",
@@ -15785,7 +15787,7 @@
       ],
       "issue": 1270,
       "url": "https://github.com/balungpisah/elzoo/issues/1270",
-      "issue_body_sha256": "edb1e5d0e7d70b7e7e34859d4f213532c62cbb9510b738e190d6022c457a28d1"
+      "issue_body_sha256": "5a532d834967766f7166c2b6b025168ee26f6888001197839cfdb72a4e2197cf"
     },
     {
       "id": "ELZ-534",
@@ -15820,7 +15822,7 @@
       ],
       "issue": 1271,
       "url": "https://github.com/balungpisah/elzoo/issues/1271",
-      "issue_body_sha256": "70fa6b4807f607ac17a9559ffd16189db5edb66b817cab2402611ccb1de9ae01"
+      "issue_body_sha256": "aa6577637a29a46c8c6ba6318c2179951b86e03412b02ea46aa7533fb27a4974"
     },
     {
       "id": "ELZ-535",
@@ -15877,7 +15879,7 @@
       ],
       "issue": 1273,
       "url": "https://github.com/balungpisah/elzoo/issues/1273",
-      "issue_body_sha256": "bf0af357deddf21b201cadc2053a9f4895052ae8ada9108134f608cb3e2458d7"
+      "issue_body_sha256": "8c3ab597ad06e51416a4cf9c82f3e208f48134a5d3ca892f5395775502e81abb"
     }
   ],
   "entries": [

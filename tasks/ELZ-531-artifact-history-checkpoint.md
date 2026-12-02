@@ -17,7 +17,7 @@ the first of four tasks that build the artifact history index completely:
 4. `ELZ-534`: a recorded confirmed cleanup, so
    that `reap` and `delete_all` act only on pending and due versions.
 
-No stored format follows this task. The fourth task only starts writing
+No stored format follows this task. ELZ-534 only starts writing
 the row kind `artifact_absent` that item 1 defines, whose state the chunk
 field `x` and the entry aggregates of item 1 already carry.
 
@@ -29,7 +29,7 @@ entry. ELZ-487, ELZ-491, ELZ-520 (the M7 cost declaration) and ELZ-528 (the
 artifact test-helper failure message) change the same files of this Piece
 and merge first. ELZ-520 pins the per-page Store counts of `list` and states
 the cost in words. This task replaces its cost sentences and adds the
-seeded case to its test (item 9). Tasks 2 and 3 replace them again for
+seeded case to its test (item 9). ELZ-532 and ELZ-533 replace them again for
 their own paths.
 
 ## Outcome and scope
@@ -159,7 +159,7 @@ dependency of `state/artifact`.
      - **Pending.** A version is *pending* when it is `:deleted` and its `x`
        is null.
 
-     Task 1 adds the kind to `Record.kinds/0`, so `new/1` requires it in the
+     ELZ-531 adds the kind to `Record.kinds/0`, so `new/1` requires it in the
      fold from this task on (the existing check, `artifact.ex:126`). No
      operation of this task writes it. A fold sets the version's `x` to the
      row's `at`. The chunk check of step 2.4 then reads: `x` is null, or the
@@ -435,7 +435,7 @@ dependency of `state/artifact`.
        rules.
      - `list` does the same at the index revision it read. So the index
        tail stays bounded whether or not anyone calls `list`. In this task
-       the index writer loads the whole index view first; the third task
+       the index writer loads the whole index view first; ELZ-533
        makes that load selective.
      - Each index write writes the membership tree (full, or path-copied
        from the membership root at the loaded R), then the membership root,

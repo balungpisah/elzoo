@@ -1,6 +1,6 @@
 # ELZ-478 — integration/ai-embedding: bound each provider call by a total deadline
 
-- Dependencies: none
+- Dependencies: ELZ-536
 
 ## Outcome and scope
 

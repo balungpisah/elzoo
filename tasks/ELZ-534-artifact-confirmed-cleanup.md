@@ -24,7 +24,7 @@ one differs, stop and ask.
   be retried, and a `:deleted` or `:absent` outcome is not kept.
 - **The full scan.** `reap/3` finds its due versions by checking every
   version (`due?/3`). `delete_all/3` finds every version that is not
-  `:deleted`, and computes `unsettled` over every version. After task 2,
+  `:deleted`, and computes `unsettled` over every version. After ELZ-532,
   these are the only operations besides `versions/3` and `compact` that
   still load the whole tree.
 - **ELZ-487's late-upload Need.** `staging_ttl_ms` exceeds the longest time
@@ -37,7 +37,7 @@ one differs, stop and ask.
   allocated as `max_version + 1`, and `:deleted` is terminal, so a deleted
   version's key is never staged again. `sweep_unrecorded/4` deletes listed
   keys that no record names.
-- **Task 1's tree** gives each version in a chunk the field `x`
+- **ELZ-531's tree** gives each version in a chunk the field `x`
   (`absent_at`, null so far). Each entry carries `pending_cleanup`,
   `live_count`, `min_staging_at` and `min_expiry` over its subtree, and the
   checks recompute and compare them.
@@ -96,8 +96,8 @@ one differs, stop and ask.
      `:deleted` and no recorded object key left in the object store" keeps
      its meaning. A confirmed version's key was observed absent after its
      late-upload window, so under the Need it stays absent.
-4. **Selective `reap` and `delete_all` through task 1's aggregates.** Both
-   load selectively (task 2's root, paths and tail) and descend only into
+4. **Selective `reap` and `delete_all` through ELZ-531's aggregates.** Both
+   load selectively (ELZ-532's root, paths and tail) and descend only into
    the entries they need.
    - **`reap/3`** descends into entries where:
      - `min_expiry <= now`;
@@ -109,7 +109,7 @@ one differs, stop and ask.
      versions it reads: a version can be unsettled only while pending.
    - **Tail-touched subtrees.** An entry whose subtree holds a chunk that
      the tail touched was read on the way to it. Its aggregates are
-     recomputed from its children after the fold, as task 2 does for
+     recomputed from its children after the fold, as ELZ-532 does for
      `highest_committed`. An untouched subtree's stored aggregates are
      exact.
    - **The writer.** The path-copy writer updates `x` and the aggregates of
@@ -142,20 +142,19 @@ one differs, stop and ask.
      metadata `confirmed: boolean`.
 6. **Migration.**
    - **Streams with deleted versions and no `artifact_absent` rows** read as
-     having every deleted version pending. That matches task 1's trees,
+     having every deleted version pending. That matches ELZ-531's trees,
      where `x` is null and `pending_cleanup` counts every deleted version.
      So no tree is rewritten.
    - **The first `reap` or `delete_all` after this task** deletes each
      pending version once, which is what every call costs today, and records
      those observed absent past their window. From then on, only pending
      versions are retried.
-   - **The fold** already includes the kind since the first task, so no
+   - **The fold** already includes the kind since ELZ-531, so no
      fold change follows.
 7. **`## Changes` entry.**
    - **What breaks:**
      - the result changes of item 5;
-     - operations now write `artifact_absent` rows (the kind is the first
-       task's).
+     - operations now write `artifact_absent` rows (the kind is ELZ-531's).
    - **How to move:**
      - read `confirmed` and `complete` rather than expecting every deleted
        version in `cleanup`;
@@ -184,8 +183,7 @@ shared-path change. New external dependencies: none.
 
 ## Acceptance
 
-The tests use the Memory Store with FakeS3 unless marked. Count with task
-1's Store wrapper and FakeS3's request log (`H.fake_requests/1`). Every
+The tests use the Memory Store with FakeS3 unless marked. Count with ELZ-531's Store wrapper and FakeS3's request log (`H.fake_requests/1`). Every
 count line is a finite scenario. In the PR body, write "listed scenarios
 pass".
 
@@ -202,7 +200,7 @@ pass".
      The counts of A and B differ only by the depth term.
    - **`delete_all/3`** makes 10 deletes (5 live, 2 due and 3 pending) for
      both, with the same depth-only difference.
-   - **On the base** (task 3 merged, without this task), record 505 and 510
+   - **On the base** (ELZ-533 merged, without this task), record 505 and 510
      deletes for B.
    - Marked (PostgreSQL) with MinIO.
 2. **Confirmation rule.**
@@ -259,7 +257,7 @@ pass".
       to case 2.
 9. The README, `piece.json` (`contract`, `limits`, `grounding`, Telemetry)
     and the example are updated and consistent. The cost sentences that
-    tasks 1 and 2 left "until `ELZ-534`
+    ELZ-531 and ELZ-532 left "until `ELZ-534`
     merges" are replaced with the cost of item 4. The dependent ready Pieces
     and per-ID consumers pass.
 10. Run `mix test pieces/state/artifact/test`,
@@ -280,15 +278,15 @@ pass".
   records.
 - **`compact/3`** writes and reads a whole tree, because `retain` deletes
   every checkpoint below `through`, so the anchor must be whole at R.
-- **Tree depth**, `ceil(log_F(chunks))`, for the reason in task 2's Limits:
+- **Tree depth**, `ceil(log_F(chunks))`, for the reason in ELZ-532's Limits:
   the Store reads a child as of R only through its exact sequence, which a
   parent of bounded size records.
 - **The capacity ceiling** of one full write: 8,388,607 children per family
-  per sequence (task 1, item 10). It is not a growing cost.
+  per sequence (ELZ-531, item 10). It is not a growing cost.
 - **One-time costs:**
   - the first `reap` or `delete_all` after this task retries each pending
     version once (item 6);
-  - task 1's first checkpoint of a pre-existing stream reads its rows once,
+  - ELZ-531's first checkpoint of a pre-existing stream reads its rows once,
     because they are the only copy of the history.
 - **Correctness rests on the late-upload Need** of ELZ-487 (`staging_ttl_ms`
   bounds a late PUT). A broken Need is detected and repaired by

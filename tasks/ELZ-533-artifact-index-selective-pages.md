@@ -24,7 +24,7 @@ one differs, stop and ask.
 - The index stream `artifact-index/<tenant>` holds one `artifact_index` row
   per `stage` call. Its view is the deduplicated id list in first-seen
   order, by position.
-- After the first task, the index view is stored as a position tree (kind
+- After ELZ-531, the index view is stored as a position tree (kind
   `2`): the root at R under `checkpoint_version()` or `anchor_version()`,
   with the id count in its header, chunks of at most
   `checkpoint_chunk_records` ids by position, and path-copy writes at the
@@ -33,9 +33,9 @@ one differs, stop and ask.
   key), keyed by the u64 prefix of SHA-256 of the id. Both `stage` (after
   its index append) and `list` write both trees, the membership root before
   the position root.
-- After the first task, `list/4` and the index writer load the whole index
+- After ELZ-531, `list/4` and the index writer load the whole index
   view (every node and chunk), fold the index rows after R, and
-  deduplicate them against the whole id set. The first task's Limits name
+  deduplicate them against the whole id set. ELZ-531's Limits name
   this task as the one that removes that cost.
 - `list(art, caller, limit, cursor)` takes the positions `o+1..o+l` of the
   deduplicated list (o = `cursor` or 0, l = `limit` ≤ 100) and returns
@@ -67,15 +67,15 @@ one differs, stop and ask.
    each chunk hashing into its range. To check whether id x is in the seeded
    set, descend from the membership root by key: depth nodes and one chunk.
 3. **The page read, end to end.**
-   1. Store `head` and both index root keys, as the first task's step 2.2
-      does, then the first task's root check.
+   1. Store `head` and both index root keys, as ELZ-531's step 2.2
+      does, then ELZ-531's root check.
    2. **If o + l < N:** when R > `low_water`, read row R alone (one `:read`
       of limit 1) and check its digest against the root's witness. Then
       descend to the position chunks covering o+1..o+l and return them, with
       `next_cursor = o + l`.
    3. **Otherwise:**
       - read the index rows after R (at most `checkpoint_rows` plus the rows
-        written while index writes failed, with the first task's restart
+        written while index writes failed, with ELZ-531's restart
         rule);
       - read the membership root at R and, for each distinct tail id, look
         it up;
@@ -84,15 +84,15 @@ one differs, stop and ask.
       - read the position chunks for any part of the page at or below N,
         take the rest from the new tail ids, and set `next_cursor` against
         the total.
-   4. Each listed id is then loaded by the selective load of task 2.
+   4. Each listed id is then loaded by the selective load of ELZ-532.
    5. **Fallback.** A position root with no usable membership root at R (a
       damaged membership root, node or chunk that the page reads) makes the
-      page use the first task's full index load. The next index write that
+      page use ELZ-531's full index load. The next index write that
       meets the damage writes a membership tree, path-copied from a full
-      load. Other fallbacks and restarts are the first task's.
+      load. Other fallbacks and restarts are ELZ-531's.
 4. **The index writers, made selective.** `stage` (after its index append)
    and `list` write the index checkpoint at the constant threshold, as in
-   the first task. They now load selectively:
+   ELZ-531. They now load selectively:
    - the position root, the right edge path of the position tree, the tail,
      and the membership root and lookups for the tail ids.
 
@@ -105,9 +105,8 @@ one differs, stop and ask.
 
    Every other entry of both trees is copied with its `child_sequence` and
    digest. A write stores at most (tail ids + 1) chunks per tree, at most
-   twice that after splits, plus depth nodes per chunk written: the first
-   task's storage factor per row.
-   - `compact_index/2` writes both trees in full at R, as in the first task.
+   twice that after splits, plus depth nodes per chunk written: ELZ-531's storage factor per row.
+   - `compact_index/2` writes both trees in full at R, as in ELZ-531.
    - `list` writes only on a page that read the tail (o + l ≥ N). `stage`
      covers the rest.
 5. **Unchanged.** The position tree format, the artifact trees, `list`
@@ -115,7 +114,7 @@ one differs, stop and ask.
    other operation.
 6. **Contract and cost text.**
    - **ELZ-520's cost sentences.** In `piece.json` and the README, replace
-     ELZ-520's `list` page cost sentence (as the first task left it, "until
+     ELZ-520's `list` page cost sentence (as ELZ-531 left it, "until
      `ELZ-533` merges") with:
      > A `list` page inside the seeded index reads the index root, depth − 1
      > nodes per path, and at most `ceil(limit / c) + 1` position chunks.
@@ -126,9 +125,9 @@ one differs, stop and ask.
      > cost grows with the size of the tenant's index, except the depth,
      > `ceil(log_F(chunks))`.
    - **ELZ-520's test.** Replace its index counts with the counts of
-     acceptance 1. The first task added the seeded case, and task 2
+     acceptance 1. ELZ-531 added the seeded case, and ELZ-532
      replaced the per-entry counts.
-   - **The damage rule,** stated for the index as task 2 states it for
+   - **The damage rule,** stated for the index as ELZ-532 states it for
      artifacts:
      - a page validates the root, the nodes and chunks it reads, and the
        tail rows it reads;
@@ -156,8 +155,7 @@ dependencies: none.
 
 ## Acceptance
 
-The tests use the Memory Store with FakeS3 unless marked. Count with the
-first task's Store wrapper. Every count line is a finite scenario test. In
+The tests use the Memory Store with FakeS3 unless marked. Count with ELZ-531's Store wrapper. Every count line is a finite scenario test. In
 the PR body, write "listed scenarios pass".
 
 1. **Page cost does not grow with the index.**
@@ -184,7 +182,7 @@ the PR body, write "listed scenarios pass".
    - **Maximum tail.** Rerun page (iii) with a tail of `checkpoint_rows − 1`
      distinct ids for both N. The only difference allowed is again the
      depth term.
-   - Record the first task's counts (the whole index view decoded, so 100
+   - Record ELZ-531's counts (the whole index view decoded, so 100
      against 5,000).
    - Marked (PostgreSQL), for pages (i) and (iii).
 2. **Answers unchanged.** Every page of both tenants, walked with
@@ -198,10 +196,10 @@ the PR body, write "listed scenarios pass".
    - `stage` with no `list` call writes both trees at the threshold.
    - Its load reads no position chunk other than the right edge, and only
      the membership paths of the tail ids (count them).
-   - The storage bound of the first task's case 3 holds for both trees.
+   - The storage bound of ELZ-531's case 3 holds for both trees.
 4. **Fallback and the witness.**
    - **Witness.** A page inside the seeded range whose root's witness row R
-     was replaced by a valid foreign row (as in the first task's case 4)
+     was replaced by a valid foreign row (as in ELZ-531's case 4)
      does not seed from that root. It falls back and gives the base answer.
    - A damaged membership root, node or chunk that a page reads makes it
      fall back. Damage in an unread one is carried forward, as declared,

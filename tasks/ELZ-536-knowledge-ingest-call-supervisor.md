@@ -21,12 +21,9 @@ returns, so a send never outlives its step"). Today that holds because the
 embedding provider call runs inside the send task, which is a child of the
 step's `Task.Supervisor`.
 
-ELZ-478 will run the call in a process of its own, under a guard. By default
-that guard takes no slot of any supervisor, and the call then ends only after
-the send task, without the step's stop waiting for it. ELZ-478 keeps the
-Contract only for a send whose Config names the step's supervisor as
-`call_supervisor`. This task names it, so that the Contract holds by
-construction both before and after ELZ-478.
+ELZ-478 (#1184, open) moves the call into a process of its own. Naming the
+step's supervisor as `call_supervisor` lets that change keep this Contract;
+how ELZ-478 honours the option is that task's to state.
 
 Facts checked on `main` at `78c2cc67`. Confirm each when you start, after
 ELZ-535 and ELZ-499 have merged. If one differs, stop and ask.
@@ -120,8 +117,8 @@ New external dependencies: none.
      holds (`:hang`). The test calls `Supervisor.stop(sup)` from another
      process while the call is live.
    - When the stop returns, every pid in `Script.pids(env.script)` is dead.
-   - This holds on this commit, because the call runs in the send task. It
-     also holds after ELZ-478, because the option is honoured.
+   - This holds on this commit, because the call runs in the send task.
+     ELZ-478 is to keep it.
 4. **No regression.**
    - The existing knowledge-ingest tests pass unchanged, including "3 a
      send still running when the step's deadline kills the work is killed

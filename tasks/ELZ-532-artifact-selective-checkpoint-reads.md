@@ -49,17 +49,16 @@ one differs, stop and ask.
 
 1. **Selective load.** A new internal `load/4` takes what the operation
    needs: `:max_version`, `{:version, v}`, `:head`, or a combination.
-   1. **Root.** Read the Store `head` and both root keys as the first task's
-      step 2.2 does, then check the root as the first task does:
+   1. **Root.** Read the Store `head` and both root keys as ELZ-531's
+      step 2.2 does, then check the root as ELZ-531 does:
       `valid?/1`, same stream, fold version, `low_water <= R <= revision`,
       exact cursor, single witness, strict decode of its at most F entries.
       The Store hashes only the root and the nodes this load reads: depth ×
       at most F × 70 bytes, not the whole tree.
    2. **Tail.** Read the tail from R (from R+1 when R == `low_water`), with
-      the witness check and the restart of the first task (step 2.8). The
+      the witness check and the restart of ELZ-531 (step 2.8). The
       tail is at most `checkpoint_rows` rows plus the rows of operations
-      that appended while their own checkpoint write failed. The first
-      task's event reports such failures.
+      that appended while their own checkpoint write failed. ELZ-531's event reports such failures.
       - Collect the versions that the tail rows name.
       - Versions above `max_version` are new since R. They seed from their
         rows and must be contiguous from `max_version + 1`.
@@ -68,7 +67,7 @@ one differs, stop and ask.
       the immutable-field and transition checks need that version's record
       at R. Each descent reads one node per level and then the chunk. Paths
       share nodes, and each node is read once. Every node and chunk read
-      gets the first task's check (step 2.4): `valid?/1`, the parent's
+      gets ELZ-531's check (step 2.4): `valid?/1`, the parent's
       digest, a strict decode, the range partition, `highest_committed`
       equal to its children's maximum, and the root's witness digest on a
       child at R.
@@ -94,7 +93,7 @@ one differs, stop and ask.
       beyond the paths already read for the tail. The README says so.
    6. **`max_version`** is the root's value, or the highest new version from
       the tail.
-   7. **Fallback.** The fallback is the first task's (step 2.6). A tree
+   7. **Fallback.** The fallback is ELZ-531's (step 2.6). A tree
       whose referenced node or chunk is absent, while `low_water` is above
       its `child_sequence`, is unusable after one restart. The read then
       falls back to the anchor at `low_water` and does not fail closed.
@@ -112,7 +111,7 @@ one differs, stop and ask.
      and the head descent of step 1.5 when it needs the head and the tail
      deleted it.
    - **Still the whole tree:** `versions/3`, `reap/3`, `delete_all/3`,
-     `compact/3` and `compact_index/2` keep the first task's full load. Say
+     `compact/3` and `compact_index/2` keep ELZ-531's full load. Say
      so in the README. `reap/3` and `delete_all/3` become selective in
      `ELZ-534`.
    - **`sweep_unrecorded/4`** handles one listed page of object keys. Some
@@ -125,7 +124,7 @@ one differs, stop and ask.
      cost is bounded by the page size and the depth.
    - **Unchanged:** the index load. `list`'s id set and the index writer
      belong to `ELZ-533`.
-3. **The writer from a selective load.** The first task's incremental
+3. **The writer from a selective load.** ELZ-531's incremental
    path-copy writer runs unchanged, from what a selective load holds:
    - it writes the chunks it read whose records changed, and the new chunks
      for new versions;
@@ -140,7 +139,7 @@ one differs, stop and ask.
 
    The threshold stays `checkpoint_rows`, a constant. A write stores at most
    (`checkpoint_rows` + its own rows + 1) chunks, at most twice that after
-   splits, and depth nodes per chunk written. That is the first task's
+   splits, and depth nodes per chunk written. That is ELZ-531's
    storage factor. The writer never names a child below the `low_water` of
    the head it loaded under. If a compaction runs between the load and the
    write, readers handle the result as step 1.7 says.
@@ -156,10 +155,10 @@ one differs, stop and ask.
      full-view operation meets it (and falls back) or `compact/3` rewrites
      every chunk.
    - **The full-view operations** (item 2) still read every node and chunk,
-     detect such damage, and fall back as the first task says.
+     detect such damage, and fall back as ELZ-531 says.
    - **Where it is written:** `piece.json` `contract` and the damage
      paragraph of the README.
-   - **The cost text.** Replace the first task's per-operation cost
+   - **The cost text.** Replace ELZ-531's per-operation cost
      sentence (the one that holds "until
      `ELZ-532` merges") with:
      > A selective operation reads the root, depth − 1 nodes per path it
@@ -184,7 +183,7 @@ one differs, stop and ask.
        damage forward;
      - how to move: nothing; set `checkpoint_rows: :never` to keep the
        full-history rule, as before.
-   - **No migration:** trees written by the first task are read as they
+   - **No migration:** trees written by ELZ-531 are read as they
      are.
 
 Files changed in `state/artifact`: `lib/elzoo/artifact.ex`,
@@ -201,8 +200,7 @@ dependencies: none.
 
 ## Acceptance
 
-The tests use the Memory Store with FakeS3 unless marked. Count with the
-first task's Store wrapper or with `:erlang.trace_pattern` call counts. Every
+The tests use the Memory Store with FakeS3 unless marked. Count with ELZ-531's Store wrapper or with `:erlang.trace_pattern` call counts. Every
 count line is a finite scenario test, not a proof. In the PR body, write
 "listed scenarios pass" (`AGENTS.md` section 5).
 
@@ -239,10 +237,10 @@ count line is a finite scenario test, not a proof. In the PR body, write
      `checkpoint_rows − 1` rows, spread over distinct chunks, for both V.
      The tail term is the same for both, and the only difference is again
      the depth term.
-   - Record the first task's counts for the same scenario (every record and
+   - Record ELZ-531's counts for the same scenario (every record and
      node decoded, so 40 against 800).
    - Marked (PostgreSQL), for `head/4` and `get/4`.
-2. **Answers unchanged.** The first task's case 2, run with
+2. **Answers unchanged.** ELZ-531's case 2, run with
    `checkpoint_fanout: 4`, `checkpoint_chunk_records: 8` and
    `checkpoint_rows: 16`, gives the same answers as the unseeded copy for
    every operation. It must also hold in these cases:
@@ -255,7 +253,7 @@ count line is a finite scenario test, not a proof. In the PR body, write
      committed version of the next subtree to its left. The head is found
      in the subtree after that, and the reads beyond the tail paths are at
      most depth nodes and one chunk.
-   - **`sweep_unrecorded/4`.** It deletes the same keys as the first task's
+   - **`sweep_unrecorded/4`.** It deletes the same keys as ELZ-531's
      full-view sweep, for a page that mixes recorded keys, keys of deleted
      versions, unparseable keys and keys of versions above `max_version`.
    - The tail touches versions in three different chunks under different
@@ -266,7 +264,7 @@ count line is a finite scenario test, not a proof. In the PR body, write
      does not read is removed or altered. That operation answers as on an
      intact stream: the declared rule.
      - `versions/3` falls back (unpruned), or fails closed (pruned, with no
-       usable anchor), as the first task says.
+       usable anchor), as ELZ-531 says.
      - An incremental write after it still names the damaged child (the
        declared carry-forward), until `compact/3` rewrites it. Check both.
    - **Read node or chunk altered:** the tree is unusable, and the read
@@ -362,4 +360,4 @@ count line is a finite scenario test, not a proof. In the PR body, write
   checkpoint writes kept failing. Failures are reported by the
   `[:elzoo, :artifact, :checkpoint]` event with `outcome: :failed`. With a
   working Store, the tail does not grow.
-- **The index** is the third task's.
+- **The index** is ELZ-533's.
