@@ -71,7 +71,9 @@ agrees`) checks it against JSV on generated schemas.
 `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
 below hits its work, heap or backstop budget. Both `build/2` and
 `check/3` of this module take one option, `backstop_ms` (default 30,000, at
-least 1,000 and at most 600,000); any other value raises `ArgumentError`. `checked` is opaque and caller-owned, as for
+least 1,000 and at most 600,000); any other option, and any other value, raises
+`ArgumentError`. There is no other option, so nothing else (no test hook) is
+reachable through them. `checked` is opaque and caller-owned, as for
 `build/2`. Before JSV sees the schema, `build/1` refuses:
 
 - anything that is not a non-struct map whose keys are UTF-8 strings and whose
@@ -197,7 +199,10 @@ bounded by the work it does, not by how busy the node is:
   linked to itself, so no worker ever runs without a guard. The worker
   delivers its answer as its exit reason, so the guard can forward it only
   after the worker has ended. If the caller dies at any point, the guard kills
-  the worker and ends. The caller returns only after the guard's DOWN, so when
+  the worker and ends. If anything raises in the caller after the guard has
+  started, the caller tells the guard to stop (the guard kills the worker and
+  waits for its exit) and waits for the guard before the raise goes on. The
+  caller returns only after the guard's DOWN, so when
   `build/2` or `check/3` returns, the worker and the guard have both ended, on
   every path (answer, work bound seen by the caller or by the worker itself,
   backstop, heap, crash), and no message or monitor is left.

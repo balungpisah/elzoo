@@ -749,7 +749,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         _ -> :ok
       end
 
-      assert :overrun = traced(fn -> Untrusted.run(burn.(max + 1_000_000), on_step: hold) end)
+      assert :overrun =
+               traced(fn -> Untrusted.run(burn.(max + 1_000_000), [], %{caller: hold}) end)
 
       # Overrun: the wall-clock backstop.
       assert :overrun =
@@ -762,6 +763,72 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       # The worker crashes before it answers.
       assert :overrun = traced(fn -> Untrusted.run(fn -> exit(:boom) end) end)
     end)
+  end
+
+  # Holds the guard at :before_exit (after its worker ended and any answer was
+  # forwarded) and checks that run/2 has not returned while the guard is alive;
+  # then releases it and checks that run/2 returns.
+  defp held_guard(fun) do
+    test = self()
+
+    hold = fn :before_exit ->
+      send(test, {:held, self()})
+      receive do: (:release -> :ok)
+    end
+
+    caller =
+      spawn(fn -> send(test, {:returned, Untrusted.run(fun, [], %{guard: hold})}) end)
+
+    assert_receive {:held, guard}, 30_000
+    refute_receive {:returned, _}, 1_000
+    assert Process.alive?(guard)
+    send(guard, :release)
+    assert_receive {:returned, result}, 5_000
+    refute Process.alive?(guard)
+    ref = Process.monitor(caller)
+    assert_receive {:DOWN, ^ref, :process, ^caller, _}
+    result
+  end
+
+  test "run/2 does not return while its guard is alive, on the answer and on the overrun path" do
+    %{max_reductions: max} = Untrusted.limits()
+
+    burn = fn ->
+      Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+      |> Enum.find(fn {:reductions, n} -> n > max * 2 end)
+    end
+
+    assert {:ok, 3} = held_guard(fn -> 1 + 2 end)
+    assert :overrun = held_guard(burn)
+    assert :overrun = held_guard(fn -> exit(:boom) end)
+  end
+
+  test "options other than backstop_ms are refused, so no test hook is reachable through them" do
+    {:ok, checked} = Untrusted.build(%{"type" => "object"})
+
+    for opts <- [[on_step: fn _ -> :ok end], [hooks: %{}], [backstop_ms: 1_000, extra: 1], [:bad]] do
+      assert_raise ArgumentError, fn -> Untrusted.build(%{"type" => "object"}, opts) end
+      assert_raise ArgumentError, fn -> Untrusted.check(checked, %{}, opts) end
+      assert_raise ArgumentError, fn -> Untrusted.run(fn -> :ok end, opts) end
+    end
+  end
+
+  test "a raise in the caller after the guard started leaves no worker, guard, monitor or message" do
+    for step <- [:guard_started, :worker_known, :sampling] do
+      raising = fn s -> if s == step, do: raise("hook at #{s}"), else: :ok end
+
+      # traced/1 checks the lifecycle after the call; the raise goes on through run/2.
+      result =
+        traced(fn ->
+          try do
+            Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: raising})
+          rescue
+            e in RuntimeError -> {:raised, e.message}
+          end
+        end)
+
+      assert result == {:raised, "hook at #{step}"}
+    end
   end
 
   defp flush_burned do
@@ -800,7 +867,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       caller =
         spawn(fn ->
           receive do: (:go -> :ok)
-          Untrusted.run(fn -> Process.sleep(60_000) end, on_step: kill_at)
+          Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: kill_at})
           send(test, :returned)
         end)
 

@@ -90,41 +90,63 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # samples the worker's reductions every #{@sample_ms} ms and kills it past
   # `max_reductions`, the worker checks the same bound before it answers, and
   # `:max_heap_size` kills it past `heap_words`. A wall-clock backstop
-  # (`backstop_ms`) is kept only for a worker that is starved or blocked.
+  # (`backstop_ms`) is kept only for a worker that is starved or blocked. The
+  # only option is `backstop_ms`; any other option raises `ArgumentError`.
   #
   # Lifecycle, by construction: the caller first starts a guard (unlinked,
   # monitored). The guard monitors the caller and only then starts the worker,
   # linked to itself, so there is no moment in which a worker has no guard. The
   # worker answers with its exit reason, so the guard can forward the answer
   # only after the worker has ended, and the guard ends after the worker in
-  # every case. If the caller
-  # dies, the guard kills the worker and ends. `run/2` returns only after the
-  # guard's DOWN, so the worker and the guard have both ended; it leaves no
-  # message or monitor behind. Returns `{:ok, result}` or `:overrun`.
-  # `:on_step` (tests only) is called in the caller at `:guard_started`,
-  # `:worker_known` and `:sampling`.
-  def run(fun, opts \\ []) when is_function(fun, 0) do
+  # every case. If the caller dies, the guard kills the worker and ends; if
+  # anything raises in the caller after the guard started, the caller tells the
+  # guard to stop and waits for it before the raise goes on. `run/2` returns
+  # only after the guard's DOWN, so the worker and the guard have both ended;
+  # it leaves no message or monitor behind. Returns `{:ok, result}` or
+  # `:overrun`.
+  def run(fun, opts \\ []) when is_function(fun, 0), do: run(fun, opts, %{})
+
+  @doc false
+  # Test-only entry: `hooks` may hold `:caller` (called in the caller at
+  # `:guard_started`, `:worker_known` and `:sampling`) and `:guard` (called in
+  # the guard at `:before_exit`, after the worker has ended and any answer was
+  # forwarded). Not reachable through `build/2`, `check/3` or `run/2`.
+  def run(fun, opts, hooks) when is_function(fun, 0) and is_map(hooks) do
     backstop = backstop(opts)
-    step = Keyword.get(opts, :on_step, fn _ -> :ok end)
+    step = Map.get(hooks, :caller, fn _ -> :ok end)
+    guard_step = Map.get(hooks, :guard, fn _ -> :ok end)
     caller = self()
     tag = make_ref()
 
-    {guard, guard_monitor} = spawn_monitor(fn -> guard(caller, tag, fun, backstop) end)
-    step.(:guard_started)
+    {guard, guard_monitor} =
+      spawn_monitor(fn -> guard(caller, tag, fun, backstop, guard_step) end)
 
-    receive do
-      {^tag, :worker, worker} ->
-        step.(:worker_known)
-        deadline = System.monotonic_time(:millisecond) + backstop
-        await(worker, guard, guard_monitor, tag, deadline, step)
+    try do
+      step.(:guard_started)
 
-      {:DOWN, ^guard_monitor, :process, ^guard, _} ->
+      receive do
+        {^tag, :worker, worker} ->
+          step.(:worker_known)
+          deadline = System.monotonic_time(:millisecond) + backstop
+          await(worker, guard, guard_monitor, tag, deadline, step)
+
+        {:DOWN, ^guard_monitor, :process, ^guard, _} ->
+          flush(tag)
+          :overrun
+      end
+    catch
+      kind, reason ->
+        # The guard is still monitored here (its DOWN is consumed only on the
+        # way out of a normal return): stop it, wait for it, then raise on.
+        send(guard, {tag, :stop})
+        receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok)
         flush(tag)
-        :overrun
+        flush(tag)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
 
-  defp guard(caller, tag, fun, backstop) do
+  defp guard(caller, tag, fun, backstop, guard_step) do
     Process.flag(:trap_exit, true)
     caller_ref = Process.monitor(caller)
 
@@ -162,12 +184,18 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         Process.exit(worker, :kill)
         receive do: ({:EXIT, ^worker, _} -> :ok)
 
+      {^tag, :stop} ->
+        Process.exit(worker, :kill)
+        receive do: ({:EXIT, ^worker, _} -> :ok)
+
       {:EXIT, ^worker, {^tag, :result, result}} ->
         send(caller, {tag, :result, result})
 
       {:EXIT, ^worker, _} ->
         :ok
     end
+
+    guard_step.(:before_exit)
   end
 
   # Returns once the guard has ended (its DOWN consumed); the worker ended first.
@@ -208,6 +236,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   defp backstop(opts) do
+    unless Keyword.keyword?(opts) and Keyword.keys(opts) -- [:backstop_ms] == [] do
+      raise ArgumentError, "the only option is backstop_ms"
+    end
+
     case Keyword.get(opts, :backstop_ms, @backstop_ms) do
       ms when is_integer(ms) and ms in @backstop_range -> ms
       _ -> raise ArgumentError, "backstop_ms must be an integer in 1000..600000"
