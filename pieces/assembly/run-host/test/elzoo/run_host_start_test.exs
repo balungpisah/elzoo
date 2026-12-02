@@ -101,15 +101,22 @@ defmodule Elzoo.RunHostStartTest do
   end
 
   describe "start_deadline" do
-    test "a wake whose spec callback never returns fails start_timeout, frees its slot and kills the callback" do
+    test "a wake whose spec callback never returns fails start_timeout, frees its slot and kills the callback (timer armed for start_timeout_ms; its message delivered by the test)" do
       env = memory()
       test = self()
       {specs_fun, specs} = held_specs(test, [:r1])
-      {host, _} = host(env, max_runs: 1, start_timeout_ms: 300, spec: specs_fun)
+      {host, _} = host(env, max_runs: 1, start_timeout_ms: 30_000, spec: specs_fun)
 
       wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
       assert_receive {:spec_held, :r1, callback}, 5_000
-      assert %{phase: :starting} = run(host, :r1)
+
+      # The reservation armed its deadline for start_timeout_ms; the test delivers that
+      # deadline's message instead of waiting for it, so no real start has to finish
+      # within a short window.
+      assert %{phase: :starting, token: token, start_timer: timer} = run(host, :r1)
+      left = Process.read_timer(timer)
+      assert is_integer(left) and left > 20_000 and left <= 30_000
+      send(host, {:start_deadline, :r1, token})
 
       assert [r1: {:error, :start_timeout}] = Task.await(wake, 10_000)
       refute Process.alive?(callback)
@@ -249,14 +256,16 @@ defmodule Elzoo.RunHostStartTest do
       end
     end
 
-    test "a deadline after the Run went live does nothing" do
+    test "a deadline after the Run went live does nothing (its message delivered by the test)" do
       env = memory()
-      {host, _} = host(env, start_timeout_ms: 500)
+      {host, _} = host(env)
       spec = spec("live", stub([]))
       assert :ok = RunHost.start_run(host, :live, spec)
+      %{token: token, start_timer: timer} = run(host, :live)
       # The deadline's timer is cancelled (synchronously) before start_run/3 is answered.
-      assert Process.read_timer(run(host, :live).start_timer) == false
-      Process.sleep(1_000)
+      assert Process.read_timer(timer) == false
+      # A deadline message of this tenure that comes after the Run went live does nothing.
+      send(host, {:start_deadline, :live, token})
       assert {:ok, _} = RunHost.status(host, :live)
       assert %{phase: :live} = run(host, :live)
       assert :ok = RunHost.reap(host, :live)
