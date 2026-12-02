@@ -20,7 +20,8 @@
     "Size grows O(applied) with the seen index; oversize snapshots are refused, not truncated.",
     "Storage guarantees are inherited from the supplied Store; no disk durability, exactly-once or universal refold-equivalence proof.",
     "Readers never repair or mutate storage. A damaged snapshot cannot anchor retention; pruned recovery without an anchor fails closed.",
-    "Fallback after an invalid latest checkpoint probes earlier sequences one read at a time; cost grows with the gap (no indexed predecessor lookup). The probes stop below the stream's low_water read with the head (ELZ-427): a checkpoint exactly at low_water stays eligible, and on a pruned stream (low_water > 0) with none from the failed checkpoint down to low_water recovery returns the pruned result, so the probes are bounded by that distance, not by the pruned sequences; an unpruned stream still replays from sequence 1."
+    "Fallback after an invalid latest checkpoint probes earlier sequences one read at a time; cost grows with the gap (no indexed predecessor lookup). The probes stop below the stream's low_water read with the head (ELZ-427): a checkpoint exactly at low_water stays eligible, and on a pruned stream (low_water > 0) with none from the failed checkpoint down to low_water recovery returns the pruned result, so the probes are bounded by that distance, not by the pruned sequences; an unpruned stream still replays from sequence 1.",
+    "A Writer uses this Piece through the explicit hook of its :checkpoint option (ELZ-456): %{fold_version, decode, recover: &Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4}; take/4 with a Writer pid asks that Writer to call its take function on its own replay state. A Writer started without the hook still reaches this Piece by name until state/event-log removes that path; then take/4 on such a Writer is refused. recover/5 reads the tail after the seed in 1,000-row pages joined once (linear in the tail; before, each page copied the rows read so far)."
   ],
   "files": [
     "lib/elzoo/checkpoint.ex",
@@ -30,7 +31,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/checkpoint_test.exs",
-      "claim": "Finite take/recover, version/digest fallback, complete-seed preservation, checkpoint_too_large, terminal damage, pruned recovery and reader-write audit scenarios; ELZ-427: after a retention through N, a rejected checkpoint at N gives the pruned result with no fallback read, and a checkpoint exactly at low-water still seeds, counted through the Store calls."
+      "claim": "Finite take/recover, version/digest fallback, complete-seed preservation, checkpoint_too_large, terminal damage, pruned recovery and reader-write audit scenarios; ELZ-427: after a retention through N, a rejected checkpoint at N gives the pruned result with no fallback read, and a checkpoint exactly at low-water still seeds, counted through the Store calls. ELZ-456: a Writer configured with the explicit recover/take hook checkpoints at 1,000 through take/4 with its pid, recovers after 5,000 more rows from that checkpoint with one latest_checkpoint read and tail pages from 1,001 to 6,001, equals the full replay, and refuses to start when the supplied recover fails."
     },
     {
       "kind": "upstream",
