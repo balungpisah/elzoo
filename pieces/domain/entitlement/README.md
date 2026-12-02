@@ -139,7 +139,7 @@ tenant's revoked grant.
   revocation, and dropping the tenant filter each make the tests fail.
   Finite scenarios, not universal proofs.
 - Upstream: pinned Cure; pinned Elixir/OTP term order and `String.valid?/1`;
-  OTP `:crypto` SHA-256.
+  OTP `:crypto` SHA-256; `piece.json` declares the OTP application `crypto`.
 
 ## Needs and limits
 
@@ -154,3 +154,14 @@ at its next call. Telemetry, Config and Control are not applicable.
 Modules are application-owned under `Elzoo.Entitlement` and
 `Cure.Elzoo.Entitlement`; the Piece depends on `integration/ai-model` for the
 unit set. Apache-2.0; no dependency beyond pinned Cure, Elixir and OTP.
+
+## Changes
+
+- ELZ-465 (2026-12-02): `piece.json` now declares the OTP application
+  `crypto` (`"applications": ["crypto"]`), so the install text of
+  `mix elzoo.take` lists `:crypto` under `extra_applications`. The code
+  already called `:crypto`; only the declaration was missing, so this is not
+  a breaking change. To move: a consumer that copied an earlier revision adds
+  `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
+  The ready dependant `domain/plan`, which also calls `:crypto.hash/2`,
+  gets `:crypto` in its install text through this declaration.
