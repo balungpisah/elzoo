@@ -166,6 +166,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     E.put_keeps(fx, pid)
   end
 
+  test "PE11 put/5 aborts after a size mismatch at verification", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.put_size_mismatch(fx, pid)
+  end
+
+  test("PE12 put/5 aborts after staging_expired, access_denied and expired", ctx,
+    do: E.put_gate_failures(pg_fx(ctx))
+  )
+
+  test("PE13 put/5 tries an abort that lost its CAS again", ctx, do: E.put_abort_retry(pg_fx(ctx)))
+
   test("PE5 delete_all/3 removes every version", ctx, do: E.delete_all_versions(pg_fx(ctx)))
 
   test("PE6 delete_all/3 reaps a due version and refuses a denied one", ctx,

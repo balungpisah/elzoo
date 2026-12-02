@@ -188,6 +188,7 @@ defmodule Elzoo.Artifact.TestHelper do
   def fake_heal(pid), do: Elzoo.Artifact.FakeS3.heal(pid)
   def fake_objects(pid), do: Elzoo.Artifact.FakeS3.objects(pid)
   def fake_requests(pid), do: Elzoo.Artifact.FakeS3.requests(pid)
+  def fake_head_size(pid, size), do: Elzoo.Artifact.FakeS3.head_size(pid, size)
 
   # ── Store stream inspection, checkpoints, retention, corruption ──────
 
@@ -429,7 +430,17 @@ defmodule Elzoo.Artifact.FakeS3 do
   use GenServer
 
   def start_link,
-    do: GenServer.start_link(__MODULE__, %{objects: %{}, fails: %{}, fails_once: [], requests: []})
+    do:
+      GenServer.start_link(__MODULE__, %{
+        objects: %{},
+        fails: %{},
+        fails_once: [],
+        requests: [],
+        head_size: nil
+      })
+
+  @doc "ELZ-487: answer every HEAD with this content-length (nil: the true size)."
+  def head_size(pid, size), do: GenServer.call(pid, {:head_size, size})
 
   def port(pid), do: GenServer.call(pid, :port)
   def fail(pid, method, status), do: GenServer.call(pid, {:fail, method, status})
@@ -538,6 +549,7 @@ defmodule Elzoo.Artifact.FakeS3 do
   @impl true
   def handle_call(:port, _from, state), do: {:reply, state.port, state}
   def handle_call(:objects, _from, state), do: {:reply, state.objects, state}
+  def handle_call({:head_size, size}, _from, state), do: {:reply, :ok, %{state | head_size: size}}
   def handle_call(:requests, _from, state), do: {:reply, Enum.reverse(state.requests), state}
   def handle_call(:heal, _from, state), do: {:reply, :ok, %{state | fails: %{}, fails_once: []}}
 
@@ -632,7 +644,7 @@ defmodule Elzoo.Artifact.FakeS3 do
 
         response =
           Elzoo.Artifact.TestHelper.response(200, [
-            {"content-length", Integer.to_string(byte_size(body))},
+            {"content-length", Integer.to_string(state.head_size || byte_size(body))},
             {"content-type", "application/octet-stream"},
             {"x-amz-checksum-sha256", Base.encode64(:crypto.hash(:sha256, body))}
           ])
@@ -805,6 +817,100 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     end
   end
 
+  @doc "A size mismatch at verification aborts the staged version (FakeS3 reports another size)."
+  def put_size_mismatch(fx, fake) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_head_size(fake, 999)
+
+    assert {:error, {:commit_failed, %{evidence: :size_mismatch}}} =
+             Artifact.put(fx.art, c, aid, H.input("data"))
+
+    H.fake_head_size(fake, nil)
+    assert states(fx.art, c, aid) == %{1 => :deleted}
+    assert_received {:deleted, 1, :abort, _}
+  end
+
+  @doc "staging_expired, access_denied and expired at the commit abort the staged version."
+  def put_gate_failures(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+
+    # The staging record outlives staging_ttl_ms (60 s) before the commit reads the clock.
+    aid = id("art")
+
+    hook =
+      once("artifact_staged", fn _, _, _ ->
+        TestClock.advance(fx.clock, 120_000)
+        :pass
+      end)
+
+    assert {:error, :staging_expired} = Artifact.put(hooked(fx.art, hook), c, aid, H.input("late"))
+    assert states(fx.art, c, aid) == %{1 => :deleted}
+    assert_received {:deleted, 1, :abort, _}
+
+    # A committed head whose terms deny the caller gates the commit of the new version.
+    aid = id("art")
+    owner = H.caller(c.tenant, principal: "owner")
+    access = %{tenant: c.tenant, principals: ["owner"], scopes: :any}
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, owner, aid, H.input("v1", access: access))
+    assert {:error, :access_denied} = Artifact.put(fx.art, c, aid, H.input("v2"))
+    assert states(fx.art, owner, aid) == %{1 => :committed, 2 => :deleted}
+
+    assert_received {:deleted, 2, :abort, _}
+
+    # A committed head whose access has expired gates the commit with :expired.
+    aid = id("art")
+    now = GenServer.call(fx.clock, :now)
+
+    assert {:ok, %{version: 1}} =
+             Artifact.put(fx.art, c, aid, H.input("v1", access_expires_at_unix_ms: now + 1_000))
+
+    TestClock.advance(fx.clock, 2_000)
+    assert {:error, :expired} = Artifact.put(fx.art, c, aid, H.input("v2"))
+
+    assert {:ok, %{record: %{state: :deleted}}} =
+             Artifact.status(fx.art, c, %{artifact_id: aid, version: 2})
+
+    assert_received {:deleted, 2, :abort, _}
+  end
+
+  @doc "An abort that loses its own CAS is tried again within the bound."
+  def put_abort_retry(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    flags = make_ref()
+
+    # Every commit append conflicts; the first abort append of each version conflicts once.
+    hook = fn stream, _, records ->
+      cond do
+        "artifact_committed" in kinds(records) ->
+          H.append_foreign!(fx.art.store, stream)
+
+        "artifact_deleted" in kinds(records) and not (records |> hd() |> key() |> seen?(flags)) ->
+          H.append_foreign!(fx.art.store, stream)
+
+        true ->
+          :ok
+      end
+
+      :pass
+    end
+
+    assert {:error, {:commit_failed, %{expected: _, observed: _}}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted, 3 => :deleted}
+  end
+
+  # True from the second call for a key on (the first call records it).
+  defp seen?(key, flags) do
+    seen = Process.get(flags, MapSet.new())
+    Process.put(flags, MapSet.put(seen, key))
+    MapSet.member?(seen, key)
+  end
+
   @doc "Outcomes after which put/5 keeps the staged version (fx over FakeS3)."
   def put_keeps(fx, fake) do
     c = H.caller("t-#{id("t")}")
@@ -863,7 +969,7 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert {:ok, result} = Artifact.delete_all(fx.art, c, aid)
     assert %{deleted: [1, 2, 3], refused: %{}, complete: true} = result
     assert result.object == %{1 => :deleted, 2 => :deleted, 3 => :deleted}
-    assert [4] = Map.keys(result.cleanup)
+    assert result.cleanup == %{4 => :deleted}
     refute Map.has_key?(result, :interrupted)
     assert_received {:deleted, 1, :abort, :deleted}
     assert_received {:deleted, 2, :delete, :deleted}
@@ -876,8 +982,9 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert {:ok, %{deleted: [], object: %{}, refused: %{}, complete: true} = again} =
              Artifact.delete_all(fx.art, c, aid)
 
-    assert Enum.sort(Map.keys(again.cleanup)) == [1, 2, 3, 4]
-    assert Enum.all?(Map.values(again.cleanup), &(&1 in [:deleted, :absent]))
+    # S3 answers 204 to a DELETE of an absent key, so the object store reports :deleted, not
+    # :absent; complete counts both as removed.
+    assert again.cleanup == %{1 => :deleted, 2 => :deleted, 3 => :deleted, 4 => :deleted}
 
     # Another tenant's artifact of the same ID is untouched; an unknown ID is not found.
     assert {:ok, %{state: :committed}} = Artifact.head(fx.art, other, aid)

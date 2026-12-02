@@ -390,7 +390,7 @@ defmodule Elzoo.Artifact do
 
           {:error, reason} = failure ->
             if abandon?(reason, upload),
-              do: _ = abort(art2, caller, %{artifact_id: artifact_id, version: rec.version})
+              do: _ = abandon(art2, caller, artifact_id, rec.version, @put_retries)
 
             case reason do
               {:commit_failed, %{observed: _}} when retries > 0 ->
@@ -406,6 +406,19 @@ defmodule Elzoo.Artifact do
 
       {:error, _} = failure ->
         failure
+    end
+  end
+
+  # The abort of an abandoned version. An abort that loses its own CAS to another writer is
+  # tried again (it reloads), at most #{@put_retries} more times; then the version stays
+  # staging, reported by no event, for delete_all/3 or reap/3. Its result never changes put's.
+  defp abandon(art, caller, artifact_id, version, tries) do
+    case abort(art, caller, %{artifact_id: artifact_id, version: version}) do
+      {:error, {:commit_failed, %{expected: _, observed: _}}} when tries > 0 ->
+        abandon(art, caller, artifact_id, version, tries - 1)
+
+      result ->
+        result
     end
   end
 

@@ -1155,6 +1155,16 @@ defmodule Elzoo.ArtifactTest do
     E.put_keeps(m, pid)
   end
 
+  test "E11 put/5 aborts after a size mismatch at verification" do
+    {m, pid} = fake_memory()
+    E.put_size_mismatch(m, pid)
+  end
+
+  test "E12 put/5 aborts after staging_expired, access_denied and expired",
+    do: E.put_gate_failures(s3_memory())
+
+  test "E13 put/5 tries an abort that lost its CAS again", do: E.put_abort_retry(s3_memory())
+
   test "E5 delete_all/3 removes staging, committed and deleted versions",
     do: E.delete_all_versions(s3_memory())
 

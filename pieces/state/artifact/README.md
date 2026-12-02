@@ -225,7 +225,9 @@ commit CAS (before its bounded retry stages the next version and when the
 retries are spent), an object mismatch or size mismatch at verification, an
 absent object after this call's own upload was acknowledged, `:staging_expired`,
 `:access_denied` and `:expired` (the abort is reported by the `deleted` event
-with cause `abort`; `put`'s result is unchanged). It keeps the staged version
+with cause `abort`; `put`'s result is unchanged; an abort that loses its own
+CAS to another writer is tried again, at most twice more, and then the version
+stays staging for `delete_all` or `reap`). It keeps the staged version
 after an absent object whose upload outcome was unknown (it may still land),
 an indeterminate commit, an unknown or refused object-store verification,
 `:store_unavailable`, `{:store_damaged, _}`, `:caller_transaction` and every
@@ -238,7 +240,9 @@ reported under `refused` and left), in CAS batches of `max_batch_size` with
 at most two reloads after a conflict (then `interrupted`), and retries the
 bytes of every already-deleted version under `cleanup`; `complete: true`
 means no version is left that is not `:deleted` and no recorded object key
-is left in the object store. `list` propagates any storage or
+is left in the object store. An S3 store answers a DELETE of an absent key with
+204, so its outcome is `:deleted` there as well (`:absent` appears only where
+the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract; `list` pages re-read the
@@ -269,7 +273,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   prefix/middle/fully-retained and malformed history refusal, lifecycle-size
   admission, exact timestamp-key roundtrip, commit-time checksum mismatch,
   a deterministic real Memory CAS conflict and paged sequence coverage; and
-  E1–E10 (ELZ-487): `put` aborts the version whose commit lost the CAS, every
+  E1–E13 (ELZ-487): `put` aborts the version whose commit lost the CAS, every
   version when the retries are spent, and after a mismatch or an absent
   object following an acknowledged upload; it keeps the version after an
   indeterminate commit, an unknown verification and an absent object after
@@ -277,7 +281,9 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   versions and their bytes, reaps a due version, refuses a denied one,
   reports and retries a refused object delete, reloads after a concurrent
   stage, stops after the last conflict, and moves versions in batches; the
-  `erase_event/2` table.
+  `erase_event/2` table; `put` also aborts after a size mismatch,
+  `:staging_expired`, `:access_denied` and `:expired`, and tries an abort that
+  lost its CAS again.
 - `test/elzoo/artifact_postgres_test.exs`: P1–P4 on the ready PostgreSQL
   Store (`ELZOO_TEST_DATABASE_URL`, fail closed) — durable lifecycle, CAS
   conflict mapping with unchanged staging after a deterministic competing
