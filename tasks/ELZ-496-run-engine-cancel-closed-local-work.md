@@ -103,8 +103,9 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      terminal decision wins). It is `{:lost, :killed}` when the cancel came
      first, or `{:completed, _}` when the completion crossed the cancel (then
      `cancel/2` returns `{:error, :late}` and offers nothing more). That one
-     offer reaches a slot that is already settled. The existing rule refuses
-     it as late, writes nothing, and settles nothing again. The key has already left `s.work`
+     offer reaches a slot that is already settled. The late offer is committed
+     as a protocol input classified late, which settles nothing again and
+     changes no slot, Budget or pattern state. The key has already left `s.work`
      (ELZ-482).
    - **Retry:** the pattern of a closed Attempt or an ended Run gets no
      further turn, so nothing retries in it. A Budget entry of the closed
@@ -293,14 +294,15 @@ fixture supports v1 local work, in v1.
 5. **`late_offer_refused`.**
    - Setup: a task that completes at the moment it is cancelled (its
      completion offer crosses the cancel).
-   - Asserts: the closure stands. The one late offer writes nothing and
-     settles nothing again: `{:completed, _}` when the completion crossed the
+   - Asserts: the closure stands. The one late offer is committed as a
+     protocol input classified late, which settles nothing again and changes
+     no slot, Budget or pattern state: `{:completed, _}` when the completion crossed the
      cancel (then `cancel/2` returns `{:error, :late}`), otherwise
      `{:lost, :killed}`. The pattern receives the closure outcome once, or
      none when its callable is closed. Run the test for each of the two
      orders.
-   - Negative control: let the late offer through the settled-slot check.
-     The test fails.
+   - Negative control: let the late offer through the settled-slot check:
+     the slot's outcome or Budget changes.
 6. Every existing test passes, except the tests that assert a closed task
    stays alive (the `cancel_work` test above, and any other that the
    implementer finds). They change to the new rule, keep their other

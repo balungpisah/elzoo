@@ -27,7 +27,9 @@ so the bytes can stay with no error at all.
    true}}`. Otherwise `delete/3` returns `{:error, {:delete_incomplete,
    reason}}` with, in this order: the `delete_all/3` error reason; the
    `interrupted` reason; `{:refused, %{version => reason}}`;
-   `{:objects_pending, versions}` (ascending versions whose `object` or
+   `{:uploads_unsettled, versions}` (the `unsettled` versions of
+   `delete_all/3`; a `delete/3` after the artifact's `staging_ttl_ms`
+   finishes it); `{:objects_pending, versions}` (ascending versions whose `object` or
    `cleanup` outcome is `:refused` or `:unknown`). A second `delete/3`
    resumes as today (the mark is not written again) and retries every
    pending object delete; it is the documented remedy.
@@ -70,6 +72,9 @@ dependencies: none.
   `{:error, {:delete_incomplete, {:objects_pending, [v]}}}`, the version is
   `:deleted`, `get/3` is `:deleted`; a second `delete/3` returns
   `{:ok, :deleted}` and the key is gone; the mark is written once.
+- A staging version whose upload outcome is unknown gives
+  `{:error, {:delete_incomplete, {:uploads_unsettled, [v]}}}` until
+  `staging_ttl_ms` has passed, then `delete/3` returns `{:ok, :deleted}`.
 - The existing `delete_mark_before_artifact` cases keep their results (a
   refused artifact append still gives `{:delete_incomplete, {:commit_failed,
   %{rejected: :invalid_revision}}}`, the bare `interrupted` reason of

@@ -55,8 +55,13 @@ record, so two stages never upload under one key.
      it.
    The tenant index entry is written after the record, as today.
 2. **Record format.** Unchanged. Every record of a version staged by this
-   revision (staging, committed and deleted: `transition/5` copies `upload`
-   from the staging record) carries `upload: :uncertain`; `upload:
+   revision carries `upload: :uncertain` (`transition/5` copies it), with
+   one exception: when `delete_all/3` finds the object of a never-committed
+   version younger than `staging_ttl_ms` before deleting it, the upload has
+   landed, and its deletion record says `upload: :committed` (the one change
+   of `upload` the fold accepts), so that version is not reported unsettled;
+   a version whose object is absent stays unsettled for `staging_ttl_ms`
+   after it was staged; `upload:
    :committed` appears only on records of versions that earlier revisions
    staged, which decode, commit, read and delete unchanged. `put/5` decides
    the ELZ-487 absent rule from the upload outcome that its own `stage`

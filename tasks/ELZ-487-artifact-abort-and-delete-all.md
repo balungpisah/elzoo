@@ -64,19 +64,33 @@ Change `pieces/state/artifact/**` under the existing Piece ID
      `@put_retries` more times; then it stops with `interrupted: reason`,
      where `reason` is the bare reason of the failing append (for example
      `{:commit_failed, %{rejected: r}}`), not `{:error, reason}`.
-     Any other append failure stops at once the same way.
+     Any other append failure stops at once the same way. After the object
+     deletes of a pass it reads the stream head again; a head that moved
+     since its last append reloads and runs another pass within the same
+     budget, then stops with `interrupted: {:commit_failed, %{expected,
+     observed}}`.
    - Then a best-effort object delete for each version it moved (event
      `[:elzoo, :artifact, :deleted]` with cause `:abort`, `:reap` or
      `:delete`), and a cleanup delete for each version that was already
      `:deleted`, as `reap/3`'s cleanup.
    - Result `{:ok, %{deleted: [version], object: %{version => outcome},
      cleanup: %{version => outcome}, refused: %{version => reason},
-     complete: boolean}}`, plus `interrupted: reason` when it stopped.
-     `complete` is true exactly when no version is refused, nothing
-     interrupted, and every `object` and `cleanup` outcome is `:deleted` or
-     `:absent`; then no version of the artifact is left that is not
-     `:deleted` and no recorded object key is left in the object store.
-     A repeat call retries the object deletes of every deleted version.
+     unsettled: [version], complete: boolean}}`, plus `interrupted: reason`
+     when it stopped. Each pass reads the clock once, before its object
+     deletes, and deletes the objects of the versions it moved, again those
+     of the versions earlier passes moved, and those of the versions deleted
+     before the call, so every delete the result relies on follows the final
+     pass's reading. `unsettled` lists each version never committed whose
+     record says `upload: :uncertain` and for which that reading is before
+     `created_at_unix_ms + staging_ttl_ms` on the Piece's clock (a host Need:
+     `staging_ttl_ms` exceeds the longest time from that `created_at`
+     reading to the last moment the store can still install the upload).
+     `complete` is true exactly when no version is refused or unsettled,
+     nothing interrupted, and every `object` and `cleanup` outcome of the
+     final pass is `:deleted` or `:absent`; then at the final head check no
+     version of the artifact is left that is not `:deleted` and no recorded
+     object key is left in the object store. A repeat call retries the object
+     deletes of every deleted version.
    - `{:error, :not_found}` when the artifact has no recorded version;
      caller, segment and load failures as for `reap/3`.
 3. **Cure.** `erase_event/2` with laws: for every `due`,
@@ -139,7 +153,20 @@ dependencies: none.
   `complete: true`; conflicts on every try end with `interrupted` and
   `complete: false`. More versions than `max_batch_size` are moved in
   several batches. Another tenant's artifact of the same ID is untouched;
-  an unknown ID is `{:error, :not_found}`.
+  an unknown ID is `{:error, :not_found}`. A PUT with an unknown outcome
+  (PUT 500) leaves the version under `unsettled` with `complete: false`, also
+  with a clock that passes the TTL point after the pass's reading; after
+  `staging_ttl_ms` a repeat's cleanup is final and complete; a version
+  committed after an unknown PUT is settled. With a second pass forced by a
+  concurrent stage and the TTL point between the passes, a PUT that lands
+  after the first pass's delete is deleted again by the second pass; across
+  interleavings of the late PUT, the passes and the clock, `complete` is true
+  exactly when the final pass's reading is past the TTL point. A version
+  staged after the last deletion append and before the object deletes is
+  swept by another pass (`complete: true`); a writer that stages after every
+  pass ends `interrupted` and incomplete. Negative controls: no head recheck
+  fails the stage case; no `unsettled`, or a second clock reading, fails the
+  late-upload case.
 - The Cure laws above are checked by the pinned Cure with a clean audit.
 - Each `delete_all/3` and `put/5` case runs on the Memory Store and on the
   PostgreSQL Store over the disposable S3 test server; both fail closed.
