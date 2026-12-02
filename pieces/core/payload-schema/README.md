@@ -117,8 +117,10 @@ least 1,000 and at most 600,000); any other value raises `ArgumentError`. `check
   under a relative root `$id`, or under a base without an authority (`urn:`,
   `tag:`, `mailto:`; JSV refuses that merge). A relative `$id` under a base
   with an authority (`https://...`, `file://...`) is resolved with
-  `URI.merge/2`. A relative root `$id` (for example `CreateIssueInput`, as
-  tool schemas use) is accepted as an opaque key, as JSV builds it;
+  `URI.merge/2`. A relative root `$id` with no authority (for example
+  `CreateIssueInput`, as tool schemas use) is accepted as an opaque key, as JSV
+  builds it; a network-path root `$id` (`//example.invalid/tool`, an authority
+  without a scheme) is refused, because JSV's own namespace merge fails on it;
 - two subschemas that register the same resource URI with different content;
   a second subschema with an already registered URI is accepted only when it
   is equal to the first (a bundler can inline one `$id` definition twice; JSV
@@ -180,7 +182,9 @@ bounded by the work it does, not by how busy the node is:
 - **Work:** the caller samples the worker's reduction count every 5 ms while it
   waits, and kills it past **20,000,000 reductions** (JSV builds the 87,653-byte
   OpenAI responses schema in about 1,000,000; the 30-level `allOf` fan-out
-  reaches the bound in about a second of its own CPU time). A saturated node
+  reaches the bound in about a second of its own CPU time). The worker checks
+  the same bound itself before it answers, so work that crosses the bound
+  between two samples is still an overrun. A saturated node
   slows the worker but does not change its reduction count, so an ordinary
   schema is not refused because the node is busy.
 - **Memory:** `:max_heap_size` **4,194,304 words** (shared binaries included,

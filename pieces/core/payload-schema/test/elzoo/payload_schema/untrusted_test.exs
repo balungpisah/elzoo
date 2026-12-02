@@ -470,6 +470,10 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:ok, _} =
              build(put_in(named, ["properties", "body"], %{"$id" => "https://example.invalid/b"}))
 
+    # A network-path root id (an authority without a scheme) is not opaque:
+    # JSV's own namespace merge fails on it.
+    assert {:error, :invalid_schema} = build(Map.put(named, "$id", "//example.invalid/tool"))
+
     for base <- ["https://example.invalid/root/", "file:///schemas/"] do
       schema = %{"$id" => base, "properties" => %{"p" => Map.put(integer, "$id", "v")}}
       assert :ok = check(schema, %{"p" => 1}), base
@@ -662,7 +666,9 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   # Fixed-seed generator of small schemas over draft-07 and 2020-12 that
   # combine `$id` (absolute, relative, a relative root id, differing only in
-  # spelling, duplicated equal and unequal), `$ref` (root, pointer, escaped,
+  # spelling, duplicated equal and unequal, and the RFC 3986 reference forms:
+  # network-path `//host/...`, absolute-path, query-only, fragment-only and
+  # empty), `$ref` (root, pointer, escaped,
   # array index, beside `$id`, into name maps), `definitions` and `$defs`, the
   # in-place keywords (`allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`,
   # `dependentSchemas`), the descending keywords (`properties`,
@@ -679,13 +685,24 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     "https://example.invalid/root/v",
     "urn:x:v",
     "./v",
-    "x/../v"
+    "x/../v",
+    "//example.invalid/v",
+    "?q=1",
+    "#frag",
+    "",
+    "/abs/v",
+    "v?x=1"
   ]
   @root_ids [
     "https://example.invalid/root/",
     "CreateIssueInput",
     "urn:x:root",
-    "https://example.invalid/v"
+    "https://example.invalid/v",
+    "//example.invalid/tool",
+    "?q=1",
+    "#root",
+    "",
+    "/abs/root/"
   ]
   @names ["a", "b", "a/b", "a~1b", "x y", "properties", "const", "value"]
   @refs [
@@ -960,6 +977,41 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert {{:error, :budget_exceeded}, _} =
              within(backstop + 5_000, fn -> saturate(fn -> Untrusted.check(fan, %{}) end) end)
+  end
+
+  test "work that crosses the bound between two samples is still an overrun" do
+    %{max_reductions: max} = Untrusted.limits()
+    test = self()
+
+    burn = fn limit ->
+      fn ->
+        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+        |> Enum.find(fn {:reductions, n} -> n > limit end)
+
+        :done
+      end
+    end
+
+    # The caller is suspended while its worker works past the bound and
+    # finishes, so no sample can see the work: the worker's own check must.
+    caller = spawn(fn -> send(test, {:result, Untrusted.run(burn.(max + 1_000_000))}) end)
+
+    worker =
+      Enum.find_value(1..200, fn _ ->
+        case Process.info(caller, :monitors) do
+          {:monitors, [{:process, pid}]} -> pid
+          _ -> Process.sleep(1) && nil
+        end
+      end)
+
+    :erlang.suspend_process(caller)
+    ref = Process.monitor(worker)
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 30_000
+    :erlang.resume_process(caller)
+    assert_receive {:result, :overrun}, 5_000
+
+    # Work under the bound still answers.
+    assert {:ok, :done} = Untrusted.run(burn.(div(max, 4)))
   end
 
   test "the wall-clock backstop stops a worker that does no work, and is configurable" do

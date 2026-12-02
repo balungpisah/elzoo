@@ -120,7 +120,14 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           include_shared_binaries: true
         })
 
-        send(caller, {tag, fun.()})
+        result = fun.()
+
+        # The same work bound, checked by the worker itself before it answers,
+        # so work that crosses the bound between two samples is still an overrun.
+        case Process.info(self(), :reductions) do
+          {:reductions, n} when n > @max_reductions -> exit(:budget_exceeded)
+          _ -> send(caller, {tag, result})
+        end
       end)
 
     deadline = System.monotonic_time(:millisecond) + backstop
@@ -425,7 +432,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp resolve_id(base, id) do
     cond do
       URI.parse(id).scheme != nil -> if URI.to_string(URI.parse(id)) == id, do: id, else: :error
-      base == :root -> {:relative_root, id}
+      # A root name with no authority is opaque; a network-path root id
+      # (`//host/...`, an authority without a scheme) makes JSV's own merge fail.
+      base == :root -> if URI.parse(id).host == nil, do: {:relative_root, id}, else: :error
       is_binary(base) and URI.parse(base).host != nil -> URI.to_string(URI.merge(base, id))
       true -> :error
     end
