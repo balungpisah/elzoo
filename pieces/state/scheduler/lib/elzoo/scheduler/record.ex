@@ -4,7 +4,8 @@ defmodule Elzoo.Scheduler.Record do
   Scheduler record kinds and their self-contained JSON payloads
   (schema_version 1, Jason 1.4.5 as the ready `integration/json` recipe
   prescribes). Every record is `:non_state_bearing`; the schedule's durable
-  projection is derived by scanning the stream (see `Elzoo.Scheduler.Ledger`).
+  projection is derived by scanning the stream from the latest scheduler
+  checkpoint (see `Elzoo.Scheduler.Ledger`).
   The index stream uses the two `index_*` kinds only; schedule streams use the
   rest. Any decode failure of a required record fails closed (`:unreadable`).
   """
@@ -39,19 +40,37 @@ defmodule Elzoo.Scheduler.Record do
 
   # ── payload builders (each returns a JSON binary) ─────────────────
 
-  def defined_payload(defn),
-    do:
-      Jason.encode!(%{
-        "v" => @version,
-        "schedule_id" => defn.schedule_id,
-        "generation" => defn.generation,
-        "spec" => spec_payload(defn.spec),
-        "timezone" => defn.timezone,
-        "overlap" => overlap_payload(defn.overlap_policy),
-        "dispatch" => dispatch_payload(defn.dispatch),
-        "occurrence_ttl_ms" => defn.occurrence_ttl_ms,
-        "at" => defn.at
-      })
+  def defined_payload(defn), do: Jason.encode!(definition_map(defn))
+
+  @doc "The JSON map of a definition, shared by `schedule_defined` and the checkpoint snapshot."
+  def definition_map(defn),
+    do: %{
+      "v" => @version,
+      "schedule_id" => defn.schedule_id,
+      "generation" => defn.generation,
+      "spec" => spec_payload(defn.spec),
+      "timezone" => defn.timezone,
+      "overlap" => overlap_payload(defn.overlap_policy),
+      "dispatch" => dispatch_payload(defn.dispatch),
+      "occurrence_ttl_ms" => defn.occurrence_ttl_ms,
+      "at" => defn.at
+    }
+
+  @doc "Decode a definition map with the `schedule_defined` rules; `{:ok, defn}` or `:error`."
+  def decode_definition(%{"v" => @version} = map) do
+    case decode_kind("schedule_defined", map) do
+      {:ok, {:defined, defn}} -> {:ok, defn}
+      _ -> :error
+    end
+  end
+
+  def decode_definition(_), do: :error
+
+  @doc "Decode a dispatch map (`queue`, `max_attempts`, `backoff`); `{:ok, tuple}` or `:error`."
+  def decode_dispatch_map(map), do: decode_dispatch(map)
+
+  @doc "The JSON map of a dispatch tuple."
+  def dispatch_map(dispatch), do: dispatch_payload(dispatch)
 
   defp spec_payload({:cron, expr}), do: %{"kind" => "cron", "expression" => expr}
   defp spec_payload({:at, instant}), do: %{"kind" => "at", "instant" => instant}
