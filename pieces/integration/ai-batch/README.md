@@ -72,9 +72,9 @@ The mechanism, exactly:
   crash. A crash is `adapter_error` for submit and cancel and
   `{:error, :provider_error}` for status and results.
 - The bound runs out: the caller sends the guard a stop and waits for its
-  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. A
-  result the guard sent before it saw the stop arrives before the `:DOWN` and
-  is taken; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
+  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. If the guard received the
+  callback's result before it read the stop, it forwards that result, which
+  arrives before its `:DOWN` and is taken; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
   `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
 - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
   callback's process and ends.
