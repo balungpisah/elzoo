@@ -1076,9 +1076,17 @@ defmodule Elzoo.AuditLog.PostgresTest do
           "ON #{c.carbonite}.transactions (id)",
           "ON #{c.carbonite}.changes (transaction_id)",
           "ON #{c.carbonite}.changes (transaction_id, ((table_pk[2])::text))",
-          "ON #{c.carbonite}.changes (((table_pk[2])::text), transaction_id) WHERE transaction_id > 0"
+          "ON #{c.carbonite}.changes (((table_pk[2])::text), transaction_id) WHERE transaction_id > 0",
+          # A UNIQUE copy of the right definition (only uniqueness differs).
+          "UNIQUE ON #{c.carbonite}.changes (((table_pk[2])::text), transaction_id)"
         ] do
-      query!(TestRepo, "CREATE INDEX elzoo_audit_changes_stream #{ddl}")
+      create =
+        case ddl do
+          "UNIQUE " <> rest -> "CREATE UNIQUE INDEX elzoo_audit_changes_stream " <> rest
+          _ -> "CREATE INDEX elzoo_audit_changes_stream #{ddl}"
+        end
+
+      query!(TestRepo, create)
       assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
       assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
       query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")

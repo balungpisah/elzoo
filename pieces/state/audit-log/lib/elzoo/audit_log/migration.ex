@@ -109,15 +109,14 @@ defmodule Elzoo.AuditLog.Migration do
     end
   end
 
-  @doc """
-  The identity of the stream index in the audit schema `carbonite`, shared by
-  `add_stream_index/1` and `Elzoo.AuditLog.verify/3`. `:missing` when no index has its name;
-  `:mismatch` when one has its name but is not the index of `up/1`: it must be a non-unique
-  index on `changes` of the same schema whose `pg_get_indexdef` text after `USING` (method,
-  key expressions and columns in order, collations, predicate) is
-  `btree (((table_pk[2])::text), transaction_id)`; `:invalid` when it is that index but
-  invalid; else `:valid`. `query` runs one statement with its parameters and returns the rows.
-  """
+  @doc false
+  # The identity of the stream index in the audit schema `carbonite`, shared by
+  # `add_stream_index/1` and `Elzoo.AuditLog.verify/3`. `:missing` when no index has its name;
+  # `:mismatch` when one has its name but is not the index of `up/1`: it must be a non-unique
+  # index on `changes` of the same schema whose `pg_get_indexdef` text after `USING` (method,
+  # key expressions and columns in order, collations, predicate) is
+  # `btree (((table_pk[2])::text), transaction_id)`; `:invalid` when it is that index but
+  # invalid; else `:valid`. `query` runs one statement with its parameters and returns the rows.
   def stream_index_state(query, carbonite) do
     case query.(
            """
