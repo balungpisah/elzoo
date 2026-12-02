@@ -1215,4 +1215,37 @@ defmodule Elzoo.ArtifactTest do
               {:GoTo, :VDeleted}
           )
   end
+
+  # ── ELZ-491: the staging record before the object put; sweep_unrecorded/4 ─
+
+  alias Elzoo.Artifact.RecordFirstScenarios, as: R
+
+  test "R1 a stage that loses its record append writes no byte (#1133)",
+    do: R.stage_race(s3_memory())
+
+  test "R2 put/5 through the same race records every key", do: R.put_race(s3_memory())
+
+  test "R3 no object put without a staging record; a landed record without an object is reaped" do
+    {m, pid} = fake_memory()
+    R.no_put_without_record(m, pid)
+  end
+
+  test "R4 refused, acknowledged and unknown object puts after the record" do
+    {m, pid} = fake_memory()
+    R.upload_outcomes(m, pid)
+  end
+
+  test "R5 a staged object never committed is reaped with its bytes",
+    do: R.staged_never_committed(s3_memory())
+
+  test "R6 a staging record of the base revision still commits, reads and deletes",
+    do: R.old_record_shape(s3_memory())
+
+  test "R8 a never-committed version is unsettled until staging_ttl_ms, object present or absent" do
+    {m, pid} = fake_memory()
+    R.never_committed_unsettled(m, pid)
+  end
+
+  test "R7 sweep_unrecorded/4 removes objects with no record and keeps recorded ones",
+    do: R.sweep(s3_memory())
 end

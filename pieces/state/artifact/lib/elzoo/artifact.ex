@@ -243,15 +243,15 @@ defmodule Elzoo.Artifact do
           if payload_size > art.limits.max_record_bytes do
             {:error, :too_large}
           else
-            case put_object(art, key, in_norm.bytes, rec.media_type) do
-              :ok ->
-                staged(stage_record(art, view, rec), :committed)
+            # ELZ-491: the staging record is the intent. It is appended before any byte is
+            # written, so every key that this Piece writes is named by a record first and the
+            # staging TTL (reap) and the deleted-cleanup sweep cover it. The record cannot know
+            # the upload outcome, so it says :uncertain; commit/status verification resolves it.
+            rec = %{rec | upload: :uncertain}
 
-              {:uncertain, _} ->
-                staged(stage_record(art, view, %{rec | upload: :uncertain}), :uncertain)
-
-              {:error, _} = failure ->
-                failure
+            case stage_record(art, view, rec) do
+              {:ok, rec} -> upload(art, caller, rec, in_norm.bytes)
+              {:error, _} = failure -> failure
             end
           end
       end
@@ -261,8 +261,24 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp staged({:ok, rec}, upload), do: {:ok, rec, upload}
-  defp staged({:error, _} = failure, _upload), do: failure
+  # The object put after the staging record. A refused put aborts the record it just wrote (its
+  # object delete is reported by the deleted event); a failed abort leaves the version staging
+  # for reap/3 or delete_all/3. The staged event carries the observed outcome.
+  defp upload(art, caller, rec, bytes) do
+    case put_object(art, rec.object_key, bytes, rec.media_type) do
+      :ok ->
+        Telemetry.staged(%{rec | upload: :committed})
+        {:ok, rec, :committed}
+
+      {:uncertain, _} ->
+        Telemetry.staged(rec)
+        {:ok, rec, :uncertain}
+
+      {:error, _} = failure ->
+        _ = abort(art, caller, %{artifact_id: rec.artifact_id, version: rec.version})
+        failure
+    end
+  end
 
   defp stage_record(art, view, rec) do
     case append(art, view.stream, view.head.revision, [
@@ -270,7 +286,6 @@ defmodule Elzoo.Artifact do
          ]) do
       {:committed, _} ->
         index(art, rec.tenant, rec.artifact_id, rec.created_at_unix_ms)
-        Telemetry.staged(rec)
         {:ok, rec}
 
       {:error, _} = failure ->
@@ -969,6 +984,55 @@ defmodule Elzoo.Artifact do
 
       {:error, reason, moved} ->
         {view, moved, refused, reason, nil, tries}
+    end
+  end
+
+  @doc """
+  `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
+  Removes objects that earlier revisions uploaded before their staging record
+  and left with no record (ELZ-491). One bounded page of `Elzoo.ObjectStore.list/3`
+  under `artifacts/<tenant>/<artifact_id>/` (`opts`: `page_size`,
+  `continuation`), then a fresh load of the stream, then a best-effort delete
+  of each listed key that no record of the stream names. The list comes before
+  the load: under this revision a key exists only after its record, so a key
+  present at list time is named by the load. Tenant rule as `reap/3`. Needs the
+  object-store binding to allow `list`.
+
+  `{:ok, %{deleted: %{key => outcome}, kept: count, continuation: token | nil}}`;
+  a list that is refused or unknown is `{:error, {:object_store_refused, reason}}`
+  or `{:error, {:object_store_unknown, reason}}`; load failures as `reap/3`.
+  """
+  def sweep_unrecorded(art, caller, artifact_id, opts \\ []) do
+    with :ok <- check_caller(caller),
+         :ok <- check_segment(:artifact_id, artifact_id),
+         true <- (is_list(opts) and Keyword.keyword?(opts)) or {:error, :invalid},
+         {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
+         {:ok, view} <- load(art, caller.tenant, artifact_id) do
+      recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
+      {kept, unrecorded} = Enum.split_with(page.keys, &MapSet.member?(recorded, &1))
+
+      {:ok,
+       %{
+         deleted: Map.new(unrecorded, &{&1, delete_object(art, &1)}),
+         kept: length(kept),
+         continuation: if(page.truncated, do: page.continuation, else: nil)
+       }}
+    end
+  end
+
+  defp list_objects(art, tenant, artifact_id, opts) do
+    prefix = "artifacts/#{tenant}/#{artifact_id}/"
+    list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
+
+    case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do
+      %{status: :listed, keys: keys, truncated: truncated} = page ->
+        {:ok, %{keys: keys, truncated: truncated, continuation: Map.get(page, :continuation)}}
+
+      %{status: :refused, reason: reason} ->
+        {:error, {:object_store_refused, reason}}
+
+      %{status: :unknown, reason: reason} ->
+        {:error, {:object_store_unknown, reason}}
     end
   end
 
