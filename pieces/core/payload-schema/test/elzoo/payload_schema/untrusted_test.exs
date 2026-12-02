@@ -308,7 +308,11 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             }
           },
           %{"const" => %{"$ref" => "#"}},
-          %{"enum" => [%{"a" => %{"$id" => "urn:x"}}]}
+          %{"enum" => [%{"a" => %{"$id" => "urn:x"}}]},
+          # A property named `$schema`, and a `$schema` inside const or enum data.
+          %{"type" => "object", "properties" => %{"$schema" => %{"type" => "string"}}},
+          %{"const" => %{"$schema" => "https://json-schema.org/draft/2020-12/schema"}},
+          %{"enum" => [%{"a" => %{"$schema" => "x"}}]}
         ] do
       assert {:error, :invalid_schema} = build(schema), inspect(schema)
       assert Untrusted.explain(schema) == :refs, inspect(schema)
