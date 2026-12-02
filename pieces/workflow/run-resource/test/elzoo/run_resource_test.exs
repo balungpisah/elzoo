@@ -605,8 +605,11 @@ defmodule Elzoo.RunResourceTest do
                &(&1["kind"] == "resource_event" and &1["payload"]["reason"] == "provider_event")
              ) == 1
 
-      assert {:ok, _} = RunResource.command(f.owner, action(f, "close-after", "resource_close"))
-      assert [%{"outcome" => "completed"}] = outcomes(f, "close-after")
+      # Closed is terminal: a new close action is refused and nothing is written.
+      assert {:refused, :closed} =
+               RunResource.command(f.owner, action(f, "close-after", "resource_close"))
+
+      assert outcomes(f, "close-after") == []
     end
   end
 
@@ -655,20 +658,20 @@ defmodule Elzoo.RunResourceTest do
             put_in(record, ["entry", "inputs"], [%{"type" => "input"}])
 
           :receipt ->
-            update_in(record, ["state", "receipts", receipt_key], &Map.delete(&1, "receipt"))
+            update_in(record, ["patch", "receipts", receipt_key], &Map.delete(&1, "receipt"))
 
           :state ->
-            put_in(record, ["state", "opened"], "not-a-time")
+            put_in(record, ["patch", "opened"], "not-a-time")
 
           :intent ->
             update_in(
               record,
-              ["state", "intents", intent_key, "descriptor"],
+              ["patch", "intents", intent_key, "descriptor"],
               &Map.delete(&1, "arguments")
             )
 
           :command ->
-            put_in(record, ["state", "receipts", receipt_key, "command"], [0, ["action"]])
+            put_in(record, ["patch", "receipts", receipt_key, "command"], [0, ["action"]])
         end
 
       {:held, held} =
@@ -948,6 +951,387 @@ defmodule Elzoo.RunResourceTest do
     assert snapshot(unknown).state.final_actual == nil
     assert Enum.all?(snapshot(unknown).entries, &is_nil(&1.budget_command))
   end
+
+  test "unsent_open_close_releases" do
+    cleanup = fn f -> f.options.resource.close_intent.identity end
+    open_intent = intent("open", "resource_open")
+
+    for source <- [:close, :run_end, :pause, :deadline, :deadline_timer, :recovery] do
+      overrides =
+        case source do
+          :pause -> %{pause_policy: :close}
+          deadline when deadline in [:deadline, :deadline_timer] -> %{deadline_ms: 10_000}
+          _ -> %{}
+        end
+
+      f = fixture(overrides)
+      command = action(f, "open", "resource_open")
+      assert {:ok, %{disposition: :accepted}} = RunResource.command(f.owner, command)
+      assert snapshot(f).state.phase == :opening
+
+      f =
+        case source do
+          :close ->
+            assert {:ok, %{disposition: :accepted}} =
+                     RunResource.command(f.owner, action(f, "close", "resource_close"))
+
+            f
+
+          :run_end ->
+            assert {:ok, _} = cmd(f, "end", {:input, end_input("run", time(f), "done")})
+            f
+
+          :pause ->
+            assert {:ok, _} = cmd(f, "pause", :pause)
+            f
+
+          :deadline ->
+            at(f, 10_000)
+            assert {:ok, _} = cmd(f, "after-deadline", :tick)
+            f
+
+          :deadline_timer ->
+            at(f, 10_000)
+            send(f.owner, :deadline)
+            f
+
+          :recovery ->
+            restart(f)
+        end
+
+      # Never sent, so never opened: closed at once, the reservation released, no cleanup.
+      assert snapshot(f).state.phase == :closed
+      assert [{:release, %{cost_ref: "resource-cost", generation: {"inc", 1}}}] = budget_commands(f)
+      refute Enum.any?(raw_effects(f), &(&1["identity"] == cleanup.(f)))
+
+      reason =
+        case source do
+          deadline when deadline in [:deadline, :deadline_timer] -> "expired"
+          :recovery -> "resource_lost"
+          _ -> "refused"
+        end
+
+      assert [%{"outcome" => ^reason}] = outcomes(f, "open")
+      if source == :close, do: assert([%{"outcome" => "completed"}] = outcomes(f, "close"))
+      if source == :recovery, do: assert(RunResource.command(f.owner, command) |> elem(0) == :ok)
+
+      # The open can no longer be sent; a later not-dispatched report or deadline adds nothing.
+      owner = effect(f, open_intent)
+      assert {:ok, %{disposition: :late}} = dispatch(f, "send-open", open_intent, owner)
+      refute_receive {:provider_call, _, _}, 100
+
+      assert {:ok, %{disposition: :late}} =
+               observed(f, "open-not-sent", open_intent, {:failed, :not_dispatched, nil})
+
+      at(f, 20_000)
+      send(f.owner, :deadline)
+      assert {:ok, _} = cmd(f, "later", :tick)
+      assert snapshot(f).state.phase == :closed
+      assert length(budget_commands(f)) == 1
+      assert length(outcomes(f, "open")) == 1
+      before = snapshot(f)
+      assert snapshot(restart(f)) == before
+    end
+
+    # A possibly-sent open keeps today's path: close waits in closing for the cleanup...
+    f = fixture()
+    assert {:ok, _} = RunResource.command(f.owner, action(f, "open", "resource_open"))
+    Agent.update(f.provider, &Map.put(&1, "stable-open", :closed))
+    owner = effect(f, open_intent)
+    assert {:ok, %{disposition: :accepted}} = dispatch(f, "send-open", open_intent, owner)
+    assert_receive {:provider_call, worker, _}
+    assert {:ok, _} = RunResource.command(f.owner, action(f, "close", "resource_close"))
+    assert snapshot(f).state.phase == :closing
+    assert [%{identity: identity}] = effects(f)
+    assert identity == cleanup.(f)
+    assert budget_commands(f) == []
+    # ...and the authoritative not-dispatched report of the open then releases it.
+    send(worker, {:finish, :no_send})
+    assert_receive {:provider_evidence, _, {:error, :no_send, :physically_fenced}, _}
+
+    assert {:ok, %{disposition: :applied}} =
+             observed(f, "open-not-sent", open_intent, {:failed, :not_dispatched, nil})
+
+    assert snapshot(f).state.phase == :closed
+    assert [{:release, _}] = budget_commands(f)
+    assert [%{"outcome" => "failed"}] = outcomes(f, "open")
+    assert [%{"outcome" => "completed"}] = outcomes(f, "close")
+    assert effects(f) == []
+    granted = effect(f, f.options.resource.close_intent)
+
+    assert {:ok, %{disposition: :late}} =
+             dispatch(f, "send-close", f.options.resource.close_intent, granted)
+
+    refute_receive {:provider_call, _, _}, 100
+
+    # An unknown report of an open that was never reserved still counts as possibly sent.
+    unknown = fixture()
+    assert {:ok, _} = RunResource.command(unknown.owner, action(unknown, "open", "resource_open"))
+    assert {:ok, _} = observed(unknown, "open-unknown", open_intent, {:unknown, nil})
+    assert {:ok, _} = RunResource.command(unknown.owner, action(unknown, "close", "resource_close"))
+    assert snapshot(unknown).state.phase == :closing
+    assert budget_commands(unknown) == []
+
+    # A version-1 state stored stuck in closing with an unsent open is released on recovery.
+    stuck = fixture()
+    assert {:ok, _} = RunResource.command(stuck.owner, action(stuck, "open", "resource_open"))
+    model = :sys.get_state(stuck.owner).model
+    close_intent = model["resource"]["close_intent"]
+
+    model =
+      model
+      |> Map.put("phase", "closing")
+      |> put_in(["intents", Jason.encode!(close_intent["identity"])], %{
+        "descriptor" => close_intent,
+        "action" => nil,
+        "kind" => "resource_close",
+        "status" => "ready"
+      })
+
+    stuck = legacy(stuck, model, [close_intent])
+    assert snapshot(stuck).state.phase == :closed
+    assert [{:release, _}] = budget_commands(stuck)
+    assert [%{"outcome" => "resource_lost"}] = outcomes(stuck, "open")
+    assert effects(stuck) == []
+  end
+
+  test "settled_queued_use_frees_fifo" do
+    f = fixture(%{max_waiting: 3}) |> open()
+    use = &intent(&1, "resource_use")
+
+    assert {:ok, %{disposition: :accepted}} =
+             RunResource.command(f.owner, action(f, "A", "resource_use"))
+
+    for id <- ~w(B C D) do
+      assert {:ok, %{disposition: :queued}} =
+               RunResource.command(f.owner, action(f, id, "resource_use"))
+    end
+
+    assert snapshot(f).state.waiting_action_ids == ["B", "C", "D"]
+    # A queued use settled while it waits leaves the FIFO in the same transition.
+    assert {:ok, _} = observed(f, "B-not-sent", use.("B"), {:failed, :not_dispatched, nil})
+    assert [%{"outcome" => "failed"}] = outcomes(f, "B")
+    assert snapshot(f).state.waiting_action_ids == ["C", "D"]
+    assert {:ok, _} = observed(f, "C-unknown", use.("C"), {:unknown, nil})
+    assert snapshot(f).state.waiting_action_ids == ["D"]
+    assert snapshot(f).state.active_action_id == "A"
+    b_owner = effect(f, use.("B"))
+    assert {:ok, %{disposition: :late}} = dispatch(f, "send-B", use.("B"), b_owner)
+    # An unknown report marks C as possibly sent, so it is never dispatched.
+    assert {:ok, %{disposition: :late}} = dispatch(f, "send-C", use.("C"), effect(f, use.("C")))
+    a_owner = effect(f, use.("A"))
+    assert {:ok, %{disposition: :accepted}} = dispatch(f, "send-A", use.("A"), a_owner)
+    assert_receive {:provider_call, worker, _}
+    finish(f, use.("A"), a_owner, worker, {:completed, %{"value" => 1}}, "A-done")
+    # The next unsettled use, not a settled one, takes the slot and can be sent.
+    assert snapshot(f).state.active_action_id == "D"
+    assert snapshot(f).state.waiting_action_ids == []
+    d_owner = effect(f, use.("D"))
+    assert {:ok, %{disposition: :accepted}} = dispatch(f, "send-D", use.("D"), d_owner)
+    assert_receive {:provider_call, d_worker, _}
+    finish(f, use.("D"), d_owner, d_worker, {:completed, %{"value" => 2}}, "D-done")
+    assert snapshot(f).state.active_action_id == nil
+
+    assert {:ok, %{disposition: :accepted}} =
+             RunResource.command(f.owner, action(f, "E", "resource_use"))
+
+    assert snapshot(f).state.active_action_id == "E"
+
+    # An unsent active use whose send is reported unknown keeps its slot and is never sent.
+    assert {:ok, _} = observed(f, "E-unknown", use.("E"), {:unknown, nil})
+
+    assert {:ok, %{disposition: :queued}} =
+             RunResource.command(f.owner, action(f, "F", "resource_use"))
+
+    assert snapshot(f).state.active_action_id == "E"
+    assert {:ok, %{disposition: :late}} = dispatch(f, "send-E", use.("E"), effect(f, use.("E")))
+    refute_receive {:provider_call, _, _}, 100
+
+    # A version-2 record whose FIFO holds a settled use is refused at recovery.
+    GenServer.stop(f.owner)
+    key = f.options.held.live.key
+    record = log_rows(f.store, key) |> List.last() |> Map.fetch!(:payload) |> Jason.decode!()
+    {:held, held} = Lease.hold(f.lease, key, "owner")
+    record = put_in(record, ["entry", "seq"], held.live.revision + 1)
+    record = put_in(record, ["patch", "waiting"], ["B", "F"])
+    {:held, held} = Lease.write(f.lease, held, [{"run_resource_state", 1, Jason.encode!(record)}])
+    Process.flag(:trap_exit, true)
+    assert {:error, :incompatible_recovery} = RunResource.start_link(%{f.options | held: held})
+
+    # A version-1 state stuck with a settled use at the head is still read and is healed.
+    stale = fixture(%{max_waiting: 2}) |> open()
+    assert {:ok, _} = RunResource.command(stale.owner, action(stale, "A", "resource_use"))
+    assert {:ok, _} = RunResource.command(stale.owner, action(stale, "B", "resource_use"))
+    assert {:ok, _} = observed(stale, "B-not-sent", use.("B"), {:failed, :not_dispatched, nil})
+    model = :sys.get_state(stale.owner).model |> Map.merge(%{"active" => "B", "waiting" => []})
+    stale = legacy(stale, model, [])
+    assert snapshot(stale).state.phase == :closing
+    assert snapshot(stale).state.waiting_action_ids == []
+  end
+
+  test "idle_timer_keeps_records_bounded" do
+    for setup <- [:closed, :open, :closing] do
+      f = fixture()
+
+      f =
+        case setup do
+          :closed ->
+            assert {:ok, _} = RunResource.command(f.owner, action(f, "close", "resource_close"))
+            f
+
+          :open ->
+            open(f)
+
+          :closing ->
+            f = open(f)
+            assert {:ok, _} = RunResource.command(f.owner, action(f, "close", "resource_close"))
+            f
+        end
+
+      before = snapshot(f)
+      records = state_records(f)
+      {:ok, head} = Store.read(f.store, :head, [f.options.held.live.key])
+
+      for n <- 1..200 do
+        :ok = Clock.advance(f.lease_clock, 30_000_000)
+        send(f.owner, if(rem(n, 2) == 0, do: :renew, else: :deadline))
+        assert {:ok, _} = RunResource.read(f.owner, 0)
+      end
+
+      # No state record; an open or closing owner renewed its lease, a closed one wrote nothing.
+      assert snapshot(f) == before
+      assert state_records(f) == records
+      {:ok, renewed} = Store.read(f.store, :head, [f.options.held.live.key])
+
+      if setup == :closed,
+        do: assert(renewed.revision == head.revision),
+        else: assert(renewed.revision > head.revision)
+
+      assert {:ok, _} = cmd(f, "still-held", :tick)
+
+      if setup == :closed do
+        # Whoever sends input, a closed resource answers from its state and writes nothing,
+        # although its lease has long lapsed.
+        cleanup = f.options.resource.close_intent
+        owner = effect(f, cleanup)
+
+        for n <- 1..50, id = "after-" <> Integer.to_string(n) do
+          assert {:ok, %{disposition: :applied}} = cmd(f, id <> "-pause", :pause)
+          assert {:ok, %{disposition: :applied}} = cmd(f, id <> "-continue", :continue)
+          assert {:ok, %{disposition: :applied}} = cmd(f, id <> "-tick", :tick)
+
+          assert {:ok, %{disposition: :applied}} =
+                   cmd(f, id <> "-end", {:input, end_input("run", time(f), "done")})
+
+          assert {:ok, %{disposition: :late}} = cmd(f, id <> "-event", {:event, id, 1})
+          assert {:ok, %{disposition: :late}} = dispatch(f, id <> "-send", cleanup, owner)
+
+          assert {:ok, %{disposition: :late}} =
+                   observed(f, id <> "-seen", cleanup, {:unknown, nil})
+
+          assert {:refused, :closed} =
+                   RunResource.command(f.owner, action(f, id <> "-close", "resource_close"))
+
+          assert {:refused, :wrong_run} =
+                   cmd(f, id <> "-other", {:input, end_input("other", time(f), "done")})
+        end
+
+        refute_receive {:provider_call, _, _}, 100
+        assert snapshot(f) == before
+        assert state_records(f) == records
+        assert {:ok, ^renewed} = Store.read(f.store, :head, [f.options.held.live.key])
+      end
+    end
+
+    # Each record holds only what changed, so its size does not grow with history.
+    f = fixture() |> open()
+
+    sizes =
+      for n <- 1..60 do
+        assert {:ok, _} = cmd(f, "tick-" <> Integer.to_string(n), :tick)
+        byte_size(List.last(state_records(f)))
+      end
+
+    # Only the digits of the growing command ID and sequence differ.
+    assert Enum.max(sizes) - Enum.min(sizes) <= 8
+    assert Enum.all?(state_records(f), &(Jason.decode!(&1)["version"] == 2))
+    assert {:ok, %{disposition: :applied}} = cmd(f, "tick-30", :tick)
+    model = :sys.get_state(f.owner).model
+    before = snapshot(f)
+    recovered = restart(f)
+    after_restart = snapshot(recovered)
+    count = length(before.entries)
+    stored = fn e -> Map.delete(e, :effects) end
+
+    assert Enum.map(Enum.take(after_restart.entries, count), stored) ==
+             Enum.map(before.entries, stored)
+
+    assert length(after_restart.entries) == count + 1
+
+    assert model["receipts"] ==
+             Map.take(
+               :sys.get_state(recovered.owner).model["receipts"],
+               Map.keys(model["receipts"])
+             )
+
+    assert {:ok, %{disposition: :applied}} = cmd(recovered, "tick-30", :tick)
+
+    # Version-1 records stay readable; their timer and internal receipts are dropped.
+    old = fixture()
+    model = :sys.get_state(old.owner).model
+    assert Map.keys(model["receipts"]) == []
+
+    legacy_receipts = %{
+      Jason.encode!(["control", ["timer", 3]]) => %{
+        "command" => [0, ["tick"]],
+        "receipt" => ["ok", 3, "applied"]
+      },
+      Jason.encode!(["control", ["internal", 1]]) => %{
+        "command" => [0, ["initialize"]],
+        "receipt" => ["ok", 1, "applied"]
+      }
+    }
+
+    old = legacy(old, Map.put(model, "receipts", legacy_receipts), [])
+    assert :sys.get_state(old.owner).model["receipts"] == %{}
+    assert {:ok, _} = RunResource.command(old.owner, action(old, "close", "resource_close"))
+    before = snapshot(old)
+    assert snapshot(restart(old)) == before
+  end
+
+  # Appends one version-1 record (complete state) as written before the patch format.
+  defp legacy(f, model, effects) do
+    GenServer.stop(f.owner)
+    key = f.options.held.live.key
+    {:held, held} = Lease.hold(f.lease, key, "owner")
+    seq = held.live.revision + 1
+
+    entry = %{
+      "seq" => seq,
+      "command_id" => ["control", ["internal", seq]],
+      "receipt" => ["ok", seq, "applied"],
+      "effects" => effects,
+      "inputs" => [],
+      "budget_command" => nil
+    }
+
+    payload = Jason.encode!(%{"version" => 1, "state" => model, "entry" => entry})
+    {:held, held} = Lease.write(f.lease, held, [{"run_resource_state", 1, payload}])
+    {:ok, owner} = RunResource.start_link(%{f.options | held: held})
+    %{f | owner: owner}
+  end
+
+  defp state_records(f) do
+    for row <- log_rows(f.store, f.options.held.live.key),
+        row.kind == "run_resource_state",
+        do: row.payload
+  end
+
+  defp raw_effects(f),
+    do: Enum.flat_map(state_records(f), &Jason.decode!(&1)["entry"]["effects"])
+
+  defp budget_commands(f),
+    do: snapshot(f).entries |> Enum.map(& &1.budget_command) |> Enum.reject(&is_nil/1)
 
   defp end_input(run, at, outcome) do
     {:ok, checked} =

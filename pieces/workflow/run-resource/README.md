@@ -82,7 +82,15 @@ for events). Lifecycle event IDs derive from stream/sequence/input index.
 ## Lifetime, recovery and accounting
 
 Lease renewal occurs at startup, before commands and after dispatch returns,
-and halfway through the initial TTL. Microsecond lease stamps yield TTL in
+and halfway through the initial TTL. A renewal or deadline timer commits only
+due expiry: no tick record, no receipt and no usage update, so an idle owner
+adds no state record. Closed is terminal and write-free: the owner stops
+renewing and arms no timer, and a new command is answered from the state with
+no renewal and no write. Pre-admission refusals still apply (a new action,
+close included, is `{:refused, :closed}`); controls and Run end are
+`:applied`, dispatch, observation and event are `:late`, and the receipt's seq
+names the last record. Such an answer is not retained, so a reused ID with
+changed contents is not `:id_conflict` there. Microsecond lease stamps yield TTL in
 milliseconds; each returned fence replaces the previous one. Revision fencing
 alone does not detect lease expiry. Delegated-clock sampling commits expiry
 before new admission/dispatch even when timer delivery or command time is old;
@@ -94,23 +102,51 @@ bound is claimed. Byte-identical receipt replay does not renew or dispatch.
 Unknown/possibly-sent open reports lost and enters closing, never reopens.
 Unknown/possibly-sent use retains its occupied slot until authoritative
 completion or cleanup; later evidence does not settle its action twice.
+An intent's status records whether it was possibly sent: reserved for
+dispatch, or reported failed-dispatched, failed-unknown or unknown, even
+before a dispatch. Such an intent is never dispatched; authoritative
+not-dispatched evidence resolves it. One transition step owns the active slot
+and the FIFO: a use settled while queued leaves the FIFO in the same
+transition, the active use frees its slot when its intent resolves
+(completion or not-dispatched), closure frees both, and only an unsettled use
+starts.
 Stay pauses admission/dequeue, not active work or time. Close, Run end,
 close-on-pause and deadline stop admission and share one cleanup descriptor.
 Queued uses are refused (expired at deadline); confirmed close settles open
 ordinary actions as resource_lost and open close actions as completed.
-Already settled outcomes remain unchanged. Never-opened closure releases
-without provider work. Continue cannot resurrect closed/lost resources.
+Already settled outcomes remain unchanged. Whether the open was possibly
+sent, not the phase, decides every close. Closure (close, Run end,
+close-on-pause, deadline or recovery) of a resource whose open was never
+possibly sent releases without provider work: it closes at once, emits no
+cleanup, settles an open action as refused (expired at the deadline;
+resource_lost on recovery, which also reports lost), marks every unsent intent
+obsolete and emits release. Authoritative not-dispatched evidence for the open
+while it is opening or closing releases the same way and makes an emitted
+cleanup obsolete. Continue cannot resurrect closed/lost resources.
 
-Version-1 Jason JSON records contain complete state, normalized command,
+Version-2 Jason JSON records contain a state patch, normalized command,
 receipt and delivery entry in one fenced Lease write before acknowledgement.
+The first patch is the complete state; each later patch holds the changed
+top-level fields and only the changed members of actions, intents and
+receipts, so record size follows the change, not the history. Only a caller's
+command keeps a receipt; internal commands (initialize, recovery, expiry)
+appear in entries only. Version-1 records (complete state) stay readable in
+any mix with version 2; their internal and timer receipts are dropped on
+recovery.
 Objects have string keys, tags are strings, tuple fields are arrays, argument
 and digest bytes are base64. No lease handle, function, PID, provider context or opaque
 checked tuple is persisted. Recovery validates Store replay and reconstructs
 PatternStep trackers through decode/open/accept. Admitted open resources
 report lost once and retain original cleanup, never replay open/use. Unknown
 writes stop the temporary owner for Store/Lease confirmation and deliberate recovery.
-No checkpoint, retention, pruning, subscription or ownership-transfer API.
-State and history grow until existing Store capacity refuses them, fail closed.
+Recovery folds the patches in order and validates each record's changed
+members and the whole-state rules; a version-2 state whose FIFO holds a
+settled use, or whose active slot holds a resolved use, is refused.
+No checkpoint, retention, subscription or ownership-transfer API. Caller
+receipts, actions and history grow with host commands until existing Store
+capacity refuses them, fail closed. Until closure, renewal adds one small
+Lease record per half TTL; after closure the stream does not grow. Recovery
+reads every row, so its work is linear in the stream.
 
 Provisional usage includes pause and empty-budget time. Confirmed close freezes
 the authenticated physical lifetime, excluding observation lag. Round total
@@ -121,11 +157,12 @@ retains/applies pure Budget state, never restarts Budget.Owner to reset spend.
 
 ## Grounding, operations and limits
 
-`mix test pieces/workflow/run-resource/test` runs exactly seven named groups:
+`mix test pieces/workflow/run-resource/test` runs exactly ten named groups:
 serial_use_and_bounded_wait, same_run_typed_name_grant,
 open_unknown_never_reopens, run_end_close_and_late_event,
 orphan_cleanup_requires_host_grant, pause_stay_close_and_deadline,
-paused_usage_survives_empty_budget. One controllable test provider uses the
+paused_usage_survives_empty_budget, unsent_open_close_releases,
+settled_queued_use_frees_fifo, idle_timer_keeps_records_bounded. One controllable test provider uses the
 existing Binding/Adapter and StoreHost activation boundaries. Memory recovery,
 host crash/replay consumption, physical-fence simulation and accounting edges
 are finite tests, **not production durability or universal proofs**. The small
@@ -159,3 +196,36 @@ commands at positive host time without rewriting input timestamps.
 No authentication engine, RC-50 implementation, real provider, cross-node
 clock guarantee, disk/fsync/replication guarantee or total mailbox bound.
 Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consuming.md).
+
+## Changes
+
+- ELZ-484: a close of an unsent open releases, a settled queued use frees the
+  FIFO, and idle timers write nothing (issues #1116, #1117, #1118). Breaking:
+  - A close, Run end, close-on-pause, deadline or recovery while the open is
+    admitted but not yet sent now closes at once with `release` and no cleanup
+    effect, and settles the open as `refused` (`expired` at the deadline,
+    `resource_lost` on recovery). A later dispatch of that open is `:late`, not
+    `{:refused, :closing}`. Authoritative `failed :not_dispatched` for the open
+    while closing now closes and releases instead of staying in closing.
+  - A failed-dispatched, failed-unknown or unknown report on an intent that
+    was never reserved marks it possibly sent: a later dispatch is `:late`; an
+    open so reported closes through cleanup, never with a zero release.
+  - A use settled while queued leaves `waiting_action_ids` at once and is
+    never made active.
+  - Renewal and deadline timers no longer add `{:control, ["timer", n]}`
+    entries or advance `observed_through_ms`; a host `:tick` still does.
+  - A closed resource writes nothing more: it stops renewing its lease, a new
+    `resource_close` action is `{:refused, :closed}` (was accepted and settled
+    `completed`), a Run end no longer sets `run_ended` once closed, a provider
+    event is `:late`, and other commands answer from the state without a
+    receipt. Hosts settle a refused close themselves (`assembly/run-engine`
+    already does).
+  - New state records are payload version 2 (a state patch) inside the same
+    Store record kind and version (`run_resource_state`, 1); code before this
+    change cannot recover a stream that holds them.
+  To move: no host configuration changes. Hosts that counted timer entries or
+  relied on the closing phase for an unsent open read the release instead.
+  Stored version-1 streams need no migration step: recovery reads them, drops
+  their unretryable receipts and heals a FIFO that kept a settled use; the
+  next write is version 2. Do not roll back to earlier code after a version-2
+  record is written.

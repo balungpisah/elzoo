@@ -9,6 +9,8 @@ defmodule Elzoo.RunResource do
   @phases [:new, :opening, :open, :closing, :closed]
   @dispositions [:accepted, :queued, :applied, :late]
   @tags [:action, :event, :observation, :dispatch, :control]
+  @maps ~w(actions intents receipts)
+  @state_keys ~w(resource phase paused run_ended lost expired actions intents active waiting opened through closed accrued actual budget receipts)
 
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
 
@@ -41,7 +43,7 @@ defmodule Elzoo.RunResource do
          true <- s.model == nil or s.model["resource"] == descriptor,
          {:ok, s} <- renew(s),
          {:ok, s} <- initialize(s, descriptor) do
-      Process.send_after(self(), :renew, max(1, div(ttl, 2)))
+      if s.model["phase"] != "closed", do: Process.send_after(self(), :renew, max(1, div(ttl, 2)))
       deadline_timer(s)
       {:ok, s}
     else
@@ -75,7 +77,7 @@ defmodule Elzoo.RunResource do
       "receipts" => %{}
     }
 
-    internal(%{s | model: model}, "initialize", now(s), fn m -> {m, [], [], nil} end)
+    internal(s, "initialize", now(s), fn nil -> {model, [], [], nil} end)
   end
 
   defp initialize(s, _) do
@@ -108,17 +110,23 @@ defmodule Elzoo.RunResource do
   end
 
   @impl true
+  # A closed resource renews nothing and arms nothing: it never writes again.
+  def handle_info(message, %{model: %{"phase" => "closed"}} = s)
+      when message in [:renew, :deadline],
+      do: {:noreply, s}
+
   def handle_info(message, s) when message in [:renew, :deadline] do
-    command = %{id: ["timer", s.held.live.revision], at_ms: now(s), body: :tick}
+    # A timer renews the lease and commits expiry when it is due; it commits nothing else,
+    # so an idle owner adds no state record and no receipt.
+    with {:ok, s} <- renew(s),
+         {:ok, s} <- expire_first(s, now(s)) do
+      if message == :renew and s.model["phase"] != "closed",
+        do: Process.send_after(self(), :renew, max(1, div(s.ttl, 2)))
 
-    case execute(s, command, true) do
-      {_, s, :stop} ->
-        {:stop, :normal, s}
-
-      {_, s} ->
-        if message == :renew, do: Process.send_after(self(), :renew, max(1, div(s.ttl, 2)))
-        if message == :deadline, do: deadline_timer(s)
-        {:noreply, s}
+      if message == :deadline, do: deadline_timer(s)
+      {:noreply, s}
+    else
+      {:error, _} -> {:stop, :normal, s}
     end
   end
 
@@ -129,8 +137,8 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp execute(s, command, internal? \\ false) do
-    with {:ok, key, normalized} <- normalize(command, internal?) do
+  defp execute(s, command) do
+    with {:ok, key, normalized} <- normalize(command, false) do
       case s.model["receipts"][Jason.encode!(key)] do
         %{"command" => ^normalized, "receipt" => receipt} -> {receipt_view(receipt), s}
         %{} -> {{:refused, :id_conflict}, s}
@@ -138,6 +146,21 @@ defmodule Elzoo.RunResource do
       end
     else
       _ -> {{:refused, :invalid_input}, s}
+    end
+  end
+
+  # Closed is terminal: a new command is answered from the state, with no renewal and no
+  # write, so a closed resource's stream does not grow whatever input it receives.
+  # Pre-admission refusals still apply; every other command is applied (controls and Run
+  # end) or late (dispatch, observation, event), and its receipt names the last record.
+  defp execute_new(%{model: %{"phase" => "closed"}} = s, _command, [tag, _], normalized) do
+    case step(s.model, normalized, now(s)) do
+      {:refused, reason} ->
+        {{:refused, reason}, s}
+
+      _ ->
+        disposition = if tag == "control", do: :applied, else: :late
+        {{:ok, %{seq: List.last(s.entries)["seq"], disposition: disposition}}, s}
     end
   end
 
@@ -244,6 +267,8 @@ defmodule Elzoo.RunResource do
 
   defp internal(s, reason, at, fun) do
     {m, effects, inputs, budget} = fun.(s.model)
+    {m, started} = slots(m)
+    effects = effects ++ started
     seq = s.held.live.revision + 1
     key = ["control", ["internal", seq]]
     inputs = event_ids(inputs, s.held.live.key, seq)
@@ -252,7 +277,13 @@ defmodule Elzoo.RunResource do
 
   defp commit(s, m, key, command, receipt, effects, inputs, budget) do
     seq = s.held.live.revision + 1
-    m = put_in(m, ["receipts", Jason.encode!(key)], %{"command" => command, "receipt" => receipt})
+
+    # Only a caller can retry, so only a caller's command keeps a receipt in the state.
+    m =
+      if retryable?(key),
+        do:
+          put_in(m, ["receipts", Jason.encode!(key)], %{"command" => command, "receipt" => receipt}),
+        else: m
 
     entry = %{
       "seq" => seq,
@@ -263,7 +294,8 @@ defmodule Elzoo.RunResource do
       "budget_command" => budget
     }
 
-    payload = Jason.encode!(%{"version" => 1, "state" => m, "entry" => entry})
+    # Version 2: the record holds what changed since the previous record, not the whole state.
+    payload = Jason.encode!(%{"version" => 2, "patch" => patch(s.model, m), "entry" => entry})
 
     case Lease.write(s.lease, s.held, [{"run_resource_state", 1, payload}]) do
       {:held, held} -> {:ok, %{s | held: held, model: m, entries: s.entries ++ [entry]}}
@@ -279,18 +311,32 @@ defmodule Elzoo.RunResource do
          {:ok, rows} <- rows(s.lease.store, s.held.live.key, 1, head.revision, []),
          replay <- DurableLog.replay(rows, head.revision, s.lease.fold),
          true <- replay.tail == :intact and elem(replay.cursor, 0) == head.revision do
-      records =
-        for row <- rows, row.kind == "run_resource_state" do
+      {model, entries} =
+        rows
+        |> Enum.filter(&(&1.kind == "run_resource_state"))
+        |> Enum.reduce({nil, []}, fn row, {m, entries} ->
           record = Jason.decode!(row.payload)
-          true = Map.keys(record) |> Enum.sort() == ["entry", "state", "version"]
-          true = record["version"] == 1
-          validate_state!(record["state"])
-          validate_entry!(record["entry"], record["state"], row.sequence)
-          record
-        end
 
-      model = if records == [], do: nil, else: List.last(records)["state"]
-      {:ok, %{s | model: model, entries: Enum.map(records, & &1["entry"])}}
+          m =
+            case Map.keys(record) |> Enum.sort() do
+              # Version 1 (before the patch format): the complete state, read as written.
+              ["entry", "state", "version"] ->
+                true = record["version"] == 1
+                validate_state!(record["state"], record["state"], false)
+                record["state"]
+
+              ["entry", "patch", "version"] ->
+                true = record["version"] == 2 and is_map(record["patch"])
+                m = apply_patch(m, record["patch"])
+                validate_state!(m, record["patch"], true)
+                m
+            end
+
+          validate_entry!(record["entry"], m, row.sequence)
+          {m, [record["entry"] | entries]}
+        end)
+
+      {:ok, %{s | model: prune(model), entries: Enum.reverse(entries)}}
     else
       false -> {:error, :incompatible_recovery}
       _ -> {:error, :unavailable}
@@ -311,12 +357,42 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp validate_state!(m) do
-    true =
-      Enum.sort(Map.keys(m)) ==
-        Enum.sort(
-          ~w(resource phase paused run_ended lost expired actions intents active waiting opened through closed accrued actual budget receipts)
-        )
+  # A patch holds each changed top-level field; for actions, intents and receipts it holds
+  # only the changed members. Members are never removed, so a patch only adds or replaces.
+  defp patch(nil, m), do: m
+
+  defp patch(prev, m) do
+    for {k, v} <- m, v != prev[k], into: %{} do
+      if k in @maps,
+        do: {k, for({id, x} <- v, prev[k][id] != x, into: %{}, do: {id, x})},
+        else: {k, v}
+    end
+  end
+
+  defp apply_patch(nil, patch), do: patch
+
+  defp apply_patch(m, patch) do
+    Enum.reduce(patch, m, fn
+      {k, v}, m when k in @maps -> Map.update!(m, k, &Map.merge(&1, v))
+      {k, v}, m -> Map.replace!(m, k, v)
+    end)
+  end
+
+  # Version-1 records kept a receipt for internal and timer commands too; no caller can retry
+  # those, so they are dropped from the recovered state.
+  defp prune(nil), do: nil
+
+  defp prune(m),
+    do: Map.update!(m, "receipts", &Map.filter(&1, fn {k, _} -> retryable?(Jason.decode!(k)) end))
+
+  defp retryable?([_, id]), do: is_binary(id)
+
+  # `changed` is the complete state (version 1, first record) or the record's patch: the
+  # whole-state rules run every time, the per-item rules only for the items that changed.
+  defp validate_state!(m, changed, strict?) do
+    true = Enum.sort(Map.keys(m)) == Enum.sort(@state_keys)
+    true = Map.keys(changed) -- @state_keys == []
+    for k <- @maps, do: true = is_map(Map.get(changed, k, %{}))
 
     true = m["phase"] in ~w(new opening open closing closed)
     for k <- ~w(paused run_ended lost expired), do: true = is_boolean(m[k])
@@ -349,9 +425,10 @@ defmodule Elzoo.RunResource do
     true = m["active"] == nil or m["actions"][m["active"]]["kind"] == "resource_use"
     true = Enum.uniq(m["waiting"]) == m["waiting"]
     for id <- m["waiting"], do: true = text?(id) and m["actions"][id]["kind"] == "resource_use"
+    if strict?, do: validate_slots!(m)
     validate_budget!(m["budget"], r["budget"])
 
-    for {key, receipt} <- m["receipts"] do
+    for {key, receipt} <- Map.get(changed, "receipts", %{}) do
       decoded_key = Jason.decode!(key)
       validate_key!(decoded_key)
       true = Enum.sort(Map.keys(receipt)) == ~w(command receipt)
@@ -359,7 +436,7 @@ defmodule Elzoo.RunResource do
       validate_receipt!(receipt["receipt"])
     end
 
-    for {key, record} <- m["intents"] do
+    for {key, record} <- Map.get(changed, "intents", %{}) do
       true = Enum.sort(Map.keys(record)) == ~w(action descriptor kind status)
       {:ok, descriptor} = intent(intent_view(record["descriptor"]))
       true = descriptor == record["descriptor"] and key == intent_key(descriptor)
@@ -372,7 +449,7 @@ defmodule Elzoo.RunResource do
           else: text?(record["action"]) and m["actions"][record["action"]]["intent"] == key
     end
 
-    for {id, action} <- m["actions"] do
+    for {id, action} <- Map.get(changed, "actions", %{}) do
       true = text?(id) and Enum.sort(Map.keys(action)) == ~w(intent kind outcome request)
       {:ok, checked} = PatternStep.decode(action["request"])
       [a] = PatternStep.encode(checked)["actions"]
@@ -392,6 +469,17 @@ defmodule Elzoo.RunResource do
     end
 
     :ok
+  end
+
+  # The slot rules that slots/1 keeps. A version-1 state may break them (it is healed on
+  # the next transition); a version-2 record that breaks them is refused.
+  defp validate_slots!(m) do
+    active = m["active"]
+    true = active not in m["waiting"]
+    true = active == nil or m["intents"][m["actions"][active]["intent"]]["status"] != "resolved"
+    for id <- m["waiting"], do: true = m["actions"][id]["outcome"] == nil
+    true = m["waiting"] == [] or m["phase"] == "open"
+    true = m["phase"] != "closed" or active == nil
   end
 
   defp validate_key!([tag, id]) do
@@ -480,7 +568,13 @@ defmodule Elzoo.RunResource do
     true = e["seq"] == seq
     validate_key!(e["command_id"])
     validate_receipt!(e["receipt"])
-    true = m["receipts"][Jason.encode!(e["command_id"])]["receipt"] == e["receipt"]
+
+    true =
+      case m["receipts"][Jason.encode!(e["command_id"])] do
+        nil -> not retryable?(e["command_id"])
+        stored -> stored["receipt"] == e["receipt"]
+      end
+
     true = is_list(e["effects"]) and is_list(e["inputs"])
 
     for effect <- e["effects"] do
@@ -513,7 +607,26 @@ defmodule Elzoo.RunResource do
     true = e["budget_command"] == nil or e["budget_command"] == m["budget"]
   end
 
-  defp transition(m, [at, ["action", request, context, intent]], sample) do
+  # Every transition ends in slots/1, the one place that changes the active slot and the FIFO.
+  defp transition(m, command, sample) do
+    case step(m, command, sample) do
+      {:refused, _} = refused ->
+        refused
+
+      {m, disposition, effects, inputs, budget} ->
+        {m, started} = slots(m)
+
+        disposition =
+          case disposition do
+            {"admitted", id} -> if m["active"] == id, do: "accepted", else: "queued"
+            disposition -> disposition
+          end
+
+        {m, disposition, effects ++ started, inputs, budget}
+    end
+  end
+
+  defp step(m, [at, ["action", request, context, intent]], sample) do
     action = hd(request["actions"])
     id = action["id"]
     kind = action["kind"]
@@ -531,7 +644,7 @@ defmodule Elzoo.RunResource do
           resource["name"] not in context["resource_names"] ->
         {:refused, :missing_name_grant}
 
-      kind != "resource_close" and m["phase"] == "closed" ->
+      m["phase"] == "closed" ->
         {:refused, :closed}
 
       kind != "resource_close" and (m["run_ended"] or m["phase"] == "closing") ->
@@ -576,18 +689,13 @@ defmodule Elzoo.RunResource do
             {m, "accepted", [intent], [], nil}
 
           "resource_use" ->
-            m = add_intent(m, intent, id, kind)
-
-            if m["active"] == nil do
-              {Map.put(m, "active", id), "accepted", [intent], [], nil}
-            else
-              {Map.update!(m, "waiting", &(&1 ++ [id])), "queued", [], [], nil}
-            end
+            m = m |> add_intent(intent, id, kind) |> Map.update!("waiting", &(&1 ++ [id]))
+            {m, {"admitted", id}, [], [], nil}
         end
     end
   end
 
-  defp transition(m, [at, ["input", input]], _sample) do
+  defp step(m, [at, ["input", input]], _sample) do
     if input["payload"]["run_id"] != m["resource"]["run_id"] do
       {:refused, :wrong_run}
     else
@@ -596,7 +704,7 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp transition(m, [at, ["pause"]], _sample) do
+  defp step(m, [at, ["pause"]], _sample) do
     m = Map.put(m, "paused", true)
 
     if m["resource"]["pause_policy"] == "close" do
@@ -607,14 +715,13 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp transition(m, [at, ["continue"]], _sample) do
-    {m, effects} = dequeue(Map.put(m, "paused", false))
-    {usage(m, at), "applied", effects, [], nil}
+  defp step(m, [at, ["continue"]], _sample) do
+    {usage(Map.put(m, "paused", false), at), "applied", [], [], nil}
   end
 
-  defp transition(m, [at, ["tick"]], _sample), do: {usage(m, at), "applied", [], [], nil}
+  defp step(m, [at, ["tick"]], _sample), do: {usage(m, at), "applied", [], [], nil}
 
-  defp transition(m, [at, ["dispatch", identity]], sample) do
+  defp step(m, [at, ["dispatch", identity]], sample) do
     key = Jason.encode!(identity)
 
     case m["intents"][key] do
@@ -631,7 +738,7 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp transition(m, [at, ["observed", identity, observation]], _sample) do
+  defp step(m, [at, ["observed", identity, observation]], _sample) do
     key = Jason.encode!(identity)
 
     case m["intents"][key] do
@@ -648,7 +755,7 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp transition(m, [at, ["event", id, data]], _sample) do
+  defp step(m, [at, ["event", id, data]], _sample) do
     if m["run_ended"],
       do: {m, "late", [], [], nil},
       else: {usage(m, at), "applied", [], [event(m, at, "provider_event", data, id)], nil}
@@ -696,7 +803,6 @@ defmodule Elzoo.RunResource do
 
             {m, inputs} = settle_all(m, at, "resource_lost", "completed")
             {m, budget} = accounting(Map.put(m, "phase", "closed"))
-            m = m |> Map.put("active", nil) |> Map.put("waiting", [])
             {m, "applied", [], inputs ++ [event(m, at, "closed", nil)], budget}
           end
         else
@@ -717,9 +823,7 @@ defmodule Elzoo.RunResource do
       "resource_use" ->
         {m, inputs} = settle(m, record["action"], "completed", data, at)
         m = put_in(m, ["intents", key, "status"], "resolved")
-        m = if m["active"] == record["action"], do: Map.put(m, "active", nil), else: m
-        {m, effects} = dequeue(m)
-        {usage(m, at), "applied", effects, inputs, nil}
+        {usage(m, at), "applied", [], inputs, nil}
     end
   end
 
@@ -744,20 +848,27 @@ defmodule Elzoo.RunResource do
         settle(m, record["action"], outcome, data, at)
       end
 
+    # The status of the intent records whether it was possibly sent. Authoritative
+    # not-dispatched evidence resolves it; any other failure or unknown report on an intent
+    # that was never reserved still counts as possibly sent.
+    m =
+      cond do
+        record["kind"] == "resource_close" -> m
+        dispatch == "not_dispatched" -> put_in(m, ["intents", key, "status"], "resolved")
+        record["status"] == "ready" -> put_in(m, ["intents", key, "status"], "reserved")
+        true -> m
+      end
+
     cond do
-      record["kind"] == "resource_open" and dispatch == "not_dispatched" and m["phase"] == "opening" ->
-        {m, budget} = release(Map.put(m, "phase", "closed"))
-        {m, "applied", [], inputs, budget}
+      record["kind"] == "resource_open" and dispatch == "not_dispatched" and m["opened"] == nil and
+          m["phase"] != "closed" ->
+        # The open was never sent: close() takes the never-opened path, in opening or closing.
+        {m, effects, closed_inputs, budget} = close(m, at, "closed")
+        {m, "applied", effects, inputs ++ closed_inputs, budget}
 
       record["kind"] == "resource_open" and m["phase"] != "closed" ->
         {m, effects, lost_inputs, budget} = lose(m, at)
         {m, "applied", effects, inputs ++ lost_inputs, budget}
-
-      record["kind"] == "resource_use" and dispatch == "not_dispatched" ->
-        m = put_in(m, ["intents", key, "status"], "resolved")
-        m = if m["active"] == record["action"], do: Map.put(m, "active", nil), else: m
-        {m, effects} = dequeue(m)
-        {usage(m, at), "applied", effects, inputs, nil}
 
       true ->
         {usage(m, at), "applied", [], inputs, nil}
@@ -840,10 +951,37 @@ defmodule Elzoo.RunResource do
     {m, effects, inputs ++ settled ++ dropped, budget}
   end
 
+  # Whether the provider may hold the resource: it reported the open, or the open intent was
+  # possibly sent (reserved for dispatch, or reported dispatched or unknown). This fact, not
+  # the phase, decides every close.
+  defp held?(m) do
+    m["opened"] != nil or
+      Enum.any?(m["intents"], fn {_, r} ->
+        r["kind"] == "resource_open" and r["status"] == "reserved"
+      end)
+  end
+
   defp close(m, at, reason) do
     cond do
-      m["phase"] in ["new", "closed"] ->
+      m["phase"] == "closed" ->
         {m, inputs} = settle_all(m, at, "resource_lost", "completed")
+        {m, budget} = release(m)
+        {m, [], inputs, budget}
+
+      not held?(m) ->
+        # Never opened: no provider work. Open actions are settled like queued uses, close
+        # actions as completed, and every intent not yet sent becomes obsolete.
+        refusal = if reason == "expired", do: "expired", else: "refused"
+        {m, inputs} = settle_all(m, at, refusal, "completed")
+
+        m =
+          Map.update!(m, "intents", fn intents ->
+            Map.new(intents, fn
+              {k, %{"status" => "ready"} = r} -> {k, %{r | "status" => "resolved"}}
+              other -> other
+            end)
+          end)
+
         {m, budget} = release(Map.put(m, "phase", "closed"))
         {m, [], inputs, budget}
 
@@ -859,16 +997,35 @@ defmodule Elzoo.RunResource do
         descriptor = m["resource"]["close_intent"]
         fresh? = not Map.has_key?(m["intents"], intent_key(descriptor))
         m = if fresh?, do: add_intent(m, descriptor, nil, "resource_close"), else: m
-        m = m |> Map.put("phase", "closing") |> Map.put("waiting", []) |> usage(at)
+        m = m |> Map.put("phase", "closing") |> usage(at)
         {m, if(fresh?, do: [descriptor], else: []), inputs, nil}
     end
   end
 
-  defp dequeue(m) do
-    if m["phase"] == "open" and not m["paused"] and m["active"] == nil and m["waiting"] != [] do
-      [id | waiting] = m["waiting"]
+  # The one place that changes the active slot and the FIFO. A settled use leaves the FIFO;
+  # the active use frees its slot when its intent is resolved (completed or never sent);
+  # closure frees everything; then the head of the FIFO starts. It also heals a version-1
+  # state that kept a settled use queued.
+  defp slots(m) do
+    closed? = m["phase"] == "closed"
+
+    waiting =
+      if closed?, do: [], else: Enum.filter(m["waiting"], &(m["actions"][&1]["outcome"] == nil))
+
+    active = m["active"]
+
+    active =
+      if closed? or
+           (active != nil and m["intents"][m["actions"][active]["intent"]]["status"] == "resolved"),
+         do: nil,
+         else: active
+
+    m = %{m | "active" => active, "waiting" => waiting}
+
+    if m["phase"] == "open" and not m["paused"] and active == nil and waiting != [] do
+      [id | waiting] = waiting
       descriptor = m["intents"][m["actions"][id]["intent"]]["descriptor"]
-      {m |> Map.put("active", id) |> Map.put("waiting", waiting), [descriptor]}
+      {%{m | "active" => id, "waiting" => waiting}, [descriptor]}
     else
       {m, []}
     end
