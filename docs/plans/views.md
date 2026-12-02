@@ -500,6 +500,46 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-449](https://github.com/balungpisah/elzoo/issues/1103) | V2 / later | ELZ-448 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-450](https://github.com/balungpisah/elzoo/issues/1108) | V2 / later | ELZ-430 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-451](https://github.com/balungpisah/elzoo/issues/1109) | V2 / later | ELZ-450 | published 2026-11-30 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-452](https://github.com/balungpisah/elzoo/issues/1130) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-453](https://github.com/balungpisah/elzoo/issues/1131) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-454](https://github.com/balungpisah/elzoo/issues/1132) | V2 / later | ELZ-453 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-455](https://github.com/balungpisah/elzoo/issues/1134) | V2 / later | ELZ-453, ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-456](https://github.com/balungpisah/elzoo/issues/1135) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-457](https://github.com/balungpisah/elzoo/issues/1136) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-458](https://github.com/balungpisah/elzoo/issues/1137) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-459](https://github.com/balungpisah/elzoo/issues/1138) | V2 / later | ELZ-456, ELZ-457, ELZ-455, ELZ-454, ELZ-458 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-460](https://github.com/balungpisah/elzoo/issues/1139) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-461](https://github.com/balungpisah/elzoo/issues/1140) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-467](https://github.com/balungpisah/elzoo/issues/1146) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-468](https://github.com/balungpisah/elzoo/issues/1147) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-470](https://github.com/balungpisah/elzoo/issues/1149) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-473](https://github.com/balungpisah/elzoo/issues/1152) | V2 / later | ELZ-472 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-474](https://github.com/balungpisah/elzoo/issues/1153) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-475](https://github.com/balungpisah/elzoo/issues/1154) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-476](https://github.com/balungpisah/elzoo/issues/1155) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-477](https://github.com/balungpisah/elzoo/issues/1156) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-479](https://github.com/balungpisah/elzoo/issues/1158) | V2 / later | ELZ-478 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-480](https://github.com/balungpisah/elzoo/issues/1159) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-481](https://github.com/balungpisah/elzoo/issues/1160) | V2 / later | ELZ-480 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-482](https://github.com/balungpisah/elzoo/issues/1161) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-483](https://github.com/balungpisah/elzoo/issues/1162) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-484](https://github.com/balungpisah/elzoo/issues/1163) | V2 / later | ELZ-207 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-485](https://github.com/balungpisah/elzoo/issues/1164) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-486](https://github.com/balungpisah/elzoo/issues/1165) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-487](https://github.com/balungpisah/elzoo/issues/1166) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-488](https://github.com/balungpisah/elzoo/issues/1167) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-489](https://github.com/balungpisah/elzoo/issues/1168) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -6048,3 +6088,477 @@ Publication copy: [tasks/ELZ-451-run-host-cold-reads.md](../../tasks/ELZ-451-run
 **Acceptance:** Cold read_result/4 and read_transcript/4 enforce scope, limits, payload bounds, retention, and profile/spec validation, return identical results/transcripts for completed/reaped/sleeping Runs and {:error, :not_found} when absent, preserve live result/4 and transcript/4 ({:error, :not_running} when not live) unchanged, pass PG19 and Memory tests with negative control, Piece gate, and independent review.
 
 **Secondary contribution:** assembly/run-host — Cold Elzoo.RunHost.read_result/4 and Elzoo.RunHost.read_transcript/4 delegating to RunEngine.read_result/3 and RunEngine.read_transcript/3 without reserving a max_runs slot, claiming a Lease, calling fencing_proof, or starting any Run processes.
+
+### ELZ-452
+
+ELZ-452 — state/event-log: linear replay, Writer.query/3 and an explicit checkpoint hook
+
+Publication copy: [tasks/ELZ-452-event-log-linear-replay-query.md](../../tasks/ELZ-452-event-log-linear-replay-query.md).
+
+**Product aims:** P09.
+
+**Acceptance:** 20k/40k replay regression stays linear; query/3 returns fun result, raise/throw/exit give query_failed with the Writer alive; hook Writer recovers and takes only through supplied functions; old shape unchanged; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/event-log — Linear replay and Writer page reads, Writer.query/3, and an explicit recover/take checkpoint hook beside the old option (#1125 part).
+
+### ELZ-453
+
+ELZ-453 — state/event-log: indexed lookup key on records and a head-start Writer
+
+Publication copy: [tasks/ELZ-453-event-log-lookup-key.md](../../tasks/ELZ-453-event-log-lookup-key.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Lookup conformance on Memory in both visibility modes; digests unchanged with a key; bounded map work at 20k keys; head-start Writer reads only the head and repairs a torn tail; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/event-log — Optional lookup_key on records outside the digest, Store lookup/3 with duplicate refusal, DurableLog.lookup/5, Memory key index and a head-start Writer (#1125 part).
+
+### ELZ-454
+
+ELZ-454 — integration/sql: PostgreSQL lookup keys with a migration
+
+Publication copy: [tasks/ELZ-454-sql-lookup-keys.md](../../tasks/ELZ-454-sql-lookup-keys.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Lookup conformance on PostgreSQL 19 including concurrent same-key appends; EXPLAIN uses the unique index; Migration-only database keeps the suite and returns lookup_unsupported; down/up round-trip; no Writer.snapshot; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/sql — PostgreSQL lookup keys: LookupMigration (nullable column, CHECK, unique partial index), keyed append duplicate refusal and lookup/3, lookup_unsupported without the migration (#1125 part).
+
+### ELZ-455
+
+ELZ-455 — assembly/durable-job: indexed job-key uniqueness, no per-submit copy and no restart replay
+
+Publication copy: [tasks/ELZ-455-durable-job-indexed-job-key.md](../../tasks/ELZ-455-durable-job-indexed-job-key.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Restart issues no record reads at 20k submissions; per-call cost and Writer state size do not grow with keys; semantics kept; concurrent same-key submit gives one record; unmigrated refusal and backfill on PostgreSQL 19; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** assembly/durable-job — Submitter decides uniqueness by indexed lookup, starts its Writer at the head, guards unmigrated streams and ships LookupBackfill; Run model read via Writer.query/3 (closes #1125).
+
+### ELZ-456
+
+ELZ-456 — state/checkpoint: linear tail read and the explicit Writer hook
+
+Publication copy: [tasks/ELZ-456-checkpoint-linear-tail-hook.md](../../tasks/ELZ-456-checkpoint-linear-tail-hook.md).
+
+**Product aims:** P09.
+
+**Acceptance:** recover/5 results unchanged with a 5-page tail read; Writer with the explicit hook recovers from its checkpoint; negative control with a refusing recover; Piece gate, full independent review.
+
+**Secondary contribution:** state/checkpoint — Linear tail read and documented supply of the explicit Writer recover/take hook (#1125 part).
+
+### ELZ-457
+
+ELZ-457 — runtime/durable-unit: read the model through Writer.query/3 and configure the explicit checkpoint hook
+
+Publication copy: [tasks/ELZ-457-durable-unit-writer-query.md](../../tasks/ELZ-457-durable-unit-writer-query.md).
+
+**Product aims:** P09.
+
+**Acceptance:** No Writer.snapshot in the Piece; existing tests pass; restart recovers through the supplied hook; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** runtime/durable-unit — Reads its model through Writer.query/3 and starts its Writer with the explicit recover/take hook; no Contract change (#1125 part).
+
+### ELZ-458
+
+ELZ-458 — root tests: move the durable-state test and the consumer runtime script off Writer.snapshot/1 and onto the explicit checkpoint hook
+
+Publication copy: [tasks/ELZ-458-root-tests-writer-hook.md](../../tasks/ELZ-458-root-tests-writer-hook.md).
+
+**Product aims:** P09.
+
+**Acceptance:** No Writer.snapshot and no two-key checkpoint option in root tests; durable-state test passes with the same assertions; event-log, checkpoint and outbox per-ID consumers pass; negative controls; affected gate, light independent review, full hosted check.
+
+### ELZ-459
+
+ELZ-459 — state/event-log: Writer.snapshot/1 non-public and no hidden call into Elzoo.Checkpoint
+
+Publication copy: [tasks/ELZ-459-event-log-private-snapshot.md](../../tasks/ELZ-459-event-log-private-snapshot.md).
+
+**Product aims:** P09.
+
+**Acceptance:** No Writer.snapshot or Elixir.Elzoo.Checkpoint reference left; old option refused, hook shape works, unconfigured take refused with the Writer alive; dependent tests pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** state/event-log — Writer.snapshot/1 removed, the hidden apply into Elzoo.Checkpoint removed, old checkpoint option refused and take on an unconfigured Writer refused (#1125 part, breaking).
+
+### ELZ-460
+
+ELZ-460 — delivery/data-stream: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`
+
+Publication copy: [tasks/ELZ-460-data-stream-copy-test-warnings.md](../../tasks/ELZ-460-data-stream-copy-test-warnings.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Piece tests pass unchanged; no direct Elzoo.Registry/Elzoo.Export call left in the file; Piece gate, light independent review.
+
+**Secondary contribution:** delivery/data-stream — Copy test calls the optional root harness modules through apply/3 so it compiles without warnings in a consumer (#1121 part).
+
+### ELZ-461
+
+ELZ-461 — integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`
+
+Publication copy: [tasks/ELZ-461-observability-copy-test-warnings.md](../../tasks/ELZ-461-observability-copy-test-warnings.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Piece tests pass unchanged; no direct Elzoo.Registry/Elzoo.Export call left in the file; Piece gate, light independent review.
+
+**Secondary contribution:** integration/observability — Copy test calls the optional root harness modules through apply/3 so it compiles without warnings in a consumer (#1121 part).
+
+### ELZ-462
+
+ELZ-462 — workflow/run-approval-release: the test compiles without warnings in a consumer that lacks `Elzoo.Run` (Piece `workflow/run`)
+
+Publication copy: [tasks/ELZ-462-run-approval-release-test-warnings.md](../../tasks/ELZ-462-run-approval-release-test-warnings.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Piece tests pass unchanged; no old_module. call left in the file; Piece gate, light independent review.
+
+**Secondary contribution:** workflow/run-approval-release — Test calls the optional Elzoo.Run through apply/3 so it compiles without warnings in a consumer (#1121 part).
+
+### ELZ-463
+
+ELZ-463 — harness: compile warnings are fatal in the copied consumer, and every changed ready Piece runs in a consumer of its own
+
+Publication copy: [tasks/ELZ-463-consumer-warnings-fatal.md](../../tasks/ELZ-463-consumer-warnings-fatal.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Elixir and Cure warnings fatal in every copied consumer; every changed ready Piece outside the per-ID inventory runs in its own consumer in piece and affected modes; helper, compile.cure and selection tests; every such ready ID passes its own consumer; negative control; affected gate, independent review, full hosted check.
+
+### ELZ-464
+
+ELZ-464 — delivery/aggregation: declare the OTP application crypto in the manifest
+
+Publication copy: [tasks/ELZ-464-aggregation-declare-crypto.md](../../tasks/ELZ-464-aggregation-declare-crypto.md).
+
+**Product aims:** P09.
+
+**Acceptance:** elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.
+
+**Secondary contribution:** delivery/aggregation — Manifest declares the OTP application crypto that the code calls (#1122 part).
+
+### ELZ-465
+
+ELZ-465 — domain/entitlement: declare the OTP application crypto in the manifest
+
+Publication copy: [tasks/ELZ-465-entitlement-declare-crypto.md](../../tasks/ELZ-465-entitlement-declare-crypto.md).
+
+**Product aims:** P09.
+
+**Acceptance:** elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.
+
+**Secondary contribution:** domain/entitlement — Manifest declares the OTP application crypto that the code calls (#1122 part).
+
+### ELZ-466
+
+ELZ-466 — domain/recipe-package: declare the OTP application crypto in the manifest
+
+Publication copy: [tasks/ELZ-466-recipe-package-declare-crypto.md](../../tasks/ELZ-466-recipe-package-declare-crypto.md).
+
+**Product aims:** P09.
+
+**Acceptance:** elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.
+
+**Secondary contribution:** domain/recipe-package — Manifest declares the OTP application crypto that the code calls (#1122 part).
+
+### ELZ-467
+
+ELZ-467 — runtime/lua-sandbox: declare the OTP application crypto in the manifest
+
+Publication copy: [tasks/ELZ-467-lua-sandbox-declare-crypto.md](../../tasks/ELZ-467-lua-sandbox-declare-crypto.md).
+
+**Product aims:** P09.
+
+**Acceptance:** elzoo.take install text lists :crypto; roadmap check and Piece tests pass; local Piece gate and review.
+
+**Secondary contribution:** runtime/lua-sandbox — Manifest declares the OTP application crypto that the code calls (#1122 part).
+
+### ELZ-468
+
+ELZ-468 — workflow/untrusted-content: declare the OTP application crypto in the manifest
+
+Publication copy: [tasks/ELZ-468-untrusted-content-declare-crypto.md](../../tasks/ELZ-468-untrusted-content-declare-crypto.md).
+
+**Product aims:** P09.
+
+**Acceptance:** elzoo.take install text lists :crypto; roadmap check and Piece tests pass; local Piece gate and review.
+
+**Secondary contribution:** workflow/untrusted-content — Manifest declares the OTP application crypto that the code calls (#1122 part).
+
+### ELZ-469
+
+ELZ-469 — registry: every module and application that a Piece's code references belongs to its declared closure
+
+Publication copy: [tasks/ELZ-469-registry-piece-references.md](../../tasks/ELZ-469-registry-piece-references.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Elzoo.PieceReferences finds module, root-module, application and ownership violations on fixtures and none on the real repository in registry_test; crypto regression for seven IDs; negative controls; affected gate, independent review, full hosted check (closes #1121 and #1122).
+
+### ELZ-470
+
+ELZ-470 — core/payload-schema: bounded checker for untrusted JSON Schemas
+
+Publication copy: [tasks/ELZ-470-payload-schema-untrusted.md](../../tasks/ELZ-470-payload-schema-untrusted.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cyclic, reference, dialect, size and depth refusals; recursive instance schemas accepted; fan-out check ends budget_exceeded within bound with no leftover message or process; build/2 and check/3 unchanged; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** core/payload-schema — Elzoo.PayloadSchema.Untrusted: a bounded checker for untrusted JSON Schemas with dialect, reference, cycle, size and depth refusals and a heap/time-bounded worker (#1113 part).
+
+### ELZ-471
+
+ELZ-471 — integration/mcp-client: check server tool schemas with the bounded untrusted checker
+
+Publication copy: [tasks/ELZ-471-mcp-client-untrusted-schema.md](../../tasks/ELZ-471-mcp-client-untrusted-schema.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cyclic $ref schemas refused invalid_arguments with nothing sent within a deadline; fan-out refused within budget; T6 cases kept; dialect cases through admission/3; mcp-runtime and mcp-multi pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/mcp-client — Snapshot check uses the bounded untrusted checker of core/payload-schema instead of ex_json_schema, with the decided dialect table (closes #1113).
+
+### ELZ-472
+
+ELZ-472 — integration/ai-text: check request schemas with the bounded untrusted checker
+
+Publication copy: [tasks/ELZ-472-ai-text-untrusted-schema.md](../../tasks/ELZ-472-ai-text-untrusted-schema.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cyclic tool schema refused invalid_request before any send; fan-out validation ends schema_mismatch within budget; existing ai-text, ai-batch and provider tests pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/ai-text — Request schemas built and checked by the bounded untrusted checker of core/payload-schema (#1113 part).
+
+### ELZ-473
+
+ELZ-473 — integration/ai-text: bound each provider call by a total deadline
+
+Publication copy: [tasks/ELZ-473-ai-text-total-deadline.md](../../tasks/ELZ-473-ai-text-total-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Stall and drip end unknown{timeout} within total plus margin with the call process dead; under-bound call completes; raise/throw/exit stay adapter_error; configuration edges; one send; dependents pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/ai-text — total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking).
+
+### ELZ-474
+
+ELZ-474 — integration/ai-text-anthropic: conformance evidence that every call ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-474-ai-text-anthropic-deadline.md](../../tasks/ELZ-474-ai-text-anthropic-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.
+
+**Secondary contribution:** integration/ai-text-anthropic — Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part).
+
+### ELZ-475
+
+ELZ-475 — integration/ai-text-compatible: a dripping tenant endpoint ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-475-ai-text-compatible-deadline.md](../../tasks/ELZ-475-ai-text-compatible-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Kit deadline case :ok; issue shape ends within 3,000 ms; pool connection closed; socket cases repeated 10 times; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/ai-text-compatible — Dripping tenant endpoint through the owner path ends at the interface's total deadline, also over a host Finch pool (#1114 part).
+
+### ELZ-476
+
+ELZ-476 — integration/ai-text-google: conformance evidence that every call ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-476-ai-text-google-deadline.md](../../tasks/ELZ-476-ai-text-google-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.
+
+**Secondary contribution:** integration/ai-text-google — Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part).
+
+### ELZ-477
+
+ELZ-477 — integration/ai-text-openai: conformance evidence that every call ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-477-ai-text-openai-deadline.md](../../tasks/ELZ-477-ai-text-openai-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.
+
+**Secondary contribution:** integration/ai-text-openai — Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part).
+
+### ELZ-478
+
+ELZ-478 — integration/ai-embedding: bound each provider call by a total deadline
+
+Publication copy: [tasks/ELZ-478-ai-embedding-total-deadline.md](../../tasks/ELZ-478-ai-embedding-total-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Stall and drip end unknown{timeout} within bound with the call process dead; under-bound completes; failures stay adapter_error; configuration edges; dependents and repeated knowledge-ingest cases pass; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/ai-embedding — total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking).
+
+### ELZ-479
+
+ELZ-479 — integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-479-ai-embedding-openai-deadline.md](../../tasks/ELZ-479-ai-embedding-openai-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Kit deadline case returns :ok; existing tests pass; negative control, Piece gate, light review.
+
+**Secondary contribution:** integration/ai-embedding-openai — Conformance evidence that each call ends at the interface's total deadline (#1114 part).
+
+### ELZ-480
+
+ELZ-480 — integration/ai-batch: bound each provider call by a total deadline
+
+Publication copy: [tasks/ELZ-480-ai-batch-total-deadline.md](../../tasks/ELZ-480-ai-batch-total-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Each operation's stall ends at its overrun result within bound; drip ends; trapping caller keeps a clean mailbox; under-bound results normal; failures unchanged; configuration edges; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** integration/ai-batch — total_timeout_ms bounds submit, cancel, status and results in linked, killed processes with a clean caller mailbox (#1114 part, breaking).
+
+### ELZ-481
+
+ELZ-481 — integration/ai-batch-anthropic: conformance evidence that every batch call ends at the interface's total deadline
+
+Publication copy: [tasks/ELZ-481-ai-batch-anthropic-deadline.md](../../tasks/ELZ-481-ai-batch-anthropic-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Four kit deadline cases return :ok; existing tests pass; negative control, Piece gate, light review.
+
+**Secondary contribution:** integration/ai-batch-anthropic — Conformance evidence that each batch call ends at the interface's total deadline (#1114 part).
+
+### ELZ-482
+
+ELZ-482 — assembly/run-engine: a replacement Unit keeps the local work that the engine holds
+
+Publication copy: [tasks/ELZ-482-run-engine-replacement-keeps-local-work.md](../../tasks/ELZ-482-run-engine-replacement-keeps-local-work.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Replacement keeps a held task running and settles it by its own outcome; raise settles local_lost; pending_local outcome survives a second replacement; changed tests keep other assertions; dependents pass; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** assembly/run-engine — A replacement Unit keeps the engine's held local work and pending outcomes; local_restart only for running work with no held task (closes #1128, breaking).
+
+### ELZ-483
+
+ELZ-483 — assembly/run-host: a bounded, reapable start and no dropped local_work outcome during the start
+
+Publication copy: [tasks/ELZ-483-run-host-bounded-start.md](../../tasks/ELZ-483-run-host-bounded-start.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Option edges; hung spec and hung fencing_proof end start_timeout and free slot and lease; reap of a starting Run; late deadline does nothing; lost-start rules kept; held local outcome settles completed; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** assembly/run-host — start_timeout_ms bounds every start, reap ends a starting Run, local outcomes held until started, and a consumer-callbacks Contract section (closes #1126 and #1127, breaking).
+
+### ELZ-484
+
+ELZ-484 — workflow/run-resource: a close of an unsent open releases, a settled queued use frees the FIFO, and idle timers write nothing
+
+Publication copy: [tasks/ELZ-484-run-resource-close-fifo-timers.md](../../tasks/ELZ-484-run-resource-close-fifo-timers.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Seven existing groups plus unsent_open_close_releases, settled_queued_use_frees_fifo and idle_timer_keeps_records_bounded; version-1 reader kept; negative control, dependents, Piece gate, full independent review.
+
+**Secondary contribution:** workflow/run-resource — Close of an unsent open releases, settled queued uses leave the FIFO, idle timers write nothing and state records become patches (closes #1116, #1117 and #1118, breaking).
+
+### ELZ-485
+
+ELZ-485 — state/scheduler: survive retention through scheduler-owned checkpoints and compaction
+
+Publication copy: [tasks/ELZ-485-scheduler-retention-compaction.md](../../tasks/ELZ-485-scheduler-retention-compaction.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Cases A-C fail closed; exception contained per schedule; compaction keeps projections and stays idempotent; seeding fails closed; compaction races; PostgreSQL with Oban; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/scheduler — Fail-closed projection of pruned streams, scheduler-owned checkpoints and compact/2 and compact_index/1 as the only retention (closes #1124, breaking).
+
+### ELZ-486
+
+ELZ-486 — state/memory-record: recall bounded by max_records, a current-record table and purge_expired/3
+
+Publication copy: [tasks/ELZ-486-memory-record-bounded-recall.md](../../tasks/ELZ-486-memory-record-bounded-recall.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Current-table invariant after every case; recall cases unchanged; plan bound regression; purge_expired batches and refusals; upgrade from base DDL; grants and row security; negative controls, repeated concurrency, Piece gate, full independent review.
+
+**Secondary contribution:** state/memory-record — Recall bounded by max_records through a trigger-maintained current-record table, purge_expired/3 and upgrade_current/1 (closes #1119, breaking).
+
+### ELZ-487
+
+ELZ-487 — state/artifact: put/5 aborts the version it abandons, and delete_all/3
+
+Publication copy: [tasks/ELZ-487-artifact-abort-and-delete-all.md](../../tasks/ELZ-487-artifact-abort-and-delete-all.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Put regression leaves no abandoned staging version; indeterminate failures keep it; delete_all cases incl. refusals, conflicts, batches and object retries; Cure laws checked; Memory and PostgreSQL with S3; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/artifact — put/5 aborts the staged version it abandons on a definite commit failure, and delete_all/3 removes every version and its bytes (#1120 part, breaking).
+
+### ELZ-488
+
+ELZ-488 — state/recipe-store: delete/3 finishes through Artifact.delete_all/3
+
+Publication copy: [tasks/ELZ-488-recipe-store-delete-all.md](../../tasks/ELZ-488-recipe-store-delete-all.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Staging-version regression deletes everything; refused object delete gives objects_pending and a second delete completes; existing delete and put cases kept; Memory and PostgreSQL with S3; negative control, Piece gate, full independent review.
+
+**Secondary contribution:** state/recipe-store — delete/3 finishes through Artifact.delete_all/3 and reports pending object deletes (closes #1120, breaking).
+
+### ELZ-489
+
+ELZ-489 — state/audit-log: an indexed stream read and its migration step
+
+Publication copy: [tasks/ELZ-489-audit-log-stream-index.md](../../tasks/ELZ-489-audit-log-stream-index.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Read results unchanged; outer stream filter; EXPLAIN shows index scan with no sequential scan at 20k transactions; upgrade and invalid-index recovery; down/up round-trip; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/audit-log — Stream read through a new changes index, its concurrent migration step and a verify/3 index check (closes #1129, breaking).
+
+### ELZ-490
+
+ELZ-490 — delivery/dead-letter-store: an index for purge/3 and its migration step
+
+Publication copy: [tasks/ELZ-490-dead-letter-store-purge-index.md](../../tasks/ELZ-490-dead-letter-store-purge-index.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Existing purge cases pass; EXPLAIN shows index scan reading at most limit rows; byte order kept; upgrade through Ecto.Migrator; negative control, Piece gate, independent review.
+
+**Secondary contribution:** delivery/dead-letter-store — A resolved-rows index for purge/3 and its concurrent migration step (closes #1123).
+
+### ELZ-491
+
+ELZ-491 — state/artifact: record the staging version before its upload, and sweep unrecorded objects
+
+Publication copy: [tasks/ELZ-491-artifact-record-before-upload.md](../../tasks/ELZ-491-artifact-record-before-upload.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Every key under an artifact prefix is named by a record after every case; stage and put races leave no unrecorded object; rejected or indeterminate appends upload nothing; refused upload aborts its record; old committed records still work; sweep_unrecorded paging, scope and concurrent-stage cases; Memory and PostgreSQL with S3; negative controls, Piece gate, full independent review.
+
+**Secondary contribution:** state/artifact — stage/4 appends the staging record before any upload, and sweep_unrecorded/4 removes objects that earlier revisions left with no record (closes #1133, breaking).
