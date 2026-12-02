@@ -385,7 +385,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
             assert trap == {:trap_exit, false}
             refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
             assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 1_000
-            assert reason in [:normal, :shutdown]
+            # :noproc: it had already ended normally when the monitor was set.
+            assert reason in [:normal, :shutdown, :noproc]
             :returned
 
           {:DOWN, ^sender_ref, :process, ^sender, :shutdown} ->
