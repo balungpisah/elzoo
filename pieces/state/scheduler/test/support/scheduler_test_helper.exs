@@ -101,6 +101,18 @@ defmodule Elzoo.Scheduler.TestHelper do
     rows
   end
 
+  @doc """
+  The consumer's own checkpoint of a stream (issue #1124 path): a replay of the
+  visible rows with the consumer fold, checkpointed with the tuple form of
+  `Elzoo.Checkpoint.take/4` under the consumer's fold version 1.
+  """
+  def consumer_checkpoint(store, stream) do
+    {:ok, head} = Elzoo.DurableLog.Store.read(store, :head, [stream])
+    {:ok, rows, _} = Elzoo.DurableLog.read(store, stream, 1, 10_000)
+    replay = Elzoo.DurableLog.replay(rows, head, Map.put(fold(), :limits, limits()))
+    Elzoo.Checkpoint.take({store, replay, limits()}, stream, 1, &:erlang.term_to_binary/1)
+  end
+
   def kinds_in(store, stream) do
     Enum.map(rows(store, stream), & &1.kind)
   end
@@ -198,7 +210,41 @@ defmodule Elzoo.Scheduler.HookedStore do
   def before_append(fun), do: Process.put({__MODULE__, :before_append}, fun)
 
   def head(store, stream), do: provider(store).head(inner(store), stream)
-  def read(store, stream, from, limit), do: provider(store).read(inner(store), stream, from, limit)
+
+  def read(store, stream, from, limit) do
+    case Process.get({__MODULE__, :before_read}) do
+      nil -> :ok
+      hook -> hook.(stream, from)
+    end
+
+    provider(store).read(inner(store), stream, from, limit)
+  end
+
+  def before_read(fun), do: Process.put({__MODULE__, :before_read}, fun)
+  def capabilities(store), do: provider(store).capabilities(inner(store))
+
+  def latest_checkpoint(store, stream, version),
+    do: provider(store).latest_checkpoint(inner(store), stream, version)
+
+  def read_checkpoint(store, stream, sequence, version),
+    do: provider(store).read_checkpoint(inner(store), stream, sequence, version)
+
+  def put_checkpoint(store, checkpoint),
+    do: provider(store).put_checkpoint(inner(store), checkpoint)
+
+  def retain(store, stream, expected, through, nonce) do
+    case Process.get({__MODULE__, :before_retain}) do
+      nil -> :ok
+      hook -> hook.(stream)
+    end
+
+    provider(store).retain(inner(store), stream, expected, through, nonce)
+  end
+
+  def read_maintenance(store, stream, operation),
+    do: provider(store).read_maintenance(inner(store), stream, operation)
+
+  def before_retain(fun), do: Process.put({__MODULE__, :before_retain}, fun)
 
   def append(store, stream, expected, records, items) do
     case Process.get({__MODULE__, :before_append}) do
@@ -209,7 +255,12 @@ defmodule Elzoo.Scheduler.HookedStore do
     provider(store).append(inner(store), stream, expected, records, items)
   end
 
-  def clear, do: Process.delete({__MODULE__, :before_append})
+  def clear do
+    Process.delete({__MODULE__, :before_append})
+    Process.delete({__MODULE__, :before_retain})
+    Process.delete({__MODULE__, :before_read})
+  end
+
   defp inner({_, opts}), do: opts.inner
   defp provider({_, opts}), do: opts.provider
 end
