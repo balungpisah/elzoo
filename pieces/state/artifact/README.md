@@ -53,12 +53,16 @@ caller = %{tenant: "acme", principal: "alice", scopes: ["read", "write"]}
 {:ok, committed} = Elzoo.Artifact.commit(art, caller, "report-42", staged.version)
 {:ok, %{record: _, object: outcome}} = Elzoo.Artifact.delete(art, caller, "report-42", 1)
 {:ok, %{reaped: vs, object: results}} = Elzoo.Artifact.reap(art, caller, "report-42")
+# every version, staging ones included, and its bytes; complete: false means call again
+{:ok, %{deleted: vs, object: o, cleanup: cl, refused: rf, complete: done?}} =
+  Elzoo.Artifact.delete_all(art, caller, "report-42")
 {:ok, %{record: rec, object: observation}} = Elzoo.Artifact.status(art, caller, %{artifact_id: "report-42", version: committed.version})
 ```
 
 **Contract-arity note:** the issue lists operations as `stage/3`,
 `commit/3`, `abort/2`, `put/4`, `new_version/4`, `head/3`, `get/3`,
-`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`. The consistent
+`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`, and ELZ-487 adds
+`delete_all/2`. The consistent
 reading used here counts the Piece handle plus subject arguments and treats
 `caller` as the uniform presented argument (every operation presents a
 caller): `stage(art, caller, artifact_id, input)`, `commit(art, caller,
@@ -68,7 +72,8 @@ caller, artifact_id, input, opts \\ [])`, `head(art, caller, artifact_id,
 opts \\ [])`, `get(art, caller, artifact_id, version)` (`:head` or an
 integer), `list(art, caller, limit, cursor)`, `versions(art, caller,
 artifact_id)`, `delete(art, caller, artifact_id, version)`, `reap(art,
-caller, artifact_id)`, `status(art, caller, %{artifact_id, version})`.
+caller, artifact_id)`, `status(art, caller, %{artifact_id, version})`,
+`delete_all(art, caller, artifact_id)`.
 
 ## Records and layout
 
@@ -215,9 +220,25 @@ streaming upload (single-shot `put`), cross-store replication or
 cross-tenant sharing; the tenant index is best-effort; Store prefix
 retention is unsupported and fails closed as `{:store_damaged, :incomplete_prefix}`;
 no artifact-history checkpoint or recovery migration is supplied in this slice.
-`put` may leave an earlier staging version when a commit CAS loses and its
-bounded retry stages the next version; `status`, `abort` and caller-driven
-`reap` expose/reconcile that non-atomic lifecycle. `list` propagates any storage or
+`put` aborts the version it staged when the commit fails definitely: a lost
+commit CAS (before its bounded retry stages the next version and when the
+retries are spent), an object mismatch or size mismatch at verification, an
+absent object after this call's own upload was acknowledged, `:staging_expired`,
+`:access_denied` and `:expired` (the abort is reported by the `deleted` event
+with cause `abort`; `put`'s result is unchanged). It keeps the staged version
+after an absent object whose upload outcome was unknown (it may still land),
+an indeterminate commit, an unknown or refused object-store verification,
+`:store_unavailable`, `{:store_damaged, _}`, `:caller_transaction` and every
+other error, because a later `commit` or `status` may still settle it;
+`status`, `abort`, `delete_all` and caller-driven `reap` expose or remove
+that version. `delete_all` is the way to remove every version of an
+artifact: it aborts staging versions, reaps due committed versions and
+deletes the others under their own recorded terms (a version they deny is
+reported under `refused` and left), in CAS batches of `max_batch_size` with
+at most two reloads after a conflict (then `interrupted`), and retries the
+bytes of every already-deleted version under `cleanup`; `complete: true`
+means no version is left that is not `:deleted` and no recorded object key
+is left in the object store. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract; `list` pages re-read the
@@ -231,9 +252,11 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
 
 ## Evidence and grounding
 
-- `cure/elzoo/artifact.cure`: 15 laws over the access-decision and
-  state-transition tables (access: A1–A6; transitions: T1–T9); checked by
-  the pinned Cure. The production integer comparison is finite-test-grounded
+- `cure/elzoo/artifact.cure`: 18 laws over the access-decision and
+  state-transition tables (access: A1–A6; transitions: T1–T9; `delete_all`
+  events E1–E3: every event that `erase_event/2` gives for a staging or a
+  committed version, due or not, steps to `VDeleted`); checked by the pinned
+  Cure. The production integer comparison is finite-test-grounded
   (same scoped claim as `state/lease`).
 - `test/elzoo/artifact_test.exs`: 37 scenarios (A1–A3, L1–L34) on the volatile
   Memory Store, the disposable MinIO (`ELZOO_TEST_S3_*`, fail closed) and
@@ -245,13 +268,34 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   per-version filtering, deletion retry, storage/damage propagation,
   prefix/middle/fully-retained and malformed history refusal, lifecycle-size
   admission, exact timestamp-key roundtrip, commit-time checksum mismatch,
-  a deterministic real Memory CAS conflict and paged sequence coverage.
+  a deterministic real Memory CAS conflict and paged sequence coverage; and
+  E1–E10 (ELZ-487): `put` aborts the version whose commit lost the CAS, every
+  version when the retries are spent, and after a mismatch or an absent
+  object following an acknowledged upload; it keeps the version after an
+  indeterminate commit, an unknown verification and an absent object after
+  an unknown upload; `delete_all` removes staging, committed and deleted
+  versions and their bytes, reaps a due version, refuses a denied one,
+  reports and retries a refused object delete, reloads after a concurrent
+  stage, stops after the last conflict, and moves versions in batches; the
+  `erase_event/2` table.
 - `test/elzoo/artifact_postgres_test.exs`: P1–P4 on the ready PostgreSQL
   Store (`ELZOO_TEST_DATABASE_URL`, fail closed) — durable lifecycle, CAS
   conflict mapping with unchanged staging after a deterministic competing
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
-  retained as a separate positive control within P2.
+  retained as a separate positive control within P2. PE1–PE9 run the
+  ELZ-487 scenarios on this Store.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
+
+## Changes
+
+- ELZ-487 (2026-12-02): new `delete_all/3` removes every version of an
+  artifact, staging ones included, and its bytes, with a `complete` flag;
+  additive. `put/5` now aborts the version it staged when its commit fails
+  definitely (see "Operations and limits"), so that version reads `:deleted`
+  where it used to stay `:staging` (issue #1120). **Breaking** by the list in
+  `AGENTS.md` section 4, because that output changes. To move: a caller
+  that committed such a leftover version itself stages and commits with
+  `stage/4` and `commit/4` instead of `put/5`.

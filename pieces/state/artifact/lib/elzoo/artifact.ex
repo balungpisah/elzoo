@@ -194,6 +194,15 @@ defmodule Elzoo.Artifact do
   recorded).
   """
   def stage(art, caller, artifact_id, input) do
+    case do_stage(art, caller, artifact_id, input) do
+      {:ok, rec, _upload} -> {:ok, rec}
+      {:error, _} = failure -> failure
+    end
+  end
+
+  # stage/4 plus the outcome of its own object put (`:committed` or `:uncertain`), which
+  # put/5 needs to tell an acknowledged upload from an unknown one.
+  defp do_stage(art, caller, artifact_id, input) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          {:ok, in_norm} <- input(input, art, caller),
@@ -235,9 +244,14 @@ defmodule Elzoo.Artifact do
             {:error, :too_large}
           else
             case put_object(art, key, in_norm.bytes, rec.media_type) do
-              :ok -> stage_record(art, view, rec)
-              {:uncertain, _} -> stage_record(art, view, %{rec | upload: :uncertain})
-              {:error, _} = failure -> failure
+              :ok ->
+                staged(stage_record(art, view, rec), :committed)
+
+              {:uncertain, _} ->
+                staged(stage_record(art, view, %{rec | upload: :uncertain}), :uncertain)
+
+              {:error, _} = failure ->
+                failure
             end
           end
       end
@@ -246,6 +260,9 @@ defmodule Elzoo.Artifact do
       {:error, _} = failure -> failure
     end
   end
+
+  defp staged({:ok, rec}, upload), do: {:ok, rec, upload}
+  defp staged({:error, _} = failure, _upload), do: failure
 
   defp stage_record(art, view, rec) do
     case append(art, view.stream, view.head.revision, [
@@ -359,27 +376,50 @@ defmodule Elzoo.Artifact do
 
   # stage+commit under one bounded conflict retry: a CAS conflict on either
   # write usually means a version race; an indeterminate write is never
-  # retried (its outcome is unknown — status reconciles).
+  # retried (its outcome is unknown — status reconciles). A version this call
+  # staged and then abandons on a definite commit failure is aborted first, so
+  # it does not stay `:staging` (ELZ-487).
   defp do_put(art, caller, artifact_id, input, object_opts, retries) do
     art2 = %{art | object_opts: merge_opts(art.object_opts, object_opts)}
 
-    case stage(art2, caller, artifact_id, input) do
-      {:ok, rec} ->
+    case do_stage(art2, caller, artifact_id, input) do
+      {:ok, rec, upload} ->
         case commit(art2, caller, artifact_id, rec.version) do
-          {:error, {:commit_failed, %{observed: _}}} when retries > 0 ->
-            do_put(art, caller, artifact_id, input, object_opts, retries - 1)
+          {:ok, _} = ok ->
+            ok
 
-          result ->
-            result
+          {:error, reason} = failure ->
+            if abandon?(reason, upload),
+              do: _ = abort(art2, caller, %{artifact_id: artifact_id, version: rec.version})
+
+            case reason do
+              {:commit_failed, %{observed: _}} when retries > 0 ->
+                do_put(art, caller, artifact_id, input, object_opts, retries - 1)
+
+              _ ->
+                failure
+            end
         end
 
       {:error, {:commit_failed, %{observed: _}}} when retries > 0 ->
         do_put(art, caller, artifact_id, input, object_opts, retries - 1)
 
-      result ->
-        result
+      {:error, _} = failure ->
+        failure
     end
   end
+
+  # The definite commit failures after which put/5 aborts the version it staged. An absent
+  # object aborts only when this call's own upload was acknowledged; after an unknown upload
+  # the object may still land. Every other failure keeps the version for commit/status, or
+  # for delete_all/3 and reap/3.
+  defp abandon?({:commit_failed, %{expected: _, observed: _}}, _upload), do: true
+
+  defp abandon?({:commit_failed, %{evidence: e}}, _upload)
+       when e in [:object_mismatch, :size_mismatch], do: true
+
+  defp abandon?({:commit_failed, %{evidence: :absent}}, upload), do: upload == :committed
+  defp abandon?(reason, _upload), do: reason in [:staging_expired, :access_denied, :expired]
 
   defp merge_opts(base, extra), do: Keyword.merge(base || [], extra || [])
 
@@ -728,6 +768,135 @@ defmodule Elzoo.Artifact do
 
   defp past?(:never, _now), do: false
   defp past?(stamp, now), do: stamp <= now
+
+  @doc """
+  `delete_all/3`: `delete_all(art, caller, artifact_id)`. Moves every recorded
+  version that is not `:deleted` to `:deleted`, whatever `versions/3` would
+  show the caller, and deletes its bytes best-effort. The event of each
+  version is the Cure `erase_event/2`: a staging version is aborted and a due
+  committed version (past `access_expires_at_unix_ms` or
+  `retain_until_unix_ms`) is reaped under the tenant rule; any other
+  committed version is deleted under its own recorded terms, and a version
+  they deny is left unchanged under `refused`. The transitions are appended
+  in CAS batches of `max_batch_size`; a CAS conflict reloads and retries the
+  remaining versions at most #{@put_retries} more times, then the call stops
+  with `interrupted: reason` (the bare reason of the failing append), as any
+  other append failure does at once. Every already-`:deleted` version's bytes
+  are deletion-attempted again under `cleanup`.
+
+  `{:ok, %{deleted, object, cleanup, refused, complete}}` (plus `interrupted`):
+  `complete` is true exactly when no version is refused, nothing interrupted
+  and every `object` and `cleanup` outcome is `:deleted` or `:absent`.
+  `{:error, :not_found}` when the artifact has no recorded version.
+  """
+  def delete_all(art, caller, artifact_id) do
+    with :ok <- check_caller(caller),
+         :ok <- check_segment(:artifact_id, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id) do
+      if map_size(view.folded.versions) == 0 do
+        {:error, :not_found}
+      else
+        {view, moved, refused, interruption} =
+          erase(art, caller, artifact_id, view, @put_retries, [])
+
+        moved_versions = MapSet.new(moved, fn {rec, _cause} -> rec.version end)
+
+        object =
+          Map.new(moved, fn {rec, cause} ->
+            outcome = delete_object(art, rec.object_key)
+            Telemetry.deleted(rec, cause, outcome)
+            {rec.version, outcome}
+          end)
+
+        cleanup =
+          view.folded.versions
+          |> Map.values()
+          |> Enum.filter(&(&1.state == :deleted and not MapSet.member?(moved_versions, &1.version)))
+          |> Map.new(&{&1.version, delete_object(art, &1.object_key)})
+
+        complete =
+          refused == %{} and is_nil(interruption) and
+            Enum.all?(Map.values(object) ++ Map.values(cleanup), &(&1 in [:deleted, :absent]))
+
+        result = %{
+          deleted: moved |> Enum.map(fn {rec, _} -> rec.version end) |> Enum.sort(),
+          object: object,
+          cleanup: cleanup,
+          refused: refused,
+          complete: complete
+        }
+
+        {:ok, if(interruption, do: Map.put(result, :interrupted, interruption), else: result)}
+      end
+    end
+  end
+
+  # One pass over the versions of `view` that are not yet `:deleted`: the versions moved so far
+  # (with their cause), the refused ones, and the interruption, if any. On a CAS conflict it
+  # reloads and runs again with `tries` one less.
+  defp erase(art, caller, artifact_id, view, tries, moved) do
+    now = art.clock.()
+
+    {due, refused} =
+      view.folded.versions
+      |> Map.values()
+      |> Enum.reject(&(&1.state == :deleted))
+      |> Enum.sort_by(& &1.version)
+      |> Enum.reduce({[], %{}}, fn rec, {due, refused} ->
+        event =
+          apply(@cure, :erase_event, [
+            state_tag(rec.state),
+            past?(rec.access_expires_at_unix_ms, now) or past?(rec.retain_until_unix_ms, now)
+          ])
+
+        allowed = if event == :EvDelete, do: mutate_access(rec, caller, now), else: :ok
+
+        case allowed do
+          :ok -> {[{rec, cause(event)} | due], refused}
+          {:error, reason} -> {due, Map.put(refused, rec.version, reason)}
+        end
+      end)
+
+    due = Enum.reverse(due)
+
+    result =
+      due
+      |> Enum.chunk_every(art.limits.max_batch_size)
+      |> Enum.reduce_while({:ok, view.head.revision, moved}, fn batch, {:ok, expected, acc} ->
+        specs =
+          Enum.map(batch, fn {rec, _cause} ->
+            {Record.deleted(), Record.version(),
+             Record.payload(%{rec | state: :deleted, state_at: now})}
+          end)
+
+        case append(art, view.stream, expected, specs) do
+          {:committed, target} -> {:cont, {:ok, target, acc ++ batch}}
+          {:error, reason} -> {:halt, {:error, reason, acc}}
+        end
+      end)
+
+    case result do
+      {:ok, _target, moved} ->
+        {view, moved, refused, nil}
+
+      {:error, {:commit_failed, %{expected: _, observed: _}} = reason, moved} ->
+        if tries > 0 do
+          case load(art, caller.tenant, artifact_id) do
+            {:ok, fresh} -> erase(art, caller, artifact_id, fresh, tries - 1, moved)
+            {:error, _} -> {view, moved, refused, reason}
+          end
+        else
+          {view, moved, refused, reason}
+        end
+
+      {:error, reason, moved} ->
+        {view, moved, refused, reason}
+    end
+  end
+
+  defp cause(:EvAbort), do: :abort
+  defp cause(:EvReap), do: :reap
+  defp cause(:EvDelete), do: :delete
 
   @doc """
   `status/2` of the Contract: `status(art, caller, %{artifact_id, version})`.
