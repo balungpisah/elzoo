@@ -1014,6 +1014,114 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:ok, :done} = Untrusted.run(burn.(div(max, 4)))
   end
 
+  test "explain/1 names the refusal class of each rule" do
+    long = String.duplicate("a", 1_100_000)
+
+    heavy =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    for {class, schema} <- [
+          shape: [],
+          json: %{"enum" => [{:not, :json}]},
+          size: %{"description" => long},
+          dialect: %{"$schema" => "http://json-schema.org/draft-04/schema#"},
+          refs: %{"$anchor" => "a"},
+          ids: %{
+            "properties" => %{
+              "a" => %{"$id" => "https://example.invalid/v", "type" => "integer"},
+              "b" => %{"$id" => "https://example.invalid/v", "type" => "string"}
+            }
+          },
+          targets: %{"$ref" => "#/$defs/none"},
+          cycle: %{"$ref" => "#"},
+          budget: %{"type" => "object", "properties" => heavy}
+        ] do
+      assert Untrusted.explain(schema) == class, inspect(class)
+    end
+
+    assert Untrusted.explain(%{"type" => "object"}) == :accepted
+  end
+
+  test "backstop_ms accepts 1,000..600,000 and raises ArgumentError otherwise" do
+    for ms <- [1_000, 600_000] do
+      assert {:ok, _} = Untrusted.build(%{"type" => "object"}, backstop_ms: ms)
+      assert {:ok, :done} = Untrusted.run(fn -> :done end, backstop_ms: ms)
+    end
+
+    {:ok, checked} = Untrusted.build(%{"type" => "object"})
+
+    for ms <- [999, 600_001, 1_000.0, "1000", nil] do
+      assert_raise ArgumentError, fn -> Untrusted.build(%{"type" => "object"}, backstop_ms: ms) end
+      assert_raise ArgumentError, fn -> Untrusted.check(checked, %{}, backstop_ms: ms) end
+    end
+  end
+
+  test "the canonical copy JSV builds has no $id, canonical root pointers, unchanged const and enum" do
+    schema = %{
+      "$id" => "https://example.invalid/root/",
+      "$defs" => %{"a/b" => %{"type" => "integer"}, "x y" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{
+        "p" => %{
+          "$id" => "https://example.invalid/inner",
+          "$defs" => %{"n" => %{"minimum" => 0}},
+          "properties" => %{"q" => %{"$ref" => "#/$defs/n"}}
+        },
+        "r" => %{"$ref" => "#/$defs/a~1b"},
+        "s" => %{"allOf" => [%{"$ref" => "#/$defs/x%20y"}, %{"$ref" => "#"}]},
+        "c" => %{"const" => %{"k" => ["#", 1]}},
+        "e" => %{"enum" => ["$ref", %{"z" => 1}]},
+        "d" => %{"default" => %{"$ref" => "#/$defs/x%20y"}}
+      }
+    }
+
+    assert {:ok, {Untrusted, %JSV.Root{raw: copy}}} = build(schema)
+
+    ids = fn ids, data ->
+      case data do
+        %{} = map ->
+          Enum.flat_map(map, fn {k, v} -> if(k == "$id", do: [v], else: []) ++ ids.(ids, v) end)
+
+        list when is_list(list) ->
+          Enum.flat_map(list, &ids.(ids, &1))
+
+        _ ->
+          []
+      end
+    end
+
+    assert ids.(ids, copy) == []
+
+    # Every $ref is the canonical root pointer of the target the scan resolved:
+    # segments ~0/~1-escaped, then percent-encoded except unreserved characters.
+    assert get_in(copy, ["properties", "p", "properties", "q", "$ref"]) ==
+             "#/properties/p/%24defs/n"
+
+    assert get_in(copy, ["properties", "r", "$ref"]) == "#/%24defs/a~1b"
+
+    assert get_in(copy, ["properties", "s", "allOf"]) ==
+             [%{"$ref" => "#/%24defs/x%20y"}, %{"$ref" => "#"}]
+
+    assert get_in(copy, ["properties", "d", "default", "$ref"]) == "#/%24defs/x%20y"
+    assert get_in(copy, ["properties", "c", "const"]) == %{"k" => ["#", 1]}
+    assert get_in(copy, ["properties", "e", "enum"]) == ["$ref", %{"z" => 1}]
+
+    # And the copy validates as the original reads.
+    {:ok, checked} = build(schema)
+
+    assert :ok =
+             Untrusted.check(checked, %{
+               "p" => %{"q" => 1},
+               "r" => 2,
+               "c" => %{"k" => ["#", 1]},
+               "e" => "$ref"
+             })
+
+    assert {:error, :schema_mismatch} = Untrusted.check(checked, %{"p" => %{"q" => -1}})
+  end
+
   test "the wall-clock backstop stops a worker that does no work, and is configurable" do
     {result, ms} =
       within(5_000, fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
