@@ -16244,7 +16244,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/recipe-package/piece.json",
-      "manifest_sha256": "bf298b47ec8f7f8ebcda14d76e9c21bb5ea82d3fed5ed2e811807ccab1bf1453"
+      "manifest_sha256": "a82fb7dd6e231aa1162bd05da6237bec46dd2be4ec7a5bc97ce4d508c7905c93"
     },
     {
       "id": "domain/recipe-config",
