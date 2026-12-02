@@ -7,7 +7,7 @@ defmodule Elzoo.ObjectStore.Result do
 
   | status | fields |
   | --- | --- |
-  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 the provider echoed; delete: nil) |
+  | `:committed` | `etag`, `bytes`, `sha256` (put: hex SHA-256 that was sent, which the provider echoed under `:s3`, or which was stored as object metadata under `:gcs` after the provider confirmed the MD5; delete: nil) |
   | `:found` | `metadata` (`etag`, `size`, `content_type`, `last_modified`, `sha256`), `body` (get only) |
   | `:absent` | — |
   | `:listed` | `keys`, `truncated`, `continuation` |
@@ -18,6 +18,10 @@ defmodule Elzoo.ObjectStore.Result do
   `invalid_key`, `checksum_mismatch`, `invalid_request`, `credentials_unavailable`.
   Unknown reasons: `deadline`, `transport`, `server_error`, `unverified`, `unexpected`,
   `integrity`, `adapter_error`.
+
+  No result carries the Config's `dialect`. The `:gcs` rows (a put verified by MD5, a delete
+  answered 404 `NoSuchKey`) are decided in the request before `classify_error/4`, whose clauses
+  keep their `:s3` meaning.
   """
 
   @refusals ~w(denied no_such_bucket precondition_failed too_large invalid_key checksum_mismatch invalid_request credentials_unavailable)a
