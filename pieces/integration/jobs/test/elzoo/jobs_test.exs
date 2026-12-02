@@ -254,3 +254,61 @@ defmodule Elzoo.JobsTest do
              Relay.start_link(store: nil, stream: "s", handle: :no, interval_ms: :manual)
   end
 end
+
+defmodule Elzoo.Jobs.FailureMessageTest do
+  use ExUnit.Case, async: true
+  alias Elzoo.Jobs.TestHelper
+
+  test "failure_message_rules" do
+    synthetic_url = "postgres://synthetic_user:synthetic_pass@127.0.0.1:5432/synthetic_db"
+
+    conn_msg =
+      TestHelper.failure_message(
+        DBConnection.ConnectionError.exception("tcp connect (#{synthetic_url}): econnrefused")
+      )
+
+    assert conn_msg ==
+             "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+
+    refute conn_msg =~ synthetic_url
+
+    type_err =
+      Postgrex.QueryError.exception(
+        "type `int4` can not be handled by the types module Postgrex.DefaultTypes"
+      )
+
+    type_msg = TestHelper.failure_message(type_err)
+
+    assert type_msg ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: " <>
+               "type `int4` can not be handled by the types module Postgrex.DefaultTypes; " <>
+               "quote_all_identifiers may be on for this role or database"
+
+    refute type_msg =~ "unreachable"
+    refute type_msg =~ synthetic_url
+
+    other_query_msg =
+      TestHelper.failure_message(Postgrex.QueryError.exception("other query error"))
+
+    assert other_query_msg ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: other query error"
+
+    refute other_query_msg =~ "quote_all_identifiers"
+    refute other_query_msg =~ "unreachable"
+
+    arg_msg = TestHelper.failure_message(ArgumentError.exception("bad argument"))
+
+    assert arg_msg ==
+             "PostgreSQL test database refused the first query: ArgumentError: bad argument"
+
+    refute arg_msg =~ "unreachable"
+    refute arg_msg =~ "quote_all_identifiers"
+    refute arg_msg =~ synthetic_url
+
+    if env_url = System.get_env("ELZOO_TEST_DATABASE_URL") do
+      refute env_url != "" and String.contains?(conn_msg, env_url)
+      refute env_url != "" and String.contains?(type_msg, env_url)
+      refute env_url != "" and String.contains?(arg_msg, env_url)
+    end
+  end
+end
