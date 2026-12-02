@@ -174,7 +174,10 @@ defmodule Elzoo.SchedulerRetentionTest do
 
   # ── compaction ────────────────────────────────────────────────────
 
-  # One history on two stores: `a` is compacted, `b` is not.
+  # One history on two stores: `ctx` is compacted, `b` is not. A paused,
+  # redefined schedule: generation 1 admits two occurrences, one settles
+  # completed, the redefinition supersedes the other (`:redefined`, no job),
+  # and generation 2 admits one more.
   defp twin_history(ctx) do
     b = TestHelper.memory(clock: ctx.clock)
 
@@ -188,6 +191,13 @@ defmodule Elzoo.SchedulerRetentionTest do
         {"occurrence_settled", Record.settled_payload(first, :acknowledged, :completed, minute(2))}
       ])
 
+      assert {:ok, %{redefined: "c1", generation: {1, 2}, superseded: [_]}} =
+               Scheduler.put_schedule(
+                 s,
+                 TestHelper.schedule("c1", generation: 2, overlap_policy: {:queue, 4})
+               )
+
+      assert %{"c1" => %{admitted: 1}} = Scheduler.tick(s, now: minute(3))
       assert {:ok, %{control: :paused}} = Scheduler.pause(s, "c1")
     end
 
@@ -216,8 +226,14 @@ defmodule Elzoo.SchedulerRetentionTest do
     assert %{low_water: ^revision} = head!(ctx.store, "scheduler/c1")
     assert observable(s, "c1") == before
 
-    # the completed occurrence was dropped; the unsettled one is kept
-    assert map_size(occurrences(s, "c1")) == 1
+    # the completed occurrence was dropped; the redefined one (no job to
+    # prove finished) and the generation-2 unsettled one are kept
+    [settled, superseded] = admitted_ids(b.store, "c1") |> Enum.take(2)
+    kept = occurrences(s, "c1")
+    refute Map.has_key?(kept, settled)
+    assert %{status: :redefined, to_generation: 2} = kept[superseded]
+    assert map_size(kept) == 2
+    assert {:ok, %{generation: 2}} = Scheduler.get(s, "c1")
 
     # the same later operations give the same results on both stores
     for env <- [ctx, b] do
@@ -248,6 +264,16 @@ defmodule Elzoo.SchedulerRetentionTest do
     {:ok, %{unsettled: unsettled, watermark: watermark}} = Scheduler.status(s, "c1")
 
     inject!(ctx.store, "scheduler/c1", [
+      {"occurrence_settled", Record.settled_payload(settled, :released, :discarded, minute(3))},
+      {"occurrence_redefined", Record.redefined_payload(settled, 3)},
+      {"slot_decided",
+       Record.slot_payload(watermark, %{
+         "decision" => "replaced",
+         "old" => settled,
+         "new" => "9:#{watermark}:c1",
+         "origin" => "live",
+         "at" => minute(3)
+       })},
       {"occurrence_dispatch", Record.dispatch_record_payload(settled, "dispatched", 999, nil)},
       {"occurrence_expired", Record.expired_payload(settled, minute(3))},
       {"slot_decided",
@@ -261,6 +287,7 @@ defmodule Elzoo.SchedulerRetentionTest do
 
     assert {:ok, %{unsettled: ^unsettled}} = Scheduler.status(s, "c1")
     refute Map.has_key?(occurrences(s, "c1"), settled)
+    refute Map.has_key?(occurrences(s, "c1"), "9:#{watermark}:c1")
   end
 
   test "R8: repeated compaction is idempotent and compact_index keeps enumeration", ctx do
@@ -389,6 +416,122 @@ defmodule Elzoo.SchedulerRetentionTest do
     assert {:ok, [%{schedule: "resume"}]} = Scheduler.list(s)
   end
 
+  test "R13: a retention during the page walk restarts the load once, then fails closed",
+       ctx do
+    s = %{ctx.scheduler | store: HookedStore.wrap(ctx.store)}
+    TestHelper.create!(ctx.scheduler, "walk")
+    assert {:ok, _} = Scheduler.pause(ctx.scheduler, "walk")
+    stream = "scheduler/walk"
+    on_exit(&HookedStore.clear/0)
+
+    # One compaction lands between the head read and the first page read:
+    # the read is pruned, the load restarts from the new head and its seed.
+    HookedStore.before_read(fn ^stream, _from ->
+      HookedStore.clear()
+      assert {:ok, _} = Scheduler.compact(ctx.scheduler, "walk")
+    end)
+
+    assert {:ok, %{state: :paused}} = Scheduler.status(s, "walk")
+
+    # A retention before every page read: the restart is pruned again, and
+    # the second pruned read fails closed instead of skipping the prefix.
+    inject!(ctx.store, stream, [{"schedule_resumed", Record.control_payload(minute(1))}])
+
+    HookedStore.before_read(fn ^stream, _from ->
+      inject!(ctx.store, stream, [{"schedule_resumed", Record.control_payload(minute(1))}])
+      assert {:ok, _} = Scheduler.compact(ctx.scheduler, "walk")
+      inject!(ctx.store, stream, [{"schedule_paused", Record.control_payload(minute(1))}])
+    end)
+
+    assert {:error, :watermark_invalid} = Scheduler.status(s, "walk")
+    HookedStore.clear()
+    assert {:ok, %{state: :paused}} = Scheduler.status(s, "walk")
+  end
+
+  test "R14: a consumer-pruned index stream fails closed for list, tick and reap", ctx do
+    s = ctx.scheduler
+    TestHelper.create!(s, "a")
+    TestHelper.create!(s, "b")
+    index = head!(ctx.store, "scheduler").revision
+    assert {:committed, 1} = consumer_retain(ctx.store, "scheduler", 1)
+    assert index == 2
+
+    assert {:error, :watermark_invalid} = Scheduler.list(s)
+    assert {:error, :watermark_invalid} = Scheduler.tick(s, now: minute(1))
+    assert {:error, :watermark_invalid} = Scheduler.reap(s, now: minute(1))
+    assert {:error, :watermark_invalid} = Scheduler.compact_index(s)
+    # A schedule stream itself is untouched.
+    assert {:ok, %{state: :active}} = Scheduler.status(s, "a")
+  end
+
+  test "R15: a checkpoint whose witness is not the stored row never seeds", ctx do
+    s = ctx.scheduler
+    TestHelper.create!(s, "witness")
+    stream = "scheduler/witness"
+    revision = head!(ctx.store, stream).revision
+    version = Scheduler.checkpoint_version()
+    {:ok, _head, projection} = Ledger.load(ctx.store, stream, s.fold, s.limits)
+
+    # A well-formed snapshot that claims `paused`, bound to a wrong digest.
+    forged = %{
+      model: %{projection | control: :paused} |> Map.delete(:floor),
+      cursor: {revision, false, []},
+      seen: %{revision => :crypto.hash(:sha256, "not the row")}
+    }
+
+    assert {:committed, ^revision} =
+             Checkpoint.take(
+               {ctx.store, forged, TestHelper.limits()},
+               stream,
+               version,
+               &Elzoo.Scheduler.Snapshot.encode(:schedule, &1)
+             )
+
+    # Unpruned: ignored, the full replay answers.
+    assert {:ok, %{state: :active}} = Scheduler.status(s, "witness")
+
+    # Pruned below it (the forged checkpoint anchors the Store's retain): the
+    # witness row is still present and does not match, so it fails closed.
+    assert {:committed, 1} = Memory.retain(ctx.store, stream, 0, 1, <<5::128>>)
+    assert {:error, :watermark_invalid} = Scheduler.status(s, "witness")
+  end
+
+  test "R16: an exception in one schedule's reap is that schedule's refusal", ctx do
+    {:ok, _} = Application.ensure_all_started(:oban)
+    name = :scheduler_throwing_oban
+
+    {:ok, holder} =
+      Task.start_link(fn ->
+        {:ok, _} =
+          Registry.register(Oban.Registry, name, %Oban.Config{
+            name: name,
+            repo: SchedulerThrowingRepo
+          })
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    on_exit(fn -> send(holder, :stop) end)
+    Process.sleep(20)
+
+    s = %{ctx.scheduler | oban: name}
+    TestHelper.create!(ctx.scheduler, "healthy", occurrence_ttl_ms: 60_000)
+    TestHelper.create!(ctx.scheduler, "jobbed")
+    assert %{"jobbed" => %{admitted: 1}} = Scheduler.tick(ctx.scheduler, now: minute(1))
+    [id] = admitted_ids(ctx.store, "jobbed")
+
+    # A recorded job id makes reap read its Oban state, and the Oban
+    # boundary throws for this schedule only.
+    inject!(ctx.store, "scheduler/jobbed", [
+      {"occurrence_dispatch", Record.dispatch_record_payload(id, "dispatched", 7, nil)}
+    ])
+
+    assert %{"jobbed" => %{refused: :exception}, "healthy" => %{refused: nil}} =
+             Scheduler.reap(s, now: minute(2))
+  end
+
   test "R11: an oversize snapshot is refused and retains nothing" do
     limits = %{TestHelper.limits() | max_checkpoint_bytes: 300}
     env = TestHelper.memory(limits: limits)
@@ -417,4 +560,10 @@ defmodule SchedulerThrowingZone do
   defp maybe_throw(zone) do
     if zone == "Europe/Paris" and Process.get(:scheduler_throwing_zone), do: throw(:zone_down)
   end
+end
+
+# An Oban repository that throws: the Oban boundary rescues exceptions only.
+defmodule SchedulerThrowingRepo do
+  def all(_queryable, _opts), do: throw(:repo_down)
+  def config, do: []
 end

@@ -210,7 +210,17 @@ defmodule Elzoo.Scheduler.HookedStore do
   def before_append(fun), do: Process.put({__MODULE__, :before_append}, fun)
 
   def head(store, stream), do: provider(store).head(inner(store), stream)
-  def read(store, stream, from, limit), do: provider(store).read(inner(store), stream, from, limit)
+
+  def read(store, stream, from, limit) do
+    case Process.get({__MODULE__, :before_read}) do
+      nil -> :ok
+      hook -> hook.(stream, from)
+    end
+
+    provider(store).read(inner(store), stream, from, limit)
+  end
+
+  def before_read(fun), do: Process.put({__MODULE__, :before_read}, fun)
   def capabilities(store), do: provider(store).capabilities(inner(store))
 
   def latest_checkpoint(store, stream, version),
@@ -248,6 +258,7 @@ defmodule Elzoo.Scheduler.HookedStore do
   def clear do
     Process.delete({__MODULE__, :before_append})
     Process.delete({__MODULE__, :before_retain})
+    Process.delete({__MODULE__, :before_read})
   end
 
   defp inner({_, opts}), do: opts.inner

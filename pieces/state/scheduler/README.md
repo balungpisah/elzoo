@@ -176,7 +176,7 @@ for the full list.
 ## Evidence
 
 `test/elzoo/scheduler_test.exs` (S0–S31, Memory double + manual clock),
-`test/elzoo/scheduler_retention_test.exs` (R1–R12, retention and compaction
+`test/elzoo/scheduler_retention_test.exs` (R1–R16, retention and compaction
 on the Memory double) and `test/elzoo/scheduler_postgres_test.exs` (P1–P14,
 disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims
 each scenario grounds.
@@ -211,9 +211,11 @@ consumer's fold versions. No stored record format changes: streams without
 a checkpoint keep projecting by full replay, so no migration step is
 needed. A stream that a consumer already pruned cannot be recovered (its
 records below `low_water` are gone); it now reads `:watermark_invalid`, and
-the schedule must be defined again under a new id. The old id keeps
-failing closed: `list/2` reports it with its error and `tick/2`/`reap/2`
-refuse it, so its unknown occurrences are never dispatched again. A pruned index stream
+the schedule must be defined again under a new id. The old id cannot be
+cleared: `put_schedule/2` and `delete/2` on it return `:watermark_invalid`,
+and the Store has no call to delete a stream. It keeps failing closed:
+`list/2` reports it with its error and `tick/2`/`reap/2` refuse it, so its
+unknown occurrences are never dispatched again. A pruned index stream
 cannot be repaired in place: the consumer moves the scheduler to a new
 Store namespace. A compaction interrupted between its checkpoint and its
 retain resumes: the next `compact/2` at the same revision verifies its own

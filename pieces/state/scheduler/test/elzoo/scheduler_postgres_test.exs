@@ -503,6 +503,27 @@ defmodule Elzoo.SchedulerPostgresTest do
     assert Enum.sort(Map.keys(pg_occurrences(s, "rp"))) == [b, c]
     assert %{status: :replaced} = pg_occurrences(s, "rp")[b]
 
+    # Redefined occurrences: one whose job completed goes, one still queued stays.
+    TestHelper.create!(s, "rd", spec: {:cron, "* * * * *"}, overlap_policy: {:queue, 4})
+    assert %{dispatched: 2} = Scheduler.tick(s, now: minute(2))["rd"]
+    [r1, r2] = Enum.sort(Map.keys(pg_occurrences(s, "rd")))
+
+    assert {:ok, %{superseded: [_, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("rd",
+                 generation: 2,
+                 spec: {:cron, "* * * * *"},
+                 overlap_policy: {:queue, 4}
+               )
+             )
+
+    set_job_state!(ctx.prefix, job_id(ctx.prefix, r1), "completed")
+    assert {:ok, _} = Scheduler.compact(s, "rd")
+    assert Map.keys(pg_occurrences(s, "rd")) == [r2]
+    assert %{status: :redefined, to_generation: 2} = pg_occurrences(s, "rd")[r2]
+    assert {:ok, %{generation: 2, unsettled: 0}} = Scheduler.status(s, "rd")
+
     Supervisor.stop(oban)
   end
 
