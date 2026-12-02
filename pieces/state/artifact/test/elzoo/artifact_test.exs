@@ -1165,6 +1165,14 @@ defmodule Elzoo.ArtifactTest do
 
   test "E13 put/5 tries an abort that lost its CAS again", do: E.put_abort_retry(s3_memory())
 
+  test "E14 delete_all/3 keeps an uncertain young upload unsettled until staging_ttl_ms" do
+    {m, pid} = fake_memory()
+    E.delete_all_late_upload(m, pid)
+  end
+
+  test "E15 delete_all/3 sweeps a version staged after its last deletion append",
+    do: E.delete_all_stage_after_last_append(s3_memory())
+
   test "E5 delete_all/3 removes staging, committed and deleted versions",
     do: E.delete_all_versions(s3_memory())
 

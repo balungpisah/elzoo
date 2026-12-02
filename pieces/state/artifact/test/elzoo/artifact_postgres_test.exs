@@ -177,6 +177,15 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   test("PE13 put/5 tries an abort that lost its CAS again", ctx, do: E.put_abort_retry(pg_fx(ctx)))
 
+  test "PE14 delete_all/3 keeps an uncertain young upload unsettled", ctx do
+    {fx, pid} = pg_fake(ctx)
+    E.delete_all_late_upload(fx, pid)
+  end
+
+  test("PE15 delete_all/3 sweeps a version staged after its last deletion append", ctx,
+    do: E.delete_all_stage_after_last_append(pg_fx(ctx))
+  )
+
   test("PE5 delete_all/3 removes every version", ctx, do: E.delete_all_versions(pg_fx(ctx)))
 
   test("PE6 delete_all/3 reaps a due version and refuses a denied one", ctx,

@@ -238,9 +238,21 @@ artifact: it aborts staging versions, reaps due committed versions and
 deletes the others under their own recorded terms (a version they deny is
 reported under `refused` and left), in CAS batches of `max_batch_size` with
 at most two reloads after a conflict (then `interrupted`), and retries the
-bytes of every already-deleted version under `cleanup`; `complete: true`
-means no version is left that is not `:deleted` and no recorded object key
-is left in the object store. An S3 store answers a DELETE of an absent key with
+bytes of every already-deleted version under `cleanup`. After the object
+deletes it reads the stream head again; a head that moved (a version staged
+meanwhile) reloads and runs another pass within the same retry budget, then
+reports `interrupted: {:commit_failed, %{expected, observed}}`. A version that
+was never committed, whose record says `upload: :uncertain` and that is younger
+than `staging_ttl_ms`, is listed under `unsettled`: a PUT whose outcome was
+unknown may still be installed by the store after the delete, so the call is
+not complete until `staging_ttl_ms` has passed and a repeat's cleanup delete
+has run. `complete: true` means no version is refused, unsettled or left that
+is not `:deleted`, nothing interrupted, and no recorded object key is left in
+the object store at the final head check; a version staged after that check
+is a new write. With this revision `stage` still puts the object before its
+record, so a stage whose PUT lands before the check and whose record lands after
+it leaves bytes that only that record names; ELZ-491 closes this by appending
+the record first. An S3 store answers a DELETE of an absent key with
 204, so its outcome is `:deleted` there as well (`:absent` appears only where
 the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid

@@ -795,58 +795,117 @@ defmodule Elzoo.Artifact do
   remaining versions at most #{@put_retries} more times, then the call stops
   with `interrupted: reason` (the bare reason of the failing append), as any
   other append failure does at once. Every already-`:deleted` version's bytes
-  are deletion-attempted again under `cleanup`.
+  are deletion-attempted again under `cleanup`. After the object deletes it
+  reads the stream head again: a head that moved since its last append (a
+  version staged meanwhile) reloads and runs another pass within the same
+  retry budget, then stops with `interrupted: {:commit_failed, %{expected,
+  observed}}`. A version never committed whose record says `upload:
+  :uncertain` and that is younger than `staging_ttl_ms` is listed under
+  `unsettled`: its bytes may still arrive after the delete.
 
-  `{:ok, %{deleted, object, cleanup, refused, complete}}` (plus `interrupted`):
-  `complete` is true exactly when no version is refused, nothing interrupted
-  and every `object` and `cleanup` outcome is `:deleted` or `:absent`.
+  `{:ok, %{deleted, object, cleanup, refused, unsettled, complete}}` (plus
+  `interrupted`): `complete` is true exactly when no version is refused,
+  nothing interrupted, `unsettled` is empty and every `object` and `cleanup`
+  outcome is `:deleted` or `:absent`.
   `{:error, :not_found}` when the artifact has no recorded version.
   """
   def delete_all(art, caller, artifact_id) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          {:ok, view} <- load(art, caller.tenant, artifact_id) do
-      if map_size(view.folded.versions) == 0 do
-        {:error, :not_found}
-      else
-        {view, moved, refused, interruption} =
-          erase(art, caller, artifact_id, view, @put_retries, [])
-
-        moved_versions = MapSet.new(moved, fn {rec, _cause} -> rec.version end)
-
-        object =
-          Map.new(moved, fn {rec, cause} ->
-            outcome = delete_object(art, rec.object_key)
-            Telemetry.deleted(rec, cause, outcome)
-            {rec.version, outcome}
-          end)
-
-        cleanup =
-          view.folded.versions
-          |> Map.values()
-          |> Enum.filter(&(&1.state == :deleted and not MapSet.member?(moved_versions, &1.version)))
-          |> Map.new(&{&1.version, delete_object(art, &1.object_key)})
-
-        complete =
-          refused == %{} and is_nil(interruption) and
-            Enum.all?(Map.values(object) ++ Map.values(cleanup), &(&1 in [:deleted, :absent]))
-
-        result = %{
-          deleted: moved |> Enum.map(fn {rec, _} -> rec.version end) |> Enum.sort(),
-          object: object,
-          cleanup: cleanup,
-          refused: refused,
-          complete: complete
-        }
-
-        {:ok, if(interruption, do: Map.put(result, :interrupted, interruption), else: result)}
-      end
+      if map_size(view.folded.versions) == 0,
+        do: {:error, :not_found},
+        else: {:ok, sweep(art, caller, artifact_id, view, @put_retries, %{moved: [], object: %{}})}
     end
   end
 
-  # One pass over the versions of `view` that are not yet `:deleted`: the versions moved so far
-  # (with their cause), the refused ones, and the interruption, if any. On a CAS conflict it
-  # reloads and runs again with `tries` one less.
+  # One pass: move the versions of `view`, delete the moved versions' bytes, retry the bytes of
+  # the versions deleted before, then read the stream head again. A head that moved since this
+  # pass's last append (a version staged or changed meanwhile) reloads and runs another pass,
+  # within the one retry budget that conflicts also use; so complete never stands for a view
+  # that a write overtook before the end of the cleanup.
+  defp sweep(art, caller, artifact_id, view, tries, acc) do
+    {view, moved, refused, interruption, revision, tries} =
+      erase(art, caller, artifact_id, view, tries, [])
+
+    object =
+      Map.new(moved, fn {rec, cause} ->
+        outcome = delete_object(art, rec.object_key)
+        Telemetry.deleted(rec, cause, outcome)
+        {rec.version, outcome}
+      end)
+
+    acc = %{moved: acc.moved ++ moved, object: Map.merge(acc.object, object)}
+    moved_versions = MapSet.new(acc.moved, fn {rec, _cause} -> rec.version end)
+
+    cleanup =
+      view.folded.versions
+      |> Map.values()
+      |> Enum.filter(&(&1.state == :deleted and not MapSet.member?(moved_versions, &1.version)))
+      |> Map.new(&{&1.version, delete_object(art, &1.object_key)})
+
+    interruption =
+      interruption ||
+        case store_head(art, view.stream) do
+          {:ok, %{revision: ^revision}} -> nil
+          {:ok, %{revision: observed}} -> {:moved, observed}
+          {:error, reason} -> reason
+        end
+
+    case interruption do
+      {:moved, _} when tries > 0 ->
+        case load(art, caller.tenant, artifact_id) do
+          {:ok, fresh} -> sweep(art, caller, artifact_id, fresh, tries - 1, acc)
+          {:error, reason} -> result(art, view, acc, cleanup, refused, reason)
+        end
+
+      {:moved, observed} ->
+        reason = {:commit_failed, %{expected: revision, observed: observed}}
+        result(art, view, acc, cleanup, refused, reason)
+
+      reason ->
+        result(art, view, acc, cleanup, refused, reason)
+    end
+  end
+
+  # The result of delete_all/3. A version that was never committed, whose record says its upload
+  # outcome is uncertain, and that is younger than staging_ttl_ms may still have its bytes
+  # arrive after the object delete (a PUT that the store installs late): it is reported under
+  # unsettled and keeps complete false until staging_ttl_ms has passed, after which a repeat's
+  # cleanup delete is final.
+  defp result(art, view, acc, cleanup, refused, interruption) do
+    now = art.clock.()
+
+    unsettled =
+      view.folded.versions
+      |> Map.values()
+      |> Enum.filter(
+        &(&1.upload == :uncertain and not MapSet.member?(view.folded.committed, &1.version) and
+            &1.created_at_unix_ms + art.staging_ttl_ms > now)
+      )
+      |> Enum.map(& &1.version)
+      |> Enum.sort()
+
+    complete =
+      refused == %{} and is_nil(interruption) and unsettled == [] and
+        Enum.all?(Map.values(acc.object) ++ Map.values(cleanup), &(&1 in [:deleted, :absent]))
+
+    result = %{
+      deleted: acc.moved |> Enum.map(fn {rec, _} -> rec.version end) |> Enum.sort(),
+      object: acc.object,
+      cleanup: cleanup,
+      refused: refused,
+      unsettled: unsettled,
+      complete: complete
+    }
+
+    if interruption, do: Map.put(result, :interrupted, interruption), else: result
+  end
+
+  # The versions of `view` that are not yet `:deleted`, moved in CAS batches: the view it read
+  # last, the versions moved (with their cause), the refused ones, the interruption, the stream
+  # revision after its last append and the tries left. On a CAS conflict it reloads and runs
+  # again with one try less.
   defp erase(art, caller, artifact_id, view, tries, moved) do
     now = art.clock.()
 
@@ -889,21 +948,21 @@ defmodule Elzoo.Artifact do
       end)
 
     case result do
-      {:ok, _target, moved} ->
-        {view, moved, refused, nil}
+      {:ok, revision, moved} ->
+        {view, moved, refused, nil, revision, tries}
 
       {:error, {:commit_failed, %{expected: _, observed: _}} = reason, moved} ->
         if tries > 0 do
           case load(art, caller.tenant, artifact_id) do
             {:ok, fresh} -> erase(art, caller, artifact_id, fresh, tries - 1, moved)
-            {:error, _} -> {view, moved, refused, reason}
+            {:error, _} -> {view, moved, refused, reason, nil, tries}
           end
         else
-          {view, moved, refused, reason}
+          {view, moved, refused, reason, nil, tries}
         end
 
       {:error, reason, moved} ->
-        {view, moved, refused, reason}
+        {view, moved, refused, reason, nil, tries}
     end
   end
 

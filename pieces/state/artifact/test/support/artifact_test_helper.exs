@@ -1047,6 +1047,84 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
   end
 
+  @doc "A PUT with an unknown outcome that the store installs late keeps complete false (FakeS3)."
+  def delete_all_late_upload(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+
+    assert {:ok, %{upload: :uncertain, object_key: k}} =
+             Artifact.stage(fx.art, c, aid, H.input("late"))
+
+    # The DELETE finds nothing; the version is unsettled, not erased.
+    assert {:ok, %{deleted: [1], unsettled: [1], complete: false}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    # The store installs the delayed PUT afterwards.
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "late")
+    assert {:ok, %{unsettled: [1], complete: false}} = Artifact.delete_all(fx.art, c, aid)
+
+    # Once staging_ttl_ms has passed the upload is settled; the repeat's cleanup is final.
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "late")
+    TestClock.advance(fx.clock, 120_000)
+
+    assert {:ok, %{deleted: [], cleanup: %{1 => :deleted}, unsettled: [], complete: true}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+
+    # A version committed after an unknown PUT is settled: its object was verified present.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+    assert {:ok, %{object_key: k2}} = Artifact.stage(fx.art, c, aid, H.input("landed"))
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k2, "landed")
+    assert {:ok, %{state: :committed}} = Artifact.commit(fx.art, c, aid, 1)
+    assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(fx.art, c, aid)
+  end
+
+  @doc "A version staged after the last deletion append, before the object deletes, is swept too."
+  def delete_all_stage_after_last_append(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+    {m, _} = inner = fx.art.store
+
+    # The deletion append commits, then another caller stages v2 before the object deletes.
+    hook =
+      once("artifact_deleted", fn stream, expected, records ->
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, %{version: 2}} = Artifact.stage(fx.art, c, aid, H.input("two"))
+        {:reply, reply}
+      end)
+
+    assert {:ok, %{deleted: [1, 2], complete: true} = result} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+
+    refute Map.has_key?(result, :interrupted)
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted}
+    {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+    for r <- recs,
+        do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key))
+
+    # A writer that stages after every deletion append exhausts the retries: not complete.
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+
+    hook = fn stream, expected, records ->
+      if "artifact_deleted" in kinds(records) do
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, _} = Artifact.stage(fx.art, c, aid, H.input("more"))
+        {:reply, reply}
+      else
+        :pass
+      end
+    end
+
+    assert {:ok, %{complete: false, interrupted: {:commit_failed, %{expected: _, observed: _}}}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+  end
+
   @doc "Conflicts: a stage between load and append is included; conflicts on every try interrupt."
   def delete_all_conflicts(fx) do
     c = H.caller("t-#{id("t")}")
