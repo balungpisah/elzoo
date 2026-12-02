@@ -311,6 +311,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
           %{"enum" => [%{"a" => %{"$id" => "urn:x"}}]}
         ] do
       assert {:error, :invalid_schema} = build(schema), inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
     end
 
     # A property or definition merely named `const` or `enum` is a schema, not
@@ -348,6 +349,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       }
 
       assert {:error, :invalid_schema} = build(schema), ref
+      assert Untrusted.explain(schema) == :targets, ref
     end
 
     # A property literally named `properties` is a schema, so a $ref to it is fine.
@@ -449,6 +451,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
           }
         ] do
       assert {:error, :invalid_schema} = build(schema), inspect(schema)
+      assert Untrusted.explain(schema) == :ids, inspect(schema)
     end
 
     # A relative root $id is an opaque key (tool schemas use names such as
@@ -464,15 +467,18 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert :ok = check(named, %{"title" => "x"})
     assert {:error, :schema_mismatch} = check(named, %{"title" => 1})
 
-    assert {:error, :invalid_schema} =
-             build(put_in(named, ["properties", "body"], %{"$id" => "v", "type" => "string"}))
+    below = put_in(named, ["properties", "body"], %{"$id" => "v", "type" => "string"})
+    assert {:error, :invalid_schema} = build(below)
+    assert Untrusted.explain(below) == :ids
 
     assert {:ok, _} =
              build(put_in(named, ["properties", "body"], %{"$id" => "https://example.invalid/b"}))
 
     # A network-path root id (an authority without a scheme) is not opaque:
     # JSV's own namespace merge fails on it.
-    assert {:error, :invalid_schema} = build(Map.put(named, "$id", "//example.invalid/tool"))
+    network_path = Map.put(named, "$id", "//example.invalid/tool")
+    assert {:error, :invalid_schema} = build(network_path)
+    assert Untrusted.explain(network_path) == :ids
 
     for base <- ["https://example.invalid/root/", "file:///schemas/"] do
       schema = %{"$id" => base, "properties" => %{"p" => Map.put(integer, "$id", "v")}}
@@ -502,6 +508,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     }
 
     assert {:error, :invalid_schema} = build(bundle)
+    assert Untrusted.explain(bundle) == :ids
 
     # Equal copies without a sibling $ref stay acceptable.
     plain = %{"$id" => "https://example.invalid/shared", "type" => "integer"}
@@ -1042,6 +1049,29 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
 
     assert Untrusted.explain(%{"type" => "object"}) == :accepted
+  end
+
+  test "the default backstop is 30,000 ms" do
+    assert %{backstop_ms: 30_000} = Untrusted.limits()
+
+    # Without the option, an idle worker is still running well past 1,000 ms.
+    test = self()
+    caller = spawn(fn -> send(test, {:result, Untrusted.run(fn -> Process.sleep(60_000) end)}) end)
+
+    worker =
+      Enum.find_value(1..200, fn _ ->
+        case Process.info(caller, :monitors) do
+          {:monitors, [{:process, pid}]} -> pid
+          _ -> Process.sleep(5) && nil
+        end
+      end)
+
+    Process.sleep(1_500)
+    assert Process.alive?(worker)
+    refute_received {:result, _}
+    ref = Process.monitor(worker)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, 1_000
   end
 
   test "backstop_ms accepts 1,000..600,000 and raises ArgumentError otherwise" do
