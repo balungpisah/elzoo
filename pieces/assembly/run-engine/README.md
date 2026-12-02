@@ -260,8 +260,7 @@ not release or dispatch again running local work whose task the engine holds (an
 approved one included). The engine forgets a
 task once its slot settles, by any path (its outcome, a cancel, an expiry pass, a change
 of Attempt or the end of the Run). A slot that a change of Attempt or the end of the Run
-closes during the recovery keeps the existing rule: only a cancel control cancels a task,
-so that task runs on to its own deadline and its late outcome is refused. Observed:
+closes during the recovery has its task cancelled by the rule below (ELZ-496). Observed:
 `replacement_keeps_held_work` (v1 and v2, AsyncWork at `max_concurrency: 1`).
 
 Every ingress refusal that `input/4` gives after it has
@@ -927,13 +926,42 @@ at the request cap closes no generation and stops no charge (the count stays as 
 is), and a cancel records no cancel and closes no local work. The pending stop alone
 decides the owner's reason and what the end of the Run closes: a completion ends with
 reason `"engine"` and its end closes every open slot, since only a request-cap stop
-that is itself the stop retains slots. A `cancel` control cancels, after its drain,
-the AsyncWork tasks of only the local work that its committed cancel closed; a
-cancel that loses to a pending stop (one that the control's own `current/1` took
-first, from a Resource outcome for one) cancels none, so the local work that the
-winning stop retains runs on. The cancel intent comes from the cancel control itself,
-never from a caller's context: an input whose context holds `cancel_work: true`
-cancels no task, also when its expiry pass settles running local work.
+that is itself the stop retains slots.
+
+Local work that a committed record closes is cancelled (ELZ-496). After each record
+that the engine commits, on every path (an input, a control, a delivered outcome, an
+outside event, a Run view that `sync_run/1` commits, the records of a start or a
+replacement recovery), the engine cancels the AsyncWork task that it holds for every
+`local_work` slot that was `:running` before the record and is not after it, unless
+the record is that slot's own task outcome: a `cancel` control, a change of Attempt,
+the end of the Run and the expiry pass alike. The cancel follows the commit of the
+closing record at once, before the engine dispatches anything after it, so a new
+Attempt's first local work finds the AsyncWork capacity free; it is never sent before
+that record has committed. A refusal before the step (a failed lookup of the input's
+ID) commits and cancels nothing, and a failed or indeterminate Unit step halts the
+engine and sends no cancel. The closing record (`failed`/`local_closed`, or `expired`)
+is the slot's only record; the cancel adds none. AsyncWork kills the task and offers
+its one terminal outcome, `{:lost, :killed}` or a `{:completed, _}` that crossed the
+cancel; that late offer is committed as a protocol input classified late, which settles
+nothing again and changes no slot, Budget or pattern state. A side effect that the
+task had already started is neither undone nor reported: local work is trusted, bounded
+computation with no external effect (AsyncWork's Need), and work with an external
+effect belongs in `tool_call` with EffectIntent. The pattern of a closed Attempt or an
+ended Run gets no further turn, so nothing retries in it, and the engine adds no retry.
+A cancel that loses to a pending stop (one that the control's own `current/1` took
+first, from a Resource outcome for one) closes and cancels nothing, and the local work
+that a request-cap stop retains is not closed: its task runs on and its own outcome
+settles it. A caller's context never cancels by itself: an input whose context holds
+`cancel_work: true` cancels exactly what the same input without it cancels. When the
+engine stops between a commit and its cancel, or AsyncWork is unavailable, the task
+runs to its own deadline and its late outcome is classified late. Tasks of an earlier
+engine process are the host's duty: an engine that starts on an existing journal holds
+none and cannot cancel one (AsyncWork has no listing, and its Contract makes the host
+tear down a predecessor's task subtree before it reuses a controller);
+`assembly/run-host` does so through the Run's group leader, so no such task can hold
+its single AsyncWork slot. Observed: `cancel_closed_local_work` (attempt change, also
+at a replacement Unit, Run end, expiry, context, late offers in both orders) and
+`cancel_after_commit`.
 
 At a start, and when the engine takes a replacement Unit, the engine decides a
 pending stop before it writes anything of its own: before it takes the owner's Run
@@ -2547,8 +2575,10 @@ held finish's action. `losing_cancel_keeps_the_work`, through the public
 first, makes the root ask over request cap 1; the request-cap stop wins
 (`out_of_budget`, reason `"request_cap"`), the cancel records no cancel, and the
 retained local work `slow` keeps running, its task alive, and settles `completed`.
-An input whose context holds `cancel_work: true`, sent with the clock at a running
-local work's deadline, settles that work in its expiry pass and cancels no task.
+An input that settles a running local work in its expiry pass cancels its task, with
+or without `cancel_work: true` in its context (ELZ-496, `expiry_cancels`), and one that
+holds `cancel_work: true` and settles nothing leaves the task running
+(`context_never_cancels`).
 
 `first_stop_wins`, in v1 and v2: a completion pending after a crash at the owner
 command while local work runs is recorded by the owner (`:completed`, naming the
@@ -2981,8 +3011,7 @@ fail). Listed finite scenarios, not a proof.
   later lifecycle stop (the Run deadline, also at a restart past it, a cancel, a
   Budget or request-cap stop) no longer replaces a pending completion or lifecycle
   stop, and leaves no trace (no charge stop, cancel record, closed local work or
-  cancelled task: only a `cancel` control cancels tasks, those of the local work that
-  its committed cancel closed, never from a caller's context), so the pending stop
+  cancelled task), so the pending stop
   decides the owner's reason and what the end of the Run closes. A read of the
   history (the read of a `completed` or `failed` Run, `event_waits/3`,
   `transcript/3`) now replays, also in v1, every record that changes the pending
@@ -3094,3 +3123,12 @@ fail). Listed finite scenarios, not a proof.
   halted `:unknown_resource_intent` before; it now continues. `:closing` keeps
   its dispatch, and any other phase still halts `:unknown_resource_intent`. What
   breaks: nothing; no input is newly refused. How to move: nothing.
+- ELZ-496 (2026-12-02): breaking (a delivery guarantee changes). Local work that a
+  committed record closes, by a change of Attempt, the end of the Run or its expiry
+  pass, is cancelled as soon as that record commits; it used to run on to its own
+  deadline, and only a `cancel` control cancelled tasks. The closing record is the
+  slot's only record, as before, and the killed task's late offer is committed
+  classified late, changing nothing. A slot that a request-cap stop retains keeps its
+  task. How to move: a consumer whose local work must finish after its Attempt or Run
+  ended moves that work out of `local_work`: an external effect into `tool_call` with
+  EffectIntent, or the work outside the Run. No stored format changes.
