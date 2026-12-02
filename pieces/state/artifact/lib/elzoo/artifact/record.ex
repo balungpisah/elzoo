@@ -142,7 +142,11 @@ defmodule Elzoo.Artifact.Record do
   # own records, including `artifact_index` rows) are ignored.
 
   def fold(rows, fold_spec) do
-    Enum.reduce(rows, %{versions: %{}, damage: []}, &row(&1, &2, fold_spec))
+    Enum.reduce(
+      rows,
+      %{versions: %{}, damage: [], committed: MapSet.new()},
+      &row(&1, &2, fold_spec)
+    )
     |> finish()
   end
 
@@ -182,7 +186,14 @@ defmodule Elzoo.Artifact.Record do
     :upload
   ]
 
-  defp apply_record(acc, rec) do
+  # ELZ-487: the versions that were ever committed (their object was verified present at the
+  # commit, so their upload is settled), for delete_all/3.
+  defp apply_record(acc, %{state: :committed} = rec),
+    do: apply_version(%{acc | committed: MapSet.put(acc.committed, rec.version)}, rec)
+
+  defp apply_record(acc, rec), do: apply_version(acc, rec)
+
+  defp apply_version(acc, rec) do
     case Map.fetch(acc.versions, rec.version) do
       :error ->
         # Self-contained rows can describe a surviving version, but load
@@ -226,6 +237,7 @@ defmodule Elzoo.Artifact.Record do
       versions: versions,
       head: head,
       damage: acc.damage,
+      committed: acc.committed,
       max_version: versions |> Map.keys() |> Enum.max(fn -> 0 end)
     }
   end
