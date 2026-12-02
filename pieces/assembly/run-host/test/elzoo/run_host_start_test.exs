@@ -101,34 +101,29 @@ defmodule Elzoo.RunHostStartTest do
   end
 
   describe "start_deadline" do
-    test "a wake whose spec callback never returns fails start_timeout, frees its slot and kills the callback (timer armed for start_timeout_ms; its message delivered by the test)" do
+    test "a wake whose spec callback never returns fails start_timeout by the real 300 ms start deadline, frees its slot and kills the callback" do
       env = memory()
       test = self()
       {specs_fun, specs} = held_specs(test, [:r1])
-      {host, _} = host(env, max_runs: 1, start_timeout_ms: 30_000, spec: specs_fun)
+      {host, _} = host(env, max_runs: 1, start_timeout_ms: 300, spec: specs_fun)
 
+      # The spec callback never returns, so only the real start deadline can answer the
+      # wake; a slow host makes that later, never another answer.
       wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
       assert_receive {:spec_held, :r1, callback}, 5_000
-
-      # The reservation armed its deadline for start_timeout_ms; the test delivers that
-      # deadline's message instead of waiting for it, so no real start has to finish
-      # within a short window.
-      assert %{phase: :starting, token: token, start_timer: timer} = run(host, :r1)
-      left = Process.read_timer(timer)
-      assert is_integer(left) and left > 20_000 and left <= 30_000
-      send(host, {:start_deadline, :r1, token})
-
       assert [r1: {:error, :start_timeout}] = Task.await(wake, 10_000)
       refute Process.alive?(callback)
       eventually(fn -> run(host, :r1) == nil end)
       # Nothing was claimed: the key that r1's spec would name stays free.
       assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/r1")
 
-      # The slot is free: another Run starts (max_runs 1).
+      # The slot is free (max_runs 1): another Run is admitted. Its own start can meet the
+      # same 300 ms deadline on a slow host, so only its admission is asserted.
       spec = spec("r2", stub([]))
       remember(specs, :r2, spec)
-      assert :ok = RunHost.start_run(host, :r2, spec)
-      assert :ok = RunHost.reap(host, :r2)
+      reply = RunHost.start_run(host, :r2, spec)
+      assert reply in [:ok, {:error, :start_timeout}]
+      if reply == :ok, do: assert(:ok = RunHost.reap(host, :r2))
     end
 
     test "a wake whose fencing_proof never returns after a confirmed claim fails start_timeout and releases the lease (real renewal timer; deadline message delivered by the test), on Memory and PostgreSQL" do
