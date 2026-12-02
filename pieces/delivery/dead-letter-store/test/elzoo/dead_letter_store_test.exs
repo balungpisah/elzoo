@@ -5,6 +5,7 @@ defmodule Elzoo.DeadLetterStoreTest do
   use ExUnit.Case, async: false
   alias Elzoo.DeadLetterStore, as: DLS
   alias Elzoo.DeadLetterStore.{AppRepo, DownRepo, Harness, IsoRepo, OwnerRepo, RaceRepo}
+  alias Elzoo.DeadLetterStore.{TestMigration, TestResolvedIndex}
   alias Elzoo.DurableLog.{Memory, Writer}
   alias Elzoo.Jobs.Relay
   import Harness, only: [record: 1, record: 2, q!: 2, q!: 3, q: 3]
@@ -843,6 +844,158 @@ defmodule Elzoo.DeadLetterStoreTest do
                {:error, :record},
                {:error, :unavailable}
              ]
+    end
+  end
+
+  describe "11: the purge index (ELZ-490)" do
+    # Bulk rows by the owner with FORCE dropped inside its transaction, then ANALYZE.
+    defp seed!(p, rows) do
+      {:ok, _} =
+        OwnerRepo.transact(fn ->
+          q!(OwnerRepo, ~s(ALTER TABLE "#{p}".elzoo_dead_letters NO FORCE ROW LEVEL SECURITY))
+
+          for {tenant, state, n} <- rows do
+            resolved = state == "resolved"
+
+            q!(
+              OwnerRepo,
+              """
+              INSERT INTO "#{p}".elzoo_dead_letters
+                (tenant, source, message_id, record, put_at_ms, state, resolution, actor_ref, resolved_at_ms)
+              SELECT $1, 'src-' || (i % 7), $2 || '-' || i, '{}', i, $2,
+                     CASE WHEN $3 THEN 'discarded' END, CASE WHEN $3 THEN 'op' END,
+                     CASE WHEN $3 THEN i END
+              FROM generate_series(1, $4::int) i
+              """,
+              [tenant, state, resolved, n]
+            )
+          end
+
+          q!(OwnerRepo, ~s(ALTER TABLE "#{p}".elzoo_dead_letters FORCE ROW LEVEL SECURITY))
+          {:ok, :seeded}
+        end)
+
+      q!(OwnerRepo, ~s(ANALYZE "#{p}".elzoo_dead_letters))
+    end
+
+    # The purge statement that purge/3 sends, captured from the application Repo's telemetry.
+    defp purge_sql(s, request) do
+      handler = make_ref()
+      :telemetry.attach(handler, [:elzoo_dls_app, :query], &__MODULE__.forward_query/4, self())
+      flush_queries()
+      DLS.purge(s, "T9", request)
+      :telemetry.detach(handler)
+      sqls = collect_queries([])
+      [sql] = Enum.filter(sqls, &String.contains?(&1, "DELETE FROM"))
+      sql
+    end
+
+    defp collect_queries(acc) do
+      receive do
+        {:query, q} -> collect_queries([q | acc])
+      after
+        0 -> acc
+      end
+    end
+
+    # EXPLAIN ANALYZE as the application role under the tenant scope, rolled back.
+    defp plan(sql, tenant, params) do
+      {:error, {:plan, [[json]]}} =
+        Elzoo.TenantIsolation.transact(AppRepo, %{tenant: tenant}, fn ->
+          {:error, {:plan, q!(AppRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params)}}
+        end)
+
+      json = if is_binary(json), do: Jason.decode!(json), else: json
+      nodes(hd(json)["Plan"])
+    end
+
+    defp nodes(node), do: [node | Enum.flat_map(Map.get(node, "Plans", []), &nodes/1)]
+
+    defp assert_resolved_index_plan(nodes, limit) do
+      scans = Enum.filter(nodes, &(&1["Relation Name"] == "elzoo_dead_letters"))
+      refute Enum.any?(scans, &(&1["Node Type"] == "Seq Scan")), inspect(scans)
+      refute Enum.any?(scans, &(&1["Node Type"] =~ "Bitmap")), inspect(scans)
+
+      # Every scan of the table, the delete's own included, reads at most `limit` rows.
+      for scan <- scans,
+          do:
+            assert(
+              (scan["Actual Rows"] + Map.get(scan, "Rows Removed by Filter", 0)) *
+                scan["Actual Loops"] <= limit,
+              inspect(scan)
+            )
+
+      [scan] = Enum.filter(nodes, &(&1["Index Name"] == "elzoo_dead_letters_resolved"))
+      assert scan["Node Type"] in ["Index Scan", "Index Only Scan"]
+      assert scan["Index Cond"] =~ "tenant"
+      assert scan["Index Cond"] =~ "resolved_at_ms"
+      assert scan["Actual Rows"] <= limit
+      assert Map.get(scan, "Rows Removed by Filter", 0) == 0
+      scan
+    end
+
+    test "purge reads the calling tenant's resolved rows through the index", %{prefix: p} = ctx do
+      seed!(p, [{"T1", "resolved", 5_000}, {"T1", "open", 5_000}, {"T2", "resolved", 5_000}])
+      sql = purge_sql(ctx.store, %{before_ms: 4_000, limit: 1000})
+
+      for {before, limit} <- [{4_000, 1_000}, {50, 1_000}, {4_000, 1}] do
+        scan = assert_resolved_index_plan(plan(sql, "T1", ["T1", before, limit]), limit)
+        assert scan["Actual Rows"] == min(limit, before - 1)
+      end
+
+      # Nothing was purged by the rolled-back plans.
+      assert length(Harness.truth(p)) == 15_000
+    end
+
+    test "purge order is (resolved_at_ms, source bytes, message_id bytes)", %{store: s, prefix: p} do
+      keys = [{"b", "a"}, {"B", "a"}, {"a", "b"}, {"a", "B"}, {"a", "_"}]
+      for {src, id} <- keys, do: {:ok, :applied} = put(s, "T1", src, record(id), nil, 0)
+      for {src, id} <- keys, do: {:ok, :applied} = resolve(s, "T1", src, id, :discarded, "op", 7)
+      {:ok, :applied} = put(s, "T1", "a", record("early"), nil, 0)
+      {:ok, :applied} = resolve(s, "T1", "a", "early", :discarded, "op", 6)
+
+      order =
+        for _ <- 1..6 do
+          before = MapSet.new(for [_, src, id | _] <- Harness.truth(p), do: {src, id})
+          assert {:ok, 1} = DLS.purge(s, "T1", %{before_ms: 8, limit: 1})
+          after_ = MapSet.new(for [_, src, id | _] <- Harness.truth(p), do: {src, id})
+          [gone] = MapSet.to_list(MapSet.difference(before, after_))
+          gone
+        end
+
+      assert order == [{"a", "early"}, {"B", "a"}, {"a", "B"}, {"a", "_"}, {"a", "b"}, {"b", "a"}]
+    end
+
+    test "add_resolved_index/1 builds the index of install/1 on an earlier table",
+         %{store: s, prefix: p} do
+      [[def]] =
+        q!(OwnerRepo, "SELECT pg_get_indexdef($1::text::regclass)", [
+          "#{p}.elzoo_dead_letters_resolved"
+        ])
+
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      for id <- ~w(x y z), do: {:ok, :applied} = put(s, "T1", "src", record(id), nil, 0)
+      {:ok, :applied} = resolve(s, "T1", "src", "x", :replayed, "op", 3)
+      {:ok, :applied} = put(s, "T2", "src", record("t2"), nil, 0)
+
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :ok = Ecto.Migrator.up(OwnerRepo, 2, TestResolvedIndex, prefix: p, log: false)
+
+      assert [[^def, true]] =
+               q!(
+                 OwnerRepo,
+                 "SELECT pg_get_indexdef(i.indexrelid), i.indisvalid FROM pg_index i WHERE i.indexrelid = $1::text::regclass",
+                 ["#{p}.elzoo_dead_letters_resolved"]
+               )
+
+      seed!(p, [{"T1", "resolved", 3_000}, {"T2", "resolved", 3_000}])
+      sql = purge_sql(s, %{before_ms: 2_000, limit: 100})
+      assert_resolved_index_plan(plan(sql, "T1", ["T1", 2_000, 100]), 100)
+
+      # A second build fails: the index exists (no IF NOT EXISTS).
+      assert_raise Postgrex.Error, ~r/already exists/, fn ->
+        Ecto.Migrator.up(OwnerRepo, 3, TestResolvedIndex, prefix: p, log: false)
+      end
     end
   end
 end

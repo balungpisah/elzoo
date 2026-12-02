@@ -5,9 +5,13 @@ defmodule Elzoo.DeadLetterStore.Migration do
   is reversible).
 
   `install/1` installs the `state/tenant-isolation` readers in the existing schema `prefix`,
-  creates `elzoo_dead_letters` there and protects it with the tenant floor
+  creates `elzoo_dead_letters` there with its indexes and protects it with the tenant floor
   (`space_column: nil`). The prefix must match `^[a-z_][a-z0-9_]{0,62}$` and is quoted;
   anything else raises `ArgumentError` with a fixed message before any DDL is queued.
+
+  `add_resolved_index/1` adds the purge index to a table that an earlier revision installed,
+  with `CREATE INDEX CONCURRENTLY`; call it from a consumer migration that sets
+  `@disable_ddl_transaction true` and `@disable_migration_lock true`.
   """
   import Ecto.Migration, only: [execute: 1]
   alias Elzoo.TenantIsolation
@@ -15,7 +19,7 @@ defmodule Elzoo.DeadLetterStore.Migration do
   @message "invalid dead letter store prefix or options"
   @table "elzoo_dead_letters"
 
-  @doc "Install the readers, the table, its index and the tenant floor in schema `prefix`."
+  @doc "Install the readers, the table, its indexes and the tenant floor in schema `prefix`."
   def install(prefix) do
     p = prefix!(prefix)
     TenantIsolation.Migration.install(prefix)
@@ -47,12 +51,31 @@ defmodule Elzoo.DeadLetterStore.Migration do
       ~s|CREATE INDEX elzoo_dead_letters_open ON #{p}.#{@table} (tenant, source, state, put_at_ms, message_id COLLATE "C")|
     )
 
+    # purge/3 reads one tenant's resolved records in (resolved_at_ms, source bytes,
+    # message_id bytes) order.
+    execute(resolved_index(p, ""))
+
     TenantIsolation.Migration.protect({prefix, @table},
       prefix: prefix,
       tenant_column: "tenant",
       space_column: nil
     )
   end
+
+  @doc """
+  Add the purge index of `install/1` to a table installed by an earlier revision, with
+  `CREATE INDEX CONCURRENTLY` (no `IF NOT EXISTS`: an index left invalid by a failed build is
+  reported, not skipped). Run it as the table owner from a consumer migration with
+  `@disable_ddl_transaction true` and `@disable_migration_lock true`.
+  """
+  def add_resolved_index(prefix) do
+    p = prefix!(prefix)
+    execute(resolved_index(p, " CONCURRENTLY"))
+  end
+
+  defp resolved_index(p, mode),
+    do:
+      ~s|CREATE INDEX#{mode} elzoo_dead_letters_resolved ON #{p}.#{@table} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|
 
   @doc false
   # The quoted schema name, shared with Elzoo.DeadLetterStore.new/1.

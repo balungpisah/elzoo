@@ -31,7 +31,9 @@ migration, run by the table owner, in an existing schema `prefix`. It installs t
 `PRIMARY KEY (tenant, source, message_id)`. The record is stored as its canonical JSON `text`,
 not `jsonb`, with `work_ref` (`bytea`), `put_at_ms`, `state` and the resolution fields
 `resolution`, `actor_ref` and `resolved_at_ms`. It adds the index
-`(tenant, source, state, put_at_ms, message_id COLLATE "C")` and protects the table with
+`(tenant, source, state, put_at_ms, message_id COLLATE "C")` for `list/3` and `count/2`, the
+partial index `elzoo_dead_letters_resolved (tenant, resolved_at_ms, source COLLATE "C",
+message_id COLLATE "C") WHERE state = 'resolved'` for `purge/3`, and protects the table with
 `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`,
 `space_column: nil`). The prefix follows the tenant-isolation identifier rule
 `^[a-z_][a-z0-9_]{0,62}$`. Anything else raises `ArgumentError` with the fixed message
@@ -51,6 +53,28 @@ changing its other fields. Do not reinstall the table. Never reset the sequence 
 generation values while outstanding resolves can still reach the table, including after a
 restore. Treat generation as an equality token, not a secret or count: gaps can reflect
 table-wide allocations across tenants, not just committed rows.
+
+For a table installed before ELZ-490, add the purge index with
+`Elzoo.DeadLetterStore.Migration.add_resolved_index(prefix)`, run as the table owner from a
+consumer migration that sets both `@disable_ddl_transaction true` and
+`@disable_migration_lock true`:
+
+```elixir
+defmodule MyApp.Repo.Migrations.DeadLetterResolvedIndex do
+  use Ecto.Migration
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+  def up, do: Elzoo.DeadLetterStore.Migration.add_resolved_index("<prefix>")
+end
+```
+
+It runs `CREATE INDEX CONCURRENTLY`, so `put/3`, `resolve/3` and `purge/3` keep working during
+the build. The Piece works without the index (only `purge/3` reads the whole table), so the
+step is not a precondition of serving this revision. A failed concurrent build leaves an
+invalid index of that name, and a repeat then fails because it exists (there is no
+`IF NOT EXISTS`). Check with `SELECT indisvalid FROM pg_index WHERE indexrelid =
+'"<prefix>".elzoo_dead_letters_resolved'::regclass`; when it is `false`, run
+`DROP INDEX CONCURRENTLY "<prefix>".elzoo_dead_letters_resolved` and the step again.
 
 Minimum grants for the application role, which must not own the table or bypass row
 security:
@@ -115,6 +139,9 @@ but does not set.
   a retried put stores the record again as open. A resolve retried with its original generation
   returns `:unknown_record`, even when another record now has its key. Retry an unconfirmed
   put or a resolve **without** a generation before purging that record.
+- `purge/3` reads the calling tenant's resolved records older than `before_ms` in the order
+  of `elzoo_dead_letters_resolved`, at most `limit` of them, not the whole table; other
+  tenants' rows and open rows are not read.
 - `purge/3` has no write-retry guarantee. After an unknown outcome, the same request can
   delete up to another `limit` records for that tenant resolved strictly before `before_ms`.
   It never deletes open records. The retry reports only its own deletion count; it cannot
@@ -144,6 +171,13 @@ is unset. These are finite scenarios, not proofs. Row security, `ON CONFLICT`, r
 read-committed re-reads are PostgreSQL's.
 
 ## Changes
+
+- ELZ-490 (2026-12-02): `install/1` adds the partial index `elzoo_dead_letters_resolved`, so
+  `purge/3` reads only the calling tenant's oldest resolved rows instead of scanning and
+  sorting the whole table on every call (issue #1123); its statement deletes the selected rows
+  by row address (`ctid`), so the delete itself reads no other row. Not breaking: no call, result or
+  stored field changes. For a table installed earlier, run
+  `Migration.add_resolved_index/1` once as described under Migration.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19. A host on an older server upgrades to

@@ -32,6 +32,20 @@ defmodule Elzoo.DeadLetterStore.TestMigration do
   def up, do: Elzoo.DeadLetterStore.Migration.install(:persistent_term.get({__MODULE__, :prefix}))
 end
 
+defmodule Elzoo.DeadLetterStore.TestResolvedIndex do
+  @moduledoc false
+  use Ecto.Migration
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+
+  # The ELZ-490 step for a table installed by an earlier revision.
+  def up,
+    do:
+      Elzoo.DeadLetterStore.Migration.add_resolved_index(
+        :persistent_term.get({Elzoo.DeadLetterStore.TestMigration, :prefix})
+      )
+end
+
 defmodule Elzoo.DeadLetterStore.Harness do
   @moduledoc false
   import ExUnit.Assertions
