@@ -405,4 +405,139 @@ defmodule Elzoo.SchedulerPostgresTest do
     assert {:ok, [{_, "available"}]} = Jobs.states(:sched_oban_p12, "sched", key)
     Supervisor.stop(oban)
   end
+
+  defp pg_occurrences(s, schedule_id) do
+    {:ok, _head, projection} =
+      Elzoo.Scheduler.Ledger.load(s.store, "scheduler/" <> schedule_id, s.fold, s.limits)
+
+    projection.occurrences
+  end
+
+  defp pg_inject!(store, stream, specs) do
+    alias Elzoo.Scheduler.Record
+    {:ok, head} = Elzoo.DurableLog.Store.read(store, :head, [stream])
+
+    {:ok, rows, _} =
+      Record.records(stream, head.revision, specs, TestHelper.fold(), TestHelper.limits())
+
+    {provider, _} = store
+    assert {:committed, _} = provider.append(store, stream, head.revision, rows, [])
+  end
+
+  defp job_id(prefix, key) do
+    [[id]] =
+      TestRepo.query!(
+        "select id from #{prefix}.oban_jobs where args->>'job_key' = $1",
+        [key],
+        log: false
+      ).rows
+
+    id
+  end
+
+  defp set_job_state!(prefix, id, state),
+    do:
+      TestRepo.query!("update #{prefix}.oban_jobs set state=$1 where id=$2", [state, id],
+        log: false
+      )
+
+  test "P13: compaction drops only occurrences whose jobs can no longer need cancelling", ctx do
+    alias Elzoo.Scheduler.Record
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p13, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p13)
+    stream = "scheduler/pc"
+    TestHelper.create!(s, "pc", spec: {:cron, "* * * * *"}, overlap_policy: {:queue, 4})
+    assert %{admitted: 4, dispatched: 4} = Scheduler.tick(s, now: minute(4))["pc"]
+    [id1, id2, id3, id4] = Enum.sort(Map.keys(pg_occurrences(s, "pc")))
+
+    set_job_state!(ctx.prefix, job_id(ctx.prefix, id1), "completed")
+    assert %{settled: 1} = Scheduler.tick(s, now: minute(4))["pc"]
+
+    pg_inject!(ctx.store, stream, [
+      {"occurrence_expired", Record.expired_payload(id2, minute(4))},
+      {"occurrence_expired", Record.expired_payload(id3, minute(4))}
+    ])
+
+    # Oban unreachable: the expired occurrences cannot be cancelled, so they
+    # stay; the completed one goes; the in-flight one stays.
+    unreachable = %{s | oban: :sched_oban_p13_missing}
+    assert {:ok, %{retained_through: through}} = Scheduler.compact(unreachable, "pc")
+    assert %{low_water: ^through} = elem(Elzoo.DurableLog.Store.read(ctx.store, :head, [stream]), 1)
+    assert Enum.sort(Map.keys(pg_occurrences(s, "pc"))) == [id2, id3, id4]
+
+    # With Oban back, the repeated best-effort cancellation succeeds and the
+    # expired occurrences go; their jobs are cancelled.
+    assert {:ok, _} = Scheduler.pause(s, "pc")
+    assert {:ok, _} = Scheduler.resume(s, "pc")
+    assert {:ok, _} = Scheduler.compact(s, "pc")
+    assert Map.keys(pg_occurrences(s, "pc")) == [id4]
+
+    for id <- [id2, id3] do
+      assert [["cancelled"]] =
+               TestRepo.query!(
+                 "select state from #{ctx.prefix}.oban_jobs where id = $1",
+                 [job_id(ctx.prefix, id)],
+                 log: false
+               ).rows
+    end
+
+    # The compacted schedule keeps working: the in-flight job settles, the
+    # next slot is admitted, reap sees the same unsettled set.
+    set_job_state!(ctx.prefix, job_id(ctx.prefix, id4), "completed")
+
+    assert %{settled: 1, admitted: 1, dispatched: 1} =
+             Scheduler.tick(s, now: minute(5))["pc"]
+
+    assert {:ok, %{unsettled: 1, state: :active}} = Scheduler.status(s, "pc")
+    assert %{expired: 0, refused: nil} = Scheduler.reap(s, now: minute(5))["pc"]
+
+    # Replaced occurrences: one whose job completed goes, one still queued stays.
+    TestHelper.create!(s, "rp", spec: {:cron, "* * * * *"}, overlap_policy: :replace)
+    assert %{dispatched: 1} = Scheduler.tick(s, now: minute(1))["rp"]
+    [a] = Map.keys(pg_occurrences(s, "rp"))
+    assert %{replaced: 1} = Scheduler.tick(s, now: minute(2))["rp"]
+    set_job_state!(ctx.prefix, job_id(ctx.prefix, a), "completed")
+    assert %{replaced: 1} = Scheduler.tick(s, now: minute(3))["rp"]
+    [^a, b, c] = Enum.sort(Map.keys(pg_occurrences(s, "rp")))
+    assert {:ok, _} = Scheduler.compact(s, "rp")
+    assert Enum.sort(Map.keys(pg_occurrences(s, "rp"))) == [b, c]
+    assert %{status: :replaced} = pg_occurrences(s, "rp")[b]
+
+    Supervisor.stop(oban)
+  end
+
+  test "P14: consumer retention fails closed on PostgreSQL; compaction keeps state", ctx do
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p14, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p14)
+    TestHelper.create!(s, "consumer", spec: {:cron, "* * * * *"})
+    TestHelper.create!(s, "owned", spec: {:cron, "* * * * *"})
+    assert {:ok, _} = Scheduler.pause(s, "consumer")
+    assert {:ok, _} = Scheduler.pause(s, "owned")
+
+    stream = "scheduler/consumer"
+
+    assert {:committed, 3} = TestHelper.consumer_checkpoint(ctx.store, stream)
+    {provider, _} = ctx.store
+    assert {:committed, 2} = provider.retain(ctx.store, stream, 0, 2, :crypto.strong_rand_bytes(16))
+
+    assert {:error, :watermark_invalid} = Scheduler.status(s, "consumer")
+
+    assert {:ok, %{retained_through: 3}} = Scheduler.compact(s, "owned")
+    assert {:ok, %{state: :paused}} = Scheduler.status(s, "owned")
+    assert {:ok, _} = Scheduler.compact_index(s)
+
+    assert %{"consumer" => %{refused: :watermark_invalid}, "owned" => %{refused: :paused}} =
+             Scheduler.tick(s, now: minute(2))
+
+    assert {:ok, _} = Scheduler.resume(s, "owned")
+    assert %{"owned" => %{admitted: 2, dispatched: 2}} = Scheduler.tick(s, now: minute(2))
+
+    assert {:ok,
+            [
+              %{schedule: "consumer", error: :watermark_invalid},
+              %{schedule: "owned", state: :active, unsettled: 2}
+            ]} = Scheduler.list(s)
+
+    Supervisor.stop(oban)
+  end
 end

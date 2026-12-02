@@ -81,7 +81,7 @@ occurrences to recover a crash between the expiry commit and cancellation.
 No durable cancellation receipt is stored: even successful cancellations
 are repeated. This costs one cancellation lookup per retained expired
 occurrence per reap; the unsettled-work bound does not bound these historical
-lookups, and consumer retention bounds the retained history. Cancellation
+lookups, and `compact/2` bounds the retained history (below). Cancellation
 remains best effort and does not reopen terminal occurrences.
 
 `pause/2`, `resume/2`, `delete/2` are durable control transitions (delete
@@ -97,7 +97,51 @@ the durable projection.
 
 Both `tick/2` and `reap/2` are caller-driven entry points — no loop, no supervisor,
 no scheduler engine. The consumer wires its own timer (`delivery/time`) and
-supplies `now` via the bound `clock` or `opts[:now]`.
+supplies `now` via the bound `clock` or `opts[:now]`. One schedule never
+stops the round: an exception, exit or throw inside its evaluation is that
+schedule's `refused: :exception` decision (with the same bounded tick
+telemetry), and every other schedule is still ticked or reaped.
+
+### Retention
+
+The scheduler owns the retention of its streams. `compact(scheduler, id)`
+loads the schedule's projection at head revision `R`, writes the
+scheduler's own checkpoint of it through `state/checkpoint` under the fold
+version `checkpoint_version/0` (a strict, self-describing JSON snapshot:
+definition, control, tick fields and the kept occurrences), reads it back
+and checks that it decodes to that snapshot, and only then retains the
+stream through `R`. `compact_index(scheduler)` does the same for the index
+stream. Both return `{:ok, %{stream, retained_through, revision}}`; a
+competing retention is `:contended`, a snapshot over the Store's
+`max_checkpoint_bytes` is `{:invalid, :checkpoint_too_large}` and retains
+nothing, and a deleted schedule is not compacted (`:not_found`; its
+repeatable delete needs every occurrence).
+
+The snapshot keeps every unsettled occurrence. It drops a terminal one only
+when no job of it can still need cancelling: settled via `completed`,
+`discarded` or `cancelled`; expired once the best-effort
+`Elzoo.Jobs.cancel/3` that each reap repeats returns `{:ok, _}`; replaced or
+redefined with a recorded job whose Oban state is terminal or absent. Every
+other terminal occurrence is kept (with Oban unreachable, expired ones stay
+until a later compaction). Dropped occurrences stay terminal: after a seed,
+an effect record for an id the snapshot does not hold, or an admission of it
+at or below the snapshot's watermark, is ignored.
+
+Every projection starts from the latest usable scheduler checkpoint (valid,
+same stream, undamaged cursor, `low_water <= sequence <= revision`, witness
+digest equal to the stored row while that row exists) and otherwise from
+sequence 1, reading only up to the sampled head revision. It never starts a
+pruned stream from defaults: a stream with `low_water > 0` and no usable
+scheduler checkpoint, a stream with records but no definition, an admission
+before any definition or a sequence gap is unreadable, and every operation
+on that schedule returns `:watermark_invalid` (never `:not_found` and never
+the default `:active` state). A checkpoint under another fold version, such
+as the consumer's own Writer checkpoint, is never a seed — so a consumer
+retention of a `scheduler` stream through the Store fails closed. Records
+below `low_water` cannot be recovered; such a schedule must be defined
+again under a new id. `list/2` reports a schedule it cannot read as
+`%{schedule: id, error: reason}` instead of hiding it (a phantom index
+entry of a crashed create is still omitted).
 
 ## Streams
 
@@ -114,6 +158,9 @@ consumer fold and keep version `1` in `fold.versions`.
 evaluated batch), `:paused` and `:retired` (per-schedule tick/reap refusals),
 `:store_unavailable`, `:settlement_unknown`, `:dispatch_error`,
 `:jobs_unavailable` (via `settlement_unknown`/`dispatch_error` decisions),
+`:exception` (a per-schedule tick/reap refusal for an exception, exit or
+throw in that schedule's evaluation), `{:invalid, reason}` from `compact/2`
+and `compact_index/1` (a Store refusal such as `:checkpoint_too_large`),
 `:caller_transaction` (passed through the Store).
 
 ## Limits
@@ -121,11 +168,53 @@ evaluated batch), `:paused` and `:retired` (per-schedule tick/reap refusals),
 At-least-once dispatch only — the worker must be idempotent on the
 occurrence id. The index stream is a Piece detail; a crashed create can
 leave a phantom index entry until delete. Replay scans the schedule stream
-(bounded pages); consumer retention bounds its length. `backlog` is exact
-to 1_000. See `piece.json` for the full list.
+after the latest scheduler checkpoint (bounded pages); `compact/2` and
+`compact_index/1` bound the streams — never retain a `scheduler` stream
+through the Store directly. `backlog` is exact to 1_000. See `piece.json`
+for the full list.
 
 ## Evidence
 
-`test/elzoo/scheduler_test.exs` (S0–S29, Memory double + manual clock) and
-`test/elzoo/scheduler_postgres_test.exs` (P1–P12, disposable PostgreSQL
-schema + real Oban) — see `piece.json` for the claims each scenario grounds.
+`test/elzoo/scheduler_test.exs` (S0–S31, Memory double + manual clock),
+`test/elzoo/scheduler_retention_test.exs` (R1–R12, retention and compaction
+on the Memory double) and `test/elzoo/scheduler_postgres_test.exs` (P1–P14,
+disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims
+each scenario grounds.
+
+## Changes
+
+### ELZ-485 — retention through scheduler-owned checkpoints (issue #1124)
+
+What changes for a copy:
+
+- A pruned stream (`low_water > 0`) without a scheduler checkpoint no
+  longer folds its surviving records into default state. `get/2`,
+  `status/2`, `pause/2`, `resume/2`, `delete/2`, `put_schedule/2` return
+  `{:error, :watermark_invalid}`, and `tick/2`/`reap/2` refuse the schedule
+  with `refused: :watermark_invalid`, where before a paused schedule read
+  `:active`, a schedule pruned through its tail read `:not_found`, and an
+  admitted occurrence made `tick/2` raise for every schedule.
+- `list/2` now includes `%{schedule: id, error: reason}` for a schedule it
+  cannot read (`:watermark_invalid` or `:store_unavailable`) instead of
+  omitting it.
+- `tick/2` and `reap/2` return `refused: :exception` for a schedule whose
+  evaluation raises, exits or throws, instead of failing the whole round.
+- New: `compact/2`, `compact_index/1`, `checkpoint_version/0`. New source
+  dependency: `state/checkpoint` (take it with the scheduler).
+- The Store must answer `latest_checkpoint` and `read_checkpoint` (every
+  ready Store does; a consumer wrapper Store must forward them).
+
+How to move: replace every consumer retention of `scheduler` and
+`scheduler/<id>` streams through the Store with `Scheduler.compact/2` and
+`Scheduler.compact_index/1`, and keep `checkpoint_version/0` out of the
+consumer's fold versions. No stored record format changes: streams without
+a checkpoint keep projecting by full replay, so no migration step is
+needed. A stream that a consumer already pruned cannot be recovered (its
+records below `low_water` are gone); it now reads `:watermark_invalid`, and
+the schedule must be defined again under a new id. The old id keeps
+failing closed: `list/2` reports it with its error and `tick/2`/`reap/2`
+refuse it, so its unknown occurrences are never dispatched again. A pruned index stream
+cannot be repaired in place: the consumer moves the scheduler to a new
+Store namespace. A compaction interrupted between its checkpoint and its
+retain resumes: the next `compact/2` at the same revision verifies its own
+checkpoint and retains.
