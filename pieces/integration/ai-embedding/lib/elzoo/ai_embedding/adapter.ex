@@ -113,7 +113,8 @@ defmodule Elzoo.AiEmbedding.Adapter do
   # `call/2` runs bounded by `total_timeout_ms` (Req's receive timeout bounds
   # only one wait for data), without linking to or changing the send task:
   #
-  # - The send task starts a guard with `spawn_monitor/1` (no link) and waits
+  # - The send task starts a guard (see `start_guard/1`: under the Task.Supervisor
+  #   that owns the send task, else with `spawn_monitor/1`; never linked) and waits
   #   for its result or its `:DOWN`. The send task's trap-exit flag is never
   #   touched and no link to it exists, so an exit signal sent to it acts as
   #   without the call, and no `:EXIT` message can reach it from the call.
