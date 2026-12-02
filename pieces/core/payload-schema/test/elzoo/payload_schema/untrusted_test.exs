@@ -292,6 +292,31 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       assert {:error, :invalid_schema} = build(schema), inspect(schema)
     end
 
+    # A property or definition merely named `const` or `enum` is a schema, not
+    # literal data: its $ref is resolved and followed like any other.
+    named = %{
+      "$defs" => %{"n" => %{"type" => "integer"}, "const" => %{"type" => "string"}},
+      "type" => "object",
+      "properties" => %{
+        "const" => %{"$ref" => "#/$defs/n"},
+        "enum" => %{"$ref" => "#/$defs/const"}
+      }
+    }
+
+    assert :ok = check(named, %{"const" => 1, "enum" => "s"})
+    assert {:error, :schema_mismatch} = check(named, %{"const" => "x"})
+    assert {:error, :schema_mismatch} = check(named, %{"enum" => 1})
+
+    # A property named `const` whose schema is an in-place cycle is still found.
+    assert {:error, :invalid_schema} =
+             build(%{
+               "properties" => %{"const" => %{"allOf" => [%{"$ref" => "#/properties/const"}]}}
+             })
+
+    # The keyword `const` inside such a property is still literal data.
+    assert {:error, :invalid_schema} =
+             build(%{"properties" => %{"enum" => %{"const" => %{"$ref" => "#"}}}})
+
     # Literal data without those keys is kept as it is.
     schema = %{"const" => %{"a" => ["#", %{"b" => 1}]}}
     assert :ok = check(schema, %{"a" => ["#", %{"b" => 1}]})

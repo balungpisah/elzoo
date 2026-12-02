@@ -35,6 +35,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @in_place_lists ~w(allOf anyOf oneOf)
   @in_place_single ~w(not if then else)
   @in_place_maps ~w(dependentSchemas dependencies)
+  # Keywords whose value maps names to subschemas: its keys are names, not
+  # keywords, so a property named `const` or `enum` is a schema like any other.
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
 
   @doc "Fixed budgets: `%{max_bytes:, max_depth:, heap_words:, time_ms:}`."
   def limits,
@@ -117,13 +120,13 @@ defmodule Elzoo.PayloadSchema.Untrusted do
          {:ok, encoded} <- Jason.encode(schema),
          true <- byte_size(encoded) <= @max_bytes,
          {:ok, schema} <- dialect(schema),
-         {:ok, refs} <- refs(schema, [], {[], []}, draft07?(schema), []),
+         {:ok, refs} <- refs(schema, [], {[], []}, {draft07?(schema), false}, []),
          {:ok, targets} <- resolve_all(schema, refs),
          :ok <- acyclic(schema, targets) do
       # JSV gets a copy in which every `$ref` is the canonical root pointer of
       # the target the scan resolved and no `$id` is left, so the validator
       # follows exactly the edges the cycle scan checked.
-      jsv_schema = canonical(schema, [], targets)
+      jsv_schema = canonical(schema, [], targets, false)
 
       case JSV.build(jsv_schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
         {:ok, root} -> {:ok, root}
@@ -191,7 +194,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # 0.28.1 does (`JSV.Vocabulary.V7.Core`). Paths are reversed segment lists.
   # Refused: a `$schema` below the root, and a `$ref` or `$id` inside `const`
   # or `enum` data (JSV gets a rewritten copy, which must not change literals).
-  defp refs(%{} = map, path, {base, _} = bases, draft07, acc) do
+  # `mode` is `{draft07, names}`: `names` is true for the value of a name-map
+  # keyword (`@name_maps`), whose keys are names rather than keywords.
+  defp refs(%{} = map, path, {base, _} = bases, {draft07, names}, acc) do
     inner =
       case Map.fetch(map, "$id") do
         {:ok, id} when is_binary(id) -> if String.contains?(id, "#"), do: :error, else: {path, base}
@@ -216,7 +221,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         {"$schema", _}, _ when path != [] ->
           {:halt, :error}
 
-        {key, value}, {:ok, acc} when key in ["const", "enum"] ->
+        {key, value}, {:ok, acc} when key in ["const", "enum"] and not names ->
           if literal?(value), do: {:cont, {:ok, acc}}, else: {:halt, :error}
 
         {"$ref", "#" <> fragment}, {:ok, acc} ->
@@ -229,7 +234,9 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           {:halt, :error}
 
         {key, value}, {:ok, acc} ->
-          case refs(value, [key | path], inner, draft07, acc) do
+          child = {draft07, not names and key in @name_maps}
+
+          case refs(value, [key | path], inner, child, acc) do
             {:ok, acc} -> {:cont, {:ok, acc}}
             :error -> {:halt, :error}
           end
@@ -237,11 +244,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     end
   end
 
-  defp refs(list, path, bases, draft07, acc) when is_list(list) do
+  defp refs(list, path, bases, {draft07, _}, acc) when is_list(list) do
     list
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, acc}, fn {value, index}, {:ok, acc} ->
-      case refs(value, [index | path], bases, draft07, acc) do
+      case refs(value, [index | path], bases, {draft07, false}, acc) do
         {:ok, acc} -> {:cont, {:ok, acc}}
         :error -> {:halt, :error}
       end
@@ -286,21 +293,28 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # root pointer of its resolved target. Each segment is `~`/`/`-escaped and
   # then percent-encoded except unreserved characters, which JSV decodes back
   # in its own order (split, `~1`, `~0`, percent) to the same segment.
-  defp canonical(%{} = map, path, targets) do
+  defp canonical(%{} = map, path, targets, names) do
     map
     |> Map.delete("$id")
     |> Map.new(fn
-      {"$ref", _} -> {"$ref", ref_to(Map.fetch!(targets, path))}
-      {key, value} when key in ["const", "enum"] -> {key, value}
-      {key, value} -> {key, canonical(value, [key | path], targets)}
+      {"$ref", _} ->
+        {"$ref", ref_to(Map.fetch!(targets, path))}
+
+      {key, value} when key in ["const", "enum"] and not names ->
+        {key, value}
+
+      {key, value} ->
+        {key, canonical(value, [key | path], targets, not names and key in @name_maps)}
     end)
   end
 
-  defp canonical(list, path, targets) when is_list(list) do
-    list |> Enum.with_index() |> Enum.map(fn {v, i} -> canonical(v, [i | path], targets) end)
+  defp canonical(list, path, targets, _names) when is_list(list) do
+    list
+    |> Enum.with_index()
+    |> Enum.map(fn {v, i} -> canonical(v, [i | path], targets, false) end)
   end
 
-  defp canonical(value, _, _), do: value
+  defp canonical(value, _, _, _), do: value
 
   defp ref_to(target) do
     "#" <>

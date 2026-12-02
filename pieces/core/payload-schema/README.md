@@ -77,20 +77,28 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   handed to JSV as the `http://` spelling, the same dialect). A root
   `$schema` of draft-04, draft-06, 2019-09 or any other value is refused: its
   keywords can be read with a different meaning by a 2020-12 or draft-07
-  validator, so it is not guessed. A `$schema` below the root is refused too:
-  JSV would switch the dialect of that subschema;
-- anywhere in the document, an `$anchor`, `$dynamicAnchor`, `$dynamicRef`,
-  `$recursiveRef` or `$recursiveAnchor` key, a `$id` that is not a string or
-  contains `#` (a draft-07 plain-name anchor), or a `$ref` whose
-  value is not `#` or `#/` followed by a JSON Pointer in its URI fragment form
-  (RFC 6901 section 6: percent-decode the fragment, split on `/`, then `~1` is
-  `/` and `~0` is `~`; array indices are canonical decimals). `#/` alone (the
-  member named "", which JSV 0.28.1 reads as the root) and a `~` not followed
-  by `0` or `1` are refused. The scan is conservative: it also refuses these
-  keys inside literal data and as property names, and it refuses a `$ref`,
-  `$id` or `$schema` key anywhere inside `const` or `enum` data;
-- a `$ref` whose pointer does not resolve to a map or boolean in its
-  resource: a subschema with a `$id` starts a new resource, and a `#...`
+  validator, so it is not guessed. A `$schema` key anywhere below the root is
+  refused too, including a property or definition named `$schema`: JSV would
+  switch the dialect of that subschema;
+- anywhere in the document (literal data and property or definition names
+  included), an `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` or
+  `$recursiveAnchor` key; a `$id` key whose value is not a string or contains
+  `#` (a draft-07 plain-name anchor); and a `$ref` key whose value is not `#`
+  or `#/` followed by a JSON Pointer in its URI fragment form (RFC 6901
+  section 6: percent-decode the fragment, split on `/`, then `~1` is `/` and
+  `~0` is `~`; array indices are canonical decimals). `#/` alone (the member
+  named "", which JSV 0.28.1 reads as the root) and a `~` not followed by `0`
+  or `1` are refused. Since a property's value is a schema, not a string, a
+  property named `$id` or `$ref` is refused by these rules;
+- a `$ref`, `$id` or `$schema` key anywhere inside the value of a `const` or
+  `enum` keyword. Only the keyword counts: a property, pattern property or
+  definition merely named `const` or `enum` (a key of `properties`,
+  `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
+  draft-07 `dependencies`) is a schema like any other, and its `$ref` is
+  resolved and followed;
+- a `$ref` (at a schema position or inside other literal data such as
+  `default` or `examples`) whose pointer does not resolve to a map or boolean
+  in its resource: a subschema with a `$id` starts a new resource, and a `#...`
   reference below it resolves against that subschema. In draft-07, a `$ref`
   beside a nested `$id` resolves against the enclosing resource instead, as
   JSV 0.28.1 reads draft-07 (`JSV.Vocabulary.V7.Core`). No document is
@@ -118,8 +126,9 @@ in which every `$id` is removed and every `$ref` is replaced by the canonical
 root pointer of the target the scan resolved (each segment `~0`/`~1`-escaped,
 then percent-encoded except unreserved characters, which JSV decodes back to
 the same segment). So the validator follows exactly the edges that the cycle
-scan checked; `const` and `enum` data is copied unchanged. Changing `$ref`
-and `$id` elsewhere has no effect on validation (`default` and `examples` are
+scan checked. The value of a `const` or `enum` keyword is copied unchanged
+(it holds no `$ref` or `$id`, as above). Changing `$ref` and `$id` inside
+other literal data has no effect on validation (`default` and `examples` are
 annotations, unknown keywords are ignored).
 
 The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run in
