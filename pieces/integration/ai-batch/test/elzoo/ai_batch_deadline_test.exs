@@ -568,7 +568,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
             refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
             assert_receive {:DOWN, ^reader_ref, :process, ^reader, reason}, 1_000
             # It returned before the signal, or the signal ended it right after.
-            assert reason in [:normal, :boom]
+            # :noproc: it had already ended normally when the monitor was set.
+            assert reason in [:normal, :boom, :noproc]
             :returned
 
           {:DOWN, ^reader_ref, :process, ^reader, :boom} ->
