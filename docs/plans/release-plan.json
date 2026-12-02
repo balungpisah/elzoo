@@ -15272,7 +15272,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "015d696869b345219818706acde3169adaf90b6399de95db8ff28339eecc1736",
+      "manifest_sha256": "bceb1fc107757402e01260b06e02725d2e3f5de6ecdebd452b9f76f134ad265f",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
