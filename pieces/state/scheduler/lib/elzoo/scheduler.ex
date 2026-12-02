@@ -17,9 +17,10 @@ defmodule Elzoo.Scheduler do
   clock or `opts[:now]`. Dispatch is at-least-once with occurrence-id dedup,
   never exactly-once. The piece reads no environment and starts nothing.
   """
-  alias Elzoo.DurableLog.Codec
-  alias Elzoo.{Jobs, ScheduleOccurrence}
-  alias Elzoo.Scheduler.{Ledger, Record, Slots}
+  alias Elzoo.{Checkpoint, Jobs, ScheduleOccurrence}
+  alias Elzoo.DurableLog, as: Log
+  alias Elzoo.DurableLog.{Codec, Store}
+  alias Elzoo.Scheduler.{Ledger, Record, Slots, Snapshot}
 
   @index_stream "scheduler"
   @stream_prefix "scheduler/"
@@ -73,6 +74,12 @@ defmodule Elzoo.Scheduler do
 
   @doc "Scheduler record kinds to merge into the consumer's fold (`:non_state_bearing`)."
   def kinds, do: Record.kinds()
+
+  @doc """
+  The fold version of the scheduler's own checkpoints (`compact/2`,
+  `compact_index/1`). The consumer's fold and its own checkpoints never use it.
+  """
+  def checkpoint_version, do: Ledger.checkpoint_version()
 
   @doc """
   Build a scheduler. Options:
@@ -526,10 +533,13 @@ defmodule Elzoo.Scheduler do
         result =
           ids
           |> Enum.take(max(0, min(limit, scheduler.max_schedules)))
-          |> Enum.map(&status(scheduler, &1))
+          |> Enum.map(&{&1, status(scheduler, &1)})
           |> Enum.flat_map(fn
-            {:ok, status} -> [status]
-            {:error, _} -> []
+            {_id, {:ok, status}} -> [status]
+            # A phantom index entry of a crashed create (documented limit).
+            {_id, {:error, :not_found}} -> []
+            # Never hide a schedule the scheduler can no longer read.
+            {id, {:error, reason}} -> [%{schedule: id, error: reason}]
           end)
 
         {:ok, result}
@@ -575,9 +585,26 @@ defmodule Elzoo.Scheduler do
     now = Keyword.get(opts, :now, scheduler.clock.())
 
     case active_ids(scheduler) do
-      {:ok, ids} -> Map.new(ids, &{&1, tick_schedule(scheduler, &1, now)})
+      {:ok, ids} -> Map.new(ids, &{&1, contained(&1, fn -> tick_schedule(scheduler, &1, now) end)})
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # One schedule's failure never stops the round: an exception, exit or throw
+  # in its evaluation is that schedule's `refused: :exception` decision, with
+  # the same bounded tick telemetry, and the other schedules still run.
+  defp contained(schedule_id, fun) do
+    fun.()
+  rescue
+    _ -> exception_decision(schedule_id)
+  catch
+    _, _ -> exception_decision(schedule_id)
+  end
+
+  defp exception_decision(schedule_id) do
+    result = decision(refused: :exception)
+    telemetry(schedule_id, :tick, Map.take(result, @decision_keys))
+    result
   end
 
   defp tick_schedule(scheduler, schedule_id, now) do
@@ -1130,7 +1157,7 @@ defmodule Elzoo.Scheduler do
     now = Keyword.get(opts, :now, scheduler.clock.())
 
     case active_ids(scheduler) do
-      {:ok, ids} -> Map.new(ids, &{&1, reap_schedule(scheduler, &1, now)})
+      {:ok, ids} -> Map.new(ids, &{&1, contained(&1, fn -> reap_schedule(scheduler, &1, now) end)})
       {:error, reason} -> {:error, reason}
     end
   end
@@ -1210,6 +1237,194 @@ defmodule Elzoo.Scheduler do
   end
 
   defp ttl(%{occurrence_ttl_ms: ttl}), do: ttl
+
+  # ── compact (retention) ────────────────────────────────────────────
+
+  @doc """
+  Bound a schedule stream: write the scheduler's own checkpoint of the
+  projection at the head revision `R`, read it back and check that it decodes
+  to that snapshot, then retain the stream through `R` through the Store. This
+  is the only supported retention of a `scheduler/<id>` stream; a consumer
+  retention of it through the Store leaves no scheduler checkpoint and the
+  schedule then fails closed as `:watermark_invalid`.
+
+  The snapshot keeps every unsettled occurrence and drops a terminal one only
+  when no job of it can still need cancelling: settled via `completed`,
+  `discarded` or `cancelled`; expired once the best-effort cancellation that
+  each reap repeats returns `{:ok, _}`; replaced or redefined with a recorded
+  job whose Oban state is terminal or absent.
+
+  `{:ok, %{stream, retained_through, revision}}`; `{:error, :not_found}` (also
+  for a deleted schedule, whose repeatable delete needs every occurrence),
+  `:watermark_invalid`, `:contended`, `:store_unavailable` or
+  `{:invalid, reason}` (for example `:checkpoint_too_large`).
+  """
+  def compact(scheduler, schedule_id) do
+    with :ok <- schedule_id(schedule_id),
+         {:ok, head, projection} <- load_schedulable(scheduler, schedule_id) do
+      if projection.control == :deleted do
+        not_found()
+      else
+        kept = Map.reject(projection.occurrences, &droppable?(scheduler, projection, &1))
+
+        snapshot =
+          projection |> Map.delete(:floor) |> Map.put(:occurrences, kept)
+
+        checkpoint_and_retain(scheduler, stream(schedule_id), head, :schedule, snapshot)
+      end
+    end
+  end
+
+  @doc """
+  Bound the index stream `scheduler` the same way as `compact/2`: checkpoint
+  the registered ids at the head revision, verify, then retain through it.
+  """
+  def compact_index(scheduler) do
+    case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
+      {:ok, head, ids} -> checkpoint_and_retain(scheduler, @index_stream, head, :index, ids)
+      {:error, :unavailable} -> {:error, :store_unavailable}
+      {:error, :not_found} -> {:ok, %{stream: @index_stream, retained_through: 0, revision: 0}}
+      {:error, _} -> {:error, :watermark_invalid}
+    end
+  end
+
+  defp droppable?(scheduler, projection, {id, occ}) do
+    case occ do
+      %{status: :settled, via: via} when via in [:completed, :discarded, :cancelled] ->
+        true
+
+      %{status: :expired} ->
+        {queue, _, _} = Map.get(occ, :dispatch, projection.definition.dispatch)
+        match?({:ok, _}, Jobs.cancel(scheduler.oban, queue, id))
+
+      %{status: status, job_id: job_id}
+      when status in [:replaced, :redefined] and is_integer(job_id) ->
+        case Jobs.state_by_id(scheduler.oban, job_id) do
+          {:ok, :absent} -> true
+          {:ok, {_id, state}} -> state in ["completed", "discarded", "cancelled"]
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp checkpoint_and_retain(_scheduler, stream, %{revision: r, low_water: r}, _kind, _snapshot),
+    do: {:ok, %{stream: stream, retained_through: r, revision: r}}
+
+  defp checkpoint_and_retain(scheduler, stream, head, kind, snapshot) do
+    through = head.revision
+
+    with {:ok, digest} <- witness(scheduler, stream, through),
+         :ok <- put_checkpoint(scheduler, stream, through, digest, kind, snapshot),
+         :ok <- verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+      retain(scheduler, stream, head.low_water, through)
+    end
+  end
+
+  # The digest of the row at the checkpoint sequence: the checkpoint's witness.
+  defp witness(scheduler, stream, sequence) do
+    case Store.read(scheduler.store, :read, [stream, sequence, 1]) do
+      {:ok, [%{sequence: ^sequence, digest: digest} | _], _} when is_binary(digest) ->
+        {:ok, digest}
+
+      {:error, {:pruned, _}} ->
+        {:error, :contended}
+
+      {:error, :unavailable} ->
+        {:error, :store_unavailable}
+
+      _ ->
+        {:error, :watermark_invalid}
+    end
+  end
+
+  defp put_checkpoint(scheduler, stream, sequence, digest, kind, snapshot) do
+    state = %{model: snapshot, cursor: {sequence, false, []}, seen: %{sequence => digest}}
+
+    case Checkpoint.take(
+           {scheduler.store, state, scheduler.limits},
+           stream,
+           Ledger.checkpoint_version(),
+           &Snapshot.encode(kind, &1)
+         ) do
+      {:committed, ^sequence} -> :ok
+      # A checkpoint at this sequence already exists (an earlier compaction):
+      # the read-back check below decides whether it is usable.
+      {:conflict, _} -> :ok
+      {:rejected, reason} -> {:error, {:invalid, reason}}
+      {:error, :encode_failure} -> {:error, {:invalid, :encode_failure}}
+      {:error, :malformed} -> {:error, {:invalid, :malformed}}
+      other -> store_error(other)
+    end
+  end
+
+  # Retention happens only over a checkpoint that the Ledger itself would seed
+  # from. The checkpoint this call wrote must decode to exactly its snapshot;
+  # one that an earlier compaction wrote at the same sequence must be usable.
+  defp verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+    version = Ledger.checkpoint_version()
+    ours = Snapshot.encode(kind, snapshot)
+
+    expected =
+      if kind == :schedule,
+        do: Map.put(snapshot, :floor, snapshot.last_recorded || 0),
+        else: snapshot
+
+    case Store.read(scheduler.store, :read_checkpoint, [stream, head.revision, version]) do
+      {:ok, checkpoint} when is_map(checkpoint) ->
+        case Ledger.usable_checkpoint(kind, checkpoint, stream, head) do
+          {:ok, %{state: state}} ->
+            if checkpoint.model != ours or state == expected,
+              do: :ok,
+              else: {:error, :watermark_invalid}
+
+          :invalid ->
+            {:error, :watermark_invalid}
+        end
+
+      {:ok, _absent} ->
+        {:error, :watermark_invalid}
+
+      {:error, :unavailable} ->
+        {:error, :store_unavailable}
+
+      {:error, _} ->
+        {:error, :watermark_invalid}
+    end
+  end
+
+  defp retain(scheduler, stream, expected, through) do
+    nonce = :crypto.strong_rand_bytes(16)
+    request = Codec.receipt(:retain, stream, expected, through, nonce)
+
+    result =
+      case Store.write(scheduler.store, :retain, [stream, expected, through, nonce], request) do
+        {:indeterminate, _} = unknown ->
+          case Log.confirm_retention(scheduler.store, request) do
+            {:committed, ^through} -> {:committed, through}
+            _ -> unknown
+          end
+
+        other ->
+          other
+      end
+
+    case result do
+      {:committed, ^through} ->
+        {:ok, %{stream: stream, retained_through: through, revision: through}}
+
+      {:conflict, _} ->
+        {:error, :contended}
+
+      {:rejected, reason} ->
+        {:error, {:invalid, reason}}
+
+      other ->
+        store_error(other)
+    end
+  end
 
   # ── shared helpers ─────────────────────────────────────────────────
 
