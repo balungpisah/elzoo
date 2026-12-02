@@ -2,7 +2,7 @@
 
 - Dependencies: ELZ-519, ELZ-524
 
-Closes #1251, filed from `reports/issues/qai-lease.md`. It depends on
+Closes #1251. It depends on
 ELZ-519 (published in pull request #1248), the other published task on
 `state/lease`. Both change `lib/elzoo/lease/postgres.ex`, `README.md` and
 `piece.json`. It also depends on the integration/sql task
@@ -30,14 +30,14 @@ differs, stop and ask.
   (253).
 - `format_type` and `pg_get_constraintdef` render identifiers through
   `quote_identifier`, which honours the session's `quote_all_identifiers`.
-  Reproduced twice (`reports/issues/qai-lease.md`). With `SET
+  Reproduced twice (#1251). With `SET
   quote_all_identifiers = on` on the Repo connection, `new/2` returns
   `{:error, {:schema, …}}` for a correct v1 schema:
   - `text` and `bytea` come back as `"text"` and `"bytea"`;
   - `bigint` and `integer`, which are keywords, stay unquoted;
   - every constraint definition comes back quoted.
 - With a role- or database-level setting, Postgrex fails before this code runs
-  (`reports/issues/qai-integration-sql.md`). The defect is reached through a
+  (#1250). The defect is reached through a
   session-level `SET` (for example a Repo `after_connect`).
 - The test helper's `database_guard!/1`
   (`test/support/lease_test_helper.exs` 63-96) turns every error into

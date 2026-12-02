@@ -104,8 +104,7 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      first, or `{:completed, _}` when the completion crossed the cancel (then
      `cancel/2` returns `{:error, :late}` and offers nothing more). That one
      offer reaches a slot that is already settled. The late offer is committed
-     as a protocol input classified late, which settles its own slot nothing
-     again: it changes neither that slot, nor its Budget, nor what the pattern
+     as a protocol input classified late, which does not settle its own slot again: it changes neither that slot, nor its Budget, nor what the pattern
      is given. Like every input it carries the time at which it was offered,
      and its expiry pass settles any other wait whose deadline that time has
      reached, exactly as any input at that time would. The key has already left `s.work`
@@ -118,7 +117,7 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
    - **If the cancel is lost:** if the engine stops between the commit and
      the cancel, or AsyncWork is unavailable, the task runs to its own
      deadline. Its late outcome is committed as a protocol input classified
-     late and settles its own slot nothing again (its expiry pass applies as
+     late and does not settle its own slot again (its expiry pass applies as
      for any input). Under `assembly/run-host`, the
      Run's teardown kills it.
 4. **Tasks of an earlier engine process are the host's duty.** An engine
@@ -245,7 +244,7 @@ fixture supports v1 local work, in v1.
    - Asserts: the slot settles `failed`/`local_closed`; the task is down
      (a monitor sees `:killed`); the slot is settled once; the
      `{:lost, :killed}` offer is committed as a protocol input classified
-     late and settles its own slot nothing again. The new
+     late and does not settle its own slot again. The new
      Attempt's first `local_work` action dispatches and completes, with no
      `local_unavailable`.
    - Second case: the same Attempt change, taken by a replacement Unit's
@@ -301,8 +300,7 @@ fixture supports v1 local work, in v1.
    - Setup: a task that completes at the moment it is cancelled (its
      completion offer crosses the cancel).
    - Asserts: the closure stands. The one late offer is committed as a
-     protocol input classified late, which settles its own slot nothing
-     again: that slot, its Budget (compared with the Budget before the
+     protocol input classified late, which does not settle its own slot again: that slot, its Budget (compared with the Budget before the
      cancel) and what the pattern is given do not change. It is
      `{:completed, _}` when the completion crossed the cancel (then
      `cancel/2` returns `{:error, :late}`), otherwise `{:lost, :killed}`.

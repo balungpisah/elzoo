@@ -2,8 +2,7 @@
 
 - Dependencies: ELZ-454
 
-Closes #1250, filed from
-`reports/issues/qai-integration-sql.md`. It depends on ELZ-454, the other
+Closes #1250. It depends on ELZ-454, the other
 published task on `integration/sql`. Both change `README.md`, `piece.json`
 and `test/support/durable_log_postgres_test_helper.exs`.
 
@@ -21,7 +20,7 @@ differs, stop and ask.
   `regproc` values, which `quote_all_identifiers = on` prints quoted
   (`"int4send"`), so no extension matches and every query fails:
   `type int4 can not be handled by the types module Postgrex.DefaultTypes`.
-- **Reproduced twice** (`reports/issues/qai-integration-sql.md`):
+- **Reproduced twice** (#1250):
   - With `ALTER ROLE … SET quote_all_identifiers = on`, every PostgreSQL suite
     that uses this harness fails in `setup_all` with "ELZOO_TEST_DATABASE_URL
     is unreachable".

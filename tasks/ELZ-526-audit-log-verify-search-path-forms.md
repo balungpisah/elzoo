@@ -2,7 +2,7 @@
 
 - Dependencies: ELZ-489
 
-Closes #1252, filed from `reports/issues/qai-audit-log.md`. It
+Closes #1252. It
 depends on ELZ-489 (pull request #1185, open), the other published task on
 `state/audit-log`. Both change `lib/elzoo/audit_log.ex`, `README.md`,
 `piece.json` and the PostgreSQL test file. Confirm the facts after ELZ-489 has
@@ -25,7 +25,7 @@ differs, stop and ask.
 - `verify/3` reads `proconfig` (`lib/elzoo/audit_log.ex` about 160) and
   requires the exact element `"search_path=pg_catalog, pg_temp"` (`secured?/1`,
   179).
-- Reproduced twice (`reports/issues/qai-audit-log.md`):
+- Reproduced twice (#1252):
   - after a normal install, `verify/3` is `:ok`;
   - `secure/1` run as a migration with `SET LOCAL quote_all_identifiers = on`
     stores `search_path="pg_catalog", "pg_temp"` for both functions, and

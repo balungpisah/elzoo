@@ -95,9 +95,7 @@ dependencies: none.
 - Setting: the identity check accepts the valid index with
   `quote_all_identifiers` on, set at session level and by `SET LOCAL`;
   after the check (index present and absent) and after
-  `add_resolved_index/1` the setting reads what it read before, inside an
-  explicit transaction too (the add-index step inside its migration's
-  transaction), and `off` stays `off`. Negative controls, recorded and
+  `add_resolved_index/1` the setting reads what it read before, inside an explicit transaction too (the add-index step's no-op on a present index, run inside a migration's transaction), and `off` stays `off`. Negative controls, recorded and
   reverted: without the off step the check refuses the valid index
   (`:mismatch`); without the restore the setting reads `off` after the
   check.

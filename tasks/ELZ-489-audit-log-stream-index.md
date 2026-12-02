@@ -115,9 +115,7 @@ dependencies: none.
 - Setting: the identity check accepts the valid index with
   `quote_all_identifiers` on, set at session level and by `SET LOCAL`;
   after `verify/3` (index present and absent) and after
-  `add_stream_index/1` the setting reads what it read before, inside an
-  explicit transaction too (the add-index step inside its migration's
-  transaction), and `off` stays `off`. Negative controls, recorded and
+  `add_stream_index/1` the setting reads what it read before, inside an explicit transaction too (the add-index step's no-op on a present index, run inside a migration's transaction), and `off` stays `off`. Negative controls, recorded and
   reverted: without the off step the check refuses the valid index
   (`verify/3` gives `{:error, :stream_index_missing}`); without the restore
   the setting reads `off` after the check.
