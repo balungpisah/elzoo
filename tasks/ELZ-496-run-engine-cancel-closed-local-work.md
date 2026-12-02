@@ -121,9 +121,9 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
    - **If the cancel is lost:** if the engine stops between the commit and
      the cancel, or AsyncWork is unavailable, the task runs to its own
      deadline. Its late outcome is committed as a protocol input classified
-     late and does not settle its own slot again (its expiry pass applies as
-     for any input). Under `assembly/run-host`, the
-     Run's teardown kills it.
+     late and does not settle its own slot again (its expiry pass applies
+     only while its Attempt is current, as in Late outcome above). Under
+     `assembly/run-host`, the Run's teardown kills it.
 4. **Tasks of an earlier engine process are the host's duty.** An engine
    that starts on an existing journal holds no task of its predecessor (it
    records `local_restart` for each running slot) and cannot cancel one:
