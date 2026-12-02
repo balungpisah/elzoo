@@ -77,7 +77,9 @@ so not a breaking change):
     `x-amz-meta-elzoo-sha256`, so a later `reconcile_put/4` could only answer
     `:mismatch`. It is decided with the existing method and expiry check,
     before credentials resolve. `method: :get` is unchanged.
-  - Get and head take `metadata.sha256` from `x-amz-meta-elzoo-sha256` with
+  - Get and head send the same request as under `:s3` (with
+    `x-amz-checksum-mode: ENABLED`; observation 6 was made with that
+    request). They take `metadata.sha256` from `x-amz-meta-elzoo-sha256` with
     the existing decode rule (absent: `nil`; present but not Base64 of 32
     bytes: `:malformed`, which gives `unknown{integrity}`), and never read
     `x-amz-checksum-sha256`. The existing comparison of the get body with
@@ -93,7 +95,16 @@ so not a breaking change):
   moduledoc ("S3-only") and the `put/4` doc ("committed only when the
   provider echoes"); the `presign/3` doc ("`method` (`:get` default, or
   `:put`)"); `Elzoo.ObjectStore.Result` moduledoc (the `committed` row's
-  "hex SHA-256 the provider echoed").
+  "hex SHA-256 the provider echoed"). In `README.md`: line 3 ("An S3-only
+  object-store Adapter"); the `committed` row of the Interface table ("the
+  provider echoed the SHA-256 checksum that was sent"); the reconcile
+  sentence of "Deadline and unknown outcomes" ("a `head` comparing the
+  stored SHA-256"); and the poll sentence of the Binding section ("a
+  matching SHA-256 completes"). Each says what holds under `:gcs`. The
+  `summary` of the row in `registry/catalogue.json` ("S3-only object-store
+  Adapter …") is not changed: "S3" there names the S3 API, which the GCS
+  XML API speaks; the moduledoc and README line 3 say "S3 API" and name the
+  two dialects.
 - README: the setting in Interface; a "GCS dialect" section with the rows
   above; Evidence and limits:
   - under `:gcs` the SHA-256 is metadata written by the client, not a
@@ -107,16 +118,45 @@ so not a breaking change):
     key's role needs read access to the bucket, otherwise a missing key is
     `refused{denied}`, not `absent` (this reaches `reconcile_put/4` and the
     delete Binding's poll);
+  - a `reconcile_put/4` `:match`, and so a Binding put poll that completes
+    with `match_at_poll`, shows only that the object carries that SHA-256
+    as metadata: an object that this dialect wrote had its MD5 checked by
+    the provider in the same request, but any other writer with write
+    access to the object can store metadata that does not match its bytes;
+  - MD5 detects corruption in transfer, not a deliberate substitution;
+  - a `:gcs` put with a correct `Content-MD5` and the metadata header, and
+    the `md5=` item of its `x-goog-hash` answer, rest on GCS's documented
+    behaviour and the stub rows until a run of `examples/gcs_monitor.exs`
+    against a real bucket is recorded (Monitored, below);
+  - the bucket rule is unchanged: a GCS bucket name with `_` or over 63
+    bytes is `{:invalid_config, :bucket}`;
   - GCS behaviour is an upstream contract.
-  Add a `## Changes` section with a non-breaking entry: the new optional
-  setting.
+  In the Binding section: under `:gcs`, a `body` function that returns
+  `{:stream, …}` gives `refused{invalid_request}` (no-send attested), and
+  the poll's match is the metadata match above.
+  Add a `## Changes` section with a non-breaking entry (ELZ-497): a copy
+  without `dialect` behaves as before and needs no change; to use GCS, take
+  again, set `dialect: :gcs` and `region: "auto"`, give the HMAC key's role
+  read access to the bucket, and do not use `if_absent: true`, streamed
+  bodies or a presigned PUT; objects written to GCS before with the S3
+  dialect read `sha256: nil`, and `reconcile_put/4` answers `:mismatch` for
+  them.
 - `piece.json`: `contract` (name the dialect and its put, delete, stream,
   `if_absent` and presign rows); `operations.config.contract`; `limits`
   (the HEAD-fallback limit, which says it is tested against a loopback stub
-  only, now also covers every `:gcs` missing-key head); `grounding` (add an
-  `upstream` row for the GCS XML API interoperability documentation, and
-  name the dialect in the MinIO-only `assumption` row); `files` only if a
-  file is added. Index files: `docs/plans/release-plan.json`
+  only, now also covers every `:gcs` missing-key head; the limit "a put
+  overwrites unless if_absent is given" says that under `:gcs` `if_absent:
+  true` is refused; the limit "other S3 implementations are an unverified
+  assumption" says that GCS through the `:gcs` dialect rests on the stub
+  rows and the upstream contract); `grounding` (add an `upstream` row with
+  `"provider": "req_s3"`, the declared provider through which GCS is
+  reached, and an `https://` reference to the GCS XML API interoperability
+  documentation; do not add a provider to `providers` or to
+  `registry/providers.json`: `lib/elzoo/registry.ex` refuses an `upstream`
+  row whose provider the Piece does not declare; add the `:gcs` rows to the
+  claim of the `test/elzoo/object_store_stub_test.exs` row; and name the
+  dialect in the MinIO-only `assumption` row); `files` (add
+  `examples/gcs_monitor.exs`, see Monitored). Index files: `docs/plans/release-plan.json`
   `manifest_sha256` and `note` equal to `contract`, plus the generated views.
 
 Paths:
@@ -125,6 +165,10 @@ Paths:
 - Its `entries` row in `docs/plans/release-plan.json` (keep the primary `job`).
 - The generated index files: `LEDGER.md`, `docs/plans/views.md`,
   `docs/plans/dependencies.mmd`.
+
+Not changed, but a consumer of the test helper: the root test
+`test/elz100_circuit_composition_test.exs` requires
+`test/support/object_store_test_helper.exs` and must pass unchanged.
 
 New external dependencies: none. No change to `state/artifact` or to any
 other Piece.
@@ -137,7 +181,8 @@ other Piece.
     read the request headers; `:silent`, `{:reply, _}` and the sequence mode
     send it, `{:proxy, _, _}` does not;
   - a stub mode answers a sequence of replies, one per connection (for the
-    object HEAD then the bucket HEAD).
+    object HEAD then the bucket HEAD); a connection after the last reply
+    gets the last reply again.
   The existing stub modes keep their behaviour.
 - Config. The default is `:s3`. `:gcs` is accepted. `"gcs"`, `:azure` and
   an explicit `nil` are refused with `{:invalid_config, :dialect}`.
@@ -172,11 +217,23 @@ other Piece.
   metadata SHA-256 equals the intended one; `:mismatch` when it differs;
   `:absent` when the object HEAD is 404 with no code and the bucket HEAD 200
   (the sequence mode).
-- `:s3` unchanged. The existing MinIO, stub and Binding tests pass without
-  edits. Added stub cases: an `:s3` put still sends `x-amz-checksum-sha256`
-  and sends neither `content-md5` nor `x-amz-meta-elzoo-sha256`; under
-  `:s3`, delete 404 `NoSuchKey` stays `unknown{unexpected}`; no result map of
-  either dialect carries the dialect.
+- `:s3` unchanged. The existing MinIO, stub and Binding tests, and the root
+  test `test/elz100_circuit_composition_test.exs`, pass without edits.
+  Added stub cases:
+  - before you change `lib/`, record from the stub the request header names
+    of each `:s3` call on the base commit (put, put with `if_absent: true`,
+    get, head with its bucket HEAD, delete, list); the added test asserts
+    that each call under `:s3`, and under a Config built with no `dialect`,
+    sends exactly those header names and the same values, the SigV4
+    signature and date values aside. Among them: put sends `content-type`,
+    `content-length` and `x-amz-checksum-sha256` (plus `if-none-match: *`
+    with `if_absent: true`) and neither `content-md5` nor
+    `x-amz-meta-elzoo-sha256`; get and head send `x-amz-checksum-mode:
+    ENABLED`;
+  - `OS.new(base)` and `OS.new(base ++ [dialect: :s3])` return equal
+    structs;
+  - under `:s3`, delete 404 `NoSuchKey` stays `unknown{unexpected}`;
+  - no result map of either dialect carries the dialect.
 - Secrets. A new stub test, beside the existing checks, runs the `:gcs` rows
   with the stub's credential and asserts `H.free_of?/2` on each result, each
   delivery map and the Config; a successful presign result is checked as
@@ -186,12 +243,32 @@ other Piece.
   - make the `:gcs` put compare `x-amz-checksum-sha256` as `:s3` does; the
     committed stub case then fails;
   - remove the `:gcs` stream refusal; the stream case then fails.
-- Monitored, outside CI (record in the pull request body, by command and
-  outcome only; no bucket, project, key ID or person): one run of put, head,
-  get, list, presign GET, `reconcile_put/4`, delete and delete of a missing
-  key against a real GCS bucket with an HMAC key and `dialect: :gcs`. If no
-  bucket is available to the worker, write that in `Assumptions:`; the stub
-  rows are then the evidence.
+- Monitored, outside CI. The `:gcs` put as a whole (a correct
+  `Content-MD5` and `x-amz-meta-elzoo-sha256` under SigV4, answered 200 with
+  the sent MD5 in the `md5=` item of `x-goog-hash`) was not observed against
+  GCS: observation 1 sent no `Content-MD5` and observation 2 a wrong one.
+  Until someone with a bucket runs it, that path rests on GCS's documented
+  behaviour and the stub rows. Add `examples/gcs_monitor.exs`. Its
+  credential Need reads `ELZOO_GCS_ACCESS_KEY_ID` and
+  `ELZOO_GCS_SECRET_ACCESS_KEY`, and it reads `ELZOO_GCS_ENDPOINT` and
+  `ELZOO_GCS_BUCKET`, as `examples/object_store.exs` reads its variables
+  (the Piece reads no environment). It builds a `dialect: :gcs`,
+  `region: "auto"` Config and runs, under one new prefix: put, head, get,
+  list, presign GET (fetched with Req), `reconcile_put/4`, delete, and
+  delete of a missing key. It prints one line per call, the operation and
+  its `status` and `reason` only, never a URL, bucket, key ID or secret. It
+  exits non-zero when a variable is missing or unless put is `committed`,
+  head and get are `found` with the put's SHA-256, list is `listed` with
+  the key, the presigned GET answers 200 with the body, `reconcile_put/4`
+  is `:match`, and both deletes are `committed`. A person with a bucket and
+  an HMAC key runs
+  `mix run pieces/integration/object-store/examples/gcs_monitor.exs`; CI
+  does not run it. A worker with a bucket runs it and records each printed
+  line in the pull request body, by command and outcome only (no bucket,
+  project, key ID or person). A worker without a bucket writes that in
+  `Assumptions:` (the `:gcs` put path rests on GCS's documented behaviour
+  and the stub rows; the example was not run), and the README limit above
+  stays.
 - Run `mix test pieces/integration/object-store/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
   command and its exit code.

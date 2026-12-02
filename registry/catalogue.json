@@ -2,6 +2,14 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "runtime/bounded-call",
+      "summary": "Run one function in another process under a time bound, never linked to the caller",
+      "disposition": "own",
+      "phase": "demand-led",
+      "status": "planned",
+      "reason": "ELZ-507: one function run in another process under a time bound, never linked to the caller and leaving no message behind, with a plain and a supervised variant; adopted by the integration Pieces that ran provider calls under Task.async (bug issues #1214 to #1218, #1195)."
+    },
+    {
       "id": "assembly/run-host",
       "summary": "Supervised host for the engine Runs of one node",
       "disposition": "own",
