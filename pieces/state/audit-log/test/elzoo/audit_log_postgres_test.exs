@@ -1064,7 +1064,9 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
     assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
-    assert_raise Postgrex.Error, ~r/already exists/, fn -> run_concurrently(c, add) end
+    # A repeat on the valid index is a no-op.
+    assert :ok = run_concurrently(c, add)
+    assert index_row(c) == [installed]
 
     # An index of that name on another table, or with other columns, is not the stream index.
     query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
@@ -1121,12 +1123,24 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert cancelled == :query_canceled
     assert [[_, false]] = index_row(c)
     assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    # The step refuses the invalid index instead of skipping it.
+    assert_raise RuntimeError, ~r/is invalid/, fn -> run_concurrently(c, add) end
 
     # The README recovery: drop the invalid index, then run the step again.
     query!(TestRepo, "DROP INDEX CONCURRENTLY #{c.carbonite}.elzoo_audit_changes_stream")
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
 
+    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+  end
+
+  test "ELZ-489 a fresh database replays up/1 then add_stream_index/1", c do
+    # The consumer's history after an upgrade, replayed on an empty database: this revision's
+    # up/1 (the setup ran it) already created the index; the step finds it and does nothing.
+    [installed] = index_row(c)
+    add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
+    assert :ok = run_concurrently(c, add)
+    assert index_row(c) == [installed]
     assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
   end
 

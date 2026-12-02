@@ -80,15 +80,38 @@ defmodule Elzoo.AuditLog.Migration do
 
   @doc """
   Adds the stream index of `up/1` to an audit schema installed by an earlier revision, with
-  `CREATE INDEX CONCURRENTLY` and no `IF NOT EXISTS` (an index left invalid by a failed build is
-  reported, not skipped). Option: `carbonite_prefix` (required). Run it as the audit owner from
-  a consumer migration with `@disable_ddl_transaction true` and `@disable_migration_lock true`;
-  Store appends keep working during the build.
+  `CREATE INDEX CONCURRENTLY`. Option: `carbonite_prefix` (required). Run it as the audit owner
+  from a consumer migration with `@disable_ddl_transaction true` and
+  `@disable_migration_lock true`; Store appends keep working during the build.
+
+  It reads the catalog first: a valid index of that name already in the audit schema (as on a
+  fresh database that replays the consumer's migrations, where this revision's `up/1` already
+  created it) makes it a no-op; an invalid one, left by a failed concurrent build, raises
+  `RuntimeError` with a fixed message instead of being skipped (drop it concurrently and run
+  the step again).
   """
   def add_stream_index(opts) do
     carbonite = Keyword.get(opts, :carbonite_prefix)
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
-    execute(stream_index(carbonite, " CONCURRENTLY"))
+
+    case repo().query!(
+           """
+           SELECT i.indisvalid FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = $1 AND c.relname = $2
+           """,
+           [carbonite, stream_index_name()],
+           log: false
+         ).rows do
+      [[true]] ->
+        :ok
+
+      [[false]] ->
+        raise "elzoo_audit_changes_stream is invalid (a failed concurrent build): drop it concurrently and run add_stream_index/1 again"
+
+      [] ->
+        execute(stream_index(carbonite, " CONCURRENTLY"))
+    end
   end
 
   @doc false

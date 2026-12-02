@@ -51,8 +51,11 @@ No Cure source; nothing here needs the Cure compiler.
   `Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: "<audit schema>")` from a
   consumer migration that sets `@disable_ddl_transaction true` and
   `@disable_migration_lock true`. It runs `CREATE INDEX CONCURRENTLY`, so Store appends keep
-  working during the build. There is no `IF NOT EXISTS`: a repeat fails because the index
-  exists, and a failed build leaves an invalid index; then run
+  working during the build. The step reads the catalog first. On an upgrade (the earlier
+  install migration already run) it builds the index. On a fresh database that replays the
+  same history, this revision's `up/1` already created the index, and the step finds it valid
+  and does nothing; a new consumer needs only `up/1`. A failed concurrent build leaves an
+  invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup: `:ok`, or
   `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
@@ -183,4 +186,5 @@ listed scenarios do not establish universal behavior.
   without it:** `verify/3` returns `{:error, :stream_index_missing}` until it exists. To move:
   run `Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: ...)` once, as the audit
   owner, in a migration with `@disable_ddl_transaction true` and `@disable_migration_lock true`;
-  after a failed concurrent build, drop the invalid index concurrently and run it again.
+  after a failed concurrent build, drop the invalid index concurrently and run it again. On a
+  fresh database that replays the install migration the step is a no-op.
