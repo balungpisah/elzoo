@@ -780,9 +780,15 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         spawn(fn ->
           collect = fn collect, acc ->
             receive do
-              {:report, to} -> send(to, {:spawned, acc}) && collect.(collect, acc)
-              {:trace, _, :spawn, pid, _} -> collect.(collect, [pid | acc])
-              _ -> collect.(collect, acc)
+              {:report, to} ->
+                send(to, {:spawned, acc})
+                collect.(collect, acc)
+
+              {:trace, _, :spawn, pid, _} ->
+                collect.(collect, [pid | acc])
+
+              _ ->
+                collect.(collect, acc)
             end
           end
 
