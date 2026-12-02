@@ -13437,6 +13437,1217 @@
       "issue": 1109,
       "url": "https://github.com/balungpisah/elzoo/issues/1109",
       "issue_body_sha256": "9c0cb5548f938c5fc46b9513a2acf502736bb155326b7bcccb5b65b244eee5e0"
+    },
+    {
+      "id": "ELZ-452",
+      "title": "ELZ-452 \u2014 state/event-log: linear replay, Writer.query/3 and an explicit checkpoint hook",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-452-event-log-linear-replay-query.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/event-log",
+          "role": "Linear replay and Writer page reads, Writer.query/3, and an explicit recover/take checkpoint hook beside the old option (#1125 part)."
+        }
+      ],
+      "acceptance": "20k/40k replay regression stays linear; query/3 returns fun result, raise/throw/exit give query_failed with the Writer alive; hook Writer recovers and takes only through supplied functions; old shape unchanged; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1130,
+      "url": "https://github.com/balungpisah/elzoo/issues/1130",
+      "issue_body_sha256": "60635b3d324d55ba805929d5feebf6ab8a41f7746017d17173a1d4870ddf16f2"
+    },
+    {
+      "id": "ELZ-453",
+      "title": "ELZ-453 \u2014 state/event-log: indexed lookup key on records and a head-start Writer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-452"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-453-event-log-lookup-key.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/event-log",
+          "role": "Optional lookup_key on records outside the digest, Store lookup/3 with duplicate refusal, DurableLog.lookup/5, Memory key index and a head-start Writer (#1125 part)."
+        }
+      ],
+      "acceptance": "Lookup conformance on Memory in both visibility modes; digests unchanged with a key; bounded map work at 20k keys; head-start Writer reads only the head and repairs a torn tail; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1131,
+      "url": "https://github.com/balungpisah/elzoo/issues/1131",
+      "issue_body_sha256": "0ea0d246a424e1c59ba267af5054119fa869489319c4c9d4032132db79a9d7bf"
+    },
+    {
+      "id": "ELZ-454",
+      "title": "ELZ-454 \u2014 integration/sql: PostgreSQL lookup keys with a migration",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-453"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-454-sql-lookup-keys.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/sql",
+          "role": "PostgreSQL lookup keys: LookupMigration (nullable column, CHECK, unique partial index), keyed append duplicate refusal and lookup/3, lookup_unsupported without the migration (#1125 part)."
+        }
+      ],
+      "acceptance": "Lookup conformance on PostgreSQL 19 including concurrent same-key appends; EXPLAIN uses the unique index; Migration-only database keeps the suite and returns lookup_unsupported; down/up round-trip; no Writer.snapshot; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1132,
+      "url": "https://github.com/balungpisah/elzoo/issues/1132",
+      "issue_body_sha256": "a311a13eb1b788c3f573cebb5a28efab0f81a8599eb7cb90faa81cc463548254"
+    },
+    {
+      "id": "ELZ-455",
+      "title": "ELZ-455 \u2014 assembly/durable-job: indexed job-key uniqueness, no per-submit copy and no restart replay",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-453",
+        "ELZ-454"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-455-durable-job-indexed-job-key.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/durable-job",
+          "role": "Submitter decides uniqueness by indexed lookup, starts its Writer at the head, guards unmigrated streams and ships LookupBackfill; Run model read via Writer.query/3 (closes #1125)."
+        }
+      ],
+      "acceptance": "Restart issues no record reads at 20k submissions; per-call cost and Writer state size do not grow with keys; semantics kept; concurrent same-key submit gives one record; unmigrated refusal and backfill on PostgreSQL 19; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1134,
+      "url": "https://github.com/balungpisah/elzoo/issues/1134",
+      "issue_body_sha256": "a045ed38532b1ec2cdcc5668403888137b14ad28dcf008db964385d337409609"
+    },
+    {
+      "id": "ELZ-456",
+      "title": "ELZ-456 \u2014 state/checkpoint: linear tail read and the explicit Writer hook",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-452"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-456-checkpoint-linear-tail-hook.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/checkpoint",
+          "role": "Linear tail read and documented supply of the explicit Writer recover/take hook (#1125 part)."
+        }
+      ],
+      "acceptance": "recover/5 results unchanged with a 5-page tail read; Writer with the explicit hook recovers from its checkpoint; negative control with a refusing recover; Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1135,
+      "url": "https://github.com/balungpisah/elzoo/issues/1135",
+      "issue_body_sha256": "cd026abce7cb267058d9d0149d40366bd76d3f915e77bcc0c8005eb1a4cad7ff"
+    },
+    {
+      "id": "ELZ-457",
+      "title": "ELZ-457 \u2014 runtime/durable-unit: read the model through Writer.query/3 and configure the explicit checkpoint hook",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-452"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-457-durable-unit-writer-query.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/durable-unit",
+          "role": "Reads its model through Writer.query/3 and starts its Writer with the explicit recover/take hook; no Contract change (#1125 part)."
+        }
+      ],
+      "acceptance": "No Writer.snapshot in the Piece; existing tests pass; restart recovers through the supplied hook; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1136,
+      "url": "https://github.com/balungpisah/elzoo/issues/1136",
+      "issue_body_sha256": "2fc318d2c377dff491637a808d6d5e73a56955a48e052a0d17dc72b8d794516b"
+    },
+    {
+      "id": "ELZ-458",
+      "title": "ELZ-458 \u2014 root tests: move the durable-state test and the consumer runtime script off Writer.snapshot/1 and onto the explicit checkpoint hook",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-452"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-458-root-tests-writer-hook.md"
+      ],
+      "outputs": [],
+      "acceptance": "No Writer.snapshot and no two-key checkpoint option in root tests; durable-state test passes with the same assertions; event-log, checkpoint and outbox per-ID consumers pass; negative controls; affected gate, light independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1137,
+      "url": "https://github.com/balungpisah/elzoo/issues/1137",
+      "issue_body_sha256": "0571e9ac2549ed950155d40c45e8b64e4d062eeec6fef80e992fb89023b492dd"
+    },
+    {
+      "id": "ELZ-459",
+      "title": "ELZ-459 \u2014 state/event-log: Writer.snapshot/1 non-public and no hidden call into Elzoo.Checkpoint",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-456",
+        "ELZ-457",
+        "ELZ-455",
+        "ELZ-454",
+        "ELZ-458"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-459-event-log-private-snapshot.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/event-log",
+          "role": "Writer.snapshot/1 removed, the hidden apply into Elzoo.Checkpoint removed, old checkpoint option refused and take on an unconfigured Writer refused (#1125 part, breaking)."
+        }
+      ],
+      "acceptance": "No Writer.snapshot or Elixir.Elzoo.Checkpoint reference left; old option refused, hook shape works, unconfigured take refused with the Writer alive; dependent tests pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1138,
+      "url": "https://github.com/balungpisah/elzoo/issues/1138",
+      "issue_body_sha256": "009905e65a248cbd0634c1a262ec360dc769697a0618ef6b790f172181ad7db2"
+    },
+    {
+      "id": "ELZ-460",
+      "title": "ELZ-460 \u2014 delivery/data-stream: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export`",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-460-data-stream-copy-test-warnings.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "delivery/data-stream",
+          "role": "Copy test calls the optional root harness modules through apply/3 so it compiles without warnings in a consumer (#1121 part)."
+        }
+      ],
+      "acceptance": "Piece tests pass unchanged; no direct Elzoo.Registry/Elzoo.Export call left in the file; Piece gate, light independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1139,
+      "url": "https://github.com/balungpisah/elzoo/issues/1139",
+      "issue_body_sha256": "420b7b81c2041e367e48c6a64b5d05db090473d2554d666458caa06e238b5874"
+    },
+    {
+      "id": "ELZ-461",
+      "title": "ELZ-461 \u2014 integration/observability: the test compiles without warnings in a consumer that lacks the root harness modules `Elzoo.Registry` and `Elzoo.Export` and the package Jason",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-461-observability-copy-test-warnings.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/observability",
+          "role": "Copy test calls the optional root harness modules through apply/3 so it compiles without warnings in a consumer (#1121 part)."
+        }
+      ],
+      "acceptance": "Piece tests pass unchanged; no direct Elzoo.Registry/Elzoo.Export call left in the file; Piece gate, light independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1140,
+      "url": "https://github.com/balungpisah/elzoo/issues/1140",
+      "issue_body_sha256": "1f76d9a8d7ebdeec21dfb2bb12d14a75541981b2a7c16610b93f037a15bfac7c"
+    },
+    {
+      "id": "ELZ-462",
+      "title": "ELZ-462 \u2014 workflow/run-approval-release: the test compiles without warnings in a consumer that lacks `Elzoo.Run` (Piece `workflow/run`)",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-462-run-approval-release-test-warnings.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/run-approval-release",
+          "role": "Test calls the optional Elzoo.Run through apply/3 so it compiles without warnings in a consumer (#1121 part)."
+        }
+      ],
+      "acceptance": "Piece tests pass unchanged; no old_module. call left in the file; Piece gate, light independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1141,
+      "url": "https://github.com/balungpisah/elzoo/issues/1141",
+      "issue_body_sha256": "79939182a16c2173d33e2696e0a049318d5236d0bbdaf494396737f529090f23"
+    },
+    {
+      "id": "ELZ-463",
+      "title": "ELZ-463 \u2014 harness: compile warnings are fatal in the copied consumer, and every changed ready Piece runs in a consumer of its own",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-460",
+        "ELZ-461",
+        "ELZ-462",
+        "ELZ-458"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-463-consumer-warnings-fatal.md"
+      ],
+      "outputs": [],
+      "acceptance": "Elixir and Cure warnings fatal in every copied consumer; every changed ready Piece outside the per-ID inventory runs in its own consumer in piece and affected modes; helper, compile.cure and selection tests; every such ready ID passes its own consumer; negative control; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1142,
+      "url": "https://github.com/balungpisah/elzoo/issues/1142",
+      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
+    },
+    {
+      "id": "ELZ-464",
+      "title": "ELZ-464 \u2014 delivery/aggregation: declare the OTP application crypto in the manifest",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-464-aggregation-declare-crypto.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "delivery/aggregation",
+          "role": "Manifest declares the OTP application crypto that the code calls (#1122 part)."
+        }
+      ],
+      "acceptance": "elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1143,
+      "url": "https://github.com/balungpisah/elzoo/issues/1143",
+      "issue_body_sha256": "08e67dd80aeb6ecbc8fe8d67af8c9962543bbb07bf4ae0c2474e430c1830fd63"
+    },
+    {
+      "id": "ELZ-465",
+      "title": "ELZ-465 \u2014 domain/entitlement: declare the OTP application crypto in the manifest",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-465-entitlement-declare-crypto.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "domain/entitlement",
+          "role": "Manifest declares the OTP application crypto that the code calls (#1122 part)."
+        }
+      ],
+      "acceptance": "elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1144,
+      "url": "https://github.com/balungpisah/elzoo/issues/1144",
+      "issue_body_sha256": "3d265987e79a94dfd8d6e77b457110fc21373dfc74f388a9c4ffb109d90785b6"
+    },
+    {
+      "id": "ELZ-466",
+      "title": "ELZ-466 \u2014 domain/recipe-package: declare the OTP application crypto in the manifest",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-466-recipe-package-declare-crypto.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "domain/recipe-package",
+          "role": "Manifest declares the OTP application crypto that the code calls (#1122 part)."
+        }
+      ],
+      "acceptance": "elzoo.take install text lists :crypto; roadmap check and Piece tests pass; Piece gate and review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1145,
+      "url": "https://github.com/balungpisah/elzoo/issues/1145",
+      "issue_body_sha256": "24a9e24b6579b2b063da3a271fdfcbc08cc90b86c0129a9b1ea3a3ebfaf068c1"
+    },
+    {
+      "id": "ELZ-467",
+      "title": "ELZ-467 \u2014 runtime/lua-sandbox: declare the OTP application crypto in the manifest",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-467-lua-sandbox-declare-crypto.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/lua-sandbox",
+          "role": "Manifest declares the OTP application crypto that the code calls (#1122 part)."
+        }
+      ],
+      "acceptance": "elzoo.take install text lists :crypto; roadmap check and Piece tests pass; local Piece gate and review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1146,
+      "url": "https://github.com/balungpisah/elzoo/issues/1146",
+      "issue_body_sha256": "4db15ec1061f932dc17aae857fc7f93f1004795ecbce3a206dd289534dee63a5"
+    },
+    {
+      "id": "ELZ-468",
+      "title": "ELZ-468 \u2014 workflow/untrusted-content: declare the OTP application crypto in the manifest",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-468-untrusted-content-declare-crypto.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/untrusted-content",
+          "role": "Manifest declares the OTP application crypto that the code calls (#1122 part)."
+        }
+      ],
+      "acceptance": "elzoo.take install text lists :crypto; roadmap check and Piece tests pass; local Piece gate and review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1147,
+      "url": "https://github.com/balungpisah/elzoo/issues/1147",
+      "issue_body_sha256": "b7cb9af98fcb4d5a82b6fd52f678e09d3b23ad12180d54e8553104b9f1cf6689"
+    },
+    {
+      "id": "ELZ-469",
+      "title": "ELZ-469 \u2014 registry: every module and application that a Piece's code references belongs to its declared closure",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-463",
+        "ELZ-459",
+        "ELZ-464",
+        "ELZ-465",
+        "ELZ-466",
+        "ELZ-467",
+        "ELZ-468"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-469-registry-piece-references.md"
+      ],
+      "outputs": [],
+      "acceptance": "Elzoo.PieceReferences finds module, root-module, application and ownership violations on fixtures and none on the real repository in registry_test; crypto regression for seven IDs; negative controls; affected gate, independent review, full hosted check (closes #1121 and #1122).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1148,
+      "url": "https://github.com/balungpisah/elzoo/issues/1148",
+      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+    },
+    {
+      "id": "ELZ-470",
+      "title": "ELZ-470 \u2014 core/payload-schema: bounded checker for untrusted JSON Schemas",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-416"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-470-payload-schema-untrusted.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "Elzoo.PayloadSchema.Untrusted: a bounded checker for untrusted JSON Schemas with dialect, reference, cycle, size and depth refusals and a heap/time-bounded worker (#1113 part)."
+        }
+      ],
+      "acceptance": "Cyclic, reference, dialect, size and depth refusals; recursive instance schemas accepted; fan-out check ends budget_exceeded within bound with no leftover message or process; build/2 and check/3 unchanged; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1149,
+      "url": "https://github.com/balungpisah/elzoo/issues/1149",
+      "issue_body_sha256": "b4228c3ba495dfc133cdb8daedeb8dd8bb32821e3f194f62cf0f8aa357b99367"
+    },
+    {
+      "id": "ELZ-471",
+      "title": "ELZ-471 \u2014 integration/mcp-client: check server tool schemas with the bounded untrusted checker",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-447",
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-471-mcp-client-untrusted-schema.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/mcp-client",
+          "role": "Snapshot check uses the bounded untrusted checker of core/payload-schema instead of ex_json_schema, with the decided dialect table (closes #1113)."
+        }
+      ],
+      "acceptance": "Cyclic $ref schemas refused invalid_arguments with nothing sent within a deadline; fan-out refused within budget; T6 cases kept; dialect cases through admission/3; mcp-runtime and mcp-multi pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1150,
+      "url": "https://github.com/balungpisah/elzoo/issues/1150",
+      "issue_body_sha256": "6f964e5da9a2d0232e197941bc92e31efb8c3e51491bf1975cf60fe880914ba3"
+    },
+    {
+      "id": "ELZ-472",
+      "title": "ELZ-472 \u2014 integration/ai-text: check request schemas with the bounded untrusted checker",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-442",
+        "ELZ-470",
+        "ELZ-492"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-472-ai-text-untrusted-schema.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text",
+          "role": "Request schemas built and checked by the bounded untrusted checker of core/payload-schema (#1113 part)."
+        }
+      ],
+      "acceptance": "Cyclic tool schema refused invalid_request before any send; fan-out validation ends schema_mismatch within budget; existing ai-text, ai-batch and provider tests pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1151,
+      "url": "https://github.com/balungpisah/elzoo/issues/1151",
+      "issue_body_sha256": "9990e44cd97fdc7a93bd54e275a3c329876bfdb4454ba9c8264b90fb7a4205af"
+    },
+    {
+      "id": "ELZ-473",
+      "title": "ELZ-473 \u2014 integration/ai-text: bound each provider call by a total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-472"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-473-ai-text-total-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text",
+          "role": "total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking)."
+        }
+      ],
+      "acceptance": "Stall and drip end unknown{timeout} within total plus margin with the call process dead; under-bound call completes; raise/throw/exit stay adapter_error; configuration edges; one send; dependents pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1152,
+      "url": "https://github.com/balungpisah/elzoo/issues/1152",
+      "issue_body_sha256": "8bf07e2e88592d01fce4bd5529b862bb814e060a6a3a1e73ba99f24d801cb1d5"
+    },
+    {
+      "id": "ELZ-474",
+      "title": "ELZ-474 \u2014 integration/ai-text-anthropic: conformance evidence that every call ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-473"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-474-ai-text-anthropic-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-anthropic",
+          "role": "Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part)."
+        }
+      ],
+      "acceptance": "Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1153,
+      "url": "https://github.com/balungpisah/elzoo/issues/1153",
+      "issue_body_sha256": "2b346421b9fb5f1b6d2ac9afcb7a789a80918268aa29bda00185b5ffda6aa834"
+    },
+    {
+      "id": "ELZ-475",
+      "title": "ELZ-475 \u2014 integration/ai-text-compatible: a dripping tenant endpoint ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-473"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-475-ai-text-compatible-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-compatible",
+          "role": "Dripping tenant endpoint through the owner path ends at the interface's total deadline, also over a host Finch pool (#1114 part)."
+        }
+      ],
+      "acceptance": "Kit deadline case :ok; issue shape ends within 3,000 ms; pool connection closed; socket cases repeated 10 times; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1154,
+      "url": "https://github.com/balungpisah/elzoo/issues/1154",
+      "issue_body_sha256": "e45a7e873e746dbfcd4accc3a6b6758fcd0f77eb9399c8b04e39dde183fb077c"
+    },
+    {
+      "id": "ELZ-476",
+      "title": "ELZ-476 \u2014 integration/ai-text-google: conformance evidence that every call ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-473"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-476-ai-text-google-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-google",
+          "role": "Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part)."
+        }
+      ],
+      "acceptance": "Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1155,
+      "url": "https://github.com/balungpisah/elzoo/issues/1155",
+      "issue_body_sha256": "dd2c96c8b10d2d5304f86fe1b3f4d3a6543bf1e19793e5928c91061903e62a35"
+    },
+    {
+      "id": "ELZ-477",
+      "title": "ELZ-477 \u2014 integration/ai-text-openai: conformance evidence that every call ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-473"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-477-ai-text-openai-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-openai",
+          "role": "Conformance and socket evidence that each call ends at the interface's total deadline (#1114 part)."
+        }
+      ],
+      "acceptance": "Kit deadline case returns :ok; socket drip outlives the per-wait bound and the kill closes the connection, repeated 10 times; existing tests pass; negative control, Piece gate, light review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1156,
+      "url": "https://github.com/balungpisah/elzoo/issues/1156",
+      "issue_body_sha256": "7c31eb962eec366d0abed89c54dfb6522f2f1c18aa2042004c82e0bd0ad3ea37"
+    },
+    {
+      "id": "ELZ-478",
+      "title": "ELZ-478 \u2014 integration/ai-embedding: bound each provider call by a total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-478-ai-embedding-total-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-embedding",
+          "role": "total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking)."
+        }
+      ],
+      "acceptance": "Stall and drip end unknown{timeout} within bound with the call process dead; under-bound completes; failures stay adapter_error; configuration edges; dependents and repeated knowledge-ingest cases pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1157,
+      "url": "https://github.com/balungpisah/elzoo/issues/1157",
+      "issue_body_sha256": "79b3166494eb1b395a4e1cf58903615a6faac9cf795b10f060b1a7630108ea8a"
+    },
+    {
+      "id": "ELZ-479",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-478"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-479-ai-embedding-openai-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-embedding-openai",
+          "role": "Conformance evidence that each call ends at the interface's total deadline (#1114 part)."
+        }
+      ],
+      "acceptance": "Kit deadline case returns :ok; existing tests pass; negative control, Piece gate, light review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1158,
+      "url": "https://github.com/balungpisah/elzoo/issues/1158",
+      "issue_body_sha256": "e3f79b5854f2aab0a5886c6710212c88c79ded485932d1aff5f0f9d03b3d6ffe"
+    },
+    {
+      "id": "ELZ-480",
+      "title": "ELZ-480 \u2014 integration/ai-batch: bound each provider call by a total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-480-ai-batch-total-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-batch",
+          "role": "total_timeout_ms bounds submit, cancel, status and results in linked, killed processes with a clean caller mailbox (#1114 part, breaking)."
+        }
+      ],
+      "acceptance": "Each operation's stall ends at its overrun result within bound; drip ends; trapping caller keeps a clean mailbox; under-bound results normal; failures unchanged; configuration edges; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1159,
+      "url": "https://github.com/balungpisah/elzoo/issues/1159",
+      "issue_body_sha256": "b2873901725d2821e86f57cdf6d77ddcaee7647d69a13540bdbc88366af4f578"
+    },
+    {
+      "id": "ELZ-481",
+      "title": "ELZ-481 \u2014 integration/ai-batch-anthropic: conformance evidence that every batch call ends at the interface's total deadline",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-480"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-481-ai-batch-anthropic-deadline.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-batch-anthropic",
+          "role": "Conformance evidence that each batch call ends at the interface's total deadline (#1114 part)."
+        }
+      ],
+      "acceptance": "Four kit deadline cases return :ok; existing tests pass; negative control, Piece gate, light review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1160,
+      "url": "https://github.com/balungpisah/elzoo/issues/1160",
+      "issue_body_sha256": "fdaaf34690b76bf0b50d2eb2f3c5e36803a937bf6bcabbea6f3a383cebc2b1fc"
+    },
+    {
+      "id": "ELZ-482",
+      "title": "ELZ-482 \u2014 assembly/run-engine: a replacement Unit keeps the local work that the engine holds",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-482-run-engine-replacement-keeps-local-work.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "A replacement Unit keeps the engine's held local work and pending outcomes; local_restart only for running work with no held task (closes #1128, breaking)."
+        }
+      ],
+      "acceptance": "Replacement keeps a held task running and settles it by its own outcome; raise settles local_lost; pending_local outcome survives a second replacement; changed tests keep other assertions; dependents pass; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1161,
+      "url": "https://github.com/balungpisah/elzoo/issues/1161",
+      "issue_body_sha256": "8edf868b5d7b0e28e6cf193e02ba804edaa94d7d1454d2b2610526d2cfded3d9"
+    },
+    {
+      "id": "ELZ-483",
+      "title": "ELZ-483 \u2014 assembly/run-host: a bounded, reapable start and no dropped local_work outcome during the start",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-483-run-host-bounded-start.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-host",
+          "role": "start_timeout_ms bounds every start, reap ends a starting Run, local outcomes held until started, and a consumer-callbacks Contract section (closes #1126 and #1127, breaking)."
+        }
+      ],
+      "acceptance": "Option edges; hung spec and hung fencing_proof end start_timeout and free slot and lease; reap of a starting Run; late deadline does nothing; lost-start rules kept; held local outcome settles completed; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1162,
+      "url": "https://github.com/balungpisah/elzoo/issues/1162",
+      "issue_body_sha256": "5199c949316ab27191ebbfad5ed5f21205bc013630d28132a016ad3734da736f"
+    },
+    {
+      "id": "ELZ-484",
+      "title": "ELZ-484 \u2014 workflow/run-resource: a close of an unsent open releases, a settled queued use frees the FIFO, and idle timers write nothing",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-207",
+        "ELZ-494"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-484-run-resource-close-fifo-timers.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/run-resource",
+          "role": "Close of an unsent open releases, settled queued uses leave the FIFO, idle timers write nothing and state records become patches (closes #1116, #1117 and #1118, breaking)."
+        }
+      ],
+      "acceptance": "Seven existing groups plus unsent_open_close_releases, settled_queued_use_frees_fifo and idle_timer_keeps_records_bounded; version-1 reader kept; negative control, dependents, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1163,
+      "url": "https://github.com/balungpisah/elzoo/issues/1163",
+      "issue_body_sha256": "f7d92b584bfb75119495b8e0f3cc8d9562bab95eae17728006ace445c0fb7dda"
+    },
+    {
+      "id": "ELZ-485",
+      "title": "ELZ-485 \u2014 state/scheduler: survive retention through scheduler-owned checkpoints and compaction",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-485-scheduler-retention-compaction.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/scheduler",
+          "role": "Fail-closed projection of pruned streams, scheduler-owned checkpoints and compact/2 and compact_index/1 as the only retention (closes #1124, breaking)."
+        }
+      ],
+      "acceptance": "Cases A-C fail closed; exception contained per schedule; compaction keeps projections and stays idempotent; seeding fails closed; compaction races; PostgreSQL with Oban; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1164,
+      "url": "https://github.com/balungpisah/elzoo/issues/1164",
+      "issue_body_sha256": "daa36f67e8a8ccf4458fbe793d1cb54f41ddb3b02b247df1ce3fe565e7ee6cf1"
+    },
+    {
+      "id": "ELZ-486",
+      "title": "ELZ-486 \u2014 state/memory-record: recall bounded by max_records, a current-record table and purge_expired/3",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-486-memory-record-bounded-recall.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/memory-record",
+          "role": "Recall bounded by max_records through a trigger-maintained current-record table, purge_expired/3 and upgrade_current/1 (closes #1119, breaking)."
+        }
+      ],
+      "acceptance": "Current-table invariant after every case; recall cases unchanged; plan bound regression; purge_expired batches and refusals; upgrade from base DDL; grants and row security; negative controls, repeated concurrency, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1165,
+      "url": "https://github.com/balungpisah/elzoo/issues/1165",
+      "issue_body_sha256": "533c395173c29884e3c38550f0c2744d4559d36954df630bdd5397e2567a551a"
+    },
+    {
+      "id": "ELZ-487",
+      "title": "ELZ-487 \u2014 state/artifact: put/5 aborts the version it abandons, and delete_all/3",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-487-artifact-abort-and-delete-all.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "put/5 aborts the staged version it abandons on a definite commit failure, and delete_all/3 removes every version and its bytes (#1120 part, breaking)."
+        }
+      ],
+      "acceptance": "Put regression leaves no abandoned staging version; indeterminate failures keep it; delete_all cases incl. refusals, conflicts, batches and object retries; Cure laws checked; Memory and PostgreSQL with S3; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1166,
+      "url": "https://github.com/balungpisah/elzoo/issues/1166",
+      "issue_body_sha256": "b4ac5e2f9d7ff7f04662b9f11be84df28f37b9f2abbec4a03eca99515642aa03"
+    },
+    {
+      "id": "ELZ-488",
+      "title": "ELZ-488 \u2014 state/recipe-store: delete/3 finishes through Artifact.delete_all/3",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-488-recipe-store-delete-all.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "delete/3 finishes through Artifact.delete_all/3 and reports pending object deletes (closes #1120, breaking)."
+        }
+      ],
+      "acceptance": "Staging-version regression deletes everything; refused object delete gives objects_pending and a second delete completes; existing delete and put cases kept; Memory and PostgreSQL with S3; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1167,
+      "url": "https://github.com/balungpisah/elzoo/issues/1167",
+      "issue_body_sha256": "c7f986ac794166d343b5f5d0ffa673a0ae6973b3f23bbfce490f103000626efa"
+    },
+    {
+      "id": "ELZ-489",
+      "title": "ELZ-489 \u2014 state/audit-log: an indexed stream read and its migration step",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-489-audit-log-stream-index.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/audit-log",
+          "role": "Stream read through a new changes index, its concurrent migration step and a verify/3 index check (closes #1129, breaking)."
+        }
+      ],
+      "acceptance": "Read results unchanged; outer stream filter; EXPLAIN shows index scan with no sequential scan at 20k transactions; upgrade and invalid-index recovery; down/up round-trip; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1168,
+      "url": "https://github.com/balungpisah/elzoo/issues/1168",
+      "issue_body_sha256": "e2adfc47b0c208b0af6067850b4234d89e7bd2a094c72b9af8365e1a10c02259"
+    },
+    {
+      "id": "ELZ-490",
+      "title": "ELZ-490 \u2014 delivery/dead-letter-store: an index for purge/3 and its migration step",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-490-dead-letter-store-purge-index.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "delivery/dead-letter-store",
+          "role": "A resolved-rows index for purge/3 and its concurrent migration step (closes #1123)."
+        }
+      ],
+      "acceptance": "Existing purge cases pass; EXPLAIN shows index scan reading at most limit rows; byte order kept; upgrade through Ecto.Migrator; negative control, Piece gate, independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1169,
+      "url": "https://github.com/balungpisah/elzoo/issues/1169",
+      "issue_body_sha256": "394b72b87d6631800a7f4473375b1ad67f3c1fe037c843253bd669cdae56c156"
+    },
+    {
+      "id": "ELZ-491",
+      "title": "ELZ-491 \u2014 state/artifact: record the staging version before its upload, and sweep unrecorded objects",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-491-artifact-record-before-upload.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "stage/4 appends the staging record before any upload, and sweep_unrecorded/4 removes objects that earlier revisions left with no record (closes #1133, breaking)."
+        }
+      ],
+      "acceptance": "Every key under an artifact prefix is named by a record after every case; stage and put races leave no unrecorded object; rejected or indeterminate appends upload nothing; refused upload aborts its record; old committed records still work; sweep_unrecorded paging, scope and concurrent-stage cases; Memory and PostgreSQL with S3; negative controls, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1170,
+      "url": "https://github.com/balungpisah/elzoo/issues/1170",
+      "issue_body_sha256": "f61d59d1c3263697d0206ab404ac92abdd7cd7990ec6c4421905e8359b645546"
+    },
+    {
+      "id": "ELZ-492",
+      "title": "ELZ-492 \u2014 integration/ai-text-google: G3 accepts either refusal of an in-place reference cycle",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-416"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-492-ai-text-google-cycle-refusal-test.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-text-google",
+          "role": "G3 test accepts either refusal of an in-place $ref cycle so it holds before and after ELZ-472; provider cycle check kept covered by a property-cycle case (#1113 prerequisite)."
+        }
+      ],
+      "acceptance": "G3 passes on main (unsupported_feature) and with ELZ-472's Schema applied locally (invalid_request); the new property-cycle case stays unsupported_feature in both; Piece gate, light independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1172,
+      "url": "https://github.com/balungpisah/elzoo/issues/1172",
+      "issue_body_sha256": "c3fed8846d95a62b5104b66fa1986247b91cb4196b6a09a382f0f136e9bec7ef"
+    },
+    {
+      "id": "ELZ-493",
+      "title": "ELZ-493 \u2014 workflow/tool-registry: check untrusted MCP descriptor schemas with the bounded checker",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-493-tool-registry-untrusted-schema.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/tool-registry",
+          "role": "Untrusted MCP descriptor schemas built and checked with the bounded checker of core/payload-schema (#1113 part)."
+        }
+      ],
+      "acceptance": "Cyclic descriptor schemas give invalid_descriptor under a deadline; recursive property schemas accepted; fan-out check returns budget_exceeded within bound; dependent workflow Piece tests pass; negative control, Piece gate, full independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1173,
+      "url": "https://github.com/balungpisah/elzoo/issues/1173",
+      "issue_body_sha256": "28d4eda6ba18ee3f67bd47f8a6be952e67d771af55d0f449f281c909219d1aff"
+    },
+    {
+      "id": "ELZ-494",
+      "title": "ELZ-494 \u2014 assembly/run-engine: a cleanup descriptor read while its resource is closed is consumed, not a halt",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-482"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-494-run-engine-closed-cleanup.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/run-engine",
+          "role": "A cleanup descriptor read while its resource is already closed is consumed instead of halting the Run (prerequisite of ELZ-484, #1116)."
+        }
+      ],
+      "acceptance": "closed_cleanup_is_consumed (no halt, no dispatch, cursor passes, nothing consumed twice on restart) and closing_cleanup_unchanged; existing tests pass; negative control, Piece gate, independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1174,
+      "url": "https://github.com/balungpisah/elzoo/issues/1174",
+      "issue_body_sha256": "f0ab8d7e4e98f07a2034bbcde4d132833184afc2df285522372d04c26955d887"
     }
   ],
   "entries": [

@@ -1,0 +1,176 @@
+# ELZ-473 — integration/ai-text: bound each provider call by a total deadline
+
+- Dependencies: ELZ-472
+
+## Outcome and scope
+
+Reporting issue: #1114 (interface part for text). The implementation PR must
+include `Closes #<this task's issue>` and `Refs #1114`. `#1114` is closed by
+the coordinator when the last of its nine tasks merges:
+ELZ-473, ELZ-478,
+ELZ-480, ELZ-474,
+ELZ-475, ELZ-476,
+ELZ-477, ELZ-479,
+ELZ-481.
+
+On `main`, `Elzoo.AiText.Adapter.exchange/4`
+(`pieces/integration/ai-text/lib/elzoo/ai_text/adapter.ex`) calls
+`provider.call(wire, %{credential: secret, receive_timeout_ms:
+c.receive_timeout_ms})` directly in the effect-intent send task, with no other
+time bound. Every provider passes `receive_timeout_ms` to Req as
+`receive_timeout`. Req 0.7.5, Finch and Mint apply it to each wait for socket
+data, not to the whole response. A server that sends one body byte before each
+wait ends keeps the call, its connection and the send task alive with no limit
+(#1114 measured 8,098 ms for `receive_timeout_ms` 1,000).
+`delivery/effect-intent` runs the send in `Task.Supervisor.async_nolink` with no
+timer, and its README assigns the bound to the Adapter or the host. The host
+cannot reach the send task.
+
+Design. A separate total bound, as `delivery/provider-stream` has
+(`total_timeout_ms` beside the inactivity bound `receive_timeout_ms`).
+`receive_timeout_ms` is not redefined as a total bound. A host-written provider
+can stream through `call/2`: `assembly/run-host` injects an `on_stream` emitter into `provider_config`. Such a call can run much
+longer than any inactivity bound. With a single knob, a host would have to
+loosen the inactivity bound to allow a long stream.
+
+Under the existing Piece ID `integration/ai-text`:
+
+- `Elzoo.AiText.configure/1` takes an optional `total_timeout_ms`: an integer in
+  1..3,600,000, default 600,000. Any other value is `{:error,
+  :configuration}`. The option has no ordering rule against
+  `receive_timeout_ms`: whichever bound ends first ends the call.
+  `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
+  `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
+  with `struct!/2` and does not name the field, and it must keep compiling.
+- `exchange/4` runs `provider.call/2` in a process linked to the send task
+  (`Task.async/1`). It waits with `Task.yield(task, c.total_timeout_ms) ||
+  Task.shutdown(task, :brutal_kill)`, as
+  `integration/webhook-out`'s adapter does. Inside that process the call is
+  wrapped so that it never exits abnormally: a raise, throw or exit there
+  becomes the existing `adapter_error`. An overrun (`nil` from `Task.shutdown/2` after the yield ran out) is the existing tag `:timeout`. An `{:exit, _}` before the bound (for example a process linked to the call crashed) is not an overrun: it is the existing `adapter_error`. That tag is Contract outcome
+  `{:unknown, :timeout}`, delivery result `timed_out / unknown / unclassified`
+  in `Elzoo.AiText.Outcome`. No new tag or Cure change is needed. `decode/2`
+  and the interface's checks run after the call returns, in the send task, as
+  today. The call options passed to the provider stay
+  `%{credential, receive_timeout_ms}`.
+- `Elzoo.AiText.Provider` docs: `call/2` runs in a process that the interface
+  kills at `total_timeout_ms`. It must do its whole exchange in that process,
+  or in processes linked to it, so that the kill stops the exchange and frees
+  its connection. `call_opts.receive_timeout_ms` is the inactivity bound of one
+  wait.
+- Conformance kit (`Elzoo.AiText.Conformance`), apart from `scenarios/0`:
+  - `deadline_scenarios/0` returns `[%{id: :stall_past_total, stub: :stall,
+    extra: %{}}]`. It is a separate list because provider tests iterate
+    `scenarios/0` and `integration/ai-text-anthropic` asserts its length is 15.
+  - `deadline_options/0` returns `[receive_timeout_ms: 1_000,
+    total_timeout_ms: 2_000]`, to merge into the provider test's
+    `configure/1` options.
+  - `drip_interval_ms/0` returns 250.
+  - `check_deadline(id, delivery, requests, %{elapsed_ms: e, exchange_stopped:
+    stopped})` returns `:ok` or `{:error, id, reason}`. It requires all of:
+    `requests == 1`; outcome `{:unknown, :timeout}`; `e` ≤ 3,000 (total plus a
+    1,000 ms margin); `stopped == true`.
+  - Stub meaning `:stall`: the stub records the request, then keeps the
+    response open past 10 × `total_timeout_ms`. A function plug does this by
+    sleeping in steps of `drip_interval_ms`. A loopback socket does it by
+    sending a 200 head and then one chunked body byte every
+    `drip_interval_ms`.
+  - `exchange_stopped` is what the provider's test observed by the time the
+    sink delivery arrived. For a plug: the process that ran the plug is dead.
+    For a socket: the client closed the connection.
+  - `scenario/1` and `request/2` also resolve the ids of `deadline_scenarios/0` (provider tests build the request with `Conformance.request(s.id, model)`); `scenarios/0` and `ids/0` stay unchanged.
+  - The kit keeps no stub server and no process. Add the scenario and its
+    meaning to the moduledoc.
+- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
+  in a linked process bounded by `total_timeout_ms`. Add to Invariants: "Each
+  provider call ends within `total_timeout_ms`; an overrun is
+  `unknown{timeout}` and its process is killed". Add the kit's deadline
+  scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
+  artifact resolution, `translate/2`, `decode/2` and the interface's checks run
+  outside it, so a send task can last longer than `total_timeout_ms` by up to 2,000 ms (the build and check limits of ELZ-470's checker) per tool proposal and per structured output, plus the time of the credential and artifact Needs. Update the grounding.
+- `## Changes` entry (the section is created by ELZ-472). This
+  is a **breaking** change. What breaks:
+  1. A provider call that runs longer than `total_timeout_ms` (600,000 by
+     default) in total now ends `{:unknown, :timeout}`, with delivery result
+     `timed_out / unknown / unclassified`. Before, it ran on while each wait
+     for data stayed shorter than `receive_timeout_ms`.
+  2. `call/2` now runs in a process linked to the send task, not in the send
+     task itself.
+
+  How to move:
+  1. A host whose calls legitimately run longer than 600,000 ms (for example a
+     provider that streams through `on_stream`) sets `total_timeout_ms`, up to
+     3,600,000.
+  2. A host-written provider that does its HTTP exchange in a process it
+     starts without a link, or that depends on `self()` being the send task,
+     moves that work into the calling process.
+  3. Recopy each provider Piece at its revision from this set of tasks.
+- `piece.json`:
+  - `contract`: add "each provider call bounded in total by `total_timeout_ms`
+    (interface-enforced; overrun unknown{timeout})".
+  - `config` contract: name the total timeout.
+  - `limits` and `grounding`: update to match.
+  - `files`: add any new test file.
+  - Index files: `docs/plans/release-plan.json` `manifest_sha256`, and `note`
+    equal to `contract`, plus the generated views.
+
+Paths:
+
+- `pieces/integration/ai-text/**`.
+- Its `entries` row in `docs/plans/release-plan.json` (keep the primary `job`).
+- The generated index files: `LEDGER.md`, `docs/plans/views.md`,
+  `docs/plans/dependencies.mmd`.
+
+New external dependencies: none.
+
+The files that overlap with ELZ-472 (#1113) are `README.md`,
+`piece.json`, the release-plan row and the generated files. That task edits
+`lib/elzoo/ai_text/schema.ex` and its tests. This task edits
+`lib/elzoo/ai_text.ex`, `config.ex`, `adapter.ex`, `provider.ex` and
+`conformance.ex`, and adds `test/elzoo/ai_text_deadline_test.exs`. Neither task
+edits the other's lib files. The dependency exists only to serialize the shared
+manifest, README and index row. If the coordinator wants this task first, swap
+the dependency; nothing else changes.
+
+## Acceptance
+
+- Stall. With `deadline_options/0` and a scripted provider whose `call/2`
+  blocks (no answer for 20 s), one dispatch delivers `{:unknown, :timeout}` to
+  the sink within 3,000 ms of `EffectIntent.advance(owner, :dispatch)`. The
+  send result is the `timeout` failure, `{:error, :timeout, :ai_text}`, which
+  the Binding maps to `timed_out / unknown / unclassified`. The process that ran
+  `call/2` (it reports `self()` to the test) is dead when the delivery arrives.
+  `Elzoo.AiText.Conformance.check_deadline/4` returns `:ok` for this run.
+- Drip without trip. A scripted `call/2` sends the test a tick every 250 ms
+  (below `receive_timeout_ms` 1,000) and never returns. The outcome is
+  `{:unknown, :timeout}` at 2,000 ms plus at most the 1,000 ms margin, and no
+  tick arrives after the delivery. This shows the total bound, not the
+  inactivity bound, ends it.
+- Under the bound. A `call/2` that answers after 1,500 ms with
+  `total_timeout_ms` 2,000 completes, with the same completed envelope and sink
+  outcome as an immediate answer.
+- Failures inside the call. A `call/2` that raises, throws or exits is
+  `{:unknown, :adapter_error}` as before. The send task returns normally (no
+  linked crash). Under `ExUnit.CaptureLog`, neither this case nor the overrun
+  logs the credential value.
+- Configuration edges. `total_timeout_ms` 0, 3,600,001, `1.0` and `:infinity`
+  are `{:error, :configuration}`. 1 and 3,600,000 are accepted. When the option
+  is absent, the Config holds 600,000. `receive_timeout_ms` 600,000 with
+  `total_timeout_ms` 1,000 is accepted.
+- One send. In every case above, the provider's `call/2` runs exactly once per
+  dispatch.
+- No regression:
+  - The existing `pieces/integration/ai-text/test` pass unchanged.
+  - The tests of every ready Piece that depends on `integration/ai-text` pass unchanged (on `main`: `ai-batch`, `ai-token-count`, the four `ai-text-*` providers, `assembly/run-host`, whose stream tests observe the provider process through `self()`, `delivery/provider-stream`, `delivery/model-routing`, `workflow/agent-loop`, `workflow/prompt-assembly` and `workflow/tool-registry`).
+  - `mix check --piece` selects these tests.
+- Negative control (record it, then revert it): restore the direct
+  `provider.call/2` in `exchange/4`. The stall case then fails: no delivery
+  within 3,000 ms.
+- Run `mix test pieces/integration/ai-text/test`, `mix check --piece
+  "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
+  command and its exit code.
+- Before the merge queue, require all of:
+  - a green exact-head hosted `check-piece`;
+  - the independent review of `AGENTS.md` section 6 at full depth
+    (concurrency, unknown outcomes, an external-effect boundary);
+  - the automated review pass, or its authorized replacement.
