@@ -15837,12 +15837,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay and conservative Store confirmation boundary, owning Writer shell and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query and an explicit checkpoint hook, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "b921b12d44998f9fbc6e510e0796a6ae2ac022de0c88a3f6a452d6a299e548f0"
+      "manifest_sha256": "67f70bf080aec5cca8a38719280d1a2052dce77998256ff98fb08dc5023bf867"
     },
     {
       "id": "state/lease",
@@ -16244,7 +16244,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/recipe-package/piece.json",
-      "manifest_sha256": "bf298b47ec8f7f8ebcda14d76e9c21bb5ea82d3fed5ed2e811807ccab1bf1453"
+      "manifest_sha256": "a82fb7dd6e231aa1162bd05da6237bec46dd2be4ec7a5bc97ce4d508c7905c93"
     },
     {
       "id": "domain/recipe-config",
