@@ -1565,6 +1565,48 @@ defmodule Elzoo.MemoryRecordTest do
     {current, _} = check.(6 + 1000)
     assert Enum.max(Enum.map(current, & &1.read)) > 6
 
+    # The base revision's statement on the same data reads every row of the scope.
+    {:ok, [[base]]} =
+      TI.transact(AppRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         SQL.query!(
+           AppRepo,
+           """
+           EXPLAIN (ANALYZE, FORMAT JSON)
+           SELECT r.memory_id FROM "#{p}".#{@rec} r
+           WHERE r.tenant = $1
+             AND (r.scope_kind, r.scope_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))
+             AND r.kind = ANY($4::text[])
+             AND (r.expires_at_ms IS NULL OR r.expires_at_ms > $5)
+             AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@rec} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+             AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@tomb} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+           ORDER BY r.written_at_ms DESC, r.memory_id COLLATE "C"
+           LIMIT $6
+           """,
+           ["T1", ["subject", "subject"], ["s1", "s2"], ["fact"], 5000, 6],
+           log: false
+         ).rows}
+      end)
+
+    base = if is_binary(base), do: Jason.decode!(base), else: base
+
+    base_read =
+      base
+      |> hd()
+      |> Map.fetch!("Plan")
+      |> plan_nodes()
+      |> Enum.filter(&(&1.table == @rec))
+      |> Enum.map(& &1.read)
+      |> Enum.sum()
+
+    new_read = current |> Enum.map(& &1.read) |> Enum.sum()
+    assert base_read > 3_000
+
+    IO.puts(
+      "ELZ-486 recall of 2 scopes, max_records 5: base statement reads #{base_read} record rows; " <>
+        "this revision reads #{new_read} current rows before the purge"
+    )
+
     drain = fn drain, acc ->
       {:ok, %{forgotten: ids, more: more}} = purge(m, "T1", 5000, 256)
       if more, do: drain.(drain, acc ++ ids), else: acc ++ ids
