@@ -74,6 +74,9 @@ step is not a precondition of serving this revision. The step reads the catalog 
 
 - **Upgrade.** The consumer's history is its earlier install migration (already run) and then
   this step, which builds the index.
+- **Separate migrations.** Keep the install migration and this step in two migrations: in
+  one migration the step reads the catalog before `install/1`'s queued DDL has run, and the
+  concurrent build cannot run inside the install migration's transaction.
 - **Fresh database.** The same history replayed on an empty database runs the install
   migration with this revision's `install/1`, which already creates the index; the step then
   finds it valid and does nothing. A new consumer needs only the install migration.
