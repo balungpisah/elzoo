@@ -568,7 +568,7 @@ defmodule Elzoo.ObjectStoreGcsTest do
     refute_received {:stub_connection, ^ref}
   end
 
-  test "G15 stub harness: the request head arrives before any reply; an exhausted sequence closes" do
+  test "G15 stub harness: the request head arrives while a :silent call waits; an exhausted sequence closes" do
     # A :silent stub never replies: the head is received while the client call still waits.
     {port, ref} = H.stub(:silent)
     c = H.stub_config(port, dialect: :gcs, region: "auto")
