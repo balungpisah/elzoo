@@ -173,9 +173,13 @@ owner then stays read-only.
   once; a transaction carrying changes of two streams returns only the asked stream's changes;
   after growing `changes` to 20,000 copied transactions, `EXPLAIN ANALYZE` of the stream statement
   that `read/3` sent reads `changes` through `elzoo_audit_changes_stream` with no sequential scan;
-  `add_stream_index/1` rebuilds the index of `up/1` concurrently, a repeat fails, a cancelled
-  build leaves an invalid index that `verify/3` reports, and the drop-and-rerun recovery
-  restores it; down then up keeps the index.
+  `add_stream_index/1` builds the index of `up/1` concurrently, a repeat on the valid index is a
+  no-op, and `up/1` then the step on a fresh schema keeps the one index; an index of that name
+  on another table, with other columns, in another order or with a predicate makes the step
+  raise and `verify/3` report it; the check accepts the valid index with
+  `quote_all_identifiers` on (session and `SET LOCAL`) and leaves the caller's setting as it
+  was, inside an explicit transaction too; a cancelled build leaves an invalid index that
+  `verify/3` reports, and the drop-and-rerun recovery restores it; down then up keeps the index.
 
 - telemetry: **not_applicable** — audit rows are durable accountability records, not observations; no events are emitted.
 - config: **supported** — `carbonite_prefix` and `excluded_columns` at migration time; attribution per binding; retention rule per call; no hot reconfiguration.
