@@ -14979,7 +14979,7 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/delivery/aggregation/piece.json",
-      "manifest_sha256": "ea622ec03fe96d10e73361b1e6a02061f7873be8b139c33e4670c8e09468d619"
+      "manifest_sha256": "dbad524cd3f893bebf11dcf576c1782c43985ba10e8493b41cd57c4f9a7649cc"
     },
     {
       "id": "delivery/backpressure",
