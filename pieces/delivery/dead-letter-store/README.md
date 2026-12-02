@@ -70,11 +70,18 @@ end
 
 It runs `CREATE INDEX CONCURRENTLY`, so `put/3`, `resolve/3` and `purge/3` keep working during
 the build. The Piece works without the index (only `purge/3` reads the whole table), so the
-step is not a precondition of serving this revision. A failed concurrent build leaves an
-invalid index of that name, and a repeat then fails because it exists (there is no
-`IF NOT EXISTS`). Check with `SELECT indisvalid FROM pg_index WHERE indexrelid =
-'"<prefix>".elzoo_dead_letters_resolved'::regclass`; when it is `false`, run
-`DROP INDEX CONCURRENTLY "<prefix>".elzoo_dead_letters_resolved` and the step again.
+step is not a precondition of serving this revision. The step reads the catalog first:
+
+- **Upgrade.** The consumer's history is its earlier install migration (already run) and then
+  this step, which builds the index.
+- **Fresh database.** The same history replayed on an empty database runs the install
+  migration with this revision's `install/1`, which already creates the index; the step then
+  finds it valid and does nothing. A new consumer needs only the install migration.
+- **Failed build.** A failed concurrent build leaves an invalid index of that name; the step
+  then raises `RuntimeError` ("elzoo_dead_letters_resolved is invalid ...") instead of skipping
+  it. Check with `SELECT indisvalid FROM pg_index WHERE indexrelid =
+  '"<prefix>".elzoo_dead_letters_resolved'::regclass`; when it is `false`, run
+  `DROP INDEX CONCURRENTLY "<prefix>".elzoo_dead_letters_resolved` and the step again.
 
 Minimum grants for the application role, which must not own the table or bypass row
 security:
@@ -177,7 +184,8 @@ read-committed re-reads are PostgreSQL's.
   sorting the whole table on every call (issue #1123); its statement deletes the selected rows
   by row address (`ctid`), so the delete itself reads no other row. Not breaking: no call, result or
   stored field changes. For a table installed earlier, run
-  `Migration.add_resolved_index/1` once as described under Migration.
+  `Migration.add_resolved_index/1` once as described under Migration; on a fresh database
+  that replays the install migration it is a no-op.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19. A host on an older server upgrades to

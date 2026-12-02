@@ -13,11 +13,12 @@ defmodule Elzoo.DeadLetterStore.Migration do
   with `CREATE INDEX CONCURRENTLY`; call it from a consumer migration that sets
   `@disable_ddl_transaction true` and `@disable_migration_lock true`.
   """
-  import Ecto.Migration, only: [execute: 1]
+  import Ecto.Migration, only: [execute: 1, repo: 0]
   alias Elzoo.TenantIsolation
 
   @message "invalid dead letter store prefix or options"
   @table "elzoo_dead_letters"
+  @invalid_index "elzoo_dead_letters_resolved is invalid (a failed concurrent build): drop it concurrently and run add_resolved_index/1 again"
 
   @doc "Install the readers, the table, its indexes and the tenant floor in schema `prefix`."
   def install(prefix) do
@@ -64,13 +65,31 @@ defmodule Elzoo.DeadLetterStore.Migration do
 
   @doc """
   Add the purge index of `install/1` to a table installed by an earlier revision, with
-  `CREATE INDEX CONCURRENTLY` (no `IF NOT EXISTS`: an index left invalid by a failed build is
-  reported, not skipped). Run it as the table owner from a consumer migration with
+  `CREATE INDEX CONCURRENTLY`. Run it as the table owner from a consumer migration with
   `@disable_ddl_transaction true` and `@disable_migration_lock true`.
+
+  It reads the catalog first: a valid index of that name already in `prefix` (the table was
+  installed by this revision's `install/1`, as on a fresh database that replays the consumer's
+  migrations) makes it a no-op; an invalid one, left by a failed concurrent build, raises
+  `RuntimeError` with a fixed message instead of being skipped (drop it concurrently and run
+  the step again).
   """
   def add_resolved_index(prefix) do
     p = prefix!(prefix)
-    execute(resolved_index(p, " CONCURRENTLY"))
+
+    case repo().query!(
+           """
+           SELECT i.indisvalid FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'
+           """,
+           [prefix],
+           log: false
+         ).rows do
+      [[true]] -> :ok
+      [[false]] -> raise @invalid_index
+      [] -> execute(resolved_index(p, " CONCURRENTLY"))
+    end
   end
 
   defp resolved_index(p, mode),

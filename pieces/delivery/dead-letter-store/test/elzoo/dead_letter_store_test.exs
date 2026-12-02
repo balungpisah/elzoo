@@ -1012,10 +1012,75 @@ defmodule Elzoo.DeadLetterStoreTest do
       # The plan case holds on the rebuilt index.
       plan_case!(p, s)
 
-      # A second build fails: the index exists (no IF NOT EXISTS).
-      assert_raise Postgrex.Error, ~r/already exists/, fn ->
-        Ecto.Migrator.up(OwnerRepo, 3, TestResolvedIndex, prefix: p, log: false)
-      end
+      # A repeat on the valid index is a no-op.
+      :ok = Ecto.Migrator.up(OwnerRepo, 3, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
     end
+
+    test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do
+      # The consumer's migration history after an upgrade, replayed on an empty schema: the
+      # install migration (which now creates the index), then the step.
+      p = Harness.install!(role)
+      [[def, true]] = index_row(p)
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :ok = Ecto.Migrator.up(OwnerRepo, 2, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+    end
+
+    test "an index left invalid by a failed build is refused, then rebuilt after the drop",
+         %{store: s, prefix: p} do
+      [[def, true]] = index_row(p)
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      {:ok, :applied} = put(s, "T1", "src", record("x"), nil, 0)
+
+      # A writer's open transaction holds ROW EXCLUSIVE on the table; the concurrent build
+      # commits its catalog entry, waits for that writer, and its statement_timeout ends it.
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          OwnerRepo.transaction(fn ->
+            q!(OwnerRepo, ~s(LOCK TABLE "#{p}".elzoo_dead_letters IN ROW EXCLUSIVE MODE))
+            send(parent, :held)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :held, 5_000
+      :persistent_term.put({TestMigration, :prefix}, p)
+
+      try do
+        assert_raise Postgrex.Error, ~r/statement timeout/, fn ->
+          Ecto.Migrator.up(Elzoo.DeadLetterStore.TimeoutRepo, 4, TestResolvedIndex,
+            prefix: p,
+            log: false
+          )
+        end
+      after
+        send(holder.pid, :release)
+        Task.await(holder)
+      end
+
+      assert [[_, false]] = index_row(p)
+
+      assert_raise RuntimeError, ~r/is invalid/, fn ->
+        Ecto.Migrator.up(OwnerRepo, 5, TestResolvedIndex, prefix: p, log: false)
+      end
+
+      q!(OwnerRepo, ~s(DROP INDEX CONCURRENTLY "#{p}".elzoo_dead_letters_resolved))
+      :ok = Ecto.Migrator.up(OwnerRepo, 6, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+    end
+
+    defp index_row(p),
+      do:
+        q!(
+          OwnerRepo,
+          "SELECT pg_get_indexdef(c.oid), i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'",
+          [p]
+        )
   end
 end

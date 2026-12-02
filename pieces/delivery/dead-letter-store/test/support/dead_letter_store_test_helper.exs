@@ -19,6 +19,12 @@ defmodule Elzoo.DeadLetterStore.IsoRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The owner with a 2 s statement_timeout on every connection (ELZ-490: a concurrent build that
+# waits for a writer is cancelled).
+defmodule Elzoo.DeadLetterStore.TimeoutRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # Never started: every call on it fails.
 defmodule Elzoo.DeadLetterStore.DownRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
@@ -50,7 +56,7 @@ defmodule Elzoo.DeadLetterStore.Harness do
   @moduledoc false
   import ExUnit.Assertions
   alias Ecto.Adapters.SQL
-  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, RaceRepo, TestMigration}
+  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, RaceRepo, TestMigration, TimeoutRepo}
 
   @doc """
   Fail-closed target guard before any schema or data effect: ELZOO_TEST_DATABASE_URL must name a
@@ -92,6 +98,7 @@ defmodule Elzoo.DeadLetterStore.Harness do
 
     for {repo, opts} <- [
           {OwnerRepo, []},
+          {TimeoutRepo, [parameters: [statement_timeout: "2000"]]},
           {AppRepo, app.([]) ++ [telemetry_prefix: [:elzoo_dls_app]]},
           {RaceRepo, app.([]) ++ [parameters: [application_name: race]]},
           {IsoRepo,
