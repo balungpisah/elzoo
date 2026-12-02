@@ -114,6 +114,8 @@ defmodule Elzoo.RunHostStartTest do
       assert [r1: {:error, :start_timeout}] = Task.await(wake, 10_000)
       refute Process.alive?(callback)
       eventually(fn -> run(host, :r1) == nil end)
+      # Nothing was claimed: the key that r1's spec would name stays free.
+      assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/r1")
 
       # The slot is free: another Run starts (max_runs 1).
       spec = spec("r2", stub([]))
@@ -146,6 +148,93 @@ defmodule Elzoo.RunHostStartTest do
         assert {:ok, %{status: :free}} = Lease.status(env.lease, "run/" <> spec.unit)
         assert {:held, _} = Lease.claim(env.lease, "run/" <> spec.unit, "other-node", 60_000)
         GenServer.stop(host)
+      end
+    end
+
+    test "a start lost before its deadline keeps the lost-start rules: lease_lost, nothing released, and the later deadline does nothing" do
+      env = memory()
+      {host, spec, mode} = proof_host(env, start_timeout_ms: 2_500, lease_ttl_ms: 400)
+      Agent.update(mode, fn _ -> :hang end)
+
+      wake = Task.async(fn -> RunHost.wake(host, [:held]) end)
+      assert_receive {:proof_held, _proof_pid}, 5_000
+      eventually(fn -> match?(%{lease: %{generation: g}} when g != nil, run(host, :held)) end)
+
+      # The lease clock cannot be read: no renewal or reading confirms the lease, and the Run
+      # is fenced at its deadline (lost :expired), long before its start deadline.
+      :ok = Lease.Clock.fail(env.clock, true)
+      assert [held: {:error, :lease_lost}] = Task.await(wake, 10_000)
+      eventually(fn -> run(host, :held) == nil end)
+
+      # Past the start deadline, the lost start's lease is still this owner's: nothing
+      # released it.
+      Process.sleep(2_600)
+      :ok = Lease.Clock.fail(env.clock, false)
+
+      assert {:ok, %{status: :active, holder: %{owner: "node-a"}}} =
+               Lease.status(env.lease, "run/" <> spec.unit)
+    end
+
+    test "a claim that commits after a reap of its start stays this owner's with no renewal, until its TTL; this node re-claims it at once" do
+      test = self()
+      {:ok, cell} = Agent.start_link(fn -> MapSet.new() end)
+
+      # The first claim of each listed key waits in the lease backend for the test's word.
+      hook = fn
+        :after_clock, %{key: "run/late-" <> _ = key} ->
+          if Agent.get_and_update(cell, &{not MapSet.member?(&1, key), MapSet.put(&1, key)}) do
+            send(test, {:claiming, key, self()})
+            receive do: (:go -> :ok)
+          end
+
+        _, _ ->
+          :ok
+      end
+
+      env = memory(lease: [test_hook: hook])
+      {host, _} = host(env, lease_ttl_ms: 400)
+
+      for {name, ref} <- [{"late-a", :late_a}, {"late-b", :late_b}] do
+        spec = spec(name, stub([]))
+        key = "run/" <> name
+        start = Task.async(fn -> RunHost.start_run(host, ref, spec) end)
+        assert_receive {:claiming, ^key, backend}, 5_000
+        assert %{phase: :starting, held: nil} = run(host, ref)
+
+        # The reap ends the start while its claim is in flight: the slot is freed, nothing
+        # is released (the host never saw the claim).
+        assert :ok = RunHost.reap(host, ref)
+        assert {:error, :reaped} = Task.await(start, 10_000)
+        assert run(host, ref) == nil
+
+        # The claim commits after the reap: the key is this owner's, and nothing renews it.
+        send(backend, :go)
+
+        eventually(fn ->
+          match?(
+            {:ok, %{status: :active, holder: %{owner: "node-a"}}},
+            Lease.status(env.lease, key)
+          )
+        end)
+
+        {:ok, %{revision: revision}} = Lease.status(env.lease, key)
+        Process.sleep(1_000)
+        assert {:ok, %{revision: ^revision, status: :active}} = Lease.status(env.lease, key)
+        assert {:lease_refused, %{reason: :active}} = Lease.claim(env.lease, key, "node-b", 60_000)
+
+        case ref do
+          # Another node takes the key once its TTL passed on the lease clock.
+          :late_a ->
+            :ok = Lease.Clock.advance(env.clock, 401_000)
+            assert {:held, _} = Lease.claim(env.lease, key, "node-b", 60_000)
+
+          # This node's own next start re-claims it at once and releases it at its reap.
+          :late_b ->
+            assert :ok = RunHost.start_run(host, ref, spec)
+            assert :ok = RunHost.reap(host, ref)
+            assert {:ok, %{status: :free}} = Lease.status(env.lease, key)
+            assert {:held, _} = Lease.claim(env.lease, key, "node-b", 60_000)
+        end
       end
     end
 

@@ -1115,11 +1115,17 @@ Cure outcome table and the engine's results.
 
 - A start is bounded by `start_timeout_ms` (ELZ-483): a start that legitimately takes
   longer (a slow `spec` or `fencing_proof`, an engine that replays a long journal) fails
-  `{:error, :start_timeout}`; such a host sets a larger value. A start that times out
-  while its lease claim has not returned releases nothing that it did not see claimed: a
-  claim that committed with no reply stays in the Store, this owner's, until it expires
-  by its `until`, as for a start that the host loses. A start or wake waiting behind a
-  teardown or a release (deferred) has no deadline until it starts.
+  `{:error, :start_timeout}`; such a host sets a larger value. A start deadline or a reap
+  that ends a start while its lease claim is in flight (no `{:held, ...}` has reached the
+  host) releases nothing, since the host never saw the claim. A claim that commits after
+  that stays in the Store, this owner's, with no renewal: the ended start has no
+  reservation, Run owner or worker left, and the host renews only the lease of a
+  reservation it holds. It expires by its own `until`, `lease_ttl_ms` after its commit
+  on the lease clock; until then another owner's claim is refused (`:active`), while this
+  node's own next start or wake of the Run re-claims it at once (the active holder's
+  re-claim that `state/lease` admits) and holds and releases it as usual.
+  A start or wake waiting behind a teardown or a release (deferred) has no deadline until
+  it starts.
 - The host fences processes of its own Runs only (by their group leader; a process that
   changes its own group leader escapes it), and no Store write: every predecessor check
   rests on the caller's `fencing_proof`, which this Piece cannot check. Two hosts in one
