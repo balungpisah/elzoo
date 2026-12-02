@@ -192,10 +192,15 @@ bounded by the work it does, not by how busy the node is:
 - **Wall clock, as a backstop only:** `backstop_ms` (default **30,000 ms**,
   1,000..600,000) for a worker that is starved or blocked without doing work.
   The worker arms its own `:timer.kill_after/2` for the same backstop.
-- **Caller death:** a small guard process, started and monitored by the
-  caller, monitors the caller and the worker and kills the worker as soon as
-  the caller dies; it ends with the worker, and the caller returns only after
-  both the worker and the guard are gone.
+- **Lifecycle:** the caller first starts a guard process (unlinked,
+  monitored). The guard monitors the caller and only then starts the worker,
+  linked to itself, so no worker ever runs without a guard. The worker
+  delivers its answer as its exit reason, so the guard can forward it only
+  after the worker has ended. If the caller dies at any point, the guard kills
+  the worker and ends. The caller returns only after the guard's DOWN, so when
+  `build/2` or `check/3` returns, the worker and the guard have both ended, on
+  every path (answer, work bound seen by the caller or by the worker itself,
+  backstop, heap, crash), and no message or monitor is left.
 
 The caller receives only the result, flushes the monitor and leaves no process
 or message behind. A worker killed by any of these bounds is

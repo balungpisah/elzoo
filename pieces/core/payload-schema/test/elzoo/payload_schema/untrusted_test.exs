@@ -16,23 +16,20 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
-  # The caller of `Untrusted.run/2` monitors two processes: the worker, which
-  # monitors nothing, and the guard, which monitors the caller and the worker.
-  defp worker_of(caller) do
+  # The caller of `Untrusted.run/2` monitors one process, the guard; the guard
+  # is linked to one process, the worker.
+  defp guard_and_worker(caller) do
     Enum.find_value(1..400, fn _ ->
-      with {:monitors, [_, _] = monitors} <- Process.info(caller, :monitors),
-           [worker] <-
-             for(
-               {:process, pid} <- monitors,
-               Process.info(pid, :monitors) == {:monitors, []},
-               do: pid
-             ) do
-        worker
+      with {:monitors, [{:process, guard}]} <- Process.info(caller, :monitors),
+           {:links, [worker]} <- Process.info(guard, :links) do
+        {guard, worker}
       else
         _ -> Process.sleep(1) && nil
       end
     end)
   end
+
+  defp worker_of(caller), do: caller |> guard_and_worker() |> elem(1)
 
   defp build(schema), do: within(3_000, fn -> Untrusted.build(schema) end) |> elem(0)
 
@@ -622,7 +619,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         # Stopped by reductions long before the wall-clock backstop, and no
         # process the check started is left.
         {micros, result} =
-          :timer.tc(fn -> nothing_left(fn -> Untrusted.check(checked, %{}) end) end)
+          :timer.tc(fn -> traced(fn -> Untrusted.check(checked, %{}) end) end)
 
         assert result == {:error, :budget_exceeded}
         assert div(micros, 1_000) < backstop / 3
@@ -655,11 +652,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
     caller = spawn(fn -> Untrusted.check(checked, %{}) end)
 
-    worker = worker_of(caller)
-
-    assert is_pid(worker)
-    {:monitors, monitors} = Process.info(caller, :monitors)
-    [guard] = for {:process, pid} <- monitors, pid != worker, do: pid
+    {guard, worker} = guard_and_worker(caller)
     worker_ref = Process.monitor(worker)
     guard_ref = Process.monitor(guard)
     Process.sleep(200)
@@ -670,75 +663,167 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 1_000
   end
 
-  # Runs `fun` and asserts that every process the calling process spawned
-  # during it has ended when it returns. The spawns are traced (`:procs`) to a
-  # collector process, so other processes of the node starting or ending do
-  # not count.
-  defp nothing_left(fun) do
+  # Runs `fun` (which calls `Untrusted.run/2` and friends in this process)
+  # with this process traced (`:procs`, `:send`, `:receive`, `:set_on_spawn`,
+  # so the guard and the worker are traced too) to a collector, and asserts the
+  # lifecycle deterministically, from what happened rather than from timing:
+  # this process ends with the monitors and messages it started with; every
+  # process spawned during the call has ended; and a guard that forwarded an
+  # answer received it as its worker's exit reason, so after the worker ended.
+  defp traced(fun) do
     test = self()
 
     collector =
       spawn(fn ->
         collect = fn collect, acc ->
           receive do
-            {:trace, ^test, :spawn, pid, _} -> collect.(collect, [pid | acc])
-            {:report, to} -> send(to, {:spawned, acc})
-            _ -> collect.(collect, acc)
+            {:report, to} -> send(to, {:events, Enum.reverse(acc)})
+            event -> collect.(collect, [event | acc])
           end
         end
 
         collect.(collect, [])
       end)
 
-    1 = :erlang.trace(self(), true, [:procs, {:tracer, collector}])
+    {:monitors, monitors} = Process.info(self(), :monitors)
+    flags = [:procs, :send, :receive, :set_on_spawn, {:tracer, collector}]
+    1 = :erlang.trace(self(), true, flags)
 
     result =
       try do
         fun.()
       after
-        :erlang.trace(self(), false, [:procs])
+        :erlang.trace(self(), false, [:all])
       end
 
-    delivered = :erlang.trace_delivered(self())
-    assert_receive {:trace_delivered, _, ^delivered}
+    delivered = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^delivered}
     send(collector, {:report, self()})
-    assert_receive {:spawned, spawned}
+    assert_receive {:events, events}
     Process.exit(collector, :kill)
+
+    assert Process.info(self(), :monitors) == {:monitors, monitors}
+    assert Process.info(self(), :messages) == {:messages, []}
+
+    spawned = for {:trace, _, :spawn, pid, _} <- events, do: pid
     assert spawned != [], "the call spawned no process to check"
     for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(pid)} is still running")
+
+    # A guard that forwarded an answer received it as its worker's exit reason.
+    guards = for {:trace, ^test, :spawn, pid, _} <- events, do: pid
+
+    for guard <- guards,
+        {:trace, ^guard, :send, {_, :result, _} = answer, ^test} <- events do
+      assert Enum.any?(events, &match?({:trace, ^guard, :receive, {:EXIT, _, ^answer}}, &1)),
+             "the guard forwarded an answer that was not its worker's exit reason"
+    end
+
     result
   end
 
   test "run/2 returns only after its worker and guard have ended, on every path" do
-    %{max_reductions: max} = Untrusted.limits()
+    %{max_reductions: max, heap_words: heap_words} = Untrusted.limits()
+    test = self()
 
-    burn = fn ->
-      Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
-      |> Enum.find(fn {:reductions, n} -> n > max * 2 end)
+    burn = fn limit ->
+      fn ->
+        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+        |> Enum.find(fn {:reductions, n} -> n > limit end)
+
+        send(test, :burned)
+        :done
+      end
     end
 
     capture_log(fn ->
       # The worker answers.
-      assert {:ok, 3} = nothing_left(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+      assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
       # Overrun: the caller's sample sees the work bound passed.
-      assert :overrun = nothing_left(fn -> Untrusted.run(burn) end)
+      assert :overrun = traced(fn -> Untrusted.run(burn.(max * 2)) end)
+      flush_burned()
+
+      # Overrun: the worker's own check. The caller is held at :worker_known
+      # until the worker has worked past the bound, so no sample sees it.
+      hold = fn
+        :worker_known -> assert_receive :burned, 30_000
+        _ -> :ok
+      end
+
+      assert :overrun = traced(fn -> Untrusted.run(burn.(max + 1_000_000), on_step: hold) end)
+
       # Overrun: the wall-clock backstop.
       assert :overrun =
-               nothing_left(fn ->
-                 Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000)
-               end)
+               traced(fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
 
       # Overrun: the heap cap.
-      %{heap_words: heap_words} = Untrusted.limits()
-
       assert :overrun =
-               nothing_left(fn -> Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) end) end)
+               traced(fn -> Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) end) end)
 
       # The worker crashes before it answers.
-      assert :overrun = nothing_left(fn -> Untrusted.run(fn -> exit(:boom) end) end)
+      assert :overrun = traced(fn -> Untrusted.run(fn -> exit(:boom) end) end)
     end)
+  end
 
-    refute_received _
+  defp flush_burned do
+    receive do
+      :burned -> flush_burned()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "a caller killed at any step leaves neither guard nor worker running" do
+    for step <- [:guard_started, :worker_known, :sampling] do
+      test = self()
+
+      collector =
+        spawn(fn ->
+          collect = fn collect, acc ->
+            receive do
+              {:report, to} -> send(to, {:spawned, acc}) && collect.(collect, acc)
+              {:trace, _, :spawn, pid, _} -> collect.(collect, [pid | acc])
+              _ -> collect.(collect, acc)
+            end
+          end
+
+          collect.(collect, [])
+        end)
+
+      kill_at = fn s -> if s == step, do: Process.exit(self(), :kill), else: :ok end
+
+      caller =
+        spawn(fn ->
+          receive do: (:go -> :ok)
+          Untrusted.run(fn -> Process.sleep(60_000) end, on_step: kill_at)
+          send(test, :returned)
+        end)
+
+      1 = :erlang.trace(caller, true, [:procs, :set_on_spawn, {:tracer, collector}])
+      caller_ref = Process.monitor(caller)
+      send(caller, :go)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+
+      # The guard was spawned before the kill at every step; it ends, and the
+      # worker, if it was started, ended before it.
+      [guard | _] =
+        Enum.find_value(1..400, fn _ ->
+          delivered = :erlang.trace_delivered(:all)
+          assert_receive {:trace_delivered, :all, ^delivered}
+          send(collector, {:report, self()})
+          assert_receive {:spawned, spawned}
+          (spawned != [] && Enum.reverse(spawned)) || (Process.sleep(1) && nil)
+        end)
+
+      guard_ref = Process.monitor(guard)
+      assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 1_000
+      delivered = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^delivered}
+      send(collector, {:report, self()})
+      assert_receive {:spawned, spawned}
+      Process.exit(collector, :kill)
+      for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(step)}: #{inspect(pid)} runs")
+      refute_received :returned
+    end
   end
 
   test "the heap budget kills a worker that allocates too much and the caller survives" do
@@ -756,7 +841,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
     assert logs == ""
     # Neither the worker nor the guard is left when run/2 returns.
-    assert {:ok, 3} = nothing_left(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+    assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
     refute_received _
   end
 

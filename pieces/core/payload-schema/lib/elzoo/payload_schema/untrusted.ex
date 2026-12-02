@@ -86,20 +86,50 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   def check(_, _, _), do: {:error, :schema_mismatch}
 
   @doc false
-  # Runs `fun` in an unlinked worker bounded by work done, not by load: the
-  # owner samples the worker's reductions every #{@sample_ms} ms and kills it
-  # past `max_reductions`; `:max_heap_size` kills it past `heap_words`. A
-  # wall-clock backstop (`backstop_ms`) is kept only for a worker that is
-  # starved or stuck. A guard process kills the worker if the owner dies, and
-  # the worker's own `:timer.kill_after/2` backstop covers a dead guard.
-  # Returns `{:ok, result}` or `:overrun`; leaves no process or message behind.
+  # Runs `fun` in a worker bounded by work done, not by load: the caller
+  # samples the worker's reductions every #{@sample_ms} ms and kills it past
+  # `max_reductions`, the worker checks the same bound before it answers, and
+  # `:max_heap_size` kills it past `heap_words`. A wall-clock backstop
+  # (`backstop_ms`) is kept only for a worker that is starved or blocked.
+  #
+  # Lifecycle, by construction: the caller first starts a guard (unlinked,
+  # monitored). The guard monitors the caller and only then starts the worker,
+  # linked to itself, so there is no moment in which a worker has no guard. The
+  # worker answers with its exit reason, so the guard can forward the answer
+  # only after the worker has ended, and the guard ends after the worker in
+  # every case. If the caller
+  # dies, the guard kills the worker and ends. `run/2` returns only after the
+  # guard's DOWN, so the worker and the guard have both ended; it leaves no
+  # message or monitor behind. Returns `{:ok, result}` or `:overrun`.
+  # `:on_step` (tests only) is called in the caller at `:guard_started`,
+  # `:worker_known` and `:sampling`.
   def run(fun, opts \\ []) when is_function(fun, 0) do
     backstop = backstop(opts)
+    step = Keyword.get(opts, :on_step, fn _ -> :ok end)
     caller = self()
     tag = make_ref()
 
-    {pid, monitor} =
-      spawn_monitor(fn ->
+    {guard, guard_monitor} = spawn_monitor(fn -> guard(caller, tag, fun, backstop) end)
+    step.(:guard_started)
+
+    receive do
+      {^tag, :worker, worker} ->
+        step.(:worker_known)
+        deadline = System.monotonic_time(:millisecond) + backstop
+        await(worker, guard, guard_monitor, tag, deadline, step)
+
+      {:DOWN, ^guard_monitor, :process, ^guard, _} ->
+        flush(tag)
+        :overrun
+    end
+  end
+
+  defp guard(caller, tag, fun, backstop) do
+    Process.flag(:trap_exit, true)
+    caller_ref = Process.monitor(caller)
+
+    worker =
+      spawn_link(fn ->
         {:ok, timer} = :timer.kill_after(backstop, self())
 
         Process.flag(:max_heap_size, %{
@@ -119,73 +149,62 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
           _ ->
             {:ok, :cancel} = :timer.cancel(timer)
-            send(caller, {tag, result})
+            # The answer is the exit reason: the guard can only see it once
+            # the worker has ended.
+            exit({tag, :result, result})
         end
       end)
 
-    # The guard kills the worker if the caller dies, and ends with the worker.
-    {guard, guard_monitor} =
-      spawn_monitor(fn ->
-        caller_ref = Process.monitor(caller)
-        worker_ref = Process.monitor(pid)
+    send(caller, {tag, :worker, worker})
 
-        receive do
-          {:DOWN, ^caller_ref, :process, _, _} -> Process.exit(pid, :kill)
-          {:DOWN, ^worker_ref, :process, _, _} -> :ok
-        end
-      end)
-
-    deadline = System.monotonic_time(:millisecond) + backstop
-    outcome = await(pid, monitor, tag, deadline)
-
-    # Return only when neither the worker nor the guard is left.
     receive do
-      {:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok
-    end
+      {:DOWN, ^caller_ref, :process, _, _} ->
+        Process.exit(worker, :kill)
+        receive do: ({:EXIT, ^worker, _} -> :ok)
 
-    outcome
+      {:EXIT, ^worker, {^tag, :result, result}} ->
+        send(caller, {tag, :result, result})
+
+      {:EXIT, ^worker, _} ->
+        :ok
+    end
   end
 
-  # Returns once the worker is gone (its monitor message consumed).
-  defp await(pid, monitor, tag, deadline) do
+  # Returns once the guard has ended (its DOWN consumed); the worker ended first.
+  defp await(worker, guard, guard_monitor, tag, deadline, step) do
     receive do
-      {^tag, result} ->
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _} -> {:ok, result}
-        end
+      {^tag, :result, result} ->
+        receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> {:ok, result})
 
-      {:DOWN, ^monitor, :process, ^pid, _} ->
+      {:DOWN, ^guard_monitor, :process, ^guard, _} ->
         :overrun
     after
       @sample_ms ->
+        step.(:sampling)
+
         over_work =
-          case Process.info(pid, :reductions) do
+          case Process.info(worker, :reductions) do
             {:reductions, n} -> n > @max_reductions
             nil -> false
           end
 
         if over_work or System.monotonic_time(:millisecond) >= deadline do
-          stop(pid, monitor, tag)
+          Process.exit(worker, :kill)
+          receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok)
+          flush(tag)
+          :overrun
         else
-          await(pid, monitor, tag, deadline)
+          await(worker, guard, guard_monitor, tag, deadline, step)
         end
     end
   end
 
-  defp stop(pid, monitor, tag) do
-    Process.exit(pid, :kill)
-
+  defp flush(tag) do
     receive do
-      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
-    end
-
-    receive do
-      {^tag, _} -> :ok
+      {^tag, _, _} -> :ok
     after
       0 -> :ok
     end
-
-    :overrun
   end
 
   defp backstop(opts) do
