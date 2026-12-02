@@ -5,15 +5,18 @@ defmodule Elzoo.MemoryRecord.Migration do
   nothing here is reversible).
 
   `install/1` installs the `state/tenant-isolation` readers in the existing schema `prefix`,
-  creates `elzoo_memory_records` and `elzoo_memory_tombstones` there and protects each with
-  the tenant floor (`space_column: nil`). `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`;
+  creates `elzoo_memory_records`, `elzoo_memory_tombstones` and `elzoo_memory_current` there,
+  protects each with the tenant floor (`space_column: nil`), and installs the row trigger that
+  keeps `elzoo_memory_current` equal to the records that no record and no tombstone supersedes.
+  `upgrade_current/1` adds the current-record table, its trigger and the expiry index to an
+  install of an earlier revision. `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`;
   anything else raises `ArgumentError` with a fixed message before any DDL is queued.
   """
   import Ecto.Migration, only: [execute: 1]
   alias Elzoo.TenantIsolation.Migration, as: Floor
 
   @message "invalid memory record repo or prefix"
-  @tables ["elzoo_memory_records", "elzoo_memory_tombstones"]
+  @tables ["elzoo_memory_records", "elzoo_memory_tombstones", "elzoo_memory_current"]
 
   @doc "Install the readers, both tables and their tenant floors in schema `prefix`."
   def install(prefix) do
@@ -46,11 +49,6 @@ defmodule Elzoo.MemoryRecord.Migration do
       digest bytea NOT NULL,
       PRIMARY KEY (tenant, memory_id)
     )
-    """)
-
-    execute("""
-    CREATE INDEX elzoo_memory_records_recall
-      ON #{p}.elzoo_memory_records (tenant, scope_kind, scope_id, written_at_ms DESC, memory_id)
     """)
 
     execute("""
@@ -88,11 +86,113 @@ defmodule Elzoo.MemoryRecord.Migration do
       ON #{p}.elzoo_memory_tombstones (tenant, supersedes) WHERE supersedes IS NOT NULL
     """)
 
+    current(p)
+    expiry_index(p)
+
     for table <- @tables,
         do:
           Floor.protect({prefix, table}, prefix: prefix, tenant_column: "tenant", space_column: nil)
 
     :ok
+  end
+
+  @doc """
+  Add the current-record table, its trigger and the expiry index to an install of an earlier
+  revision, in one transaction of a consumer migration run by the table owner. Writes of every
+  revision stay correct afterwards, because the trigger keeps the table. Same prefix rule and
+  fixed message as `install/1`; nothing here is reversible.
+  """
+  def upgrade_current(prefix) do
+    p = prefix!(prefix)
+
+    # NO FORCE lets the owner read every tenant for the fill, and its lock holds every write
+    # until the commit; FORCE comes back in the same transaction.
+    for t <- ["elzoo_memory_records", "elzoo_memory_tombstones"],
+        do: execute("ALTER TABLE #{p}.#{t} NO FORCE ROW LEVEL SECURITY")
+
+    current(p)
+
+    execute("""
+    INSERT INTO #{p}.elzoo_memory_current
+      (tenant, memory_id, scope_kind, scope_id, kind, written_at_ms, expires_at_ms)
+    SELECT r.tenant, r.memory_id, r.scope_kind, r.scope_id, r.kind, r.written_at_ms, r.expires_at_ms
+    FROM #{p}.elzoo_memory_records r
+    WHERE NOT EXISTS (SELECT 1 FROM #{p}.elzoo_memory_records s
+                      WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+      AND NOT EXISTS (SELECT 1 FROM #{p}.elzoo_memory_tombstones s
+                      WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+    """)
+
+    for t <- ["elzoo_memory_records", "elzoo_memory_tombstones"],
+        do: execute("ALTER TABLE #{p}.#{t} FORCE ROW LEVEL SECURITY")
+
+    Floor.protect({prefix, "elzoo_memory_current"},
+      prefix: prefix,
+      tenant_column: "tenant",
+      space_column: nil
+    )
+
+    expiry_index(p)
+    execute("DROP INDEX #{p}.elzoo_memory_records_recall")
+    :ok
+  end
+
+  # The current records: one row per record that no record and no tombstone supersedes,
+  # inserted and deleted only, kept by a row trigger on elzoo_memory_records (SECURITY INVOKER,
+  # so the application role needs SELECT, INSERT and DELETE on it). On an insert the new record
+  # is current and its predecessor no longer is; on a delete the record's own row goes, and a
+  # forgotten successor does not make its predecessor current again (the tombstone keeps it).
+  defp current(p) do
+    execute("""
+    CREATE TABLE #{p}.elzoo_memory_current (
+      tenant text COLLATE "C" NOT NULL,
+      memory_id text COLLATE "C" NOT NULL,
+      scope_kind text COLLATE "C" NOT NULL,
+      scope_id text COLLATE "C" NOT NULL,
+      kind text COLLATE "C" NOT NULL,
+      written_at_ms bigint NOT NULL,
+      expires_at_ms bigint,
+      PRIMARY KEY (tenant, memory_id)
+    )
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_current_recall
+      ON #{p}.elzoo_memory_current (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id)
+    """)
+
+    execute("""
+    CREATE FUNCTION #{p}.elzoo_memory_current_sync() RETURNS trigger
+    LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        INSERT INTO #{p}.elzoo_memory_current
+          (tenant, memory_id, scope_kind, scope_id, kind, written_at_ms, expires_at_ms)
+        VALUES (NEW.tenant, NEW.memory_id, NEW.scope_kind, NEW.scope_id, NEW.kind,
+                NEW.written_at_ms, NEW.expires_at_ms);
+        IF NEW.supersedes IS NOT NULL THEN
+          DELETE FROM #{p}.elzoo_memory_current
+          WHERE tenant = NEW.tenant AND memory_id = NEW.supersedes;
+        END IF;
+        RETURN NEW;
+      END IF;
+      DELETE FROM #{p}.elzoo_memory_current WHERE tenant = OLD.tenant AND memory_id = OLD.memory_id;
+      RETURN OLD;
+    END $$
+    """)
+
+    execute("""
+    CREATE TRIGGER elzoo_memory_current_sync AFTER INSERT OR DELETE
+    ON #{p}.elzoo_memory_records FOR EACH ROW EXECUTE FUNCTION #{p}.elzoo_memory_current_sync()
+    """)
+  end
+
+  # purge_expired/3 walks a tenant's expired records in (expires_at_ms, memory_id) order.
+  defp expiry_index(p) do
+    execute("""
+    CREATE INDEX elzoo_memory_records_expiry
+      ON #{p}.elzoo_memory_records (tenant, expires_at_ms, memory_id) WHERE expires_at_ms IS NOT NULL
+    """)
   end
 
   @doc false

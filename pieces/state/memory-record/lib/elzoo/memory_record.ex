@@ -10,7 +10,8 @@ defmodule Elzoo.MemoryRecord do
   `digest/2`); `recall/3` returns the current records of the named scopes and kinds, newest
   first within count and byte bounds, in the `workflow/context-selection` candidate and node
   shape; `forget/3` deletes a record and keeps a tombstone without content; `erase_subject/3`
-  forgets a subject's records in resumable batches.
+  forgets a subject's records in resumable batches; `purge_expired/3` forgets a tenant's
+  expired records in bounded batches.
 
   Cure owns the policy decision (`Cure.Elzoo.MemoryRecord`). Every ID is an opaque host
   value. Errors are `{:error, reason}` with a fixed atom that never echoes an ID or content.
@@ -47,6 +48,7 @@ defmodule Elzoo.MemoryRecord do
   @request_keys [:checked_at, :max_bytes, :max_records, :now_ms, :principal, :scopes]
   @forget_keys [:actor_ref, :forgotten_at_ms, :memory_id, :reason]
   @erase_keys [:actor_ref, :cursor, :forgotten_at_ms, :max_batch, :subject]
+  @purge_keys [:actor_ref, :max_batch, :now_ms]
   @passed [
     :isolation,
     :forgotten,
@@ -172,6 +174,34 @@ defmodule Elzoo.MemoryRecord do
     end
   end
 
+  @doc """
+  Forget one bounded batch of the tenant's expired records, `%{now_ms, actor_ref, max_batch}`:
+  the records with `expires_at_ms <= now_ms` (those that `recall/3` at `now_ms` leaves out as
+  expired), superseded ones included, in `(expires_at_ms, memory_id bytes)` order. It reads at
+  most `max_batch + 1` IDs, takes their per-ID locks and buries the first `max_batch` as
+  `forget/3` does, with `forgotten_at_ms: now_ms` and `reason: "expired"`.
+  `{:ok, %{forgotten: ids, more: boolean}}`: `ids` are the IDs it buried; `more` is whether a
+  further expired record existed when it read.
+  """
+  def purge_expired(memory, tenant, request) do
+    with :ok <- valid(memory?(memory) and text?(tenant, 128) and purge?(request)),
+         :ok <- outside(memory) do
+      writing(memory, tenant, fn repo, t ->
+        forget = %{
+          forgotten_at_ms: request.now_ms,
+          actor_ref: request.actor_ref,
+          reason: "expired"
+        }
+
+        with {:ok, ids, more} <- expired(repo, t, tenant, request),
+             :ok <- lock(repo, memory, tenant, ids),
+             {:ok, buried} <- bury(repo, t, tenant, ids, forget) do
+          {:ok, %{forgotten: Enum.filter(ids, &(&1 in buried)), more: more}}
+        end
+      end)
+    end
+  end
+
   # ── the policy decision (Cure) ──────────────────────────────────────────
 
   defp decide(policy, p) do
@@ -220,7 +250,12 @@ defmodule Elzoo.MemoryRecord do
 
   defp scoped(%{repo: repo, prefix: prefix}, tenant, fun) do
     p = Migration.prefix!(prefix)
-    t = %{rec: "#{p}.elzoo_memory_records", tomb: "#{p}.elzoo_memory_tombstones"}
+
+    t = %{
+      rec: "#{p}.elzoo_memory_records",
+      tomb: "#{p}.elzoo_memory_tombstones",
+      cur: "#{p}.elzoo_memory_current"
+    }
 
     case TenantIsolation.transact(repo, %{tenant: tenant}, fn -> fun.(repo, t) end) do
       {:ok, _} = ok -> ok
@@ -410,23 +445,57 @@ defmodule Elzoo.MemoryRecord do
     end
   end
 
+  # The first max_batch + 1 expired IDs of the tenant through the expiry index.
+  defp expired(repo, t, tenant, r) do
+    sql = """
+    SELECT memory_id FROM #{t.rec}
+    WHERE tenant = $1 AND expires_at_ms <= $2
+    ORDER BY expires_at_ms, memory_id COLLATE "C"
+    LIMIT $3
+    """
+
+    case query(repo, sql, [tenant, r.now_ms, r.max_batch + 1]) do
+      {:ok, %{rows: rows}} ->
+        {ids, rest} = rows |> List.flatten() |> Enum.split(r.max_batch)
+        {:ok, ids, rest != []}
+
+      {:error, _} ->
+        {:error, :unavailable}
+    end
+  end
+
   # ── recall ──────────────────────────────────────────────────────────────
 
-  # One statement, so supersession, tombstones and records come from one snapshot. At most
-  # max_records + 1 rows: one more tells whether a current record was left out.
+  # One statement, so the current records and their rows come from one snapshot. For each
+  # named scope and wanted kind, the newest max_records + 1 current, unexpired records through
+  # the (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id) index of
+  # elzoo_memory_current; then merged, ordered and limited again, and only then joined to the
+  # records by primary key. At most max_records + 1 rows: one more tells whether a current
+  # record was left out.
   defp recall_rows(repo, t, tenant, r) do
     sql = """
+    WITH pairs AS (
+      SELECT s.scope_kind, s.scope_id, k.kind
+      FROM unnest($2::text[], $3::text[]) AS s(scope_kind, scope_id)
+      CROSS JOIN unnest($4::text[]) AS k(kind)
+    ), picked AS (
+      SELECT c.memory_id, c.written_at_ms
+      FROM pairs
+      CROSS JOIN LATERAL (
+        SELECT c.memory_id, c.written_at_ms FROM #{t.cur} c
+        WHERE c.tenant = $1 AND c.scope_kind = pairs.scope_kind
+          AND c.scope_id = pairs.scope_id AND c.kind = pairs.kind
+          AND (c.expires_at_ms IS NULL OR c.expires_at_ms > $5)
+        ORDER BY c.written_at_ms DESC, c.memory_id COLLATE "C"
+        LIMIT $6
+      ) c
+      ORDER BY c.written_at_ms DESC, c.memory_id COLLATE "C"
+      LIMIT $6
+    )
     SELECT r.memory_id, r.scope_kind, r.scope_id, r.kind, r.schema_id, r.schema_version,
            r.sources, r.trust, r.max_bytes, r.content, r.written_at_ms
-    FROM #{t.rec} r
-    WHERE r.tenant = $1
-      AND (r.scope_kind, r.scope_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))
-      AND r.kind = ANY($4::text[])
-      AND (r.expires_at_ms IS NULL OR r.expires_at_ms > $5)
-      AND NOT EXISTS (SELECT 1 FROM #{t.rec} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-      AND NOT EXISTS (SELECT 1 FROM #{t.tomb} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-    ORDER BY r.written_at_ms DESC, r.memory_id COLLATE "C"
-    LIMIT $6
+    FROM picked JOIN #{t.rec} r ON r.tenant = $1 AND r.memory_id = picked.memory_id
+    ORDER BY picked.written_at_ms DESC, picked.memory_id COLLATE "C"
     """
 
     {kinds, ids} = r.scopes |> Enum.map(&scope_columns/1) |> Enum.unzip()
@@ -583,6 +652,11 @@ defmodule Elzoo.MemoryRecord do
   defp erase?(r) do
     keys?(r, @erase_keys) and text?(r.subject, 128) and text?(r.actor_ref, 128) and
       time?(r.forgotten_at_ms) and (is_nil(r.cursor) or text?(r.cursor, 128)) and
+      int?(r.max_batch, 1, 256)
+  end
+
+  defp purge?(r) do
+    keys?(r, @purge_keys) and time?(r.now_ms) and text?(r.actor_ref, 128) and
       int?(r.max_batch, 1, 256)
   end
 

@@ -18,6 +18,18 @@ defmodule Elzoo.MemoryRecord.TestMigration do
   def up, do: Elzoo.MemoryRecord.Migration.install(:persistent_term.get({__MODULE__, :prefix}))
 end
 
+defmodule Elzoo.MemoryRecord.TestUpgrade do
+  @moduledoc false
+  use Ecto.Migration
+
+  # The ELZ-486 step for an install of an earlier revision.
+  def up,
+    do:
+      Elzoo.MemoryRecord.Migration.upgrade_current(
+        :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+      )
+end
+
 defmodule Elzoo.MemoryRecord.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL
@@ -84,8 +96,16 @@ defmodule Elzoo.MemoryRecord.Harness do
     query!(repo, ~s(GRANT USAGE ON SCHEMA "#{prefix}" TO "#{role}"))
     query!(repo, ~s(GRANT SELECT, INSERT, DELETE ON "#{prefix}".elzoo_memory_records TO "#{role}"))
     query!(repo, ~s(GRANT SELECT, INSERT ON "#{prefix}".elzoo_memory_tombstones TO "#{role}"))
+    grant_current!(repo, prefix, role)
     prefix
   end
+
+  def grant_current!(repo, prefix, role),
+    do:
+      query!(
+        repo,
+        ~s(GRANT SELECT, INSERT, DELETE ON "#{prefix}".elzoo_memory_current TO "#{role}")
+      )
 
   def drop!(repo, prefix), do: query!(repo, ~s(DROP SCHEMA IF EXISTS "#{prefix}" CASCADE))
 end

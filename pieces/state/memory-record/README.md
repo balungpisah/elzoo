@@ -4,7 +4,7 @@ Facts, preferences and summaries about a tenant, a space, an end user or a bot, 
 immutable scoped records with provenance, written only through a host policy, recalled within
 bounds in the candidate shape of `workflow/context-selection`, and forgotten or erased on
 request. One durable Piece in plain Elixir, Ecto and Postgrex over a consumer-owned Ecto Repo on
-PostgreSQL 19; its two tables are protected by the `state/tenant-isolation` floor.
+PostgreSQL 19; its three tables are protected by the `state/tenant-isolation` floor.
 
 A scope is a tagged value of the record, and the write policy is the pure `check_write/2` of
 this Piece, which `write/4` runs before every write (they absorb the plan's handles
@@ -31,7 +31,7 @@ grounding are in [piece.json](piece.json).
 
 Call `Elzoo.MemoryRecord.Migration.install(prefix)` from the `up/0` of a consumer Ecto
 migration, run by the table owner, in an existing schema `prefix`. It installs the
-tenant-isolation readers in `prefix` (`CREATE OR REPLACE`), creates two tables and protects
+tenant-isolation readers in `prefix` (`CREATE OR REPLACE`), creates three tables and protects
 each with `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`,
 `space_column: nil`):
 
@@ -39,10 +39,31 @@ each with `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`
   `scope_id` (`''` for `{:tenant}`), `kind`, the six fields of the marked content (the content
   as `bytea`), the provenance as two parallel arrays, `written_by`, `writer_kind`,
   `written_at_ms`, `expires_at_ms`, `supersedes`, the approval reference and the proposal
-  `digest`. Indexes on `(tenant, scope_kind, scope_id, written_at_ms DESC, memory_id)` for
-  recall, `(tenant, scope_kind, scope_id, memory_id)` for erasure and `(tenant, supersedes)`.
+  `digest`. Indexes on `(tenant, scope_kind, scope_id, memory_id)` for erasure,
+  `(tenant, supersedes)`, and `(tenant, expires_at_ms, memory_id) WHERE expires_at_ms IS NOT
+  NULL` for `purge_expired/3`.
 - `elzoo_memory_tombstones`: `PRIMARY KEY (tenant, memory_id)`; `scope_kind`, `scope_id`,
   `supersedes`, `forgotten_at_ms`, `actor_ref` and `reason`. No content and no provenance.
+- `elzoo_memory_current`: `PRIMARY KEY (tenant, memory_id)`; `scope_kind`, `scope_id`, `kind`,
+  `written_at_ms` and `expires_at_ms` of each current record, with the recall index
+  `(tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id)`. Rows are inserted and
+  deleted only, by the row trigger `elzoo_memory_current_sync` (`AFTER INSERT OR DELETE` on
+  `elzoo_memory_records`, a `SECURITY INVOKER` function in `prefix` with
+  `search_path = pg_catalog, pg_temp`): an inserted record becomes current and its predecessor
+  stops being current; a deleted record's row goes. So the table holds exactly the records that
+  no record and no tombstone supersedes, whatever revision of this Piece wrote them; records
+  stay immutable.
+
+**Upgrading an earlier install (ELZ-486).** Before serving this revision, call
+`Elzoo.MemoryRecord.Migration.upgrade_current(prefix)` once from the `up/0` of a consumer Ecto
+migration run by the table owner, and add the `elzoo_memory_current` grant below. In its one
+transaction it sets `NO FORCE ROW LEVEL SECURITY` on the records and tombstones (the lock holds
+every write until the commit and lets the owner read every tenant), creates the current table,
+fills it with the records that no record and no tombstone supersedes, restores `FORCE ROW LEVEL
+SECURITY`, protects the new table, creates its index, the trigger and the expiry index, and
+drops the old recall index `elzoo_memory_records_recall`. A revision taken without the step
+gets `{:error, :unavailable}` from `recall/3` and `purge_expired/3`; copies of an earlier
+revision that still write after the step stay correct, because the trigger keeps the table.
 
 Every text column that the Piece compares or orders is `COLLATE "C"`, so IDs compare and sort
 by bytes. `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`; anything else raises `ArgumentError`
@@ -57,15 +78,17 @@ The application role needs exactly these, and nothing else:
 GRANT USAGE ON SCHEMA prefix TO app_role;
 GRANT SELECT, INSERT, DELETE ON prefix.elzoo_memory_records TO app_role;
 GRANT SELECT, INSERT ON prefix.elzoo_memory_tombstones TO app_role;
+GRANT SELECT, INSERT, DELETE ON prefix.elzoo_memory_current TO app_role;
 ```
 
 plus the PUBLIC defaults that the floor needs: `CONNECT` and `TEMP` on the database
 (`Elzoo.TenantIsolation.verify/3` needs `TEMP` for its rebuild) and `EXECUTE` on the
 `state/tenant-isolation` reader `prefix.elzoo_tenant_id()`, the one reader that the floor calls
-when it has no space column. With no `UPDATE` grant a record is immutable, and with no `DELETE`
+when it has no space column. The trigger runs as the writing role, so that role needs the
+`elzoo_memory_current` grant. With no `UPDATE` grant a record is immutable, and with no `DELETE`
 on tombstones a forget cannot be undone (SQLSTATE 42501). Connect the application as a
 non-owner role that does not bypass row security, and call `Elzoo.TenantIsolation.verify/3`
-for both tables at startup.
+for all three tables at startup.
 
 ## Interface
 
@@ -138,6 +161,14 @@ Elzoo.MemoryRecord.write(memory, "tenant-1", proposal,
   `{:ok, %{forgotten: ids, cursor: next}}`, `ids` all of those IDs and `next` the last of them,
   or `nil` when no ID of the scope follows. A repeat from `cursor: nil`, also after a stop
   mid-cleanup, returns the subject's forgotten IDs again from the tombstones.
+- `purge_expired(memory, tenant, %{now_ms, actor_ref, max_batch})`: `max_batch` 1..256. One
+  call forgets, in `(expires_at_ms, memory_id bytes)` order, the first `max_batch` of the
+  tenant's records with `expires_at_ms <= now_ms` (exactly those that `recall/3` at `now_ms`
+  leaves out as expired), superseded ones included, as `forget/3` does, with
+  `forgotten_at_ms: now_ms` and reason `"expired"`, and returns `{:ok, %{forgotten: ids, more:
+  boolean}}`: `ids` the IDs it buried, `more` whether a further expired record existed when it
+  read. Call it until `more` is `false`. A purged ID is forgotten: a later write of it is
+  `{:error, :forgotten}`.
 
 ### Recall entries
 
@@ -198,12 +229,16 @@ version and grows with them.
    successor, and forgetting a successor does not make its predecessor current again.
 8. Insert the record.
 
-`forget/3` and `erase_subject/3` check shape, then `:in_transaction`, then the isolation check.
+`forget/3`, `erase_subject/3` and `purge_expired/3` check shape, then `:in_transaction`, then
+the isolation check.
 `forget/3` then takes the per-ID lock and deletes the record row with `DELETE ... RETURNING`,
 inserting the tombstone in the same statement. `erase_subject/3` reads the batch's IDs, takes
-their per-ID locks in the lock order, and deletes the live ones the same way. `recall/3`
-checks shape, then `:in_transaction`, then runs one statement under the tenant scope (no
-isolation check). A refusal commits nothing. A database failure is `{:error, :unavailable}`
+their per-ID locks in the lock order, and deletes the live ones the same way;
+`purge_expired/3` does the same for the first expired IDs that it reads through the expiry
+index. `recall/3` checks shape, then `:in_transaction`, then runs one statement under the
+tenant scope (no isolation check): for each named scope and wanted kind, the newest
+`max_records + 1` unexpired rows of `elzoo_memory_current` through its recall index, merged,
+ordered and limited again, then joined to the records by primary key. A refusal commits nothing. A database failure is `{:error, :unavailable}`
 and says nothing about whether a write committed; a retry with the same request is safe.
 
 ### The per-ID lock
@@ -278,8 +313,12 @@ duplicates they decide and the approvals that name them stay equal.
   scope. Crypto-shredding covers only the values that the host tokenized.
 - A record written for a subject while `erase_subject/3` walks past its ID is left for a repeat
   from `cursor: nil`.
-- No embedding, search, extraction, model call, TTL sweep or per-record access label. Expired
-  records stay stored until forgotten.
+- No embedding, search, extraction, model call, background TTL sweep or per-record access
+  label. Expired records stay stored until `purge_expired/3` or a forget removes them.
+- Recall reads at most `max_records + 1` current rows per named scope and wanted kind, plus the
+  expired rows not yet purged that lie newer than them, and reads records only by primary key;
+  superseded and forgotten records are not on its path. So the host purges expired records with
+  `purge_expired/3`, or recall pays for each expired record newer than the live ones.
 - `erase_subject/3` bounds the IDs a batch returns, not the rows PostgreSQL reads. In the
   tested plan (an index scan on `memory_id` per table, on the fixture of case 8) each branch
   reads at most `max_batch + 1` rows past the cursor; a planner may choose another plan (for
@@ -300,6 +339,16 @@ every connection) with only the grants above; the tests fail, not skip, without 
 The Cure laws are listed in [piece.json](piece.json). Finite scenarios, not proofs.
 
 ## Changes
+
+- ELZ-486 (2026-12-02): recall reads a new insert/delete-only table `elzoo_memory_current`,
+  kept by a row trigger on the records, one bounded index walk per scope and kind, so its cost
+  no longer grows with the superseded and forgotten history of a scope (issue #1119); new
+  `purge_expired/3` forgets expired records in bounded batches. Recall's output is unchanged.
+  **Breaking:** a new table, trigger and grant are required. To move: before serving this
+  revision, run `Migration.upgrade_current(prefix)` once as the table owner from a consumer
+  migration and add `GRANT SELECT, INSERT, DELETE ON prefix.elzoo_memory_current TO app_role`;
+  a revision taken without it gets `{:error, :unavailable}` from `recall/3`. Call
+  `TenantIsolation.verify/3` for the new table at startup too.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
