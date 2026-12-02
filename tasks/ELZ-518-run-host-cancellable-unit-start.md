@@ -2,8 +2,7 @@
 
 - Dependencies: ELZ-483, ELZ-506, ELZ-517
 
-Defect #1203, part 3 of 3 (the order is in draft
-ELZ-516). The PR closes #1203.
+Defect #1203, part 3 of 3 (the order is in ELZ-516). The PR closes #1203.
 
 The dependencies:
 - ELZ-483 (pull request #1196) adds the start deadline, the reap of a start, the

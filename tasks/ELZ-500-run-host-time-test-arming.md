@@ -11,7 +11,7 @@ request #1196), whose task allows edits of this test file, so it depends on
 ELZ-483 and merges after it.
 
 Reporting issue: #1198 has four items in three Pieces. This task repairs items
-1 and 4. Items 2 and 3 are in other drafts. The PR refers to #1198. The
+1 and 4. Items 2 and 3 are in ELZ-502 and ELZ-505. The PR refers to #1198. The
 coordinator closes #1198 when the last of its repair tasks merges.
 
 ## Outcome and scope

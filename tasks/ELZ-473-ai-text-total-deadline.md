@@ -86,9 +86,7 @@ Under the existing Piece ID `integration/ai-text`:
   - `scenario/1` and `request/2` also resolve the ids of `deadline_scenarios/0` (provider tests build the request with `Conformance.request(s.id, model)`); `scenarios/0` and `ids/0` stay unchanged.
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
-- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
-  in a process linked only to the guard, bounded by `total_timeout_ms`, and
-  states the mechanism above. Add to Invariants: "Each
+- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs through `runtime/bounded-call` (`Elzoo.BoundedCall.run/2`), bounded by `total_timeout_ms`, and refers to that Piece for its properties. Add to Invariants: "Each
   provider call ends within `total_timeout_ms`; an overrun is
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,

@@ -4,8 +4,7 @@
 
 Closes #1217. An adopt task: the Piece uses the supervised variant of
 `runtime/bounded-call` (task ELZ-507) and removes
-`Elzoo.HttpJob.Call`'s own linked-task code. No other published or drafted
-task changes this Piece. The slot property that ELZ-274 added to `Call`
+`Elzoo.HttpJob.Call`'s own linked-task code. No other published task changes this Piece. The slot property that ELZ-274 added to `Call`
 (H-M1) is now the shared Piece's supervised-variant property, tested there and
 here.
 

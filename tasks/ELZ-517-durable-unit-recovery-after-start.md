@@ -2,11 +2,10 @@
 
 - Dependencies: ELZ-501, ELZ-516
 
-Defect #1203, part 2 of 3 (the order is in draft
-ELZ-516). The PR refers to #1203 and does
+Defect #1203, part 2 of 3 (the order is in ELZ-516). The PR refers to #1203 and does
 not close it.
 
-It depends on ELZ-501 (task ELZ-501), which
+It depends on ELZ-501, which
 changes the same files (`lib/elzoo/durable_unit.ex`, `README.md`, `piece.json`,
 `test/elzoo/durable_unit_test.exs`) and itself depends on ELZ-457. It depends
 on part 1: without it, `runtime/dynamic-units` would answer a start before this

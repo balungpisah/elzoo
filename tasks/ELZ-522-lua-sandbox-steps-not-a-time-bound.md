@@ -26,8 +26,7 @@ differs, stop and ask.
 - No sentence says that `steps` does not bound the time spent inside one
   library call. The verifier asked for exactly that line (audit verification,
   runtime-state-harness-sql-3).
-- ELZ-467 (closed, merged) changed this Piece's `piece.json`; no open
-  published task (ELZ-452 to ELZ-497) and no draft changes this Piece.
+- ELZ-467 (closed, merged) changed this Piece's `piece.json`; no other open published task (ELZ-452 to ELZ-523) changes this Piece.
   ELZ-469 only names it in a root test.
 
 ## The repair

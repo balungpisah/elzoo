@@ -4,7 +4,7 @@
 
 Closes #1216. An adopt task: the Piece uses the supervised variant of
 `runtime/bounded-call` (task ELZ-507) and removes its own
-linked-task code. No other published or drafted task changes this Piece.
+linked-task code. No other published task changes this Piece.
 
 ## Outcome and scope
 

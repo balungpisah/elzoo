@@ -19,7 +19,7 @@ recovered child"; "child-init failure is `{:error, :start_failed}`"). This task
 keeps that Contract with today's Unit and after part 2. The PR refers to #1203
 and does not close it; the coordinator closes #1203 when part 3 merges.
 
-It depends on ELZ-501 (task ELZ-501) for
+It depends on ELZ-501 for
 `DurableUnit.snapshot/2`, which takes a limit.
 
 ## Outcome and scope

@@ -9,10 +9,7 @@ claim the coordinator publishes its `planned` `registry/catalogue.json` row
 and its `docs/plans/release-plan.json` `entries` row with this task's job. This
 new Piece is the job's one primary output.
 
-It is written from the properties below. Two published texts are its
-references, not its dependencies: the mechanism of
-`tasks/ELZ-473-ai-text-total-deadline.md` (the "unlinked guard" bullet), and
-ELZ-480's guard in pull request #1188 as reading. It does not change
+It is written from the properties below. Two published tasks are its references, not its dependencies: the guards of ELZ-478 in `integration/ai-embedding` and of ELZ-480 in `integration/ai-batch`, as reading. It does not change
 `integration/ai-batch`: that Piece moves to this one in its own adopt task,
 whose acceptance requires ELZ-480's tests to pass unchanged on this Piece.
 
@@ -33,7 +30,7 @@ whose acceptance requires ELZ-480's tests to pass unchanged on this Piece.
      - `delivery/provider-stream`.
 
    `core/payload-schema` and `assembly/durable-job` keep their own guards,
-   which have different requirements (see the plan, C3).
+   which have different requirements (`core/payload-schema` bounds work by reductions and heap, not time; `assembly/durable-job`'s cancel write must outlive its caller under the Assembly's Task.Supervisor).
 2. **Interface and invariant.** Below.
 3. **Reuse check.** OTP and Elixir give part of it, not all:
    - `Task.async/1` + `Task.yield/2 || Task.shutdown/2` links the task to the
@@ -128,8 +125,7 @@ No exception text, exit reason or value is logged or returned in any failure.
      `Process.link/1` to a dead guard raises `noproc`, and the Task then logs
      an error report with the reason and the function.)
 
-One mechanism with these properties (the shape of ELZ-473's published
-mechanism and of ELZ-480's guard as reading, extended as above):
+One mechanism with these properties (the shape of ELZ-478's and ELZ-480's guards as reading, extended as above):
 
 - the caller starts a guard with `spawn_monitor/1` and waits for its result or
   `:DOWN`; at the bound, if the guard has not reported a started work process,

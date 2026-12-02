@@ -28,9 +28,8 @@ The issue shows that `list/4` cannot answer from the index rows:
   Store has no read across streams to batch the N stream reads. The growing
   factor is an artifact's history, which every operation of the Piece pays
   (every entry point loads the stream first). Making that smaller is an
-  artifact-history checkpoint for all operations, which a separate task,
-  artifact-history-checkpoint (not yet published), builds after this one. This task
-  states the cost as it is until then.
+  artifact-history checkpoint for all operations, which is outside this
+  task. This task states the cost as it is.
 
 Do not move head data into the index and do not skip or shorten the entry
 load. If you find a way to lower the page cost without either, stop and
@@ -159,7 +158,6 @@ dependencies: none.
 - No change to what `list` reads, returns or refuses, to the index, or to the
   stored format.
 - No artifact-history checkpoint; the per-artifact cost stays linear in its
-  history for every operation of the Piece, as stated, until
-  the artifact-history-checkpoint task (not yet published; it depends on
-  this task) adds one. That task replaces the cost sentences and updates the counts this
-  test pins.
+  history for every operation of the Piece, as stated. A later change that
+  adds one replaces the cost sentences and updates the counts this test
+  pins.

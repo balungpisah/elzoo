@@ -2,9 +2,7 @@
 
 - Dependencies: ELZ-507
 
-Closes #1215. An adopt task: the Piece uses `runtime/bounded-call` (draft
-ELZ-507) and removes its own linked-task code. No other
-published or drafted task changes this Piece.
+Closes #1215. An adopt task: the Piece uses `runtime/bounded-call` (task ELZ-507) and removes its own linked-task code. No other published task changes this Piece.
 
 ## Outcome and scope
 

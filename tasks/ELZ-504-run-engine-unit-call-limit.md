@@ -8,7 +8,7 @@ It depends on ELZ-502 only because both change files of `assembly/run-engine`
 Defect #1191 (`RunHostColdReadsTest` PostgreSQL case got
 `{:error, :delivery_unknown}` under host load). It is a library bound that the
 run-host test exposed, held in two Pieces: run-engine waits on its Unit with
-5 s, and the Unit waits on its Writer with 5 s. The durable-unit draft moves
+5 s, and the Unit waits on its Writer with 5 s. ELZ-501 moves
 the inner bound. This task moves the outer one. The PR closes #1191.
 
 ## Outcome and scope
@@ -16,7 +16,7 @@ the inner bound. This task moves the outer one. The PR closes #1191.
 A repair of the ready Piece `assembly/run-engine`, in place under the same
 Piece ID. One Piece directory, no other Piece and no shared path. It depends on:
 
-- the durable-unit draft, which adds `DurableUnit.step/4` and `snapshot/2` and
+- ELZ-501, which adds `DurableUnit.step/4` and `snapshot/2` and
   makes a step's own Writer calls use the step's limit;
 - ELZ-496 (pull request #1211), only because both change `lib/elzoo/run_engine.ex`
   and `README.md`.

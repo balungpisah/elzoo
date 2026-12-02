@@ -28,7 +28,7 @@ differs, stop and ask.
   consumer's `binding.proposal`; `assembly/checked-command` takes `resource`
   from the caller's request; `integration/mcp-server` uses the constant
   `"mcp-server"`. None lets model output reach `resource`.
-- No published task (ELZ-452 to ELZ-497) and no draft changes this Piece.
+- No other published task (ELZ-452 to ELZ-523) changes this Piece.
 
 ## The repair
 

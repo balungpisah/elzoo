@@ -2,8 +2,7 @@
 
 - Dependencies: ELZ-457
 
-Prerequisite of the run-engine repair of #1191 (draft
-ELZ-504). The PR refers to #1191 and does not
+Prerequisite of the run-engine repair of #1191 (ELZ-504). The PR refers to #1191 and does not
 close it. It depends on ELZ-457 (pull request #1208): both change
 `lib/elzoo/durable_unit.ex`, `README.md`, `piece.json` and
 `test/elzoo/durable_unit_test.exs`, and only after ELZ-457 is the Unit's model
