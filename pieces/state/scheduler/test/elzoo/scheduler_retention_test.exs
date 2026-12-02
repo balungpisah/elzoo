@@ -499,6 +499,7 @@ defmodule Elzoo.SchedulerRetentionTest do
   test "R16: an exception in one schedule's reap is that schedule's refusal", ctx do
     {:ok, _} = Application.ensure_all_started(:oban)
     name = :scheduler_throwing_oban
+    parent = self()
 
     {:ok, holder} =
       Task.start_link(fn ->
@@ -508,13 +509,17 @@ defmodule Elzoo.SchedulerRetentionTest do
             repo: SchedulerThrowingRepo
           })
 
+        send(parent, {:registered, name})
+
         receive do
           :stop -> :ok
         end
       end)
 
     on_exit(fn -> send(holder, :stop) end)
-    Process.sleep(20)
+    # Wait on the registration itself (the holder reports it), bounded.
+    assert_receive {:registered, ^name}, 5_000
+    assert [{^holder, %Oban.Config{}}] = Registry.lookup(Oban.Registry, name)
 
     s = %{ctx.scheduler | oban: name}
     TestHelper.create!(ctx.scheduler, "healthy", occurrence_ttl_ms: 60_000)
