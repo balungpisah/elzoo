@@ -579,6 +579,12 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-528](https://github.com/balungpisah/elzoo/issues/1258) | V2 / later | ELZ-491, ELZ-520, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-529](https://github.com/balungpisah/elzoo/issues/1259) | V2 / later | ELZ-455, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-530](https://github.com/balungpisah/elzoo/issues/1260) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-531](https://github.com/balungpisah/elzoo/issues/1268) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-532](https://github.com/balungpisah/elzoo/issues/1269) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-533](https://github.com/balungpisah/elzoo/issues/1270) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-534](https://github.com/balungpisah/elzoo/issues/1271) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532, ELZ-533 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-535](https://github.com/balungpisah/elzoo/issues/1272) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-536](https://github.com/balungpisah/elzoo/issues/1273) | V2 / later | ELZ-535, ELZ-499 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7066,3 +7072,75 @@ Publication copy: [tasks/ELZ-530-jobs-test-db-failure-message.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** integration/jobs — The test database check says what failed instead of "unreachable" for every error.
+
+### ELZ-531
+
+ELZ-531 — state/artifact: an artifact-history checkpoint as a tree of chunks, so an operation reads the version view and the rows written since it
+
+Publication copy: [tasks/ELZ-531-artifact-history-checkpoint.md](../../tasks/ELZ-531-artifact-history-checkpoint.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — An artifact-history checkpoint as a tree of chunks, so an operation reads the version view and the rows written since it.
+
+### ELZ-532
+
+ELZ-532 — state/artifact: operations that need one version read the root, its path and that version's chunk, not every record
+
+Publication copy: [tasks/ELZ-532-artifact-selective-checkpoint-reads.md](../../tasks/ELZ-532-artifact-selective-checkpoint-reads.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — Operations that need one version read the root, its path and that version's chunk, not every record.
+
+### ELZ-533
+
+ELZ-533 — state/artifact: list pages read only their index positions, and the membership tree for the index tail
+
+Publication copy: [tasks/ELZ-533-artifact-index-selective-pages.md](../../tasks/ELZ-533-artifact-index-selective-pages.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — List pages read only their index positions, and the membership tree for the index tail.
+
+### ELZ-534
+
+ELZ-534 — state/artifact: record confirmed object cleanup, so reap and delete_all act only on due, live and pending versions
+
+Publication copy: [tasks/ELZ-534-artifact-confirmed-cleanup.md](../../tasks/ELZ-534-artifact-confirmed-cleanup.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/artifact — Record confirmed object cleanup, so reap and delete_all act only on due, live and pending versions.
+
+### ELZ-535
+
+ELZ-535 — integration/ai-embedding: accept `call_supervisor`, the Task.Supervisor a provider call must not outlive
+
+Publication copy: [tasks/ELZ-535-ai-embedding-call-supervisor-option.md](../../tasks/ELZ-535-ai-embedding-call-supervisor-option.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** integration/ai-embedding — Accept `call_supervisor`, the Task.Supervisor a provider call must not outlive.
+
+### ELZ-536
+
+ELZ-536 — assembly/knowledge-ingest: name the step's Task.Supervisor as the embedding sends' `call_supervisor`
+
+Publication copy: [tasks/ELZ-536-knowledge-ingest-call-supervisor.md](../../tasks/ELZ-536-knowledge-ingest-call-supervisor.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/knowledge-ingest — Name the step's Task.Supervisor as the embedding sends' `call_supervisor`.
