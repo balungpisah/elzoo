@@ -81,9 +81,11 @@ dependencies: none.
   and an injectable artifact `clock` / `staging_ttl_ms`).
 - The regression case (a staging version left by a lost commit) runs its
   `delete/3` after the artifact's `staging_ttl_ms` (the test helper sets a
-  short `staging_ttl_ms`), so it holds both before and after ELZ-491; a
-  `delete/3` within that time returns `{:delete_incomplete,
-  {:uploads_unsettled, versions}}`.
+  short `staging_ttl_ms`), so it holds both before and after ELZ-491. Before
+  ELZ-491 the version's upload is `:committed` and a `delete/3` within that
+  time already returns `{:ok, :deleted}`; after ELZ-491 it returns
+  `{:delete_incomplete, {:uploads_unsettled, versions}}` within that time.
+  The test asserts only the call after `staging_ttl_ms`.
 - The existing `delete_mark_before_artifact` cases keep their results (a
   refused artifact append still gives `{:delete_incomplete, {:commit_failed,
   %{rejected: :invalid_revision}}}`, the bare `interrupted` reason of

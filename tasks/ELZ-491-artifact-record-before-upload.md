@@ -158,7 +158,10 @@ dependencies: none.
   `complete: false` before `created_at_unix_ms + staging_ttl_ms`, and
   `complete: true` with the object absent from a call whose reading is past
   it; ELZ-487's `delete_all` cases that stage a version and expect
-  `complete: true` run their call after `staging_ttl_ms`.
+  `complete: true` run their call after `staging_ttl_ms`; a case that stages
+  during the call (E15, the conflict case) advances the clock past the new
+  version's `created_at_unix_ms + staging_ttl_ms` before the final pass's
+  reading.
 - `sweep_unrecorded/4`: objects put directly under the prefix with no
   record (as an earlier revision left them) are deleted and reported;
   recorded objects of every state are kept; `page_size` 1 over three keys
