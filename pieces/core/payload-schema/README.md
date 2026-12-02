@@ -103,9 +103,10 @@ below hits its heap or time budget. `checked` is opaque and caller-owned, as for
   equal to the first (a bundler can inline one `$id` definition twice; JSV
   0.28.1 accepts equal content and refuses different content). The same
   relative `$id` under two different resources resolves to two URIs and is
-  fine. The walk counts every `$id` outside `const` and `enum` data, literal
-  data such as `examples` included, and does not normalise dot segments below
-  a relative base, so it can refuse an unusual schema that JSV accepts;
+  fine. The walk can refuse an unusual schema that JSV accepts: it counts
+  every `$id` outside `const` and `enum` data, literal data such as `examples`
+  included, and below an absolute base `URI.merge/2` normalises dot segments,
+  so `x/../b` and `b` are one URI to the walk while JSV keeps them apart;
 - a `$ref` whose resolved target is a name map itself rather than one of its
   schemas, for example `#/properties` or `#/$defs` (the value of one of the
   name-map keywords above at a keyword position): the validator would read its
