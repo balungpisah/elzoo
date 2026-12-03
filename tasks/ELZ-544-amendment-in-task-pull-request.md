@@ -20,8 +20,10 @@ The order with the open tasks that touch the same paths:
   `scripts/merge-queue.py`, `scripts/test-merge-queue.py`, `docs/development/10-symbolic-ci.md` and
   `docs/development/13-coordinator.md`.
 - This task merges after ELZ-463, which also changes `AGENTS.md` and `docs/development/10-symbolic-ci.md`.
-- **ELZ-469, ELZ-495 and ELZ-543** (the root-a shards) depend on ELZ-463 and are not ordered against this task; whichever merges later takes a merge of `main`. They
-  also change `AGENTS.md`, the workflow, the runner guard, the queue and the CI and coordinator guides.
+- **ELZ-469 and ELZ-495** merge after this task: their amendments, published with it, add it to their
+  `- Dependencies:` lines. ELZ-469 also changes `AGENTS.md`; ELZ-495 also changes `AGENTS.md`, the
+  workflow, the runner guard, the queue and the CI and coordinator guides. **ELZ-543** (the root-a
+  shards) follows through ELZ-495.
 
 ## Outcome and scope
 
