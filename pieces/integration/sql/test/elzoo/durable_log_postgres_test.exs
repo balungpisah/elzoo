@@ -1761,27 +1761,69 @@ defmodule Elzoo.DurableLog.PostgresTest do
       message: "type int4 can not be handled by the types module Postgrex.DefaultTypes"
     }
 
-    message = PostgresHarness.failure_message({:error, types})
-    assert message =~ "refused the first query: Postgrex.QueryError: type int4 can not be handled"
-    assert message =~ "Postgrex.DefaultTypes"
-    assert message =~ "quote_all_identifiers may be on for this role or database"
-    assert PostgresHarness.failure_message(types) == message
+    assert PostgresHarness.failure_message({:error, types}) ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: a type can not be handled by the types module; quote_all_identifiers may be on for this role or database; see the integration/sql README"
 
-    other = %Postgrex.QueryError{message: "some other query error"}
+    assert PostgresHarness.failure_message(types) ==
+             PostgresHarness.failure_message({:error, types})
 
-    assert PostgresHarness.failure_message(other) ==
-             "PostgreSQL test database refused the first query: Postgrex.QueryError: some other query error"
+    assert PostgresHarness.failure_message(%Postgrex.QueryError{message: "other"}) ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError"
 
-    raised = %ArgumentError{message: "bad argument"}
+    assert PostgresHarness.failure_message(%ArgumentError{message: "bad argument"}) ==
+             "PostgreSQL test database refused the first query: ArgumentError"
 
-    assert PostgresHarness.failure_message(raised) ==
-             "PostgreSQL test database refused the first query: ArgumentError: bad argument"
+    server = %Postgrex.Error{postgres: %{code: :invalid_password, pg_code: "28P01"}}
 
-    for result <- [connection, types, other, raised, {:error, connection}, {:error, types}] do
-      message = PostgresHarness.failure_message(result)
-      refute message =~ @url
-      refute message =~ "postgres://"
-      refute message =~ "ecto://"
+    assert PostgresHarness.failure_message({:error, server}) ==
+             "PostgreSQL test database refused the first query: Postgrex.Error (SQLSTATE condition invalid_password)"
+
+    assert PostgresHarness.failure_message({:error, :timeout}) ==
+             "PostgreSQL test database refused the first query: a reason of kind atom"
+  end
+
+  # Every path of failure_message/1, fed a failure that carries a synthetic database URL, user and
+  # password: none of them reaches the message.
+  test "failure_message_never_copies_a_credential" do
+    user = "u" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    password = "p" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    url = "ecto://#{user}:#{password}@db.internal:5432/app"
+    secrets = [url, user, password, "db.internal"]
+
+    cases = [
+      %RuntimeError{message: "could not start: " <> url},
+      %ArgumentError{message: "password " <> password},
+      %Postgrex.QueryError{
+        message: "type #{password} can not be handled by the types module #{user}.Types (#{url})"
+      },
+      %Postgrex.QueryError{message: "relation #{user} does not exist " <> password},
+      %Postgrex.Error{
+        message: url,
+        postgres: %{
+          code: :invalid_password,
+          pg_code: "28P01",
+          message: ~s(password authentication failed for user "#{user}"),
+          user: user
+        }
+      },
+      %Postgrex.Error{postgres: %{pg_code: password, message: password}},
+      %DBConnection.ConnectionError{message: url},
+      %{__exception__: true, __struct__: String.to_atom(password), message: url},
+      %{url: url, password: password},
+      [username: user, password: password, url: url],
+      {:bad_config, url, password},
+      url,
+      String.to_atom(password),
+      fn -> password end
+    ]
+
+    for reason <- cases, input <- [reason, {:error, reason}] do
+      message = PostgresHarness.failure_message(input)
+      assert message =~ "PostgreSQL test database" or message == @unreachable
+
+      for secret <- secrets do
+        refute message =~ secret, "#{inspect(input)} leaked a secret into #{inspect(message)}"
+      end
     end
   end
 

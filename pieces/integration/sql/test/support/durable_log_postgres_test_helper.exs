@@ -66,24 +66,56 @@ defmodule Elzoo.DurableLog.PostgresHarness do
   end
 
   @doc """
-  The message for a first query that failed, from its `{:error, reason}` or its exception. A
-  connection error keeps the "unreachable" text; any other names the exception and its message,
-  and a type that Postgrex cannot handle adds the `quote_all_identifiers` hint (ELZ-524). Pure;
-  it never includes the URL.
+  The message for a first query that failed, from its `{:error, reason}` or its exception
+  (ELZ-524). Pure, and credential-safe by construction: it never copies text or data from the
+  failure, which may carry the database URL, user or password, and builds the message only from
+  reviewed text and names that come from code or from Postgrex's fixed tables.
+
+  - A `DBConnection.ConnectionError` keeps the "unreachable" text.
+  - Another exception names its module. A `Postgrex.QueryError` that says a type "can not be
+    handled by the types module" adds that phrase and the `quote_all_identifiers` hint; a
+    `Postgrex.Error` from the server adds its SQLSTATE condition name.
+  - Any other reason names only its kind (atom, tuple, map, list, binary or other).
   """
   def failure_message({:error, reason}), do: failure_message(reason)
   def failure_message(%DBConnection.ConnectionError{}), do: @unreachable
 
-  def failure_message(%{__exception__: true, __struct__: module} = exception) do
-    message = Exception.message(exception)
-    base = @refused <> inspect(module) <> ": " <> message
-
-    if module == Postgrex.QueryError and message =~ "can not be handled by the types module",
-      do: base <> @types_hint,
-      else: base
+  def failure_message(%{__exception__: true, __struct__: module} = exception)
+      when is_atom(module) do
+    if exception_module?(module),
+      do: @refused <> inspect(module) <> detail(exception),
+      else: @refused <> "a reason of kind map"
   end
 
-  def failure_message(other), do: @refused <> inspect(other, limit: 10, printable_limit: 200)
+  def failure_message(other), do: @refused <> "a reason of kind " <> kind(other)
+
+  defp exception_module?(module),
+    do: Code.ensure_loaded?(module) and function_exported?(module, :exception, 1)
+
+  defp detail(%Postgrex.QueryError{message: message}) when is_binary(message) do
+    if message =~ "can not be handled by the types module",
+      do: ": a type can not be handled by the types module" <> @types_hint,
+      else: ""
+  end
+
+  defp detail(%Postgrex.Error{postgres: %{pg_code: code}}) when is_binary(code) do
+    case Postgrex.ErrorCode.code_to_name(code) do
+      name when is_atom(name) and not is_nil(name) ->
+        " (SQLSTATE condition " <> Atom.to_string(name) <> ")"
+
+      _ ->
+        ""
+    end
+  end
+
+  defp detail(_), do: ""
+
+  defp kind(term) when is_atom(term), do: "atom"
+  defp kind(term) when is_tuple(term), do: "tuple"
+  defp kind(term) when is_map(term), do: "map"
+  defp kind(term) when is_list(term), do: "list"
+  defp kind(term) when is_binary(term), do: "binary"
+  defp kind(_), do: "other"
 
   def start_link(_), do: Agent.start_link(fn -> %{faults: %{}, paused: %{}, history: []} end)
   def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
