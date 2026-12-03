@@ -272,13 +272,15 @@ both variants from a caller that traps exits.
   from outside and its caller is gone too, is ended by no one: no process is
   left that holds it.
 - When the guard and then the caller are both lost while the caller's own
-  release after the guard's death waits on a suspended supervisor, the
-  process that holds that `terminate_child/2` call stays blocked until the
-  supervisor answers or dies; the work itself has already ended. The same
-  lifetime limit applies to a start helper whose lookup traps exits: if the
-  guard is lost before it has told the caller the helper's pid, or the
-  guard and the caller are both lost, no process is left that kills it, and
-  it ends only when its lookup returns.
+  release after the guard's death waits on a suspended supervisor, the process
+  that holds that `terminate_child/2` call stays blocked until the supervisor
+  answers or dies, and a work whose `fun` traps exits may keep running as long
+  (the Limit above for a trapping `fun` whose guard and caller are gone); a
+  work that does not trap exits has ended through its link to the guard. The
+  same lifetime limit applies to a start helper whose lookup traps exits: if
+  the guard is lost before it has told the caller the helper's pid, or the
+  guard and the caller are both lost, no process is left that kills it, and it
+  ends only when its lookup returns.
 - A remote pid or `{name, node}` for another node is not checked; the work
   runs on that node.
 - A remote supervisor across a network partition: the result depends on when

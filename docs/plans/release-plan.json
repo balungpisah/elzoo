@@ -16378,7 +16378,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/runtime/bounded-call/piece.json",
-      "manifest_sha256": "d64173da2d8192c86995db2df443fdd328229f82a05446727084179cd370ad9d"
+      "manifest_sha256": "406f30a16740fbe07f17396fdaeebc9d1b2ea92077061f3bfa905c64d86ab8d5"
     },
     {
       "id": "assembly/run-host",
