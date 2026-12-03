@@ -247,9 +247,27 @@ New external dependencies: none. Repository settings: none (branch protection is
    review.
 4. **Negative control: a count mismatch.** `mix check --part aggregate --shard 1/<K+1>` refuses with the
    mismatch message before any stage. `--part aggregate` without `--shard` refuses too.
-5. **The whole-catalogue test passes.** Negative control, recorded and reverted: pick a Piece `A` with
-   an application callback and a Piece `B` in another shard. Make `A`'s start raise when a module of `B`
-   is loadable. The whole test then fails in its runtime VM, and the shards of `A` and of `B` both pass.
+5. **The whole-catalogue test passes.** Negative control, recorded and reverted. It controls what only this
+   test shows: the copies of all ready Pieces compile together outside Elzoo. Choose two ready Pieces `A`
+   and `B`, at the base you build on, such that:
+   - `scripts/aggregate-shards.py list` puts them in different shards;
+   - neither is in the closure of the other's shard;
+   - no ready Piece depends on either.
+
+   At `dedf4313`, `A` = `delivery/debounce` (shard 2, `Elzoo.Debounce`) and `B` = `delivery/rate-limit`
+   (shard 4, `Elzoo.RateLimit`) meet these conditions; check them again at your base and record the shard
+   numbers. In a temporary edit, a module of `A` raises at compile time when
+   `Code.ensure_compiled(<module of B>)` returns `{:module, _}` and `Code.ensure_compiled(Elzoo.Registry)`
+   does not. `Elzoo.Registry` exists only in the root project, which compiles every Piece with it, so the
+   root compile is unaffected. No ready Piece has an application callback, so a raise at the start of `A`
+   cannot be built, and the consumer's start runs no Piece code; this control covers the compile half of
+   the test.
+   - Deterministic in the whole catalogue: the parallel compiler makes `Code.ensure_compiled/1` wait until
+     a module of the same project is compiled. Run the whole test three times: each run fails, and the
+     record names the whole-catalogue test and the raise.
+   - Deterministic in the shards: `B` is in no closure of `A`'s shard, and each consumer is a fresh
+     destination with its own `_build` and only the provider applications' ebins injected. With the same
+     edit in place, the shards of `A` and of `B` both pass (on the hosted run of that temporary commit).
    A duplicate module name is not a usable control: the root compile already refuses it.
 6. **Guards.**
    - `python3 scripts/test-ci-runners.py`, `python3 scripts/test-merge-queue.py` and

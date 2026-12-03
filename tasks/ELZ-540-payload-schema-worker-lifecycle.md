@@ -132,7 +132,7 @@ signals first. Keep it.
   the worker and the guard (next bullet), the caller first sends `fun` to the
   worker in one message, `{tag, :work, fun}`, and only then calls the
   `:worker_known` hook.
-- **The cap covers the worker's copy, and the caller knows the worker from the start.** The caller starts the worker with `:erlang.spawn_opt/2` and `[:monitor, {:max_heap_size, %{size: heap_words, kill: true, error_logger: false, include_shared_binaries: true}}]` (not linked to the caller), then starts the guard with the worker's pid; the guard links to the worker before anything else (a worker already gone makes the link fail, which the guard treats as the worker's end). The worker's first act is `Process.monitor(caller)`; it then waits for `{tag, :work, fun}` from the caller, or for the caller's `DOWN` (it then ends at once), runs `:erlang.garbage_collect()`, then `fun`. So a caller that dies before the guard exists leaves no worker. A copy over the cap kills the worker: `{:error, :budget_exceeded}`.
+- **The cap covers the worker's copy, and the caller knows the worker from the start.** The caller starts the worker with `:erlang.spawn_opt/2` and `[:monitor, {:max_heap_size, %{size: heap_words, kill: true, error_logger: false, include_shared_binaries: true}}]` (not linked to the caller), then starts the guard with the worker's pid; the guard links to the worker before anything else (a worker already gone makes the link fail, which the guard treats as the worker's end). The worker's first act is `Process.monitor(caller)`; it then waits for `{tag, :work, fun}` from the caller, or for the caller's `DOWN` (it then ends at once), runs `:erlang.garbage_collect()`, then `fun`. ERTS checks `max_heap_size` only when a garbage collection is triggered; this collection, with the copy live, makes that check certain before `fun` runs, so a copy over the cap kills the worker. (On OTP 29 the runtime also starts a collection by itself after taking in a message larger than the worker's heap; the worker does not rely on that.) So a caller that dies before the guard exists leaves no worker. A copy over the cap kills the worker: `{:error, :budget_exceeded}`.
   If the caller dies or raises, the guard kills the worker, as today. The
   guard's test hook gets one more step, `:before_link`, called before the
   link, so a test can hold the guard there.
@@ -151,7 +151,13 @@ signals first. Keep it.
   built. README "Untrusted schemas" (180-228): two processes per call, both
   started and monitored by the caller and neither linked to it; the worker
   has its cap set at spawn, and the guard links to it. The worker's copy of the schema and
-  value counts toward the cap; the caller's own copy does not. The backstop
+  value counts toward the cap; the caller's own copy does not. The collection
+  that runs while the input is live holds it and the new heap at once, so an
+  input is refused well under `heap_words`. An input (the schema, or the
+  value, as `:erts_debug.flat_size/1` counts its words) of up to a third of
+  `heap_words` (1,398,101 words) is accepted in the tests; a larger one may be
+  `{:error, :budget_exceeded}`. The exact point depends on how the runtime
+  sizes the heap. The backstop
   timer belongs to the guard. An external kill of the guard or the worker is
   `{:error, :budget_exceeded}`. Replace "flushes the monitor" with what the
   caller does. The governing rule names the `https://` draft-07 exception.
@@ -166,9 +172,10 @@ signals first. Keep it.
   `otp` added to `providers`. The test grounding names the new scenarios.
 - **`## Changes`** entry: `ELZ-540 (#1289 and the
   others): the untrusted worker's copy of its input now counts toward
-  heap_words from the start, so check/3 of a value whose copy exceeds
-  4,194,304 words, or build/1 of such a schema, is {:error, :budget_exceeded}
-  where it could be :ok before; the guard holds no copy of the input (only the worker's result while it forwards it, which the worker's cap already bounds) and the node's
+  heap_words from the start, and a collection while it is live holds the
+  input twice, so check/3 of a value whose copy exceeds a third of heap_words
+  (1,398,101 words), or build/1 of such a schema, can be
+  {:error, :budget_exceeded} where it could be :ok before; the guard holds no copy of the input (only the worker's result while it forwards it, which the worker's cap already bounds) and the node's
   :timer_server is no longer used. What breaks: such over-large values are
   refused. How to move: keep the input under the cap (the caller's own
   bound, for example mcp-client's descriptor bound, is far below it).`
@@ -190,7 +197,7 @@ order, not from timing).
 
 1. **`the worker's copy counts toward the heap cap`**: `check/3` of
    `%{"type" => "array"}` on `List.duplicate(0, 3_000_000)` is `{:error,
-   :budget_exceeded}`; on `List.duplicate(0, 100_000)` it is `:ok`. In a `run/3` whose `fun` holds a 1,000,000-element list and then waits for a message, with a hook at `:worker_known` that waits until the worker's `total_heap_size` exceeds 2,000,000 words: the guard's `total_heap_size` is under 10,000 words.
+   :budget_exceeded}`; on `List.duplicate(0, 100_000)` it is `:ok`. In a `run/3` whose `fun` holds a 500,000-element list and then waits for a message, with a hook at `:worker_known` that waits until the worker's `total_heap_size` exceeds 1,000,000 words: the guard's `total_heap_size` is under 10,000 words. `check/3` of `%{"type" => "array"}` on `List.duplicate(0, 650_000)` (about 1,300,000 words, under a third of `heap_words`) is `:ok`. A `run/2` whose `fun` allocates nothing over a 3,000,000-element list (`fn -> if length(huge) > 0, do: :held end`) is `:overrun`: the worker's collection before `fun` finds the copy over the cap.
 2. **`the lifecycle leaves the caller as it was`**: every `traced/1` path of
    the existing test (answer, overrun by sample, overrun by the worker's own
    check, backstop, heap, crash) also runs from a caller with `trap_exit`
@@ -239,14 +246,14 @@ order, not from timing).
    the failing group:
    - the caller sets `trap_exit` and does not restore it: group 2 fails;
    - the `catch` catches only `:error`: group 3 fails;
-   - remove the second `flush(tag)` in the `catch`: group 3 fails;
+   - remove the `flush(tag)` in the `catch` (one tagged message type, one flush): group 3 fails;
    - remove the `flush(tag)` after the overrun kill: group 4 fails;
    - start the guard with `spawn_link` + `Process.monitor`: the `traced/1`
      link assertion fails in group 2;
    - on the guard's `DOWN`, neither kill nor wait for the worker: group 5 fails (in the `:before_link` case the worker stays alive after `run/2` returned).
    - drop the worker's monitor of the caller: the `:worker_spawned` case of group 5 fails (the worker stays alive).
    - capture `fun` in the guard's closure again: group 1's guard `total_heap_size` assertion fails;
-   - drop the `:erlang.garbage_collect()` before `fun`: group 1 fails;
+   - no control for the worker's `:erlang.garbage_collect()`: ERTS checks `max_heap_size` only when a garbage collection is triggered (OTP `erlang:process_flag/2`, `max_heap_size`: "The size check is only done when a garbage collection is triggered"), which is why the call stays. On OTP 29 the runtime also starts a collection by itself after taking in a message larger than the worker's heap, so an input over the cap is refused with or without the call. Without the call the outcome can change only for an input above a third of `heap_words`, which the Contract leaves open (it "may be" refused), so no group asserts it and no control on promised behaviour can fail (record the run with the call removed in the pull request, with the sizes whose outcome changed);
    - restore `:timer.kill_after/2` in the worker: group 6 fails.
 10. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff
     --check` exit 0 (local gate: untrusted input, concurrency), a green
