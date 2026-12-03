@@ -290,6 +290,10 @@ defmodule Elzoo.DynamicUnits do
   # its start is forgotten, while a routed delivery or a stop it asked for still happens.
   defp join(records, {pid, _} = from, kind) do
     records = Enum.flat_map(records, &if(caller(&1) == pid, do: unaddressed(&1), else: [&1]))
+    # An addressed stop is the pending stop: an unaddressed one adds nothing.
+    records =
+      if kind == :stop, do: Enum.reject(records, &match?({nil, :stop, nil}, &1)), else: records
+
     records ++ [{from, kind, Process.monitor(pid)}]
   end
 
@@ -311,7 +315,7 @@ defmodule Elzoo.DynamicUnits do
     {gone, kept} = Enum.split_with(records, fn {_, _, m} -> m == mref end)
     records = kept ++ Enum.flat_map(gone, &unaddressed/1)
     {stops, rest} = Enum.split_with(records, &match?({nil, :stop, nil}, &1))
-    rest ++ Enum.take(stops, 1)
+    if Enum.any?(rest, &match?({_, :stop, _}, &1)), do: rest, else: rest ++ Enum.take(stops, 1)
   end
 
   defp answer(records, reply) do
@@ -490,10 +494,6 @@ defmodule Elzoo.DynamicUnits do
       entry.pid == pid ->
         {:noreply, state}
 
-      entry.phase == :starting and entry.stage == :child and entry.pid == nil ->
-        # The announcement came before the per-start report: watch the child now.
-        {:noreply, put_in(state.entries[identity], watch(entry, pid))}
-
       entry.phase == :settling ->
         # The dead starter's child: stopped; the settlement then answers the stops.
         guarded(state, fn ->
@@ -502,11 +502,17 @@ defmodule Elzoo.DynamicUnits do
         end)
 
       entry.cancel != [] ->
+        # A cancelled start: its child is stopped when it is announced, whatever the starter
+        # reports later (the supervisor has finished that start_child/2 by now).
         guarded(state, fn ->
           stop_child(state, identity, entry.generation, pid)
           kill_helper(entry)
           drop(state, identity)
         end)
+
+      entry.phase == :starting and entry.stage == :child and entry.pid == nil ->
+        # The announcement came before the per-start report: watch the child now.
+        {:noreply, put_in(state.entries[identity], watch(entry, pid))}
 
       available?(state) and (not Process.alive?(pid) or registered?(state, identity, pid)) ->
         # A supervisor restart: a new incarnation that starts with a barrier of its own. The
@@ -545,8 +551,9 @@ defmodule Elzoo.DynamicUnits do
 
     cond do
       entry.phase == :settling ->
-        # The settlement decides; a later announcement of this admission is stopped.
-        {:noreply, put_in(state.entries[identity], %{entry | ref: nil, pid: nil})}
+        # The settlement decides. The pid stays known: the supervisor may not have processed
+        # its exit yet, and the settlement stops it through the supervisor.
+        {:noreply, put_in(state.entries[identity], %{entry | ref: nil})}
 
       entry.phase == :starting and reason == :noproc ->
         # The Unit ended before this monitor: its reason is unknown here, so the supervisor's
@@ -678,15 +685,30 @@ defmodule Elzoo.DynamicUnits do
     put_in(state.entries[identity], entry)
   end
 
-  # The supervisor has answered after the dead starter's request: a child it started is
-  # registered by now. It is stopped, then the waiting stops are answered.
+  # The supervisor has answered after the dead starter's request, so it has announced any child
+  # it started. Every child of this admission the directory knows of, and the registered one,
+  # is stopped through the supervisor: a child that died but whose exit the supervisor has not
+  # processed yet is either removed with its spec or announced again and stopped. Then the
+  # waiting stops are answered.
   defp settled(state, identity) do
     entry = state.entries[identity]
+    generation = entry.generation
 
-    case Registry.whereis_name({state.registry, identity}) do
-      pid when is_pid(pid) -> stop_child(state, identity, entry.generation, pid)
-      :undefined -> :ok
-    end
+    known =
+      receive do
+        {:unit_started, ^identity, ^generation, pid} -> [pid]
+      after
+        0 -> []
+      end
+
+    registered =
+      case Registry.whereis_name({state.registry, identity}) do
+        pid when is_pid(pid) -> [pid]
+        :undefined -> []
+      end
+
+    for pid <- Enum.uniq(Enum.filter([entry.pid | known ++ registered], &is_pid/1)),
+        do: stop_child(state, identity, generation, pid)
 
     drop(state, identity)
   end
@@ -832,16 +854,9 @@ defmodule Elzoo.DynamicUnits do
         children = DynamicSupervisor.which_children(state.supervisor)
 
         # The supervisor sends startup notifications before its snapshot reply.
-        # Reconcile this admission before deciding that its spec disappeared.
-        state =
-          receive do
-            {:unit_started, ^identity, generation, _} = notification
-            when generation == entry.generation ->
-              {:noreply, state} = handle_info(notification, state)
-              state
-          after
-            0 -> state
-          end
+        # Reconcile this admission, every announcement in order, before deciding that its spec
+        # disappeared.
+        state = announced(state, identity, entry.generation)
 
         entry = state.entries[identity]
 
@@ -864,6 +879,16 @@ defmodule Elzoo.DynamicUnits do
           :busy ->
             {:busy, state}
         end
+    end
+  end
+
+  defp announced(state, identity, generation) do
+    receive do
+      {:unit_started, ^identity, ^generation, _} = notification ->
+        {:noreply, state} = handle_info(notification, state)
+        announced(state, identity, generation)
+    after
+      0 -> state
     end
   end
 

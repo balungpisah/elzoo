@@ -1501,7 +1501,16 @@ defmodule Elzoo.DynamicUnitsTest do
                    30_000
 
     # A find of the restarting identity first, then an unrelated find.
+    sup = p.supervisor
+    :erlang.trace(d, true, [:send, {:tracer, self()}])
     timed_call(:same, fn -> DynamicUnits.find(d, "restarting") end)
+
+    unless recovery_after_init?() do
+      # The directory has asked the supervisor before the unrelated call is submitted.
+      assert_receive {:trace, ^d, :send, {:"$gen_call", _, :which_children}, ^sup}, 30_000
+    end
+
+    untrace(d, [:send])
     timed_call(:other, fn -> DynamicUnits.find(d, "unrelated") end)
 
     if recovery_after_init?() do
@@ -1522,5 +1531,700 @@ defmodule Elzoo.DynamicUnitsTest do
     end
 
     eventually(fn -> DynamicUnits.find(d, "restarting") == {:ok, restarted} end)
+  end
+
+  ## Third review: one pending stop per living caller
+
+  test "repeated_stops_of_one_living_caller_hold_one_record", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    probe(%{callback: :block})
+    timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:starting, "held", starter}, 30_000
+    observer = self()
+
+    stopper =
+      spawn(fn ->
+        for _ <- 1..8 do
+          try do
+            GenServer.call(d, {:stop, "held"}, 30)
+          catch
+            :exit, _ -> :timeout
+          end
+        end
+
+        send(observer, :stops_sent)
+        receive do: (:never -> :ok)
+      end)
+
+    assert_receive :stops_sent, 30_000
+    cancel = :sys.get_state(d).entries["held"].cancel
+    assert [{{^stopper, _}, :stop, _}] = cancel
+    probe(%{callback: :ok})
+    send(starter, :continue)
+    assert {{:error, :busy}, _} = answer(:start)
+    eventually(fn -> :sys.get_state(d).entries == %{} end)
+    assert DynamicSupervisor.count_children(p.supervisor).specs == 0
+    Process.exit(stopper, :kill)
+  end
+
+  ## The directory's state table, and every ordering of its events
+
+  # One identity's entry, as the table names it.
+  defp abstract(nil), do: :absent
+  defp abstract(%{phase: :starting, stage: :child, pid: nil, cancel: []}), do: :child
+  defp abstract(%{phase: :starting, stage: :child, pid: nil}), do: :cancelled
+  defp abstract(%{phase: :starting, stage: :child}), do: :announced
+  defp abstract(%{phase: :starting, stage: :barrier}), do: :barrier
+  defp abstract(%{phase: phase}), do: phase
+
+  # The directory's state table for one identity: {state, event} => {next state, reply owed to
+  # a waiting start, reply owed to a waiting stop}; nil owes nothing at that event. A reply is
+  # owed once, to a caller that still waits. States: :absent (no entry); :child (the starter's
+  # callback or start_child/2 may be in flight, no pid known); :cancelled (the same, with a stop
+  # waiting); :announced (the supervisor announced the child, the starter has not reported);
+  # :barrier (the first-answer barrier runs); :live; :reconciling (the Unit exited, a helper
+  # reads the supervisor); :settling (the starter died with its start possibly in flight).
+  # Events: :start and :stop calls (a stop of a :live or :reconciling entry names what the
+  # supervisor holds: the Unit :alive, :gone, or :restarted); an announcement of this
+  # admission, of the pid the entry knows (:announce_same) or another (:announce_new); the
+  # starter's report; the barrier's report; the Unit's DOWN; a helper's abnormal end
+  # (:helper_down); a waiting caller's DOWN (:caller_down); the reconcile helper's report
+  # (:children_empty when neither the supervisor nor the Registry holds a child); the settle
+  # helper's report (:settled). Any report or DOWN of an earlier helper, admission or Unit is
+  # :stale and changes nothing.
+  @table %{
+    {:absent, :start} => {:child, nil, nil},
+    {:absent, :stop} => {:absent, nil, :ok},
+    {:child, :announce_new} => {:announced, nil, nil},
+    {:child, :report_ok} => {:barrier, nil, nil},
+    {:child, :stop} => {:cancelled, nil, nil},
+    {:child, :caller_down} => {:child, nil, nil},
+    {:child, :helper_down} => {:settling, :busy, nil},
+    {:cancelled, :announce_new} => {:absent, :busy, :ok},
+    {:cancelled, :report_ok} => {:absent, :busy, :ok},
+    {:cancelled, :stop} => {:cancelled, nil, nil},
+    {:cancelled, :caller_down} => {:cancelled, nil, nil},
+    {:cancelled, :helper_down} => {:settling, :busy, nil},
+    {:announced, :announce_same} => {:announced, nil, nil},
+    {:announced, :announce_new} => {:barrier, :busy, nil},
+    {:announced, :report_ok} => {:barrier, nil, nil},
+    {:announced, :stop} => {:absent, :busy, :ok},
+    {:announced, {:down, :terminal}} => {:absent, :start_failed, nil},
+    {:announced, {:down, :abnormal}} => {:reconciling, :busy, nil},
+    {:announced, {:down, :noproc}} => {:reconciling, nil, nil},
+    {:announced, :caller_down} => {:announced, nil, nil},
+    {:announced, :helper_down} => {:settling, :busy, nil},
+    {:barrier, :barrier_ok} => {:live, :ok, nil},
+    {:barrier, :barrier_exit} => {:barrier, nil, nil},
+    {:barrier, :announce_same} => {:barrier, nil, nil},
+    {:barrier, :announce_new} => {:barrier, :busy, nil},
+    {:barrier, :stop} => {:absent, :busy, :ok},
+    {:barrier, {:down, :terminal}} => {:absent, :start_failed, nil},
+    {:barrier, {:down, :abnormal}} => {:reconciling, :busy, nil},
+    {:barrier, {:down, :noproc}} => {:reconciling, nil, nil},
+    {:barrier, :caller_down} => {:barrier, nil, nil},
+    {:barrier, :helper_down} => {:barrier, nil, nil},
+    {:live, :announce_same} => {:live, nil, nil},
+    {:live, :announce_new} => {:barrier, nil, nil},
+    {:live, {:down, :terminal}} => {:reconciling, nil, nil},
+    {:live, {:down, :abnormal}} => {:reconciling, nil, nil},
+    {:live, {:down, :noproc}} => {:reconciling, nil, nil},
+    {:live, {:stop, :alive}} => {:absent, nil, :ok},
+    {:live, {:stop, :gone}} => {:absent, nil, :ok},
+    {:live, {:stop, :restarted}} => {:absent, nil, :ok},
+    {:reconciling, :children_empty} => {:absent, :start_failed, nil},
+    {:reconciling, :children_present} => {:live, :busy, nil},
+    {:reconciling, :announce_same} => {:reconciling, nil, nil},
+    {:reconciling, :announce_new} => {:barrier, :busy, nil},
+    {:reconciling, {:stop, :gone}} => {:absent, :start_failed, :ok},
+    {:reconciling, {:stop, :restarted}} => {:absent, :busy, :ok},
+    {:reconciling, :caller_down} => {:reconciling, nil, nil},
+    {:reconciling, :helper_down} => {:reconciling, nil, nil},
+    {:settling, :announce_same} => {:settling, nil, nil},
+    {:settling, :announce_new} => {:settling, nil, nil},
+    {:settling, {:down, :terminal}} => {:settling, nil, nil},
+    {:settling, {:down, :abnormal}} => {:settling, nil, nil},
+    {:settling, {:down, :noproc}} => {:settling, nil, nil},
+    {:settling, :stop} => {:settling, nil, nil},
+    {:settling, :caller_down} => {:settling, nil, nil},
+    {:settling, :helper_down} => {:settling, nil, nil},
+    {:settling, :settled} => {:absent, nil, :ok}
+  }
+
+  # The orderings: each path's steps in every order its causal rules allow ({a, b}: a first).
+  # dA delivers the first announcement, dS the starter's report, dX the dead starter's DOWN, dD
+  # the Unit's DOWN, dA2 a restart's announcement (after dA: both come from the supervisor), dR the reconcile or settle helper's report;
+  # C is a stop call, T the start caller's death (its DOWN delivered), K the Unit's end
+  # (:terminal, :abnormal, or :slow: abnormal while the supervisor has not processed the exit
+  # until the directory, or anyone, next asks it). A step whose message is not there (yet, or
+  # any more, taken by the directory's own receive) does nothing. After the steps, the rest of
+  # the directory's mailbox is delivered in order until nothing is pending.
+  @orderings [
+    {:start, :terminal, [:dA, :dS, :C, :T, :K, :dD], [{:K, :dD}]},
+    {:start, :abnormal, [:dA, :dS, :C, :T, :K, :dD, :dA2], [{:K, :dD}, {:K, :dA2}, {:dA, :dA2}]},
+    {:stop, :terminal, [:C, :K, :dD, :dR], [{:K, :dD}, {:dD, :dR}]},
+    {:stop, :abnormal, [:C, :K, :dD, :dA2, :dR], [{:K, :dD}, {:dD, :dR}, {:K, :dA2}]},
+    {:stop, :slow, [:C, :K, :dD, :dA2, :dR], [{:K, :dD}, {:dD, :dR}, {:K, :dA2}]},
+    {:settle, :terminal, [:dA, :dX, :C, :K, :dD, :dR], [{:dX, :dR}, {:K, :dD}]},
+    {:settle, :abnormal, [:dA, :dX, :C, :K, :dD, :dA2, :dR],
+     [{:dX, :dR}, {:K, :dD}, {:K, :dA2}, {:dA, :dA2}]},
+    {:settle, :slow, [:dA, :dX, :C, :K, :dD, :dA2, :dR],
+     [{:dX, :dR}, {:K, :dD}, {:K, :dA2}, {:dA, :dA2}]}
+  ]
+
+  defp perms([]), do: [[]]
+  defp perms(items), do: for(x <- items, rest <- perms(items -- [x]), do: [x | rest])
+
+  defp first?(order, a, b),
+    do: Enum.find_index(order, &(&1 == a)) < Enum.find_index(order, &(&1 == b))
+
+  # Runs one ordering in a fresh process that plays the directory: it calls the directory's
+  # own callbacks with real messages from a real supervisor, Registry, starter and Units, in
+  # the chosen order, and checks each transition against the table.
+  defp ord_run(ctx, path, variant, steps) do
+    fn ->
+      try do
+        ord_execute(ctx, path, variant, steps)
+      rescue
+        e -> {:failed, Exception.message(e)}
+      catch
+        kind, reason -> {:failed, inspect({kind, reason})}
+      end
+    end
+    |> Task.async()
+    |> Task.await(60_000)
+  end
+
+  defp ord_execute(ctx, path, variant, steps) do
+    n = System.unique_integer([:positive])
+    id = "ord-#{n}"
+    registry = :"ord_registry_#{n}"
+    {:ok, registry_sup} = Registry.start_link(keys: :unique, name: registry)
+    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one, max_children: 2)
+    run_pid = self()
+    hold = path == :settle
+
+    callback = fn identity ->
+      if hold do
+        send(run_pid, {:starting, identity, self()})
+        receive do: (:continue -> :ok)
+      end
+
+      ctx.opts
+    end
+
+    options = [registry: registry, supervisor: sup, unit_options: callback, idle_ms: 60_000]
+    {:ok, state} = DynamicUnits.init(options)
+    callers = %{start: ord_caller(:start), stop: ord_caller(:stop)}
+
+    run = %{
+      id: id,
+      state: state,
+      registry: registry,
+      supervisor: sup,
+      variant: variant,
+      killed: nil,
+      unit: nil,
+      starter: nil,
+      callers: callers,
+      waiting: %{start: false, stop: false},
+      expected: [],
+      trail: []
+    }
+
+    try do
+      run
+      |> ord_call(:start, {:start, id})
+      |> ord_setup(path)
+      |> then(&Enum.reduce(steps, &1, fn step, run -> ord_step(run, step) end))
+      |> ord_release()
+      |> ord_drain()
+      |> ord_check()
+    after
+      if suspender = Process.get(:ord_suspender), do: ord_release_pid(suspender)
+      Enum.each(Map.values(callers), &Process.exit(&1, :kill))
+      DynamicSupervisor.stop(sup)
+      Supervisor.stop(registry_sup)
+    end
+  end
+
+  defp ord_caller(name) do
+    run = self()
+    spawn(fn -> ord_forward(run, name) end)
+  end
+
+  defp ord_forward(run, name) do
+    receive do
+      {:ping, ref} -> send(run, {:pong, ref})
+      {tag, reply} when is_reference(tag) -> send(run, {:replied, name, reply})
+    end
+
+    ord_forward(run, name)
+  end
+
+  defp ord_setup(run, :settle) do
+    id = run.id
+    assert_receive {:starting, ^id, starter}, 30_000
+    ord_suspend(run.supervisor)
+    send(starter, :continue)
+    ord_until(fn -> match?({_, n} when n > 0, Process.info(run.supervisor, :message_queue_len)) end)
+    ref = Process.monitor(starter)
+    Process.exit(starter, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^starter, :killed}
+    ord_release_pid(Process.get(:ord_suspender))
+    unit = ord_until(fn -> ord_find(&match?({:unit_started, ^id, _, _}, &1)) end)
+    ord_until(fn -> ord_find(&match?({:DOWN, _, :process, ^starter, _}, &1)) end)
+    %{run | unit: elem(unit, 3), starter: starter}
+  end
+
+  defp ord_setup(run, path) do
+    id = run.id
+
+    {:unit_started, _, _, unit} =
+      ord_until(fn -> ord_find(&match?({:unit_started, ^id, _, _}, &1)) end)
+
+    ord_until(fn -> ord_find(&match?({:start_child, _, {:ok, ^unit}}, &1)) end)
+    run = %{run | unit: unit}
+
+    if path == :stop do
+      run = ord_drain(run)
+      assert abstract(run.state.entries[id]) == :live
+      run
+    else
+      run
+    end
+  end
+
+  defp ord_find(pred) do
+    {:messages, messages} = Process.info(self(), :messages)
+    Enum.find(messages, pred)
+  end
+
+  defp ord_until(fun, remaining \\ 2_000) do
+    case fun.() do
+      result when result in [nil, false] ->
+        if remaining == 0, do: raise("a step's precondition never held")
+        Process.sleep(1)
+        ord_until(fun, remaining - 1)
+
+      result ->
+        result
+    end
+  end
+
+  # Holds the supervisor; it is released when anyone asks it something besides the exit it holds,
+  # or when the steps end.
+  defp ord_suspend(sup) do
+    run = self()
+
+    suspender =
+      spawn(fn ->
+        true = :erlang.suspend_process(sup)
+        send(run, {:suspended, self()})
+        ord_hold(sup)
+      end)
+
+    assert_receive {:suspended, ^suspender}
+    Process.put(:ord_suspender, suspender)
+    suspender
+  end
+
+  defp ord_hold(sup) do
+    receive do
+      :release -> :ok
+    after
+      1 ->
+        case Process.info(sup, :message_queue_len) do
+          {_, n} when n >= 2 -> :ok
+          _ -> ord_hold(sup)
+        end
+    end
+  end
+
+  defp ord_release_pid(nil), do: :ok
+
+  defp ord_release_pid(suspender) do
+    ref = Process.monitor(suspender)
+    send(suspender, :release)
+    assert_receive {:DOWN, ^ref, :process, ^suspender, _}
+    Process.delete(:ord_suspender)
+  end
+
+  defp ord_release(run) do
+    ord_release_pid(Process.get(:ord_suspender))
+    # The supervisor has processed what it held, and announced any restart, before it answers.
+    :sys.get_state(run.supervisor)
+    run
+  end
+
+  defp ord_step(run, :dA),
+    do: ord_take(run, &match?({:unit_started, _, _, pid} when pid == run.unit, &1))
+
+  defp ord_step(run, :dA2),
+    do: ord_take(run, &match?({:unit_started, _, _, pid} when pid != run.unit, &1))
+
+  defp ord_step(run, :dS), do: ord_take(run, &match?({:start_child, _, _}, &1))
+
+  defp ord_step(run, :dX),
+    do: ord_take(run, &match?({:DOWN, _, :process, pid, _} when pid == run.starter, &1))
+
+  defp ord_step(run, :dR),
+    do: ord_take(run, &(match?({:settled, _}, &1) or match?({:children, _, _}, &1)))
+
+  # The DOWN of the Unit the directory watches.
+  defp ord_step(run, :dD) do
+    case run.state.entries[run.id] do
+      %{ref: ref} when is_reference(ref) -> ord_take(run, &match?({:DOWN, ^ref, _, _, _}, &1))
+      _ -> run
+    end
+  end
+
+  defp ord_step(run, :C), do: ord_call(run, :stop, {:stop, run.id})
+
+  defp ord_step(run, :T) do
+    caller = run.callers.start
+    entry = run.state.entries[run.id]
+
+    monitored =
+      entry &&
+        Enum.find(entry.waiters ++ entry.cancel, fn {from, _, _} -> match?({^caller, _}, from) end)
+
+    # What the caller was answered so far is relayed before it dies.
+    ping = make_ref()
+    send(caller, {:ping, ping})
+    assert_receive {:pong, ^ping}, 5_000
+    ref = Process.monitor(caller)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}
+    run = put_in(run.waiting.start, false)
+
+    case monitored do
+      {_, _, mref} when mref != nil ->
+        ord_until(fn -> ord_find(&match?({:DOWN, ^mref, _, _, _}, &1)) end)
+        ord_take(run, &match?({:DOWN, ^mref, _, _, _}, &1))
+
+      _ ->
+        run
+    end
+  end
+
+  defp ord_step(run, :K) do
+    unit = run.unit
+    id = run.id
+
+    cond do
+      not Process.alive?(unit) ->
+        run
+
+      run.variant == :terminal ->
+        GenServer.stop(unit, :normal)
+        ord_until(fn -> DynamicSupervisor.which_children(run.supervisor) == [] end)
+        ord_until(fn -> Registry.lookup(run.registry, id) == [] end)
+        %{run | killed: :gone}
+
+      run.variant == :abnormal ->
+        Process.exit(unit, :kill)
+        ord_until(fn -> ord_find(&match?({:unit_started, ^id, _, pid} when pid != unit, &1)) end)
+        %{run | killed: :restarted}
+
+      run.variant == :slow ->
+        ord_suspend(run.supervisor)
+        Process.exit(unit, :kill)
+        ord_until(fn -> Registry.lookup(run.registry, id) == [] end)
+        %{run | killed: :restarted}
+    end
+  end
+
+  defp ord_take(run, pred) do
+    case ord_find(pred) do
+      nil ->
+        run
+
+      message ->
+        receive do
+          ^message -> ord_deliver(run, message)
+        end
+    end
+  end
+
+  defp ord_call(run, kind, request) do
+    caller = run.callers[kind]
+    from = {caller, make_ref()}
+    before = abstract(run.state.entries[run.id])
+
+    event =
+      if kind == :stop and before in [:live, :reconciling],
+        do: {:stop, run.killed || :alive},
+        else: kind
+
+    run = put_in(run.waiting[kind], true)
+
+    state =
+      case DynamicUnits.handle_call(request, from, run.state) do
+        {:reply, reply, state} ->
+          GenServer.reply(from, reply)
+          state
+
+        {:noreply, state} ->
+          state
+      end
+
+    ord_transition(%{run | state: state}, before, event)
+  end
+
+  defp ord_deliver(run, message) do
+    before = abstract(run.state.entries[run.id])
+    event = ord_event(run, message)
+    {:noreply, state} = DynamicUnits.handle_info(message, run.state)
+    run = ord_transition(%{run | state: state}, before, event)
+
+    # A reconcile or settle helper has read the supervisor before the next step.
+    case run.state.entries[run.id] do
+      %{phase: phase, helper: helper} when phase in [:reconciling, :settling] and is_pid(helper) ->
+        ord_until(fn ->
+          not Process.alive?(helper) or
+            ord_find(&(match?({:children, ^helper, _}, &1) or match?({:settled, ^helper}, &1)))
+        end)
+
+        run
+
+      _ ->
+        run
+    end
+  end
+
+  defp ord_event(run, message) do
+    entry = run.state.entries[run.id]
+    helper = entry && entry.helper
+
+    cond do
+      entry == nil ->
+        :stale
+
+      match?({:start_child, ^helper, _}, message) and entry.phase == :starting and
+          entry.stage == :child ->
+        if match?({_, _, {:ok, _}}, message), do: :report_ok, else: :report_error
+
+      match?({:start_barrier, ^helper, _}, message) and entry.stage == :barrier ->
+        if elem(message, 2) == :ok, do: :barrier_ok, else: :barrier_exit
+
+      match?({:children, ^helper, _}, message) and entry.phase == :reconciling ->
+        if elem(message, 2) == [] and Registry.lookup(run.registry, run.id) == [],
+          do: :children_empty,
+          else: :children_present
+
+      match?({:settled, ^helper}, message) and entry.phase == :settling ->
+        :settled
+
+      match?({:unit_started, _, generation, _} when generation == entry.generation, message) ->
+        if elem(message, 3) == entry.pid, do: :announce_same, else: :announce_new
+
+      match?({:DOWN, _, _, _, _}, message) ->
+        {:DOWN, ref, :process, pid, reason} = message
+
+        cond do
+          entry.ref == ref and entry.pid == pid ->
+            cond do
+              reason == :noproc -> {:down, :noproc}
+              reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) -> {:down, :terminal}
+              true -> {:down, :abnormal}
+            end
+
+          entry.helper_ref == ref ->
+            if reason == :normal, do: :stale, else: :helper_down
+
+          Enum.any?(entry.waiters ++ entry.cancel, fn {_, _, m} -> m == ref end) ->
+            :caller_down
+
+          true ->
+            :stale
+        end
+
+      true ->
+        :stale
+    end
+  end
+
+  defp ord_transition(run, before, event) do
+    now = abstract(run.state.entries[run.id])
+    run = %{run | trail: run.trail ++ [{before, event, now}]}
+
+    {next, start_reply, stop_reply} =
+      if event == :stale,
+        do: {before, nil, nil},
+        else:
+          Map.get(@table, {before, event}) ||
+            raise("no table row for #{inspect({before, event})}; trail #{inspect(run.trail)}")
+
+    if now != next,
+      do:
+        raise(
+          "#{inspect({before, event})} gave #{inspect(now)}, the table says #{inspect(next)}; " <>
+            "trail #{inspect(run.trail)}"
+        )
+
+    entry = run.state.entries[run.id]
+
+    if entry do
+      for {pid, count} <-
+            Enum.frequencies(for {{pid, _}, _, _} <- entry.waiters ++ entry.cancel, do: pid),
+          count > 1,
+          do: raise("caller #{inspect(pid)} holds #{count} records; trail #{inspect(run.trail)}")
+    end
+
+    run
+    |> ord_owe(:start, start_reply)
+    |> ord_owe(:stop, stop_reply)
+  end
+
+  defp ord_owe(run, _kind, nil), do: run
+
+  defp ord_owe(run, kind, reply) do
+    if run.waiting[kind] do
+      %{run | waiting: Map.put(run.waiting, kind, false), expected: run.expected ++ [{kind, reply}]}
+    else
+      run
+    end
+  end
+
+  @directory_messages [:start_child, :start_barrier, :children, :settled, :unit_started, :DOWN]
+
+  defp ord_drain(run) do
+    receive do
+      message when is_tuple(message) and elem(message, 0) in @directory_messages ->
+        ord_drain(ord_deliver(run, message))
+    after
+      0 ->
+        entry = run.state.entries[run.id]
+
+        if entry && is_pid(entry.helper) && Process.alive?(entry.helper) do
+          receive do
+            message when is_tuple(message) and elem(message, 0) in @directory_messages ->
+              ord_drain(ord_deliver(run, message))
+          after
+            5_000 -> raise("a helper never reported; trail #{inspect(run.trail)}")
+          end
+        else
+          :sys.get_state(run.supervisor)
+
+          if ord_find(&(is_tuple(&1) and elem(&1, 0) in @directory_messages)),
+            do: ord_drain(run),
+            else: run
+        end
+    end
+  end
+
+  defp ord_check(run) do
+    entry = run.state.entries[run.id]
+    children = DynamicSupervisor.which_children(run.supervisor)
+    # The Registry removes an ended process's name asynchronously.
+    ord_until(fn ->
+      Enum.all?(Registry.lookup(run.registry, run.id), fn {pid, _} -> Process.alive?(pid) end)
+    end)
+
+    registered = Registry.lookup(run.registry, run.id)
+
+    case abstract(entry) do
+      :absent ->
+        if children != [] or registered != [],
+          do:
+            raise(
+              "no entry, but the supervisor holds #{inspect(children)}; trail #{inspect(run.trail)}"
+            )
+
+      :live ->
+        pid = entry.pid
+
+        unless match?([{_, ^pid, _, _}], children) and registered == [{pid, nil}],
+          do: raise("live #{inspect(pid)} but #{inspect(children)}; trail #{inspect(run.trail)}")
+
+      other ->
+        raise("ended #{inspect(other)}; trail #{inspect(run.trail)}")
+    end
+
+    for {kind, true} <- run.waiting,
+        Process.alive?(run.callers[kind]),
+        do: raise("the #{kind} caller still waits; trail #{inspect(run.trail)}")
+
+    for caller <- Map.values(run.callers), Process.alive?(caller) do
+      ref = make_ref()
+      send(caller, {:ping, ref})
+      assert_receive {:pong, ^ref}, 5_000
+    end
+
+    replies = ord_replies([])
+
+    expected =
+      for {kind, reply} <- run.expected do
+        case {kind, reply} do
+          {:stop, :ok} -> {:stop, :ok}
+          {kind, reply} -> {kind, reply}
+        end
+      end
+
+    actual =
+      for {kind, reply} <- replies do
+        case reply do
+          {:ok, pid} when is_pid(pid) -> {kind, :ok}
+          {:error, reason} -> {kind, reason}
+          reply -> {kind, reply}
+        end
+      end
+
+    if Enum.sort(actual) != Enum.sort(expected),
+      do:
+        raise(
+          "replies #{inspect(replies)}, the table owes #{inspect(run.expected)}; trail #{inspect(run.trail)}"
+        )
+
+    :ok
+  end
+
+  defp ord_replies(acc) do
+    receive do
+      {:replied, kind, reply} -> ord_replies([{kind, reply} | acc])
+    after
+      0 -> acc
+    end
+  end
+
+  test "every_ordering_follows_the_state_table", ctx do
+    runs =
+      for {path, variant, items, rules} <- @orderings,
+          order <- perms(items),
+          Enum.all?(rules, fn {a, b} -> first?(order, a, b) end),
+          do: {path, variant, order}
+
+    started = System.monotonic_time(:millisecond)
+
+    failures =
+      for {path, variant, order} <- runs,
+          result = ord_run(ctx, path, variant, order),
+          result != :ok,
+          do: {path, variant, order, result}
+
+    IO.puts("orderings: #{length(runs)} runs, #{System.monotonic_time(:millisecond) - started} ms")
+
+    classes =
+      failures
+      |> Enum.group_by(fn {_, _, _, {:failed, text}} ->
+        text |> String.split("; trail") |> hd() |> String.replace(~r/#PID<[^>]+>/, "#PID")
+      end)
+      |> Enum.map_join("\n", fn {class, [example | _] = all} ->
+        "#{length(all)} x #{class}\n    e.g. #{inspect(example)}"
+      end)
+
+    assert failures == [], "#{length(failures)} orderings fail:\n" <> classes
+  end
+
+  test "a_settlement_read_before_a_childs_exit_keeps_it", ctx do
+    # The reviewer's ordering: the settlement's supervisor read completes while the Unit lives;
+    # the Unit then dies while the supervisor has not processed its exit.
+    assert :ok = ord_run(ctx, :settle, :slow, [:dA, :dX, :K, :dD, :dR, :C, :dA2])
+  end
+
+  test "a_cancelled_starts_child_announced_then_ended_terminally_is_busy", ctx do
+    assert :ok = ord_run(ctx, :start, :terminal, [:C, :dA, :K, :dD, :dS, :T])
   end
 end

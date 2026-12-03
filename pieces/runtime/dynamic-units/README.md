@@ -182,8 +182,24 @@ a_cancelled_start_that_then_fails_is_busy,
 a_stop_with_a_known_pid_does_not_wait_for_the_starter,
 a_unit_down_during_settlement_keeps_it_settling,
 a_waking_routes_delivery_survives_its_caller,
-a_replacement_starts_with_no_routes_of_the_old_unit and
-an_explicit_call_about_a_restarting_identity_and_an_unrelated_call.
+a_replacement_starts_with_no_routes_of_the_old_unit,
+an_explicit_call_about_a_restarting_identity_and_an_unrelated_call,
+repeated_stops_of_one_living_caller_hold_one_record,
+a_cancelled_starts_child_announced_then_ended_terminally_is_busy and
+a_settlement_read_before_a_childs_exit_keeps_it. The test module writes down the
+directory's state table for one identity: each state (absent, starting before or
+after the child's announcement, cancelled, first-answer barrier, live,
+reconciling, settling) against each event (start and stop calls, the
+supervisor's announcements, the starter's and barrier's reports, the Unit's
+DOWN, a helper's or waiting caller's DOWN, the reconcile and settle reports),
+with the next state and the reply owed to each waiting start and stop.
+every_ordering_follows_the_state_table runs the start, stop and settle paths in
+every order of those events that OTP's same-sender ordering allows (2,674
+orderings, with terminal, abnormal and supervisor-delayed Unit ends), against
+real supervisor, Registry, starter and Unit processes, and checks every
+transition and reply against the table and that no child is left without an
+entry. The test process plays the directory by calling its callbacks, so the
+order is chosen, not raced; that is a test of these orderings, not a proof.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the
