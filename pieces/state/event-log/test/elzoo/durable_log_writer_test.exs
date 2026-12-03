@@ -184,7 +184,7 @@ defmodule Elzoo.DurableLog.WriterTest do
     store: s
   } do
     {:ok, writer} = start_writer(s)
-    assert %{model: 0, cursor: {0, false, []}, seen: %{}} = Writer.snapshot(writer)
+    assert %{model: 0, cursor: {0, false, []}, seen: %{}} = :sys.get_state(writer).replay
     before = Memory.inspect_state(s)
     assert {:rejected, :empty_batch} = Writer.append(writer, [])
     assert {:rejected, :unknown_kind} = Writer.append(writer, [{"unknown", 1, "event"}])
@@ -195,7 +195,7 @@ defmodule Elzoo.DurableLog.WriterTest do
                {"sink", "effect"}
              ])
 
-    assert %{model: 2, cursor: {2, false, []}, seen: seen} = Writer.snapshot(writer)
+    assert %{model: 2, cursor: {2, false, []}, seen: seen} = :sys.get_state(writer).replay
     assert map_size(seen) == 2
     assert {:ok, [item]} = Memory.pending(s, "writer", 10)
     assert {item.sequence, item.position, item.idempotency_key} == {2, 1, "writer/2/1"}
@@ -224,7 +224,7 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert_receive {:DOWN, ^monitor, :process, ^writer, :killed}
     assert_receive {:caller, {:exit, _}}
     {:ok, restarted} = start_writer(s)
-    assert %{model: 1, cursor: {1, false, []}} = Writer.snapshot(restarted)
+    assert %{model: 1, cursor: {1, false, []}} = :sys.get_state(restarted).replay
     assert {:ok, %{revision: 1}} = Memory.head(s, "writer")
   end
 
@@ -242,7 +242,7 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert {:conflict, _} = Memory.release(s, :old)
     assert :superseded = Log.confirm(s, "writer", 0, info.nonce, request.records)
     {:ok, reconciled} = start_writer(s, reconcile: request)
-    assert %{model: 1} = Writer.snapshot(reconciled)
+    assert %{model: 1} = :sys.get_state(reconciled).replay
   end
 
   test "D10 confirmed rollback still cannot infer non-commit from absence", %{store: s} do
@@ -284,7 +284,7 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert {:error, {:storage, :unfenced}} = start_writer(s, reconcile: request)
     assert {:committed, 1} = Memory.release(s, :before_commit)
     {:ok, restarted} = start_writer(s, reconcile: request)
-    assert %{model: 1, cursor: {1, false, []}} = Writer.snapshot(restarted)
+    assert %{model: 1, cursor: {1, false, []}} = :sys.get_state(restarted).replay
   end
 
   test "D14 concurrent writers use CAS and conflicts refold before the next append", %{store: s} do
@@ -297,11 +297,11 @@ defmodule Elzoo.DurableLog.WriterTest do
       |> Enum.map(fn {:ok, result} -> result end)
 
     assert Enum.sort(results) == Enum.sort([{:committed, 1}, {:conflict, 1}])
-    assert %{model: 1, cursor: {1, false, []}} = Writer.snapshot(first)
-    assert %{model: 1, cursor: {1, false, []}} = Writer.snapshot(second)
+    assert %{model: 1, cursor: {1, false, []}} = :sys.get_state(first).replay
+    assert %{model: 1, cursor: {1, false, []}} = :sys.get_state(second).replay
     assert {:committed, 2} = Writer.append(second, [{"added", 1, "event"}])
     assert {:conflict, 2} = Writer.append(first, [{"added", 1, "event"}])
-    assert Writer.snapshot(first) == Writer.snapshot(second)
+    assert :sys.get_state(first).replay == :sys.get_state(second).replay
   end
 
   test "conflict preserves the provider's observation even if refolding sees a newer head", %{
@@ -314,7 +314,7 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert {:committed, 2} = Memory.append(s, "writer", 1, [row(2)], [])
     send(writer, :deliver_reply)
     assert {:conflict, 1} = Task.await(caller)
-    assert %{model: 2, cursor: {2, false, []}} = Writer.snapshot(writer)
+    assert %{model: 2, cursor: {2, false, []}} = :sys.get_state(writer).replay
   end
 
   test "D15 reply loss and late completion stop the writer and require exact supplied reconciliation",
@@ -337,7 +337,7 @@ defmodule Elzoo.DurableLog.WriterTest do
       end
 
       {:ok, restarted} = start_writer(s, reconcile: request)
-      assert %{model: model} = Writer.snapshot(restarted)
+      assert %{model: model} = :sys.get_state(restarted).replay
       assert model == expected + 1
     end
 
@@ -357,7 +357,7 @@ defmodule Elzoo.DurableLog.WriterTest do
              Memory.repair_torn_tail(s, "writer", 0, row.nonce, <<4::128>>)
 
     {:ok, writer} = start_writer(s)
-    assert %{model: 0, cursor: {0, false, []}} = Writer.snapshot(writer)
+    assert %{model: 0, cursor: {0, false, []}} = :sys.get_state(writer).replay
     assert {:ok, %{revision: 0, low_water: 0}} = Memory.head(s, "writer")
     assert {:conflict, _} = Memory.release(s, row.nonce)
     assert {:committed, 1} = Writer.append(writer, [{"added", 1, "event"}])
@@ -387,7 +387,7 @@ defmodule Elzoo.DurableLog.WriterTest do
 
     assert {:committed, 0} = Log.confirm_repair(s, receipt)
     {:ok, writer} = start_writer(s, reconcile: receipt)
-    assert %{model: 0, cursor: {0, false, []}} = Writer.snapshot(writer)
+    assert %{model: 0, cursor: {0, false, []}} = :sys.get_state(writer).replay
     assert {:conflict, _} = Memory.release(s, row.nonce)
   end
 
@@ -474,7 +474,7 @@ defmodule Elzoo.DurableLog.WriterTest do
       assert {:indeterminate, _} = Memory.append(s, "writer", committed, [staged], [])
 
       {:ok, writer} = start_writer(s)
-      assert %{model: ^committed, cursor: {^committed, false, []}} = Writer.snapshot(writer)
+      assert %{model: ^committed, cursor: {^committed, false, []}} = :sys.get_state(writer).replay
       assert {:conflict, _} = Memory.release(s, staged.nonce)
       assert {:ok, %{revision: ^committed}} = Memory.head(s, "writer")
     end
@@ -521,30 +521,24 @@ defmodule Elzoo.DurableLog.WriterTest do
     end
 
     hook = %{fold_version: 7, decode: &{:ok, &1}, recover: recover, take: take}
-    # Trace every call into Elzoo.Checkpoint (by name: this Piece does not
-    # depend on it) from new processes, so the hidden path would be seen.
-    checkpoint = :"Elixir.Elzoo.Checkpoint"
-    # A trace pattern covers loaded modules only; absent in a copy is fine.
-    _ = Code.ensure_loaded(checkpoint)
-    :erlang.trace_pattern({checkpoint, :_, :_}, true, [:local])
-    :erlang.trace(:new_processes, true, [:call, {:tracer, self()}])
     {:ok, writer} = start_writer(s, checkpoint: hook)
     assert_receive {:recover, {Memory, _}, "writer", 7, {:ok, "x"}}
     assert Writer.query(writer, & &1) == 2
+
+    # Writer.checkpoint/4 is the documented call for the message that
+    # Elzoo.Checkpoint.take/4 sends; both reach the hook's take and reply alike.
+    assert Writer.checkpoint(writer, "writer", 7, &Integer.to_string/1) == {:committed, 2}
+    assert_receive {:take, {Memory, _}, {2, false, []}, @limits, "writer", 7, "2"}
 
     assert GenServer.call(writer, {:checkpoint, "writer", 7, &Integer.to_string/1}) ==
              {:committed, 2}
 
     assert_receive {:take, {Memory, _}, {2, false, []}, @limits, "writer", 7, "2"}
 
-    assert GenServer.call(writer, {:checkpoint, "other", 7, &Integer.to_string/1}) ==
+    assert Writer.checkpoint(writer, "other", 7, &Integer.to_string/1) ==
              {:rejected, :invalid_stream}
 
     refute_received {:take, _, _, _, _, _, _}
-    :erlang.trace(:new_processes, false, [:call])
-    :erlang.trace(writer, false, [:call])
-    :erlang.trace_pattern({checkpoint, :_, :_}, false, [:local])
-    refute_received {:trace, _, :call, {^checkpoint, _, _}}
 
     failing = %{hook | recover: fn _, _, _, _, _ -> {:error, :unavailable} end}
     assert {:error, {:storage, :unavailable}} = start_writer(s, checkpoint: failing)
@@ -564,7 +558,13 @@ defmodule Elzoo.DurableLog.WriterTest do
           %{good | recover: fn _ -> :unused end},
           %{good | take: :not_a_function},
           %{good | fold_version: 0},
-          Map.delete(good, :decode)
+          Map.delete(good, :decode),
+          # the older two-key shape, which reached Elzoo.Checkpoint by name
+          Map.take(good, [:fold_version, :decode]),
+          [fold_version: 1],
+          :checkpoint,
+          # one past the largest fold version a checkpoint can hold
+          %{good | fold_version: 2_147_483_648}
         ] do
       assert {:error, :invalid_checkpoint} = start_writer(s, checkpoint: option)
     end
@@ -712,5 +712,64 @@ defmodule Elzoo.DurableLog.WriterTest do
       assert %{cursor: {5, false, []}} = :sys.get_state(writer).replay
       assert {:committed, 6} = Writer.append(writer, [{"added", 1, "event"}])
     end
+  end
+
+  test "ELZ-459 a checkpoint on a Writer without :checkpoint is refused and the Writer runs on",
+       %{store: s} do
+    {:ok, writer} = start_writer(s)
+    assert {:committed, 1} = Writer.append(writer, [{"added", 1, "a"}])
+
+    # The documented call, and the message that Elzoo.Checkpoint.take/4 sends.
+    assert Writer.checkpoint(writer, "writer", 1, &Integer.to_string/1) ==
+             {:rejected, :checkpoint_not_configured}
+
+    # Also for another stream: :invalid_stream is a configured Writer's reply.
+    assert Writer.checkpoint(writer, "other", 1, &Integer.to_string/1) ==
+             {:rejected, :checkpoint_not_configured}
+
+    assert GenServer.call(writer, {:checkpoint, "writer", 1, &Integer.to_string/1}) ==
+             {:rejected, :checkpoint_not_configured}
+
+    assert Process.alive?(writer)
+    assert {:committed, 2} = Writer.append(writer, [{"added", 1, "b"}])
+    assert {:ok, :none} = Memory.latest_checkpoint(s, "writer", 1)
+  end
+
+  test "ELZ-459 the largest fold version a checkpoint can hold starts a Writer", %{store: s} do
+    hook = %{
+      fold_version: 2_147_483_647,
+      decode: &{:ok, &1},
+      recover: fn store, stream, fold, _, _ ->
+        {:ok, rows, head} = Log.read(store, stream, 1, 1_000)
+        Log.replay(rows, head, fold)
+      end,
+      take: fn _, _, _, _ -> :unused end
+    }
+
+    assert {:ok, _} = start_writer(s, checkpoint: hook)
+  end
+
+  test "ELZ-459 a raw :snapshot call is not answered with the replay state", %{store: s} do
+    {:ok, writer} = start_writer(s)
+    assert {:committed, 1} = Writer.append(writer, [{"added", 1, "a"}])
+
+    # No answer is promised for a call the Writer does not support; what must
+    # not come back is its replay state, as the removed handler replied.
+    reply =
+      try do
+        GenServer.call(writer, :snapshot, 1_000)
+      catch
+        :exit, reason -> {:exit, reason}
+      end
+
+    refute match?(%{model: _, cursor: _}, reply)
+  end
+
+  test "ELZ-459 the Writer has no snapshot/1 and no call into Elzoo.Checkpoint" do
+    refute function_exported?(Writer, :snapshot, 1)
+    assert function_exported?(Writer, :checkpoint, 4)
+
+    {:ok, {_, chunks}} = :beam_lib.chunks(:code.which(Writer), [:imports])
+    refute Enum.any?(chunks[:imports], &match?({Elzoo.Checkpoint, _, _}, &1))
   end
 end

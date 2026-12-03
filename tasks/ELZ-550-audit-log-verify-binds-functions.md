@@ -613,15 +613,26 @@ names one.
 10. Negative controls, temporary edits that are reverted, each recorded:
     - drop the body comparison: groups 2 and 7c (the replaced
       `jsonb_redact_keys`) give `:ok`;
-    - drop the owner-membership check: groups 3 (the `jsonb_redact_keys`
-      handover before its replacement included) and 4 give `:ok`;
-    - drop the same-owner check: group 5 gives `:ok`;
+    - drop the owner-membership check together with the same-owner, audit-schema privilege and Store-table
+      rules: groups 3 (the `jsonb_redact_keys` handover before its replacement included) give `verify/3` `:ok`;
+      the owner-membership check alone is not the only rule in reach of groups 3 and 4 (an owner holds its
+      objects' privileges), so dropping it alone leaves them refused, which the pull request records;
+    - drop the same-owner check together with the owner-membership and audit-schema privilege rules: the
+      `changes` case of group 5 gives `verify/3` `:ok` (an object handed to the application role is also its
+      own object, so the same-owner check alone is not the only rule in reach; the pull request records the
+      single-rule result);
     - drop the `tgfoid` comparison and the probe: group 6 gives `:ok`;
     - drop the `tgqual`/`tgattr` comparison and the probe: group 7a gives
       `:ok`;
     - drop the inheritance and rule check and the probe: group 7b gives `:ok`;
     - drop the audit-table trigger and rule check: group 7c gives `:ok`;
-    - drop the table-owner membership check: group 7d gives `:ok`;
+    - drop the table-owner membership check together with the `TRIGGER`/`TRUNCATE` check: group 7d gives `:ok`
+      (the owner holds both privileges, so the membership check alone is not the only rule in reach; the pull
+      request records the single-rule result). The state that the table-owner membership check alone refuses is
+      a Store-table owner role that the application role is a member of `WITH INHERIT FALSE, SET FALSE`: there
+      `TRIGGER` and `TRUNCATE` are both false. Building it needs a role that may grant that membership, so the
+      tests cannot build it; the pull request records it as the reviewer's control, run with the database
+      superuser, refused at the head and `:ok` with the check removed;
     - make each probe step accept any outcome: group 7e gives `:ok`;
     - drop the `elzoo_capture_on()` call: the five `triggers`-row cases of 7f give `:ok` (the replaced-body case stays refused by the body rule);
     - drop the row-security rule: the row-security case of 7f gives `:ok`;
