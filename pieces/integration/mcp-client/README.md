@@ -117,7 +117,9 @@ and a pointer that JSV's decoding order reads differently included); a `$ref`
 whose target is a name map itself (for example `#/properties`); a `$ref` or
 `$schema` inside the value of a `const` or `enum` keyword; a `$schema` key
 below the root; a schema deeper than 64 levels (its size is already bounded by
-`max_descriptor_bytes`); and a check over the worker budget. Recursion through
+`max_descriptor_bytes`); an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538:
+JSV would load the named module and call its `__jsv__/2`); and a check over the
+worker budget. Recursion through
 `properties`, `items` and similar keywords that descend into the arguments is
 accepted. Validation follows JSV for the accepted dialects: `prefixItems` and
 `unevaluatedProperties` are enforced and `format` is not asserted, as the
@@ -301,8 +303,8 @@ code at 1.8.1, held by drift tests.
   cycle, an `$anchor` or dynamic-reference key, a `$ref` that is not a local
   JSON Pointer resolving to a schema, a `$ref` to a name map such as
   `#/properties`, a `$ref` or `$schema` inside `const` or `enum` data, a
-  `$schema` below the root, or over 64 levels, and a check over the worker
-  budget (a `$id` stays refused, as before; see "Snapshot schemas"). Validation semantics follow
+  `$schema` below the root, an `x-jsv-cast` or `jsv-cast` key anywhere
+  (ELZ-538), or over 64 levels, and a check over the worker budget (a `$id` stays refused, as before; see "Snapshot schemas"). Validation semantics follow
   JSV: `prefixItems` and `unevaluatedProperties` are now enforced and `format`
   is not asserted. What now works: a tool whose schema declares the 2020-12
   `$schema` (refused before, because ex_json_schema does not support that
@@ -313,8 +315,8 @@ code at 1.8.1, held by drift tests.
   given a new meaning; add `"$schema": "http://json-schema.org/draft-07/schema#"`
   on the server to keep the draft-07 reading. The refusal shape `refused{invalid_arguments}` and its
   classification are unchanged. How to move: take this revision together with
-  `core/payload-schema` (and its `core/port`) at the revision that adds
-  `Elzoo.PayloadSchema.Untrusted`; replace the `ex_json_schema` provider with
+  `core/payload-schema` (and its `core/port`) at the revision of ELZ-538 or
+  later; replace the `ex_json_schema` provider with
   `jsv`; for a server that declares an unversioned or misspelled draft-07
   `$schema`, have it declare exactly `http://json-schema.org/draft-07/schema#`;
   for a server that sends draft-04/06 schemas, check the arguments

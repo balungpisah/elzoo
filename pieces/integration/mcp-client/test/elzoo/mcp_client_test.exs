@@ -712,6 +712,43 @@ defmodule Elzoo.McpClientTest do
     assert requests() == []
   end
 
+  # Records each call of its `__jsv__/2` (from any process) in a
+  # `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  test "T6c cast keywords in a server tool schema are refused invalid_arguments before any send, and the named module is never called (admission; ELZ-538)",
+       ctx do
+    s = session(ctx)
+    requests()
+    rec = Atom.to_string(CastRecorder)
+    :persistent_term.erase({CastRecorder, :called})
+
+    snap =
+      untrusted_snapshot([
+        {"root_x", %{"type" => "object", "x-jsv-cast" => rec}},
+        {"prop_x",
+         %{
+           "type" => "object",
+           "properties" => %{"x" => %{"type" => "integer", "x-jsv-cast" => rec}}
+         }},
+        {"root_jsv", %{"type" => "object", "jsv-cast" => [rec, "t"]}}
+      ])
+
+    results =
+      for name <- ["root_x", "prop_x", "root_jsv"] do
+        McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), snap)
+      end
+
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+    assert results == List.duplicate({:error, {:refused, :invalid_arguments}}, 3)
+    assert requests() == []
+  end
+
   test "T7 too-large arguments are refused pre-send at admission and at send (admission; Adapter)",
        ctx do
     s = session(ctx, max_request_bytes: 512)
