@@ -24,8 +24,9 @@ defmodule Elzoo.Notification.Transport do
     end
 
     # runtime/bounded-call, supervised: the session is a child of the bounded
-    # transport_supervisor while it runs, its slot is free at return, and it
-    # leaves no reply, :DOWN or :EXIT message in the caller.
+    # transport_supervisor while it runs, its slot is free at return (once the
+    # supervisor answers within bounded-call's cleanup bound), and it leaves no
+    # reply, :DOWN or :EXIT message in the caller.
     case Elzoo.BoundedCall.run(session, c.send_timeout_ms, supervisor: c.transport_supervisor) do
       {:ok, {:value, value}} -> value
       {:ok, :fault} -> {:MailCrashed, :MailMalformed, nil}
