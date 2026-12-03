@@ -16868,7 +16868,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "0d4d8c60ec53733bf9d937fe3a59394390e14ad7c01957d7d71b7b1eba903576",
+      "manifest_sha256": "8f0be0da32ee4e03590dc6a94cdf6b8330e9eb4fa2cef4e74ab3507694cf374b",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
