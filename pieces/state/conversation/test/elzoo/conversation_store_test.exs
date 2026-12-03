@@ -31,16 +31,20 @@ defmodule Elzoo.ConversationStoreTest do
   # add well under a second at hosted speed.
   #
   # Hosted runner (ubuntu-24.04), date 2026-12-03:
-  #   commit 747fe9d8: 65,852 ms
-  #   commit dedf4313: 167,127 ms
-  #   commit 435c7e94: 140,476 ms
+  #   commit 747fe9d8: append 64,452 ms + owner start 1,400 ms = 65,852 ms
+  #   commit dedf4313: append 165,396 ms + owner start 1,731 ms = 167,127 ms
+  #   commit 435c7e94: append 138,679 ms + owner start 1,797 ms = 140,476 ms
   #
   # Shared developer host (8 cores), date 2026-12-03, commit 7916f702, each run
-  # alone through the host's CPU-slot rule, `--slowest 1` ExUnit test time, and
-  # the one-minute load before and after the run:
-  #   run 1: 585,839.0 ms; load 7.83, 14.17
-  #   run 2: 987,063.0 ms; load 16.01, 11.90; started above the core count
-  #   run 3: 691,168.4 ms; load 14.50, 10.40; started above the core count
+  # alone through the host's CPU-slot rule, `--slowest 1` ExUnit test time, the
+  # printed append ms and owner-start ms, and the one-minute load before and
+  # after the run:
+  #   run 1: 585,839.0 ms (append 579,183 ms, owner start 6,536 ms);
+  #          load 7.83, 14.17
+  #   run 2: 987,063.0 ms (append 982,759 ms, owner start 4,182 ms);
+  #          load 16.01, 11.90; started above the core count
+  #   run 3: 691,168.4 ms (append 687,287 ms, owner start 3,757 ms);
+  #          load 14.50, 10.40; started above the core count
   #
   # The limit is the largest of three terms, rounded up to whole 5 minutes
   # (300,000 ms):
