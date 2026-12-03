@@ -16539,7 +16539,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/assembly/http-job/piece.json",
-      "manifest_sha256": "5dbe7bcefd08a0acee6d4553235683370a0f1c44da595e7b594756a3c4d2f15b"
+      "manifest_sha256": "1eaebd30f625430aff2530e2e7014071cce074ca6dde79a60f7112b57f08e32e"
     },
     {
       "id": "assembly/ingest-dedup-accumulate",
