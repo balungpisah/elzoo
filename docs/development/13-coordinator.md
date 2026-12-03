@@ -120,6 +120,14 @@
   tasks with no dependency between them in parallel. The serial merge queue,
   the review that `AGENTS.md` section 6 requires, the queue's limit of four outstanding first-parent
   commits before a small-gate merge and red-`main` rules remain in force.
+- **Aggregate shard budget warnings (ELZ-542).** Read the run summary of every push run of `main` that you wait for,
+  and the output of every queue run. An `ELZOO AGGREGATE SHARD OVER BUDGET I/K` line (an annotation and a run-summary
+  line of a shard job; the queue copies it before its merge line) never blocks a merge: the shard test's limit is the
+  hard bound. For each warning, comment on #1303 with the line, the run, the shard and the runner class (`mix setup`
+  seconds of the job). When a shard warns on a fast runner, or the same shard warns twice within seven days on any
+  runner, open a follow-up issue `CI: aggregate shard <I> over budget` and publish the constant change (`shard_size` or
+  `heavy` in `test/support/aggregate_shards.json`, with the printed slowest modules as the evidence) as a task. Never
+  raise the limit.
 - **One queue run for the ready pull requests.** When more than one pull
   request is ready, give all of them to the queue in one run, in dependency
   order: `python3 scripts/merge-queue.py <PR> <PR> ...`. Each merge changes
