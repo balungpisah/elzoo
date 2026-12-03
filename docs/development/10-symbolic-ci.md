@@ -1417,6 +1417,38 @@ at the time of the read on 2026-11-15): 87.8, 65.3, 71.5, 87.2, 86.7, 58.8 s (ru
 43608386530, 43605594917) and 89.8, 88.9, 87.4 s (runs 43653763850, 43658838078, 43657783841). The largest is 89.8 s,
 74.8 percent of the 120 s limit. Decision: no change proposed.
 
+## Per-test limit of the `integration/ai-text` consumer (ELZ-557)
+
+Issue #1352. The per-ID consumer of `integration/ai-text` was the one PostgreSQL consumer besides `assembly/durable-job`
+that is close to the 120 s default on a hosted runner. Its closure reaches `integration/sql` through
+`delivery/effect-intent`. Run 47209613030 (pull request, job `check-consumers-db`) timed out on it
+(`ExUnit.TimeoutError ... after 120000ms`). Only its limit changed: `test/export_test.exs` now defines
+`assembly/durable-job` and `integration/ai-text` with `timeout: 300_000` in one call; `integration/sql`,
+`integration/jobs` and `state/scheduler` keep 120 s. The selection test "affected selection only filters the existing
+consumer tests" asserts the limits exactly.
+
+Measured on 2026-12-03 from the `ELZOO TIMING consumer=<id> total` lines of `check-consumers-db` in 31 green runs and the
+one failed run above (the newest runs of the Check workflow that ran the job; 19 push runs of `main` and 13 pull request
+runs; a push run whose log could not be read is left out):
+
+| Consumer | Runs | Min | Median | Max | Limit | Limit / max |
+|---|---|---|---|---|---|---|
+| `integration/ai-text` | 31 | 66.2 s | 75.4 s | 101.3 s | 300 s | 3.0 |
+| `assembly/durable-job` | 32 | 73.1 s | 78.6 s | 97.9 s | 300 s | 3.1 |
+| `state/scheduler` | 32 | 19.3 s | 24.4 s | 40.7 s | 120 s | 2.9 |
+| `integration/sql` | 32 | 11.9 s | 15.6 s | 29.5 s | 120 s | 4.1 |
+| `integration/jobs` | 32 | 5.6 s | 6.2 s | 8.8 s | 120 s | 13.6 |
+
+The failed run is the slowest of the 32 for every consumer (`state/scheduler` 40.7 s, `assembly/durable-job` 97.9 s,
+`integration/sql` 29.5 s). The `integration/ai-text` total is not printed there, since ExUnit kills the test at the limit,
+so its time is at least 120 s. A fit of the 31 printed totals against each sibling puts it at about 115 s, which the cut-off
+bounds from below at 120 s (the fit leaves the range of the data). The rule of ELZ-062 and ELZ-153 (the largest measured
+total decides: at most 80 s keeps 120 s, more than 80 s and at most 200 s gives 300 s) and the rule of this task (the limit
+is at least twice the slowest hosted time) both give 300 s: 2.5 times the lower bound of 120 s, 3.0 times the slowest
+printed total. The other three consumers keep 120 s, at least 2.9 times their slowest total, so the shared default does
+not change. On the shared developer host the consumer took 105.6 to 246.8 s (issue #1352); that is not the hosted
+evidence, and 300 s covers it with 1.2 times the slowest of those.
+
 ## History
 
 CI ran on GitHub-hosted machines before ELZ-019, on the owner's machines from ELZ-019 to ELZ-066, and runs on GitHub-hosted
