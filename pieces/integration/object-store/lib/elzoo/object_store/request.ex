@@ -70,7 +70,7 @@ defmodule Elzoo.ObjectStore.Request do
         {:stream, enum, length} -> {guarded(enum, length), length}
       end
 
-    {checksum_headers, verified?} = put_checksum(Config.dialect(config), body, opts.sha256)
+    {checksum_headers, verified?} = put_checksum(config.dialect, body, opts.sha256)
 
     headers =
       [{"content-type", opts.content_type}, {"content-length", Integer.to_string(length)}] ++
@@ -200,13 +200,9 @@ defmodule Elzoo.ObjectStore.Request do
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. As for S3, the
-      # committed row acknowledges the request, not that an object existed. The code is
-      # body_code/1: the first <Code>…</Code> in the kept part of the body whose value is 1 to 64
-      # ASCII letters, digits or dots; capped/1 keeps only whole received chunks within the first
-      # 64 KiB, so a code at or near that boundary can be missed; when no such code is read, the
-      # 404 gets the existing row unknown{unexpected}. The Piece trusts the provider's error
-      # document as it trusts its status codes. Any other 404 takes the :s3 row.
-      Config.dialect(config) == :gcs and resp.status == 404 and body_code(resp) == "NoSuchKey" ->
+      # committed row acknowledges the request, not that an object existed. Any other 404, and
+      # every :s3 response, takes classify_error/4.
+      config.dialect == :gcs and resp.status == 404 and body_code(resp) == "NoSuchKey" ->
         Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
 
       true ->
@@ -371,7 +367,7 @@ defmodule Elzoo.ObjectStore.Request do
     # :malformed and never treated as absent (the caller reports unknown{integrity}). Under
     # `:gcs` the SHA-256 is the client-written metadata, never `x-amz-checksum-sha256`.
     sha256 =
-      case header(resp, sha256_header(Config.dialect(config))) do
+      case header(resp, sha256_header(config.dialect)) do
         nil ->
           nil
 

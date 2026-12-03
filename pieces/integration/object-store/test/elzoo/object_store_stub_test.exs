@@ -228,3 +228,551 @@ defmodule Elzoo.ObjectStoreStubTest do
   defp valid_refusal?(r, o),
     do: not (r in [:invalid_request, :credentials_unavailable] and o != :local)
 end
+
+defmodule Elzoo.ObjectStoreGcsStubTest do
+  # ELZ-497: the `:gcs` dialect (Google Cloud Storage's XML API with an HMAC key) against the
+  # loopback stub, answering like the task's provider observations 1 to 7, and the `:s3` rows that
+  # stay as on the base commit. Every case that reaches the stub reads the request it received.
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Elzoo.ObjectStore, as: OS
+  alias Elzoo.ObjectStoreTestHelper, as: H
+
+  @ak "STUBKEYID"
+  @sk "stub-secret-value"
+  @marker "DETAILS-MARKER-ELZ497"
+
+  # The request of each `:s3` call, recorded from the stub on the base commit (8b3fb9a1, before
+  # `lib/` changed): request line and headers, with the host port, the SigV4 signature and the
+  # date masked. Each call is made with a put body "v", key "k" and list prefix "p/".
+  @s3_base_requests [
+    put: [
+      {"PUT /stub-bucket/k",
+       [
+         {"authorization", "<signature>"},
+         {"content-length", "1"},
+         {"content-type", "application/octet-stream"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-checksum-sha256", "TJRIXgwhrmxBzh3+e2v6zupato5AokdvUCCOUm9QYIA="},
+         {"x-amz-content-sha256",
+          "4c94485e0c21ae6c41ce1dfe7b6bfaceea5ab68e40a2476f50208e526f506080"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ],
+    put_if_absent: [
+      {"PUT /stub-bucket/k",
+       [
+         {"authorization", "<signature>"},
+         {"content-length", "1"},
+         {"content-type", "application/octet-stream"},
+         {"host", "<host>"},
+         {"if-none-match", "*"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-checksum-sha256", "TJRIXgwhrmxBzh3+e2v6zupato5AokdvUCCOUm9QYIA="},
+         {"x-amz-content-sha256",
+          "4c94485e0c21ae6c41ce1dfe7b6bfaceea5ab68e40a2476f50208e526f506080"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ],
+    get: [
+      {"GET /stub-bucket/k",
+       [
+         {"authorization", "<signature>"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-checksum-mode", "ENABLED"},
+         {"x-amz-content-sha256",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ],
+    head: [
+      {"HEAD /stub-bucket/k",
+       [
+         {"authorization", "<signature>"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-checksum-mode", "ENABLED"},
+         {"x-amz-content-sha256",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+         {"x-amz-date", "<date>"}
+       ]},
+      {"HEAD /stub-bucket",
+       [
+         {"authorization", "<signature>"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-content-sha256",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ],
+    delete: [
+      {"DELETE /stub-bucket/k",
+       [
+         {"authorization", "<signature>"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-content-sha256",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ],
+    list: [
+      {"GET /stub-bucket?list-type=2&prefix=p%2F&max-keys=100",
+       [
+         {"authorization", "<signature>"},
+         {"host", "<host>"},
+         {"user-agent", "req/0.7.5"},
+         {"x-amz-content-sha256",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+         {"x-amz-date", "<date>"}
+       ]}
+    ]
+  ]
+
+  defp gcs(mode, overrides \\ []) do
+    {port, ref} = H.stub(mode)
+    {H.stub_config(port, Keyword.merge([dialect: :gcs, region: "auto"], overrides)), ref}
+  end
+
+  defp s3(mode, overrides \\ []) do
+    {port, ref} = H.stub(mode)
+    {H.stub_config(port, overrides), ref}
+  end
+
+  defp reply(status, headers, body \\ ""), do: {:reply, H.response(status, headers, body)}
+
+  defp error(code), do: "<?xml version='1.0' encoding='UTF-8'?><Error><Code>#{code}</Code></Error>"
+
+  # A GCS error body (observation 7): the <Details> element names the bucket and the key.
+  defp error_details(code) do
+    "<?xml version='1.0' encoding='UTF-8'?><Error><Code>#{code}</Code>" <>
+      "<Message>The specified key does not exist.</Message>" <>
+      "<Details>No such object: #{@marker}/k</Details></Error>"
+  end
+
+  # Observation 7: a missing-key HEAD is 404 with an XML content type and a content-length but
+  # no body; the bucket HEAD is 200, chunked, with no content-length.
+  @missing_head H.response(404, [
+                  {"content-type", "application/xml; charset=UTF-8"},
+                  {"content-length", "228"}
+                ])
+  @bucket_head "HTTP/1.1 200 OK\r\ncontent-type: application/xml; charset=UTF-8\r\n" <>
+                 "transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+  @absent_then_bucket {:sequence, [@missing_head, @bucket_head]}
+
+  defp request!(ref) do
+    assert_receive {:stub_request, ^ref, head}, 2_000
+    H.request_headers(head)
+  end
+
+  defp values(headers, name), do: for({^name, v} <- headers, do: v)
+
+  defp md5(data), do: Base.encode64(:crypto.hash(:md5, data))
+  defp hex(raw), do: Base.encode16(raw, case: :lower)
+
+  defp no_dialect(r) do
+    refute Map.has_key?(r, :dialect)
+    refute Enum.any?(Map.values(r), &(&1 in [:s3, :gcs]))
+    r
+  end
+
+  # Each row maps as its row in the existing delivery table (S14); no result carries the dialect.
+  defp checked(%{status: _} = r) do
+    no_dialect(r)
+
+    assert {:ok, env, ^r} =
+             OS.to_delivery_result(r, %{"message_id" => "m", "attempt_id" => "a"})
+
+    assert {env["outcome"], env["dispatch"]} == expected_delivery(r)
+    assert {:ok, _} = Elzoo.Envelope.validate_result(env)
+    r
+  end
+
+  defp expected_delivery(%{status: s}) when s in [:committed, :found, :absent, :listed],
+    do: {"completed", "dispatched"}
+
+  defp expected_delivery(%{status: :refused, origin: :local}), do: {"rejected", "not_dispatched"}
+  defp expected_delivery(%{status: :refused}), do: {"failed", "dispatched"}
+  defp expected_delivery(%{status: :unknown}), do: {"unknown", "dispatched"}
+
+  # A GCS put response (observations 1 and 7): no SHA-256 echo, a CRC32C header and x-goog-hash.
+  defp put_ok(goog_hash) do
+    reply(
+      200,
+      [{"etag", "\"e1\""}, {"x-amz-checksum-crc32c", "yZRlqg=="}] ++
+        Enum.map(goog_hash, &{"x-goog-hash", &1})
+    )
+  end
+
+  defp masked({line, headers}) do
+    {String.replace(line, ~r/ HTTP\/1\.1\z/, ""),
+     headers
+     |> Enum.map(fn
+       {"host", _} -> {"host", "<host>"}
+       {"authorization", _} -> {"authorization", "<signature>"}
+       {"x-amz-date", _} -> {"x-amz-date", "<date>"}
+       kv -> kv
+     end)
+     |> Enum.sort()}
+  end
+
+  test "G1 Config: dialect defaults to :s3, accepts :gcs, refuses anything else; inspect unchanged" do
+    base = [
+      store_id: "s",
+      endpoint: "http://127.0.0.1:9",
+      bucket: "bucket-1",
+      region: "auto",
+      credentials: fn -> :x end
+    ]
+
+    assert {:ok, %{dialect: :s3} = s3} = OS.new(base)
+    assert OS.new(base) == OS.new(base ++ [dialect: :s3])
+    assert {:ok, %{dialect: :gcs} = gcs} = OS.new(Keyword.put(base, :dialect, :gcs))
+
+    for v <- ["gcs", :azure, nil] do
+      assert {:error, {:invalid_config, :dialect}} = OS.new(Keyword.put(base, :dialect, v))
+    end
+
+    assert inspect(gcs) == inspect(s3)
+  end
+
+  test "G2 a :gcs put is committed when x-goog-hash carries the sent MD5 (two values or one list)" do
+    data = "hello world"
+    sha = H.sha(data)
+
+    # Observed order: crc32c first, md5 second, so a read of the first value alone fails.
+    for goog <- [["crc32c=yZRlqg==", "md5=#{md5(data)}"], ["crc32c=yZRlqg==, md5=#{md5(data)}"]] do
+      {c, ref} = gcs(put_ok(goog))
+
+      assert %{status: :committed, etag: "e1", bytes: 11, sha256: sha_hex, key: "k"} =
+               checked(OS.put(c, "k", data))
+
+      assert sha_hex == hex(sha)
+
+      {line, headers} = request!(ref)
+      assert line == "PUT /stub-bucket/k HTTP/1.1"
+      assert values(headers, "content-md5") == [md5(data)]
+      assert values(headers, "x-amz-meta-elzoo-sha256") == [Base.encode64(sha)]
+      assert values(headers, "x-amz-content-sha256") == [hex(sha)]
+      assert values(headers, "x-amz-checksum-sha256") == []
+      assert values(headers, "if-none-match") == []
+    end
+  end
+
+  test "G3 a :gcs put of an empty binary sends the empty MD5 and is committed when it is echoed" do
+    empty_md5 = "1B2M2Y8AsgTpgAmY7PhCfg=="
+    {c, ref} = gcs(put_ok(["crc32c=AAAAAA==", "md5=#{empty_md5}"]))
+
+    assert %{status: :committed, bytes: 0, sha256: s} = checked(OS.put(c, "k", ""))
+    assert s == hex(H.sha(""))
+    {_, headers} = request!(ref)
+    assert values(headers, "content-md5") == [empty_md5]
+    assert values(headers, "content-length") == ["0"]
+    assert values(headers, "x-amz-meta-elzoo-sha256") == [Base.encode64(H.sha(""))]
+    assert values(headers, "x-amz-content-sha256") == [hex(H.sha(""))]
+  end
+
+  test "G4 a :gcs put 200 without the sent MD5 in x-goog-hash is unknown{unverified}" do
+    data = "hello world"
+    sha = H.sha(data)
+
+    for headers <- [
+          [],
+          [{"x-goog-hash", "crc32c=yZRlqg=="}],
+          [{"x-goog-hash", "crc32c=yZRlqg=="}, {"x-goog-hash", "md5=#{md5("other")}"}],
+          [{"x-goog-hash", "crc32c=yZRlqg==, md5=#{md5("other")}"}],
+          # An S3-style echo of the sent SHA-256 is not the :gcs verification.
+          [{"x-amz-checksum-sha256", Base.encode64(sha)}]
+        ] do
+      {c, ref} = gcs(reply(200, [{"etag", "\"e1\""} | headers]))
+      assert %{status: :unknown, reason: :unverified} = checked(OS.put(c, "k", data))
+      {_, sent} = request!(ref)
+      assert values(sent, "content-md5") == [md5(data)]
+    end
+  end
+
+  test "G5 a :gcs put answered 400 BadDigest is refused{checksum_mismatch} from the provider" do
+    {c, ref} = gcs(reply(400, [{"content-type", "application/xml"}], error("BadDigest")))
+
+    assert %{status: :refused, reason: :checksum_mismatch, origin: :provider} =
+             checked(OS.put(c, "k", "v"))
+
+    {line, headers} = request!(ref)
+    assert line == "PUT /stub-bucket/k HTTP/1.1"
+    assert values(headers, "content-md5") == [md5("v")]
+  end
+
+  test "G6 :gcs refuses a streamed put, if_absent: true and a presigned PUT before any connection" do
+    {port, ref} = H.stub(:silent)
+    parent = self()
+
+    c =
+      H.stub_config(port,
+        dialect: :gcs,
+        region: "auto",
+        max_object_bytes: 16,
+        credentials: fn ->
+          send(parent, :need_resolved)
+          {:ok, %{access_key_id: @ak, secret_access_key: @sk}}
+        end
+      )
+
+    for r <- [
+          OS.put(c, "k", {:stream, ["ab", "c"], 3}, content_sha256: H.sha("abc")),
+          OS.put(c, "k", "v", if_absent: true),
+          OS.presign(c, "k", method: :put)
+        ] do
+      assert %{status: :refused, reason: :invalid_request, origin: :local} = checked(r)
+    end
+
+    refute_received :need_resolved
+    refute_received {:stub_connection, ^ref}
+
+    # The same stream is sent under :s3, and a presigned GET stays available under :gcs.
+    sha = H.sha("abc")
+
+    {s3c, s3ref} =
+      s3(reply(200, [{"x-amz-checksum-sha256", Base.encode64(sha)}]), max_object_bytes: 16)
+
+    assert %{status: :committed} =
+             OS.put(s3c, "k", {:stream, ["ab", "c"], 3}, content_sha256: sha)
+
+    request!(s3ref)
+    assert {:ok, %{method: :get}} = OS.presign(c, "k", method: :get)
+  end
+
+  test "G7 a :gcs get compares the body with the metadata SHA-256, never the S3 checksum header" do
+    data = "stored body"
+    meta = Base.encode64(H.sha(data))
+
+    {c, ref} = gcs(reply(200, [{"x-amz-meta-elzoo-sha256", meta}], data))
+    assert %{status: :found, body: ^data, metadata: %{sha256: s}} = checked(OS.get(c, "k"))
+    assert s == hex(H.sha(data))
+    {line, headers} = request!(ref)
+    assert line == "GET /stub-bucket/k HTTP/1.1"
+    assert values(headers, "x-amz-checksum-mode") == ["ENABLED"]
+
+    for value <- [Base.encode64(H.sha("other")), "malformed"] do
+      {c, ref} = gcs(reply(200, [{"x-amz-meta-elzoo-sha256", value}], data))
+      assert %{status: :unknown, reason: :integrity} = checked(OS.get(c, "k"))
+      request!(ref)
+    end
+
+    {c, ref} =
+      gcs(reply(200, [{"x-amz-checksum-sha256", Base.encode64(H.sha("other"))}], data))
+
+    assert %{status: :found, body: ^data, metadata: %{sha256: nil}} = checked(OS.get(c, "k"))
+    request!(ref)
+  end
+
+  test "G8 a :gcs head returns the metadata SHA-256 even beside another valid S3 checksum header" do
+    {c, ref} =
+      gcs(
+        reply(200, [
+          {"x-amz-meta-elzoo-sha256", Base.encode64(H.sha("meta"))},
+          {"x-amz-checksum-sha256", Base.encode64(H.sha("other"))},
+          {"etag", "\"e2\""}
+        ])
+      )
+
+    assert %{status: :found, metadata: %{sha256: s, etag: "e2"}} = checked(OS.head(c, "k"))
+    assert s == hex(H.sha("meta"))
+    {line, headers} = request!(ref)
+    assert line == "HEAD /stub-bucket/k HTTP/1.1"
+    assert values(headers, "x-amz-checksum-mode") == ["ENABLED"]
+  end
+
+  test "G9 a :gcs head 404 without a code, then a bucket HEAD 200, is absent (observed shapes)" do
+    {c, ref} = gcs(@absent_then_bucket)
+    assert %{status: :absent, key: "k"} = checked(OS.head(c, "k"))
+    {object, _} = request!(ref)
+    {bucket, _} = request!(ref)
+    assert object == "HEAD /stub-bucket/k HTTP/1.1"
+    assert bucket =~ ~r{\AHEAD /stub-bucket/? HTTP/1.1\z}
+  end
+
+  test "G10 :gcs delete: 204 and 404 NoSuchKey committed, 404 NoSuchBucket refused; no <Details>" do
+    xml = [{"content-type", "application/xml; charset=UTF-8"}]
+    committed = %{status: :committed, etag: nil, bytes: 0, sha256: nil}
+
+    rows = [
+      {H.response(204, [{"content-length", "0"}]), committed},
+      {H.response(404, xml, error_details("NoSuchKey")), committed},
+      {H.response(404, xml, error_details("NoSuchBucket")),
+       %{status: :refused, reason: :no_such_bucket, origin: :provider}},
+      {H.response(404, []), %{status: :unknown, reason: :unexpected}}
+    ]
+
+    for {response, row} <- rows do
+      {c, ref} = gcs({:reply, response})
+      r = checked(OS.delete(c, "k"))
+
+      assert r ==
+               Map.merge(%{operation: :delete, store: "stub", bucket: "stub-bucket", key: "k"}, row)
+
+      {line, _} = request!(ref)
+      assert line == "DELETE /stub-bucket/k HTTP/1.1"
+      assert H.free_of?(r, [@marker])
+      {:ok, env, _} = OS.to_delivery_result(r, %{"message_id" => "m"})
+      assert H.free_of?(env, [@marker])
+    end
+  end
+
+  test "G11 :gcs reconcile_put: match, mismatch and absent through the metadata SHA-256" do
+    sha = H.sha("intended")
+
+    {c, ref} = gcs(reply(200, [{"x-amz-meta-elzoo-sha256", Base.encode64(sha)}]))
+
+    assert %{status: :reconciled, observation: :match, head: h} =
+             no_dialect(OS.reconcile_put(c, "k", sha))
+
+    checked(h)
+    request!(ref)
+
+    {c, ref} =
+      gcs(
+        reply(200, [
+          {"x-amz-meta-elzoo-sha256", Base.encode64(H.sha("other"))},
+          {"x-amz-checksum-sha256", Base.encode64(sha)}
+        ])
+      )
+
+    assert %{status: :reconciled, observation: :mismatch} =
+             no_dialect(OS.reconcile_put(c, "k", sha))
+
+    request!(ref)
+
+    {c, ref} = gcs(@absent_then_bucket)
+
+    assert %{status: :reconciled, observation: :absent, head: %{status: :absent}} =
+             no_dialect(OS.reconcile_put(c, "k", sha))
+
+    request!(ref)
+    request!(ref)
+  end
+
+  test "G12 :s3 calls send exactly the header names and values recorded on the base commit" do
+    sha = Base.encode64(H.sha("v"))
+    ok = reply(200, [{"x-amz-checksum-sha256", sha}])
+
+    list =
+      reply(
+        200,
+        [{"content-type", "application/xml"}],
+        "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+      )
+
+    calls = [
+      put: {ok, &OS.put(&1, "k", "v"), 1},
+      put_if_absent: {ok, &OS.put(&1, "k", "v", if_absent: true), 1},
+      get: {reply(200, [], "v"), &OS.get(&1, "k"), 1},
+      head: {{:sequence, [H.response(404, []), H.response(200, [])]}, &OS.head(&1, "k"), 2},
+      delete: {reply(204, []), &OS.delete(&1, "k"), 1},
+      list: {list, &OS.list(&1, "p/"), 1}
+    ]
+
+    for overrides <- [[], [dialect: :s3]], {name, {mode, call, n}} <- calls do
+      {c, ref} = s3(mode, overrides)
+      checked(call.(c))
+      sent = for _ <- 1..n, do: masked(request!(ref))
+      assert {name, sent} == {name, Keyword.fetch!(@s3_base_requests, name)}
+    end
+  end
+
+  test "G13 :s3 unchanged: delete 404 NoSuchKey unexpected, S3 checksum read, presigned PUT" do
+    {c, ref} = s3(reply(404, [{"content-type", "application/xml"}], error("NoSuchKey")))
+    assert %{status: :unknown, reason: :unexpected} = checked(OS.delete(c, "k"))
+    request!(ref)
+
+    {c, ref} =
+      s3(
+        reply(200, [
+          {"x-amz-checksum-sha256", Base.encode64(H.sha("checksum"))},
+          {"x-amz-meta-elzoo-sha256", Base.encode64(H.sha("meta"))}
+        ])
+      )
+
+    assert %{status: :found, metadata: %{sha256: s}} = checked(OS.head(c, "k"))
+    assert s == hex(H.sha("checksum"))
+    request!(ref)
+
+    {c, ref} = s3(put_ok(["md5=#{md5("v")}"]))
+    assert %{status: :unknown, reason: :unverified} = checked(OS.put(c, "k", "v"))
+    request!(ref)
+
+    {port, ref} = H.stub(:silent)
+    assert {:ok, %{method: :put}} = OS.presign(H.stub_config(port), "k", method: :put)
+    refute_received {:stub_connection, ^ref}
+  end
+
+  test "G14 the :gcs rows carry neither the secret nor the access-key ID" do
+    data = "secret-free body"
+    sha = H.sha(data)
+    meta = [{"x-amz-meta-elzoo-sha256", Base.encode64(sha)}]
+
+    list_body =
+      "<?xml version='1.0' encoding='UTF-8'?><ListBucketResult><Name>stub-bucket</Name>" <>
+        "<IsTruncated>false</IsTruncated><Contents><Key>p/a</Key></Contents></ListBucketResult>"
+
+    rows = [
+      {put_ok(["crc32c=AAAAAA==", "md5=#{md5(data)}"]), &OS.put(&1, "k", data)},
+      {reply(200, []), &OS.put(&1, "k", data)},
+      {reply(400, [], error("BadDigest")), &OS.put(&1, "k", data)},
+      {reply(200, meta, data), &OS.get(&1, "k")},
+      {reply(200, [{"x-amz-meta-elzoo-sha256", "malformed"}], data), &OS.get(&1, "k")},
+      {reply(200, meta), &OS.head(&1, "k")},
+      {@absent_then_bucket, &OS.head(&1, "k")},
+      {reply(200, [{"content-type", "application/xml"}], list_body), &OS.list(&1, "p/")},
+      {reply(204, [{"content-length", "0"}]), &OS.delete(&1, "k")},
+      {reply(404, [], error_details("NoSuchKey")), &OS.delete(&1, "k")},
+      {reply(404, [], error_details("NoSuchBucket")), &OS.delete(&1, "k")},
+      {reply(200, meta), &OS.reconcile_put(&1, "k", sha)},
+      {:silent, &OS.put(&1, "k", {:stream, [data], byte_size(data)}, content_sha256: sha)},
+      {:silent, &OS.put(&1, "k", data, if_absent: true)},
+      {:silent, &OS.presign(&1, "k", method: :put)}
+    ]
+
+    {results, log} =
+      with_log([level: :debug], fn ->
+        for {mode, call} <- rows do
+          {c, _ref} = gcs(mode)
+          assert H.free_of?(c, [@sk, @ak])
+          call.(c)
+        end
+      end)
+
+    for r <- results do
+      assert H.free_of?(r, [@sk, @ak])
+      delivered = with %{status: :reconciled, head: h} <- r, do: h
+      {:ok, envelope, _} = OS.to_delivery_result(delivered, %{"message_id" => "m-1"})
+      assert H.free_of?(envelope, [@sk, @ak])
+    end
+
+    refute String.contains?(log, @sk)
+    refute String.contains?(log, @ak)
+
+    {c, _} = gcs(:silent)
+    {{:ok, pre}, log2} = with_log([level: :debug], fn -> OS.presign(c, "k") end)
+    assert H.free_of?(inspect(pre), [@sk, @ak, pre.url])
+    refute String.contains?(log2, pre.url)
+  end
+
+  test "G15 stub harness: :silent reports the request head; a sequence repeats its last reply" do
+    {port, ref} = H.stub(:silent)
+    c = H.stub_config(port, dialect: :gcs, region: "auto")
+    task = Task.async(fn -> OS.get(c, "k", deadline_ms: 3_000) end)
+    assert {"GET /stub-bucket/k HTTP/1.1", _} = request!(ref)
+    assert %{status: :unknown, reason: :deadline} = Task.await(task, 5_000)
+
+    {c, ref} = gcs({:sequence, [H.response(200, [], "one"), H.response(200, [], "two")]})
+    assert %{status: :found, body: "one"} = OS.get(c, "k")
+    assert %{status: :found, body: "two"} = OS.get(c, "k")
+    assert %{status: :found, body: "two"} = OS.get(c, "k")
+    for _ <- 1..3, do: request!(ref)
+  end
+end
