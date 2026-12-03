@@ -131,10 +131,25 @@ numbers moved, confirm the code they name, not the number.
      ordinary expiry check, which is armed 200 ms before the claim's until
      (`lib/elzoo/run_host.ex` about lines 1190-1194) and whose reading would
      also show the operator. So the test also traces the host's received
-     messages from `send(owner, :go)` to the loss. In that trace, the result of
-     the pending renewal's reading (the host's `{:expiry, :overtaken, _,
-     {:pending, _}}` job) comes before any ordinary expiry-check message
-     `{:expiry, :overtaken, _, deadline}` with an integer `deadline`. Keep
+     messages with `:monotonic_timestamp` (native units), started before
+     `seized` is taken and stopped after the loss. `seized` is taken just
+     before `Lease.seize/5`, and `lost_at` in `on_lost`, both as
+     `System.monotonic_time()` in native units, on the same node clock as
+     the trace. The host received the pending renewal's obligation
+     (`{:expiry, :overtaken, _, {:pending, _}}`), and no ordinary
+     expiry-check message `{:expiry, :overtaken, _, deadline}` with an
+     integer `deadline` was received at or after `seized` and at or before
+     `lost_at`. A receive is stamped when the message is enqueued. The host
+     handles the message that causes the loss after that, and `on_lost`
+     takes `lost_at` in a task started by that handling, so the causing
+     receive is stamped before `lost_at`. The same reduction tears the Run
+     down and cancels its lease timers (`lib/elzoo/run_host.ex` about lines
+     1500-1511), so no ordinary check is enqueued after the loss. The check
+     adds no wall-clock bound of its own. It shares the scenario's one margin
+     with the reason match: the loss must come before the claim's deadline
+     less 200 ms (about 1.8 s after the renewal at half the 4 s TTL), and
+     after the deadline itself the fence would lose `:expired`. A comment in
+     the test says so and names the event that opens the window. Keep
      `lost_at >= seized`.
    - `:cut`: drop `lost_at <= cutoff.by + @timer`; keep the lower bound and
      `refute_received :renewing_again` at the loss, which decides that the
@@ -177,7 +192,10 @@ ELZ-506.
    - `:overtaken`, second control: the host ignores only the pending
      renewal's reading (the `{:pending, _}` key), so the ordinary expiry
      check loses the Run, with the same reason. The test fails at the trace
-     order.
+     check (an ordinary expiry-check message reached the host before the
+     loss). The first `:overtaken` control still fails at the loss match, and
+     the correct code passes one `mix test <file> --repeat-until-failure
+     30` launch on the host as it is, with its load recorded.
    - `:cut`: the host keeps the renewal's own until where a reading shows a
      shorter one (an edit of `lib/elzoo/run_host.ex` that the implementer
      names): the test fails at `refute_received :renewing_again` or by
