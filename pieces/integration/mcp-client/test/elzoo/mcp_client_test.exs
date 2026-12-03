@@ -696,6 +696,19 @@ defmodule Elzoo.McpClientTest do
                ambiguous
              )
 
+    # The walk visits each subschema once, whether a list item is reached
+    # through its applicator (`allOf`, index 0) or through a `$ref` pointer
+    # (`#/allOf/0`): root, the `allOf` item and the 32 properties.
+    shared =
+      %{
+        "type" => "object",
+        "allOf" => [%{"type" => "object"}],
+        "properties" => Map.new(1..32, &{"p#{&1}", %{"$ref" => "#/allOf/0"}})
+      }
+
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(shared)
+    assert Elzoo.McpClient.Snapshot.dialect_walk(shared) == {false, 34}
+
     assert requests() == []
   end
 

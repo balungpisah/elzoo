@@ -60,11 +60,17 @@ defmodule Elzoo.McpClient.Snapshot do
   # JSON of bounded size and depth whose every `$ref` is a local JSON Pointer
   # that resolves to a schema. Walks every subschema that validation can reach:
   # from the root through the listed applicators, and through each `$ref` to
-  # its target wherever it lives (for example `#/default/s`). Each node is
-  # visited at most once (keyed by its path), so the walk is linear.
-  defp draft07_reading?(root), do: walk([[]], root, MapSet.new())
+  # its target wherever it lives (for example `#/default/s`). A path is
+  # canonical (map keys as strings, list indices as integers, whether reached
+  # through an applicator or a `$ref`), and each path is visited at most once,
+  # so the walk is linear.
+  defp draft07_reading?(root), do: root |> dialect_walk() |> elem(0)
 
-  defp walk([], _root, _seen), do: false
+  @doc false
+  # For tests: `{draft07_reading, visited node count}`.
+  def dialect_walk(root), do: walk([[]], root, MapSet.new())
+
+  defp walk([], _root, seen), do: {false, MapSet.size(seen)}
 
   defp walk([path | rest], root, seen) do
     if MapSet.member?(seen, path) do
@@ -75,8 +81,8 @@ defmodule Elzoo.McpClient.Snapshot do
       case at(root, path) do
         %{} = node ->
           if draft07_keyword?(node),
-            do: true,
-            else: walk(children(node, path) ++ rest, root, seen)
+            do: {true, MapSet.size(seen)},
+            else: walk(children(node, path, root) ++ rest, root, seen)
 
         _ ->
           walk(rest, root, seen)
@@ -90,7 +96,7 @@ defmodule Elzoo.McpClient.Snapshot do
       (Map.has_key?(node, "$ref") and Enum.any?(Map.keys(node), &(&1 not in @annotations)))
   end
 
-  defp children(node, path) do
+  defp children(node, path, root) do
     for(
       key <- @schema_maps,
       is_map(node[key]),
@@ -104,47 +110,50 @@ defmodule Elzoo.McpClient.Snapshot do
         do: path ++ [key, index]
       ) ++
       for(key <- @schema_single, Map.has_key?(node, key), do: path ++ [key]) ++
-      ref_target(node["$ref"])
+      ref_target(node["$ref"], root)
   end
 
-  # The target path of a local JSON Pointer, decoded as `Untrusted` decodes it
-  # (it refused any pointer that JSV would read differently).
-  defp ref_target("#" <> fragment) do
+  # The canonical target path of a local JSON Pointer, decoded as `Untrusted`
+  # decodes it (it refused any pointer that JSV would read differently); a
+  # segment that indexes a list becomes its integer index.
+  defp ref_target("#" <> fragment, root) do
     case fragment do
       "" ->
         [[]]
 
       "/" <> rest ->
-        segments =
-          rest
-          |> URI.decode()
-          |> String.split("/")
-          |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
-
-        [segments]
+        rest
+        |> URI.decode()
+        |> String.split("/")
+        |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
+        |> canonical(root, [])
 
       _ ->
         []
     end
   end
 
-  defp ref_target(_), do: []
+  defp ref_target(_, _root), do: []
+
+  defp canonical([], _value, acc), do: [Enum.reverse(acc)]
+
+  defp canonical([key | rest], %{} = map, acc),
+    do: canonical(rest, Map.get(map, key), [key | acc])
+
+  defp canonical([segment | rest], list, acc) when is_list(list) do
+    case Integer.parse(segment) do
+      {index, ""} when index >= 0 -> canonical(rest, Enum.at(list, index), [index | acc])
+      _ -> []
+    end
+  end
+
+  defp canonical(_, _, _), do: []
 
   defp at(value, []), do: value
   defp at(%{} = map, [key | rest]) when is_binary(key), do: at(Map.get(map, key), rest)
 
-  defp at(list, [index | rest]) when is_list(list) do
-    case index do
-      i when is_integer(i) ->
-        at(Enum.at(list, i), rest)
-
-      s when is_binary(s) ->
-        with {i, ""} <- Integer.parse(s),
-             true <- i >= 0,
-             do: at(Enum.at(list, i), rest),
-             else: (_ -> nil)
-    end
-  end
+  defp at(list, [index | rest]) when is_list(list) and is_integer(index),
+    do: at(Enum.at(list, index), rest)
 
   defp at(_, _), do: nil
 end
