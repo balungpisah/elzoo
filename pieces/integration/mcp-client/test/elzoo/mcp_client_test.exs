@@ -789,30 +789,61 @@ defmodule Elzoo.McpClientTest do
     s = session(ctx)
     requests()
 
-    deep =
-      Enum.reduce(1..64, %{"type" => "object"}, fn _, inner ->
-        %{"properties" => %{"d" => inner}}
-      end)
-
     snap =
       untrusted_snapshot([
         {"plain", plain},
         {"legacy", legacy},
         {"legacy07", Map.put(legacy, "$schema", "http://json-schema.org/draft-07/schema#")},
-        {"cycle", cycle},
-        {"deep", deep}
+        {"cycle", cycle}
       ])
 
     for name <- ["plain", "legacy07", "cycle"] do
       assert {:ok, _} = McpClient.admission(s.config, declaration(payload(name, %{})), snap)
     end
 
-    # A schema past the checker's 64 levels is refused while the other tools
-    # of the same snapshot stay admissible.
-    for name <- ["legacy", "deep"] do
-      assert {:error, {:refused, :invalid_arguments}} =
-               McpClient.admission(s.config, declaration(payload(name, %{})), snap)
-    end
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("legacy", %{})), snap)
+
+    assert requests() == []
+  end
+
+  test "T6e a refreshed listing with a schema past the depth bound: that tool is refused, another tool of the same listing is admitted (list_tools + admission)",
+       ctx do
+    s = session(ctx)
+    assert {:ok, first} = McpClient.list_tools(s)
+    assert "strict" in Enum.map(first.tools, & &1["name"])
+
+    # 64 nested `properties` maps: 129 container levels, past the checker's 64,
+    # and far below `max_descriptor_bytes`.
+    deep =
+      Enum.reduce(1..64, %{"type" => "object"}, fn _, inner ->
+        %{"type" => "object", "properties" => %{"d" => inner}}
+      end)
+
+    ok = %{"type" => "object", "properties" => %{"x" => %{"type" => "string"}}}
+
+    Server.mode(
+      ctx.server,
+      {:tool_list,
+       [
+         %{name: "deep", description: "Too deep", inputSchema: deep},
+         %{name: "plain", description: "A string x", inputSchema: ok}
+       ]}
+    )
+
+    assert {:ok, fresh} = McpClient.list_tools(s)
+    assert Enum.map(fresh.tools, & &1["name"]) == ["deep", "plain"]
+    assert Enum.all?(fresh.tools, &(&1["trust"] == "untrusted"))
+    requests()
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("deep", %{})), fresh)
+
+    assert {:ok, _} =
+             McpClient.admission(s.config, declaration(payload("plain", %{"x" => "a"})), fresh)
+
+    assert {:error, {:refused, :unknown_tool}} =
+             McpClient.admission(s.config, declaration(payload("strict", %{"x" => "a"})), fresh)
 
     assert requests() == []
   end
