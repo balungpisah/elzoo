@@ -1318,8 +1318,9 @@ defmodule Elzoo.BoundedCallTest do
     caller = spawn(fn -> BoundedCall.run(fn -> send(test, :ran) end, 200, supervisor: sup) end)
     assert_receive {:held_start, ^sup, child}, @bound
     wait_until(fn -> Process.info(child, :status) == {:status, :waiting} end)
-    {:links, links} = Process.info(child, :links)
-    [guard] = links -- [real]
+    # The guard is the one process the child monitors (P8b).
+    {:monitors, [process: guard]} = Process.info(child, :monitors)
+    _ = real
     guard_ref = Process.monitor(guard)
     child_ref = Process.monitor(child)
     Process.exit(caller, :kill)
@@ -1394,6 +1395,23 @@ defmodule Elzoo.BoundedCallTest do
     refute_received :ran
     wait_until(fn -> Task.Supervisor.children(real) == [] end)
     Process.exit(sup, :kill)
+  end
+
+  # With the caller gone too, nobody but the link ends a work whose guard dies.
+  test "the work ends through its link when its guard and caller die together", %{sup: sup} do
+    test = self()
+
+    for v <- variants() do
+      caller = spawn(fn -> BoundedCall.run(held(test), @bound, opts(v, sup)) end)
+      assert_receive {:held, work, guard}, @bound
+      ref = Process.monitor(work)
+      # The suspended caller cannot end the work itself.
+      :erlang.suspend_process(caller)
+      Process.exit(guard, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^work, :killed}, 5_000
+      Process.exit(caller, :kill)
+      if v == :supervised, do: wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+    end
   end
 
   test "the caller's end of the work leaves no trace and releases once", %{sup: sup} do
