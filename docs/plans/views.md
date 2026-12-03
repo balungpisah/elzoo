@@ -602,6 +602,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-550](https://github.com/balungpisah/elzoo/issues/1334) | V2 / later | ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-555](https://github.com/balungpisah/elzoo/issues/1363) | V2 / later | none | published 2026-12-03 | repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge |
 
 ## Catalogue accounting
 
@@ -7353,3 +7354,13 @@ Publication copy: [tasks/ELZ-553-ai-batch-guard-bounded-waits.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** integration/ai-batch — The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept.
+
+### ELZ-555
+
+ELZ-555 — spikes/ash_foundation: the comparison support compiles integration/sql's LookupMigration
+
+Publication copy: [tasks/ELZ-555-spike-compiles-lookup-migration.md](../../tasks/ELZ-555-spike-compiles-lookup-migration.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The Ash spike's comparison support also compiles integration/sql's LookupMigration, so the spike stage runs with no warning; the spike's own checks, the full hosted check and the independent review (red main 2eea5a39, run 47145694931, issue #98).
