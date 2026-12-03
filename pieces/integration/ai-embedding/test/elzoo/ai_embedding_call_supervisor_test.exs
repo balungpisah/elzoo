@@ -3,8 +3,9 @@ Code.require_file("../support/ai_embedding_test_helper.exs", __DIR__)
 
 defmodule Elzoo.AiEmbeddingCallSupervisorTest do
   # The construction option `call_supervisor` (ELZ-535): validated and kept,
-  # and the present guarantee that a provider call, which runs inside the send
-  # task, never outlives a stop of the Task.Supervisor that runs the send.
+  # and the guarantee that a provider call never outlives a stop of the
+  # Task.Supervisor that runs the send when the option names it (ELZ-478:
+  # the guard is that supervisor's child; nil gives no such guarantee).
   use ExUnit.Case, async: false
 
   alias Elzoo.AiEmbedding
@@ -125,7 +126,7 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
     ]
   end
 
-  test "C3 a stop of the Task.Supervisor that runs the send returns only after the provider call has ended (Supervisor.stop), for every accepted form" do
+  test "C3 a stop of the Task.Supervisor that runs the send returns only after the provider call has ended (Supervisor.stop), for every accepted form naming it" do
     test = self()
 
     for {opts, value} <- forms(), value != nil do
@@ -143,7 +144,7 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
     end
   end
 
-  test "C4 when the parent of the Task.Supervisor that runs the send is killed, the provider call has ended by the supervisor's :DOWN, for every accepted form" do
+  test "C4 when the parent of the Task.Supervisor that runs the send is killed, the provider call has ended by the supervisor's :DOWN, for every accepted form naming it" do
     test = self()
 
     for {opts, value} <- forms(), value != nil do
