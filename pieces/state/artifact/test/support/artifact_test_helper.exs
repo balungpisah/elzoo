@@ -188,6 +188,7 @@ defmodule Elzoo.Artifact.TestHelper do
   def fake_heal(pid), do: Elzoo.Artifact.FakeS3.heal(pid)
   def fake_objects(pid), do: Elzoo.Artifact.FakeS3.objects(pid)
   def fake_requests(pid), do: Elzoo.Artifact.FakeS3.requests(pid)
+  def fake_head_size(pid, size), do: Elzoo.Artifact.FakeS3.head_size(pid, size)
 
   # ── Store stream inspection, checkpoints, retention, corruption ──────
 
@@ -429,7 +430,17 @@ defmodule Elzoo.Artifact.FakeS3 do
   use GenServer
 
   def start_link,
-    do: GenServer.start_link(__MODULE__, %{objects: %{}, fails: %{}, fails_once: [], requests: []})
+    do:
+      GenServer.start_link(__MODULE__, %{
+        objects: %{},
+        fails: %{},
+        fails_once: [],
+        requests: [],
+        head_size: nil
+      })
+
+  @doc "ELZ-487: answer every HEAD with this content-length (nil: the true size)."
+  def head_size(pid, size), do: GenServer.call(pid, {:head_size, size})
 
   def port(pid), do: GenServer.call(pid, :port)
   def fail(pid, method, status), do: GenServer.call(pid, {:fail, method, status})
@@ -538,6 +549,7 @@ defmodule Elzoo.Artifact.FakeS3 do
   @impl true
   def handle_call(:port, _from, state), do: {:reply, state.port, state}
   def handle_call(:objects, _from, state), do: {:reply, state.objects, state}
+  def handle_call({:head_size, size}, _from, state), do: {:reply, :ok, %{state | head_size: size}}
   def handle_call(:requests, _from, state), do: {:reply, Enum.reverse(state.requests), state}
   def handle_call(:heal, _from, state), do: {:reply, :ok, %{state | fails: %{}, fails_once: []}}
 
@@ -560,11 +572,13 @@ defmodule Elzoo.Artifact.FakeS3 do
       end
 
     {response, state} =
-      response ||
-        case Map.fetch(state.fails, method) do
-          {:ok, status} -> {scripted(method, key, status), state}
-          :error -> dispatch(state, method, key, headers, body)
-        end
+      if response,
+        do: {response, state},
+        else:
+          (case Map.fetch(state.fails, method) do
+             {:ok, status} -> {scripted(method, key, status), state}
+             :error -> dispatch(state, method, key, headers, body)
+           end)
 
     entry = {method, key}
     {:reply, response, %{state | fails_once: fails_once, requests: [entry | state.requests]}}
@@ -630,7 +644,7 @@ defmodule Elzoo.Artifact.FakeS3 do
 
         response =
           Elzoo.Artifact.TestHelper.response(200, [
-            {"content-length", Integer.to_string(byte_size(body))},
+            {"content-length", Integer.to_string(state.head_size || byte_size(body))},
             {"content-type", "application/octet-stream"},
             {"x-amz-checksum-sha256", Base.encode64(:crypto.hash(:sha256, body))}
           ])
@@ -667,5 +681,703 @@ defmodule Elzoo.Artifact.AppendOnRead do
   def read({_, %{inner: inner, stream: target}}, stream, from, limit) do
     if stream == target, do: Elzoo.Artifact.TestHelper.append_foreign!(inner, stream)
     Store.read(inner, :read, [stream, from, limit])
+  end
+end
+
+# A Store of the test that wraps a ready Store and lets a hook of the test see
+# each append first (ELZ-487). The hook gives `:pass` or `{:reply, reply}`; the
+# reply is the raw Store reply and nothing is written then. The hook runs in
+# the caller's process, so it may call the Piece over the unwrapped Store.
+defmodule Elzoo.Artifact.TestStore do
+  def wrap({_, inner_opts} = inner, hook),
+    do: {__MODULE__, inner_opts |> Map.new() |> Map.merge(%{inner: inner, hook: hook})}
+
+  def capabilities({_, %{inner: {m, _} = i}}), do: m.capabilities(i)
+  def head({_, %{inner: {m, _} = i}}, stream), do: m.head(i, stream)
+  def read({_, %{inner: {m, _} = i}}, stream, from, limit), do: m.read(i, stream, from, limit)
+  def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
+
+  def append({_, %{inner: {m, _} = i, hook: hook}}, stream, expected, records, items) do
+    case hook.(stream, expected, records) do
+      :pass -> m.append(i, stream, expected, records, items)
+      {:reply, reply} -> reply
+    end
+  end
+end
+
+defmodule Elzoo.Artifact.DeleteAllScenarios do
+  @moduledoc """
+  ELZ-487 scenarios of `put/5` and `delete_all/3`, run by the Memory and the
+  PostgreSQL test modules. `fx` is `%{art, store, clock, object_store}` and
+  `fake` the FakeS3 pid when the scenario needs scripted failures.
+  """
+  import ExUnit.Assertions
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{TestClock, TestStore}
+  alias Elzoo.Artifact.TestHelper, as: H
+
+  def hooked(art, hook), do: %{art | store: TestStore.wrap(art.store, hook)}
+
+  defp kinds(records), do: Enum.map(records, & &1.kind)
+  defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+  defp key(record), do: Jason.decode!(record.payload)["object_key"]
+
+  # A hook that runs `fun` on the first append holding a record of `kind`.
+  defp once(kind, fun) do
+    flag = make_ref()
+
+    fn stream, expected, records ->
+      if kind in kinds(records) and Process.get(flag) == nil do
+        Process.put(flag, true)
+        fun.(stream, expected, records)
+      else
+        :pass
+      end
+    end
+  end
+
+  defp states(art, c, aid) do
+    {:ok, view} = Artifact.versions(art, c, aid)
+    Map.new(view, &{&1.version, &1.state})
+  end
+
+  def watch_deleted do
+    test = self()
+    handler = {:elz487, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :artifact, :deleted],
+      fn _, m, d, _ -> send(test, {:deleted, m.version, d.cause, d.object}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  @doc "A's commit of v1 loses the CAS to B's stage of v2: v1 is aborted, A commits v3."
+  def put_cas_loss(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+
+    hook =
+      once("artifact_committed", fn _, _, _ ->
+        assert {:ok, %{version: 2}} = Artifact.stage(fx.art, c, aid, H.input("BBBB"))
+        :pass
+      end)
+
+    assert {:ok, %{version: 3, state: :committed}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("AAAA"))
+
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :staging, 3 => :committed}
+    assert_received {:deleted, 1, :abort, :deleted}
+  end
+
+  @doc "Every commit loses the CAS: each staged version is aborted, the conflict is returned."
+  def put_spent_retries(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+
+    hook = fn stream, _, records ->
+      if "artifact_committed" in kinds(records), do: H.append_foreign!(fx.art.store, stream)
+      :pass
+    end
+
+    assert {:error, {:commit_failed, %{expected: _, observed: _}}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted, 3 => :deleted}
+    for v <- 1..3, do: assert_received({:deleted, ^v, :abort, :deleted})
+  end
+
+  @doc "The staged object is replaced (mismatch) or removed after an acknowledged upload."
+  def put_verify_failures(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+
+    for {evidence, tamper} <- [
+          object_mismatch: &Elzoo.ObjectStore.put(fx.object_store, &1, "evil"),
+          absent: &Elzoo.ObjectStore.delete(fx.object_store, &1)
+        ] do
+      aid = id("art")
+
+      hook =
+        once("artifact_staged", fn _, _, [record] ->
+          assert %{status: :committed} = tamper.(key(record))
+          :pass
+        end)
+
+      assert {:error, {:commit_failed, %{evidence: ^evidence}}} =
+               Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+      assert states(fx.art, c, aid) == %{1 => :deleted}
+      assert_received {:deleted, 1, :abort, _}
+    end
+  end
+
+  @doc "A size mismatch at verification aborts the staged version (FakeS3 reports another size)."
+  def put_size_mismatch(fx, fake) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_head_size(fake, 999)
+
+    assert {:error, {:commit_failed, %{evidence: :size_mismatch}}} =
+             Artifact.put(fx.art, c, aid, H.input("data"))
+
+    H.fake_head_size(fake, nil)
+    assert states(fx.art, c, aid) == %{1 => :deleted}
+    assert_received {:deleted, 1, :abort, _}
+  end
+
+  @doc "staging_expired, access_denied and expired at the commit abort the staged version."
+  def put_gate_failures(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+
+    # The staging record outlives staging_ttl_ms (60 s) before the commit reads the clock.
+    aid = id("art")
+
+    hook =
+      once("artifact_staged", fn _, _, _ ->
+        TestClock.advance(fx.clock, 120_000)
+        :pass
+      end)
+
+    assert {:error, :staging_expired} = Artifact.put(hooked(fx.art, hook), c, aid, H.input("late"))
+    assert states(fx.art, c, aid) == %{1 => :deleted}
+    assert_received {:deleted, 1, :abort, _}
+
+    # A committed head whose terms deny the caller gates the commit of the new version.
+    aid = id("art")
+    owner = H.caller(c.tenant, principal: "owner")
+    access = %{tenant: c.tenant, principals: ["owner"], scopes: :any}
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, owner, aid, H.input("v1", access: access))
+    assert {:error, :access_denied} = Artifact.put(fx.art, c, aid, H.input("v2"))
+    assert states(fx.art, owner, aid) == %{1 => :committed, 2 => :deleted}
+
+    assert_received {:deleted, 2, :abort, _}
+
+    # A committed head whose access has expired gates the commit with :expired.
+    aid = id("art")
+    now = GenServer.call(fx.clock, :now)
+
+    assert {:ok, %{version: 1}} =
+             Artifact.put(fx.art, c, aid, H.input("v1", access_expires_at_unix_ms: now + 1_000))
+
+    TestClock.advance(fx.clock, 2_000)
+    assert {:error, :expired} = Artifact.put(fx.art, c, aid, H.input("v2"))
+
+    assert {:ok, %{record: %{state: :deleted}}} =
+             Artifact.status(fx.art, c, %{artifact_id: aid, version: 2})
+
+    assert_received {:deleted, 2, :abort, _}
+  end
+
+  @doc "An abort that loses its own CAS is tried again within the bound."
+  def put_abort_retry(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    flags = make_ref()
+
+    # Every commit append conflicts; the first abort append of each version conflicts once.
+    hook = fn stream, _, records ->
+      cond do
+        "artifact_committed" in kinds(records) ->
+          H.append_foreign!(fx.art.store, stream)
+
+        "artifact_deleted" in kinds(records) and not (records |> hd() |> key() |> seen?(flags)) ->
+          H.append_foreign!(fx.art.store, stream)
+
+        true ->
+          :ok
+      end
+
+      :pass
+    end
+
+    assert {:error, {:commit_failed, %{expected: _, observed: _}}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted, 3 => :deleted}
+  end
+
+  # True from the second call for a key on (the first call records it).
+  defp seen?(key, flags) do
+    seen = Process.get(flags, MapSet.new())
+    Process.put(flags, MapSet.put(seen, key))
+    MapSet.member?(seen, key)
+  end
+
+  @doc "Outcomes after which put/5 keeps the staged version (fx over FakeS3)."
+  def put_keeps(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+
+    # The commit append's outcome is unknown.
+    aid = id("art")
+
+    hook =
+      once("artifact_committed", fn _, _, _ ->
+        {:reply, {:indeterminate, %{cause: :timeout}}}
+      end)
+
+    assert {:error, {:commit_failed, :indeterminate}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+    assert states(fx.art, c, aid) == %{1 => :staging}
+
+    # The verification read has an unknown outcome.
+    aid = id("art")
+    hook = once("artifact_staged", fn _, _, _ -> H.fake_fail(fake, :head, 500) && :pass end)
+
+    assert {:error, {:object_store_unknown, _}} =
+             Artifact.put(hooked(fx.art, hook), c, aid, H.input("data"))
+
+    H.fake_heal(fake)
+    assert states(fx.art, c, aid) == %{1 => :staging}
+
+    # An unknown object put whose object is absent at the commit: it may still land.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+
+    assert {:error, {:commit_failed, %{evidence: :absent}}} =
+             Artifact.put(fx.art, c, aid, H.input("data"))
+
+    assert {:ok, %{record: %{state: :staging, upload: :uncertain}}} =
+             Artifact.status(fx.art, c, %{artifact_id: aid, version: 1})
+  end
+
+  @doc "Staging v1, committed v2 and v3, deleted v4: one call removes all, a repeat is clean."
+  def delete_all_versions(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    other = H.caller("o-#{id("t")}")
+    aid = id("art")
+
+    assert {:ok, %{version: 1}} = Artifact.stage(fx.art, c, aid, H.input("one"))
+    assert {:ok, %{version: 2}} = Artifact.put(fx.art, c, aid, H.input("two"))
+    assert {:ok, %{version: 3}} = Artifact.put(fx.art, c, aid, H.input("three"))
+    assert {:ok, %{version: 4}} = Artifact.put(fx.art, c, aid, H.input("four"))
+    assert {:ok, _} = Artifact.delete(fx.art, c, aid, 4)
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, other, aid, H.input("other"))
+
+    {:ok, recs} = Artifact.versions(fx.art, c, aid)
+    keys = Enum.map(recs, & &1.object_key)
+
+    assert {:ok, result} = Artifact.delete_all(fx.art, c, aid)
+    assert %{deleted: [1, 2, 3], refused: %{}, complete: true} = result
+    assert result.object == %{1 => :deleted, 2 => :deleted, 3 => :deleted}
+    assert result.cleanup == %{4 => :deleted}
+    refute Map.has_key?(result, :interrupted)
+    assert_received {:deleted, 1, :abort, :deleted}
+    assert_received {:deleted, 2, :delete, :deleted}
+    assert_received {:deleted, 3, :delete, :deleted}
+
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted, 3 => :deleted, 4 => :deleted}
+    for k <- keys, do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k))
+
+    # A repeat moves nothing and attempts every deleted version's bytes again.
+    assert {:ok, %{deleted: [], object: %{}, refused: %{}, complete: true} = again} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    # S3 answers 204 to a DELETE of an absent key, so the object store reports :deleted, not
+    # :absent; complete counts both as removed.
+    assert again.cleanup == %{1 => :deleted, 2 => :deleted, 3 => :deleted, 4 => :deleted}
+
+    # Another tenant's artifact of the same ID is untouched; an unknown ID is not found.
+    assert {:ok, %{state: :committed}} = Artifact.head(fx.art, other, aid)
+    assert {:error, :not_found} = Artifact.delete_all(fx.art, c, id("none"))
+  end
+
+  @doc "A due version is reaped; a version whose own terms deny the caller is refused."
+  def delete_all_due_and_refused(fx) do
+    watch_deleted()
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    now = H.epoch()
+
+    assert {:ok, %{version: 1}} =
+             Artifact.put(
+               fx.art,
+               c,
+               aid,
+               H.input("expiring", access_expires_at_unix_ms: now + 1_000)
+             )
+
+    TestClock.advance(fx.clock, 2_000)
+    assert {:ok, %{deleted: [1], complete: true}} = Artifact.delete_all(fx.art, c, aid)
+    assert_received {:deleted, 1, :reap, :deleted}
+
+    aid = id("art")
+    owner = H.caller(c.tenant, principal: "owner")
+    access = %{tenant: c.tenant, principals: ["owner"], scopes: :any}
+
+    assert {:ok, %{version: 1}} =
+             Artifact.put(fx.art, owner, aid, H.input("private", access: access))
+
+    assert {:ok, %{deleted: [], refused: %{1 => :access_denied}, complete: false}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert {:ok, %{state: :committed}} = Artifact.head(fx.art, owner, aid)
+  end
+
+  @doc "A refused object delete leaves complete false; the next call retries it (FakeS3)."
+  def delete_all_refused_object(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    assert {:ok, %{object_key: k}} = Artifact.put(fx.art, c, aid, H.input("data"))
+    H.fake_fail(fake, :delete, 403)
+
+    assert {:ok, %{deleted: [1], object: %{1 => :refused}, complete: false}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k)
+
+    # A cleanup delete that is refused again keeps complete false.
+    assert {:ok, %{deleted: [], cleanup: %{1 => :refused}, complete: false}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    H.fake_heal(fake)
+
+    assert {:ok, %{deleted: [], cleanup: %{1 => :deleted}, complete: true}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+  end
+
+  @doc "A PUT with an unknown outcome that the store installs late keeps complete false (FakeS3)."
+  def delete_all_late_upload(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+
+    assert {:ok, %{upload: :uncertain, object_key: k}} =
+             Artifact.stage(fx.art, c, aid, H.input("late"))
+
+    # The DELETE finds nothing; the version is unsettled, not erased.
+    assert {:ok, %{deleted: [1], unsettled: [1], complete: false}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    # The store installs the delayed PUT afterwards.
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "late")
+    assert {:ok, %{unsettled: [1], complete: false}} = Artifact.delete_all(fx.art, c, aid)
+
+    # Once staging_ttl_ms has passed the upload is settled; the repeat's cleanup is final.
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "late")
+    TestClock.advance(fx.clock, 120_000)
+
+    assert {:ok, %{deleted: [], cleanup: %{1 => :deleted}, unsettled: [], complete: true}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+
+    # The TTL point falls during the object deletes: the settled decision uses the one reading
+    # taken before the first delete, so the version is still unsettled.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+    assert {:ok, %{created_at_unix_ms: created}} = Artifact.stage(fx.art, c, aid, H.input("edge"))
+    reads = make_ref()
+
+    edge_clock = fn ->
+      n = Process.get(reads, 0) + 1
+      Process.put(reads, n)
+      # erase's reading and the pass's reading are before the TTL point; any later is after it.
+      if n <= 2, do: created, else: created + 600_000
+    end
+
+    assert {:ok, %{unsettled: [1], complete: false}} =
+             Artifact.delete_all(%{fx.art | clock: edge_clock}, c, aid)
+
+    # A version committed after an unknown PUT is settled: its object was verified present.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+    assert {:ok, %{object_key: k2}} = Artifact.stage(fx.art, c, aid, H.input("landed"))
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k2, "landed")
+    assert {:ok, %{state: :committed}} = Artifact.commit(fx.art, c, aid, 1)
+    assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(fx.art, c, aid)
+  end
+
+  @doc """
+  The settled invariant across interleavings (FakeS3): an unknown PUT of v1 that the store
+  installs before the first pass's deletes, between two passes, after the call, or never; one
+  pass or two (a concurrent stage forces the second); and the clock passing the TTL point at
+  each of the call's readings (erase and pass, per pass) or never. complete is true exactly
+  when the final pass's reading is past the TTL point, and then no recorded key is left and no
+  PUT can still land (a PUT after the call only follows a reading past the TTL point).
+  """
+  def delete_all_interleavings(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+
+    for second <- [false, true],
+        late <- [:none, :before, :between, :after],
+        late != :between or second,
+        jump <- [1, 2, 3, 4, 5] do
+      aid = id("art")
+      H.fake_fail_once(fake, :put, 500)
+
+      assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+               Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+      reads = make_ref()
+      appends = make_ref()
+
+      clock = fn ->
+        n = Process.get(reads, 0) + 1
+        Process.put(reads, n)
+        if n >= jump, do: created + fx.art.staging_ttl_ms, else: created
+      end
+
+      {m, _} = inner = fx.art.store
+
+      hook = fn stream, expected, records ->
+        if "artifact_deleted" in kinds(records) do
+          n = Process.get(appends, 0) + 1
+          Process.put(appends, n)
+          reply = m.append(inner, stream, expected, records, [])
+
+          if n == 1 and second,
+            do: assert({:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v2")))
+
+          if (n == 1 and late == :before) or (n == 2 and late == :between),
+            do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+
+          {:reply, reply}
+        else
+          :pass
+        end
+      end
+
+      art = hooked(%{fx.art | clock: clock}, hook)
+      assert {:ok, result} = Artifact.delete_all(art, c, aid)
+      final = if second, do: 4, else: 2
+      label = inspect({second, late, jump, result})
+
+      # complete exactly when the final pass's reading (call `final`) is past the TTL point.
+      assert result.complete == jump <= final, label
+
+      if result.complete do
+        {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+        for r <- recs,
+            do:
+              assert(
+                %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key),
+                label
+              )
+      else
+        assert 1 in result.unsettled, label
+      end
+
+      if late == :after,
+        do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+    end
+
+    # Probe C: three passes, v2 staged and committed after pass 1's append, v3 staged after
+    # pass 2's, and v1's late PUT during pass 3's erase; the readings are 2, 4 and 6.
+    for jump <- [6, 7] do
+      aid = id("art")
+      H.fake_fail_once(fake, :put, 500)
+
+      assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+               Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+      reads = make_ref()
+      appends = make_ref()
+
+      clock = fn ->
+        n = Process.get(reads, 0) + 1
+        Process.put(reads, n)
+        if n >= jump, do: created + fx.art.staging_ttl_ms, else: created
+      end
+
+      {m, _} = inner = fx.art.store
+
+      hook = fn stream, expected, records ->
+        if "artifact_deleted" in kinds(records) do
+          n = Process.get(appends, 0) + 1
+          Process.put(appends, n)
+          reply = m.append(inner, stream, expected, records, [])
+
+          case n do
+            1 -> assert {:ok, %{state: :committed}} = Artifact.put(fx.art, c, aid, H.input("v2"))
+            2 -> assert {:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v3"))
+            3 -> assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1")
+            _ -> :ok
+          end
+
+          {:reply, reply}
+        else
+          :pass
+        end
+      end
+
+      assert {:ok, result} =
+               Artifact.delete_all(hooked(%{fx.art | clock: clock}, hook), c, aid)
+
+      label = inspect({:probe_c, jump, result})
+
+      if jump == 6 do
+        assert result.complete, label
+        {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+        for r <- recs,
+            do:
+              assert(
+                %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key),
+                label
+              )
+      else
+        assert %{complete: false, unsettled: [1]} = result, label
+      end
+    end
+  end
+
+  @doc """
+  Probe B: a concurrent stage forces a second pass, the TTL point falls between the passes and
+  v1's unknown PUT lands after the first pass's delete; the second pass deletes v1's object
+  again after its own reading, so complete true leaves no key.
+  """
+  def delete_all_probe_b(fx, fake) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 500)
+
+    assert {:ok, %{object_key: k, created_at_unix_ms: created}} =
+             Artifact.stage(fx.art, c, aid, H.input("v1"))
+
+    reads = make_ref()
+    appends = make_ref()
+
+    clock = fn ->
+      n = Process.get(reads, 0) + 1
+      Process.put(reads, n)
+      if n >= 3, do: created + fx.art.staging_ttl_ms, else: created
+    end
+
+    {m, _} = inner = fx.art.store
+
+    hook = fn stream, expected, records ->
+      if "artifact_deleted" in kinds(records) do
+        n = Process.get(appends, 0) + 1
+        Process.put(appends, n)
+        reply = m.append(inner, stream, expected, records, [])
+        if n == 1, do: assert({:ok, _} = Artifact.stage(fx.art, c, aid, H.input("v2")))
+
+        if n == 2,
+          do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "v1"))
+
+        {:reply, reply}
+      else
+        :pass
+      end
+    end
+
+    assert {:ok, %{complete: true}} =
+             Artifact.delete_all(hooked(%{fx.art | clock: clock}, hook), c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+  end
+
+  @doc "A version staged after the last deletion append, before the object deletes, is swept too."
+  def delete_all_stage_after_last_append(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+    {m, _} = inner = fx.art.store
+
+    # The deletion append commits, then another caller stages v2 before the object deletes.
+    hook =
+      once("artifact_deleted", fn stream, expected, records ->
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, %{version: 2}} = Artifact.stage(fx.art, c, aid, H.input("two"))
+        {:reply, reply}
+      end)
+
+    assert {:ok, %{deleted: [1, 2], complete: true} = result} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+
+    refute Map.has_key?(result, :interrupted)
+    assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted}
+    {:ok, recs} = Artifact.versions(fx.art, c, aid)
+
+    for r <- recs,
+        do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key))
+
+    # A writer that stages after every deletion append exhausts the retries: not complete.
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+
+    hook = fn stream, expected, records ->
+      if "artifact_deleted" in kinds(records) do
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, _} = Artifact.stage(fx.art, c, aid, H.input("more"))
+        {:reply, reply}
+      else
+        :pass
+      end
+    end
+
+    assert {:ok, %{complete: false, interrupted: {:commit_failed, %{expected: _, observed: _}}}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+  end
+
+  @doc "Conflicts: a stage between load and append is included; conflicts on every try interrupt."
+  def delete_all_conflicts(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+
+    hook =
+      once("artifact_deleted", fn _, _, _ ->
+        assert {:ok, %{version: 2}} = Artifact.stage(fx.art, c, aid, H.input("two"))
+        :pass
+      end)
+
+    assert {:ok, %{deleted: [1, 2], complete: true}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+    tries = make_ref()
+
+    hook = fn stream, _, records ->
+      if "artifact_deleted" in kinds(records) do
+        Process.put(tries, (Process.get(tries) || 0) + 1)
+        H.append_foreign!(fx.art.store, stream)
+      end
+
+      :pass
+    end
+
+    assert {:ok, %{deleted: [], complete: false, interrupted: {:commit_failed, %{expected: _}}}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+
+    assert Process.get(tries) == 3
+    assert states(fx.art, c, aid) == %{1 => :committed}
+  end
+
+  @doc "More versions than max_batch_size (4) are moved in several CAS batches."
+  def delete_all_batches(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("art")
+
+    for n <- 1..6,
+        do: assert({:ok, %{version: ^n}} = Artifact.put(fx.art, c, aid, H.input("v#{n}")))
+
+    batches = make_ref()
+
+    hook = fn _, _, records ->
+      if "artifact_deleted" in kinds(records),
+        do: Process.put(batches, [length(records) | Process.get(batches, [])])
+
+      :pass
+    end
+
+    assert {:ok, %{deleted: [1, 2, 3, 4, 5, 6], complete: true}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+
+    assert Process.get(batches) == [2, 4]
   end
 end
