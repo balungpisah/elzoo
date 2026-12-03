@@ -942,11 +942,15 @@ ID) commits and cancels nothing, and a failed or indeterminate Unit step halts t
 engine and sends no cancel. The closing record (`failed`/`local_closed`, or `expired`)
 is the slot's only record; the cancel adds none. AsyncWork kills the task and offers
 its one terminal outcome, `{:lost, :killed}` or a `{:completed, _}` that crossed the
-cancel; that late offer is committed as a protocol input classified late, which settles
-its own slot nothing again: it changes neither that slot, nor its Budget, nor what the
-pattern is given. Like every input it carries the time at which it was offered, and its
-expiry pass settles any other wait whose deadline that time has reached, exactly as any
-input at that time would. A side effect that the
+cancel; that late offer is committed as a protocol input classified late, which does not
+settle its own slot again: it changes neither that slot, nor its Budget, nor what the
+pattern is given. Like every input it carries the time at which it was offered and the
+Attempt of its slot. When that Attempt is still the Run's Attempt (a slot closed by its
+expiry pass or by the end of the Run), its expiry pass settles any other wait whose
+deadline that time has reached, exactly as any input at that time would. When a change of
+Attempt closed the slot, the offer is an input of a stale Attempt: it is classified late
+before any expiry pass and expires nothing, and the next input of the current Attempt at
+that time does. A side effect that the
 task had already started is neither undone nor reported: local work is trusted, bounded
 computation with no external effect (AsyncWork's Need), and work with an external
 effect belongs in `tool_call` with EffectIntent. The pattern of a closed Attempt or an
@@ -967,7 +971,8 @@ tear down a predecessor's task subtree before it reuses a controller);
 its single AsyncWork slot. Observed, in v1 and v2: `cancel_closed_local_work` (attempt
 change, also at a replacement Unit; Run end, the task alive while the terminal Run
 view's append is held; expiry; context; a cancel call that exits; late offers in both
-orders) and `cancel_after_commit`.
+orders, and a late offer's time in the current and in a closed Attempt) and
+`cancel_after_commit`.
 
 At a start, and when the engine takes a replacement Unit, the engine decides a
 pending stop before it writes anything of its own: before it takes the owner's Run
@@ -3134,9 +3139,11 @@ fail). Listed finite scenarios, not a proof.
   pass, is cancelled as soon as that record commits; it used to run on to its own
   deadline, and only a `cancel` control cancelled tasks. The closing record is the
   slot's only record, as before, and the killed task's late offer is committed
-  classified late, settling its own slot nothing again; like every input it carries
-  the time at which it was offered, and its expiry pass settles any other wait whose
-  deadline that time has reached. A slot that a request-cap stop retains keeps its
+  classified late and does not settle its own slot again; like every input it carries
+  the time at which it was offered, and when its slot's Attempt is still the Run's
+  Attempt its expiry pass settles any other wait whose deadline that time has reached
+  (the late offer of an Attempt that a change of Attempt closed is an input of a stale
+  Attempt and expires nothing). A slot that a request-cap stop retains keeps its
   task. How to move: a consumer whose local work must finish after its Attempt or Run
   ended moves that work out of `local_work`: an external effect into `tool_call` with
   EffectIntent, or the work outside the Run. No stored format changes.

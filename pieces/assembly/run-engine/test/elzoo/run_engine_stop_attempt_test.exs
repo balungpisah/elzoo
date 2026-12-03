@@ -924,7 +924,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       end
     end
 
-    test "late_offer_time_expires_other_waits: a late offer settles its own slot nothing again, and its expiry pass expires another wait whose deadline its time has reached, as any input at that time would" do
+    test "late_offer_time_expires_other_waits: a current-Attempt late offer does not settle its own slot again; its expiry pass expires another wait its time has reached" do
       for version <- [1, 2] do
         label = "v#{version}"
         script = fn frame -> [frame.([action("slow"), action("ask", "ask_person")])] end
@@ -968,6 +968,53 @@ defmodule Elzoo.RunEngineStopAttemptTest do
                  ),
                label
 
+        GenServer.stop(engine)
+      end
+    end
+
+    test "late_offer_of_closed_attempt_expires_nothing: a stale-Attempt late offer expires no wait its time has reached; the next current-Attempt input does" do
+      for version <- [1, 2] do
+        label = "v#{version}"
+        script = fn frame -> [frame.([action("slow")]), frame.([action("ask", "ask_person")])] end
+        c = run_fixture(script, version, max_concurrency: 1)
+
+        bindings =
+          Map.update!(c.opts[:bindings], "ask_person", fn b ->
+            Map.put(b, :facts, fn a -> %{b.facts.(a) | deadline_ms: 45_000} end)
+          end)
+
+        engine = start(c, bindings: bindings)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # AsyncWork does not answer: the cancel that the new Attempt's Run view sends stays
+        # queued there. The new Attempt's root asks, with a deadline of 45,000.
+        :sys.suspend(c.async)
+        flush_pattern_inputs()
+        begin_attempt(c, "second")
+        assert {:ok, :applied} = second_wake(c, engine)
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
+
+        assert {_, %{phase: :waiting}} =
+                 slot_of(wait_for(engine, &match?({_, _}, slot_of(&1, "ask"))), "ask"),
+               label
+
+        # AsyncWork answers at 45,000: the queued cancel kills the task, and its late offer
+        # carries 45,000 and the closed Attempt. It is classified late before any expiry
+        # pass, so the ask stays waiting although its deadline has been reached.
+        Agent.update(c.clock, fn _ -> 45_000 end)
+        :sys.resume(c.async)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        wait_late(c, "slow")
+        assert [{"failed", :killed, "local_lost"}] = local_outcomes(c, "slow"), label
+        assert unit_state(c).control.classification == :late, label
+        assert {_, %{phase: :waiting}} = slot_of(view(engine), "ask"), label
+
+        # The next input of the current Attempt at that time expires the ask.
+        current = verified(%{attempt_id: "second"})
+        assert {:ok, :applied} = RunEngine.input(engine, "wake-45000", input(c, "wake"), current)
+        assert {_, %{phase: :settled, outcome: "expired"}} = slot_of(view(engine), "ask"), label
         GenServer.stop(engine)
       end
     end
