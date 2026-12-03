@@ -390,7 +390,7 @@ class AmendmentCheck(unittest.TestCase):
             with self.subTest(char=repr(char)):
                 self.setUp()
                 self.amend(OWN_TEXT.replace("Change the code.", "Change" + char + " the code."))
-                self.assertRefused(f"{OWN} line 7: character U+{ord(char):04X} is not allowed")
+                self.assertRefused(f"{OWN} line 9: character U+{ord(char):04X} is not allowed")
 
     def test_look_alike_dependencies_lines_are_counted(self):
         for line in ("* Dependencies: ELZ-999", "+ Dependencies: ELZ-999", "-\u00a0Dependencies: ELZ-999",

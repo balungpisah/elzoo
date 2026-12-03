@@ -72,9 +72,10 @@
      Merge one such pull request at a time, and not while a queue run is
      active. Before the merge, run `python3 scripts/check-roadmap.py` (without
      `--live`) on the branch as its gate. When the publication amends tasks,
-     `python3 scripts/check-roadmap.py --live` on the branch fails exactly for
-     the amended rows (their new hashes against the old issue bodies), by
-     design, and must pass for every other row. Then run these three commands:
+     `python3 scripts/check-roadmap.py --live` on the branch fails, by design,
+     on the first amended row it reaches (its new hash against the old issue
+     body); it stops there, so it cannot show the other rows. Then run these
+     three commands:
 
          main=$(gh api repos/balungpisah/elzoo/git/ref/heads/main --jq .object.sha)
          gh api "repos/balungpisah/elzoo/compare/$main...<green head SHA>" --jq .behind_by

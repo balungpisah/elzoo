@@ -35,13 +35,29 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 sys.dont_write_bytecode = True
 
 PLAN = "docs/plans/release-plan.json"
 VIEWS = {"docs/plans/views.md", "docs/plans/dependencies.mmd"}
-BRANCH = re.compile(r"task/(ELZ-[0-9]+)")
-DEPENDENCIES = re.compile(rb"^\s*-\s*dependencies\s*:", re.IGNORECASE)
+# The queue's pattern too (scripts/merge-queue.py, TASK_BRANCH): three or more digits.
+BRANCH = re.compile(r"task/(ELZ-[0-9]{3,})")
+# The one Dependencies line as check-roadmap.py reads it; a new task file of the one-PR path must have this form.
+CANONICAL_DEPENDENCIES = re.compile(r"^- Dependencies: \S")
+# Pre-review B2 and note 3: the text of the own task file is read at one boundary. Line terminators other than "\n"
+# (every one that str.splitlines knows) and control characters are refused, so every reader (check-roadmap.py's
+# read_text, CommonMark, GitHub) sees the same lines. A line is a Dependencies line when, after NFKC, without
+# format characters (category Cf), casefolded and with common Latin look-alikes mapped, it is a list item (a dash,
+# bullet, plus, star or number marker) whose label, bold or not, is "dependencies:".
+LINE_TERMINATORS = set("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+LOOK_ALIKES = str.maketrans({"\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y",
+                             "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0501": "d", "\u0450": "e",
+                             "\u0451": "e", "\u03bf": "o", "\u03c1": "p", "\u03b5": "e", "\u03b9": "i", "\u03bd": "v"})
+DEPENDENCIES = re.compile(r"^\s*(?:[-*+\u2022\u2010-\u2015\u2212]|[0-9]+[.)])\s*(?:[*_]{1,3}\s*)?"
+                          r"dependencies\s*(?:[*_]{1,3}\s*)?:")
+# Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
+HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -57,8 +73,8 @@ class Refused(Exception):
 class Result:
     """kind: "not-task-branch", "none", "amendment" or "refused"."""
 
-    def __init__(self, kind, path=None, issue=None, acceptance=(), faults=()):
-        self.kind, self.path, self.issue = kind, path, issue
+    def __init__(self, kind, path=None, issue=None, acceptance=(), faults=(), job=None):
+        self.kind, self.path, self.issue, self.job = kind, path, issue, job
         self.acceptance, self.faults = list(acceptance), list(faults)
 
     def lines(self):
@@ -124,8 +140,32 @@ def jobs_of(data, rev):
     return ids, {row["id"]: row for row in rows}
 
 
-def dependency_lines(data):
-    return [line for line in data.split(b"\n") if DEPENDENCIES.match(line)]
+def fold(line):
+    """The comparison form of one line: NFKC, without format characters, casefolded, look-alikes mapped."""
+    text = unicodedata.normalize("NFKC", line)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf").casefold().translate(LOOK_ALIKES)
+
+
+def text_faults(path, text):
+    """Each line terminator other than "\\n" and each control character other than tab, with its line number."""
+    faults = []
+    for number, line in enumerate(text.split("\n"), start=1):
+        for char in line:
+            if char in LINE_TERMINATORS or (unicodedata.category(char) == "Cc" and char != "\t"):
+                faults.append(f"{path} line {number}: character U+{ord(char):04X} is not allowed")
+                break
+    return faults
+
+
+def dependency_lines(text):
+    """Counted over every line break that any reader may honour (str.splitlines), so that a refused terminator
+    cannot hide a second line from this count either."""
+    return [line for line in text.splitlines() if DEPENDENCIES.match(fold(line))]
+
+
+def canonical(value):
+    """Pre-review note 12: rows compare as canonical JSON, so 901 and 901.0, or 1 and true, differ."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
 def acceptance_lines(text):
@@ -143,13 +183,20 @@ def acceptance_lines(text):
 
 
 def removed_acceptance(base_text, head_text):
-    """The base's acceptance lines that the head removes or changes, in base order (an added line is not one)."""
+    """The base's acceptance lines that the head removes or changes, in base order (an added line is not one), then
+    each added acceptance line that hides or folds text (an HTML comment or a details block)."""
     left = Counter(acceptance_lines(head_text))
     gone = []
     for line in acceptance_lines(base_text):
         if left[line]:
             left[line] -= 1
         else:
+            gone.append(line)
+    before = Counter(acceptance_lines(base_text))
+    for line in acceptance_lines(head_text):
+        if before[line]:
+            before[line] -= 1
+        elif HIDING.search(fold(line)):
             gone.append(line)
     return gone
 
@@ -178,13 +225,29 @@ def check(git, base, head, branch):
         mb_ids, mb_rows = (base_ids, base_rows) if merge_base == base else jobs_of(blob(git, merge_base, PLAN), merge_base)
         head_ids, head_rows = jobs_of(blob(git, head, PLAN), head)
         main_row = base_rows.get(own)
-        new_row = own not in mb_rows
+        new_row = own not in mb_rows and main_row is None
+        one_pr_faults = []
         if main_row is not None:
             if not (isinstance(main_row.get("paths"), list) and len(main_row["paths"]) == 1):
                 raise Refused(f"{own}: the base's job row does not name one task file")
             own_path = main_row["paths"][0]
+        elif own in mb_rows:
+            raise Refused(f"{own}: the merge base has its job row and the base has not")
         elif own in head_rows and isinstance(head_rows[own].get("paths"), list) and len(head_rows[own]["paths"]) == 1:
-            own_path = head_rows[own]["paths"][0]   # the coordinator one-PR path: the row is new
+            # Pre-review B1: the coordinator one-PR path may only add a new file under its own ID, and a new row
+            # with an issue of its own.
+            own_path = head_rows[own]["paths"][0]
+            if not (isinstance(own_path, str) and re.fullmatch(rf"tasks/{own}-[A-Za-z0-9][A-Za-z0-9._-]*\.md", own_path)):
+                one_pr_faults.append(f"the one-PR path may only add tasks/{own}-<slug>.md, not {own_path}")
+            elif any(blob(git, rev, own_path) is not None for rev in dict.fromkeys((merge_base, base))):
+                one_pr_faults.append(f"the one-PR path may only add a new file: {own_path} exists at the base")
+            issue = head_rows[own].get("issue")
+            taken = [key for key, r in list(base_rows.items()) + list(mb_rows.items())
+                     if canonical(r.get("issue")) == canonical(issue)]
+            if taken:
+                one_pr_faults.append(f"{own}: the new row's issue #{issue} is the issue of {taken[0]}")
+            if one_pr_faults:
+                own_path = None        # then the file it names is another task's file below
         else:
             own_path = None
         # Only its own task file.
@@ -205,7 +268,7 @@ def check(git, base, head, branch):
             faults.append("job rows added, removed or reordered: " +
                           ", ".join(sorted(set(others_base) ^ set(others_head)) or ["order"]))
         for key in others_base:
-            if key in head_rows and head_rows[key] != mb_rows[key]:
+            if key in head_rows and canonical(head_rows[key]) != canonical(mb_rows[key]):
                 faults.append(f"another task's job row changed: {key}")
         if not new_row:
             if own not in head_rows:
@@ -216,11 +279,14 @@ def check(git, base, head, branch):
                 before, after = dict(mb_rows[own]), dict(head_rows[own])
                 before.pop("issue_body_sha256", None)
                 after.pop("issue_body_sha256", None)
-                if before != after:
-                    fields = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+                if canonical(before) != canonical(after):
+                    fields = sorted(k for k in set(before) | set(after)
+                                    if canonical(before.get(k)) != canonical(after.get(k)))
                     faults.append(f"its own job row changed in a field other than issue_body_sha256: {', '.join(fields)}")
+        if one_pr_faults:
+            return Result("refused", faults=one_pr_faults + faults)
         own_file_changed = own_path is not None and any(entry[3] == own_path for entry in task_entries)
-        own_row_changed = own in head_rows and head_rows[own] != mb_rows.get(own)
+        own_row_changed = own in head_rows and canonical(head_rows[own]) != canonical(mb_rows.get(own))
         if not own_file_changed and not own_row_changed:
             return Result("refused", faults=faults) if faults else Result("none")
         if own_path is None:
@@ -237,18 +303,22 @@ def check(git, base, head, branch):
         except UnicodeDecodeError:
             faults.append(f"its own task file is not UTF-8 text: {own_path}")
             return Result("refused", faults=faults)
-        # What text may change.
-        heads = dependency_lines(head_data)
+        # What text may change: one boundary for the text (pre-review B2, note 3), then the title and the one
+        # Dependencies line.
+        faults.extend(text_faults(own_path, head_text))
+        heads = dependency_lines(head_text)
         if len(heads) != 1:
             faults.append(f"{own_path} must have exactly one - Dependencies: line, has {len(heads)}")
         if base_data is not None:
             if head_data.split(b"\n", 1)[0] != base_data.split(b"\n", 1)[0]:
                 faults.append(f"its own title line changed: {own_path}")
-            bases = dependency_lines(base_data)
+            bases = dependency_lines(base_text)
             if len(bases) != 1:
                 faults.append(f"the base's {own_path} has no single - Dependencies: line")
             elif len(heads) == 1 and heads[0] != bases[0]:
-                faults.append(f"its own - Dependencies: line changed: {heads[0].decode(errors='replace')}")
+                faults.append(f"its own - Dependencies: line changed: {heads[0]}")
+        elif len(heads) == 1 and not CANONICAL_DEPENDENCIES.match(heads[0]):
+            faults.append(f"{own_path}: the Dependencies line must read '- Dependencies: ...': {heads[0]}")
         # The hash matches.
         row = head_rows.get(own)
         digest = hashlib.sha256(head_data).hexdigest()
@@ -264,7 +334,7 @@ def check(git, base, head, branch):
         if faults:
             return Result("refused", faults=faults)
         issue = row.get("issue")
-        return Result("amendment", path=own_path, issue=issue if isinstance(issue, int) else None,
+        return Result("amendment", path=own_path, issue=issue if isinstance(issue, int) else None, job=own,
                       acceptance=removed_acceptance(base_text, head_text) if base_data is not None else [])
     except Refused as error:
         return Result("refused", faults=[str(error)])

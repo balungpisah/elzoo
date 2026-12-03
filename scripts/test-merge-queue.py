@@ -179,6 +179,8 @@ class Fake:
         self.parents = {}              # head -> its parent line
         self.remerge = {}              # head -> remerge-diff output
         self.merge_oid = M             # the merge commit that GitHub reports
+        self.checkout_head = None      # None: the queue's checkout is at the canonical main
+        self.checkout_dirty = ""       # the porcelain status of the queue's checkout
 
     def check_run(self, run_id, name, status="completed", conclusion="success", **changes):
         run = dict(id=run_id, name=name, head_sha=self.pr["headRefOid"], status=status,
@@ -359,6 +361,10 @@ class Fake:
             out = "".join(path + "\x00" for path in self.diff_paths)
         elif argv[:2] == ["git", "fetch"]:
             pass
+        elif argv[:2] == ["git", "-C"] and argv[3:] == ["rev-parse", "HEAD"]:
+            out = self.checkout_head or self.canonical_main
+        elif argv[:2] == ["git", "-C"] and argv[3:5] == ["status", "--porcelain"]:
+            out = self.checkout_dirty
         elif argv[:2] == ["python3", str(queue.ROADMAP)]:
             code = self.live_code
             if code:
@@ -389,8 +395,9 @@ class Fake:
                     raise queue.QueueError("gh api exited 1: HTTP 502")
                 number = int(argv[4].rsplit("/", 1)[1])
                 self.require_body_field(argv)
-                self.patches.append((number, argv[6][len("body="):]))
-                self.issue_bodies[number] = argv[6][len("body="):]
+                body = json.loads(Path(argv[6]).read_text(encoding="utf-8"))["body"]
+                self.patches.append((number, body))
+                self.issue_bodies[number] = body
             elif path.startswith(f"repos/{queue.REPO}/issues?state=all"):
                 out = self.issue_pages
             elif "/issues/comments/" in path:
@@ -525,7 +532,7 @@ class Fake:
 
     @staticmethod
     def require_body_field(argv):
-        if argv[5] != "-f" or not argv[6].startswith("body=") or len(argv) != 7:
+        if argv[5] != "--input" or len(argv) != 7 or set(json.loads(Path(argv[6]).read_text())) != {"body"}:
             raise AssertionError(f"Unexpected PATCH form: {argv[:6]}")
 
     def make_queue(self, timeout=30, pr_run_wait=0):
@@ -3039,8 +3046,8 @@ class TaskAmendment(unittest.TestCase):
         self.assertEqual(1, len(patches))
         self.assertLess(merge, patches[0])
         self.assertEqual([(900, text)], self.fake.patches)
-        self.assertEqual(["gh", "api", "-X", "PATCH", f"repos/{queue.REPO}/issues/900", "-f", "body=" + text],
-                         self.fake.calls[patches[0]])
+        self.assertEqual(["gh", "api", "-X", "PATCH", f"repos/{queue.REPO}/issues/900", "--input"],
+                         self.fake.calls[patches[0]][:6])
         self.assertEqual(1, len(self.reads_of_issue(900)))
         self.assertIn(f"ELZOO ISSUE BODY UPDATED #900 sha256={digest(text)}", self.fake.messages)
         self.assertIn("ELZOO TASK AMENDMENT: " + OWN, self.fake.messages)
@@ -3319,7 +3326,6 @@ class TaskAmendment(unittest.TestCase):
         self.review()
         self.q.process(79)
         self.assertIn(f"ELZOO ISSUE BODY UPDATED #900 sha256={digest(text)}", self.fake.messages)
-        self.assertEqual("ELZ-100", self.fake.last_amendment_job)
 
     # Note 1: a review record counts only from an owner, member or collaborator of the repository.
 

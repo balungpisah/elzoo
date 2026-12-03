@@ -193,8 +193,13 @@ agent writes in a worktree at a time.
     missing case pass. That is still "do not weaken a Contract or a test to
     get a green result".
 
-  `scripts/check-task-amendment.py` checks the first two points in the plan
-  job, and the queue runs its own copy of it before the merge.
+  `scripts/check-task-amendment.py` checks in the plan job what a machine can
+  check of the first two points: which task files and job-row fields change,
+  the title and the Dependencies line, the hash, and that the text has no line
+  break other than a newline and no control character. The task's paths and
+  outputs are prose: the reviewer checks them. The queue runs its own copy of
+  the check before the merge, and counts a review record only from an owner,
+  member or collaborator of the repository.
 - Cure owns new pure decisions when it fits. Elixir/OTP and maintained
   libraries own runtime and integration work. A pure Operator does no I/O.
   Effects go through Adapters with declared Needs.

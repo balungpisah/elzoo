@@ -535,8 +535,41 @@ hash, and stops the run before the next pull request (also with `--continue-on-f
 the merge commit is on `main`; the seconds between the merge and the read-back are the one window left, and a queue
 that dies in it is found by the next run's start-up check.
 
+**One boundary for text (pre-review of ELZ-544).** The check reads its own task file as UTF-8 and refuses any line
+break other than `\n` (every one that Python's `str.splitlines` knows: CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029) and
+any control character other than tab, with the line number. It counts Dependencies lines over `str.splitlines`, after
+NFKC, without format characters (category Cf), casefolded and with common Cyrillic and Greek look-alikes of Latin
+letters mapped: a list item (dash, bullet, plus, star or number marker) whose label, bold or not, is
+`dependencies:`. Each published task file has exactly one such line. Job rows compare as canonical JSON
+(`json.dumps(sort_keys=True)`), so `901` and `901.0`, or `1` and `true`, differ. An added Acceptance line that opens or
+closes an HTML comment or a `<details>`/`<summary>` block is printed as an acceptance change. The queue reads a pull
+request body and each comment the same way before it matches `Amended:` and `Reviewed:`: every line break becomes one
+newline, NFKC, no format characters; an empty value or `none` (any case, a final dot) is no item.
+
+**The one-PR path.** A `task/ELZ-NNN` pull request whose base has no row of `ELZ-NNN` may add only a new file
+`tasks/ELZ-NNN-<slug>.md` that exists neither at the base nor at the merge base, with a new row whose `issue` is no
+other row's; then the queue takes the expected hash from that row by its ID.
+
+**What the queue records of its own update.** `gh pr update-branch` returns no SHA. The queue records the head that it
+reads from the pull request right after the call, with the head it started from and the `main` SHA that it read just
+before the call; the parent and remerge-diff checks then decide. `git show --remerge-diff` needs Git 2.36 or later on
+the coordinator's host.
+
+**The queue's start.** It runs from a clean checkout of the current `main` (it compares the checkout's `HEAD` with the
+API's `main` and refuses local changes to tracked files), because `--live` reads that checkout's plan. One run at a
+time per repository: the queue holds an exclusive lock file in the common Git directory of its checkout, and a second
+run refuses to start. A run on another host is not covered. Once the merge call of an amending pull request was issued,
+any failure (an error of the call, an unconfirmed merge, a failed read) prints `ELZOO ISSUE BODY NOT UPDATED` and stops
+the run, as a failed update does. The body goes to the API as a JSON input file (`gh api -X PATCH ... --input <file>`),
+not as an argument.
+
 **Limits.** Paths and outputs in a task text are prose and are not machine-checked: the reviewer refuses an amendment
-that changes them. The row's `acceptance` summary is not updated by an amendment. Until merges are locked to the queue
+that changes them. An added sentence can still neutralise an acceptance item ("item 2 no longer applies") without
+removing a line: only the reviewer sees it. Any changed path other than the own task file, the plan file and the views
+counts as work for the text-only rule, `LEDGER.md` included. The plan job runs the pull request's own copy of the check,
+the workflow step and the guard, so a pull request that changes them is judged by its own copy there; only the queue's
+copy (on the coordinator's checkout of `main`) decides the merge, and after such a merge the next queue run uses the
+changed copy. The row's `acceptance` summary is not updated by an amendment. Until merges are locked to the queue
 identity, a manual merge by an administrator bypasses the queue's copy of the check. The coordinator one-PR path lets a
 `task/ELZ-NNN` pull request add its own file and whole row; the check cannot tell the coordinator from a worker. Twelve
 old rows (ELZ-001 to 008, 014, 025, 030, 349) have hashes equal to their live bodies but not to their files; the check
