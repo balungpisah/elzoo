@@ -511,7 +511,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-460](https://github.com/balungpisah/elzoo/issues/1139) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-461](https://github.com/balungpisah/elzoo/issues/1140) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-542](https://github.com/balungpisah/elzoo/issues/1308) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -519,9 +520,11 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-468](https://github.com/balungpisah/elzoo/issues/1147) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-470](https://github.com/balungpisah/elzoo/issues/1149) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-538](https://github.com/balungpisah/elzoo/issues/1297) | V2 / later | ELZ-470 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470, ELZ-538 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-492](https://github.com/balungpisah/elzoo/issues/1172) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470, ELZ-492 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-539](https://github.com/balungpisah/elzoo/issues/1298) | V2 / later | ELZ-538 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-472](https://github.com/balungpisah/elzoo/issues/1151) | V2 / later | ELZ-442, ELZ-470, ELZ-492, ELZ-538, ELZ-539 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-507](https://github.com/balungpisah/elzoo/issues/1231) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-473](https://github.com/balungpisah/elzoo/issues/1152) | V2 / later | ELZ-472, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-474](https://github.com/balungpisah/elzoo/issues/1153) | V2 / later | ELZ-473 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -546,8 +549,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-489](https://github.com/balungpisah/elzoo/issues/1168) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470, ELZ-538, ELZ-539 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469, ELZ-542 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-496](https://github.com/balungpisah/elzoo/issues/1176) | V2 / later | ELZ-482, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-497](https://github.com/balungpisah/elzoo/issues/1213) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-498](https://github.com/balungpisah/elzoo/issues/1222) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -585,6 +588,10 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-532](https://github.com/balungpisah/elzoo/issues/1269) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-533](https://github.com/balungpisah/elzoo/issues/1270) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-534](https://github.com/balungpisah/elzoo/issues/1271) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532, ELZ-533 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-537](https://github.com/balungpisah/elzoo/issues/1283) | V2 / later | ELZ-488, ELZ-491, ELZ-527 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
+| [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7144,3 +7151,81 @@ Publication copy: [tasks/ELZ-536-knowledge-ingest-call-supervisor.md](../../task
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** assembly/knowledge-ingest — Name the step's Task.Supervisor as the embedding sends' `call_supervisor`.
+
+### ELZ-537
+
+ELZ-537 — state/recipe-store: sweep_deleted/3 finishes the erase of every identity that carries a delete mark
+
+Publication copy: [tasks/ELZ-537-recipe-store-sweep-marked-identities.md](../../tasks/ELZ-537-recipe-store-sweep-marked-identities.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/recipe-store — `sweep_deleted/3` finishes the erase of every identity that carries a delete mark.
+
+### ELZ-538
+
+ELZ-538 — core/payload-schema: the untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module
+
+Publication copy: [tasks/ELZ-538-payload-schema-cast-keywords.md](../../tasks/ELZ-538-payload-schema-cast-keywords.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** core/payload-schema — The untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module.
+
+### ELZ-539
+
+ELZ-539 — core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree
+
+Publication copy: [tasks/ELZ-539-payload-schema-jsv-agreement.md](../../tasks/ELZ-539-payload-schema-jsv-agreement.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** core/payload-schema — The untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree.
+
+### ELZ-540
+
+ELZ-540 — core/payload-schema: the untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it
+
+Publication copy: [tasks/ELZ-540-payload-schema-worker-lifecycle.md](../../tasks/ELZ-540-payload-schema-worker-lifecycle.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** core/payload-schema — The untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it.
+
+### ELZ-541
+
+ELZ-541 — process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight
+
+Publication copy: [tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md](../../tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md).
+
+**Product aims:** P09.
+
+**Acceptance:** AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and every task text published before ELZ-541 that asks for the local small gate or for mix check --piece against the merge base is satisfied by that run; weight still decides review depth and the adversarial and real-service evidence; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.
+
+### ELZ-542
+
+ELZ-542 — CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer
+
+Publication copy: [tasks/ELZ-542-aggregate-consumer-shards.md](../../tasks/ELZ-542-aggregate-consumer-shards.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The aggregate consumer runs as shards of the ready Pieces in parallel jobs with a budget warning at half each limit, the whole catalogue still compiles in one consumer; named scenarios, guard and selection tests, negative controls; affected gate, independent review, full hosted check (closes #1303).
+
+### ELZ-543
+
+ELZ-543 — CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once
+
+Publication copy: [tasks/ELZ-543-root-a-piece-test-shards.md](../../tasks/ELZ-543-root-a-piece-test-shards.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.
