@@ -13923,7 +13923,8 @@
         "ELZ-465",
         "ELZ-466",
         "ELZ-467",
-        "ELZ-468"
+        "ELZ-468",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13937,7 +13938,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+      "issue_body_sha256": "1f48c7ec84ff370638182e2ef3cf238f588665e873dbb36a639533d66e515f2c"
     },
     {
       "id": "ELZ-470",
@@ -14667,7 +14668,8 @@
       "dependencies": [
         "ELZ-463",
         "ELZ-469",
-        "ELZ-542"
+        "ELZ-542",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14681,7 +14683,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "072824fe23ac9becf8a92e92546d819aa0a98b8f32e4432f53e4b0347709e60f"
+      "issue_body_sha256": "fc76e2a212f7c1f6a17e1ceef0ae79b195da9f1ed7c5df4562bd79839a8f84e4"
     },
     {
       "id": "ELZ-496",
@@ -16072,6 +16074,30 @@
       "issue": 1309,
       "url": "https://github.com/balungpisah/elzoo/issues/1309",
       "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+    },
+    {
+      "id": "ELZ-544",
+      "title": "ELZ-544 \u2014 flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-544-amendment-in-task-pull-request.md"
+      ],
+      "outputs": [],
+      "acceptance": "A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1312,
+      "url": "https://github.com/balungpisah/elzoo/issues/1312",
+      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
     }
   ],
   "entries": [
