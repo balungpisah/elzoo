@@ -17325,7 +17325,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/notification/piece.json",
-      "manifest_sha256": "c0cd427253d69dc8bbdca6f66d7e8f2632be57cf9d93e7a5a561ceba634e3c16"
+      "manifest_sha256": "15693f79ce4c2120e6b2003a4f312d9ab020308c28f18cdc1c94ef2429c47c91"
     },
     {
       "id": "integration/object-store",
