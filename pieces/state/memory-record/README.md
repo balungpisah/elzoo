@@ -59,19 +59,24 @@ each with `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`
 `Elzoo.MemoryRecord.Migration.upgrade_current(prefix)` once from the `up/0` of a consumer Ecto
 migration run by the table owner, and in the same `up/0`, after it, add the
 `elzoo_memory_current` grant below: the trigger runs as the writing role, so a write that
-commits between the two steps fails. The step needs the migration's transaction: in a migration
-with `@disable_ddl_transaction` it raises `ArgumentError` with the fixed message `"memory record
-upgrade must run in one migration transaction"` before any DDL is queued. In that one
-transaction it locks the records, the tombstones and then the current table `IN ACCESS EXCLUSIVE
-MODE` (the table lock order below), creates the current table, its recall index, the trigger
-function and the trigger where they are missing, sets `NO FORCE ROW LEVEL SECURITY` on the three
-tables so that the owner reads every tenant, fills the current table with the records that no
-record and no tombstone supersedes, restores `FORCE ROW LEVEL SECURITY`, protects the current
-table with the floor, creates the expiry index where it is missing, and drops the old recall
-index `elzoo_memory_records_recall`. A revision taken without the step gets `{:error,
-:unavailable}` from `recall/3`; `purge_expired/3` reads and writes only records and tombstones,
-so it works before the step. Copies of an earlier revision that still write after the step stay
-correct, because the trigger keeps the table.
+commits between the two steps fails. The step needs the migration's transaction at READ
+COMMITTED, the isolation that Ecto migrations run at unless the consumer changed
+`default_transaction_isolation`: outside a transaction (`@disable_ddl_transaction`), or at
+REPEATABLE READ or SERIALIZABLE, it raises `ArgumentError` with the fixed message `"memory
+record upgrade must run in one READ COMMITTED migration transaction"` before any DDL is queued.
+At those levels a snapshot taken by an earlier read of the migration would make the fill miss
+the writes committed before the step's locks; it reads the isolation with `SHOW`, which takes no
+snapshot. At READ COMMITTED every step reads after the locks, so the fill holds every write
+committed before them. In that one transaction it locks the records, the tombstones and then the
+current table `IN ACCESS EXCLUSIVE MODE` (the table lock order below), creates the current
+table, its recall index, the trigger function and the trigger where they are missing, sets `NO
+FORCE ROW LEVEL SECURITY` on the three tables so that the owner reads every tenant, fills the
+current table with the records that no record and no tombstone supersedes, restores `FORCE ROW
+LEVEL SECURITY`, protects the current table with the floor, creates the expiry index where it is
+missing, and drops the old recall index `elzoo_memory_records_recall`. A revision taken without
+the step gets `{:error, :unavailable}` from `recall/3`; `purge_expired/3` reads and writes only
+records and tombstones, so it works before the step. Copies of an earlier revision that still
+write after the step stay correct, because the trigger keeps the table.
 
 **Repairing the current-record table.** In its one statement, and so in one snapshot, `recall/3`
 reads whether the trigger `elzoo_memory_current_sync` exists on `elzoo_memory_records` and fires
@@ -90,9 +95,16 @@ transaction. Enabling the trigger again alone does not count the writes it misse
 tombstones, then current records. `write/4` reads its record before its tombstone, the recall
 statement names the records before the current table, a forget, an erasure and a purge delete
 records and then insert tombstones, and the trigger writes the current table last.
-`upgrade_current/1` locks the tables in the same order before any other step, so it never
-deadlocks with a call: it waits for the calls in flight, and the calls that start while it runs
-wait for its commit.
+`upgrade_current/1` locks the records and the tombstones first, then creates the current table
+where it is missing and locks it (a table must exist to be locked; no call reaches the current
+table without the records, which the upgrade already holds), so it never deadlocks with a call
+of this revision: it waits for the calls in flight, and the calls that start while it runs wait
+for its commit. That covers this revision's calls only. A copy of an earlier revision still
+writing during the step reads its tombstone before its record, so its write can meet the upgrade
+in a deadlock, and PostgreSQL aborts one of the two with SQLSTATE 40P01: the write gets
+`{:error, :unavailable}` (or the migration fails and rolls back whole). Nothing is corrupted,
+and a retry of either is safe. To avoid it, stop the writers of earlier copies before the step,
+or retry what fails.
 
 Every text column that the Piece compares or orders is `COLLATE "C"`, so IDs compare and sort
 by bytes. `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`; anything else raises `ArgumentError`
@@ -196,8 +208,9 @@ Elzoo.MemoryRecord.write(memory, "tenant-1", proposal,
   leaves out as expired), superseded ones included, as `forget/3` does, with
   `forgotten_at_ms: now_ms` and reason `"expired"`, and returns `{:ok, %{forgotten: ids, more:
   boolean}}`: `ids` the IDs it buried, `more` whether a further expired record existed when it
-  read. Call it until `more` is `false`. A purged ID is forgotten: a later write of it is
-  `{:error, :forgotten}`.
+  read. It takes the per-ID locks of every ID it read, the lookahead too, and buries only the
+  first `max_batch`. Call it until `more` is `false`. A purged ID is forgotten: a later write of
+  it is `{:error, :forgotten}`.
 
 ### Recall entries
 
@@ -264,14 +277,15 @@ version and grows with them.
 the isolation check.
 `forget/3` then takes the per-ID lock and deletes the record row with `DELETE ... RETURNING`,
 inserting the tombstone in the same statement. `erase_subject/3` reads the batch's IDs, takes
-their per-ID locks in the lock order, and deletes the live ones the same way;
-`purge_expired/3` does the same for the first expired IDs that it reads through the expiry
-index. `recall/3` checks shape, then `:in_transaction`, then runs one statement under the
-tenant scope (no isolation check): the trigger check above, and for each named scope and wanted
-kind the newest `max_records + 1` unexpired rows of `elzoo_memory_current` through its recall
-index, merged, ordered and limited again, then joined to the records by primary key. A refusal
-commits nothing. A database failure is `{:error, :unavailable}`
-and says nothing about whether a write committed; a retry with the same request is safe.
+their per-ID locks in the lock order, and deletes the live ones the same way; `purge_expired/3`
+reads the first `max_batch + 1` expired IDs in `(expires_at_ms, memory_id bytes)` order, takes
+the per-ID locks of all of them in the lock order, and deletes the first `max_batch` the same
+way. `recall/3` checks shape, then `:in_transaction`, then runs one statement under the tenant
+scope (no isolation check): the trigger check above, and for each named scope and wanted kind
+the newest `max_records + 1` unexpired rows of `elzoo_memory_current` through its recall index,
+merged, ordered and limited again, then joined to the records by primary key. A refusal commits
+nothing. A database failure is `{:error, :unavailable}` and says nothing about whether a write
+committed; a retry with the same request is safe.
 
 ### The per-ID lock
 
@@ -355,13 +369,29 @@ duplicates they decide and the approvals that name them stay equal.
   label. Expired records stay stored until `purge_expired/3` or a forget removes them.
 - Recall bounds the entries it returns, not the rows PostgreSQL reads. Superseded and
   forgotten records are not in `elzoo_memory_current`, so they are not on its path. In the
-  tested plan (on the analyzed fixture of the ELZ-486 plan case) it reads at most
-  `max_records + 1` current rows per named scope and wanted kind through the recall index,
-  plus the expired rows not yet purged that lie newer than them, and reads records only by
-  primary key. A planner may choose another plan (on small tables, for example, a sequential
-  scan and a hash join), so this is an observed bound, not a guarantee. The host purges expired
-  records with `purge_expired/3`, or recall pays for each expired record newer than the live
-  ones.
+  tested plan (on the analyzed fixtures of the ELZ-486 plan cases) each named scope and wanted
+  kind reads its current rows through the recall index, newest first, until it has
+  `max_records + 1` unexpired ones or reaches the end of that scope and kind, and the records
+  only by primary key. So besides `max_records + 1` rows it reads every unpurged expired row it
+  passes: those newer than the last row it returns, and, when the scope and kind hold fewer
+  than `max_records + 1` unexpired rows, all of its unpurged expired rows. A planner may choose
+  another plan (on small tables, for example, a sequential scan and a hash join), so this is an
+  observed bound, not a guarantee.
+- Recall's cost includes the unpurged expired rows its scan passes, and `purge_expired/3` is
+  what bounds them; there is no background sweep. A Need of the host: for each tenant whose
+  records expire, call `purge_expired/3` with the current time, repeating while `more` is
+  `true`, often enough that the expired rows one scope and kind gathers between two runs stay
+  within what the host accepts one recall to read (for example a periodic job that runs at
+  least as often as the shortest expiry it writes).
+- `purge_expired/3` reads at most `max_batch + 1` IDs (its `LIMIT`); the rows PostgreSQL reads
+  depend on the plan. The expiry index `(tenant, expires_at_ms, memory_id) WHERE expires_at_ms
+  IS NOT NULL` has the definition its selection needs, and the planner uses it where it is
+  cheaper: on the analyzed fixture of 3,000 records (1,000 expired and 1,000 live of the
+  tenant) the selection reads only that index, at most `max_batch + 1` rows. On a small table
+  it may not: with 300 records expiring together and `max_batch` 256, PostgreSQL 19 chose a
+  sequential scan and a sort. So this is an observed plan, not a guarantee; the tests check
+  that the index exists in exactly that definition after `install/1` and after
+  `upgrade_current/1`.
 - `erase_subject/3` bounds the IDs a batch returns, not the rows PostgreSQL reads. In the
   tested plan (an index scan on `memory_id` per table, on the fixture of case 8) each branch
   reads at most `max_batch + 1` rows past the cursor; a planner may choose another plan (for
@@ -379,7 +409,12 @@ disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) with
 `DBConnection.ConnectionPool` Repos, not the Sandbox, in random schemas dropped afterwards.
 Every Piece call runs as the ELZ-285 application role (`SET ROLE` to `ELZOO_TEST_APP_ROLE` on
 every connection) with only the grants above; the tests fail, not skip, without that variable.
-The Cure laws are listed in [piece.json](piece.json). Finite scenarios, not proofs.
+The Cure laws are listed in [piece.json](piece.json). Finite scenarios, not proofs. Writes made
+by a superuser session with `session_replication_role = replica` (or a logical replication
+apply, or a restore that skips triggers) are not exercised: the test database role is not a
+superuser. The tests stand in for them with a trigger disabled or enabled only for replica
+sessions, which recall refuses, and with a write made while it was disabled, which only
+`upgrade_current/1` repairs.
 
 ## Changes
 

@@ -6,7 +6,8 @@ defmodule Elzoo.MemoryRecordTest do
   alias Ecto.Adapters.SQL
   alias Elzoo.MemoryRecord, as: MR
   alias Elzoo.MemoryRecord.{AdminRepo, AppRepo, Harness, Migration, RepeatableRepo}
-  alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade, TestUpgradeNoTransaction}
+  alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade}
+  alias Elzoo.MemoryRecord.{TestUpgradeAfterRead, TestUpgradeNoTransaction}
   alias Elzoo.TenantIsolation, as: TI
   alias Elzoo.UntrustedContent, as: UC
 
@@ -1539,82 +1540,141 @@ defmodule Elzoo.MemoryRecordTest do
       end)
   end
 
-  test "ELZ-486 recall reads at most max_records + 1 current rows per scope and kind", %{m: m, p: p} do
-    # s1 of T1: a 1,000-long supersession chain, 1,000 records of another kind, 1,000 expired
-    # records newer than everything else and 20 live ones; s2 and T2 as background.
+  # s1 of T1: a 1,000-long supersession chain, 1,000 records of another kind, 1,000 expired
+  # records newer than everything else and 20 live ones; s2 and T2 as background.
+  defp plan_fixture!(p) do
     bulk!(p, "T1", prefix: "c", n: 1000, supersede: true, at: 0)
     bulk!(p, "T1", prefix: "k", n: 1000, kind: "summary", at: 0)
     bulk!(p, "T1", prefix: "x", n: 1000, at: 50_000, expires: 4000)
     bulk!(p, "T1", prefix: "l", n: 20, at: 10_000)
     bulk!(p, "T1", prefix: "o", n: 1000, scope: "s2", at: 0)
     bulk!(p, "T2", prefix: "t", n: 1000, at: 0)
-    for t <- [@rec, @tomb, @cur], do: Harness.query!(AdminRepo, ~s(ANALYZE "#{p}".#{t}))
 
+    # The base schema has no current table.
+    for [t] <-
+          Harness.query!(AdminRepo, "SELECT tablename FROM pg_tables WHERE schemaname = $1", [p]).rows,
+        do: Harness.query!(AdminRepo, ~s(ANALYZE "#{p}"."#{t}"))
+  end
+
+  # The base revision's recall statement, verbatim (main at 5ef5e068).
+  defp base_recall_sql(p) do
+    """
+    SELECT r.memory_id, r.scope_kind, r.scope_id, r.kind, r.schema_id, r.schema_version,
+           r.sources, r.trust, r.max_bytes, r.content, r.written_at_ms
+    FROM "#{p}".#{@rec} r
+    WHERE r.tenant = $1
+      AND (r.scope_kind, r.scope_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))
+      AND r.kind = ANY($4::text[])
+      AND (r.expires_at_ms IS NULL OR r.expires_at_ms > $5)
+      AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@rec} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+      AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@tomb} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
+    ORDER BY r.written_at_ms DESC, r.memory_id COLLATE "C"
+    LIMIT $6
+    """
+  end
+
+  # The rows of a recall entry in the column order of the base statement.
+  defp entry_row(e) do
+    {sk, si} =
+      case e.scope do
+        {:tenant} -> {"tenant", ""}
+        {k, id} -> {Atom.to_string(k), id}
+      end
+
+    m = e.marked
+
+    [e.candidate.item_id, sk, si, Atom.to_string(e.kind), m["schema_id"], m["schema_version"]] ++
+      [m["sources"], m["trust"], m["max_bytes"], m["content"], e.updated_at]
+  end
+
+  # A schema built with the base revision's install/1 and its README grants, dropped afterwards.
+  defp base_install!(role) do
+    b = "elz486b_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    Harness.query!(AdminRepo, ~s(CREATE SCHEMA "#{b}"))
+    on_exit(fn -> Harness.drop!(AdminRepo, b) end)
+    :persistent_term.put({TestMigration, :prefix}, b)
+    :ok = Ecto.Migrator.up(AdminRepo, 1, TestBaseMigration, prefix: b, log: false)
+    Harness.query!(AdminRepo, ~s(GRANT USAGE ON SCHEMA "#{b}" TO "#{role}"))
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT, DELETE ON "#{b}".#{@rec} TO "#{role}"))
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT ON "#{b}".#{@tomb} TO "#{role}"))
+    b
+  end
+
+  defp explain_app(tenant, sql, params) do
+    {:ok, [[plan]]} =
+      TI.transact(AppRepo, %{tenant: tenant}, fn ->
+        {:ok,
+         SQL.query!(AppRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params, log: false).rows}
+      end)
+
+    plan = if is_binary(plan), do: Jason.decode!(plan), else: plan
+    plan |> hd() |> Map.fetch!("Plan") |> plan_nodes()
+  end
+
+  test "ELZ-486 recall reads at most max_records + 1 current rows per scope and kind",
+       %{m: m, p: p, role: role} do
+    plan_fixture!(p)
     request = req([{:subject, "s1"}, {:subject, "s2"}], kinds: [:fact], max_records: 5)
     expected = ["l0020", "l0019", "l0018", "l0017", "l0016"]
 
-    # `expired`: the expired rows newer than the live ones, all in the one (s1, fact) branch.
-    check = fn expired ->
+    # The scans of one recall: the current table only through its recall index, each branch at
+    # most `bound`; the records only by primary key, at least one row and at most 6; no tombstone.
+    scans = fn request, ids_expected, bound ->
       {result, nodes} = recall_plan(m, "T1", request)
-      assert ids(result) == expected and result.more
+      assert ids(result) == ids_expected and result.more
 
       current = Enum.filter(nodes, &(&1.table == @cur))
       assert current != [] and Enum.all?(current, &(&1.type in ["Index Scan", "Index Only Scan"]))
       assert Enum.all?(current, &(&1.index == "#{@cur}_recall")), inspect(current)
-      # One index scan per (scope, kind): over all of its loops it reads at most max_records + 1
-      # rows per loop plus the expired rows above the live ones.
-      assert Enum.all?(current, &(&1.read <= 6 * &1.loops + expired)), inspect(current)
+      assert Enum.all?(current, &(&1.read <= bound.(&1.loops))), inspect(current)
 
       records = Enum.filter(nodes, &(&1.table == @rec))
-      assert Enum.all?(records, &(&1.index == "#{@rec}_pkey")), inspect(records)
-      assert Enum.sum(Enum.map(records, & &1.read)) <= 6, inspect(records)
-      {current, records}
+      assert records != [] and Enum.all?(records, &(&1.index == "#{@rec}_pkey")), inspect(records)
+      sum = Enum.sum(Enum.map(records, & &1.read))
+      assert sum >= 1 and sum <= 6, inspect(records)
+      assert Enum.filter(nodes, &(&1.table == @tomb)) == []
+      current
     end
 
-    # The expired rows newer than the live ones are read until they are purged.
-    {current, _} = check.(1000)
-    assert Enum.max(Enum.map(current, & &1.read)) > 6
+    # `expired`: the expired rows newer than the live ones, all in the (s1, fact) branch. Each
+    # branch alone (one loop), then both together.
+    check = fn expired ->
+      s1 =
+        scans.(
+          req([{:subject, "s1"}], kinds: [:fact], max_records: 5),
+          expected,
+          &(6 * &1 + expired)
+        )
 
-    # The base revision's statement on the same data reads every row of the scope.
-    {:ok, [[base]]} =
-      TI.transact(AppRepo, %{tenant: "T1"}, fn ->
-        {:ok,
-         SQL.query!(
-           AppRepo,
-           """
-           EXPLAIN (ANALYZE, FORMAT JSON)
-           SELECT r.memory_id FROM "#{p}".#{@rec} r
-           WHERE r.tenant = $1
-             AND (r.scope_kind, r.scope_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))
-             AND r.kind = ANY($4::text[])
-             AND (r.expires_at_ms IS NULL OR r.expires_at_ms > $5)
-             AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@rec} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-             AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@tomb} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-           ORDER BY r.written_at_ms DESC, r.memory_id COLLATE "C"
-           LIMIT $6
-           """,
-           ["T1", ["subject", "subject"], ["s1", "s2"], ["fact"], 5000, 6],
-           log: false
-         ).rows}
-      end)
+      s2 = req([{:subject, "s2"}], kinds: [:fact], max_records: 5)
+      scans.(s2, ["o1000", "o0999", "o0998", "o0997", "o0996"], &(6 * &1))
+      both = scans.(request, expected, &(6 * &1 + expired))
+      {s1, both}
+    end
 
-    base = if is_binary(base), do: Jason.decode!(base), else: base
+    {[%{read: s1_read}], both} = check.(1000)
+    assert s1_read > 6
+
+    # The base revision's exact statement, on a schema built with its DDL (with its recall index)
+    # and the same data, as the application role: it reads every row of the scope.
+    b = base_install!(role)
+    plan_fixture!(b)
+    params = ["T1", ["subject", "subject"], ["s1", "s2"], ["fact"], 5000, 6]
+    base_nodes = explain_app("T1", base_recall_sql(b), params)
 
     base_read =
-      base
-      |> hd()
-      |> Map.fetch!("Plan")
-      |> plan_nodes()
-      |> Enum.filter(&(&1.table == @rec))
-      |> Enum.map(& &1.read)
-      |> Enum.sum()
+      base_nodes |> Enum.filter(&(&1.table in [@rec, @tomb])) |> Enum.map(& &1.read) |> Enum.sum()
 
-    new_read = current |> Enum.map(& &1.read) |> Enum.sum()
+    base_rows = direct_params("T1", base_recall_sql(b), params)
+    {:ok, new} = MR.recall(m, "T1", request)
+    assert Enum.take(base_rows, 5) == Enum.map(new.entries, &entry_row/1)
+    new_read = both |> Enum.map(& &1.read) |> Enum.sum()
     assert base_read > 3_000
 
     IO.puts(
-      "ELZ-486 recall of 2 scopes, max_records 5: base statement reads #{base_read} record rows; " <>
-        "this revision reads #{new_read} current rows before the purge"
+      "ELZ-486 recall of 2 scopes, max_records 5: base statement on the base DDL reads " <>
+        "#{base_read} record and tombstone rows; this revision reads #{new_read} current rows " <>
+        "before the purge"
     )
 
     drain = fn drain, acc ->
@@ -1736,22 +1796,14 @@ defmodule Elzoo.MemoryRecordTest do
               if(s == {:tenant}, do: {"tenant", ""}, else: {Atom.to_string(elem(s, 0)), elem(s, 1)})
       )
 
-    direct_params(
+    direct_params(tenant, base_recall_sql(p), [
       tenant,
-      """
-      SELECT r.memory_id FROM "#{p}".#{@rec} r
-      WHERE r.tenant = $1
-        AND (r.scope_kind, r.scope_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))
-        AND r.kind = ANY($4::text[])
-        AND (r.expires_at_ms IS NULL OR r.expires_at_ms > $5)
-        AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@rec} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-        AND NOT EXISTS (SELECT 1 FROM "#{p}".#{@tomb} s WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
-      ORDER BY r.written_at_ms DESC, r.memory_id COLLATE "C"
-      LIMIT $6
-      """,
-      [tenant, skinds, sids, Enum.map(kinds, &Atom.to_string/1), now_ms, limit]
-    )
-    |> List.flatten()
+      skinds,
+      sids,
+      Enum.map(kinds, &Atom.to_string/1),
+      now_ms,
+      limit
+    ])
   end
 
   defp direct_params(tenant, sql, params) do
@@ -1802,9 +1854,14 @@ defmodule Elzoo.MemoryRecordTest do
 
     :persistent_term.put({TestMigration, :prefix}, p)
     :ok = Ecto.Migrator.up(AdminRepo, 3, TestUpgrade, prefix: p, log: false)
+
+    # Before the grant that belongs in the same migration, the application role cannot write:
+    # the trigger runs as that role.
+    assert w(m, "T1", prop("ng")) == {:error, :unavailable}
     Harness.grant_current!(AdminRepo, p, role)
 
     assert current_rows(p) == oracle_current(p)
+    assert_catalog!(p)
 
     assert truth(
              p,
@@ -1817,10 +1874,11 @@ defmodule Elzoo.MemoryRecordTest do
         kinds <- [[:fact], [:fact, :preference, :summary]],
         now <- [50, 200],
         limit <- [1, 3, 256] do
-      new =
-        ids(recall!(m, tenant, scopes, kinds: kinds, now_ms: now, max_records: limit))
-
-      assert new == Enum.take(base_recall(p, tenant, scopes, kinds, now, limit + 1), limit)
+      # The whole entries, not only their IDs, and `more`.
+      new = recall!(m, tenant, scopes, kinds: kinds, now_ms: now, max_records: limit)
+      base = base_recall(p, tenant, scopes, kinds, now, limit + 1)
+      assert Enum.map(new.entries, &entry_row/1) == Enum.take(base, limit)
+      assert new.more == length(base) > limit
     end
 
     # Later writes, supersessions, forgets and erasures keep the table (checked after the case);
@@ -2002,9 +2060,11 @@ defmodule Elzoo.MemoryRecordTest do
     w!(m, "T1", prop("a"))
     :persistent_term.put({TestMigration, :prefix}, p)
 
-    assert_raise ArgumentError, "memory record upgrade must run in one migration transaction", fn ->
-      Ecto.Migrator.up(AdminRepo, 7, TestUpgradeNoTransaction, prefix: p, log: false)
-    end
+    assert_raise ArgumentError,
+                 "memory record upgrade must run in one READ COMMITTED migration transaction",
+                 fn ->
+                   Ecto.Migrator.up(AdminRepo, 7, TestUpgradeNoTransaction, prefix: p, log: false)
+                 end
 
     assert Harness.query!(
              AdminRepo,
@@ -2031,6 +2091,7 @@ defmodule Elzoo.MemoryRecordTest do
 
     :persistent_term.put({TestMigration, :prefix}, p)
     :ok = Ecto.Migrator.up(AdminRepo, 8, TestUpgrade, prefix: p, log: false)
+    assert_catalog!(p)
 
     assert Harness.query!(
              AdminRepo,
@@ -2160,6 +2221,8 @@ defmodule Elzoo.MemoryRecordTest do
 
   test "ELZ-486 the trigger function runs as the writing role with a fixed search_path",
        %{m: m, p: p, role: role} do
+    assert_catalog!(p)
+
     assert truth(
              p,
              ~s|SELECT prosecdef, proconfig FROM pg_proc WHERE oid = '"#{p}".elzoo_memory_current_sync()'::regprocedure|
@@ -2225,5 +2288,258 @@ defmodule Elzoo.MemoryRecordTest do
     after
       :telemetry.detach(handler)
     end
+  end
+
+  # ── ELZ-486 third review (on 2964ea2e, checked on be8c84e1) ─────────────────
+
+  # The schema rebuilt with the base revision's DDL and grants (as in the upgrade case).
+  defp base_schema!(p, role) do
+    Harness.query!(AdminRepo, ~s(DROP TABLE "#{p}".#{@rec}, "#{p}".#{@tomb}, "#{p}".#{@cur}))
+    Harness.query!(AdminRepo, ~s|DROP FUNCTION "#{p}".elzoo_memory_current_sync()|)
+    :persistent_term.put({TestMigration, :prefix}, p)
+    :ok = Ecto.Migrator.up(AdminRepo, 2, TestBaseMigration, prefix: p, log: false)
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT, DELETE ON "#{p}".#{@rec} TO "#{role}"))
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT ON "#{p}".#{@tomb} TO "#{role}"))
+  end
+
+  test "ELZ-486 upgrade_current/1 refuses a transaction that is not READ COMMITTED",
+       %{m: m, p: p, role: role} do
+    base_schema!(p, role)
+    w!(m, "T1", prop("early"))
+    :persistent_term.put({TestUpgradeAfterRead, :test}, self())
+
+    migration =
+      Task.async(fn ->
+        try do
+          Ecto.Migrator.up(AdminRepo, 3, TestUpgradeAfterRead, prefix: p, log: false)
+        rescue
+          e -> {:raised, e}
+        end
+      end)
+
+    # The migration's snapshot is fixed; a write commits before the step runs.
+    assert_receive {:snapshot_taken, runner}, 10_000
+    w!(m, "T1", prop("late"))
+    send(runner, :go)
+
+    assert {:raised,
+            %ArgumentError{
+              message: "memory record upgrade must run in one READ COMMITTED migration transaction"
+            }} =
+             Task.await(migration, 30_000)
+
+    # Nothing was done; the step at READ COMMITTED then fills the table with both records.
+    assert Harness.query!(AdminRepo, "SELECT to_regclass($1)", ["#{p}.#{@cur}"]).rows == [[nil]]
+    :ok = Ecto.Migrator.up(AdminRepo, 4, TestUpgrade, prefix: p, log: false)
+    Harness.grant_current!(AdminRepo, p, role)
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) |> Enum.sort() == ["early", "late"]
+  end
+
+  test "ELZ-486 purge_expired/3 locks the IDs it read, the lookahead too", %{m: m, p: p} do
+    w!(m, "T1", prop("a", expires_at_ms: 100))
+    w!(m, "T1", prop("b", expires_at_ms: 200))
+
+    queued(p, "T1", "b", [fn -> purge(m, "T1", 1000, 1) end], [
+      {:ok, %{forgotten: ["a"], more: true}}
+    ])
+
+    assert truth(p, ~s(SELECT memory_id FROM "#{p}".#{@rec})) == [["b"]]
+  end
+
+  test "ELZ-486 recall reads the expired rows it passes, older ones too, until they are purged",
+       %{m: m, p: p} do
+    bulk!(p, "T1", prefix: "x", n: 1000, at: 0, expires: 4000)
+    bulk!(p, "T1", prefix: "l", n: 20, at: 10_000)
+    bulk!(p, "T1", prefix: "o", n: 3000, scope: "s2", at: 0)
+    for t <- [@rec, @tomb, @cur], do: Harness.query!(AdminRepo, ~s(ANALYZE "#{p}".#{t}))
+
+    # With fewer than max_records + 1 live rows the scan runs to the end of the scope and kind,
+    # so it reads every unpurged expired row of it, older ones too; purge_expired/3 bounds that.
+    request = req([{:subject, "s1"}], kinds: [:fact], max_records: 256)
+    {result, nodes} = recall_plan(m, "T1", request)
+    assert length(ids(result)) == 20 and not result.more
+    [%{read: read}] = Enum.filter(nodes, &(&1.table == @cur))
+    assert read == 1020
+    {:ok, %{more: false}} = purge_all(m, "T1", 5000)
+    {_, nodes} = recall_plan(m, "T1", request)
+    [%{read: read}] = Enum.filter(nodes, &(&1.table == @cur))
+    assert read <= 21
+  end
+
+  defp purge_all(m, tenant, now) do
+    case purge(m, tenant, now, 256) do
+      {:ok, %{more: true}} -> purge_all(m, tenant, now)
+      done -> done
+    end
+  end
+
+  test "ELZ-486 a purge waiting on a writer's per-ID lock and a queued upgrade do not deadlock",
+       %{m: m, p: p} do
+    w!(m, "T1", prop("x", expires_at_ms: 100))
+    parent = self()
+
+    writer =
+      Task.async(fn ->
+        TI.transact(AppRepo, %{tenant: "T1"}, fn ->
+          Harness.query!(AppRepo, "SELECT pg_catalog.pg_advisory_xact_lock($1)", [key(p, "T1", "x")])
+
+          send(parent, :held)
+
+          receive do
+            :go -> :ok
+          end
+
+          Harness.query!(
+            AppRepo,
+            ~s(SELECT digest FROM "#{p}".#{@rec} WHERE tenant = 'T1' AND memory_id = 'x')
+          )
+
+          {:ok, :read}
+        end)
+      end)
+
+    assert_receive :held, 5000
+    purge_task = Task.async(fn -> purge(m, "T1", 1000, 10) end)
+    wait_until(fn -> waiting(p, "T1", "x") == 1 end)
+    :persistent_term.put({TestMigration, :prefix}, p)
+
+    upgrade =
+      Task.async(fn ->
+        try do
+          Ecto.Migrator.up(AdminRepo, 9, TestUpgrade, prefix: p, log: false)
+        rescue
+          e -> {:raised, e}
+        end
+      end)
+
+    wait_until(fn -> rel_waiters(p) == 1 end)
+    send(writer.pid, :go)
+    assert Task.await(writer, 30_000) == {:ok, :read}
+    assert Task.await(purge_task, 30_000) == {:ok, %{forgotten: ["x"], more: false}}
+    assert Task.await(upgrade, 30_000) == :ok
+  end
+
+  # The Piece's catalog in schema p: tables with row security, forcing and policy count; every
+  # index definition; the trigger definition and state; the trigger function's security,
+  # settings and language; the collation of every column of the current table.
+  defp catalog(p) do
+    q = fn sql -> Harness.query!(AdminRepo, sql, [p]).rows end
+
+    %{
+      tables:
+        q.(
+          "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, (SELECT count(*) FROM pg_policies x WHERE x.schemaname = n.nspname AND x.tablename = c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'r' AND c.relname LIKE 'elzoo_memory_%' ORDER BY 1"
+        ),
+      indexes:
+        q.(
+          "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename LIKE 'elzoo_memory_%' ORDER BY indexname"
+        )
+        |> List.flatten(),
+      trigger:
+        q.(
+          "SELECT pg_get_triggerdef(g.oid), g.tgenabled FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND NOT g.tgisinternal"
+        ),
+      function:
+        q.(
+          "SELECT f.prosecdef, f.proconfig, l.lanname FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace JOIN pg_language l ON l.oid = f.prolang WHERE n.nspname = $1 AND f.proname = 'elzoo_memory_current_sync'"
+        ),
+      collations:
+        q.(
+          "SELECT a.attname, co.collname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_collation co ON co.oid = a.attcollation WHERE n.nspname = $1 AND c.relname = 'elzoo_memory_current' AND a.attnum > 0 ORDER BY a.attnum"
+        )
+    }
+  end
+
+  # The catalog that install/1, upgrade_current/1 and its repair must all leave, and the floor
+  # verified as the application role for all three tables.
+  defp assert_catalog!(p) do
+    assert catalog(p) == %{
+             tables: [[@cur, true, true, 2], [@rec, true, true, 2], [@tomb, true, true, 2]],
+             indexes: [
+               "CREATE UNIQUE INDEX elzoo_memory_current_pkey ON #{p}.elzoo_memory_current USING btree (tenant, memory_id)",
+               "CREATE INDEX elzoo_memory_current_recall ON #{p}.elzoo_memory_current USING btree (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id)",
+               "CREATE INDEX elzoo_memory_records_expiry ON #{p}.elzoo_memory_records USING btree (tenant, expires_at_ms, memory_id) WHERE (expires_at_ms IS NOT NULL)",
+               "CREATE UNIQUE INDEX elzoo_memory_records_pkey ON #{p}.elzoo_memory_records USING btree (tenant, memory_id)",
+               "CREATE INDEX elzoo_memory_records_scope_id ON #{p}.elzoo_memory_records USING btree (tenant, scope_kind, scope_id, memory_id)",
+               "CREATE INDEX elzoo_memory_records_supersedes ON #{p}.elzoo_memory_records USING btree (tenant, supersedes) WHERE (supersedes IS NOT NULL)",
+               "CREATE UNIQUE INDEX elzoo_memory_tombstones_pkey ON #{p}.elzoo_memory_tombstones USING btree (tenant, memory_id)",
+               "CREATE INDEX elzoo_memory_tombstones_scope_id ON #{p}.elzoo_memory_tombstones USING btree (tenant, scope_kind, scope_id, memory_id)",
+               "CREATE INDEX elzoo_memory_tombstones_supersedes ON #{p}.elzoo_memory_tombstones USING btree (tenant, supersedes) WHERE (supersedes IS NOT NULL)"
+             ],
+             trigger: [
+               [
+                 "CREATE TRIGGER elzoo_memory_current_sync AFTER INSERT OR DELETE ON #{p}.elzoo_memory_records FOR EACH ROW EXECUTE FUNCTION #{p}.elzoo_memory_current_sync()",
+                 "O"
+               ]
+             ],
+             function: [[false, ["search_path=pg_catalog, pg_temp"], "plpgsql"]],
+             collations: [
+               ["tenant", "C"],
+               ["memory_id", "C"],
+               ["scope_kind", "C"],
+               ["scope_id", "C"],
+               ["kind", "C"],
+               ["written_at_ms", nil],
+               ["expires_at_ms", nil]
+             ]
+           }
+
+    for t <- [@rec, @tomb, @cur],
+        do:
+          assert(
+            TI.verify(AppRepo, {p, t}, prefix: p, tenant_column: "tenant", space_column: nil) == :ok
+          )
+  end
+
+  test "ELZ-486 purge_expired/3 order, ties, every purged ID, a forget first and refusal order",
+       %{m: m, p: p} do
+    # Expiry first, then memory_id bytes; byte order crosses expiry and insert order, and a tie
+    # holds a multibyte ID ("Z" 0x5A < "z" 0x7A < "é" 0xC3A9), inserted in reverse.
+    for {id, exp} <- [{"a1", 300}, {"z1", 100}, {"m1", 200}, {"é", 400}, {"z", 400}, {"Z", 400}],
+        do: w!(m, "T1", prop(id, expires_at_ms: exp))
+
+    assert {:ok, %{forgotten: ["z1", "m1"], more: true}} = purge(m, "T1", 1000, 2)
+    assert {:ok, %{forgotten: ["a1", "Z"], more: true}} = purge(m, "T1", 1000, 2)
+    assert {:ok, %{forgotten: ["z", "é"], more: false}} = purge(m, "T1", 1000, 2)
+
+    for id <- ["z1", "m1", "a1", "Z", "z", "é"] do
+      assert direct(
+               "T1",
+               ~s|SELECT reason, actor_ref, forgotten_at_ms FROM "#{p}".#{@tomb} WHERE memory_id = '#{id}'|
+             ) ==
+               [["expired", "sweeper", 1000]]
+
+      assert w(m, "T1", prop(id)) == {:error, :forgotten}
+    end
+
+    # A forget of the first ID wins its lock; the purge read it and the lookahead, waited, buries
+    # nothing and keeps `more` from its read; the lookahead stays live.
+    w!(m, "T1", prop("fa", expires_at_ms: 100))
+    w!(m, "T1", prop("fb", expires_at_ms: 200))
+
+    queued(
+      p,
+      "T1",
+      "fa",
+      [fn -> forget(m, "T1", "fa") end, fn -> purge(m, "T1", 1000, 1) end],
+      [{:ok, :applied}, {:ok, %{forgotten: [], more: true}}]
+    )
+
+    assert direct("T1", ~s|SELECT memory_id FROM "#{p}".#{@rec} WHERE memory_id LIKE 'f%'|) == [
+             ["fb"]
+           ]
+
+    # Shape is checked before the caller's transaction; the edges of each field.
+    bad = %{now_ms: -1, actor_ref: "a", max_batch: 1}
+
+    assert {:ok, {:error, :invalid}} =
+             AppRepo.transact(fn -> {:ok, MR.purge_expired(m, "T1", bad)} end)
+
+    ok = %{now_ms: 0, actor_ref: String.duplicate("a", 128), max_batch: 1}
+    assert {:ok, %{forgotten: [], more: false}} = MR.purge_expired(m, "T1", ok)
+    assert {:ok, _} = MR.purge_expired(m, "T1", %{ok | now_ms: @max_time})
+
+    for batch <- [1.0, "1", nil],
+        do: assert(MR.purge_expired(m, "T1", %{ok | max_batch: batch}) == {:error, :invalid})
   end
 end

@@ -17,13 +17,15 @@ defmodule Elzoo.MemoryRecord.Migration do
 
   Table lock order: every path of `Elzoo.MemoryRecord` takes the tables in one order, records, then
   tombstones, then current records, and `upgrade_current/1` locks them in that order first, so
-  the upgrade never deadlocks with a write, forget, erase, purge or recall in flight.
+  the upgrade never deadlocks with a write, forget, erase, purge or recall of this revision in
+  flight. A write of an earlier revision reads its tombstone first and can meet the upgrade in a
+  deadlock (SQLSTATE 40P01; one side rolls back, a retry is safe).
   """
   import Ecto.Migration, only: [execute: 1, repo: 0]
   alias Elzoo.TenantIsolation.Migration, as: Floor
 
   @message "invalid memory record repo or prefix"
-  @transaction "memory record upgrade must run in one migration transaction"
+  @transaction "memory record upgrade must run in one READ COMMITTED migration transaction"
   @tables ["elzoo_memory_records", "elzoo_memory_tombstones", "elzoo_memory_current"]
 
   @doc "Install the readers, the three tables, their tenant floors and the trigger in schema `prefix`."
@@ -109,7 +111,8 @@ defmodule Elzoo.MemoryRecord.Migration do
   Add the current-record table, its index, trigger and floor and the expiry index to an install
   of an earlier revision, in one transaction of a consumer migration run by the table owner;
   `ArgumentError` with a fixed message when the migration runs outside a transaction
-  (`@disable_ddl_transaction`), before any DDL is queued. Writes of every revision stay correct
+  (`@disable_ddl_transaction`) or at an isolation other than READ COMMITTED, before any DDL is
+  queued. Writes of every revision stay correct
   afterwards, because the trigger keeps the table. Run again, it is the repair: it re-creates
   whatever of these is missing, re-creates the function and the trigger (enabled), and refills
   the table from the records and tombstones, so writes made while the trigger did not fire
@@ -118,11 +121,13 @@ defmodule Elzoo.MemoryRecord.Migration do
   """
   def upgrade_current(prefix) do
     p = prefix!(prefix)
-    unless repo().in_transaction?(), do: raise(ArgumentError, @transaction)
+    unless repo().in_transaction?() and read_committed?(), do: raise(ArgumentError, @transaction)
 
     # The lock order of every path (records, tombstones, current): the upgrade waits for the
-    # calls in flight and holds every later one until its commit. NO FORCE lets the owner read
-    # and write every tenant for the fill; FORCE comes back in the same transaction.
+    # calls in flight and holds every later one until its commit. The current table is created
+    # where missing before it is locked (a table must exist to be locked); with the records held,
+    # no call can reach it in between. NO FORCE lets the owner read and write every tenant for
+    # the fill; FORCE comes back in the same transaction.
     execute(
       "LOCK TABLE #{p}.elzoo_memory_records, #{p}.elzoo_memory_tombstones IN ACCESS EXCLUSIVE MODE"
     )
@@ -161,6 +166,17 @@ defmodule Elzoo.MemoryRecord.Migration do
     expiry_index(p, "IF NOT EXISTS ")
     execute("DROP INDEX IF EXISTS #{p}.elzoo_memory_records_recall")
     :ok
+  end
+
+  # SHOW takes no snapshot, so it does not fix one for a REPEATABLE READ transaction; under READ
+  # COMMITTED every step below reads after the locks, so the fill sees every write that committed
+  # before them. At REPEATABLE READ a snapshot taken before the locks (by any earlier read of the
+  # migration) would miss the writes committed in between.
+  defp read_committed? do
+    match?(
+      %{rows: [["read committed"]]},
+      repo().query!("SHOW transaction_isolation", [], log: false)
+    )
   end
 
   # The current records: one row per record that no record and no tombstone supersedes,

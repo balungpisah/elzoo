@@ -179,7 +179,7 @@ defmodule Elzoo.MemoryRecord do
   Forget one bounded batch of the tenant's expired records, `%{now_ms, actor_ref, max_batch}`:
   the records with `expires_at_ms <= now_ms` (those that `recall/3` at `now_ms` leaves out as
   expired), superseded ones included, in `(expires_at_ms, memory_id bytes)` order. It reads at
-  most `max_batch + 1` IDs, takes their per-ID locks and buries the first `max_batch` as
+  most `max_batch + 1` IDs, takes all of their per-ID locks and buries the first `max_batch` as
   `forget/3` does, with `forgotten_at_ms: now_ms` and `reason: "expired"`.
   `{:ok, %{forgotten: ids, more: boolean}}`: `ids` are the IDs it buried; `more` is whether a
   further expired record existed when it read.
@@ -194,10 +194,13 @@ defmodule Elzoo.MemoryRecord do
           reason: "expired"
         }
 
-        with {:ok, ids, more} <- expired(repo, t, tenant, request),
-             :ok <- lock(repo, memory, tenant, ids),
+        # The per-ID locks of every ID read, the lookahead too; only the first max_batch are
+        # buried, and `more` is whether the lookahead existed when it read.
+        with {:ok, read} <- expired(repo, t, tenant, request),
+             :ok <- lock(repo, memory, tenant, read),
+             {ids, rest} = Enum.split(read, request.max_batch),
              {:ok, buried} <- bury(repo, t, tenant, ids, forget) do
-          {:ok, %{forgotten: Enum.filter(ids, &(&1 in buried)), more: more}}
+          {:ok, %{forgotten: Enum.filter(ids, &(&1 in buried)), more: rest != []}}
         end
       end)
     end
@@ -450,7 +453,8 @@ defmodule Elzoo.MemoryRecord do
     end
   end
 
-  # The first max_batch + 1 expired IDs of the tenant through the expiry index.
+  # The first max_batch + 1 expired IDs of the tenant, in (expires_at_ms, memory_id bytes) order
+  # (through the expiry index in the tested plan).
   defp expired(repo, t, tenant, r) do
     sql = """
     SELECT memory_id FROM #{t.rec}
@@ -460,12 +464,8 @@ defmodule Elzoo.MemoryRecord do
     """
 
     case query(repo, sql, [tenant, r.now_ms, r.max_batch + 1]) do
-      {:ok, %{rows: rows}} ->
-        {ids, rest} = rows |> List.flatten() |> Enum.split(r.max_batch)
-        {:ok, ids, rest != []}
-
-      {:error, _} ->
-        {:error, :unavailable}
+      {:ok, %{rows: rows}} -> {:ok, List.flatten(rows)}
+      {:error, _} -> {:error, :unavailable}
     end
   end
 

@@ -142,6 +142,27 @@ defmodule Elzoo.MemoryRecord.TestUpgradeNoTransaction do
       )
 end
 
+# A consumer migration that reads at REPEATABLE READ before the step: the snapshot is fixed
+# there, and the test commits a write before the step runs.
+defmodule Elzoo.MemoryRecord.TestUpgradeAfterRead do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up do
+    repo().query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [], log: false)
+    repo().query!("SELECT 1", [], log: false)
+    send(:persistent_term.get({__MODULE__, :test}), {:snapshot_taken, self()})
+
+    receive do
+      :go -> :ok
+    end
+
+    Elzoo.MemoryRecord.Migration.upgrade_current(
+      :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+    )
+  end
+end
+
 defmodule Elzoo.MemoryRecord.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL
