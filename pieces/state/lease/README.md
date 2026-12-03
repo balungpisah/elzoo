@@ -107,7 +107,13 @@ stamp (clock regression) refuses every operation except `seize`.
   `integration/sql` tables of migration version 1 under the Store's prefix and
   fails closed on any other table shape (columns with type, nullability and
   default, primary keys, the `elzoo_head_bounds` and `elzoo_record_bounds`
-  checks), checked at `new/1`, before every lease transaction, before the
+  checks), with one optional group accepted only whole and only in exactly
+  its definitions: `integration/sql`'s lookup migration (ELZ-454), the
+  nullable `text` column `lookup_key` with no default and the
+  `elzoo_record_lookup_key_bounds` check. A lease row leaves `lookup_key`
+  `NULL`, so the group cannot change one; the lookup index is not read. A half
+  group, a look-alike (another type, nullability, default or check) or any
+  other extra column or constraint still fails closed. Checked at `new/1`, before every lease transaction, before the
   holder's `write/4` and before every unlocked read, including `confirm/2`;
   its rows are ordinary
   Store records (the lease's fold and limits are the Store term's own). No
@@ -166,6 +172,11 @@ review history, the ownership decision and the scenario plan.
 
 ## Changes
 
+- ELZ-### (2026-12-03): the OD-1a schema check accepts `integration/sql`'s
+  lookup migration (ELZ-454) on the Store's prefix: the `lookup_key` column
+  and its bounds check, only together and only in exactly their definitions
+  (issue #1330). Not breaking: a shape that was refused is now accepted, and
+  every shape that was accepted still is.
 - ELZ-519 (2026-12-02): `write/4`, `complete/4`,
   `Elzoo.Lease.Memory.store_write/6` and `Elzoo.Lease.Postgres.store_write/7`
   refuse records of a lease kind (`lease_claimed`, `lease_renewed`,

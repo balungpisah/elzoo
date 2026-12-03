@@ -846,6 +846,109 @@ defmodule Elzoo.LeaseTest do
     assert %{model: 0, cursor: {4, false, []}} = replay
   end
 
+  # ELZ-###: integration/sql's lookup migration (ELZ-454) adds the nullable lookup_key column and
+  # its bounds CHECK. The pure OD-1a comparison accepts the two only together and only in exactly
+  # their definitions; every other shape stays refused. Synthetic catalog rows, no server needed.
+  test "OD-1a lookup group: accepted whole and exact; a half group, a look-alike or another extra fails closed" do
+    columns =
+      for {t, c, ty, n, d} <- [
+            {"elzoo_log_heads", "stream", "text", "NO", nil},
+            {"elzoo_log_heads", "revision", "bigint", "NO", nil},
+            {"elzoo_log_heads", "low_water", "bigint", "NO", "0"},
+            {"elzoo_log_heads", "last_retention_nonce", "bytea", "YES", nil},
+            {"elzoo_log_heads", "last_retention_digest", "bytea", "YES", nil},
+            {"elzoo_log_heads", "last_retention_expected", "bigint", "YES", nil},
+            {"elzoo_log_heads", "last_retention_through", "bigint", "YES", nil},
+            {"elzoo_log_records", "stream", "text", "NO", nil},
+            {"elzoo_log_records", "sequence", "bigint", "NO", nil},
+            {"elzoo_log_records", "kind", "text", "NO", nil},
+            {"elzoo_log_records", "schema_version", "integer", "NO", nil},
+            {"elzoo_log_records", "payload", "bytea", "NO", nil},
+            {"elzoo_log_records", "nonce", "bytea", "NO", nil},
+            {"elzoo_log_records", "digest", "bytea", "NO", nil}
+          ],
+          do: [t, c, ty, n, d]
+
+    before_18 = [
+      ["elzoo_log_heads", "elzoo_log_heads_pkey", "p", "PRIMARY KEY (stream)"],
+      [
+        "elzoo_log_heads",
+        "elzoo_head_bounds",
+        "c",
+        "CHECK (((revision >= 0) AND (low_water >= 0) AND (low_water <= revision)))"
+      ],
+      ["elzoo_log_records", "elzoo_log_records_pkey", "p", "PRIMARY KEY (stream, sequence)"],
+      [
+        "elzoo_log_records",
+        "elzoo_record_bounds",
+        "c",
+        "CHECK (((sequence > 0) AND (schema_version > 0) AND (octet_length(nonce) = 16) AND (octet_length(digest) = 32)))"
+      ]
+    ]
+
+    since_18 =
+      before_18 ++
+        for [t, c, _, "NO", _] <- columns, do: [t, "#{t}_#{c}_not_null", "n", "NOT NULL #{c}"]
+
+    column = ["elzoo_log_records", "lookup_key", "text", "YES", nil]
+
+    check = [
+      "elzoo_log_records",
+      "elzoo_record_lookup_key_bounds",
+      "c",
+      "CHECK (((lookup_key IS NULL) OR ((octet_length(lookup_key) >= 1) AND (octet_length(lookup_key) <= 512))))"
+    ]
+
+    shape = &Elzoo.Lease.Postgres.compare_shape/3
+    unexpected = fn {:schema, %{records: r}} -> {r.columns.unexpected, r.constraints.unexpected} end
+    as_tuple = fn [_ | rest] -> List.to_tuple(rest) end
+
+    # The whole group, exact: accepted on both server generations.
+    assert :ok = shape.(columns ++ [column], before_18 ++ [check], 170_011)
+    assert :ok = shape.(columns ++ [column], since_18 ++ [check], 190_000)
+
+    # A half group: each present member is unexpected.
+    assert unexpected.(shape.(columns ++ [column], since_18, 190_000)) == {[as_tuple.(column)], []}
+    assert unexpected.(shape.(columns, since_18 ++ [check], 190_000)) == {[], [as_tuple.(check)]}
+
+    # Look-alikes: another type, NOT NULL with a default, another bound.
+    for bad_column <- [
+          ["elzoo_log_records", "lookup_key", "bytea", "YES", nil],
+          ["elzoo_log_records", "lookup_key", "text", "NO", "''::text"]
+        ] do
+      assert unexpected.(shape.(columns ++ [bad_column], since_18 ++ [check], 190_000)) ==
+               {[as_tuple.(bad_column)], [as_tuple.(check)]}
+    end
+
+    # The exact CHECK added NOT VALID renders with " NOT VALID" appended: another definition.
+    not_valid = List.replace_at(check, 3, List.last(check) <> " NOT VALID")
+
+    assert unexpected.(shape.(columns ++ [column], since_18 ++ [not_valid], 190_000)) ==
+             {[as_tuple.(column)], [as_tuple.(not_valid)]}
+
+    wide = List.replace_at(check, 3, String.replace(List.last(check), "512", "1024"))
+
+    assert unexpected.(shape.(columns ++ [column], since_18 ++ [wide], 190_000)) ==
+             {[as_tuple.(column)], [as_tuple.(wide)]}
+
+    # The whole group plus a NOT NULL row for lookup_key, or plus another extra column or
+    # constraint: only the extra is unexpected.
+    nn = ["elzoo_log_records", "elzoo_log_records_lookup_key_not_null", "n", "NOT NULL lookup_key"]
+
+    assert unexpected.(shape.(columns ++ [column], since_18 ++ [check, nn], 190_000)) ==
+             {[], [as_tuple.(nn)]}
+
+    extra = ["elzoo_log_records", "extra", "integer", "YES", nil]
+
+    assert unexpected.(shape.(columns ++ [column, extra], since_18 ++ [check], 190_000)) ==
+             {[as_tuple.(extra)], []}
+
+    other = ["elzoo_log_records", "elzoo_record_other", "c", "CHECK ((sequence < 10))"]
+
+    assert unexpected.(shape.(columns ++ [column], since_18 ++ [check, other], 190_000)) ==
+             {[], [as_tuple.(other)]}
+  end
+
   # ELZ-416: PostgreSQL 18 and later also list each NOT NULL column as a pg_constraint row
   # (contype n). The pure OD-1a comparison of Elzoo.Lease.Postgres runs here over synthetic
   # catalog rows of migration v1, so no server of either version is needed.

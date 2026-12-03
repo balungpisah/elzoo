@@ -15,7 +15,11 @@ defmodule Elzoo.Lease.Postgres do
   `Elzoo.DurableLog.Postgres.Migration` only (tables `elzoo_log_heads` and
   `elzoo_log_records` under the Store's prefix) and fails closed with
   `{:error, {:schema, detail}}` on any other table shape, checked at `new/2`
-  and before the first statement of every transaction.
+  and before the first statement of every transaction. One optional group is
+  accepted only whole and only in exactly its catalog rendering: the nullable
+  `lookup_key` column and the `elzoo_record_lookup_key_bounds` check of
+  `integration/sql`'s `LookupMigration` (ELZ-454), which lease rows leave
+  `NULL`; the lookup index is not read.
 
   Every entry point refuses to run inside the caller's open Ecto transaction
   (`repo.in_transaction?/0`) before any statement, for the ELZ-032 reason.
@@ -59,6 +63,14 @@ defmodule Elzoo.Lease.Postgres do
                          {"elzoo_record_bounds", "c",
                           "CHECK (((sequence > 0) AND (schema_version > 0) AND (octet_length(nonce) = 16) AND (octet_length(digest) = 32)))"}
                        ])
+  # The one optional group (ELZ-454's LookupMigration): the nullable lookup_key column and its
+  # bounds CHECK, accepted only together and only in exactly these definitions. A lease row
+  # leaves lookup_key NULL (the insert names its columns, the key is outside the digest, the
+  # CHECK admits NULL and the partial unique index ignores NULL), so the group cannot change a
+  # lease row. Any other extension of the tables stays refused.
+  @lookup_column {"lookup_key", "text", "YES", nil}
+  @lookup_constraint {"elzoo_record_lookup_key_bounds", "c",
+                      "CHECK (((lookup_key IS NULL) OR ((octet_length(lookup_key) >= 1) AND (octet_length(lookup_key) <= 512))))"}
   @record_fields "stream, sequence, kind, schema_version, payload, nonce, digest"
 
   @doc "Build the Adapter from the Store term; checks the schema shape (OD-1a)."
@@ -133,6 +145,19 @@ defmodule Elzoo.Lease.Postgres do
       |> MapSet.new()
     end
 
+    records_columns = actual_columns.("elzoo_log_records")
+    records_constraints = actual_constraints.("elzoo_log_records")
+
+    # With the whole lookup group present and exact, its two members are expected; otherwise
+    # the pin stays migration v1 alone and any member present is reported as unexpected.
+    {expected_records_columns, expected_records_constraints} =
+      if MapSet.member?(records_columns, @lookup_column) and
+           MapSet.member?(records_constraints, @lookup_constraint),
+         do:
+           {MapSet.put(@records_columns, @lookup_column),
+            MapSet.put(@records_constraints, @lookup_constraint)},
+         else: {@records_columns, @records_constraints}
+
     detail = %{
       version: 1,
       heads: %{
@@ -147,13 +172,13 @@ defmodule Elzoo.Lease.Postgres do
           )
       },
       records: %{
-        columns: diff(@records_columns, actual_columns.("elzoo_log_records")),
+        columns: diff(expected_records_columns, records_columns),
         constraints:
           constraint_diff(
             "elzoo_log_records",
-            @records_columns,
-            @records_constraints,
-            actual_constraints.("elzoo_log_records"),
+            expected_records_columns,
+            expected_records_constraints,
+            records_constraints,
             server_version_num
           )
       }

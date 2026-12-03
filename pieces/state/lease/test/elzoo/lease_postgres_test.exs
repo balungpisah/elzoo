@@ -1602,4 +1602,120 @@ defmodule Elzoo.LeasePostgresTest do
 
     assert {:committed, 2} = direct.([{"added", 1, "x"}])
   end
+
+  # ELZ-###: integration/sql's lookup migration (ELZ-454) on the lease's prefix.
+  test "LS30 a prefix with the lookup migration is accepted; a look-alike or another extra column is refused",
+       %{store: store, prefix: prefix} do
+    lookup_prefix = TestHelper.lookup_schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, lookup_prefix) end)
+    keyed_store = TestHelper.pg_store(TestRepo, lookup_prefix)
+    lookup_records = "#{Postgres.identifier(lookup_prefix)}.elzoo_log_records"
+
+    # Accepted: every lease operation behaves as on migration v1, and lease rows carry no key.
+    assert {:ok, lease} = TestHelper.pg_lease(keyed_store)
+    assert {:held, h} = Lease.claim(lease, "k", "alice", @minute)
+    assert {:held, _} = Lease.write(lease, h, [{"added", 1, "x"}])
+    assert {:renewed, _} = Lease.renew(lease, "alice", ["k"], @minute)
+    assert {:held, _} = Lease.claim(lease, "k2", "bob", @minute)
+    assert {:free, _} = Lease.release(lease, "k2", "bob")
+    assert {:held, _} = Lease.claim(lease, "short", "erin", 1)
+    Process.sleep(5)
+
+    assert {:claimed, %{held: [%{owner: "sweeper"}]}} =
+             Lease.claim_expired(lease, "sweeper", @minute, 1, ["short"])
+
+    # A keyed record that the Store appends on another stream of the prefix: the lease still works.
+    {:ok, rows, _} =
+      Elzoo.Lease.Record.records(
+        "keyed",
+        0,
+        [{"added", 1, "y"}],
+        TestHelper.fold(),
+        TestHelper.limits()
+      )
+
+    assert {:committed, 1} =
+             Postgres.append(
+               keyed_store,
+               "keyed",
+               0,
+               Enum.map(rows, &Map.put(&1, :lookup_key, "job-1")),
+               []
+             )
+
+    assert {:ok, %{sequence: 1, lookup_key: "job-1"}} =
+             Postgres.lookup(keyed_store, "keyed", "job-1")
+
+    assert {:held, _} = Lease.claim(lease, "k3", "carol", @minute)
+
+    assert [[0]] =
+             SQL.query!(
+               TestRepo,
+               "SELECT count(*) FROM #{lookup_records} WHERE stream <> 'keyed' AND lookup_key IS NOT NULL",
+               [],
+               log: false
+             ).rows
+
+    # Another extra column on the lookup prefix is still refused, with nothing written.
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} ADD COLUMN extra integer", [], log: false)
+
+    assert {:error,
+            {:schema, %{records: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    assert {:error, {:schema, _}} = Lease.claim(lease, "k4", "dave", @minute)
+    assert [] = TestHelper.rows(keyed_store, "k4")
+
+    # Look-alikes on a migration v1 prefix: each refused by new/1 and by an operation of a
+    # lease built before the DDL, with nothing written.
+    {:ok, lease} = TestHelper.pg_lease(store)
+    records = "#{Postgres.identifier(prefix)}.elzoo_log_records"
+
+    for {label, ddl} <- [
+          bytea: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key bytea",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          not_null: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text NOT NULL DEFAULT ''",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 0 AND 512)"
+          ],
+          other_bound: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 1024)"
+          ],
+          no_check: ["ALTER TABLE #{records} ADD COLUMN lookup_key text"],
+          not_valid: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512) NOT VALID"
+          ],
+          check_only: [
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (kind IS NULL OR octet_length(kind) BETWEEN 1 AND 512)"
+          ]
+        ] do
+      for sql <- ddl, do: SQL.query!(TestRepo, sql, [], log: false)
+      key = "look-#{label}"
+
+      assert {:error, {:schema, %{records: %{columns: c, constraints: k}}}} =
+               TestHelper.pg_lease(store),
+             inspect(label)
+
+      assert c.unexpected != [] or k.unexpected != [], inspect(label)
+      assert {:error, {:schema, _}} = Lease.claim(lease, key, "alice", @minute), inspect(label)
+      assert [] = TestHelper.rows(store, key)
+
+      SQL.query!(
+        TestRepo,
+        "ALTER TABLE #{records} DROP CONSTRAINT IF EXISTS elzoo_record_lookup_key_bounds",
+        [],
+        log: false
+      )
+
+      SQL.query!(TestRepo, "ALTER TABLE #{records} DROP COLUMN IF EXISTS lookup_key", [],
+        log: false
+      )
+
+      assert {:ok, _} = TestHelper.pg_lease(store)
+    end
+  end
 end
