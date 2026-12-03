@@ -91,7 +91,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms) runs fun in a process never linked to the caller and returns {:ok, value}, {:error, :crashed} or {:error, :timeout} only after that process has ended, with no reply, DOWN or EXIT message and no monitor left in the caller, and the caller's death kills it. Each exchange is one such call under exchange_timeout_ms."
+      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms) runs fun in a process never linked to the caller and returns {:ok, value}, {:error, :crashed} or {:error, :timeout} only after that process has ended, with no reply, DOWN or EXIT message and no monitor left in the caller, and the caller's death ends it; at timeout_ms the work is stopped (killed when the guard acts on the stop), and an answer it produced before that is returned. Each exchange is one such call under exchange_timeout_ms."
     },
     {
       "kind": "upstream",
