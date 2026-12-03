@@ -83,8 +83,8 @@ scan and the dialect-keyword walk below run there, after `build/1` has bounded
 the schema to 1,048,576 encoded bytes and 64 levels (a snapshot from discovery
 is also within `max_descriptor_bytes`). The `$id` scan visits each value once. The
 walk first gives every schema object an integer identifier and
-turns every list into a tuple, in one pass; it then reaches a child, a list
-item or a pointer segment in constant time, visits each object once, and
+turns every list into a tuple, in one pass; it then reaches a list item by
+index in constant time, visits each object once, and
 looks up and records visited objects by identifier only, so no server key is
 read again for them. Pointer work scales with the encoded bytes of the
 references: each `$ref` decodes its pointer and looks up each segment in the
