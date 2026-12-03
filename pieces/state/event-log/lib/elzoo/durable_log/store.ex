@@ -35,7 +35,17 @@ defmodule Elzoo.DurableLog.Store do
   @callback read_maintenance(store(), binary(), atom()) :: {:ok, map() | :absent} | {:error, term()}
   @callback repair_torn_tail(store(), binary(), non_neg_integer(), binary(), binary()) ::
               write_result()
-  @rejections ~w(empty_batch batch_too_large record_too_large invalid_stream invalid_revision unknown_kind unsupported_version invalid_outbox_item checkpoint_too_large checkpoint_beyond_tail checkpoint_below_low_water invalid_retention_range retention_beyond_checkpoint retention_beyond_pending_outbox torn_repair_unsupported unfenced_tail caller_transaction)a
+  @doc """
+  The committed record of `stream` whose `lookup_key` is `key`: at or below the
+  head revision, above `low_water`, never a staged uncommitted tail row. A
+  Store that implements it refuses an append whose key a committed, unpruned
+  record of the stream already holds with `{:rejected, :duplicate_lookup_key}`
+  (after the CAS check) and frees the keys of the records that retention
+  deletes. Optional: only a consumer that uses lookup keys needs it.
+  """
+  @callback lookup(store(), binary(), binary()) :: {:ok, map() | :absent} | {:error, term()}
+  @optional_callbacks lookup: 3
+  @rejections ~w(empty_batch batch_too_large record_too_large invalid_stream invalid_revision unknown_kind unsupported_version invalid_outbox_item checkpoint_too_large checkpoint_beyond_tail checkpoint_below_low_water invalid_retention_range retention_beyond_checkpoint retention_beyond_pending_outbox torn_repair_unsupported unfenced_tail caller_transaction invalid_lookup_key duplicate_lookup_key lookup_unsupported)a
 
   def read(store, operation, args) do
     case invoke(store, operation, args) do
@@ -109,6 +119,8 @@ defmodule Elzoo.DurableLog.Store do
   defp read_reply?(:read, {:ok, rows, h}), do: proper_list?(rows) and head?(h)
   defp read_reply?(:read_at, {:ok, row, h}), do: (row == :absent or is_map(row)) and head?(h)
   defp read_reply?(:pending, {:ok, rows}), do: proper_list?(rows)
+  defp read_reply?(:lookup, {:ok, row}), do: is_map(row) or row == :absent
+  defp read_reply?(:lookup, {:error, :lookup_unsupported}), do: true
 
   defp read_reply?(op, {:ok, row})
        when op in [:read_ack, :read_checkpoint, :read_maintenance, :latest_checkpoint],
