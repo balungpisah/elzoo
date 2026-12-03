@@ -157,14 +157,15 @@ defmodule Elzoo.BoundedCall do
         guard_died(tag, work)
     after
       @grace_ms ->
-        # The guard neither reported nor ended: kill it, and kill the work it
-        # reported and wait for its end, without waiting for a release.
-        kill_guard(guard, monitor)
-
+        # The guard neither reported nor ended: kill the work it reported and
+        # wait for its end first, so that the work has ended before anything
+        # can see the guard gone; then kill the guard. No release is awaited.
         case work do
           {pid, _owner} -> kill_and_wait(pid)
           nil -> :ok
         end
+
+        kill_guard(guard, monitor)
 
         flush(tag)
         {:error, :timeout}

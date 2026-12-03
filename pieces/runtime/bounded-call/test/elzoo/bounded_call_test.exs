@@ -1109,6 +1109,31 @@ defmodule Elzoo.BoundedCallTest do
       assert_receive {:DOWN, ^ref, :process, ^work, :killed}, @bound
     end
 
+    test "past the second bound the work is killed before the guard" do
+      test = self()
+      work = spawn(fn -> receive do: (:never -> :ok) end)
+
+      {_, result, _, _, _} =
+        in_caller(fn ->
+          tag = make_ref()
+
+          # A guard that ignores the stop and reports whether it saw the work
+          # end while it was still alive.
+          {guard, monitor} =
+            spawn_monitor(fn ->
+              ref = Process.monitor(work)
+              receive do: ({:DOWN, ^ref, :process, _, _} -> send(test, :guard_saw_the_work_end))
+              receive do: (:never -> :ok)
+            end)
+
+          BoundedCall.at_bound(guard, monitor, tag, {work, :plain})
+        end)
+
+      assert result == {:error, :timeout}
+      assert_receive :guard_saw_the_work_end, @bound
+      refute Process.alive?(work)
+    end
+
     test "a report for another tag is left alone" do
       other = make_ref()
 

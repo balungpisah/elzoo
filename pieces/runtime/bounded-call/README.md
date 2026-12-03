@@ -93,8 +93,8 @@ both variants from a caller that traps exits.
      kill the work and see it end, and, in the supervised variant, plus the
      time `sup` takes to answer `terminate_child/2`; in every case within
      `timeout_ms` plus 5,000 ms. If the guard has neither reported nor ended
-     5,000 ms after the stop, the caller kills the guard, kills the work it
-     was told of and waits for its end, and returns `{:error, :timeout}`
+     5,000 ms after the stop, the caller kills the work it was told of and
+     waits for its end, then kills the guard, and returns `{:error, :timeout}`
      without waiting for the release: the slot is then freed when `sup`
      reads the work's exit. A start still pending in `sup` at the bound is
      not waited for: the guard ends without waiting for it, and the late
