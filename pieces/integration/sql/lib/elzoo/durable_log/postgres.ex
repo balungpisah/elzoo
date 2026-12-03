@@ -76,11 +76,7 @@ defmodule Elzoo.DurableLog.Postgres do
     try do
       opts = options(store)
 
-      tuples =
-        Enum.map(
-          records,
-          &{Map.get(&1, :kind), Map.get(&1, :schema_version), Map.get(&1, :payload)}
-        )
+      tuples = Enum.map(records, &Log.record_tuple/1)
 
       outbox = Enum.map(items, &{Map.get(&1, :destination), Map.get(&1, :payload)})
 
@@ -115,6 +111,7 @@ defmodule Elzoo.DurableLog.Postgres do
                 )
 
             barrier(opts, :append, :after_head_cas)
+            refuse_held_keys(opts, stream, expected, records)
             Enum.each(records, &insert_record(opts, &1))
             Enum.each(items, &insert_item(opts, &1))
             {:committed, info.target}
@@ -168,6 +165,42 @@ defmodule Elzoo.DurableLog.Postgres do
         {:read_at_snapshot, rows, h}
       end
     end)
+  end
+
+  @doc """
+  The committed record of `stream` holding `key` (needs `LookupMigration`):
+  above `low_water` and at or below the head revision, read in one statement
+  that joins the head, so the head and the row come from one snapshot.
+  Without the migration's column it returns `{:error, :lookup_unsupported}`.
+  An invalid stream or key cannot be held by any record: `{:ok, :absent}`,
+  with no statement, as Memory answers.
+  """
+  @impl true
+  def lookup(store, stream, key) do
+    if Codec.stream?(stream) and Codec.lookup_key?(key) do
+      read(store, :lookup, fn opts ->
+        rows = key_statement(fn -> query(opts, lookup_sql(opts), [stream, key]).rows end)
+
+        case rows do
+          [] -> {:ok, :absent}
+          [[_, _, _, _, _, _, _, _] = row] -> {:ok, record(opts, row)}
+          _ -> throw(:malformed)
+        end
+      end)
+    else
+      {:ok, :absent}
+    end
+  end
+
+  @doc false
+  # The one statement of lookup/3; public only so its plan can be tested.
+  def lookup_sql(opts) do
+    fields = @record_fields |> String.split(", ") |> Enum.map_join(", ", &"r.#{&1}")
+
+    "SELECT #{fields}, r.lookup_key FROM #{table(opts, "elzoo_log_records")} r " <>
+      "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+      "WHERE r.stream = $1 AND r.lookup_key = $2 " <>
+      "AND r.sequence > h.low_water AND r.sequence <= h.revision"
   end
 
   @impl true
@@ -442,6 +475,8 @@ defmodule Elzoo.DurableLog.Postgres do
                       {:conflict, %{expected: request.expected, observed: :unknown}}
                     ),
                   else: reraise(e, __STACKTRACE__)
+            catch
+              :throw, :lookup_unsupported -> opts.repo.rollback({:rejected, :lookup_unsupported})
             end
           end,
           timeout: Map.get(opts, :timeout, 30_000)
@@ -485,6 +520,7 @@ defmodule Elzoo.DurableLog.Postgres do
   # These read callbacks send exactly one SELECT on every path.
   @one_statement_reads [
     :head,
+    :lookup,
     :latest_checkpoint,
     :read_checkpoint,
     :pending,
@@ -538,6 +574,7 @@ defmodule Elzoo.DurableLog.Postgres do
     catch
       :throw, :malformed -> {:error, :malformed}
       :throw, :caller_transaction -> {:error, :caller_transaction}
+      :throw, :lookup_unsupported -> {:error, :lookup_unsupported}
       _, _ -> {:error, :unavailable}
     end
   end
@@ -634,13 +671,66 @@ defmodule Elzoo.DurableLog.Postgres do
     :ok
   end
 
-  defp insert_record(opts, r),
-    do:
-      query(
-        opts,
-        "INSERT INTO #{table(opts, "elzoo_log_records")} (#{@record_fields}) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-        [r.stream, r.sequence, r.kind, r.schema_version, r.payload, r.nonce, r.digest]
-      )
+  defp insert_record(opts, r) do
+    case Map.get(r, :lookup_key) do
+      nil ->
+        query(
+          opts,
+          "INSERT INTO #{table(opts, "elzoo_log_records")} (#{@record_fields}) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+          [r.stream, r.sequence, r.kind, r.schema_version, r.payload, r.nonce, r.digest]
+        )
+
+      key ->
+        key_statement(fn ->
+          query(
+            opts,
+            "INSERT INTO #{table(opts, "elzoo_log_records")} (#{@record_fields}, lookup_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            [r.stream, r.sequence, r.kind, r.schema_version, r.payload, r.nonce, r.digest, key]
+          )
+        end)
+    end
+  end
+
+  # After the head CAS (the head row is locked), so no other append of the
+  # stream can commit a key between this check and the insert.
+  # Only a committed, unpruned record holds a key: a row above low_water and at
+  # or below the revision before this append's CAS (`expected`), as Memory's
+  # key index. A row outside that window (written past the Store) does not
+  # make the append a duplicate; if it has the same key, the unique index
+  # refuses the insert as a physical collision (a conflict), and nothing is
+  # written.
+  defp refuse_held_keys(opts, stream, expected, records) do
+    case for %{lookup_key: key} when key != nil <- records, do: key do
+      [] ->
+        :ok
+
+      keys ->
+        held =
+          key_statement(fn ->
+            query(
+              opts,
+              "SELECT 1 FROM #{table(opts, "elzoo_log_records")} r " <>
+                "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+                "WHERE r.stream = $1 AND r.lookup_key = ANY($2) " <>
+                "AND r.sequence > h.low_water AND r.sequence <= $3 LIMIT 1",
+              [stream, keys, expected]
+            ).rows
+          end)
+
+        if held != [], do: opts.repo.rollback({:rejected, :duplicate_lookup_key})
+    end
+  end
+
+  # A statement on the lookup_key column of a database without LookupMigration
+  # fails with undefined_column before any write of its transaction commits.
+  defp key_statement(fun) do
+    fun.()
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :undefined_column,
+        do: throw(:lookup_unsupported),
+        else: reraise(e, __STACKTRACE__)
+  end
 
   defp insert_item(opts, i),
     do:
@@ -649,6 +739,12 @@ defmodule Elzoo.DurableLog.Postgres do
         "INSERT INTO #{table(opts, "elzoo_outbox")} (#{@item_fields}) VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',NULL,NULL)",
         [i.stream, i.sequence, i.position, i.destination, i.payload, i.nonce, i.digest]
       )
+
+  defp record(opts, [stream, seq, kind, version, payload, nonce, digest, key]),
+    do:
+      opts
+      |> record([stream, seq, kind, version, payload, nonce, digest])
+      |> Map.put(:lookup_key, key)
 
   defp record(opts, [stream, seq, kind, version, payload, nonce, digest]) do
     row = %Record{
