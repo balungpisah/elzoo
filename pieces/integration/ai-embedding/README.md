@@ -143,7 +143,10 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      If the guard received the call's result before it read the stop, it forwards
      that result, which arrives before its `:DOWN` and is taken; a crash report
      the guard sent before it read the stop is taken the same way and gives a
-     crash, not a timeout; otherwise the tag is `timeout`.
+     crash, not a timeout. A result that the call sent before the kill ended it
+     but that sits behind the stop in the guard's mailbox is forwarded too,
+     after the kill and before the guard ends, and is taken the same way.
+     Otherwise the tag is `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
    - The named supervisor stops (only for a guard started there): the
@@ -370,7 +373,11 @@ no stub server and no process.
   and the guard and the call process then run on its node with the call's
   arguments (the credential included). A direct kill of the named supervisor
   does not wait for the call. A guard that fell back gives the default
-  behaviour: no supervisor's stop waits for its call.
+  behaviour: no supervisor's stop waits for its call. A connected remote supervisor is not
+  tested: the tests use a pid of another node made without distribution (it
+  is called as given, and `:owner` with such a head is never called), because
+  the scripted provider and the guard's function would have to be loaded on
+  the other node.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 

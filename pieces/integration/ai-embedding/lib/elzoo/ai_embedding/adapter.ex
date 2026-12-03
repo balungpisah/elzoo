@@ -367,8 +367,17 @@ defmodule Elzoo.AiEmbedding.Adapter do
       {:DOWN, ^call_monitor, :process, _, _} ->
         send(ref, {ref, :crashed})
 
+      # A result the call sent before it was killed may sit behind the stop:
+      # it is still forwarded, ahead of the guard's :DOWN, and taken by
+      # after_stop/1.
       {^ref, :stop} ->
         stop(call, call_monitor)
+
+        receive do
+          {^ref, :result, result} -> send(ref, {ref, result})
+        after
+          0 -> :ok
+        end
 
       {:DOWN, ^caller_monitor, :process, _, _} ->
         stop(call, call_monitor)

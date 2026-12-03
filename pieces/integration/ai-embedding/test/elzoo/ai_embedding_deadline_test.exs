@@ -1158,7 +1158,14 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     test = self()
     other = spawn(fn -> Process.sleep(:infinity) end)
     sup = stand_in(test, fn _guard -> {:ok, other} end)
-    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+    # total_timeout_ms 300: the start (its identification bound) and the call
+    # each stay within it.
+    c =
+      config(fn req -> answer(req) end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 300,
+        call_supervisor: sup
+      )
 
     sender =
       Task.async(fn ->
@@ -1166,7 +1173,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
         {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
       end)
 
-    assert {:ok, {result, messages, monitors}} = Task.yield(sender, 2_000)
+    assert {:ok, {result, messages, monitors}} = Task.yield(sender, 600)
     assert is_map(result), inspect(result)
     assert messages == {:messages, []}
     assert monitors == {:monitors, []}
@@ -1291,6 +1298,165 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert_receive {:real_guard, guard}, 5_000
     assert_receive_down(guard, 6_000, :normal)
     assert calls() == 1
+    flush_all()
+  end
+
+  ## Second round of reviews of pull request 1184
+
+  test "D30 a stop queued ahead of the call's result: the guard still forwards the result it finds after the kill (result-first and stop-first orders)",
+       _ctx do
+    test = self()
+
+    c =
+      config(
+        fn req ->
+          {:links, [guard]} = Process.info(self(), :links)
+          send(test, {:entered, self(), guard})
+
+          receive do
+            :go -> answer(req)
+          end
+        end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 1_000
+      )
+
+    {_sender, call, guard} = run_outside(c, "d30")
+    :erlang.suspend_process(guard)
+    # At the bound the send task queues the stop; only then does the call
+    # answer, so its result lands behind the stop.
+    await_queue(guard, 1)
+    send(call, :go)
+    _ = down(call)
+    :erlang.resume_process(guard)
+    assert_receive {:sent, result}, 5_000
+    assert is_map(result), inspect(result)
+    assert calls() == 1
+    flush_all()
+  end
+
+  test "D31 a guard that is started but never committed ends after the 5,000 ms go wait, while its send task lives on, without a call",
+       _ctx do
+    test = self()
+    sup = stand_in(test, fn _guard -> {:error, :refused} end)
+    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+    r = req(c, "d31")
+
+    sender =
+      spawn(fn ->
+        send(test, {:sent, Adapter.send_effect(r)})
+
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    assert_receive {:real_guard, guard}, 5_000
+    started = System.monotonic_time(:millisecond)
+    guard_ref = Process.monitor(guard)
+    assert_receive {:sent, result}, 5_000
+    assert is_map(result)
+    refute_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 4_000
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 2_500
+    assert System.monotonic_time(:millisecond) - started >= 4_000
+    assert Process.alive?(sender)
+    assert calls() == 1
+    Process.exit(sender, :kill)
+    flush_all()
+  end
+
+  test "D32 the kit's deadline constants are exactly 1,000, 2,000, 250 and a 3,000 ms limit" do
+    assert Conformance.deadline_options() == [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
+    assert Conformance.drip_interval_ms() == 250
+    [%{id: id}] = Conformance.deadline_scenarios()
+    good = {:outcome, "a", {:unknown, :timeout}}
+
+    assert :ok ==
+             Conformance.check_deadline(id, good, 1, %{elapsed_ms: 3_000, exchange_stopped: true})
+
+    assert {:error, ^id, :elapsed} =
+             Conformance.check_deadline(id, good, 1, %{elapsed_ms: 3_001, exchange_stopped: true})
+  end
+
+  test "D33 after a failed call the send task keeps no message or monitor: a killed supervised guard, a crash on the fallback path, an overrun",
+       _ctx do
+    test = self()
+
+    probe = fn r ->
+      result = Adapter.send_effect(r)
+      send(test, {:after, result, Process.info(self(), :messages), Process.info(self(), :monitors)})
+    end
+
+    # A supervised guard killed mid-call.
+    {:ok, sup} = Task.Supervisor.start_link()
+    r = req(held(test, call_supervisor: sup), "d33-kill")
+    spawn(fn -> probe.(r) end)
+    assert_receive {:entered, _call, guard}, 5_000
+    Process.exit(guard, :kill)
+    assert_receive {:after, {:error, :adapter_error, :ai_embedding}, msgs, mons}, 5_000
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+
+    # The fallback path (a Task.Supervisor at max_children): the call raises.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+    raising = config(fn _ -> raise "boom" end, @short ++ [call_supervisor: :owner])
+    r = req(raising, "d33-raise")
+    Task.Supervisor.start_child(full, fn -> probe.(r) end)
+    assert_receive {:after, {:error, :adapter_error, :ai_embedding}, msgs, mons}, 5_000
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+
+    # An overrun, with the option.
+    r = req(config(stall(test), @short ++ [call_supervisor: sup]), "d33-overrun")
+    spawn(fn -> probe.(r) end)
+    assert_receive {:after, {:error, :timeout, :ai_embedding}, msgs, mons}, 5_000
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    flush_all()
+  end
+
+  defmodule DecodeProbe do
+    # The test provider, with decode/2 reporting the process it runs in.
+    alias Elzoo.AiEmbedding.TestProvider
+    defdelegate capabilities, to: TestProvider
+    defdelegate translate(request, cfg), to: TestProvider
+    defdelegate call(wire, opts), to: TestProvider
+    defdelegate classify_failure(t), to: TestProvider
+
+    def decode({:probe, pid, exchange}, request) do
+      send(pid, {:decoded, self()})
+      TestProvider.decode(exchange, request)
+    end
+  end
+
+  test "D34 decode/2 and the interface's checks run in the send task, not in the call process",
+       _ctx do
+    test = self()
+
+    {:ok, c} =
+      AiEmbedding.configure(
+        [
+          binding: Elzoo.AiEmbedding.TestBinding,
+          tenant: "tenant-a",
+          provider: DecodeProbe,
+          provider_config: %{
+            parent: test,
+            respond: fn req ->
+              send(test, {:called_in, self()})
+              {:ok, {:raw, raw}} = answer(req)
+              {:ok, {:probe, test, {:raw, raw}}}
+            end
+          },
+          credentials: fn -> {:ok, @secret} end,
+          models: ["test-embed"],
+          sink: Sink.to_pid(test)
+        ] ++ @short
+      )
+
+    r = req(c, "d34")
+    sender = spawn(fn -> send(test, {:sent, self(), Adapter.send_effect(r)}) end)
+    assert_receive {:sent, ^sender, result}, 5_000
+    assert is_map(result), inspect(result)
+    assert_received {:called_in, call}
+    assert_received {:decoded, ^sender}
+    refute call == sender
     flush_all()
   end
 end
