@@ -16402,7 +16402,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/authorization/piece.json",
-      "manifest_sha256": "b804b727f2b4f75e42f3f9d5544257438aef8e08feab88c28e462519e36dda9f"
+      "manifest_sha256": "982eb4f9ecf2ae791c06b10ebe68d6223bf3de258dd507578c81a97e045c691a"
     },
     {
       "id": "domain/entitlement",
