@@ -793,9 +793,6 @@ defmodule Elzoo.RunHostAiTest do
     {host, env, spec}
   end
 
-  # One model call `name` whose provider answers a tool proposal with `depth` nested
-  # objects as its arguments (with the stub's default usage, 2,598 tokens): the Run
-  # once its call has settled.
   # Collects trace messages until the directory has received `n` keep-alive touches, or
   # fails at `deadline` (node milliseconds) with the number it saw.
   defp held_for_touches(_, _, {n, _}, _, touches, acc) when touches >= n, do: acc
@@ -827,6 +824,9 @@ defmodule Elzoo.RunHostAiTest do
     end
   end
 
+  # One model call `name` whose provider answers a tool proposal with `depth` nested
+  # objects as its arguments (with the stub's default usage, 2,598 tokens): the Run
+  # once its call has settled.
   defp deep_call(name, depth) do
     env = postgres()
     body = AiText.AnthropicStub.message([AiText.AnthropicStub.tool_use(nested(depth))], "tool_use")

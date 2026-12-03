@@ -881,12 +881,13 @@ clock measurement.
   an outcome kept across a failed route read; a
   call held past `idle_ms`; a `:begin_attempt` in the middle of a Run; with an `idle_ms`
   of 300 ms and no warm-up, a first model call that waits for the catalog load, keeping
-  the Unit awake; a transcript read that holds the worker for 20 keep-alive touches with
-  a call in flight: the keep-alive's interval is a quarter of `idle_ms`, and the Unit
-  stays live and the call settles completed, unless the last touch before the Unit's
-  sleep came more than three quarters of `idle_ms` before it, the declared limit, where
-  the call settles `lost_outcome`; an idle Run whose Unit sleeps; a wake whose route cannot be read
-  (immediately, and after a failed read) and a live delivery whose route cannot be read;
+  the Unit awake; a transcript read that holds the worker for 20 keep-alive
+  touches with a call in flight: the keep-alive's interval is a quarter of
+  `idle_ms`, and the Unit stays live and the call settles completed, unless the
+  last touch before the Unit's sleep came more than three quarters of `idle_ms`
+  before it, the declared limit, where the call settles `lost_outcome`; an idle
+  Run whose Unit sleeps; a wake whose route cannot be read (immediately, and
+  after a failed read) and a live delivery whose route cannot be read;
   a sink failure held during a wake's route verification; the translation table.
 - `test/elzoo/run_host_profile_test.exs`: multi-provider `spec.ai` (two distinct
   `Elzoo.AiText.Provider` implementations in one Run with distinct `usage`
