@@ -104,8 +104,14 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
      first, or `{:completed, _}` when the completion crossed the cancel (then
      `cancel/2` returns `{:error, :late}` and offers nothing more). That one
      offer reaches a slot that is already settled. The late offer is committed
-     as a protocol input classified late, which settles nothing again and
-     changes no slot, Budget or pattern state. The key has already left `s.work`
+     as a protocol input classified late, which does not settle its own slot again: it changes neither that slot, nor its Budget, nor what the pattern
+     is given. Like every input it carries the time at which it was offered
+     and the Attempt of its slot. When that Attempt is still the Run's
+     Attempt, its expiry pass settles any other wait whose deadline that time
+     has reached, exactly as any input at that time would. When a change of
+     Attempt closed the slot, the offer is an input of a stale Attempt: it is
+     classified late before any expiry pass and expires nothing, and the next
+     input of the current Attempt at that time does. The key has already left `s.work`
      (ELZ-482).
    - **Retry:** the pattern of a closed Attempt or an ended Run gets no
      further turn, so nothing retries in it. A Budget entry of the closed
@@ -115,8 +121,9 @@ start, after ELZ-482 and ELZ-494 have merged; if one differs, stop and ask):
    - **If the cancel is lost:** if the engine stops between the commit and
      the cancel, or AsyncWork is unavailable, the task runs to its own
      deadline. Its late outcome is committed as a protocol input classified
-     late and changes nothing. Under `assembly/run-host`, the
-     Run's teardown kills it.
+     late and does not settle its own slot again (its expiry pass applies
+     only while its Attempt is current, as in Late outcome above). Under
+     `assembly/run-host`, the Run's teardown kills it.
 4. **Tasks of an earlier engine process are the host's duty.** An engine
    that starts on an existing journal holds no task of its predecessor (it
    records `local_restart` for each running slot) and cannot cancel one:
@@ -241,7 +248,7 @@ fixture supports v1 local work, in v1.
    - Asserts: the slot settles `failed`/`local_closed`; the task is down
      (a monitor sees `:killed`); the slot is settled once; the
      `{:lost, :killed}` offer is committed as a protocol input classified
-     late and changes no slot, Budget or pattern state. The new
+     late and does not settle its own slot again. The new
      Attempt's first `local_work` action dispatches and completes, with no
      `local_unavailable`.
    - Second case: the same Attempt change, taken by a replacement Unit's
@@ -297,14 +304,28 @@ fixture supports v1 local work, in v1.
    - Setup: a task that completes at the moment it is cancelled (its
      completion offer crosses the cancel).
    - Asserts: the closure stands. The one late offer is committed as a
-     protocol input classified late, which settles nothing again and changes
-     no slot, Budget or pattern state: `{:completed, _}` when the completion crossed the
-     cancel (then `cancel/2` returns `{:error, :late}`), otherwise
-     `{:lost, :killed}`. The pattern receives the closure outcome once, or
-     none when its callable is closed. Run the test for each of the two
-     orders.
-   - Negative control: let the late offer through the settled-slot check:
-     the slot's outcome or Budget changes.
+     protocol input classified late, which does not settle its own slot again: that slot, its Budget (compared with the Budget before the
+     cancel) and what the pattern is given do not change. It is
+     `{:completed, _}` when the completion crossed the cancel (then
+     `cancel/2` returns `{:error, :late}`), otherwise `{:lost, :killed}`.
+     The pattern receives the closure outcome once, or none when its
+     callable is closed. Run the test for each of the two orders.
+   - Second case, the offer's own time: a late offer of the current Attempt
+     whose time has reached another wait's deadline expires that wait,
+     exactly as any input at that time would, while its own slot stays as
+     the closure left it (a wake at the local work's deadline closes it; the
+     cancel takes effect later, so the offer carries a time at or past a
+     sibling ask's later deadline).
+   - Third case, a closed Attempt: a late offer of local work that a change
+     of Attempt closed, whose time has reached another wait's deadline,
+     expires nothing (it is an input of a stale Attempt, classified late
+     before any expiry pass); the next input of the current Attempt at that
+     time expires the wait. Negative control: run the expiry pass before the
+     stale-Attempt guard: the late offer expires the wait.
+   - Negative control: let the late offer through both the settled-slot
+     check and the pattern-step tracker's refusal (the settled-slot check
+     alone is not enough, because the tracker also refuses it): the slot's
+     outcome or Budget changes.
 6. Every existing test passes, except the tests that assert a closed task
    stays alive (the `cancel_work` test above, and any other that the
    implementer finds). They change to the new rule, keep their other

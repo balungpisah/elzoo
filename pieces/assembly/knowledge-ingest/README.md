@@ -262,7 +262,8 @@ a superuser or `BYPASSRLS` role ignores them.
 
 - Tests (`test/elzoo/*.exs`) on a disposable PostgreSQL 19 with pgvector, a real Oban 2.24.2
   instance (drained, so no real backoff, snooze or wait runs, except group 6, which runs the
-  queue and a short Lifeline), a scripted provider that counts its calls and a real
+  queue and a Lifeline that meets the Lifeline Need, with the orphaned job's `attempted_at`
+  moved back past `rescue_after`), a scripted provider that counts its calls and a real
   `state/artifact` store over the disposable MinIO; the intent Store on `integration/sql` except
   the Memory cases. Listed scenarios pass; they are not proofs.
 - Upstream: Oban 2.24.2 uniqueness, snooze (`attempt - 1`), Lifeline rescue and the `:infinity`
