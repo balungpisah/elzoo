@@ -14570,7 +14570,7 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "e97a3135d0833bfde2187620413d5e3c637e6a08d927cea158b73443b00a4610"
+      "issue_body_sha256": "78c2c84a5fff147a47e94b58af2b44c4369117608ecccd632d612b436581f6f4"
     },
     {
       "id": "ELZ-492",
@@ -14913,7 +14913,7 @@
       ],
       "issue": 1227,
       "url": "https://github.com/balungpisah/elzoo/issues/1227",
-      "issue_body_sha256": "e1053c8678b0ec7e39ad82cdae60efa0c383e9dfc98c3d4a8b5f292077891b87"
+      "issue_body_sha256": "62eef5f3099a6a5604ca2f0197ddf2c9cc4eb7c0c77c8632aa3e44c7668f9a4e"
     },
     {
       "id": "ELZ-504",
@@ -16051,7 +16051,7 @@
       ],
       "issue": 1308,
       "url": "https://github.com/balungpisah/elzoo/issues/1308",
-      "issue_body_sha256": "c0de595932b02fd7e40e86c586e14a195d40f23e5df740b4af345c969ab3a00c"
+      "issue_body_sha256": "1c0c136aae4c66eacea345391e0e26e864303afc6a2d4437bcee8d8be7693b61"
     },
     {
       "id": "ELZ-543",
@@ -16317,6 +16317,35 @@
       "issue": 1341,
       "url": "https://github.com/balungpisah/elzoo/issues/1341",
       "issue_body_sha256": "49a25bb9a138dcc119b1ed031fe57c60890da8a89573edabe029dc1e39c6849a"
+    },
+    {
+      "id": "ELZ-553",
+      "title": "ELZ-553 \u2014 integration/ai-batch: the provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-480"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-553-ai-batch-guard-bounded-waits.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-batch",
+          "role": "The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1348,
+      "url": "https://github.com/balungpisah/elzoo/issues/1348",
+      "issue_body_sha256": "a9eb675d77328562ae6a2978d5cd68d6f8559089403c11e401946c4150d742d3"
     }
   ],
   "entries": [
