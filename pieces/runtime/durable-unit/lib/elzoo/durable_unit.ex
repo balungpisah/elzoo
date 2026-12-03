@@ -55,7 +55,12 @@ defmodule Elzoo.DurableUnit do
              stream: Keyword.fetch!(opts, :stream),
              fold: fold(opts),
              limits: limits(opts),
-             checkpoint: %{fold_version: 1, decode: fn bytes -> {:ok, decode(bytes)} end}
+             checkpoint: %{
+               fold_version: 1,
+               decode: fn bytes -> {:ok, decode(bytes)} end,
+               recover: &Checkpoint.recover/5,
+               take: &Checkpoint.take/4
+             }
            ) do
       state = %{
         writer: writer,
@@ -64,7 +69,7 @@ defmodule Elzoo.DurableUnit do
         operator: Keyword.fetch!(opts, :operator),
         max_record_bytes: Keyword.fetch!(opts, :max_record_bytes),
         offer: Keyword.fetch!(opts, :offer),
-        model: Writer.snapshot(writer).model
+        model: model(writer)
       }
 
       case finish_pending(state) do
@@ -195,7 +200,7 @@ defmodule Elzoo.DurableUnit do
   defp append(state, kind, bytes, items) do
     case writer_call(fn ->
            with {:committed, _} <- Writer.append(state.writer, [{kind, 1, bytes}], items) do
-             {:ok, Writer.snapshot(state.writer).model}
+             {:ok, model(state.writer)}
            end
          end) do
       {:ok, model} ->
@@ -209,6 +214,16 @@ defmodule Elzoo.DurableUnit do
 
       {:indeterminate, info} ->
         {:stop, :durable_unit_indeterminate, {:indeterminate, info}, state}
+    end
+  end
+
+  # The model only, not the Writer's cursor or seen index. A query that fails
+  # inside the Writer is a failed read like an exit of the call: init maps it
+  # to a recovery failure and writer_call/1 to {:indeterminate, :storage_unknown}.
+  defp model(writer) do
+    case Writer.query(writer, & &1) do
+      {:error, :query_failed} -> exit(:query_failed)
+      model -> model
     end
   end
 

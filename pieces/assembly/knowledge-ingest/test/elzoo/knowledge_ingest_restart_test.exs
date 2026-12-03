@@ -5,8 +5,10 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
   # Group 6 of the task Contract: the whole Oban instance is killed (its supervisor with reason
   # :kill, with a short shutdown grace, while the step is held at its seam), so the job row stays
   # `executing` as after a node death. A new Oban instance on the same Repo, with the runner
-  # registered and Lifeline's rescue_after short, rescues the orphaned job. The intent Store runs
-  # on integration/sql, so the recovered intent is read from storage.
+  # registered and a Lifeline that meets the Lifeline Need (Oban's default rescue_after of 60
+  # minutes), rescues the orphaned job: the test moves that job's attempted_at back past
+  # rescue_after instead of shortening the rescue, so a live attempt is never rescued (#1194).
+  # The intent Store runs on integration/sql, so the recovered intent is read from storage.
   use ExUnit.Case, async: false
   @moduletag :capture_log
   import Elzoo.KnowledgeIngest.Cases
@@ -18,7 +20,8 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
   end
 
   # Hold the step at `point` (once), kill the Oban instance, wait until the held step is dead
-  # and its job row is still executing, then start a new instance with a short Lifeline.
+  # and its job row is still executing, age that orphan past rescue_after, then start a new
+  # instance whose Lifeline meets the Need.
   defp kill_at(env, point, match) do
     me = self()
     {:ok, flag} = Agent.start(fn -> true end)
@@ -45,11 +48,23 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
     end)
 
     assert Enum.any?(Harness.jobs(env), fn [_, state, _, _] -> state == "executing" end)
+    restart!(env)
+  end
+
+  # Lifeline rescues every executing job older than rescue_after, a live one too. The new
+  # instance keeps Oban's default rescue_after (60 minutes, over the Need of the largest step
+  # deadline plus 60 s) and the orphan of the dead instance is aged past it, so the first
+  # Lifeline pass rescues only that job.
+  defp restart!(env) do
+    Harness.query!(
+      Elzoo.KnowledgeIngest.TestRepo,
+      ~s(UPDATE "#{env.p}".oban_jobs SET attempted_at = attempted_at - interval '2 hours' WHERE state = 'executing')
+    )
 
     Harness.oban!(env.oban, env.p,
       queues: [{String.to_atom(env.queue), 2}],
       shutdown_grace_period: 50,
-      lifeline: [rescue_after: 200, interval: 100]
+      lifeline: [interval: 100]
     )
   end
 
@@ -78,11 +93,14 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
       Process.sleep(50)
       submit!(env, t, r)
       Task.await(held, 60_000)
-      assert %{state: :indexed} = settled(env, t, r, [:indexed, :failed]), name
-      assert stored(env, t, "doc-1") == [1], name
-      assert Harness.staged(env, t) == 0, name
+      rows = fn -> "#{name}: #{inspect(Harness.jobs(env))}" end
+      status = settled(env, t, r, [:indexed, :failed])
+      assert match?(%{state: :indexed}, status), "#{rows.()} status: #{inspect(status)}"
+      assert stored(env, t, "doc-1") == [1], rows.()
+      assert Harness.staged(env, t) == 0, rows.()
       # the rescued job ran again (attempt 2)
-      assert Enum.any?(Harness.jobs(env), fn [_, s, _, a] -> s == "completed" and a == 2 end), name
+      assert Enum.any?(Harness.jobs(env), fn [_, s, _, a] -> s == "completed" and a == 2 end),
+             rows.()
     end
   end
 
@@ -116,12 +134,7 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
 
     assert [[_, "executing", _, 1] | _] = jobs(env, "embed")
     Hooks.off(env.hooks, :pending)
-
-    Harness.oban!(env.oban, env.p,
-      queues: [{String.to_atom(env.queue), 2}],
-      shutdown_grace_period: 50,
-      lifeline: [rescue_after: 200, interval: 100]
-    )
+    restart!(env)
 
     assert %{state: :failed, reason: :embedding_unknown} =
              settled(env, t, r, [:failed, :indexed])
