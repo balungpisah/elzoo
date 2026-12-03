@@ -34,16 +34,18 @@ their own guards.
   `{:supervisor, Task.Supervisor, 1}`, read with `:erlang.process_info/2`
   without calling it), `run` behaves as `supervisor: that_pid`; if that gives
   `{:error, :not_started}`, `run` runs the plain variant with the time left,
-  and `fun` runs once. In every other case (no head, a name, a dead pid, any
-  other process, a lookup that raises) it runs the plain variant. `:owner`
-  never returns `{:error, :not_started}`.
+  and `fun` runs once. In every other case (no `$ancestors` list, no head, a
+  name, a dead pid, a remote pid, any other process, a lookup that raises) it
+  runs the plain variant. `:owner` never returns `{:error, :not_started}`.
 - With `supervisor: sup`, a name is resolved once with `GenServer.whereis/1`
   (an atom, `{:global, _}`, `{:via, _, _}` or `{name, node}`). A local pid is
   then checked the same way; if it is not a live `Task.Supervisor`, or a name
   resolves to nothing, or the lookup raises or exits, the result is
   `{:error, :not_started}`, `fun` never runs and no message is sent to that
   process. A remote pid, and `{name, node}` for another node, are used as
-  given, and the work runs on that node.
+  given, and the work runs on that node. Every atom other than `:owner`,
+  `nil` included, is a name: one that is not registered gives
+  `{:error, :not_started}`.
 - Check, then call: `start_child` goes to the local pid that was resolved and
   checked, or to the remote value as given, never to a local name again.
 
@@ -56,7 +58,8 @@ The result is one of:
   start included;
 - `{:error, :not_started}`, `supervisor: sup` only: the supervisor was absent
   or at `max_children`, the value did not resolve to a live `Task.Supervisor`,
-  or the start did not commit (P8b); `fun` never ran.
+  or the start did not commit (it exited, or answered anything but
+  `{:ok, pid}` with a pid, P8b); `fun` never ran.
 
 No exception text, exit reason or value is logged or returned in any failure.
 Run `mix run pieces/runtime/bounded-call/examples/elzoo/bounded_call.exs` for
@@ -120,12 +123,22 @@ both variants from a caller that traps exits.
 - The caller starts a guard with `spawn_monitor/1` and waits for its report or
   its `:DOWN`. At the bound, if the guard has not reported a started work
   process (it may still be inside `sup`'s start), the caller kills the guard
-  and waits for its `:DOWN`; otherwise it sends the guard a stop.
+  and waits for its `:DOWN`; a report the guard sent before it died is then
+  the result, and a started work it reported without a result is killed.
+  Otherwise the caller sends the guard a stop. That step at the bound is one
+  function, `Elzoo.BoundedCall.at_bound/3` (`@doc false`, not part of the
+  interface). It is public only so that a test can call it from a process
+  whose mailbox it has loaded with a report, because no outside test can force
+  a report into the window between the bound and the kill.
 - The guard traps exits, monitors the caller, resolves and checks `sup`, and
   starts the work process linked to itself (with `spawn_link/1`, or under
   `sup` with `Task.Supervisor.start_child/2`, which spawns the child inside
-  `sup`'s start call, before the reply). It reports the start to the caller
-  and only then sends the work its go.
+  `sup`'s start call, before the reply). Only `{:ok, pid}` with a pid commits
+  the start. The guard then monitors the work before anything else, so it
+  sees the work end even when the work ends before its own first act (a
+  `:DOWN` with `:noproc`), reports the start to the caller and only then
+  sends the work its go. The guard waits only on that monitor's `:DOWN`, a
+  stop and the caller's `:DOWN`, each of which arrives.
 - The work process links to the guard as its first act, inside a `try`: a
   start that `sup` performs after the guard is gone returns at once and runs
   nothing, and nothing is logged. It then monitors the guard, sets
@@ -134,15 +147,20 @@ both variants from a caller that traps exits.
   exit reason
   (`{:shutdown, {tag, result}}`, which a `Task` does not log), so the guard sees
   the answer only once the work has ended.
-- The guard takes answers, stops and the caller's `:DOWN` in arrival order. It
+- The guard takes the work's `:DOWN` (the answer), stops and the caller's
+  `:DOWN` in arrival order. It
   reports only after the work has ended and, under `sup`, after
   `terminate_child/2` has returned; the caller returns only after the guard's
   `:DOWN`.
 - A start that spawned a work process but did not return `{:ok, pid}` (the
   call exited, or answered anything else) gives `{:error, :not_started}`:
   before it reports, the guard kills each work process linked to it, waits for
-  its end and calls `terminate_child/2`, then exits `:shutdown`, so a work
-  process that links later ends too.
+  its end and calls `terminate_child/2`. The guard then exits `:normal`; a
+  work process that links later finds the guard gone, or gets its `:DOWN`
+  through the P8b monitor, and returns without running `fun`.
+- The work's first-act link carries three jobs: a late start finds the guard
+  gone through it; a guard that dies after the go ends the work through it
+  (P6b); and the guard finds an uncommitted work through it.
 
 ## Limits
 
@@ -157,6 +175,10 @@ both variants from a caller that traps exits.
   late child ends, which it does at once without running `fun`.
 - A start whose outcome is unknown ends a work process that links to the guard
   after the guard's scan asynchronously, on the guard's exit.
+- A start that returned `{:ok, pid}` just before the bound, before the guard
+  reported it: the caller kills the guard and returns `{:error, :timeout}`;
+  the work, which never got its go and never runs `fun`, and its slot end
+  after the return, through the work's monitor of the guard.
 - A remote pid or `{name, node}` for another node is not checked; the work
   runs on that node.
 - A direct kill of `sup` does not wait for the work, and `:owner` that falls
