@@ -89,11 +89,12 @@ from anything but the claim under test:
   permits and `{:refused, :open}`, all as today, now with no reset timer
   that can fire during the test. Its second part proves the recovery with a
   second owner under its own unique name and the default `cooldown_ms: 30`:
-  it melts that owner (no assertion of `:blown` or `{:refused, :open}`
+  it brings that owner to `:closed` as the first part does, admits two permits
+  and melts it with the first (no assertion of `:blown` or `{:refused, :open}`
   there), waits with `eventually` until the fuse is `:ok` and
   `cooldown_remaining_ms == 0`, then runs the neutral probe, the probe that
   ends `:unknown` (and `:open`), the second wait and the healthy probe, and
-  asserts the old permit of its first epoch is `{:error, :stale_permit}` and
+  asserts the second permit is `{:error, :stale_permit}` and
   the mode `:closed`, as today. A comment names #1212 and the review note.
 
 Apart from the names and C3, no other test changes.

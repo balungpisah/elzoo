@@ -107,7 +107,8 @@ The result is one of:
 - `{:error, :timeout}`: no answer within `timeout_ms`, measured from the call,
   start included;
 - `{:error, :not_started}`, supervised variant only: the supervisor was absent
-  or at `max_children`, and `fun` never ran.
+  or at `max_children`, the value did not resolve to a live `Task.Supervisor`
+  (the rules above), or the start did not commit (P8b); `fun` never ran.
 
 No exception text, exit reason or value is logged or returned in any failure.
 

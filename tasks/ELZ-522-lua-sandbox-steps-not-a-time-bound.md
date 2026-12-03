@@ -47,8 +47,9 @@ differs, stop and ask.
 
    > `steps` does not bound the C work inside a standard-library call. The
    > call instruction counts once. `table.concat`, `table.insert`,
-   > `table.move`, `table.remove`, `table.sort` and `table.unpack` first
-   > charge n + 1 steps for each table argument of length n. The rest of the
+   > `table.move`, `table.remove`, `table.sort` and `table.unpack` first charge
+   > n + 1 steps for the table they work on, of length n (`table.move` also for
+   > a destination table given as its fifth argument). The rest of the
    > call is not counted: for example `string.find`, `string.match`,
    > `string.gmatch` or `string.gsub` with a backtracking pattern over a long
    > subject, or the comparisons of `table.sort` without a comparator. Only
@@ -61,7 +62,8 @@ differs, stop and ask.
 2. `piece.json` `limits`: add the same statement in one sentence:
    "steps does not bound the C work inside a standard-library call: the call
    instruction counts once, table.concat, insert, move, remove, sort and
-   unpack first charge n + 1 steps for each table argument of length n, and
+   unpack first charge n + 1 steps for the table they work on, of length n
+   (table.move also for a destination given as argument 5), and
    the rest of the call (such as a backtracking string.find or string.gsub
    pattern) is not counted; only wall_ms bounds that time, ending the run
    with the wall_time host outcome."
@@ -85,8 +87,10 @@ external dependencies: none.
 - Check the statement once against the code before writing it: one
   `string.find` of a backtracking pattern such as `".-.-.-.-b"` over a
   60 KiB subject of `"a"` (no `b`) under `steps: 100, wall_ms: 1_000` ends
-  `{:host_outcome, :wall_time}`, and `table.sort` of a 1,000-element list
-  under `steps: 50` is `{:refused, :steps}` and under `steps: 2000` returns.
+  `{:host_outcome, :wall_time}`, and `table.sort` of a 1,000-element list under
+  `steps: 50` is `{:refused, :steps}` and returns when `steps` leaves room for
+  the 1,001-step pre-charge beyond the steps that built the list (record how
+  the list was built and the `steps` value used).
   Run it as a throwaway script, and record the command and output in the
   pull request body. Do not add a test: wall-time tests are slow and
   host-dependent.

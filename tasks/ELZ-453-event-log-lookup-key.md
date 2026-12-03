@@ -29,12 +29,12 @@ does not replay a stream whose fold state it does not need.
    `digest/1`: digests of every existing and new record are unchanged, so a
    Store can add keys to existing rows by a migration. `Writer.append/4`
    accepts `{kind, version, payload, lookup_key}` beside
-   `{kind, version, payload}`. A Store keeps keys exactly when its module
-   exports `lookup/3` (item 2); the Writer refuses a batch with a keyed record
-   on a Store whose module does not export it with
-   `{:rejected, :lookup_unsupported}` and writes nothing, so no Store
+   `{kind, version, payload}`. A Store whose module does not export `lookup/3`
+   (item 2) cannot keep keys: the Writer refuses a batch with a keyed record on
+   it with `{:rejected, :lookup_unsupported}` and writes nothing, so no Store
    (for example integration/sql before ELZ-454) can commit a keyed record and
-   drop its key. `preflight/3` refuses an invalid key, or two
+   drop its key. A Store that exports `lookup/3` but cannot store keys refuses
+   the append itself (item 2). `preflight/3` refuses an invalid key, or two
    records of one batch with the same key, with
    `{:rejected, :invalid_lookup_key}`. New `Elzoo.DurableLog.record_tuple/1`
    gives a record's preflight tuple with its key when set; the Memory append
