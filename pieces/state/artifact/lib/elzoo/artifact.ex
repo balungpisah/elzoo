@@ -993,22 +993,32 @@ defmodule Elzoo.Artifact do
   @doc """
   `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
   Removes objects that earlier revisions uploaded before their staging record
-  and left with no record (ELZ-491). One bounded page of `Elzoo.ObjectStore.list/3`
-  under `artifacts/<tenant>/<artifact_id>/` (`opts`: `page_size`,
-  `continuation`), then a fresh load of the stream, then a best-effort delete
-  of each listed key that no record of the stream names. The list comes before
-  the load: under this revision a key exists only after its record, so a key
-  present at list time is named by the load. Tenant rule as `reap/3`. Needs the
-  object-store binding to allow `list`.
+  and left with no record (ELZ-491). Caller, segment and `opts` (only
+  `page_size` and `continuation`) are checked first, then the stream is
+  loaded as `reap/3` loads it, so a caller transaction, an unavailable Store
+  and a damaged or retained stream fail before any object-store request. Then
+  one bounded page of `Elzoo.ObjectStore.list/3` under
+  `artifacts/<tenant>/<artifact_id>/`; a page holding any key that is not a
+  valid key under that prefix is `{:error, {:object_store_unknown,
+  :unexpected}}` and nothing is deleted. Then a fresh load of the stream and
+  a best-effort delete of each listed key that no record of the stream names.
+  The list comes before the fresh load: under this revision a key exists only
+  after its record, so a key present at list time is named by that load.
+  Tenant rule as `reap/3` (the caller's tenant only; recorded principals and
+  scopes are not consulted). Needs the object-store binding to allow `list`.
 
   `{:ok, %{deleted: %{key => outcome}, kept: count, continuation: token | nil}}`;
-  a list that is refused or unknown is `{:error, {:object_store_refused, reason}}`
-  or `{:error, {:object_store_unknown, reason}}`; load failures as `reap/3`.
+  an outcome other than `:deleted` or `:absent` leaves that key, so a walk
+  that reports one runs again from `continuation: nil` once the store is
+  healed. A list that is refused or unknown is
+  `{:error, {:object_store_refused, reason}}` or
+  `{:error, {:object_store_unknown, reason}}`; load failures as `reap/3`.
   """
   def sweep_unrecorded(art, caller, artifact_id, opts \\ []) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         true <- (is_list(opts) and Keyword.keyword?(opts)) or {:error, :invalid},
+         :ok <- check_sweep_opts(opts),
+         {:ok, _} <- load(art, caller.tenant, artifact_id),
          {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
          {:ok, view} <- load(art, caller.tenant, artifact_id) do
       recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
@@ -1023,13 +1033,25 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  defp check_sweep_opts(opts) do
+    if is_list(opts) and Keyword.keyword?(opts) and
+         Keyword.keys(opts) -- [:page_size, :continuation] == [],
+       do: :ok,
+       else: {:error, :invalid}
+  end
+
   defp list_objects(art, tenant, artifact_id, opts) do
     prefix = "artifacts/#{tenant}/#{artifact_id}/"
     list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
 
     case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do
       %{status: :listed, keys: keys, truncated: truncated} = page ->
-        {:ok, %{keys: keys, truncated: truncated, continuation: Map.get(page, :continuation)}}
+        # A store, proxy or gateway that ignores the prefix must not turn the sweep into a
+        # delete of other artifacts' or other tenants' keys.
+        if Enum.all?(keys, &under?(&1, prefix)),
+          do:
+            {:ok, %{keys: keys, truncated: truncated, continuation: Map.get(page, :continuation)}},
+          else: {:error, {:object_store_unknown, :unexpected}}
 
       %{status: :refused, reason: reason} ->
         {:error, {:object_store_refused, reason}}
@@ -1038,6 +1060,11 @@ defmodule Elzoo.Artifact do
         {:error, {:object_store_unknown, reason}}
     end
   end
+
+  defp under?(key, prefix),
+    do:
+      String.starts_with?(key, prefix) and byte_size(key) > byte_size(prefix) and
+        Elzoo.ObjectStore.key?(key)
 
   defp cause(:EvAbort), do: :abort
   defp cause(:EvReap), do: :reap

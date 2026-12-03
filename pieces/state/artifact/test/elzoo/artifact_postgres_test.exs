@@ -133,6 +133,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     TestRepo.transaction(fn ->
       assert {:error, :caller_transaction} = Artifact.stage(art, c, aid, H.input("data"))
       assert {:error, :caller_transaction} = Artifact.head(art, c, aid)
+      assert {:error, :caller_transaction} = Artifact.delete_all(art, c, aid)
+    end)
+
+    # sweep_unrecorded/4 refuses before its list: with an object store that answers every
+    # request 500, a list that ran first would give object_store_unknown instead.
+    {port, _} = H.stub({:reply, H.response(500, [])})
+    stub = %{art | object_store: H.stub_config(port)}
+
+    TestRepo.transaction(fn ->
+      assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid)
+      assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid, page_size: 1)
     end)
   end
 

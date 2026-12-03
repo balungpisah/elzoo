@@ -136,7 +136,9 @@ defmodule Elzoo.ArtifactTest do
       Artifact.get(art, c, aid, version),
       Artifact.delete(art, c, aid, version),
       Artifact.abort(art, c, %{artifact_id: aid, version: version}),
-      Artifact.status(art, c, %{artifact_id: aid, version: version})
+      Artifact.status(art, c, %{artifact_id: aid, version: version}),
+      Artifact.delete_all(art, c, aid),
+      Artifact.sweep_unrecorded(art, c, aid)
     ]
 
     assert Enum.all?(results, &(&1 == {:error, :invalid})), inspect(results)
@@ -1245,6 +1247,9 @@ defmodule Elzoo.ArtifactTest do
     {m, pid} = fake_memory()
     R.never_committed_unsettled(m, pid)
   end
+
+  test "R9 sweep_unrecorded/4 fails closed before it deletes anything",
+    do: R.sweep_fails_closed(s3_memory())
 
   test "R7 sweep_unrecorded/4 removes objects with no record and keeps recorded ones",
     do: R.sweep(s3_memory())

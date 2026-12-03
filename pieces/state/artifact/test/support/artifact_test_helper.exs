@@ -1111,16 +1111,23 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     H.fake_fail_once(fake, :put, 500)
     assert {:ok, %{created_at_unix_ms: created}} = Artifact.stage(fx.art, c, aid, H.input("edge"))
     reads = make_ref()
+    deletes = fn -> Enum.count(H.fake_requests(fake), &match?({"delete", _}, &1)) end
+    before = deletes.()
 
     edge_clock = fn ->
       n = Process.get(reads, 0) + 1
       Process.put(reads, n)
+      # The pass's reading (the second) comes before any object delete of the call.
+      if n == 2, do: Process.put({reads, :deletes}, deletes.())
       # erase's reading and the pass's reading are before the TTL point; any later is after it.
       if n <= 2, do: created, else: created + 600_000
     end
 
     assert {:ok, %{unsettled: [1], complete: false}} =
              Artifact.delete_all(%{fx.art | clock: edge_clock}, c, aid)
+
+    assert Process.get({reads, :deletes}) == before
+    assert deletes.() > before
 
     # A version committed after an unknown PUT is settled: its object was verified present.
     aid = id("art")
@@ -1263,7 +1270,7 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
       else
         assert %{complete: false} = result, label
         # ELZ-491: v3, staged in this call and never committed, is unsettled as well.
-        assert 1 in result.unsettled, label
+        assert result.unsettled == [1, 3], label
       end
     end
   end
@@ -1333,11 +1340,27 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
              Artifact.delete_all(hooked(later(fx.art), hook), c, aid)
 
     refute Map.has_key?(result, :interrupted)
+    assert result.unsettled == []
     assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted}
     {:ok, recs} = Artifact.versions(fx.art, c, aid)
 
     for r <- recs,
         do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key))
+
+    # The same within staging_ttl_ms: v2, staged during the call and never committed, is
+    # unsettled (ELZ-491); v1 was committed and is settled.
+    aid = id("art")
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+
+    hook =
+      once("artifact_deleted", fn stream, expected, records ->
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, %{version: 2}} = Artifact.stage(fx.art, c, aid, H.input("two"))
+        {:reply, reply}
+      end)
+
+    assert {:ok, %{deleted: [1, 2], unsettled: [2], complete: false}} =
+             Artifact.delete_all(hooked(fx.art, hook), c, aid)
 
     # A writer that stages after every deletion append exhausts the retries: not complete.
     aid = id("art")
@@ -1585,7 +1608,29 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
 
     assert {:error, {:commit_failed, %{evidence: :absent}}} = Artifact.commit(fx.art, c, aid, 1)
     assert assert_recorded!(fx, c, aid, fake) == []
+
+    # A process that stops after its staging append committed and before its upload: the
+    # hook kills the staging process at its index append, which follows the committed record.
+    aid2 = id("art")
+    before = puts.()
+
+    kill = fn _stream, _expected, records ->
+      if Record.index_kind() in kinds(records), do: Process.exit(self(), :kill), else: :pass
+    end
+
+    {pid, ref} =
+      spawn_monitor(fn -> Artifact.stage(hooked(fx.art, kill), c, aid2, H.input("data")) end)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 10_000
+    assert puts.() == before
+
+    assert {:ok, %{record: %{state: :staging, upload: :uncertain}, object: :absent}} =
+             Artifact.status(fx.art, c, %{artifact_id: aid2, version: 1})
+
+    assert {:error, {:commit_failed, %{evidence: :absent}}} = Artifact.commit(fx.art, c, aid2, 1)
+    assert assert_recorded!(fx, c, aid2, fake) == []
     TestClock.advance(fx.clock, 120_000)
+    assert {:ok, %{reaped: [1]}} = Artifact.reap(fx.art, c, aid2)
     # The object is not there; an S3 store answers its DELETE with 204 and the object-store
     # binding classifies :absent only for reads, so the outcome is :deleted (README).
     assert {:ok, %{reaped: [1], object: %{1 => :deleted}}} = Artifact.reap(fx.art, c, aid)
@@ -1599,22 +1644,46 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     test = self()
     handler = {:elz491, make_ref()}
 
-    :telemetry.attach(
+    :telemetry.attach_many(
       handler,
-      [:elzoo, :artifact, :staged],
-      fn _, m, d, _ -> send(test, {:staged, m.version, d.upload}) end,
+      [[:elzoo, :artifact, :staged], [:elzoo, :artifact, :deleted]],
+      fn
+        [:elzoo, :artifact, :staged], m, d, _ ->
+          send(test, {:staged, m.version, d.upload})
+
+        [:elzoo, :artifact, :deleted], m, d, _ ->
+          send(test, {:deleted, m.version, d.cause, d.object})
+      end,
       nil
     )
 
     ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
 
-    # Refused: the record is aborted and nothing is left in the object store.
+    # Refused: the record is aborted (the deleted event, cause abort, reports the object
+    # delete), no staged event, and nothing is left in the object store.
     aid = id("art")
     H.fake_fail_once(fake, :put, 403)
     assert {:error, {:object_store_refused, _}} = Artifact.stage(fx.art, c, aid, H.input("data"))
     {:ok, [%{state: :deleted, version: 1}]} = Artifact.versions(fx.art, c, aid)
+    assert_received {:deleted, 1, :abort, :deleted}
+    refute_received {:staged, 1, _}
     assert H.fake_objects(fake) |> Map.keys() |> Enum.filter(&String.contains?(&1, aid)) == []
     assert assert_recorded!(fx, c, aid, fake) == []
+
+    # Refused, and the abort fails too: the refusal is still returned, the version stays
+    # staging, and reap removes it after staging_ttl_ms.
+    aid = id("art")
+    H.fake_fail_once(fake, :put, 403)
+    no_abort = once("artifact_deleted", fn _, _, _ -> {:reply, {:rejected, :invalid_revision}} end)
+
+    assert {:error, {:object_store_refused, _}} =
+             Artifact.stage(hooked(fx.art, no_abort), c, aid, H.input("data"))
+
+    {:ok, [%{state: :staging, version: 1}]} = Artifact.versions(fx.art, c, aid)
+    refute_received {:deleted, 1, _, _}
+    assert assert_recorded!(fx, c, aid, fake) == []
+    TestClock.advance(fx.clock, 120_000)
+    assert {:ok, %{reaped: [1]}} = Artifact.reap(fx.art, c, aid)
 
     # Acknowledged and unknown: both records say :uncertain; the event says what was observed.
     aid = id("art")
@@ -1802,5 +1871,77 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
 
     assert {:error, {:object_store_refused, _}} = Artifact.sweep_unrecorded(refusing, c, aid)
     assert {:error, :invalid} = Artifact.sweep_unrecorded(fx.art, c, aid, :bad)
+
+    # Only page_size and continuation: list/4's names (or any other key) are refused.
+    for opts <- [[cursor: "x"], [limit: 1], [page_size: 1, cursor: "x"]],
+        do: assert({:error, :invalid} = Artifact.sweep_unrecorded(fx.art, c, aid, opts))
+  end
+
+  @doc """
+  sweep_unrecorded/4 fails closed before it deletes anything (Memory Store): a retained or
+  unavailable stream fails before the list, a load that fails after the list deletes nothing,
+  a list answered unknown is the unknown error, and a page holding a key outside the caller's
+  own prefix (a store or proxy that ignored the prefix) deletes nothing.
+  """
+  def sweep_fails_closed(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("a")
+    prefix = "artifacts/#{c.tenant}/#{aid}/"
+    assert {:ok, _} = Artifact.put(fx.art, c, aid, H.input("one"))
+    orphan = prefix <> "v9/orphan"
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, orphan, "x")
+
+    # A stub that answers every list with 500: an error from it means the list ran.
+    {port500, _} = H.stub({:reply, H.response(500, [])})
+    unknown = %{fx.art | object_store: H.stub_config(port500)}
+
+    assert {:error, {:object_store_unknown, :server_error}} =
+             Artifact.sweep_unrecorded(unknown, c, aid)
+
+    # The Store is checked before the list: unavailable, then a retained prefix.
+    down = hooked(unknown, fn _, _, _ -> :pass end, fn _ -> raise "unavailable" end)
+    assert {:error, :store_unavailable} = Artifact.sweep_unrecorded(down, c, aid)
+    retained_aid = id("a")
+    assert {:ok, _} = Artifact.put(fx.art, c, retained_aid, H.input("one"))
+    H.checkpoint(fx.art.store, Record.stream(c.tenant, retained_aid))
+    H.retain!(fx.art.store, Record.stream(c.tenant, retained_aid), 1)
+
+    assert {:error, {:store_damaged, :incomplete_prefix}} =
+             Artifact.sweep_unrecorded(unknown, c, retained_aid)
+
+    # A load that fails after the list: nothing is deleted.
+    heads = make_ref()
+
+    second_fails = fn stream ->
+      if stream == Record.stream(c.tenant, aid) do
+        n = Process.get(heads, 0) + 1
+        Process.put(heads, n)
+        if n == 2, do: raise("unavailable after the list")
+      end
+    end
+
+    late_down = hooked(fx.art, fn _, _, _ -> :pass end, second_fails)
+    assert {:error, :store_unavailable} = Artifact.sweep_unrecorded(late_down, c, aid)
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, orphan)
+
+    # A page with a key of another tenant (the store ignored the prefix): nothing is deleted.
+    for foreign <- [
+          "artifacts/victim/secret/v1/deadbeef",
+          "artifacts/#{c.tenant}/#{aid}b/v1/k",
+          prefix
+        ] do
+      body =
+        ~s(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">) <>
+          ~s(<Name>stub-bucket</Name><IsTruncated>false</IsTruncated>) <>
+          ~s(<Contents><Key>#{orphan}</Key></Contents><Contents><Key>#{foreign}</Key></Contents></ListBucketResult>)
+
+      {port, _} = H.stub({:reply, H.response(200, [{"content-type", "application/xml"}], body)})
+      misdirected = %{fx.art | object_store: H.stub_config(port)}
+
+      assert {:error, {:object_store_unknown, :unexpected}} =
+               Artifact.sweep_unrecorded(misdirected, c, aid)
+    end
+
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, orphan)
   end
 end

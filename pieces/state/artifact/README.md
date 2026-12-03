@@ -64,8 +64,8 @@ caller = %{tenant: "acme", principal: "alice", scopes: ["read", "write"]}
 
 **Contract-arity note:** the issue lists operations as `stage/3`,
 `commit/3`, `abort/2`, `put/4`, `new_version/4`, `head/3`, `get/3`,
-`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`, and ELZ-487 adds
-`delete_all/2`. The consistent
+`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`, ELZ-487 adds
+`delete_all/2` and ELZ-491 adds `sweep_unrecorded/3`. The consistent
 reading used here counts the Piece handle plus subject arguments and treats
 `caller` as the uniform presented argument (every operation presents a
 caller): `stage(art, caller, artifact_id, input)`, `commit(art, caller,
@@ -76,7 +76,8 @@ opts \\ [])`, `get(art, caller, artifact_id, version)` (`:head` or an
 integer), `list(art, caller, limit, cursor)`, `versions(art, caller,
 artifact_id)`, `delete(art, caller, artifact_id, version)`, `reap(art,
 caller, artifact_id)`, `status(art, caller, %{artifact_id, version})`,
-`delete_all(art, caller, artifact_id)`.
+`delete_all(art, caller, artifact_id)`, `sweep_unrecorded(art, caller,
+artifact_id, opts \\ [])`.
 
 ## Records and layout
 
@@ -242,21 +243,32 @@ present object does not prove that nothing more can land. Nothing is
 recorded about it and the fold is unchanged. What a caller sees: a
 `delete_all` within that time reports `complete: false` with the version under
 `unsettled`, a repeat within it reports the same, and the first call past it
-completes; `state/recipe-store`'s `delete/3` returns `{:error,
-{:delete_incomplete, {:uploads_unsettled, versions}}}` in that time and
-`{:ok, :deleted}` from a call after it. Committed versions are never affected.
+completes; a `state/recipe-store` that finishes its `delete/3` through
+`delete_all` (ELZ-488) returns `{:error, {:delete_incomplete,
+{:uploads_unsettled, versions}}}` in that time and `{:ok, :deleted}` from a
+call after it. Committed versions are never affected.
 This is the stated time bound, not a regression.
 
 `sweep_unrecorded(art, caller, artifact_id, opts \\ [])` removes objects that
-earlier revisions uploaded before a record append that never landed: one
-bounded page of `Elzoo.ObjectStore.list/3` under
-`artifacts/<tenant>/<artifact_id>/` (`page_size`, `continuation`), then a fresh
-load of the stream, then a best-effort delete of each listed key that no record
-names: `{:ok, %{deleted: %{key => outcome}, kept, continuation}}`. The list
-comes before the load, so under this revision a key present at list time is
-named by the load. It needs the object-store binding to allow `list` (only this
-function does); a refused or unknown list is `{:object_store_refused, _}` or
-`{:object_store_unknown, _}`. Run it page by page for each artifact ID once
+earlier revisions uploaded before a record append that never landed. It takes
+only `page_size` and `continuation` (any other option is `{:error,
+:invalid}`) and the caller's tenant rule of `reap/3` (the caller's own tenant;
+recorded principals and scopes are not consulted). It first loads the stream as
+`reap` does, so a caller transaction, an unavailable Store and a damaged or
+retained stream fail before any object-store request; then one bounded page of
+`Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`; a page
+holding any key that is not a valid key under that prefix (a store, proxy or
+gateway that ignored the prefix) is `{:error, {:object_store_unknown,
+:unexpected}}` and nothing is deleted; then a fresh load of the stream, then a
+best-effort delete of each listed key that no record names (the keys of
+staging, committed and deleted versions are all kept; reap's cleanup owns a
+deleted version's key): `{:ok, %{deleted: %{key => outcome}, kept,
+continuation}}`. The list comes before the fresh load, so under this revision a
+key present at list time is named by that load; a load that fails after the
+list deletes nothing. An outcome other than `:deleted` or `:absent` leaves that
+key: once the store is healed, walk again from `continuation: nil`. It needs
+the object-store binding to allow `list` (only this function does); a refused or
+unknown list is `{:object_store_refused, _}` or `{:object_store_unknown, _}`. Run it page by page for each artifact ID once
 every copy runs this revision: a copy of an earlier revision still puts before
 recording, so a sweep while one runs can delete its object between its put and
 its record.
@@ -313,10 +325,12 @@ moved, so every delete its result relies on comes after that reading. A version
 that was never committed and whose record says `upload: :uncertain` is settled
 only when that reading is at or past `created_at_unix_ms + staging_ttl_ms`,
 both on this Piece's clock (`created_at_unix_ms` is read when `stage` starts,
-before the load, the hashing and the object PUT). The Need: `staging_ttl_ms`
-exceeds the longest time from that `created_at_unix_ms` reading to the last
-moment the object store can still install the upload: the load and hashing of
-`stage`, the object-store request deadline (`deadline_ms` in `object_opts` or
+before the load, the hashing, the staging record append, the tenant index
+write and the object PUT). The Need: `staging_ttl_ms` exceeds the longest time
+from that `created_at_unix_ms` reading to the last moment the object store can
+still install the upload: the load and hashing of `stage`, the Store's staging
+record append and best-effort index write (head and append) that come before
+the PUT, the object-store request deadline (`deadline_ms` in `object_opts` or
 the binding's default), and the time the store or a proxy may still apply a
 request it has accepted, which is the host's own estimate, not a bound the
 store states. This Piece uses no presigned uploads. If the Need does not hold,
@@ -366,23 +380,34 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   stage, stops after the last conflict, and moves versions in batches; the
   `erase_event/2` table; `put` also aborts after a size mismatch,
   `:staging_expired`, `:access_denied` and `:expired`, and tries an abort that
-  lost its CAS again; and R1–R7 (ELZ-491): a stage that loses its record
+  lost its CAS again; and R1–R9 (ELZ-491): a stage that loses its record
   append writes no byte (with other and with equal bytes), `put` through the
   same race records every key, a rejected or indeterminate staging append puts
-  no object and a landed record without an object is refused by `commit` and
-  reaped, refused, acknowledged and unknown puts after the record, a staged
+  no object, a landed record without an object (an indeterminate append that
+  landed, and a staging process killed after its append and before its put)
+  is refused by `commit` and reaped, refused, acknowledged and unknown puts
+  after the record (a refused put's abort, its deleted event and no staged
+  event; an abort that fails leaves the version staging for reap), a staged
   object never committed is reaped with its bytes, a base-revision staging
   record (`upload: :committed`) still commits, reads and deletes, and
-  `sweep_unrecorded/4` removes objects with no record, keeps recorded ones,
-  pages, leaves a longer ID and another tenant, keeps the object of a stage
-  that lands after its list, and is refused without a listing binding.
+  a never-committed version is unsettled until its `created_at_unix_ms +
+  staging_ttl_ms`, `sweep_unrecorded/4` removes objects with no record, keeps
+  recorded ones of every state, pages, leaves a longer ID and another tenant,
+  keeps the object of a stage that lands after its list, refuses other
+  options, and is refused without a listing binding, and it fails closed
+  before deleting anything: an unavailable or retained stream fails before the
+  list, a load failing after the list deletes nothing, an unknown list is the
+  unknown error, and a page with a key outside the caller's prefix deletes
+  nothing.
 - `test/elzoo/artifact_postgres_test.exs`: P1–P4 on the ready PostgreSQL
   Store (`ELZOO_TEST_DATABASE_URL`, fail closed) — durable lifecycle, CAS
   conflict mapping with unchanged staging after a deterministic competing
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
   retained as a separate positive control within P2. PE1–PE9 run the
-  ELZ-487 scenarios on this Store; PR1–PR7 the ELZ-491 ones.
+  ELZ-487 scenarios on this Store; PR1–PR8 the ELZ-491 ones; P4 also shows
+  `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
+  object-store request.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
@@ -406,6 +431,15 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   `:committed`, and a refused upload now leaves a `:deleted` version that uses a
   version number where it left no version. To move: read the upload outcome
   from the `staged` event or from `status/3`, not from the record's `upload`
-  field. Migration step: after every copy runs this revision, call
-  `sweep_unrecorded/4` page by page for each artifact ID (not while a copy of
-  an earlier revision still stages).
+  field. Also changed: `delete_all/3` within `staging_ttl_ms` of a stage that
+  this revision recorded and that was never committed returns `complete:
+  false` with that version under `unsettled`, even when its upload was
+  acknowledged or refused and aborted; and after a refused first stage of a
+  new artifact ID, `delete_all/3` finds that `:deleted` version instead of
+  `{:error, :not_found}`, and `new_version/4` stages version 2. To move: when
+  `unsettled` is not empty, call `delete_all/3` again after `staging_ttl_ms`;
+  treat a `:deleted` first version like any deleted version. Migration step:
+  after every copy runs this revision, call `sweep_unrecorded/4` page by page
+  for each artifact ID (not while a copy of an earlier revision still stages),
+  and walk again from `continuation: nil` if any `deleted` outcome was
+  `:refused` or `:unknown`.
