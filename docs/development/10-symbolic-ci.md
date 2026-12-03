@@ -8,7 +8,8 @@ roles and the lane variable. "Hosted CI" below has the job shapes, the flip reco
 ## Current five-part full check (ELZ-129)
 
 This section supersedes the job counts, part names and consumer counts in the historical ELZ-073 sections below;
-their measurements describe that earlier shape, not the current one. With ELZ-158 the workflow has nine jobs:
+their measurements describe that earlier shape, not the current one. With ELZ-158 the workflow had nine jobs; since
+ELZ-542 the aggregate is a matrix, so a full run has eight fixed jobs and K shard jobs (13 at K = 5):
 
 | Job | Part / work | Success marker |
 | --- | --- | --- |
@@ -41,9 +42,11 @@ Piece and spike skipped. Piece execution requires all five and spike skipped and
 requires all five and Piece skipped and spike successful. Docs-only or a qualified push skip requires
 all five, Piece and spike skipped. Only `check-hosted` emits the full marker, after checking every required result.
 
-The queue accepts complete legacy six/eight-job units and the nine-job unit, with matching per-shape steps and markers;
-mixed units are refused. Since ELZ-542 the aggregate part of the split unit is the matrix of shard jobs described in
-"Aggregate shards" below. The push-skip validator accepts the same full and docs-only evidence as before with
+Since ELZ-542 the queue and the push-skip validator accept two shapes, each complete, with matching per-shape steps and
+markers: the legacy six-job unit (one `check-root`, no `check-root-b`, no aggregate job), only for a head without
+`test/support/aggregate_shards.json`; and the split unit, whose aggregate part is the matrix of shard jobs described
+in "Aggregate shards" below. A split unit with the single `check-aggregate` job of before ELZ-542 is refused, and so
+are mixed units. The push-skip validator accepts the same full and docs-only evidence as before with
 a skipped `check-spike` treated as neutral. An executed `check-spike` is never push-skip evidence:
 every spike merge gets a full check on main.
 Exact tree/head/current-base/latest-attempt, hosted identity, green-parent/docs qualification, full-main, merge-window and
@@ -116,11 +119,21 @@ partition test step.
 skipped (GitHub lists it under the unexpanded name `check-aggregate (${{ matrix.shard }}/${{
 needs.check-plan.outputs.aggregate_count }})`). They compute `K` and every shard's digest themselves, with their own copy
 of the partition (the queue: `scripts/aggregate-shards.py` next to it, from `main`; the skip decision: `git show
-origin/main:scripts/aggregate-shards.py`) over the head's catalogue and constants. A run is no evidence unless its plan
-line gives that `K` and each shard job prints exactly one marker, its own, with that digest. So a pull request that
+<first parent>:scripts/aggregate-shards.py`, the push merge's first parent, which is `main` before the merge, so a
+merged pull request's own rule is never its judge; a first parent without that script means the full check) over the
+head's catalogue and constants. A run is no evidence unless its plan line gives that `K`, once, in every shape, and each
+shard job prints exactly one marker, its own, with that digest. A full run needs every shard job, run and successful; a
+docs-only, Piece or spike run needs the one unexpanded matrix job, skipped, and no expanded shard job. So a pull request that
 changes the partition rule is checked against `main`'s rule: the queue refuses it until `main` carries the new rule.
 
-**Measured** (the hosted run of ELZ-542's pull request; see the pull request body for each shard): MEASURED.
+**Measured** (hosted run 47084063185 of ELZ-542's pull request, head `11217272`, K = 5, 153 ready IDs). A full run
+has 13 jobs: `check-plan`, `check-root`, `check-root-b`, the five shard jobs, `check-consumers-db`, `check-consumers`,
+`check-hosted`, and `check-piece` and `check-spike`, skipped. The shard totals (the budget is 900 s): shard 1 (the
+heavy `assembly/checked-command` alone) 278 s plus 64 s for the whole-catalogue test, shard 2 661 s, shard 3 435 s,
+shard 4 418 s, shard 5 867 s; their jobs took 9.2, 15.2, 11.2, 11.4 and 18.3 minutes. No shard printed the budget
+warning. The run's wall time was 38.6 minutes, set by `check-root` (36.9 minutes); the aggregate is off the critical
+path. Main's push wall time before ELZ-542, with the single aggregate job: 39.9, 40.0 and 46.1 minutes (push runs
+47070430883, 47075352586 and 47076609586).
 
 ## Spike-only pull requests (ELZ-158)
 
@@ -1112,7 +1125,7 @@ The revert is the rare path: the hosted lane carried every merge from 2026-11-09
 
 **Required checks.** `check-hosted` and `gleam-hosted` are not required checks at present (see "Branch protection
 change"). When they are set again, a skipped job counts as passing, and a pull request from a fork skips them. The merge queue is the gate: it needs a run on the exact
-head with the five jobs and the identity rules above, and no fork pull request is queued.
+head with the complete job unit and the identity rules above, and no fork pull request is queued.
 
 **Time limit.** The work jobs have `timeout-minutes: 120`, the plan job 20, the spike job 30 and the aggregating job 10. A cold-cache run on a comparable 4 to 5 vCPU machine took
 72 minutes (see "History"), and the first run on `main` starts with an empty `elzoo-hosted-v1` cache.

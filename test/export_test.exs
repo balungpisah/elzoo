@@ -190,6 +190,7 @@ defmodule Elzoo.ExportTest do
   ELZ-542: the budget warning of a shard. Over half of its limit, it prints the warning line with the shard's IDs,
   its slowest modules and the two cures, the same line as a GitHub workflow command (a job annotation), and appends
   the line to `$GITHUB_STEP_SUMMARY` when that is set. It never fails the test: the test's limit is the hard bound.
+  A summary file that cannot be written costs only the summary line; the log lines and the annotation stay.
   """
   def shard_budget!(shard, count, ids, seconds, summary, budget_ms \\ @aggregate_shard_budget_ms) do
     budget = budget_ms / 1000
@@ -211,8 +212,14 @@ defmodule Elzoo.ExportTest do
       IO.puts("::warning title=Aggregate shard over budget::#{line}")
 
       case System.get_env("GITHUB_STEP_SUMMARY") do
-        path when is_binary(path) and path != "" -> File.write!(path, line <> "\n", [:append])
-        _ -> :ok
+        path when is_binary(path) and path != "" ->
+          case File.write(path, line <> "\n", [:append]) do
+            :ok -> :ok
+            {:error, reason} -> IO.puts("The run summary was not written: #{inspect(reason)}")
+          end
+
+        _ ->
+          :ok
       end
     end
 
@@ -249,13 +256,129 @@ defmodule Elzoo.ExportTest do
 
       assert under == ""
       assert File.read!(summary) == line <> "\n"
+
+      # A summary target that cannot be written (here a directory) keeps the warning advisory.
+      File.rm!(summary)
+      File.mkdir!(summary)
+
+      unwritable =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a"], 901.5, "")
+        end)
+
+      assert unwritable =~ ~r/^#{Regex.escape(line)}$/m
+      assert unwritable =~ ~r/^::warning title=Aggregate shard over budget::#{Regex.escape(line)}$/m
+      assert unwritable =~ "The run summary was not written: :eisdir"
     after
-      File.rm(summary)
+      File.rm_rf(summary)
 
       if previous,
         do: System.put_env("GITHUB_STEP_SUMMARY", previous),
         else: System.delete_env("GITHUB_STEP_SUMMARY")
     end
+  end
+
+  # ELZ-542: a synthetic catalogue for the harness's test selection: owners `fixture/owner-a` (a module and a test
+  # that records its run) and `fixture/owner-b` (a test that records its run), and `fixture/poisoned`, a dependency of
+  # owner A whose copied test raises when it is loaded. The root lives under the destination, with the root files that
+  # an export reads and a synthetic guide; each fixture Piece starts from a copy of `integration/json`'s directory
+  # without its sources.
+  defp selection_registry!(ctx) do
+    root = Path.join(ctx.destination, "source")
+
+    for file <- ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json) do
+      File.mkdir_p!(Path.dirname(Path.join(root, file)))
+      File.cp!(file, Path.join(root, file))
+    end
+
+    guide = Path.join(root, "docs/consuming.md")
+    File.mkdir_p!(Path.dirname(guide))
+    File.write!(guide, "# Synthetic consumer guide\n")
+    template = ctx.registry.entries["integration/json"]
+
+    pieces = [
+      {"fixture/poisoned", [],
+       [{"test/elz542_poisoned_test.exs", "raise \"a copied dependency test was loaded\"\n"}]},
+      {"fixture/owner-a", ["fixture/poisoned"],
+       [
+         {"lib/elzoo/elz542_owner_a.ex",
+          "defmodule Elzoo.Elz542OwnerA do\n  def ok, do: :ok\nend\n"},
+         {"test/elz542_owner_a_test.exs", ran_test("Elz542OwnerATest", "elz542_owner_a_ran")}
+       ]},
+      {"fixture/owner-b", [],
+       [{"test/elz542_owner_b_test.exs", ran_test("Elz542OwnerBTest", "elz542_owner_b_ran")}]}
+    ]
+
+    entries =
+      for {id, dependencies, files} <- pieces do
+        directory = "pieces/" <> id
+        File.mkdir_p!(Path.dirname(Path.join(root, directory)))
+        File.cp_r!(template["directory"], Path.join(root, directory))
+        for role <- ~w(lib cure test examples), do: File.rm_rf!(Path.join([root, directory, role]))
+
+        for {file, source} <- files do
+          File.mkdir_p!(Path.dirname(Path.join([root, directory, file])))
+          File.write!(Path.join([root, directory, file]), source)
+        end
+
+        tests = for {file, _} <- files, String.starts_with?(file, "test/"), do: file
+
+        piece =
+          template
+          |> Map.drop(~w(directory summary disposition phase manifest))
+          |> Map.merge(%{
+            "id" => id,
+            "dependencies" => dependencies,
+            "providers" => [],
+            "files" => Enum.map(files, &elem(&1, 0)),
+            "contract" => "Synthetic test-selection fixture.",
+            "grounding" =>
+              for(
+                f <- tests,
+                do: %{"kind" => "test", "file" => f, "claim" => "Selection sentinel."}
+              )
+          })
+
+        File.write!(Path.join([root, directory, "piece.json"]), Jason.encode!(piece))
+        %{"id" => id, "status" => "ready", "manifest" => directory <> "/piece.json"}
+      end
+
+    File.write!(
+      Path.join(root, "registry/catalogue.json"),
+      Jason.encode!(%{"schema_version" => 1, "entries" => entries})
+    )
+
+    Elzoo.Registry.load!(root)
+  end
+
+  defp ran_test(module, sentinel) do
+    """
+    defmodule #{module} do
+      use ExUnit.Case
+      test "records its run", do: File.write!(#{inspect(sentinel)}, "")
+    end
+    """
+  end
+
+  # ELZ-542: a shard's inner run loads the test files of each listed owner and no other copied test file.
+  test "a shard loads the tests of each of its owners and no copied dependency test (ELZ-542)",
+       ctx do
+    registry = selection_registry!(ctx)
+    owners = ["fixture/owner-a", "fixture/owner-b"]
+    assert_cure_consumer(%{ctx | registry: registry}, owners, only_tests_of: owners)
+    assert File.regular?(Path.join(ctx.destination, "test/elz542_poisoned_test.exs"))
+    assert File.regular?(Path.join(ctx.destination, "elz542_owner_a_ran"))
+    assert File.regular?(Path.join(ctx.destination, "elz542_owner_b_ran"))
+  end
+
+  # ELZ-542: the whole-catalogue consumer compiles every copy and loads no copied test file.
+  test "the compile-only consumer loads no copied test (ELZ-542)", ctx do
+    registry = selection_registry!(ctx)
+    owners = ["fixture/owner-a", "fixture/owner-b"]
+    assert_cure_consumer(%{ctx | registry: registry}, owners, compile_only: true)
+    assert File.regular?(Path.join(ctx.destination, "test/elz542_poisoned_test.exs"))
+    refute File.exists?(Path.join(ctx.destination, "elz542_owner_a_ran"))
+    refute File.exists?(Path.join(ctx.destination, "elz542_owner_b_ran"))
   end
 
   # ELZ-542: what only one consumer of every ready Piece shows: the copies of every ready Piece compile together

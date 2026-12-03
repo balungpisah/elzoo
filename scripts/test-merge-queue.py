@@ -72,9 +72,12 @@ class Fake:
             self.NAMES = ("check-plan", "check-root", "check-root-b", "check-consumers-db", "check-consumers",
                           "check-hosted") + SHARD_NAMES
             self.ALL = self.NAMES + ("check-piece", "check-spike", queue.AGGREGATE_SKIPPED_NAME)
-        self.shard_files = {queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE),
-                            queue.SHARDS.CONSTANTS: json.dumps(SHARD_CONSTANTS)}
+        # A legacy head (before ELZ-542) carries no shard constants; a split head does.
+        self.shard_files = ({queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE),
+                             queue.SHARDS.CONSTANTS: json.dumps(SHARD_CONSTANTS)} if split
+                            else {queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE)})
         self.shard_count_line = 3      # the K of the plan line
+        self.expanded_when_skipped = False  # a skipped shape that lists the expanded shard jobs, all skipped
         self.calls = []
         self.now = 0
         self.messages = []
@@ -283,9 +286,9 @@ class Fake:
                 continue
             # ELZ-542: GitHub expands the aggregate matrix only when the work jobs run; otherwise it lists the one
             # unexpanded job, skipped.
-            if name in SHARD_NAMES and docs:
+            if name in SHARD_NAMES and docs and not self.expanded_when_skipped:
                 continue
-            if name == queue.AGGREGATE_SKIPPED_NAME and not docs:
+            if name == queue.AGGREGATE_SKIPPED_NAME and (not docs or self.expanded_when_skipped):
                 continue
             skipped = ((docs and name in self.PART_MARKERS) or name == queue.AGGREGATE_SKIPPED_NAME
                        or (name == "check-piece" and not piece)
@@ -318,19 +321,20 @@ class Fake:
         if self.log is not None:
             return self.log
         stamp = "2026-11-07T13:00:00.0000000Z "
+        # ELZ-542: the plan job of a split run prints the count of aggregate shards in every shape.
+        count = stamp + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""
         if base == 600:
             return {"check-plan": step_script_log("Plan the work jobs") + stamp + "ELZOO PLAN: run=false skip=false docs_only=false\n"
-                    + stamp + "ELZOO SPIKE PLAN: spike=true spike_only=true\n",
+                    + stamp + "ELZOO SPIKE PLAN: spike=true spike_only=true\n" + count,
                     "check-spike": step_script_log("Record the spike check") + stamp + queue.SPIKE_MARKER + "\n",
                     "check-hosted": step_script_log("Require every job")}.get(name, "")
         if base == 500:   # a small gate run
-            return {"check-plan": self.piece_plan_log, "check-piece": self.piece_log}.get(name, "")
+            return {"check-plan": self.piece_plan_log + count, "check-piece": self.piece_log}.get(name, "")
         if base == 400:   # a docs-only run
-            return (self.docs_log + stamp + "ELZOO PLAN: run=false skip=false docs_only=true\n"
+            return (self.docs_log + stamp + "ELZOO PLAN: run=false skip=false docs_only=true\n" + count
                     if name == "check-plan" else "")
         if name == "check-plan":
-            return (stamp + "ELZOO PLAN: run=true skip=false docs_only=false\n"
-                    + (stamp + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""))
+            return stamp + "ELZOO PLAN: run=true skip=false docs_only=false\n" + count
         if name == "check-hosted":
             return stamp + "ELZOO CHECK PASSED\n"
         return stamp + self.PART_MARKERS[name] + "\n"
@@ -369,6 +373,8 @@ class Fake:
             out = "".join(path + "\x00" for path in self.diff_paths)
         elif argv[:2] == ["git", "fetch"]:
             pass
+        elif argv[:2] == ["git", "ls-tree"]:
+            out = argv[-1] if argv[-1] in self.shard_files and argv[3] == self.pr["headRefOid"] else ""
         elif argv[:2] == ["git", "show"]:
             head, path = argv[2].split(":", 1)
             if head != self.pr["headRefOid"] or path not in self.shard_files:
@@ -2653,7 +2659,11 @@ class DocsOnlyFastPath(unittest.TestCase):
         self.q.process(79)
         joined = [" ".join(call) for call in self.fake.calls]
         self.assertFalse([c for c in joined if "ci-change-class" in c])
-        self.assertFalse([c for c in joined if c.startswith(("git show", "git cat-file", "git ls-tree", "git checkout"))])
+        # ELZ-542: the queue reads two data files of the head (the catalogue and the shard constants) to count the
+        # shards and to bind the legacy shape; it never reads a script of the head, and never checks one out.
+        reads = [c for c in joined if c.startswith(("git show", "git cat-file", "git ls-tree", "git checkout"))]
+        self.assertFalse([c for c in reads if "scripts/" in c or c.startswith(("git checkout", "git cat-file"))])
+        self.assertTrue(all(c.endswith(("registry/catalogue.json", "test/support/aggregate_shards.json")) for c in reads))
 
     def test_the_queue_loads_the_classifier_next_to_itself(self):
         self.assertIsNotNone(queue.CLASSIFIER)
@@ -2905,6 +2915,64 @@ class AggregateShards(unittest.TestCase):
         self.assertIn(warning, self.fake.messages)
         self.assertLess(self.fake.messages.index(warning),
                         max(i for i, m in enumerate(self.fake.messages) if m.startswith("ELZOO MERGE EVIDENCE")))
+
+    def test_a_full_run_with_the_unexpanded_skipped_aggregate_is_refused(self):
+        # The fixed work jobs ran and passed, but the aggregate matrix was not expanded: no shard ran.
+        self.fake.drop_jobs = set(SHARD_NAMES)
+        self.fake.other_job_changes = {"name": queue.AGGREGATE_SKIPPED_NAME, "conclusion": "skipped", "steps": []}
+        self.refuses("A full run needs every aggregate shard job, run")
+
+    def test_a_skipped_shape_with_expanded_shard_jobs_is_refused(self):
+        for mode in ("docs", "piece"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.fake.expanded_when_skipped = True
+                with self.assertRaisesRegex(queue.QueueError, "needs the one unexpanded aggregate matrix job"):
+                    self.q.evidence(700, self.fake.pr, 10)
+
+    def test_the_plan_count_is_one_well_formed_k_in_every_shape(self):
+        stamp = "2026-11-07T13:00:00.0000000Z "
+        # A second, contradictory count beside the right one.
+        self.fake.logs_by_job = {"check-plan": self.fake.job_log(self.fake.job_id(201, "check-plan"))
+                                 + stamp + "ELZOO AGGREGATE PLAN: shards=4\n"}
+        self.refuses("count of aggregate shards \\(3\\) exactly once")
+        # A wrong count in the docs-only and small-gate shapes.
+        for mode in ("docs", "piece"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.fake.shard_count_line = 2
+                with self.assertRaisesRegex(queue.QueueError, "count of aggregate shards"):
+                    self.q.evidence(700, self.fake.pr, 10)
+
+    def test_the_retired_aggregate_marker_is_refused_in_a_shard_job(self):
+        self.fake.logs_by_job = {SHARD_NAMES[1]: shard_marker(2) + "\nELZOO AGGREGATE CONSUMER PASSED\n"}
+        self.refuses("marker")
+
+    def test_a_legacy_unit_is_no_evidence_for_a_head_with_shard_constants(self):
+        fake = Fake()                      # the legacy six-job unit
+        fake.shard_files[queue.SHARDS.CONSTANTS] = json.dumps(SHARD_CONSTANTS)
+        q = fake.make_queue()
+        with self.assertRaisesRegex(queue.QueueError, "only the sharded unit is evidence"):
+            q.process(79)
+        self.assertFalse(fake.merged)
+        # Without the constants (a head before ELZ-542) the legacy unit stays evidence.
+        fake = Fake()
+        fake.make_queue().process(79)
+        self.assertTrue(fake.merged)
 
     def test_skipped_shapes_list_the_unexpanded_matrix_job_once(self):
         for mode in ("docs", "piece"):

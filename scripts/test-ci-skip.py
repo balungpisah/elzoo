@@ -105,17 +105,33 @@ def shard_marker(i, ids=None):
     return f"ELZOO AGGREGATE SHARD PASSED {i}/3 ids={hashlib.sha256(chr(10).join(ids or SHARDS[i - 1]).encode()).hexdigest()}"
 
 
-def git_with_shards(repo, files=None):
-    """Real Git in the scenario's repository, except the reads of main's partition script and the head's shard files."""
+RULE = (ROOT / "scripts/aggregate-shards.py").read_text().strip()
+
+
+def git_with_shards(repo, files=None, first_rule=RULE, main_rule=RULE, listed=None):
+    """Real Git in the scenario's repository, except the reads of the partition script and the head's shard files.
+
+    `first_rule` is the script in the merge's first parent (None: it has none), `main_rule` the one at `origin/main`
+    (which the decision must not read), and `listed` the answer of `git ls-tree` for the second parent's constants
+    (None: real Git, where the scenario's repository has none)."""
     files = SHARD_FILES if files is None else files
+    try:
+        first = sh(repo, "rev-parse", "HEAD^1")
+    except subprocess.CalledProcessError:
+        first = None                       # a root commit: the decision refuses it before any read of the rule
 
     def run(*argv):
         if argv[:1] == ("show",):
             ref, path = argv[1].split(":", 1)
-            if ref == "origin/main" and path == "scripts/aggregate-shards.py":
-                return (ROOT / "scripts/aggregate-shards.py").read_text().strip()
+            if path == "scripts/aggregate-shards.py":
+                rule = first_rule if ref == first else main_rule if ref == "origin/main" else None
+                if rule is None:
+                    raise skip.Full(f"git show {argv[1]} failed")
+                return rule
             if path in files:
                 return files[path]
+        if argv[:1] == ("ls-tree",) and listed is not None:
+            return listed
         return sh(repo, *argv)
     return run
 
@@ -141,6 +157,7 @@ class FakeApi:
                           "check-hosted") + SHARD_NAMES
             self.ALL = self.NAMES + ("check-piece", skip.AGGREGATE_SKIPPED_NAME)
         self.shard_count_line = 3
+        self.expanded_when_skipped = False  # a skipped shape that lists the expanded shard jobs, all skipped
         if spike:
             self.ALL += ("check-spike",)
         self.second = second
@@ -189,11 +206,13 @@ class FakeApi:
             if name in self.drop_jobs:
                 continue
             # ELZ-542: the matrix is expanded only when the work jobs run; otherwise one unexpanded job is skipped.
-            if name in SHARD_NAMES and (self.docs or self.piece):
+            skipped_shape = self.docs or self.piece
+            if name in SHARD_NAMES and skipped_shape and not self.expanded_when_skipped:
                 continue
-            if name == skip.AGGREGATE_SKIPPED_NAME and not (self.docs or self.piece):
+            if name == skip.AGGREGATE_SKIPPED_NAME and (not skipped_shape or self.expanded_when_skipped):
                 continue
-            skipped = (((self.docs or self.piece) and name in self.WORK) or (name == "check-piece" and not self.piece)
+            skipped = (((self.docs or self.piece) and name in self.WORK) or (skipped_shape and name in SHARD_NAMES)
+                       or (name == "check-piece" and not self.piece)
                        or name in ("check-spike", skip.AGGREGATE_SKIPPED_NAME))
             steps = ([] if skipped else
                      [gate] + (plan if name == "check-plan" else
@@ -248,6 +267,9 @@ class FakeApi:
         out.update(self.reread)
         return out
 
+    def text_of(self, name):
+        return self.text(f"actions/jobs/{901 + self.ALL.index(name)}/logs")
+
     def text(self, path):
         self.calls.append(path)
         if self.fail and self.fail in path:
@@ -261,13 +283,14 @@ class FakeApi:
         if name == "check-piece":
             return self.STAMP + "ELZOO PIECE CHECK PASSED (small gate)\n" if self.piece else ""
         if name == "check-plan":
+            count = self.STAMP + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""
             if self.piece:
                 return (self.STAMP + "ELZOO PLAN: run=false skip=false docs_only=false\n" + self.STAMP +
-                        "ELZOO PIECE PLAN: piece=true piece_only=true\n")
+                        "ELZOO PIECE PLAN: piece=true piece_only=true\n" + count)
             if self.docs:
-                return self.STAMP + "ELZOO DOCS-ONLY CHECK PASSED\n" + self.STAMP + "ELZOO PLAN: run=false skip=false docs_only=true\n"
-            return (self.STAMP + "ELZOO PLAN: run=true skip=false docs_only=false\n"
-                    + (self.STAMP + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""))
+                return (self.STAMP + "ELZOO DOCS-ONLY CHECK PASSED\n" + self.STAMP
+                        + "ELZOO PLAN: run=false skip=false docs_only=true\n" + count)
+            return self.STAMP + "ELZOO PLAN: run=true skip=false docs_only=false\n" + count
         if name == "check-hosted":
             return "" if self.docs else self.STAMP + "ELZOO CHECK PASSED\n"
         return "" if self.docs else self.STAMP + self.WORK[name] + "\n"
@@ -808,16 +831,75 @@ class DecisionTest(unittest.TestCase):
 class AggregateShardDecision(unittest.TestCase):
     """ELZ-542: the skip decision counts the shard jobs and checks each shard's digest with main's own partition."""
 
-    def setUp(self):
-        repo, head, self.second = make_repo(tempfile.mkdtemp(prefix="elzoo-skip-shards-"), "merge")
+    def setUp(self, scenario="merge"):
+        repo, head, self.second = make_repo(tempfile.mkdtemp(prefix="elzoo-skip-shards-"), scenario)
         self.addCleanup(shutil.rmtree, repo, True)
         self.repo = repo
         self.env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": head,
                     "GITHUB_REPOSITORY": "balungpisah/elzoo", "GITHUB_TOKEN": "token"}
         self.api = FakeApi(self.second, split=True)
 
-    def decide(self, files=None):
-        return skip.decide(self.env, git_with_shards(self.repo, files), self.api)
+    def decide(self, files=None, **rules):
+        return skip.decide(self.env, git_with_shards(self.repo, files, **rules), self.api)
+
+    def docs_shape(self):
+        self.setUp("docs")
+        self.api.docs = True
+        self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+
+    def test_the_rule_is_the_first_parents_never_origin_main(self):
+        # The first parent has no partition script (the merge that introduces it): the full check, although
+        # origin/main (which holds the merged pull request) has one.
+        with self.assertRaisesRegex(skip.Full, "aggregate-shards.py"):
+            self.decide(first_rule=None)
+        # The first parent's rule disagrees with the second parent's (an ID moved, K kept): its partition decides.
+        self.setUp()
+        moved = RULE.replace("[sorted(rest[j::n]) for j in range(n)]", "[sorted(rest[j::n]) for j in reversed(range(n))]")
+        self.assertNotEqual(moved, RULE)
+        with self.assertRaisesRegex(skip.Full, "aggregate shard 2 differs from main's partition"):
+            self.decide(first_rule=moved)
+        # origin/main's rule is never read: a broken copy there changes nothing.
+        self.setUp()
+        self.assertTrue(self.decide(main_rule="raise SystemExit(1)")[0])
+
+    def test_a_full_run_with_the_unexpanded_skipped_aggregate_runs_the_full_check(self):
+        self.api.drop_jobs = set(SHARD_NAMES)
+        self.api.ALL = self.api.ALL[:-1]
+        self.api.extra_jobs = [dict(copy.deepcopy(self.api.job), id=999, name=skip.AGGREGATE_SKIPPED_NAME,
+                                    conclusion="skipped", steps=[])]
+        with self.assertRaisesRegex(skip.Full, "a full run needs every aggregate shard job"):
+            self.decide()
+
+    def test_a_docs_shape_with_expanded_shard_jobs_runs_the_full_check(self):
+        self.docs_shape()
+        self.assertTrue(self.decide()[0])
+        self.docs_shape()
+        self.api.expanded_when_skipped = True
+        with self.assertRaisesRegex(skip.Full, "the one unexpanded, skipped job"):
+            self.decide()
+
+    def test_the_plan_count_is_one_k_in_every_shape(self):
+        self.api.logs_by_job = {"check-plan": self.api.text_of("check-plan") + FakeApi.STAMP + "ELZOO AGGREGATE PLAN: shards=4\n"}
+        with self.assertRaisesRegex(skip.Full, "exactly once"):
+            self.decide()
+        self.docs_shape()
+        self.api.shard_count_line = 2
+        with self.assertRaisesRegex(skip.Full, "count of aggregate shards"):
+            self.decide()
+
+    def test_the_retired_aggregate_marker_runs_the_full_check(self):
+        self.api.logs_by_job = {SHARD_NAMES[1]: FakeApi.STAMP + shard_marker(2) + "\n"
+                                + FakeApi.STAMP + "ELZOO AGGREGATE CONSUMER PASSED\n"}
+        with self.assertRaisesRegex(skip.Full, "unexpected part marker"):
+            self.decide()
+
+    def test_a_legacy_unit_is_no_evidence_for_a_second_parent_with_shard_constants(self):
+        self.api = FakeApi(self.second)
+        with self.assertRaisesRegex(skip.Full, "only the sharded unit is evidence"):
+            self.decide(listed="test/support/aggregate_shards.json")
+        self.setUp()
+        self.api = FakeApi(self.second)
+        self.assertTrue(self.decide()[0])
 
     def test_the_complete_unit_skips_and_names_every_shard_job(self):
         verdict, _reason, details = self.decide()
@@ -870,8 +952,7 @@ class AggregateShardDecision(unittest.TestCase):
             skip.decide(self.env, lambda *argv: sh(self.repo, *argv), self.api)
 
     def test_an_unexpanded_matrix_job_that_ran_is_no_docs_evidence(self):
-        self.api.docs = True
-        self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+        self.docs_shape()
         self.api.jobs_changes = {skip.AGGREGATE_SKIPPED_NAME: {"conclusion": "success"}}
         with self.assertRaises(skip.Full):
             self.decide()

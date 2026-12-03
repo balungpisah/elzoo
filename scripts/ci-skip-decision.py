@@ -61,14 +61,19 @@ SPLIT_WORK_PARTS = (("check-root", "ELZOO ROOT A SUITE PASSED"), ("check-root-b"
                     ("check-consumers-db", "ELZOO CONSUMERS DB PASSED"),
                     ("check-consumers", "ELZOO CONSUMERS PASSED"))
 # ELZ-542: the same shard rules as scripts/merge-queue.py. The shard jobs are `check-aggregate (I/K)`, each with one
-# marker `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>`; K and every digest come from main's own copy of
-# scripts/aggregate-shards.py (`git show origin/main:scripts/aggregate-shards.py`) over the second parent's catalogue
-# and constants. When the work jobs are skipped, GitHub lists the matrix job once, unexpanded and skipped.
+# marker `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>`; K and every digest come from the copy of
+# scripts/aggregate-shards.py in the push merge's first parent (`git show <first parent>:scripts/aggregate-shards.py`:
+# main before the merge, immutable; `origin/main` can already hold the merged pull request's own rule) over the second
+# parent's catalogue and constants. A first parent without that script means the full check. When the work jobs are
+# skipped, GitHub lists the matrix job once, unexpanded and skipped.
 AGGREGATE_JOB = "check-aggregate"
 AGGREGATE_SHARD_NAME = re.compile(r"check-aggregate \(([1-9][0-9]*)/([1-9][0-9]*)\)")
 AGGREGATE_SKIPPED_NAME = "check-aggregate (${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }})"
 AGGREGATE_SHARD_MARKER = "ELZOO AGGREGATE SHARD PASSED"
 AGGREGATE_PLAN_LINE = "ELZOO AGGREGATE PLAN: shards="
+AGGREGATE_CONSTANTS = "test/support/aggregate_shards.json"
+# The marker of the single aggregate job before ELZ-542: refused in every job, like the other part markers.
+RETIRED_PART_MARKERS = {"ELZOO AGGREGATE CONSUMER PASSED"}
 # The five jobs that are the evidence of an accepted run.
 EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _marker in WORK_PARTS) + (HOSTED_JOB,)
 # Small gate: the sixth job of the unit. It must be skipped in every run that this script accepts.
@@ -77,7 +82,8 @@ SPIKE_JOB = "check-spike"
 BACKEND_JOBS = EVIDENCE_JOBS + (PIECE_JOB,)
 SPLIT_EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _marker in SPLIT_WORK_PARTS) + (HOSTED_JOB,)
 SPLIT_BACKEND_JOBS = SPLIT_EVIDENCE_JOBS + (PIECE_JOB,)
-PART_MARKERS = {marker for _job, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER}
+PART_MARKERS = ({marker for _job, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER}
+                | RETIRED_PART_MARKERS)
 
 
 def marker_pattern(marker):
@@ -85,20 +91,21 @@ def marker_pattern(marker):
     return re.escape(marker) + (r" .*" if marker == AGGREGATE_SHARD_MARKER else "")
 
 
-def load_main_shards(run_git):
-    """ELZ-542: main's own copy of the aggregate partition, as a module. Raises Full when it cannot be loaded."""
-    source = run_git("show", "origin/main:scripts/aggregate-shards.py")
+def load_main_shards(run_git, first):
+    """ELZ-542: the first parent's copy of the aggregate partition, as a module. Raises Full when the first parent has
+    none (as at the merge that introduces it) or it cannot be loaded."""
+    source = run_git("show", f"{first}:scripts/aggregate-shards.py")
     module = type(sys)("aggregate_shards_main")
     try:
-        exec(compile(source, "origin/main:scripts/aggregate-shards.py", "exec"), module.__dict__)  # noqa: S102
+        exec(compile(source, f"{first}:scripts/aggregate-shards.py", "exec"), module.__dict__)  # noqa: S102
     except Exception as error:  # noqa: BLE001
         raise Full(f"main's scripts/aggregate-shards.py cannot be loaded: {error}") from error
     return module
 
 
-def expected_shards(run_git, second):
-    """ELZ-542: the shards of the second parent, by main's own partition. Raises Full on any refusal."""
-    shards_module = load_main_shards(run_git)
+def expected_shards(run_git, first, second):
+    """ELZ-542: the shards of the second parent, by the first parent's partition. Raises Full on any refusal."""
+    shards_module = load_main_shards(run_git, first)
     try:
         shards = shards_module.shards_from_bytes(run_git("show", f"{second}:{shards_module.CATALOGUE}"),
                                                  run_git("show", f"{second}:{shards_module.CONSTANTS}"))
@@ -355,12 +362,19 @@ def decide(env, run_git=git, api=None):
          "the jobs are not the six backend jobs (five and check-piece), or the split unit with its aggregate shard "
          "jobs, once each")
     need(len(set(names)) == len(names), "a job name appears twice")
+    if not split:
+        # A head with the shard constants is evidence only in the sharded unit, never in the legacy one.
+        need(run_git("ls-tree", "--name-only", second, "--", AGGREGATE_CONSTANTS) != AGGREGATE_CONSTANTS,
+             f"the second parent carries {AGGREGATE_CONSTANTS}: only the sharded unit is evidence for it")
     work_parts = SPLIT_WORK_PARTS if split else WORK_PARTS
     by_name = {job["name"]: job for job in jobs}
     shards = []
-    if split and shard_names != [AGGREGATE_SKIPPED_NAME]:
-        expected, digest = expected_shards(run_git, second)
+    unexpanded = shard_names == [AGGREGATE_SKIPPED_NAME]
+    count = 0
+    if split:
+        expected, digest = expected_shards(run_git, parents[1], second)
         count = len(expected)
+    if split and not unexpanded:
         parsed = [AGGREGATE_SHARD_NAME.fullmatch(n) for n in shard_names]
         pairs = sorted((int(m.group(1)), int(m.group(2))) for m in parsed if m)
         need(all(parsed) and pairs == [(i, count) for i in range(1, count + 1)],
@@ -394,6 +408,10 @@ def decide(env, run_git=git, api=None):
     ran = [job for job in work if job.get("conclusion") != "skipped"]
     mode = "full" if len(ran) == len(work) else "docs-only"
     need(mode == "full" or not ran, "the work jobs are partly skipped: not a full run")
+    if split:
+        # A full run needs every shard job, run; a skipped shape needs the single unexpanded matrix job, skipped.
+        need(bool(shards) != unexpanded and (mode == "full") == bool(shards),
+             "a full run needs every aggregate shard job, run; a docs-only run needs the one unexpanded, skipped job")
     logs = {}
 
     def log(job):
@@ -407,6 +425,9 @@ def decide(env, run_git=git, api=None):
     def has_line(job, text):
         return re.search(LOG_STAMP + text + r"\s*$", log(job)) is not None
 
+    if split:
+        counts = re.findall(LOG_STAMP + re.escape(AGGREGATE_PLAN_LINE) + r"(.*?)\s*$", log(plan))
+        need(counts == [str(count)], f"the plan line does not give main's count of aggregate shards ({count}) exactly once")
     classify, docs_step = step(plan, "Classify the change"), step(plan, "Docs-only check")
     need(len(classify) == 1 and classify[0].get("conclusion") == "success", "the classification step is not green")
     need(len(step(aggregate, "Require every job")) == 1 and step(aggregate, "Require every job")[0].get("conclusion") == "success",
@@ -424,8 +445,6 @@ def decide(env, run_git=git, api=None):
             need(not any(has_line(by_name[name], marker_pattern(other)) for other in PART_MARKERS - {marker}),
                  f"unexpected part marker ({name})")
         if shards:
-            need(has_line(plan, re.escape(f"{AGGREGATE_PLAN_LINE}{len(shards)}")),
-                 "the plan line does not give main's count of aggregate shards")
             for job, i, k, digest in shards:
                 lines = re.findall(LOG_STAMP + re.escape(AGGREGATE_SHARD_MARKER) + r" (.*?)\s*$", log(job))
                 need(lines == [f"{i}/{k} ids={digest}"],
