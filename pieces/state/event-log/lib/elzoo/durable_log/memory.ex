@@ -40,7 +40,8 @@ defmodule Elzoo.DurableLog.Memory do
         pending: [:stream, :limit],
         read_ack: [:id],
         read_checkpoint: [:stream, :sequence, :version],
-        read_maintenance: [:stream, :operation]
+        read_maintenance: [:stream, :operation],
+        lookup: [:stream, :key]
       ] do
     variables = Enum.map(args, &Macro.var(&1, nil))
     @impl true
@@ -82,9 +83,7 @@ defmodule Elzoo.DurableLog.Memory do
       if is_list(records),
         do:
           Enum.map(records, fn r ->
-            if is_map(r),
-              do: {Map.get(r, :kind), Map.get(r, :schema_version), Map.get(r, :payload)},
-              else: :invalid
+            if is_map(r), do: Log.record_tuple(r), else: :invalid
           end),
         else: records
 
@@ -233,6 +232,8 @@ defmodule Elzoo.DurableLog.Memory do
        # Per-stream ordered set of the record sequences, so a paged read
        # walks only its page instead of every record (#1125).
        order: %{},
+       # {stream, lookup_key} -> sequence of the committed record holding it.
+       keys: %{},
        items: %{},
        checkpoints: %{},
        receipts: %{},
@@ -428,9 +429,24 @@ defmodule Elzoo.DurableLog.Memory do
       else: {{:ok, Map.get(state.records, {stream, sequence}, :absent), h}, state}
   end
 
+  defp execute(:lookup, [stream, key], state) do
+    h = stream_head(state, stream)
+
+    row =
+      with {:ok, seq} when seq > h.low_water and seq <= h.revision <-
+             Map.fetch(state.keys, {stream, key}),
+           {:ok, row} <- Map.fetch(state.records, {stream, seq}) do
+        row
+      else
+        _ -> :absent
+      end
+
+    {{:ok, row}, state}
+  end
+
   defp execute(:append, [stream, expected, records, items], state) do
     h = stream_head(state, stream)
-    tuples = Enum.map(records, &{&1.kind, &1.schema_version, &1.payload})
+    tuples = Enum.map(records, &Log.record_tuple/1)
 
     request = %{
       stream: stream,
@@ -457,6 +473,9 @@ defmodule Elzoo.DurableLog.Memory do
       not valid_batch?(records, items, stream, expected, state) ->
         {{:rejected, :invalid_outbox_item}, state}
 
+      Enum.any?(records, &Map.has_key?(state.keys, {stream, Map.get(&1, :lookup_key)})) ->
+        {{:rejected, :duplicate_lookup_key}, state}
+
       true ->
         revision = expected + length(records)
 
@@ -464,6 +483,12 @@ defmodule Elzoo.DurableLog.Memory do
           state
           | heads: Map.put(state.heads, stream, %{h | revision: revision}),
             records: Enum.reduce(records, state.records, &Map.put(&2, {stream, &1.sequence}, &1)),
+            keys:
+              for(
+                %{lookup_key: key, sequence: seq} when key != nil <- records,
+                into: state.keys,
+                do: {{stream, key}, seq}
+              ),
             order:
               Map.put(
                 state.order,
@@ -584,6 +609,17 @@ defmodule Elzoo.DurableLog.Memory do
 
         records = Map.drop(state.records, Enum.map(dropped, &{stream, &1}))
 
+        keys =
+          Map.drop(
+            state.keys,
+            for(
+              seq <- dropped,
+              key = state.records |> Map.get({stream, seq}, %{}) |> Map.get(:lookup_key),
+              key != nil,
+              do: {stream, key}
+            )
+          )
+
         checkpoints =
           Map.reject(state.checkpoints, fn {{s, seq, _}, _} -> s == stream and seq < through end)
 
@@ -594,6 +630,7 @@ defmodule Elzoo.DurableLog.Memory do
           | items: items,
             records: records,
             order: Map.put(state.order, stream, :gb_sets.from_list(kept)),
+            keys: keys,
             checkpoints: checkpoints,
             heads:
               Map.put(

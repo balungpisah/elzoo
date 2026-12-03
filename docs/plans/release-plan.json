@@ -13758,7 +13758,9 @@
         "ELZ-460",
         "ELZ-461",
         "ELZ-462",
-        "ELZ-458"
+        "ELZ-458",
+        "ELZ-542",
+        "ELZ-547"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13772,7 +13774,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
+      "issue_body_sha256": "2aaa18b72fdfe458fb6e4b95a8fbef8deedfd763df0d04401313a09620828dcc"
     },
     {
       "id": "ELZ-464",
@@ -13922,7 +13924,8 @@
         "ELZ-465",
         "ELZ-466",
         "ELZ-467",
-        "ELZ-468"
+        "ELZ-468",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13936,7 +13939,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+      "issue_body_sha256": "1f48c7ec84ff370638182e2ef3cf238f588665e873dbb36a639533d66e515f2c"
     },
     {
       "id": "ELZ-470",
@@ -13975,7 +13978,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-447",
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13995,7 +13999,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "ab26baa3285a44a32925dfd1474d65271d51b888a7fb54888736ed973723f3d8"
+      "issue_body_sha256": "ae4f3b6483db1bd60402897b8c797e492e91e535d3ea6e214dd1f8f589b831d0"
     },
     {
       "id": "ELZ-472",
@@ -14006,7 +14010,9 @@
       "dependencies": [
         "ELZ-442",
         "ELZ-470",
-        "ELZ-492"
+        "ELZ-492",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14026,7 +14032,7 @@
       ],
       "issue": 1151,
       "url": "https://github.com/balungpisah/elzoo/issues/1151",
-      "issue_body_sha256": "f9176ba3bd86f40ff2475c2555b28b6da24722ad6a9e5ec39e583936e3935e7c"
+      "issue_body_sha256": "8b06a749babe0524802fa5b5bf18b5c53f1b15fa129ad94af1352c3067d5929b"
     },
     {
       "id": "ELZ-473",
@@ -14370,7 +14376,7 @@
       ],
       "issue": 1163,
       "url": "https://github.com/balungpisah/elzoo/issues/1163",
-      "issue_body_sha256": "f7d92b584bfb75119495b8e0f3cc8d9562bab95eae17728006ace445c0fb7dda"
+      "issue_body_sha256": "9880d5df3ad32152289554cda0aadfbb1c8aa9bb7fb93b3760a7514d9d1c2c25"
     },
     {
       "id": "ELZ-485",
@@ -14480,7 +14486,7 @@
       ],
       "issue": 1167,
       "url": "https://github.com/balungpisah/elzoo/issues/1167",
-      "issue_body_sha256": "ab31a2170bbb62f3bda6988bf32282042396c69f232c616663ba1d886478df01"
+      "issue_body_sha256": "065f8c084f3ed8d366998c01a7ca889ad25fbcaeb97b4be3972bd09ba29f80f2"
     },
     {
       "id": "ELZ-489",
@@ -14563,7 +14569,7 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "0451abab95f3cef4d9fe67cec649f24376ba492512f9dd2157395aa8d2ae8479"
+      "issue_body_sha256": "e97a3135d0833bfde2187620413d5e3c637e6a08d927cea158b73443b00a4610"
     },
     {
       "id": "ELZ-492",
@@ -14601,7 +14607,9 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14621,7 +14629,7 @@
       ],
       "issue": 1173,
       "url": "https://github.com/balungpisah/elzoo/issues/1173",
-      "issue_body_sha256": "5484813e3feb9ac22f035bd0f656ecf5cb280f7499087a469480afd0b5426eaf"
+      "issue_body_sha256": "106e146b39fd13f339edef9875b1a1749978fd6dd5ffcad8d7fd9c6e710d29af"
     },
     {
       "id": "ELZ-494",
@@ -14660,7 +14668,9 @@
       "stage": "later",
       "dependencies": [
         "ELZ-463",
-        "ELZ-469"
+        "ELZ-469",
+        "ELZ-542",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14674,7 +14684,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "74d28b46cfb4117d8e8c32b9fcf6cb56ce3abf1ad8cfccb6fa335d6b1a1b3fd8"
+      "issue_body_sha256": "fc76e2a212f7c1f6a17e1ceef0ae79b195da9f1ed7c5df4562bd79839a8f84e4"
     },
     {
       "id": "ELZ-496",
@@ -14814,7 +14824,7 @@
       ],
       "issue": 1224,
       "url": "https://github.com/balungpisah/elzoo/issues/1224",
-      "issue_body_sha256": "6a7d7e3a31ad65fa45a032217cb9b24cf104c085159018419b34ee32a837885f"
+      "issue_body_sha256": "320ba6098b6b289777fa1a1cec64076c3618507cfee7406dc4fa580a99e86eed"
     },
     {
       "id": "ELZ-501",
@@ -15822,7 +15832,7 @@
       ],
       "issue": 1271,
       "url": "https://github.com/balungpisah/elzoo/issues/1271",
-      "issue_body_sha256": "aa6577637a29a46c8c6ba6318c2179951b86e03412b02ea46aa7533fb27a4974"
+      "issue_body_sha256": "ab970bf0ccd1159622c86f6fcfb428ad5fd8d266f1154a229572c4b66c9db125"
     },
     {
       "id": "ELZ-535",
@@ -15880,6 +15890,292 @@
       "issue": 1273,
       "url": "https://github.com/balungpisah/elzoo/issues/1273",
       "issue_body_sha256": "4362d3fa2e49fac0e0b26c5bf75c003dac4c49e57ba2b8edfb7306f0c17ea2d8"
+    },
+    {
+      "id": "ELZ-537",
+      "title": "ELZ-537 \u2014 state/recipe-store: sweep_deleted/3 finishes the erase of every identity that carries a delete mark",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-488",
+        "ELZ-491",
+        "ELZ-527"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-537-recipe-store-sweep-marked-identities.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "`sweep_deleted/3` finishes the erase of every identity that carries a delete mark."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1283,
+      "url": "https://github.com/balungpisah/elzoo/issues/1283",
+      "issue_body_sha256": "aac9808fc627f341b3c70de68ea5095e9cde510c6e931eff2fa2cb6ad1c4ad03"
+    },
+    {
+      "id": "ELZ-538",
+      "title": "ELZ-538 \u2014 core/payload-schema: the untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-538-payload-schema-cast-keywords.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1297,
+      "url": "https://github.com/balungpisah/elzoo/issues/1297",
+      "issue_body_sha256": "0c8e44be75b9d7229fcc1fb8b60e78ddedba720084f5e3ec7eaf071eff5cddfd"
+    },
+    {
+      "id": "ELZ-539",
+      "title": "ELZ-539 \u2014 core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-538"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-539-payload-schema-jsv-agreement.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1298,
+      "url": "https://github.com/balungpisah/elzoo/issues/1298",
+      "issue_body_sha256": "553fcd17bef7c0a9512fa2b4e8b49c644fdaefa58e962f622c975bae11f53f6b"
+    },
+    {
+      "id": "ELZ-540",
+      "title": "ELZ-540 \u2014 core/payload-schema: the untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-539"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-540-payload-schema-worker-lifecycle.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1299,
+      "url": "https://github.com/balungpisah/elzoo/issues/1299",
+      "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+    },
+    {
+      "id": "ELZ-541",
+      "title": "ELZ-541 \u2014 process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md"
+      ],
+      "outputs": [],
+      "acceptance": "AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and every task text published before ELZ-541 that asks for the local small gate or for mix check --piece against the merge base is satisfied by that run; weight still decides review depth and the adversarial and real-service evidence; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1305,
+      "url": "https://github.com/balungpisah/elzoo/issues/1305",
+      "issue_body_sha256": "3b41f60c6a512e61b6d3aa8711f9228fc983616dc36ff3637ea9dfb7a9436d0f"
+    },
+    {
+      "id": "ELZ-542",
+      "title": "ELZ-542 \u2014 CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-542-aggregate-consumer-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The aggregate consumer runs as shards of the ready Pieces in parallel jobs with a budget warning at half each limit, the whole catalogue still compiles in one consumer; named scenarios, guard and selection tests, negative controls; affected gate, independent review, full hosted check (closes #1303).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1308,
+      "url": "https://github.com/balungpisah/elzoo/issues/1308",
+      "issue_body_sha256": "b5db4a69acbeb0fca4179b99636a5f2944db5c8663ec6177348ba62199328510"
+    },
+    {
+      "id": "ELZ-543",
+      "title": "ELZ-543 \u2014 CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463",
+        "ELZ-495"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-543-root-a-piece-test-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1309,
+      "url": "https://github.com/balungpisah/elzoo/issues/1309",
+      "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+    },
+    {
+      "id": "ELZ-544",
+      "title": "ELZ-544 \u2014 flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-544-amendment-in-task-pull-request.md"
+      ],
+      "outputs": [],
+      "acceptance": "A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1312,
+      "url": "https://github.com/balungpisah/elzoo/issues/1312",
+      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
+    },
+    {
+      "id": "ELZ-545",
+      "title": "ELZ-545 \u2014 workflow/skill: the differential test declares a finite time limit in both modes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-545-skill-differential-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/skill",
+          "role": "The differential test declares a finite time limit in both modes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1317,
+      "url": "https://github.com/balungpisah/elzoo/issues/1317",
+      "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
+    },
+    {
+      "id": "ELZ-546",
+      "title": "ELZ-546 \u2014 roadmap check: every self-test control trips its own rule, and the plan job runs the self-test",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-543"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-546-check-roadmap-self-test.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1325,
+      "url": "https://github.com/balungpisah/elzoo/issues/1325",
+      "issue_body_sha256": "be58513b41137fbd0b04807f9a09a5d727582abb3758cb8ead23c8e153cd4efa"
+    },
+    {
+      "id": "ELZ-547",
+      "title": "ELZ-547 \u2014 state/conversation: the 100,000-message PostgreSQL test declares a measured time limit",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-547-conversation-100k-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/conversation",
+          "role": "The 100,000-message PostgreSQL test declares a measured time limit."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1326,
+      "url": "https://github.com/balungpisah/elzoo/issues/1326",
+      "issue_body_sha256": "575ec9bdfd4054048d59ce208c9f745399981ef48d9b92a9a9d5a8709992b835"
     }
   ],
   "entries": [
@@ -16371,7 +16667,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/authorization/piece.json",
-      "manifest_sha256": "b804b727f2b4f75e42f3f9d5544257438aef8e08feab88c28e462519e36dda9f"
+      "manifest_sha256": "982eb4f9ecf2ae791c06b10ebe68d6223bf3de258dd507578c81a97e045c691a"
     },
     {
       "id": "domain/entitlement",
@@ -16508,11 +16804,11 @@
     {
       "id": "integration/ai-batch",
       "job": "ELZ-085",
-      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
+      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms, overrun unknown{timeout} or {:error, :timeout}; status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "d2359bd216c7eeac3e884dc7933a9e6e1bc3c0e4df3d8d2eca5122c8f8a90592",
+      "manifest_sha256": "b5994fbb6613d554480aaf52b734a0c30a655a4104be317b705dd3019d0403e8",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
@@ -16572,7 +16868,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "d93082245446c75f6f124a696777b60b1903814a64260b1c3c66524b4c51bd72",
+      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
@@ -16759,7 +17055,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/jobs/piece.json",
-      "manifest_sha256": "72a80e3ec12dea175dfc0e5e38f0a6c4b45fc8f94973843b527fd126d7374672"
+      "manifest_sha256": "61e06c7ac6fc180e91df265bf7be947b47e40fade8d11c6b714b4891023b87c4"
     },
     {
       "id": "integration/json",
@@ -16802,12 +17098,12 @@
     {
       "id": "integration/object-store",
       "job": "ELZ-053",
-      "note": "One S3-compatible endpoint and bucket under a named backing-store identity: put, get, head, list, delete and a local presign, each answered from a finite table (committed, found, absent, listed, refused{denied | no_such_bucket | precondition_failed | too_large | invalid_key | checksum_mismatch | invalid_request | credentials_unavailable}, unknown{reason}) with the shared delivery-result mapping. Key-addressed operations name bucket, key and store; a list names bucket, store and an explicit prefix. A put is committed only when the provider echoes the SHA-256 checksum that was sent; a delete is committed on 204, which acknowledges the request, not prior existence or persistent absence. A deadline after dispatch is unknown, never absent or committed; a missing or denied bucket is never absent; lists are bounded with an explicit continuation; the Adapter never retries. The credential is an injected Need resolved per call; the secret access key never appears in a result, error, inspect value, Adapter log or event. A consumer-parameterised delivery/effect-intent Binding reconciles unknown writes by head (absent is pending, never no-effect).",
+      "note": "One S3-compatible endpoint and bucket under a named backing-store identity, in the dialect :s3 (default) or :gcs (Google Cloud Storage's XML API with an HMAC key): put, get, head, list, delete and a local presign, each answered from a finite table (committed, found, absent, listed, refused{denied | no_such_bucket | precondition_failed | too_large | invalid_key | checksum_mismatch | invalid_request | credentials_unavailable}, unknown{reason}) with the shared delivery-result mapping. Key-addressed operations name bucket, key and store; a list names bucket, store and an explicit prefix. A put is committed only when the provider confirms what was sent: under :s3 when it echoes the SHA-256 checksum that was sent; under :gcs, which sends Content-MD5 and the SHA-256 as object metadata, when x-goog-hash carries the sent MD5 (a 200 without it is unknown{unverified}), and get and head read the SHA-256 from that metadata; a delete is committed on 204 (:gcs: also a 404 whose error code is NoSuchKey; any other 404 keeps its :s3 row), which acknowledges the request, not prior existence or persistent absence. Under :gcs a streamed put, if_absent: true and a presigned PUT are refused{invalid_request} before any connection. A deadline after dispatch is unknown, never absent or committed; a missing or denied bucket is never absent; lists are bounded with an explicit continuation; the Adapter never retries. The credential is an injected Need resolved per call; the secret access key never appears in a result, error, inspect value, Adapter log or event. A consumer-parameterised delivery/effect-intent Binding reconciles unknown writes by head (absent is pending, never no-effect).",
       "baseline_status": "planned",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/object-store/piece.json",
-      "manifest_sha256": "90e91d2f91243ab5eca47d92e7eb26c2885cc320cfa0435629c59c9b0a9385e6"
+      "manifest_sha256": "052b4dcc394ff716a15afae5a31f3e0fc79e1ec3ea7a4d5a9935516d0ddc2f7b"
     },
     {
       "id": "integration/observability",
@@ -16990,7 +17286,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "fa3221901ba1634cab182fa4d1c252b92e51d2cd9d66def4d257ea3ea17a5a6d"
+      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
     },
     {
       "id": "state/checkpoint",
@@ -17023,12 +17319,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query and an explicit checkpoint hook, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "67f70bf080aec5cca8a38719280d1a2052dce77998256ff98fb08dc5023bf867"
+      "manifest_sha256": "79dabe1fa621383d504940deb572edee8dba4028f8e6458cbd7f4f1f1a5accc4"
     },
     {
       "id": "state/lease",
@@ -17175,11 +17471,11 @@
     {
       "id": "core/payload-schema",
       "job": "ELZ-115",
-      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path.",
+      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key or JSV cast key (x-jsv-cast, jsv-cast) anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path.",
       "baseline_status": "not in baseline (new row, RC-44)",
       "disposition": "ready-contract",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "manifest_sha256": "58a17e54dcbaf237fa8d380ef53c7dc3f7e06c2d1eb6d8d73af4aa6aa334f9bf",
+      "manifest_sha256": "9adc11ee067cd9efadc06c57765a7223b503b8944739499b9837244ad781e159",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
@@ -17410,7 +17706,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/runtime/lua-sandbox/piece.json",
-      "manifest_sha256": "31281120413e9ea111d60a84e4b88d7ad7a4cdbee63a5abf15a908e0e644448c"
+      "manifest_sha256": "98ca6431f20e28e84296510abd485398074ebb02fecf042e0d1d7b1d9f0833ad"
     },
     {
       "id": "domain/recipe-graph",
@@ -17505,12 +17801,12 @@
     {
       "id": "state/recipe-store",
       "job": "ELZ-171",
-      "note": "Immutable recipe versions of a tenant over the ready Pieces: the bytes of each version are an artifact of state/artifact, and the stored records, check verdicts, published pointer, pin records and delete marks are records of the tenant stream of the ready Store in generations (recipe-store/<tenant>, then recipe-store/<tenant>/<n>): each change is read from the live generation of the tenant and appended at its head revision; a full generation of 10,000 records is carried into the next with only the live state, at most 5,000 records, else stream_full; each change is decided by the pure Cure table over the folded state (at most 3 tries, then contended; an indeterminate append is not tried again in that call). Only a stored, checked, live version is published (go-back is a publish of an older version); a version that a pin record holds or that is published is not deleted; the delete mark is committed before any artifact delete. Refusal order not_found, deleted, not_checked, pinned, published.",
+      "note": "Immutable recipe versions of a tenant over the ready Pieces: the bytes of each version are an artifact of state/artifact, and the stored records, check verdicts, published pointer, pin records and delete marks are records of the tenant stream of the ready Store in generations (recipe-store/<tenant>, then recipe-store/<tenant>/<n>): each change is read from the live generation of the tenant and appended at its head revision; a full generation of 10,000 records is carried into the next with only the live state, at most 5,000 records, else stream_full; each change is decided by the pure Cure table over the folded state (at most 3 tries, then contended; an indeterminate append is not tried again in that call). Only a stored, checked, live version is published (go-back is a publish of an older version); a version that a pin record holds or that is published is not deleted; the delete mark is committed before any artifact delete, and the delete then removes every artifact version (staging ones included) and its bytes through Artifact.delete_all/3; it is complete when that call finds no version or reports complete, else delete_incomplete with its error, its interruption, the refused versions, uploads_unsettled (a never-committed version whose upload is unknown and younger than staging_ttl_ms) or objects_pending, and a second delete runs it again. A put of an identity that carries the mark (before its artifact write, or after it, also when that write failed) writes nothing more and runs the same erase: deleted when complete, else delete_incomplete with the same reasons; with no mark an artifact failure stays artifact. Refusal order not_found, deleted, not_checked, pinned, published.",
       "baseline_status": "not in baseline (new row, RC-65)",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/recipe-store/piece.json",
-      "manifest_sha256": "3a7e013944b3cda007bc518f0bd9ea197bd91832293563ca117cac8ce20f1b30"
+      "manifest_sha256": "a30e67f57843c6c9f360171f3a9dfdf47fa116d9569f08845121b3e7fc1cc330"
     },
     {
       "id": "workflow/version-pin",

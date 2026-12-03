@@ -1,10 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.ObjectStore do
   @moduledoc """
-  S3-only object-store Adapter (`integration/object-store`, ELZ-053) on `req_s3` 0.2.5 and the
-  pinned Req. One `Elzoo.ObjectStore.Config` binds one endpoint and one bucket under a
+  Object-store Adapter (`integration/object-store`, ELZ-053) for the S3 API on `req_s3` 0.2.5 and
+  the pinned Req. One `Elzoo.ObjectStore.Config` binds one endpoint and one bucket under a
   backing-store identity. Each call performs one operation and returns one result of the finite
   table in `Elzoo.ObjectStore.Result`; nothing is retried by the Adapter.
+
+  The Config's `dialect` selects the provider's wire behaviour: `:s3` (the default; the pinned
+  MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, region `auto`). Under `:gcs`
+  a put sends `Content-MD5` and the SHA-256 as the object metadata `x-amz-meta-elzoo-sha256`
+  instead of `x-amz-checksum-sha256`; get and head read the SHA-256 from that metadata; a delete
+  answered 404 with the error code `NoSuchKey` is `committed`; a streamed put, `if_absent: true` and a presigned PUT
+  are refused before any connection.
 
   Local checks (key, body, bounds, arguments, deadline) are decided in the caller before any
   connection is opened. The request itself runs in a monitored process that the caller kills at
@@ -24,7 +31,11 @@ defmodule Elzoo.ObjectStore do
   binaries with the exact declared byte length). Options: `content_sha256` (32 raw bytes;
   required for a stream, checked against a binary before dispatch), `content_type` (default
   `application/octet-stream`), `if_absent` (`If-None-Match: *`), the deadline options and
-  `declaration`. `committed` only when the provider echoes the SHA-256 that was sent.
+  `declaration`. Under `:s3`, `committed` only when the provider echoes the SHA-256 that was sent.
+  Under `:gcs`, the put sends `Content-MD5` and `x-amz-meta-elzoo-sha256` (the SHA-256 as object
+  metadata), and is `committed` only when the provider's `x-goog-hash` carries the MD5 that was
+  sent; a `{:stream, _, _}` body and `if_absent: true` are `refused{invalid_request}` before any
+  connection.
   """
   def put(%Config{} = c, key, body, opts \\ []) do
     base = Result.base(c, :put, %{key: key})
@@ -34,7 +45,8 @@ defmodule Elzoo.ObjectStore do
          {:ok, deadline} <- deadline(c, opts, base),
          {:ok, content_type} <- content_type(opts, base),
          {:ok, if_absent} <- if_absent(opts, base),
-         {:ok, body, sha} <- check_body(c, body, opts, base) do
+         {:ok, body, sha} <- check_body(c, body, opts, base),
+         :ok <- check_dialect_put(c, body, if_absent, base) do
       execute(
         c,
         {:put, key, body, %{sha256: sha, content_type: content_type, if_absent: if_absent}},
@@ -97,7 +109,9 @@ defmodule Elzoo.ObjectStore do
 
   @doc """
   Delete the object at `key`. `committed` on the provider's 204, which acknowledges the delete
-  request, not that an object existed or that absence persists.
+  request, not that an object existed or that absence persists. Under `:gcs`, a 404 whose error
+  code is `NoSuchKey` is `committed` with the fields of the 204 row; any other 404 keeps its `:s3`
+  row (`NoSuchBucket` is `refused{no_such_bucket}`, no code or another code `unknown{unexpected}`).
   """
   def delete(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :delete, %{key: key})
@@ -149,7 +163,9 @@ defmodule Elzoo.ObjectStore do
   end
 
   @doc """
-  A presigned URL for `key` (no I/O). Options: `method` (`:get` default, or `:put`),
+  A presigned URL for `key` (no I/O). Options: `method` (`:get` default, or `:put`; under the
+  `:gcs` dialect `:put` is `refused{invalid_request}`: an object uploaded through such a URL would
+  carry no `x-amz-meta-elzoo-sha256`),
   `expires_s` (1..`presign_max_s`, default `presign_default_s`), `now` (a `DateTime`, default
   the current UTC time). Returns `{:ok, %Elzoo.ObjectStore.Presigned{}}` or a refused result.
   """
@@ -166,7 +182,8 @@ defmodule Elzoo.ObjectStore do
       check_declaration(opts, :presign, base) != :ok ->
         check_declaration(opts, :presign, base)
 
-      method not in [:get, :put] or not (is_integer(expires) and expires in 1..c.presign_max_s) ->
+      method not in presign_methods(c) or
+          not (is_integer(expires) and expires in 1..c.presign_max_s) ->
         Result.refused(base, :invalid_request, :local)
 
       true ->
@@ -177,6 +194,13 @@ defmodule Elzoo.ObjectStore do
           :error ->
             Result.refused(base, :credentials_unavailable, :local)
         end
+    end
+  end
+
+  defp presign_methods(c) do
+    case c.dialect do
+      :gcs -> [:get]
+      _ -> [:get, :put]
     end
   end
 
@@ -331,6 +355,18 @@ defmodule Elzoo.ObjectStore do
 
       _ ->
         Result.refused(base, :invalid_request, :local)
+    end
+  end
+
+  # The GCS XML API under SigV4 has no create-only put header (`If-None-Match: *` overwrites and
+  # `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers), and its upload check is
+  # Content-MD5, which is not known before a streamed body is sent. Both are refused here, after
+  # every other local check of put/4.
+  defp check_dialect_put(c, body, if_absent, base) do
+    case {c.dialect, body, if_absent} do
+      {:gcs, {:stream, _, _}, _} -> Result.refused(base, :invalid_request, :local)
+      {:gcs, _, true} -> Result.refused(base, :invalid_request, :local)
+      _ -> :ok
     end
   end
 
