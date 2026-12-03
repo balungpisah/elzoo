@@ -882,17 +882,20 @@ defmodule Elzoo.KnowledgeIngestTest do
     end
 
     assert %{state: :indexed} = status(env, t, r)
-    configured = traced_configure([])
+    # Every trace message of the run reaches this process before the marker.
+    configured = traced_configure(:erlang.trace_delivered(:all), [])
     dispatched = Enum.filter(configured, &(&1[:tenant] == t))
     assert [opts] = dispatched
     assert Keyword.get_values(opts, :call_supervisor) == [sup]
   end
 
-  defp traced_configure(acc) do
+  defp traced_configure(marker, acc) do
     receive do
-      {:trace, _, :call, {Elzoo.AiEmbedding, :configure, [opts]}} -> traced_configure([opts | acc])
-    after
-      100 -> Enum.reverse(acc)
+      {:trace, _, :call, {Elzoo.AiEmbedding, :configure, [opts]}} ->
+        traced_configure(marker, [opts | acc])
+
+      {:trace_delivered, :all, ^marker} ->
+        Enum.reverse(acc)
     end
   end
 
@@ -906,7 +909,7 @@ defmodule Elzoo.KnowledgeIngestTest do
     Harness.register(env, c)
     env = %{env | c: c}
     t = tenant()
-    submit!(env, t, doc(env, t, "stop"))
+    r = submit!(env, t, doc(env, t, "stop"))
     {:ok, sup} = Task.Supervisor.start_link()
     Process.unlink(sup)
     Hooks.on(env.hooks, :task_supervisor, fn _ -> {:override, sup} end)
@@ -927,6 +930,8 @@ defmodule Elzoo.KnowledgeIngestTest do
 
     assert_receive {:stopped, []}, 10_000
     assert_receive {:DOWN, ^drainer_ref, :process, ^drainer, _}, 30_000
+    # The send was dispatched and no delivery came: the attempt is unknown.
+    assert [%{outcome: :unknown}] = attempts(env, t, r)
   end
 
   defp await_pids(script, ms) do
