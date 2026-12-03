@@ -24,6 +24,21 @@ defmodule Elzoo.AuditLog.TransientTestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The application connections: every connection runs SET ROLE to ELZOO_TEST_APP_ROLE (ELZ-285).
+# verify/3 and verify/4 that expect :ok run here, never as the audit owner.
+defmodule Elzoo.AuditLog.AppRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
+defmodule Elzoo.AuditLog.AppSingleRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
+# An application connection whose search_path names a schema of the application role first.
+defmodule Elzoo.AuditLog.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.AuditLog.TestMigration do
   @moduledoc false
   use Ecto.Migration
@@ -91,6 +106,51 @@ defmodule Elzoo.AuditLog.Harness do
   end
 
   def query!(repo, sql, params \\ []), do: SQL.query!(repo, sql, params, log: false)
+
+  @doc "The fixed application role of ELZ-285; the test fails, not skips, when it is unset."
+  def app_role! do
+    role = System.get_env("ELZOO_TEST_APP_ROLE")
+
+    if not (is_binary(role) and role =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/),
+      do:
+        ExUnit.Assertions.flunk(
+          "ELZOO_TEST_APP_ROLE must name the application role of ELZ-285; it is unset"
+        )
+
+    role
+  end
+
+  @doc false
+  # after_connect of the application Repos: SET ROLE, then the optional search_path.
+  def connect(conn, role, search_path) do
+    Postgrex.query!(conn, ~s(SET ROLE "#{role}"), [])
+    if search_path, do: Postgrex.query!(conn, "SET search_path = #{search_path}", [])
+  end
+
+  @doc "Starts an application Repo: every connection runs SET ROLE to the application role."
+  def start_app!(repo, pool_size, search_path \\ nil),
+    do: start!(repo, pool_size, after_connect: {__MODULE__, :connect, [app_role!(), search_path]})
+
+  @doc """
+  The application role's grants (README Needs): USAGE on the Store schema and DML on its tables;
+  USAGE on the audit schema and EXECUTE on elzoo_capture_on(), and nothing else there.
+  """
+  def grant_app!(repo, %{prefix: prefix, carbonite: carbonite}, opts \\ []) do
+    role = app_role!()
+    query!(repo, ~s(GRANT USAGE ON SCHEMA #{prefix} TO "#{role}"))
+
+    query!(
+      repo,
+      ~s(GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA #{prefix} TO "#{role}")
+    )
+
+    if Keyword.get(opts, :audit, true) do
+      query!(repo, ~s(GRANT USAGE ON SCHEMA #{carbonite} TO "#{role}"))
+      query!(repo, ~s[GRANT EXECUTE ON FUNCTION #{carbonite}.elzoo_capture_on() TO "#{role}"])
+    end
+
+    :ok
+  end
 
   @doc "Store tables in a private schema plus the audit migration in another one."
   def install!(repo, opts \\ []) do
