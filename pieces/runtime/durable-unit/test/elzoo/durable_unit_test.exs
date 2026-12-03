@@ -247,12 +247,17 @@ defmodule Elzoo.DurableUnitTest do
     assert_receive {:DOWN, ^ref, :process, ^unit, _}, 30_000
   end
 
-  # Wait until a call from `caller` is in the Unit's mailbox.
-  defp queued(unit, caller, request) do
+  # Wait until a call from `caller` is in the Unit's mailbox; a call that
+  # never arrives fails the test after 30 s instead of hanging it.
+  defp queued(unit, caller, request, deadline \\ nil) do
+    deadline = deadline || System.monotonic_time(:millisecond) + 30_000
     {:messages, messages} = Process.info(unit, :messages)
 
-    unless Enum.any?(messages, &match?({:"$gen_call", {^caller, _}, ^request}, &1)),
-      do: queued(unit, caller, request)
+    cond do
+      Enum.any?(messages, &match?({:"$gen_call", {^caller, _}, ^request}, &1)) -> :ok
+      System.monotonic_time(:millisecond) > deadline -> flunk("#{inspect(request)} never queued")
+      true -> queued(unit, caller, request, deadline)
+    end
   end
 
   test "ELZ-501 step_waits_past_default", ctx do
