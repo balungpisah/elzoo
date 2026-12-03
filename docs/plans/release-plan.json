@@ -17317,7 +17317,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/mcp-client/piece.json",
-      "manifest_sha256": "800fc3221fccd4d398c900ebad1fd73bcfdaf0c03c8ebf83bc37ae02185aa9bd"
+      "manifest_sha256": "516f05b463d101c62fc5c9615563d078c4e62878203c408baa9b22bd1b1d05df"
     },
     {
       "id": "integration/notification",
