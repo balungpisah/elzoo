@@ -49,7 +49,8 @@ defmodule Elzoo.Jobs.TestHelper do
     prefix
   end
 
-  # Mirrors integration/sql's Elzoo.DurableLog.PostgresHarness.failure_message/1.
+  # Mirrors the failure-message rules of integration/sql's PostgreSQL test harness
+  # (pieces/integration/sql/test/support/durable_log_postgres_test_helper.exs).
   # integration/jobs does not depend on integration/sql, so its copied consumer
   # does not include that harness and keeps its own copy of the same rules.
   @doc false
@@ -63,29 +64,15 @@ defmodule Elzoo.Jobs.TestHelper do
     base =
       "PostgreSQL test database refused the first query: #{inspect(Postgrex.QueryError)}: #{message}"
 
-    full =
-      if String.contains?(message, "can not be handled by the types module") do
-        base <> "; quote_all_identifiers may be on for this role or database"
-      else
-        base
-      end
-
-    redact_url(full)
+    if String.contains?(message, "can not be handled by the types module") do
+      base <> "; quote_all_identifiers may be on for this role or database"
+    else
+      base
+    end
   end
 
   def failure_message(error) when is_exception(error) do
     "PostgreSQL test database refused the first query: #{inspect(error.__struct__)}: #{Exception.message(error)}"
-    |> redact_url()
-  end
-
-  defp redact_url(message) do
-    case System.get_env("ELZOO_TEST_DATABASE_URL") do
-      url when is_binary(url) and url != "" ->
-        String.replace(message, url, "<ELZOO_TEST_DATABASE_URL>")
-
-      _ ->
-        message
-    end
   end
 
   def drop!(prefix), do: TestRepo.query!("drop schema if exists #{prefix} cascade", [], log: false)
