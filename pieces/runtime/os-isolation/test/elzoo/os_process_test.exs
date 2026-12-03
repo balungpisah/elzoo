@@ -72,6 +72,31 @@ defmodule Elzoo.OsProcessTest do
 
   defp kill_pid(pid), do: System.cmd(@kill, ["-s", "KILL", "#{pid}"], stderr_to_stdout: true)
 
+  # The `exec-port` OS process of this BEAM: among `pgrep -f exec-port`, the pid whose parent chain
+  # (/proc/<pid>/stat) reaches this VM's OS pid. Exactly one pid qualifies.
+  defp exec_port_pid do
+    beam = String.to_integer(System.pid())
+    {out, 0} = System.cmd(@pgrep, ["-f", "exec-port"], stderr_to_stdout: true)
+
+    assert [pid] =
+             out
+             |> String.split("\n", trim: true)
+             |> Enum.map(&String.to_integer/1)
+             |> Enum.filter(&(beam in ancestors(&1)))
+
+    pid
+  end
+
+  defp ancestors(pid) do
+    with {:ok, stat} <- File.read("/proc/#{pid}/stat"),
+         [_state, ppid | _] <- stat |> String.split(") ") |> List.last() |> String.split(" "),
+         parent when parent > 1 <- String.to_integer(ppid) do
+      [parent | ancestors(parent)]
+    else
+      _ -> []
+    end
+  end
+
   defp os_pid_of(sup, ref),
     do:
       wait_until(fn -> match?(%{os_pid: p} when is_integer(p), OsProcess.info(sup, ref)) end, 5_000) &&
@@ -450,7 +475,15 @@ defmodule Elzoo.OsProcessTest do
   end
 
   test "F2 an owner death keeps its slot until the group is observed empty; the queued command waits" do
-    sup = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 30_000, grace_s: 1)
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 1,
+        queue_timeout_ms: 30_000,
+        grace_s: 5,
+        observe_timeout_ms: 15_000
+      )
+
     {:ok, first} = OsProcess.submit(sup, spec("ignore-term", [30]), max_run_ms: 60_000)
     os_pid = os_pid_of(sup, first)
     %{owner: owner} = OsProcess.info(sup, first)
@@ -462,9 +495,55 @@ defmodule Elzoo.OsProcessTest do
     assert members(os_pid) != []
     assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup)
     assert OsProcess.info(sup, second) == nil
-    assert %{status: :unknown, reason: :owner_exit, members: []} = result(first)
+    assert %{status: :unknown, reason: :owner_exit, members: []} = result(first, 30_000)
     assert members(os_pid) == []
     assert %{status: :completed, exit_code: 0} = result(second)
+  end
+
+  test "F2 bound passed: an owner death whose group outlives the observation bound is unknown{owner_exit} with its members, and the slot is released" do
+    sup = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 30_000, grace_s: 1)
+    {:ok, first} = OsProcess.submit(sup, spec("ignore-term", [30]), max_run_ms: 60_000)
+    os_pid = os_pid_of(sup, first)
+    %{owner: owner} = OsProcess.info(sup, first)
+    {:ok, second} = OsProcess.submit(sup, spec("exit", [0]), max_run_ms: 5_000)
+    assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup)
+
+    # Pause the provider's port program: it cannot send the group's SIGTERM or SIGKILL until it is
+    # resumed. The cleanup is registered before anything is stopped, so a test that dies midway
+    # cannot leave it stopped: first on_exit, then a detached OS watchdog, then the stop.
+    port_pid = exec_port_pid()
+    on_exit(fn -> System.cmd(@kill, ["-CONT", "#{port_pid}"], stderr_to_stdout: true) end)
+
+    {_, 0} =
+      System.cmd(
+        @sh,
+        ["-c", "sh -c 'sleep 20; kill -CONT #{port_pid}' >/dev/null 2>&1 </dev/null &"],
+        stderr_to_stdout: true
+      )
+
+    {_, 0} = System.cmd(@kill, ["-STOP", "#{port_pid}"], stderr_to_stdout: true)
+
+    killed_at = System.monotonic_time(:millisecond)
+    Process.exit(owner, :kill)
+
+    assert %{status: :unknown, reason: :owner_exit, members: [_, _ | _] = pids} = result(first)
+    # grace_s * 1000 + observe_timeout_ms, counted from the owner's death
+    assert System.monotonic_time(:millisecond) - killed_at >= 3_000
+    assert members(os_pid) -- pids == []
+    assert pids -- members(os_pid) == []
+
+    # the observer notifies before it exits, so the released slot is awaited, not read once
+    assert :ok =
+             wait_until(
+               fn ->
+                 OsProcess.snapshot(sup) == %{in_flight: 1, queued: 0, capacity: 1}
+               end,
+               2_000
+             )
+
+    {_, 0} = System.cmd(@kill, ["-CONT", "#{port_pid}"], stderr_to_stdout: true)
+    assert %{status: :completed, exit_code: 0} = result(second)
+    assert :ok = wait_empty(os_pid)
   end
 
   test "F3 run/3 waits for the request's own bound; a shorter await_ms cancels and reports the ref" do
@@ -490,7 +569,15 @@ defmodule Elzoo.OsProcessTest do
   end
 
   test "F6 an Adapter restart while an owner-death observation runs keeps that slot counted" do
-    sup = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 30_000, grace_s: 2)
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 1,
+        queue_timeout_ms: 30_000,
+        grace_s: 6,
+        observe_timeout_ms: 15_000
+      )
+
     {:ok, first} = OsProcess.submit(sup, spec("ignore-term", [30]), max_run_ms: 60_000)
     os_pid = os_pid_of(sup, first)
     %{owner: owner} = OsProcess.info(sup, first)
@@ -509,7 +596,7 @@ defmodule Elzoo.OsProcessTest do
     {:ok, second} = OsProcess.submit(sup, spec("exit", [0]), max_run_ms: 5_000)
     assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup)
     assert members(os_pid) != []
-    assert %{status: :unknown, reason: :owner_exit, members: []} = result(first)
+    assert %{status: :unknown, reason: :owner_exit, members: []} = result(first, 30_000)
     refute_receive {OsProcess, ^first, _}, 300
     assert members(os_pid) == []
     assert %{status: :completed, exit_code: 0} = result(second)
@@ -837,7 +924,7 @@ defmodule Elzoo.OsProcessTest do
   end
 
   test "T21b an owner killed after registration: the provider stops the group, the Adapter observes and reports unknown{owner_exit}" do
-    sup = start()
+    sup = start(observe_timeout_ms: 15_000)
     {:ok, ref} = OsProcess.submit(sup, spec("child", [30]), max_run_ms: 20_000)
     os_pid = os_pid_of(sup, ref)
     %{owner: owner} = OsProcess.info(sup, ref)
