@@ -133,5 +133,4 @@ New external dependencies: none.
    - Run `git diff --check`.
 
    Report each command and its exit code. Require a green exact-head
-   `check-piece` and one light review: an optional input, with no runtime
-   change.
+   `check-piece` and the review of `AGENTS.md` section 6.

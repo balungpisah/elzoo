@@ -29,7 +29,12 @@ does not replay a stream whose fold state it does not need.
    `digest/1`: digests of every existing and new record are unchanged, so a
    Store can add keys to existing rows by a migration. `Writer.append/4`
    accepts `{kind, version, payload, lookup_key}` beside
-   `{kind, version, payload}`; `preflight/3` refuses an invalid key, or two
+   `{kind, version, payload}`. A Store whose module does not export `lookup/3`
+   (item 2) cannot keep keys: the Writer refuses a batch with a keyed record on
+   it with `{:rejected, :lookup_unsupported}` and writes nothing, so no Store
+   (for example integration/sql before ELZ-454) can commit a keyed record and
+   drop its key. A Store that exports `lookup/3` but cannot store keys refuses
+   the append itself (item 2). `preflight/3` refuses an invalid key, or two
    records of one batch with the same key, with
    `{:rejected, :invalid_lookup_key}`. New `Elzoo.DurableLog.record_tuple/1`
    gives a record's preflight tuple with its key when set; the Memory append
@@ -70,7 +75,13 @@ does not replay a stream whose fold state it does not need.
    reading earlier records, and after each of its appends it keeps no `seen`
    index (it never replays a record below its cursor again), so its state
    does not grow with the records it writes. A conflict re-reads the head the
-   same way. It is
+   same way. The head read and the read above it are two Store calls, so
+   other writers can commit between them; the Writer then starts from the
+   head that the read above it returns (it reads above that head again,
+   until the two agree, at most 16 times, and stops with
+   `{:storage, :unavailable}` otherwise), and never replays a committed record
+   at or below its cursor, which it could not tell from damage without a
+   witness. It is
    refused with `:invalid_start` together with `:checkpoint`. Such a Writer
    does not detect damage in records written before it started; that is
    stated in the README.
@@ -118,6 +129,15 @@ dependencies: none.
   the same way and the retry commits; after its appends its replay state holds
   an empty `seen` map; a torn staged tail is repaired as with `:replay`;
   `start: :head` with `:checkpoint` stops with `:invalid_start`.
+- A keyed `Writer.append/4` on a Store whose module does not export
+  `lookup/3` returns `{:rejected, :lookup_unsupported}` and the head is
+  unchanged; an unkeyed append on the same Writer commits.
+- A deterministic interleaving (a test Store that commits one, and in a
+  second case three, records of another writer between the head read and
+  the read above it) starts the head-start Writer, undamaged, at the new head
+  and the next keyed append commits; the same interleaving on the conflict
+  path keeps the Writer running at the new head. Both cases fail on
+  d1a5eab2.
 - Existing event-log tests pass unchanged, and the tests of every ready Piece
   that depends on `state/event-log` pass (in particular
   `assembly/checked-command`, `domain/kill-switch`,
