@@ -134,9 +134,9 @@ Each case runs on the Memory Store and on the PostgreSQL Store over the
 disposable S3 test server, in a new named group `sweep_deleted`; both fail
 closed. Every case uses an injected artifact clock and a short
 `staging_ttl_ms`, and every asserting call runs after `staging_ttl_ms`
-has passed for every version written before it, except case 2's call
-before that time, so the results hold whether or not ELZ-534
-(confirmed cleanup) has merged.
+has passed for every version written before it, except case 2's call before
+that time and case 3's marking `delete/3` calls, so the results hold whether or
+not ELZ-534 (confirmed cleanup) has merged.
 
 1. **Stopped put, committed.** `put/3` and `delete/3` (`{:ok, :deleted}`)
    of a package, then `Artifact.put/5` of the package bytes on its artifact
@@ -155,8 +155,12 @@ before that time, so the results hold whether or not ELZ-534
    gives `{:delete_incomplete, {:objects_pending, [1, 2]}}` for the
    identity with the leftover (its deleted version 1 and the leftover
    version 2) and `{:delete_incomplete, {:objects_pending, [1]}}` for a
-   second marked identity without a leftover (the cleanup delete of its
-   deleted version is refused too). A second call with a working handle
+   second marked identity without a leftover (the cleanup delete of its deleted
+   version is refused too). Each identity's `delete/3` (`{:ok, :deleted}`) runs
+   before its version 1's `created_at_unix_ms + staging_ttl_ms`, so version 1
+   is still pending when the sweep runs, also after ELZ-534 (it records a
+   version as confirmed absent only from a delete past its window). A second
+   call with a working handle
    gives `:deleted` for both, and every recorded key is gone.
 4. **Bounded and resumable.** Five marked identities, one stored identity
    without a mark, and one pinned identity, with `limit: 2`. The calls
