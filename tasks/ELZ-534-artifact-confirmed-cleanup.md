@@ -62,6 +62,15 @@ one differs, stop and ask.
         bounded only by this Need.
       - A version deleted earlier than that stays pending. In
         `delete_all/3`, it is the existing `unsettled`.
+      - A version that was ever committed (`c` true; the fold's `committed`
+        set) and is deleted inside its window is not `unsettled`, as on the
+        base (ELZ-487 `result/7`): `delete_all/3` counts it as settled for
+        `complete` once this call observed its delete `:deleted` or
+        `:absent`. It stays pending, so later `reap` and `delete_all` calls
+        delete its key again, as every base call does, until a call past its
+        window records it. The wait is kept because a lower layer may replay
+        a PUT whose response was lost (ELZ-491); a committed version's first
+        delivery being verified does not exclude a later replay of it.
    3. **Not on `:refused` or `:unknown`.** Such an outcome leaves the
       version pending, to be retried by the next `reap` or `delete_all`.
    4. **The row is appended after the delete.** The record is appended only
@@ -95,7 +104,11 @@ one differs, stop and ask.
    - **`delete_all/3`'s `complete`:** "no version left that is not
      `:deleted` and no recorded object key left in the object store" keeps
      its meaning. A confirmed version's key was observed absent after its
-     late-upload window, so under the Need it stays absent.
+     late-upload window, so under the Need it stays absent. A committed
+     version deleted inside its window counts for `complete` as on the base
+     and stays pending, so a later cleanup removes a replayed install until
+     the window has passed. For every committed version, `complete` is the
+     same as on the base.
 4. **Selective `reap` and `delete_all` through ELZ-531's aggregates.** Both
    load selectively (ELZ-532's root, paths and tail) and descend only into
    the entries they need.
@@ -130,12 +143,33 @@ one differs, stop and ask.
    - **`delete_all/3`:**
      - `cleanup` covers only pending versions, and `confirmed` is added as
        in `reap`;
+     - a stopped confirmation append is reported under the existing
+       `interrupted` key (`interrupted: reason`, the bare reason, as for its
+       other appends), not under a new key. So a dependent that maps
+       `interrupted` (as `state/recipe-store`'s `delete/3` does, ELZ-488)
+       reports it as that reason, and not as `{:objects_pending, []}`;
      - `complete` is true exactly when nothing is refused or interrupted
        (confirmation appends included), `unsettled` is empty, and every
-       version of the artifact is `:deleted` with its absence recorded,
-       earlier or in this call;
-     - a repeat call after `complete` makes no object-store call and reads
-       no chunk.
+       version of the artifact is `:deleted` with either its absence
+       recorded (earlier or in this call) or, for a version ever committed
+       and still inside its window, a `:deleted` or `:absent` outcome
+       observed in this call. With rule 2.2 this differs from the base only
+       when a confirmation append fails;
+     - a repeat call makes no object-store call and reads no chunk other than
+       those that the rows since the root touch, exactly when no version is
+       live or pending: the root's `live_count` and `pending_cleanup` are 0 and
+       the rows since the root (folded onto the subtrees they touch) add no
+       live or pending version, or there is no root and the loaded view has
+       none. It reads the root and those rows, as every selective load does.
+       Neither an earlier
+       `complete: true` nor elapsed time gives that on its own. A committed
+       version deleted inside its window stays pending after
+       `complete: true`. So the first call past its window still deletes its
+       key (a replay inside the window may have installed it again) and
+       records it; only the calls after that take this fast path. Inside the
+       window, a repeat deletes again every version still pending: the
+       committed versions, and the versions never committed, which keep
+       `complete` false under `unsettled` until their window has passed.
    - **`sweep_unrecorded/4`:** the new `stray` map (item 3).
    - **`abort/3` and `delete/4`:** results unchanged.
    - **Telemetry:** the `[:elzoo, :artifact, :deleted]` event gains the
@@ -174,11 +208,19 @@ Paths: `pieces/state/artifact/**`, its `entries` row in
 `contract`; primary `job` kept), and the generated index files (`LEDGER.md`,
 `docs/plans/views.md`, `docs/plans/dependencies.mmd`). Dependent Pieces
 whose tests read `reap` or `delete_all` results move with this task only if
-they assert the old `cleanup` set. No dependent Piece matches the old
-`cleanup` set: `recipe_store_test.exs` matches only `reaped: []`, and
-`recipe-store`'s `delete/3` maps an incomplete `delete_all` to
-`{:delete_incomplete, _}`, which also covers `confirm_interrupted`; confirm
-this on the base. If one does match, stop and comment: that is a
+they assert the old `cleanup` set. No dependent Piece changes:
+- `state/recipe-store` (after ELZ-488, PR #1266) is the only caller of
+  `delete_all/3` or `reap/3` outside this Piece (`git grep` on main).
+  `recipe_store_test.exs` matches only `reaped: []` from `reap`.
+  `delete/3` returns `:ok` only on `complete: true`. With rule 2.2,
+  `complete` is unchanged for its committed versions, so its tests that
+  assert `{:ok, :deleted}` right after `put/3`, inside its 3,600,000 ms
+  `staging_ttl_ms`, stay green at this task's merge. A failed confirmation
+  append arrives as `interrupted`, which `delete/3` maps to
+  `{:error, reason}`.
+- `workflow/tool-result-limit` calls neither.
+
+Confirm both on the base. If one does match, stop and comment: that is a
 shared-path change. New external dependencies: none.
 
 ## Acceptance
@@ -207,12 +249,23 @@ pass".
    - `:deleted` and `:absent` outcomes past the window are recorded.
    - `:refused` and `:unknown` (FakeS3 failure injection) are not recorded,
      and the next `reap` retries exactly them.
-   - A version deleted before `created_at + staging_ttl_ms` is not
-     recorded. In `delete_all/3` it is under `unsettled`, and `complete` is
-     false. After the window, a repeat records it, and `complete` becomes
-     true.
+   - A version never committed, whose record says `upload: :uncertain`,
+     deleted before `created_at + staging_ttl_ms` is not recorded. In
+     `delete_all/3` it is under `unsettled`, and `complete` is false. After
+     the window, a repeat records it, and `complete` becomes true.
+   - A committed version deleted inside its window: `delete_all/3` returns
+     `complete: true` in the same call, as on the base, and the version is
+     not recorded (still pending). A `put/5` followed at once by
+     `delete_all/3` is complete.
+   - Replay inside the window: after that delete, FakeS3 installs the key
+     again (a replayed PUT). A `reap` inside the window deletes it again
+     (one delete request in `H.fake_requests/1`). A `reap` past the window
+     observes `:absent`, records the version, and a further `reap` makes no
+     object-store call.
+   - A confirmation append that fails inside `delete_all/3` gives
+     `complete: false` with `interrupted: reason`.
 3. **Crash between delete and record.** A Store wrapper fails the
-   confirmation append after the deletes. The versions stay pending, and
+   confirmation append of a `reap` after the deletes. The versions stay pending, and
    the result carries `confirm_interrupted`. The next `reap` gets `:absent`
    and records them.
    - **Two cleaners.** Two `reap` calls on the same pending versions, the
@@ -220,9 +273,24 @@ pass".
      version has exactly one `artifact_absent` row, the second call reports
      `confirm_interrupted` (a CAS conflict), and the next load shows no fold
      damage.
-4. **Repeat after complete.** A second `delete_all/3` after
-   `complete: true` makes no object-store call, reads the root only (its
-   `live_count` and `pending_cleanup` are 0), and returns `complete: true`.
+4. **Repeat after complete.** Build a committed version and a version
+   never committed, and `delete_all/3` them inside the window. It reports
+   the never-committed version under `unsettled`, with `complete: false`.
+   - **Inside the window.** A second `delete_all/3` deletes both pending
+     versions again (two delete requests in `H.fake_requests/1`), records
+     nothing, and again reports the never-committed version under
+     `unsettled`, with `complete: false`.
+   - **The first call past the window.** FakeS3 has installed the committed
+     version's key again (a replayed PUT) before the window ends. The first
+     `delete_all/3` past the window deletes both keys (two delete requests,
+     one of them the replayed key, which is then absent), records both
+     versions, and returns `complete: true`.
+   - **After confirmation.** Call `compact/3`, so that the root is at the
+     head with no row after it. The next `delete_all/3` makes no
+     object-store call, reads the root only (its `live_count` and
+     `pending_cleanup` are 0), and returns `complete: true`. Without the
+     `compact/3`, it reads the root (if any) and the rows since it, and
+     still makes no object-store call.
 5. **Stray key.** PUT a confirmed version's key again directly in FakeS3.
    - `reap` and `delete_all` do not touch it.
    - `sweep_unrecorded/4` deletes it and reports it under `stray`.
@@ -239,8 +307,18 @@ pass".
 8. **Negative controls.** Each is a temporary edit that is reverted and
     never committed. Record each output.
     - (a) Record on `:unknown`: case 2 fails.
-    - (b) Drop the window rule 2.2: case 2's early version is recorded, and
-      the case fails.
+    - (b) Drop the window rule 2.2: case 2's early never-committed version
+      is recorded, and the case fails.
+    - (b2) Require recorded absence of committed versions for `complete`:
+      case 2's committed version leaves `delete_all/3` incomplete inside the
+      window, and the case fails.
+    - (b3) Record a committed version at once, without the wait: case 2's
+      replay case fails, because the reap inside the window skips the
+      version and the replayed key stays.
+    - (b4) Take the fast path on an earlier `complete: true` or on elapsed
+      time instead of on `live_count` and `pending_cleanup` being 0: case
+      4's first call past the window makes no delete, the replayed key
+      stays, the version is never recorded, and the case fails.
     - (c) Clean up every deleted version, ignoring `x`: case 1's delete
       counts fail (500 against 50).
     - (d) Scan every chunk instead of descending by the aggregates: case 1's

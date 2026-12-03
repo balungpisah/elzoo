@@ -105,13 +105,33 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
     call
   end
 
-  test "C3 a stop of the Task.Supervisor that runs the send returns only after the provider call has ended (Supervisor.stop)" do
+  # Every accepted form, each naming the Task.Supervisor that runs the send:
+  # {start options of that supervisor, the call_supervisor value}; :pid stands
+  # for the supervisor's pid.
+  defp forms do
+    reg = :"c535_reg_#{System.unique_integer([:positive])}"
+    {:ok, _} = Registry.start_link(keys: :unique, name: reg)
+    n = System.unique_integer([:positive])
+    {a, g, v, l} = {:"c535_a_#{n}", :"c535_g_#{n}", :"c535_v_#{n}", :"c535_l_#{n}"}
+
+    [
+      {[], :pid},
+      {[name: a], a},
+      {[name: {:global, g}], {:global, g}},
+      {[name: {:via, Registry, {reg, v}}], {:via, Registry, {reg, v}}},
+      {[name: l], {l, node()}},
+      {[], :owner},
+      {[], nil}
+    ]
+  end
+
+  test "C3 a stop of the Task.Supervisor that runs the send returns only after the provider call has ended (Supervisor.stop), for every accepted form" do
     test = self()
 
-    for value <- [:sup, :owner] do
-      {:ok, sup} = Task.Supervisor.start_link()
+    for {opts, value} <- forms(), value != nil do
+      {:ok, sup} = Task.Supervisor.start_link(opts)
       Process.unlink(sup)
-      call = blocked_send(sup, if(value == :sup, do: sup, else: value))
+      call = blocked_send(sup, if(value == :pid, do: sup, else: value))
       assert Process.alive?(call)
 
       spawn(fn ->
@@ -123,13 +143,13 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
     end
   end
 
-  test "C4 when the parent of the Task.Supervisor that runs the send is killed, the provider call has ended by the supervisor's :DOWN" do
+  test "C4 when the parent of the Task.Supervisor that runs the send is killed, the provider call has ended by the supervisor's :DOWN, for every accepted form" do
     test = self()
 
-    for value <- [:sup, :owner] do
+    for {opts, value} <- forms(), value != nil do
       parent =
         spawn(fn ->
-          {:ok, sup} = Task.Supervisor.start_link()
+          {:ok, sup} = Task.Supervisor.start_link(opts)
           send(test, {:sup, sup})
 
           receive do
@@ -138,7 +158,7 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
         end)
 
       assert_receive {:sup, sup}, 5_000
-      call = blocked_send(sup, if(value == :sup, do: sup, else: value))
+      call = blocked_send(sup, if(value == :pid, do: sup, else: value))
       sup_ref = Process.monitor(sup)
       Process.exit(parent, :kill)
       assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 10_000

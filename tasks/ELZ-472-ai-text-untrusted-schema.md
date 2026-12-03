@@ -1,12 +1,14 @@
 # ELZ-472 — integration/ai-text: check request schemas with the bounded untrusted checker
 
-- Dependencies: ELZ-442, ELZ-470, ELZ-492
+- Dependencies: ELZ-442, ELZ-470, ELZ-492, ELZ-538, ELZ-539
 
 ## Outcome and scope
 
 Reporting issue: #1113 (structural part for this Piece). The implementation
 PR must include `Closes #<this task's issue>`; `#1113` is closed by the
 `integration/mcp-client` task, ELZ-471.
+
+This task merges after ELZ-538 (#1285) and ELZ-539 (#1286, #1287, #1288), because it passes MCP tool schemas, `$id` included, to the untrusted checker, which until then lets a schema's `x-jsv-cast` or `jsv-cast` key load a module and call its `__jsv__/2`, and reads three `$id` placements differently from JSV 0.28.1.
 
 On `main`, `Elzoo.AiText.Schema` (`pieces/integration/ai-text/lib/elzoo/ai_text/schema.ex`)
 builds a request's `output_schema` and each tool `input_schema` with
@@ -63,7 +65,11 @@ Under the existing Piece ID `integration/ai-text`:
   relative `$id` below the root without a base that has an authority, a
   network-path root `$id`, and a second subschema that registers the same
   resolved `$id` with different content (in draft-07 also an equal copy with
-  a sibling `$ref`). A relative root `$id` such as `CreateIssueInput` is
+  a sibling `$ref`); and the three cases of ELZ-539: a `$id` inside `examples`
+  data, a draft-07 `additionalItems` with a `$id` beside a list-valued `items`,
+  and a `$ref` that resolves to the root member named `""`. None of these
+  occurs in the G3 cases or in the OpenAI responses schema. A relative root
+  `$id` such as `CreateIssueInput` is
   accepted.
 - Size: the bound is 1,048,576 encoded bytes (ELZ-470), above the
   87,653-byte OpenAI responses schema that the `integration/ai-text-openai`
@@ -80,7 +86,8 @@ Under the existing Piece ID `integration/ai-text`:
   `$ref` whose target is a name map itself (for example `#/properties`), an
   `$anchor` or dynamic-reference key, a `$schema` key below the root, a
   `$ref`, `$id` or `$schema` inside the value of a `const` or `enum`
-  keyword, a `$id` that ELZ-470 refuses (above), more than 1,048,576 encoded
+  keyword, a `$id` that ELZ-470 or ELZ-539 refuses (above), an
+  `x-jsv-cast` or `jsv-cast` key anywhere, more than 1,048,576 encoded
   bytes or more than 64 levels, or
   whose build exceeds the checker's budget, is now refused `invalid_request`
   (`integration/ai-batch` items too, since it admits each item through
@@ -118,7 +125,13 @@ New external dependencies: none.
   `definitions` cycle of #1113, or an `allOf` self-reference is refused
   `invalid_request` before any send (no provider request recorded); each case
   runs under a 3,000 ms deadline. Draft-04 and an unknown `$schema` stay
-  `invalid_request`.
+  `invalid_request`. A request whose tool `input_schema` has
+  `"x-jsv-cast" => "Elixir.<Recorder>"` is refused `invalid_request` before
+  any send, and the test's recorder module (its `__jsv__/2` writes to
+  `:persistent_term`) was never called.
+  Its control (recorded and reverted): in the worktree, remove the two cast
+  keys from `core/payload-schema`'s refused set; the case then fails (the
+  recorder module is called).
 - Budget: an acyclic tool schema with exponential in-place fan-out is
   admitted; `Elzoo.AiText.Schema.validate/2` on it returns `{:error,
   :schema_mismatch}` once the checker's work bound is reached (well before

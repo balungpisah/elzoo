@@ -290,7 +290,8 @@ no stub server and no process.
   accepts `nil`, `:owner`, a pid and the name forms and refuses every other
   value; the Config keeps it; a stop of the `Task.Supervisor` that runs the send
   (`Supervisor.stop/1`, or its parent killed) ends only after the provider call
-  has ended, for `call_supervisor` naming that supervisor and for `:owner`.
+  has ended, for every accepted form naming that supervisor (its pid, an atom
+  name, `{:global, n}`, `{:via, Registry, n}`, `{name, node()}`) and `:owner`.
   Finite scenarios, not proofs.
 - Tests (`test/elzoo/ai_embedding_test.exs`, scripted test provider, volatile
   Memory store): call path, the conformance kit, local refusals, the payload
