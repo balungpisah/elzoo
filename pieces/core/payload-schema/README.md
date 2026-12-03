@@ -107,8 +107,11 @@ reachable through them. `checked` is opaque and caller-owned, as for
   (a percent-encoded `~` or `/`, such as `#/$defs/a%7E1b`) is ambiguous and
   refused; `#/$defs/x%20y` and `#/$defs/a~1b` read the same both ways and are
   fine. `#/` alone (the member named "", which JSV reads as the root) and a
-  `~` not followed by `0` or `1` are refused. Since a property's value is a schema, not a string, a
-  property named `$id` or `$ref` is refused by these rules;
+  `~` not followed by `0` or `1` are refused. A member named `$id` or `$ref` of
+  a name map (`properties`, `patternProperties`, `$defs`, `definitions`,
+  `dependentSchemas`, draft-07 `dependencies`) is refused whatever its value:
+  its value must be a schema, and JSV refuses a string there, while reading it
+  as an identity would drop the member from the copy;
 - a `$ref`, `$id` or `$schema` key anywhere inside the value of a `const` or
   `enum` keyword. Only the keyword counts: a property, pattern property or
   definition merely named `const` or `enum` (a key of `properties`,
@@ -382,8 +385,12 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   never runs.
 - ELZ-539 (#1286, #1287, #1288): Untrusted.build/1,2 newly refuses
   ({:error, :invalid_schema}) a $ref that resolves to the root member named
-  "", a draft-07 additionalItems that has a $id beside a list-valued items,
-  and a $id inside examples data. Before, the first two were accepted and
-  validated differently from JSV 0.28.1, and the third was accepted although
-  JSV refuses it. How to move: drop the $id from those places, or rename a
-  root key "".
+  "", a draft-07 additionalItems that has a $id beside a list-valued items, a
+  $id inside examples data, and a member named $id or $ref of a name map
+  (properties, patternProperties, $defs, definitions, dependentSchemas,
+  draft-07 dependencies) whatever its value. Before, the first two were
+  accepted and validated differently from JSV 0.28.1, the third was accepted
+  although JSV refuses it, and the fourth, with a string value, was read as an
+  identity and dropped from the copy although JSV refuses it. How to move:
+  drop the $id from those places, rename a root key "", and rename a
+  property or definition named $id or $ref.

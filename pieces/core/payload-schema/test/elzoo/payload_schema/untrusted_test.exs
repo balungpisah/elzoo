@@ -1141,21 +1141,85 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       # Draft-07 tuple items with additionalItems, with and without a $id
       # (ELZ-539); under 2020-12 a list-valued items is refused by JSV.
       22 when depth == 2 ->
-        shape(:tuple_items, tuple_items(sub))
+        tuple_items(sub)
 
       23 when depth == 2 ->
-        shape(:examples, %{"examples" => [maybe_id(sub.())]})
+        %{"examples" => [maybe_id(sub.())]}
 
       _ ->
         gen_object(depth - 1)
     end
   end
 
-  # Counts each new shape of ELZ-539 that the generator makes (for the tally).
-  defp shape(name, schema) do
-    Process.put({:shape, name}, Process.get({:shape, name}, 0) + 1)
-    schema
+  # The scanner's name-map keywords: the keys of their values are names.
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
+
+  # The ELZ-539 placements a final generated schema really contains, found
+  # with the predicates of the rules (draft-07 from the root `$schema`, the
+  # scanner's name-map rule): a draft-07 list `items` beside an
+  # `additionalItems` with and without a `$id`; a `$id` inside `examples` data;
+  # a `$ref` into `examples`; a `$id` resource at the root key `""`; a `$ref`
+  # through the root member `""`.
+  defp placements(schema) do
+    draft07 = Map.get(schema, "$schema", "") =~ "draft-07"
+    found = walk_placements(schema, false, draft07, MapSet.new())
+
+    case schema do
+      %{"" => %{"$id" => _}} -> MapSet.put(found, :empty_member_id)
+      _ -> found
+    end
   end
+
+  defp walk_placements(%{} = map, names, draft07, found) do
+    found =
+      if names do
+        found
+      else
+        tuple = draft07 and is_list(map["items"]) and is_map(map["additionalItems"])
+        ref = if is_binary(map["$ref"]), do: map["$ref"], else: ""
+
+        found
+        |> put_if(
+          tuple and is_map_key(map["additionalItems"] || %{}, "$id"),
+          :d7_additional_items_id
+        )
+        |> put_if(
+          tuple and not is_map_key(map["additionalItems"] || %{}, "$id"),
+          :d7_additional_items_plain
+        )
+        |> put_if(Map.has_key?(map, "examples") and contains_id?(map["examples"]), :examples_id)
+        |> put_if(String.starts_with?(ref, "#/examples/"), :examples_ref)
+        |> put_if(String.starts_with?(ref, "#//"), :empty_member_ref)
+      end
+
+    Enum.reduce(map, found, fn
+      {key, _}, found when key in ["const", "enum", "examples"] and not names -> found
+      {key, value}, found -> walk_placements(value, not names and key in @name_maps, draft07, found)
+    end)
+  end
+
+  defp walk_placements(list, _names, draft07, found) when is_list(list),
+    do: Enum.reduce(list, found, &walk_placements(&1, false, draft07, &2))
+
+  defp walk_placements(_, _, _, found), do: found
+
+  defp put_if(set, true, item), do: MapSet.put(set, item)
+  defp put_if(set, false, _item), do: set
+
+  defp contains_id?(%{} = map),
+    do: is_map_key(map, "$id") or Enum.any?(Map.values(map), &contains_id?/1)
+
+  defp contains_id?(list) when is_list(list), do: Enum.any?(list, &contains_id?/1)
+  defp contains_id?(_), do: false
+
+  @placements [
+    :d7_additional_items_id,
+    :d7_additional_items_plain,
+    :examples_id,
+    :examples_ref,
+    :empty_member_id,
+    :empty_member_ref
+  ]
 
   defp maybe_id(%{} = schema),
     do:
@@ -1219,7 +1283,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         example = maybe_id(gen_schema(1))
         ref = %{"$ref" => "#/examples/0"}
 
-        shape(:examples_ref, root)
+        root
         |> Map.put("examples", [example])
         |> Map.update("allOf", [ref], &[ref | &1])
       else
@@ -1237,7 +1301,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
         ref = %{"$ref" => pick(["#//x", "#//x", "#/"])}
 
-        shape(:empty_member, root)
+        root
         |> Map.put("", maybe_id(inner))
         |> Map.update("allOf", [ref], &[ref | &1])
       else
@@ -1334,58 +1398,75 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   end
 
   # Every `$ref` in the copy JSV builds reads, in JSV's own parser, as the
-  # pointer the checker means (its RFC 6901 fragment reading): `:top` exactly
-  # for the root, else the same segments (indices as decimal strings).
-  defp assert_refs_read_back({Untrusted, %JSV.Root{raw: copy}}, i, schema) do
-    for ref <- copy_refs(copy) do
-      "#" <> fragment = ref
+  # target the scan resolved for that `$ref`'s source path: `:top` exactly for
+  # the root, else the target's segments (indices as decimal strings). The
+  # copy is the one the checked root holds, and every `$ref` in it (found with
+  # the scanner's name-map rule: a property named `const` is a schema) has a
+  # scan target.
+  defp assert_refs_read_back({Untrusted, %JSV.Root{raw: built}}, i, schema) do
+    assert {:ok, copy, targets} = Untrusted.scan(schema)
+    assert copy == built, "case #{i}: the scanned copy is not the built copy"
 
-      ours =
-        case URI.decode(fragment) do
-          "" ->
-            []
+    assert Enum.sort(copy_ref_paths(copy, [], false)) == Enum.sort(Map.keys(targets)),
+           "case #{i}: the copy's $refs and the scan's targets differ: #{inspect(schema)}"
 
-          "/" <> rest ->
-            rest
-            |> String.split("/")
-            |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
-        end
-
+    for {from, target} <- targets do
+      ref = path_get(copy, Enum.reverse(from))["$ref"]
+      expected = target |> Enum.reverse() |> Enum.map(&to_string/1)
       assert {:ok, %JSV.Ref{kind: kind, arg: arg}} = JSV.Ref.parse(ref, :root)
 
-      assert (kind == :top and ours == []) or (kind == :pointer and arg == ours),
-             "case #{i}: #{ref} is #{inspect({kind, arg})} to JSV, #{inspect(ours)} here: #{inspect(schema)}"
+      assert (kind == :top and target == []) or (kind == :pointer and arg == expected),
+             "case #{i}: #{ref} at #{inspect(Enum.reverse(from))} is #{inspect({kind, arg})} to JSV, " <>
+               "the scan's target is #{inspect(expected)}: #{inspect(schema)}"
     end
   end
 
-  defp copy_refs(%{} = map) do
-    own = if is_binary(map["$ref"]), do: [map["$ref"]], else: []
+  # Reversed paths of the `$ref`s in `data`, skipping only the value of a
+  # `const` or `enum` keyword (not a schema named `const` or `enum`).
+  defp copy_ref_paths(%{} = map, path, names) do
+    own = if not names and is_binary(map["$ref"]), do: [path], else: []
 
     own ++
       Enum.flat_map(map, fn
-        {key, _} when key in ["const", "enum"] -> []
-        {_, value} -> copy_refs(value)
+        {key, _} when key in ["const", "enum"] and not names -> []
+        {key, value} -> copy_ref_paths(value, [key | path], not names and key in @name_maps)
       end)
   end
 
-  defp copy_refs(list) when is_list(list), do: Enum.flat_map(list, &copy_refs/1)
-  defp copy_refs(_), do: []
+  defp copy_ref_paths(list, path, _names) when is_list(list) do
+    list
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {v, i} -> copy_ref_paths(v, [i | path], false) end)
+  end
+
+  defp copy_ref_paths(_, _, _), do: []
+
+  defp path_get(data, []), do: data
+  defp path_get(%{} = map, [key | rest]), do: path_get(Map.fetch!(map, key), rest)
+  defp path_get(list, [index | rest]) when is_list(list), do: path_get(Enum.at(list, index), rest)
 
   test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
     count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
     :rand.seed(:exsss, @diff_seed)
 
     tally =
-      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}}, fn i, tally ->
-        diff_case(i, gen_root(), tally)
+      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}, placements: %{}}, fn i, tally ->
+        schema = gen_root()
+
+        placed =
+          Enum.reduce(placements(schema), tally.placements, fn p, acc ->
+            Map.update(acc, p, 1, &(&1 + 1))
+          end)
+
+        diff_case(i, schema, %{tally | placements: placed})
       end)
 
-    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY") do
-      shapes =
-        for name <- [:tuple_items, :examples, :examples_ref, :empty_member],
-            do: {name, Process.get({:shape, name}, 0)}
+    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
 
-      IO.puts("DIFF TALLY #{inspect(tally)} SHAPES #{inspect(shapes)}")
+    # Each ELZ-539 placement occurs in the final generated schemas.
+    for p <- @placements do
+      assert Map.get(tally.placements, p, 0) > 0,
+             "no generated schema contains #{p}: #{inspect(tally)}"
     end
 
     # The generator must exercise both outcomes.
@@ -1890,5 +1971,62 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       },
       [%{"examples" => 1}, %{"examples" => "s"}, %{}]
     )
+  end
+
+  test "a member named $id or $ref of a name map is refused, not read as an identity" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+
+    # A string there is no schema: JSV refuses it, and the copy must not drop
+    # it (before, the checker took a string `$id` there as an identity and the
+    # copy deleted the member).
+    for {name, value} <- [
+          {"$id", "https://example.invalid/inner"},
+          {"$ref", "#"},
+          {"$id", "urn:x:v"}
+        ],
+        {dialect, keyword} <- [
+          {nil, "properties"},
+          {nil, "patternProperties"},
+          {nil, "$defs"},
+          {nil, "definitions"},
+          {nil, "dependentSchemas"},
+          {d7, "dependencies"}
+        ] do
+      schema = %{"type" => "object", keyword => %{name => value, "a" => %{"type" => "integer"}}}
+      schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+    end
+
+    # JSV refuses the original where the member's value must be a schema.
+    for keyword <- ["properties", "patternProperties", "dependentSchemas"] do
+      schema = %{keyword => %{"$id" => "https://example.invalid/inner"}}
+      assert {:error, _} = JSV.build(schema, @jsv_opts), keyword
+    end
+
+    # A schema-valued member named $id or $ref is a schema JSV builds; the
+    # checker refuses it as well (README: a property named $id or $ref is
+    # refused), in the named class :refs.
+    schema = %{"properties" => %{"$id" => %{"type" => "string"}}}
+    assert {:ok, _} = JSV.build(schema, @jsv_opts)
+    assert Untrusted.explain(schema) == :refs
+  end
+
+  test "a 2020-12 list-valued items is refused by JSV's own build, as :jsv_copy" do
+    # The rules do not model the shape of every keyword: a schema that passes
+    # them and that JSV still refuses is refused as :jsv_copy, and JSV refuses
+    # the original too, so nothing is accepted that JSV would refuse.
+    for schema <- [
+          %{"type" => "array", "items" => [%{"type" => "integer"}]},
+          %{
+            "$schema" => "https://json-schema.org/draft/2020-12/schema",
+            "items" => [%{"type" => "integer"}],
+            "additionalItems" => %{"type" => "string"}
+          }
+        ] do
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :jsv_copy
+      assert {:error, _} = JSV.build(schema, @jsv_opts)
+    end
   end
 end

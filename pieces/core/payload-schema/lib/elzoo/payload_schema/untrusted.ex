@@ -251,7 +251,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   # Returns `{:ok, root}` or `{:error, class}`, the class naming the rule
   # (README "Untrusted schemas") that refused the schema.
-  defp compile(schema) do
+  defp compile(schema, mode \\ :build) do
     with {:shape, true} <- {:shape, is_map(schema) and not is_struct(schema)},
          {:json, :ok} <- {:json, json(schema, 1)},
          {:json, {:ok, encoded}} <- {:json, Jason.encode(schema)},
@@ -268,6 +268,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       jsv_schema = canonical(schema, [], targets, false)
 
       case JSV.build(jsv_schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
+        {:ok, _root} when mode == :scan -> {:ok, jsv_schema, targets}
         {:ok, root} -> {:ok, root}
         _ -> {:error, :jsv_copy}
       end
@@ -278,6 +279,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     _ -> {:error, :exception}
   catch
     _, _ -> {:error, :exception}
+  end
+
+  @doc false
+  # For tests: `{:ok, copy, targets}` for a schema `build/1` accepts, where
+  # `copy` is the canonical copy JSV builds and `targets` maps the path of
+  # each `$ref` (reversed segments) to the target path the scan resolved; or
+  # `{:error, class}` as `explain/1` names it.
+  def scan(schema) do
+    case run(fn -> compile(schema, :scan) end) do
+      {:ok, {:ok, copy, targets}} -> {:ok, copy, targets}
+      {:ok, {:error, class}} -> {:error, class}
+      :overrun -> {:error, :budget}
+    end
   end
 
   @doc false
@@ -352,6 +366,12 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp refs(%{} = map, path, {base, base_id, _, _} = bases, {draft07, names}, acc) do
     inner =
       case Map.fetch(map, "$id") do
+        # In a name map (`properties`, `$defs`, ...) `$id` and `$ref` are names
+        # whose values must be schemas; a property named either is refused, as
+        # the README says, rather than read as an identity or a reference.
+        _ when names and (is_map_key(map, "$id") or is_map_key(map, "$ref")) ->
+          :error
+
         {:ok, id} when is_binary(id) ->
           if String.contains?(id, "#"), do: :error, else: {path, true, base, base_id}
 
