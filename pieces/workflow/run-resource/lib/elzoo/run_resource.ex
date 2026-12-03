@@ -411,18 +411,20 @@ defmodule Elzoo.RunResource do
   # whole-state rules run every time, the per-item rules only for the items that changed.
   # An action is written once, at admission; afterwards only its outcome changes (settle/5).
   # No writer of any version changes an existing action's request, kind or intent link, so a
-  # version-2 patch that does is damage, and recovery refuses it. With the link checks of validate_state!/3 this keeps every
+  # version-2 patch that does is damage, and recovery refuses it. The comparison is exact
+  # (===): Jason keeps an integer an integer and a float a float through the stored form, so
+  # an honest stream compares equal, and an integer turned into the equal float is a change. With the link checks of validate_state!/3 this keeps every
   # action and intent naming each other, whichever side a patch touches.
   defp validate_actions_kept!(nil, _), do: :ok
 
   defp validate_actions_kept!(prev, changed) do
     for {id, action} <- Map.get(changed, "actions", %{}), old = prev["actions"][id], old != nil do
-      true = Map.delete(action, "outcome") == Map.delete(old, "outcome")
+      true = Map.delete(action, "outcome") === Map.delete(old, "outcome")
     end
 
     # Likewise an intent is written once; afterwards only its status changes.
     for {key, record} <- Map.get(changed, "intents", %{}), old = prev["intents"][key], old != nil do
-      true = Map.delete(record, "status") == Map.delete(old, "status")
+      true = Map.delete(record, "status") === Map.delete(old, "status")
     end
 
     :ok

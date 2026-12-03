@@ -1445,6 +1445,20 @@ defmodule Elzoo.RunResourceTest do
       finish(g, use.("A"), a_owner, worker, {:completed, %{"value" => 1}}, "A-done")
     end
 
+    # A use whose request data holds integers and floats, then its completion: the record of
+    # the completion carries the whole action again.
+    numeric_a = fn g ->
+      command = action(g, "A", "resource_use")
+      {:action, map, context, i} = command.body
+      data = %{"n" => 1, "f" => 1.5, "nested" => %{"m" => [2, 2.5]}}
+      map = put_in(map, ["payload", "data"], data)
+      assert {:ok, _} = RunResource.command(g.owner, %{command | body: {:action, map, context, i}})
+      a_owner = effect(g, use.("A"))
+      assert {:ok, _} = dispatch(g, "send-A", use.("A"), a_owner)
+      assert_receive {:provider_call, worker, _}
+      finish(g, use.("A"), a_owner, worker, {:completed, %{"value" => 1}}, "A-done")
+    end
+
     sent_a = fn g ->
       admit.(["A"]).(g)
       assert {:ok, _} = dispatch(g, "send-A", use.("A"), effect(g, use.("A")))
@@ -1489,6 +1503,33 @@ defmodule Elzoo.RunResourceTest do
                }
              }
            end},
+          # an integer of A's request turned into the equal float, at the top of its data
+          {numeric_a,
+           fn model ->
+             a = model["actions"]["A"]
+
+             %{
+               "actions" => %{
+                 "A" => put_in(a, ["request", "actions", Access.at(0), "payload", "data", "n"], 1.0)
+               }
+             }
+           end},
+          # the same inside a nested value
+          {numeric_a,
+           fn model ->
+             a = model["actions"]["A"]
+
+             %{
+               "actions" => %{
+                 "A" =>
+                   put_in(
+                     a,
+                     ["request", "actions", Access.at(0), "payload", "data", "nested", "m"],
+                     [2.0, 2.5]
+                   )
+               }
+             }
+           end},
           # A's intent re-pointed: its descriptor kept, its kind changed
           {completed_a,
            fn model ->
@@ -1507,6 +1548,10 @@ defmodule Elzoo.RunResourceTest do
 
     # The same records without the breaking change recover.
     assert {:ok, _} = corrupt.(completed_a, %{})
+    # an honest stream whose action holds integers and floats compares exactly equal
+    assert {:ok, _} =
+             corrupt.(numeric_a, fn model -> %{"actions" => %{"A" => model["actions"]["A"]}} end)
+
     assert {:ok, _} = corrupt.(sent_a, %{"phase" => "closed", "active" => nil})
 
     # A version-1 state stuck as main left it (B settled and resolved in the slot, C queued
