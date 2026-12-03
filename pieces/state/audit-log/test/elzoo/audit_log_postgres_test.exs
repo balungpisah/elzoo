@@ -1268,4 +1268,110 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert [[_, true]] = index_row(c)
     assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
   end
+
+  # ── ELZ-526: the fixed search_path in both stored forms ──
+
+  @quoted ~s(search_path="pg_catalog", "pg_temp")
+
+  defp proconfigs(c) do
+    query!(
+      TestRepo,
+      """
+      SELECT p.proname, p.proconfig FROM pg_proc p
+      WHERE p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1)
+        AND p.proname IN ('capture_changes', 'elzoo_attribute')
+      ORDER BY p.proname
+      """,
+      [c.carbonite]
+    ).rows
+  end
+
+  # verify/3 from one session with quote_all_identifiers off and from one with it on.
+  defp verify_both(c) do
+    assert [["off"]] = query!(TestRepo, "SHOW quote_all_identifiers").rows
+    off = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    query!(SingleTestRepo, "SET quote_all_identifiers = on")
+
+    try do
+      assert [["on"]] = query!(SingleTestRepo, "SHOW quote_all_identifiers").rows
+      {off, AuditLog.verify(SingleTestRepo, c.prefix, c.carbonite)}
+    after
+      query!(SingleTestRepo, "RESET quote_all_identifiers")
+    end
+  end
+
+  # Both trigger functions altered by `clause` in a transaction with quote_all_identifiers `qai`.
+  defp alter_both(c, qai, clause) do
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        query!(TestRepo, "SET LOCAL quote_all_identifiers = #{qai}")
+
+        for f <- ~w(capture_changes elzoo_attribute),
+            do: query!(TestRepo, "ALTER FUNCTION #{c.carbonite}.#{f}() #{clause}")
+      end)
+  end
+
+  test "ELZ-526 secured_under_quoted_identifiers: secure/1 in a migration with quote_all_identifiers on is verified",
+       c do
+    run_as_migration(fn ->
+      Ecto.Migration.execute("SET LOCAL quote_all_identifiers = on")
+      Elzoo.AuditLog.Migration.secure(c.carbonite)
+    end)
+
+    assert proconfigs(c) == [["capture_changes", [@quoted]], ["elzoo_attribute", [@quoted]]]
+    assert verify_both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-526 install_under_quoted_identifiers: up/1 in a migration with quote_all_identifiers on is verified",
+       c do
+    opts = [store_prefix: c.prefix, carbonite_prefix: c.carbonite]
+    run_as_migration(fn -> Elzoo.AuditLog.Migration.down(opts) end)
+
+    run_as_migration(fn ->
+      Ecto.Migration.execute("SET LOCAL quote_all_identifiers = on")
+      Elzoo.AuditLog.Migration.up(opts)
+    end)
+
+    assert proconfigs(c) == [["capture_changes", [@quoted]], ["elzoo_attribute", [@quoted]]]
+    assert verify_both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-526 other_search_paths_refused: another search_path or SECURITY INVOKER is not secured under both settings",
+       c do
+    # Every near miss is written under both settings and read from both sessions; the paths
+    # that verify/3 does not refuse are collected, so a loosened check names each one it lets
+    # through.
+    near_misses = [
+      "public, pg_temp",
+      "pg_catalog, pg_temp, public",
+      "pg_temp, pg_catalog",
+      "pg_catalog",
+      ~s("PG_CATALOG", pg_temp)
+    ]
+
+    accepted =
+      for qai <- ~w(off on), path <- near_misses do
+        alter_both(c, qai, "SET search_path = #{path}")
+
+        refute Enum.any?(proconfigs(c), fn [_, config] ->
+                 config in [["search_path=pg_catalog, pg_temp"], [@quoted]]
+               end)
+
+        {qai, path, verify_both(c)}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == {{:error, :not_secured}, {:error, :not_secured}} end)
+
+    assert accepted == []
+
+    for qai <- ~w(off on) do
+      # control: the right path in this setting's stored form is verified
+      alter_both(c, qai, "SECURITY DEFINER SET search_path = pg_catalog, pg_temp")
+      assert verify_both(c) == {:ok, :ok}
+      alter_both(c, qai, "SECURITY INVOKER")
+      assert [["capture_changes", [path]], ["elzoo_attribute", [path]]] = proconfigs(c)
+      assert path == if(qai == "on", do: @quoted, else: "search_path=pg_catalog, pg_temp")
+      assert verify_both(c) == {{:error, :not_secured}, {:error, :not_secured}}
+      alter_both(c, qai, "SECURITY DEFINER")
+    end
+  end
 end

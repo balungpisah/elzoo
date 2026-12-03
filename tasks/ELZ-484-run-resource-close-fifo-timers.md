@@ -102,8 +102,9 @@ dropped receipts and the write-free closed state. The entry names: the observabl
 obsolete open, no timer entries, the new record payload version and that
 earlier code cannot recover a stream with version-2 records. Stored
 version-1 streams need no migration step (the reader stays). `piece.json`:
-the `limits` line on growth and the test `grounding` claim (ten named groups);
-`contract` and the Piece ID stay.
+the `limits` line on growth, the test `grounding` claim (ten named groups)
+and the `jason` upstream grounding claim (Store record version 1 holding
+JSON payload version 1 or 2); `contract` and the Piece ID stay.
 
 Paths: `pieces/workflow/run-resource/**` (lib, test, README, piece.json), its
 `entries` row in `docs/plans/release-plan.json` (`manifest_sha256`; `note`
