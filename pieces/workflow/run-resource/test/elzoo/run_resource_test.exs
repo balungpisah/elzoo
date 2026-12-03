@@ -1012,6 +1012,14 @@ defmodule Elzoo.RunResourceTest do
         end
 
       assert [%{"outcome" => ^reason}] = outcomes(f, "open")
+
+      lost =
+        Enum.filter(
+          inputs(f),
+          &(&1["kind"] == "resource_event" and &1["payload"]["reason"] == "lost")
+        )
+
+      assert length(lost) == if(source == :recovery, do: 1, else: 0)
       if source == :close, do: assert([%{"outcome" => "completed"}] = outcomes(f, "close"))
       if source == :recovery, do: assert(RunResource.command(f.owner, command) |> elem(0) == :ok)
 
@@ -1031,6 +1039,66 @@ defmodule Elzoo.RunResourceTest do
       assert length(outcomes(f, "open")) == 1
       before = snapshot(f)
       assert snapshot(restart(f)) == before
+    end
+
+    # A command that crosses the deadline of a never-opened resource: the expiry closes it
+    # with release, and the command itself gets the closed answer (no record, no receipt,
+    # no state change), also when its ID is reused with another time.
+    crossing = [
+      {"tick", :tick, :applied},
+      {"pause", :pause, :applied},
+      {"end", {:input, end_input("run", 10_000, "done")}, :applied},
+      {"event", {:event, "ev", %{"x" => 1}}, :late},
+      {"opened", {:observed, open_intent.identity, {:completed, %{opened_at_ms: 5_000}}}, :late},
+      {"not-sent", {:observed, open_intent.identity, {:failed, :not_dispatched, nil}}, :late}
+    ]
+
+    for {id, body, disposition} <- crossing do
+      f = fixture(%{deadline_ms: 10_000})
+      assert {:ok, _} = RunResource.command(f.owner, action(f, "open", "resource_open"))
+      records = length(state_records(f))
+      at(f, 10_000)
+      assert {:ok, %{seq: seq, disposition: ^disposition}} = cmd(f, id, body)
+      assert length(state_records(f)) == records + 1
+      [expiry] = Enum.take(snapshot(f).entries, -1)
+      assert seq == expiry.seq and expiry.command_id == {:control, ["internal", seq]}
+      state = snapshot(f).state
+      assert state.phase == :closed and not state.run_ended and not state.paused
+      assert state.opened_at_ms == nil and state.accrued_ms == nil
+      assert [{:release, _}] = budget_commands(f)
+      refute Enum.any?(inputs(f), &(&1["payload"]["reason"] == "provider_event"))
+      reused = %{id: id, at_ms: 10_001, body: body}
+
+      if id == "end",
+        do: assert({:ok, %{seq: ^seq}} = cmd(f, id, body)),
+        else:
+          assert(
+            {:ok, %{seq: ^seq, disposition: ^disposition}} = RunResource.command(f.owner, reused)
+          )
+
+      assert length(state_records(f)) == records + 1
+    end
+
+    # A cleanup intent that was never reserved follows the same status rule: an unknown or
+    # failed report marks it possibly sent, a not-dispatched report resolves it; either way
+    # it is no longer listed, and a later dispatch is late and reaches no provider.
+    for report <- [
+          {:unknown, nil},
+          {:failed, :dispatched, "err"},
+          {:failed, :unknown, "err"},
+          {:failed, :not_dispatched, "err"}
+        ] do
+      f = fixture() |> open()
+      assert {:ok, _} = RunResource.command(f.owner, action(f, "close", "resource_close"))
+      cleanup = f.options.resource.close_intent
+      assert [%{identity: identity}] = effects(f)
+      assert identity == cleanup.identity
+      assert {:ok, %{disposition: :applied}} = observed(f, "cleanup-report", cleanup, report)
+      assert snapshot(f).state.phase == :closing
+      assert effects(f) == []
+      assert {:ok, %{disposition: :late}} = dispatch(f, "send-close", cleanup, effect(f, cleanup))
+      refute_receive {:provider_call, _, _}, 100
+      assert snapshot(restart(f)).state.phase == :closing
     end
 
     # A possibly-sent open keeps today's path: close waits in closing for the cleanup...
@@ -1064,13 +1132,27 @@ defmodule Elzoo.RunResourceTest do
 
     refute_receive {:provider_call, _, _}, 100
 
-    # An unknown report of an open that was never reserved still counts as possibly sent.
-    unknown = fixture()
-    assert {:ok, _} = RunResource.command(unknown.owner, action(unknown, "open", "resource_open"))
-    assert {:ok, _} = observed(unknown, "open-unknown", open_intent, {:unknown, nil})
-    assert {:ok, _} = RunResource.command(unknown.owner, action(unknown, "close", "resource_close"))
-    assert snapshot(unknown).state.phase == :closing
-    assert budget_commands(unknown) == []
+    # An unknown or failed report of an open that was never reserved still counts as possibly
+    # sent: the open is never dispatched, and a close waits for the cleanup with no release.
+    for report <- [{:unknown, nil}, {:failed, :dispatched, "err"}, {:failed, :unknown, "err"}] do
+      unknown = fixture()
+
+      assert {:ok, _} =
+               RunResource.command(unknown.owner, action(unknown, "open", "resource_open"))
+
+      assert {:ok, _} = observed(unknown, "open-report", open_intent, report)
+      assert snapshot(unknown).state.phase == :closing
+
+      assert {:ok, %{disposition: :late}} =
+               dispatch(unknown, "send-open", open_intent, effect(unknown, open_intent))
+
+      assert {:ok, _} =
+               RunResource.command(unknown.owner, action(unknown, "close", "resource_close"))
+
+      assert snapshot(unknown).state.phase == :closing
+      assert budget_commands(unknown) == []
+      refute_receive {:provider_call, _, _}, 100
+    end
 
     # A version-1 state stored stuck in closing with an unsent open is released on recovery.
     stuck = fixture()
@@ -1137,6 +1219,31 @@ defmodule Elzoo.RunResourceTest do
 
     assert snapshot(f).state.active_action_id == "E"
 
+    # An unsent active use whose send is reported failed-dispatched or failed-unknown keeps
+    # its slot and is never sent; so does a sent active use reported failed-dispatched.
+    for report <- [{:failed, :dispatched, "err"}, {:failed, :unknown, "err"}] do
+      g = fixture(%{max_waiting: 1}) |> open()
+      assert {:ok, _} = RunResource.command(g.owner, action(g, "X", "resource_use"))
+
+      assert {:ok, %{disposition: :queued}} =
+               RunResource.command(g.owner, action(g, "Y", "resource_use"))
+
+      assert {:ok, _} = observed(g, "X-report", use.("X"), report)
+      assert snapshot(g).state.active_action_id == "X"
+      assert {:ok, %{disposition: :late}} = dispatch(g, "send-X", use.("X"), effect(g, use.("X")))
+      refute_receive {:provider_call, _, _}, 100
+    end
+
+    sent = fixture() |> open()
+    assert {:ok, _} = RunResource.command(sent.owner, action(sent, "X", "resource_use"))
+    assert {:ok, _} = RunResource.command(sent.owner, action(sent, "Y", "resource_use"))
+    x_owner = effect(sent, use.("X"))
+    assert {:ok, %{disposition: :accepted}} = dispatch(sent, "send-X", use.("X"), x_owner)
+    assert_receive {:provider_call, _, _}
+    assert {:ok, _} = observed(sent, "X-failed", use.("X"), {:failed, :dispatched, "err"})
+    assert snapshot(sent).state.active_action_id == "X"
+    assert snapshot(sent).state.waiting_action_ids == ["Y"]
+
     # An unsent active use whose send is reported unknown keeps its slot and is never sent.
     assert {:ok, _} = observed(f, "E-unknown", use.("E"), {:unknown, nil})
 
@@ -1157,6 +1264,60 @@ defmodule Elzoo.RunResourceTest do
     {:held, held} = Lease.write(f.lease, held, [{"run_resource_state", 1, Jason.encode!(record)}])
     Process.flag(:trap_exit, true)
     assert {:error, :incompatible_recovery} = RunResource.start_link(%{f.options | held: held})
+
+    # Each other slot rule refuses a version-2 record that breaks it at recovery.
+    corrupt = fn setup, change ->
+      g = fixture(%{max_waiting: 2}) |> open()
+      setup.(g)
+      GenServer.stop(g.owner)
+      key = g.options.held.live.key
+      record = log_rows(g.store, key) |> List.last() |> Map.fetch!(:payload) |> Jason.decode!()
+      {:held, held} = Lease.hold(g.lease, key, "owner")
+      record = put_in(record, ["entry", "seq"], held.live.revision + 1)
+      record = update_in(record, ["patch"], &Map.merge(&1, change))
+      {:held, held} = Lease.write(g.lease, held, [{"run_resource_state", 1, Jason.encode!(record)}])
+      RunResource.start_link(%{g.options | held: held})
+    end
+
+    admit = fn ids ->
+      fn g ->
+        for id <- ids,
+            do: assert({:ok, _} = RunResource.command(g.owner, action(g, id, "resource_use")))
+      end
+    end
+
+    completed_a = fn g ->
+      admit.(["A"]).(g)
+      a_owner = effect(g, use.("A"))
+      assert {:ok, _} = dispatch(g, "send-A", use.("A"), a_owner)
+      assert_receive {:provider_call, worker, _}
+      finish(g, use.("A"), a_owner, worker, {:completed, %{"value" => 1}}, "A-done")
+    end
+
+    sent_a = fn g ->
+      admit.(["A"]).(g)
+      assert {:ok, _} = dispatch(g, "send-A", use.("A"), effect(g, use.("A")))
+      assert_receive {:provider_call, _, _}
+    end
+
+    for {setup, change} <- [
+          # a resolved use in the active slot
+          {completed_a, %{"active" => "A"}},
+          # the active use also queued
+          {admit.(["A", "B"]), %{"waiting" => ["A", "B"]}},
+          # a queued use while closing
+          {admit.(["A", "B"]), %{"phase" => "closing", "waiting" => ["B"]}},
+          # closed with an active use
+          {sent_a, %{"phase" => "closed", "active" => "A"}},
+          # closed with an intent still ready
+          {admit.(["A"]), %{"phase" => "closed", "active" => nil}}
+        ] do
+      assert {:error, :incompatible_recovery} = corrupt.(setup, change)
+    end
+
+    # The same records without the breaking change recover.
+    assert {:ok, _} = corrupt.(completed_a, %{})
+    assert {:ok, _} = corrupt.(sent_a, %{"phase" => "closed", "active" => nil})
 
     # A version-1 state stuck as main left it (B settled and resolved in the slot, C queued
     # behind it) is read; the recovery record heals it through slots/1, and the healed
@@ -1313,6 +1474,29 @@ defmodule Elzoo.RunResourceTest do
           assert {:refused, :wrong_run} =
                    cmd(f, id <> "-other", {:input, end_input("other", time(f), "done")})
         end
+
+        # Each answer names the last record and is not retained: a reused ID with another
+        # time or body gets the same answer, not :id_conflict. A committed ID keeps its
+        # receipt and its :id_conflict.
+        last = List.last(before.entries).seq
+        assert {:ok, %{seq: ^last, disposition: :applied}} = cmd(f, "after-1-pause", :pause)
+        at(f, 77)
+        assert {:ok, %{seq: ^last, disposition: :applied}} = cmd(f, "after-1-pause", :tick)
+
+        assert {:ok, %{seq: ^last, disposition: :applied}} =
+                 cmd(f, "after-1-end", {:input, end_input("run", 77, "other")})
+
+        assert {:ok, %{seq: ^last, disposition: :late}} =
+                 cmd(f, "after-1-event", {:event, "after-1", 2})
+
+        close_receipt =
+          hd(Enum.filter(before.entries, &(&1.command_id == {:action, "close"}))).receipt
+
+        assert RunResource.command(f.owner, %{action(f, "close", "resource_close") | at_ms: 0}) ==
+                 close_receipt
+
+        assert {:refused, :id_conflict} =
+                 RunResource.command(f.owner, action(f, "close", "resource_close"))
 
         refute_receive {:provider_call, _, _}, 100
         assert snapshot(f) == before

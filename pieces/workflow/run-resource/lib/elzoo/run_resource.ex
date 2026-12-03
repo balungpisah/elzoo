@@ -153,9 +153,30 @@ defmodule Elzoo.RunResource do
   # write, so a closed resource's stream does not grow whatever input it receives.
   # Pre-admission refusals still apply; every other command is applied (controls and Run
   # end) or late (dispatch, observation, event), and its receipt names the last record.
-  # A dispatch is always late: no intent of a closed resource is dispatchable.
-  defp execute_new(%{model: %{"phase" => "closed"}} = s, _command, [tag, _], normalized) do
-    case if(tag == "dispatch", do: :late, else: step(s.model, normalized, now(s))) do
+  # A dispatch is always late: no intent of a closed resource is dispatchable (a version-1
+  # closed state may still hold ready intents, and recovery of a closed resource writes
+  # nothing). The same answer follows an expiry that closed the resource for this command.
+  defp execute_new(%{model: %{"phase" => "closed"}} = s, _command, key, normalized),
+    do: closed_answer(s, key, normalized)
+
+  defp execute_new(s, command, key, normalized) do
+    # One clock sample decides expiry and intent deadlines; it is never stored.
+    with {:ok, s} <- renew(s),
+         sample = now(s),
+         {:ok, s} <- expire_first(s, sample) do
+      if s.model["phase"] == "closed",
+        do: closed_answer(s, key, normalized),
+        else: transitioned(s, command, key, normalized, sample)
+    else
+      {:error, reason} -> storage_failure(s, reason, command.id)
+    end
+  end
+
+  # Only refusals are taken from step/3 here; its state is discarded. No step clause that
+  # reads the clock sample is reached on a closed resource (an action is refused :closed
+  # first, a dispatch never calls step/3), so none is taken.
+  defp closed_answer(s, [tag, _], normalized) do
+    case if(tag == "dispatch", do: :late, else: step(s.model, normalized, nil)) do
       {:refused, reason} ->
         {{:refused, reason}, s}
 
@@ -165,35 +186,28 @@ defmodule Elzoo.RunResource do
     end
   end
 
-  defp execute_new(s, command, key, normalized) do
-    # One clock sample decides expiry and intent deadlines; it is never stored.
-    with {:ok, s} <- renew(s),
-         sample = now(s),
-         {:ok, s} <- expire_first(s, sample) do
-      case transition(s.model, normalized, sample) do
-        {:refused, reason} ->
-          {{:refused, reason}, s}
+  defp transitioned(s, command, key, normalized, sample) do
+    case transition(s.model, normalized, sample) do
+      {:refused, reason} ->
+        {{:refused, reason}, s}
 
-        {m, disposition, effects, inputs, budget} ->
-          dispatch? = match?({:dispatch, _, _}, command.body) and disposition == "accepted"
+      {m, disposition, effects, inputs, budget} ->
+        dispatch? = match?({:dispatch, _, _}, command.body) and disposition == "accepted"
 
-          receipt =
+        receipt =
+          if dispatch?,
+            do: ["unknown", command.id],
+            else: ["ok", s.held.live.revision + 1, disposition]
+
+        case commit(s, m, key, normalized, receipt, effects, inputs, budget) do
+          {:ok, s} ->
             if dispatch?,
-              do: ["unknown", command.id],
-              else: ["ok", s.held.live.revision + 1, disposition]
+              do: dispatch(s, command, key, normalized),
+              else: {receipt_view(receipt), s}
 
-          case commit(s, m, key, normalized, receipt, effects, inputs, budget) do
-            {:ok, s} ->
-              if dispatch?,
-                do: dispatch(s, command, key, normalized),
-                else: {receipt_view(receipt), s}
-
-            {:error, reason} ->
-              storage_failure(s, reason, command.id)
-          end
-      end
-    else
-      {:error, reason} -> storage_failure(s, reason, command.id)
+          {:error, reason} ->
+            storage_failure(s, reason, command.id)
+        end
     end
   end
 
@@ -852,12 +866,11 @@ defmodule Elzoo.RunResource do
         settle(m, record["action"], outcome, data, at)
       end
 
-    # The status of the intent records whether it was possibly sent. Authoritative
-    # not-dispatched evidence resolves it; any other failure or unknown report on an intent
-    # that was never reserved still counts as possibly sent.
+    # The status of an intent, the cleanup included, records whether it was possibly sent.
+    # Authoritative not-dispatched evidence resolves it; any other failure or unknown report
+    # on an intent that was never reserved still counts as possibly sent.
     m =
       cond do
-        record["kind"] == "resource_close" -> m
         dispatch == "not_dispatched" -> put_in(m, ["intents", key, "status"], "resolved")
         record["status"] == "ready" -> put_in(m, ["intents", key, "status"], "reserved")
         true -> m
@@ -967,10 +980,9 @@ defmodule Elzoo.RunResource do
 
   defp close(m, at, reason) do
     cond do
+      # Reached only from a step/3 whose state closed_answer/3 discards.
       m["phase"] == "closed" ->
-        {m, inputs} = settle_all(m, at, "resource_lost", "completed")
-        {m, budget} = release(m)
-        {m, [], inputs, budget}
+        {m, [], [], nil}
 
       not held?(m) ->
         # Never opened: no provider work. Open actions are settled like queued uses, close

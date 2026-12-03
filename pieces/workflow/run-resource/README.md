@@ -89,8 +89,10 @@ renewing and arms no timer, and a new command is answered from the state with
 no renewal and no write. Pre-admission refusals still apply (a new action,
 close included, is `{:refused, :closed}`); controls and Run end are
 `:applied`, dispatch, observation and event are `:late`, and the receipt's seq
-names the last record. Such an answer is not retained, so a reused ID with
-changed contents is not `:id_conflict` there. Microsecond lease stamps yield TTL in
+names the last record. The same answer goes to a command whose own clock
+sample expires a never-opened resource, after the expiry record. Such an
+answer is not retained, so a reused ID with changed contents is not
+`:id_conflict` there. Microsecond lease stamps yield TTL in
 milliseconds; each returned fence replaces the previous one. Revision fencing
 alone does not detect lease expiry. Delegated-clock sampling commits expiry
 before new admission/dispatch even when timer delivery or command time is old;
@@ -102,9 +104,9 @@ bound is claimed. Byte-identical receipt replay does not renew or dispatch.
 Unknown/possibly-sent open reports lost and enters closing, never reopens.
 Unknown/possibly-sent use retains its occupied slot until authoritative
 completion or cleanup; later evidence does not settle its action twice.
-An intent's status records whether it was possibly sent: reserved for
-dispatch, or reported failed-dispatched, failed-unknown or unknown, even
-before a dispatch. Such an intent is never dispatched; authoritative
+An intent's status (open, use and cleanup alike) records whether it was
+possibly sent: reserved for dispatch, or reported failed-dispatched,
+failed-unknown or unknown, even before a dispatch. Such an intent is never dispatched; authoritative
 not-dispatched evidence resolves it. One transition step owns the active slot
 and the FIFO: a use settled while queued leaves the FIFO in the same
 transition, the active use frees its slot when its intent resolves
@@ -210,8 +212,9 @@ Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consum
     `{:refused, :closing}`. Authoritative `failed :not_dispatched` for the open
     while closing now closes and releases instead of staying in closing.
   - A failed-dispatched, failed-unknown or unknown report on an intent that
-    was never reserved marks it possibly sent: a later dispatch is `:late`; an
-    open so reported closes through cleanup, never with a zero release.
+    was never reserved (open, use or cleanup) marks it possibly sent, and a
+    not-dispatched report resolves it: a later dispatch is `:late`; an open so
+    reported closes through cleanup, never with a zero release.
   - A use settled while queued leaves `waiting_action_ids` at once and is
     never made active.
   - Renewal and deadline timers no longer add `{:control, ["timer", n]}`
