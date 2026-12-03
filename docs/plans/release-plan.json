@@ -17883,11 +17883,11 @@
     {
       "id": "delivery/provider-stream",
       "job": "ELZ-143",
-      "note": "One blocking Anthropic Messages stream call run(payload, sink, settings) for one elzoo/ai-text-request: at most one POST; text, tool_start (owned shape) and tool_delta frames offered one at a time, each acknowledged before the next and no decoded backlog; complete{content, tool_calls, finish, usage, provenance} only after a valid message_stop and a normal HTTP worker end, inside max_result_bytes; otherwise incomplete or refused with a fixed reason; a sink that stops, times out or fails closes the local request; HTTP and sink workers are dead before return.",
+      "note": "One blocking Anthropic Messages stream call run(payload, sink, settings) for one elzoo/ai-text-request: at most one POST; text, tool_start (owned shape) and tool_delta frames offered one at a time, each acknowledged before the next and no decoded backlog; complete{content, tool_calls, finish, usage, provenance} only after a valid message_stop and a normal HTTP worker end, inside max_result_bytes; otherwise incomplete or refused with a fixed reason; a sink that stops, times out or fails closes the local request; the call runs in a process never linked to the caller through runtime/bounded-call, each sink call through runtime/bounded-call, and a sink whose process ends is sink_failed; no reply, DOWN or EXIT message is left in the caller; HTTP and sink workers are dead before return, except on the backstop path, where the HTTP worker ends through its link to the killed exchange process.",
       "baseline_status": "not in baseline (new row, RC-57)",
       "disposition": "ready-contract",
       "manifest": "pieces/delivery/provider-stream/piece.json",
-      "manifest_sha256": "b1aba6620815b0e185cc7294c02f8fc0b4bffaf44ab1c511446a76c89c1e22f7",
+      "manifest_sha256": "4f4e78053b7bf8a4d3fdfcb1f334a23b88e4e69d187438a77625f0e1c2227f7d",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
