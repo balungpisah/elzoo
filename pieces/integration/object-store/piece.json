@@ -19,17 +19,18 @@
   "applications": [
     "crypto"
   ],
-  "contract": "One S3-compatible endpoint and bucket under a named backing-store identity: put, get, head, list, delete and a local presign, each answered from a finite table (committed, found, absent, listed, refused{denied | no_such_bucket | precondition_failed | too_large | invalid_key | checksum_mismatch | invalid_request | credentials_unavailable}, unknown{reason}) with the shared delivery-result mapping. Key-addressed operations name bucket, key and store; a list names bucket, store and an explicit prefix. A put is committed only when the provider echoes the SHA-256 checksum that was sent; a delete is committed on 204, which acknowledges the request, not prior existence or persistent absence. A deadline after dispatch is unknown, never absent or committed; a missing or denied bucket is never absent; lists are bounded with an explicit continuation; the Adapter never retries. The credential is an injected Need resolved per call; the secret access key never appears in a result, error, inspect value, Adapter log or event. A consumer-parameterised delivery/effect-intent Binding reconciles unknown writes by head (absent is pending, never no-effect).",
+  "contract": "One S3-compatible endpoint and bucket under a named backing-store identity, in the dialect :s3 (default) or :gcs (Google Cloud Storage's XML API with an HMAC key): put, get, head, list, delete and a local presign, each answered from a finite table (committed, found, absent, listed, refused{denied | no_such_bucket | precondition_failed | too_large | invalid_key | checksum_mismatch | invalid_request | credentials_unavailable}, unknown{reason}) with the shared delivery-result mapping. Key-addressed operations name bucket, key and store; a list names bucket, store and an explicit prefix. A put is committed only when the provider confirms what was sent: under :s3 when it echoes the SHA-256 checksum that was sent; under :gcs, which sends Content-MD5 and the SHA-256 as object metadata, when x-goog-hash carries the sent MD5 (a 200 without it is unknown{unverified}), and get and head read the SHA-256 from that metadata; a delete is committed on 204 (:gcs: also a 404 whose error code is NoSuchKey; any other 404 keeps its :s3 row), which acknowledges the request, not prior existence or persistent absence. Under :gcs a streamed put, if_absent: true and a presigned PUT are refused{invalid_request} before any connection. A deadline after dispatch is unknown, never absent or committed; a missing or denied bucket is never absent; lists are bounded with an explicit continuation; the Adapter never retries. The credential is an injected Need resolved per call; the secret access key never appears in a result, error, inspect value, Adapter log or event. A consumer-parameterised delivery/effect-intent Binding reconciles unknown writes by head (absent is pending, never no-effect).",
   "limits": [
     "Single PUT only (no multipart): objects up to max_object_bytes, default 64 MiB, at most 5 GiB; a get is read into memory under the same bound.",
-    "One request per operation, except that head may send one bucket HEAD when a 404 carries no error code; only the pinned MinIO server (RELEASE.2025-09-07T16-13-09Z) is exercised, which always sends the code, so that fallback is tested against a loopback stub only.",
-    "No versioning, retention, lifecycle, ACL, object lock, content ownership, cross-store atomicity or provider durability claim; an unversioned bucket is assumed and a put overwrites unless if_absent is given.",
+    "One request per operation, except that head may send one bucket HEAD when a 404 carries no error code; the pinned MinIO server (RELEASE.2025-09-07T16-13-09Z) always sends the code, and every :gcs missing-key head takes the fallback (the HMAC key's role then needs bucket read access, else refused{denied}, not absent), so that fallback is tested against a loopback stub only.",
+    "No versioning, retention, lifecycle, ACL, object lock, content ownership, cross-store atomicity or provider durability claim; an unversioned bucket is assumed and a put overwrites unless if_absent is given (under :gcs if_absent: true is refused{invalid_request} before any connection: the provider has no create-only put under SigV4).",
     "The access-key ID occurs in a returned presigned URL (a bearer capability, redacted from inspect and errors, never emitted by the Adapter) and in the signed request headers that consumer-installed upstream Req/Finch telemetry handlers can observe; their collection and redaction are the consumer's responsibility.",
     "A connection refusal is reported unknown{transport}, not a no-send attestation; only checks decided before a connection is opened are attested as not dispatched.",
-    "Telemetry is planned (no event is emitted); no TLS certification, loopback or LAN endpoints only in the evidence; other S3 implementations are an unverified assumption.",
+    "Telemetry is planned (no event is emitted); no TLS certification, loopback or LAN endpoints only in the tested evidence; other S3 implementations are an unverified assumption, and GCS through the :gcs dialect rests on the loopback stub rows, the upstream contract and one manual run of examples/gcs_monitor.exs against one bucket (2026-12-03, outside CI; no CI job reaches GCS).",
     "The Binding seal is process-local: after a restart nothing completes a recovered attempt through this boundary; a recovered intent needs host reconciliation as delivery/effect-intent requires."
   ],
   "files": [
+    "examples/gcs_monitor.exs",
     "examples/object_store.exs",
     "lib/elzoo/object_store.ex",
     "lib/elzoo/object_store/binding.ex",
@@ -51,7 +52,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/object_store_stub_test.exs",
-      "claim": "Loopback stub rows (unverified 200, 5xx, unexpected status, integrity mismatch, connection refused, silent server deadline, HEAD 404 disambiguation, no connection for local refusals) and the delivery mapping of every row."
+      "claim": "Loopback stub rows (unverified 200, 5xx, unexpected status, integrity mismatch, connection refused, silent server deadline, HEAD 404 disambiguation, no connection for local refusals) and the delivery mapping of every row; the :gcs dialect rows (G1-G16), each reading the request the stub received: Config dialect values and OS.new equality without and with dialect: :s3; put committed only when x-goog-hash carries the sent MD5 (two header values crc32c first, or one comma-separated value) with Content-MD5, x-amz-meta-elzoo-sha256 and x-amz-content-sha256 and no x-amz-checksum-sha256, an empty-body put, unverified without the sent MD5, BadDigest refusal; local refusals of a streamed put, if_absent: true and a presigned PUT with no connection, decided after every existing local check of put/4; a Binding put body function returning a stream refused invalid_request, a no-send tag; get and head reading the metadata SHA-256, never x-amz-checksum-sha256; a missing-key head through the bucket HEAD with the observed reply shapes; delete 204, 404 NoSuchKey committed and 404 NoSuchBucket refused, with no <Details> text in any result or delivery map; reconcile_put match, mismatch and absent; the :s3 calls sending exactly the header names and values recorded on the base commit; :s3 delete 404 NoSuchKey unknown{unexpected}; no result carrying the dialect; secret and access-key ID absence from each :gcs result, delivery map, the Config and a presign value; the stub reporting each request head (also of a :silent call) and a reply sequence repeating its last reply."
     },
     {
       "kind": "test",
@@ -68,6 +69,12 @@
       "provider": "req_s3",
       "reference": "https://hexdocs.pm/req_s3/0.2.5/ReqS3.html",
       "claim": "Relies on req_s3 0.2.5: s3:// URL translation with an explicit endpoint and credentials, ListObjectsV2 XML decoding of the bucket GET, and presign_url/1 with explicit credentials, region, endpoint, method and expiry; it has no multipart upload and its environment fallbacks are never reached because every option is passed (probe P13, test S12)."
+    },
+    {
+      "kind": "upstream",
+      "provider": "req_s3",
+      "reference": "https://cloud.google.com/storage/docs/interoperability",
+      "claim": "The :gcs dialect relies on Google Cloud Storage's XML API interoperability with S3 clients (reached through req_s3 and Req SigV4 with an HMAC key, region auto) as observed on one bucket with raw requests (ELZ-497 observations 1-7, not through the Piece): Content-MD5 checked on upload (400 BadDigest), x-goog-hash carrying the sent MD5, x-amz-meta-* stored and returned on head and get, delete 204 for an existing key and 404 NoSuchKey for a missing key, a missing-key HEAD 404 without a code; finite observations, an upstream contract, not tested in CI."
     },
     {
       "kind": "upstream",
@@ -89,7 +96,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "S3 API semantics as implemented by MinIO RELEASE.2025-09-07T16-13-09Z (checksum verification and echo, 412 on If-None-Match, error codes, idempotent delete, presign expiry) hold for the configured provider; provider durability after a 200 is the provider's; other S3 implementations behave alike for the rows used."
+      "claim": "For the :s3 dialect, S3 API semantics as implemented by MinIO RELEASE.2025-09-07T16-13-09Z (checksum verification and echo, 412 on If-None-Match, error codes, idempotent delete, presign expiry) hold for the configured provider; provider durability after a 200 is the provider's; other S3 implementations behave alike for the rows used; the :gcs dialect relies instead on the GCS rows of its upstream row."
     }
   ],
   "operations": {
@@ -99,9 +106,10 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time store_id, endpoint, bucket, region, credentials reference, finch, max_object_bytes (default 64 MiB, at most 5 GiB), max_page_size (default 1000, at most 1000), default_page_size (100), presign_max_s (default 3600, at most 604800) and presign_default_s (900), default_deadline_ms (30000, at most 4294967295); per call deadline_ms or deadline_unix_ms, page_size, continuation, expires_s, method, if_absent, content_type; validated with bounds; a change is a new Config value, no hot update.",
+      "contract": "Construction-time store_id, endpoint, bucket, region, credentials reference, finch, max_object_bytes (default 64 MiB, at most 5 GiB), max_page_size (default 1000, at most 1000), default_page_size (100), presign_max_s (default 3600, at most 604800) and presign_default_s (900), default_deadline_ms (30000, at most 4294967295), dialect (:s3 default or :gcs; any other value refused); per call deadline_ms or deadline_unix_ms, page_size, continuation, expires_s, method, if_absent, content_type; validated with bounds; a change is a new Config value, no hot update.",
       "evidence": [
-        "test/elzoo/object_store_test.exs"
+        "test/elzoo/object_store_test.exs",
+        "test/elzoo/object_store_stub_test.exs"
       ]
     },
     "control": {
