@@ -3,10 +3,12 @@
 `Elzoo.ToolRegistry` resolves a tool name that a model proposed to one callable,
 over a snapshot of tool listings that the caller passes in. It owns three things:
 the model-facing alias of a tool, the version of a descriptor and the resolution.
-It lists nothing, dispatches nothing and has no process, clock or storage.
+It lists nothing, dispatches nothing and keeps no process, clock or storage
+(the untrusted schema checker starts short-lived workers per call).
 Finding a tool grants no permission: the engine checks authority, approval and
-budget for every action. Ready `core/payload-schema` and `integration/ai-text`
-are reused unchanged.
+budget for every action. Ready `core/payload-schema` (including its bounded
+`Elzoo.PayloadSchema.Untrusted` checker) and `integration/ai-text` are reused
+unchanged.
 
 ## Sources and descriptors
 
@@ -20,7 +22,10 @@ A descriptor has the discovery shape of `integration/mcp-client` for every kind:
 exactly `"trust"` (must be `"untrusted"`), `"name"` (1 to 128 bytes of
 `[A-Za-z0-9_.-]`, unique in its source), `"description"` (nil or UTF-8 text),
 `"annotations"` (nil or a JSON object) and `"input_schema"` (a JSON object that
-`Elzoo.PayloadSchema.build/2` accepts for the argument Port). Description and
+both `Elzoo.PayloadSchema.Untrusted.build/1` and `Elzoo.PayloadSchema.build/2`
+accept for the argument Port; the bounded untrusted build runs first, so a
+cyclic or over-budget schema is refused `invalid_descriptor` before JSV builds
+it in the caller). Description and
 annotations are carried, never interpreted. The trust stamp says that descriptor
 text is data; it is not the source kind and gives no authority.
 
@@ -63,12 +68,19 @@ text is data; it is not the source kind and gives no authority.
   callable: {:adapter | :nested, source_id, name}, tool:, version:,
   input_schema:}`.
 - `check(tool, arguments)`: `:ok`, or `{:error, {:validator_disagreement,
-  reason}}` with the unchanged error of `Elzoo.PayloadSchema.check/3`. It runs on
+  reason}}`. First the argument bounds of `Elzoo.PayloadSchema.check/3` apply
+  unchanged, checked against a schema that accepts any JSON value
+  (`:invalid_payload`, `:too_deep` past 32 levels, `:too_large` over 65,536
+  encoded bytes); then the descriptor schema, which is untrusted discovery
+  data, is built and checked by `Elzoo.PayloadSchema.Untrusted` in a worker
+  bounded per step by work, not by load (20,000,000 reductions and a
+  4,194,304-word heap, with a 30,000 ms wall-clock backstop)
+  (`:invalid_schema`, `:schema_mismatch` or `:budget_exceeded`). It runs on
   arguments that the ai-text proposal check passed, so any error means the two
   checks disagree and the caller dispatches nothing. A `malformed` proposal has
   `arguments: nil` and is never checked here.
 - `outcome_note(outcome)`: `:validator_disagreement` for mcp-client
-  `{:refused, :invalid_arguments}` (its ex_json_schema admission refused what
+  `{:refused, :invalid_arguments}` (its admission refused what
   `check/2` passed; the refusal stays the outcome and the caller records the
   note), `:none` for every other outcome, `{:unknown, {:server_error,
   :invalid_arguments}}` included. No outcome becomes `:removed` or `:changed`.
@@ -95,12 +107,12 @@ outside the Contract.
   They cover the decision only, not lookup or validation.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/tool-registry/test` runs seven named groups:
+- Test: `mix test pieces/workflow/tool-registry/test` runs eight named groups:
   `unknown_and_source_kind`, `same_name_two_sources`, `alias_grammar_and_bound`,
   `fresh_listing`, `one_validation_result`, `descriptor_rules`,
-  `laws_and_example`. Lookup, alias, digest, description rule and map validation
+  `laws_and_example`, `untrusted_schemas_are_bounded`. Lookup, alias, digest, description rule and map validation
   are Elixir with tests only. Finite scenarios, not a universal proof.
-- Upstream: JSV 0.27.0 through `core/payload-schema`; the canonical encoding of
+- Upstream: JSV 0.28.1 through `core/payload-schema`; the canonical encoding of
   `integration/ai-text`; Jason 1.4.5; SHA-256 of OTP `:crypto`.
 - Example: `examples/tool_registry.exs` shows two sources, a fresh listing, one
   resolved call and one changed call.
@@ -110,7 +122,8 @@ outside the Contract.
 Needs: a truthful source set and kinds; complete listings (a cut listing looks
 like removals; the `truncated` flag of mcp-client discovery is the caller's to
 read); host approval of each listed source, since a discovery schema is not
-reviewed and `core/payload-schema` assumes approved schema complexity; a record
+reviewed (its complexity is bounded by the untrusted checker's budget, not
+approved); a record
 of each listing and outcome before use; the map from `{:adapter | :nested,
 source, tool}` to a real Adapter binding or nested callable; authority, approval
 and budget checks for every action.
@@ -119,11 +132,32 @@ Limits: no claim about the current tool set of a source. A change or removal
 after the last listing is not detected: the tool still resolves and the
 dispatched call's outcome stands. `:removed` covers the latest listing of a
 source only; an older removal is `:unknown`. One refused descriptor refuses the
-whole call. No bound on schema complexity, validation time or snapshot bytes. The
+whole call. Schema build and validation are bounded by the untrusted checker's
+budget; no bound on snapshot bytes. The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
 mark, tool-result handling or instruction loading. Telemetry, Config and Control
-are not applicable: pure functions over intrinsic operands.
+are not applicable: pure functions over intrinsic operands (`check/2` and the
+descriptor check start short-lived, unlinked checker workers and nothing else).
 
 Modules are application-owned under `Elzoo.ToolRegistry` and
 `Cure.Elzoo.ToolRegistry`; redistributors rename them and the `:ToolRegistry`
 tag. Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **ELZ-493** (#1113): descriptor schemas are untrusted MCP data, so `check/2`
+  and the descriptor rule now build and check them with
+  `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` (before:
+  `build/2` and `check/3` against the descriptor schema, with no time or
+  memory bound). The argument bounds of `check/3`
+  (`:invalid_payload`, `:too_deep`, `:too_large`) stay. What breaks: a value
+  that fails the schema now gives the inner reason `:schema_mismatch` instead
+  of `{:violations, list}`, and `:invalid_schema` or `:budget_exceeded` are new
+  inner reasons; a descriptor whose schema has an in-place reference cycle
+  (for example `{"$ref":"#"}`), an anchor or dynamic reference, a non-local
+  `$ref`, or that exceeds the checker's budget is now refused
+  `invalid_descriptor` (before it
+  was accepted, and `integration/ai-text` would then refuse every request
+  carrying it). How to move: match only `{:validator_disagreement, _}`, as
+  the ready callers do (`workflow/agent-loop`); take this revision with `core/payload-schema` at the
+  revision that adds `Elzoo.PayloadSchema.Untrusted`.
