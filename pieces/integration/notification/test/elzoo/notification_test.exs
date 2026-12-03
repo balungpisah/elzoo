@@ -334,16 +334,13 @@ defmodule Elzoo.NotificationTest do
   defp in_caller(call, trap) do
     test = self()
 
-    caller =
-      spawn(fn ->
-        Process.flag(:trap_exit, trap)
-        result = call.()
-        Process.sleep(100)
-        {:messages, messages} = Process.info(self(), :messages)
-        send(test, {:caller_done, self(), result, messages})
-      end)
-
-    {caller, Process.monitor(caller)}
+    spawn_monitor(fn ->
+      Process.flag(:trap_exit, trap)
+      result = call.()
+      Process.sleep(100)
+      {:messages, messages} = Process.info(self(), :messages)
+      send(test, {:caller_done, self(), result, messages})
+    end)
   end
 
   defp await_caller({caller, ref}) do
@@ -391,11 +388,17 @@ defmodule Elzoo.NotificationTest do
       {loopback(:accept, ctx), :accepted},
       {loopback(:accept, ctx, credentials: fn -> {:error, :unavailable} end),
        {:error, :credentials_unavailable, :smtp}},
-      {loopback(:stall_after_data, ctx, send_timeout_ms: 300), {:error, :deadline, :smtp}}
+      # 2,000 ms, so that the stalling server reaches DATA before the deadline.
+      {loopback(:stall_after_data, ctx, send_timeout_ms: 2_000), {:error, :deadline, :smtp}}
     ]
 
     for {{config, expected}, i} <- Enum.with_index(cases) do
+      # Drop the earlier cases' server events, so that a DATA event below is this case's.
+      _ = events()
       {result, messages} = await_caller(in_caller(fn -> send_one(config) end, true))
+
+      # The timed-out session reached DATA on the stalling server before its deadline.
+      if i == 2, do: assert(count(events(), :data) == 1, "#{i}")
 
       case expected do
         :accepted -> assert is_map(result), "#{i}: #{inspect(result)}"
@@ -413,7 +416,8 @@ defmodule Elzoo.NotificationTest do
   end
 
   test "killed_session", ctx do
-    config = loopback(:accept, ctx, credentials: blocking_credentials())
+    # The deadline (60,000 ms) cannot pass first: the kill, not a timeout, ends the session.
+    config = loopback(:accept, ctx, credentials: blocking_credentials(), send_timeout_ms: 60_000)
     caller = in_caller(fn -> send_one(config) end, false)
     assert_receive {:session, session}, 30_000
     Process.exit(session, :kill)
@@ -423,13 +427,49 @@ defmodule Elzoo.NotificationTest do
   end
 
   test "caller_death_stops_session", ctx do
-    config = loopback(:accept, ctx, credentials: blocking_credentials())
-    {caller, _ref} = in_caller(fn -> send_one(config) end, false)
-    assert_receive {:session, session}, 30_000
+    # The deadline (60,000 ms) lies past the 5,000 ms window below, so only the caller's death
+    # can end the blocked session within it.
+    config = loopback(:accept, ctx, credentials: blocking_credentials(), send_timeout_ms: 60_000)
+    {caller, caller_ref} = in_caller(fn -> send_one(config) end, false)
+    assert_receive {:session, session}, 10_000
     ref = Process.monitor(session)
+    killed_at = System.monotonic_time(:millisecond)
     Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^session, _}, 30_000
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^session, _}, 5_000
+    assert System.monotonic_time(:millisecond) - killed_at < 5_000
     wait_until(fn -> Task.Supervisor.children(ctx.tasks) == [] end)
+  end
+
+  test "a supervisor configured under the name :owner is that pool, full or absent", ctx do
+    test = self()
+
+    need = fn ->
+      send(test, :need_called)
+      {:ok, {@user, @password}}
+    end
+
+    # Absent: no process is registered as :owner; the call is refused as a missing pool and
+    # the credential Need never runs (no session outside the configured pool).
+    nil = Process.whereis(:owner)
+    absent = loopback(:accept, %{ctx | tasks: :owner}, credentials: need)
+    assert send_one(absent) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+
+    # Full: a one-slot pool registered as :owner, its slot held by a blocked session.
+    start_supervised!({Task.Supervisor, name: :owner, max_children: 1}, id: :owner_pool)
+    held = loopback(:accept, %{ctx | tasks: :owner}, credentials: blocking_credentials())
+    full = loopback(:accept, %{ctx | tasks: :owner}, credentials: need)
+    first = Task.async(fn -> send_one(held) end)
+    assert_receive {:session, session}, 30_000
+    assert send_one(full) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+    send(session, :go)
+    assert is_map(Task.await(first, 30_000))
+
+    # With the slot free, the same configuration runs in that pool.
+    assert is_map(send_one(full))
+    assert_received :need_called
   end
 
   test "pool_bound_kept", ctx do

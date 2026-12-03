@@ -21,9 +21,18 @@ provider in this subset; Bamboo and push/SMS are not included.
 | `refused{credentials_unavailable}` | the credential Need fails or returns a value outside its shape | `timed_out` / `not_dispatched` / `unavailable` | yes |
 | `refused{connect_failed}` | connection refused or lost before any transaction command; STARTTLS refused or not offered; untrusted or mismatched certificate (all before AUTH) | `timed_out` / `not_dispatched` / `unavailable` | yes |
 | `unknown{connection_lost}` | connection lost during the transaction, including after `DATA` | `unknown` / `unknown` / `unavailable` | no |
-| `unknown{deadline}` | the transport process did not finish within `send_timeout_ms` | `timed_out` / `unknown` / `retryable` | no |
+| `unknown{deadline}` | `send_timeout_ms` started the stop and the session ended without a reply (see below the table) | `timed_out` / `unknown` / `retryable` | no |
 | `unknown{unclassified_reply}` | any other transaction reply (e.g. `554`) or a malformed one | `unknown` / `dispatched` / `unclassified` | no |
 | `unknown{adapter_error}` | anything raised inside the Adapter | `unknown` / `unknown` / `unclassified` | no |
+
+`send_timeout_ms` starts the stop of the session, which runs through `runtime/bounded-call`
+under `transport_supervisor`: the supervisor is asked to end the session, and the session is
+killed if it has not ended 500 ms after bounded-call's guard asks. So under ordinary scheduling
+the session may run up to that window past `send_timeout_ms`, and an SMTP reply that arrives
+inside the window, an acceptance included, is the result instead of `unknown{deadline}`. The
+call returns after the session has ended, and at the latest `send_timeout_ms` plus 5,000 ms
+(bounded-call's second bound, reached when its guard is suspended or the supervisor does not
+answer); bounded-call's Limits apply.
 
 The Adapter returns `{:error, tag, :smtp}` to the owner; `Elzoo.Notification.outcome(tag)`
 gives the Contract outcome. The detail is always the fixed atom `:smtp`: no
@@ -104,7 +113,9 @@ end
   while it runs, its slot is free when `send_effect/1` returns (once the
   supervisor answers within `runtime/bounded-call`'s cleanup bound), it leaves
   no reply, `:DOWN` or `:EXIT` message in the caller, and a killed session is
-  the `MailCrashed` row, like a full or absent supervisor.
+  the `MailCrashed` row, like a full or absent supervisor. A configured name,
+  `:owner` included, is that registered pool: an unregistered or full one is
+  the `MailCrashed` row, and the session never runs outside it.
 - **Trust (TLS).** Verified TLS is required for every relay except `127.0.0.1`
   and `localhost`: `{:verified, :system}` uses `:public_key.cacerts_get/0`,
   `{:verified, {:cacerts, ders}}` takes 1..64 DER certificates. The Adapter

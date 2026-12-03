@@ -27,7 +27,7 @@ defmodule Elzoo.Notification.Transport do
     # transport_supervisor while it runs, its slot is free at return (once the
     # supervisor answers within bounded-call's cleanup bound), and it leaves no
     # reply, :DOWN or :EXIT message in the caller.
-    case Elzoo.BoundedCall.run(session, c.send_timeout_ms, supervisor: c.transport_supervisor) do
+    case Elzoo.BoundedCall.run(session, c.send_timeout_ms, supervisor: pool(c.transport_supervisor)) do
       {:ok, {:value, value}} -> value
       {:ok, :fault} -> {:MailCrashed, :MailMalformed, nil}
       {:error, :timeout} -> {:MailExpired, :MailLost, nil}
@@ -38,6 +38,12 @@ defmodule Elzoo.Notification.Transport do
   catch
     _, _ -> {:MailCrashed, :MailMalformed, nil}
   end
+
+  # The configured supervisor as given: a name is resolved to its registered process, so the
+  # name :owner never selects bounded-call's :owner mode (which could run the session outside
+  # this pool); an unregistered :owner becomes nil, which bounded-call refuses as not started.
+  defp pool(:owner), do: GenServer.whereis(:owner)
+  defp pool(supervisor), do: supervisor
 
   defp session(c, settings, key, message) do
     case credential(c.credentials) do

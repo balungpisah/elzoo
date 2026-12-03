@@ -17322,10 +17322,10 @@
       "job": "ELZ-054",
       "note": "One email through Swoosh's SMTP adapter and gen_smtp, bound to the core/effect declaration and the delivery/effect-intent owner: accepted{provider_id} is acceptance not delivery; refused{invalid_address | rejected_recipient | too_large | throttled | authentication_failed | credentials_unavailable | connect_failed}; unknown{reason} after handover or for an unclassifiable transaction reply; no Adapter retry; injected credential and trust Needs; verified TLS for every non-loopback relay.",
       "baseline_status": "deferred",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/notification/piece.json",
-      "manifest_sha256": "15693f79ce4c2120e6b2003a4f312d9ab020308c28f18cdc1c94ef2429c47c91"
+      "manifest_sha256": "dbc6b6f63ba7999f57edc03c48bca6c227cbfd9ad114ebbe14223c834a1321ac"
     },
     {
       "id": "integration/object-store",
