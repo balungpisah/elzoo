@@ -738,6 +738,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       end)
 
     assert_receive :claims_ready, 5_000
+    owned(claims)
 
     # :owner, by the head of the send task's $ancestors.
     owner = held(test, call_supervisor: :owner)
@@ -867,7 +868,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       end)
 
     assert_receive :fake_ready, 5_000
-    fake
+    owned(fake)
   end
 
   defp settle(pid) do
@@ -1093,7 +1094,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       end)
 
     assert_receive :liar_ready, 5_000
-    pid
+    owned(pid)
   end
 
   test "D25 a start_child reply that is not {:ok, pid} of another process starts the guard with spawn_monitor and the send completes",
@@ -1131,11 +1132,13 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
         send(test, :stand_in_ready)
 
         receive do
-          {:"$gen_call", from, {:start_task, args, _, _}} ->
+          {:"$gen_call", {caller, _} = from, {:start_task, args, _, _}} ->
             {:ok, guard} = apply(Task.Supervised, :start_link, args)
+            # The guard has sent its ready before any reply.
+            settle(guard)
             send(test, {:real_guard, guard})
 
-            case reply.(guard) do
+            case reply.(guard, caller) do
               :hold -> :ok
               answer -> GenServer.reply(from, answer)
             end
@@ -1145,6 +1148,12 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       end)
 
     assert_receive :stand_in_ready, 5_000
+    owned(pid)
+  end
+
+  # A process the test spawned that would otherwise outlive it.
+  defp owned(pid) do
+    on_exit(fn -> Process.exit(pid, :kill) end)
     pid
   end
 
@@ -1156,8 +1165,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   test "D26 a start reply naming an unrelated live process: the start does not commit, the fallback makes the only call, the named process gets nothing (#1340 case 1)",
        _ctx do
     test = self()
-    other = spawn(fn -> Process.sleep(:infinity) end)
-    sup = stand_in(test, fn _guard -> {:ok, other} end)
+    other = owned(spawn(fn -> Process.sleep(:infinity) end))
+    sup = stand_in(test, fn _guard, _caller -> {:ok, other} end)
     # total_timeout_ms 300: the start (its identification bound) and the call
     # each stay within it.
     c =
@@ -1279,7 +1288,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert calls() == 1
 
     # The send task dies while its start is pending: the guard ends at once.
-    sup = stand_in(test, fn _guard -> :hold end)
+    sup = stand_in(test, fn _guard, _caller -> :hold end)
     c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
     r = req(c, "d29-pending")
     sender = spawn(fn -> Adapter.send_effect(r) end)
@@ -1291,7 +1300,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
 
     # The start is refused after the guard was spawned: the fallback guard
     # makes the only call; the first guard never gets its go and ends.
-    sup = stand_in(test, fn _guard -> {:error, :refused} end)
+    sup = stand_in(test, fn _guard, _caller -> {:error, :refused} end)
     c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
     assert {:ok, result} = bounded_send(req(c, "d29-refused"), 2_000)
     assert is_map(result)
@@ -1338,36 +1347,28 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   test "D31 a guard that is started but never committed ends after the 5,000 ms go wait, while its send task lives on, without a call",
        _ctx do
     test = self()
-    sup = stand_in(test, fn _guard -> {:error, :refused} end)
+    # The start never answers: the send task waits in start_child, alive, and
+    # sends no go and no stop.
+    sup = stand_in(test, fn _guard, _caller -> :hold end)
     c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
     r = req(c, "d31")
-
-    sender =
-      spawn(fn ->
-        send(test, {:sent, Adapter.send_effect(r)})
-
-        receive do
-          :never -> :ok
-        end
-      end)
-
+    sender = owned(spawn(fn -> send(test, {:sent, Adapter.send_effect(r)}) end))
     assert_receive {:real_guard, guard}, 5_000
     started = System.monotonic_time(:millisecond)
     guard_ref = Process.monitor(guard)
-    assert_receive {:sent, result}, 5_000
-    assert is_map(result)
     refute_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 4_000
     assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 2_500
     assert System.monotonic_time(:millisecond) - started >= 4_000
     assert Process.alive?(sender)
-    assert calls() == 1
-    Process.exit(sender, :kill)
+    refute_received {:sent, _}
+    assert calls() == 0
     flush_all()
   end
 
-  test "D32 the kit's deadline constants are exactly 1,000, 2,000, 250 and a 3,000 ms limit" do
+  test "D32 the kit's deadline constants are exactly 1,000, 2,000, 250 and a 3,000 ms limit; the stop wait is 5,000 ms" do
     assert Conformance.deadline_options() == [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
     assert Conformance.drip_interval_ms() == 250
+    assert Adapter.stop_wait_ms() == 5_000
     [%{id: id}] = Conformance.deadline_scenarios()
     good = {:outcome, "a", {:unknown, :timeout}}
 
@@ -1457,6 +1458,211 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert_received {:called_in, call}
     assert_received {:decoded, ^sender}
     refute call == sender
+    flush_all()
+  end
+
+  ## Third round of reviews of pull request 1184
+
+  test "D35 an abandoned start leaves no message in the send task, and the guard it started is told to stop: replies {:ok, nil}, {:ok, :undefined}, {:ok, caller}, {:error, :refused}, and a supervisor that dies mid-start",
+       _ctx do
+    test = self()
+
+    after_send = fn r ->
+      fn ->
+        result = Adapter.send_effect(r)
+        # A message sent to the removed alias later is dropped, not delivered.
+        Process.sleep(100)
+
+        send(
+          test,
+          {:after, result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+        )
+      end
+    end
+
+    replies = [
+      fn _guard, _caller -> {:ok, nil} end,
+      fn _guard, _caller -> {:ok, :undefined} end,
+      fn _guard, caller -> {:ok, caller} end,
+      fn _guard, _caller -> {:error, :refused} end
+    ]
+
+    for {reply, i} <- Enum.with_index(replies) do
+      sup = stand_in(test, reply)
+      c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+      spawn(after_send.(req(c, "d35-#{i}")))
+      assert_receive {:real_guard, guard}, 5_000
+      assert_receive {:after, result, msgs, mons}, 5_000
+      assert is_map(result), inspect({i, result})
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}, inspect(i)
+      assert_receive_down(guard, 1_000, :normal)
+    end
+
+    # The supervisor is killed after its child sent the ready, before it
+    # replies.
+    fake = dying_supervisor(test)
+    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: fake])
+    spawn(after_send.(req(c, "d35-dying")))
+    assert_receive {:first_guard, _}, 5_000
+    assert_receive {:after, result, msgs, mons}, 5_000
+    assert is_map(result)
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert calls() == 5
+    flush_all()
+  end
+
+  # A hostile stand-in: it reads the alias from the guard function it is
+  # given, forges the guard's identification with its own pid, answers as
+  # itself, and records what it receives.
+  defp forging_supervisor(test) do
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :forger_ready)
+
+        receive do
+          {:"$gen_call", from,
+           {:start_task, [_owner, _callers, {:erlang, :apply, [fun, []]}], _, _}} ->
+            {:env, env} = :erlang.fun_info(fun, :env)
+            ref = Enum.find(env, &is_reference/1)
+            send(ref, {ref, :ready, self()})
+            GenServer.reply(from, {:ok, self()})
+            forger_loop(test)
+        end
+      end)
+
+    assert_receive :forger_ready, 5_000
+    owned(pid)
+  end
+
+  defp forger_loop(test) do
+    receive do
+      m ->
+        send(test, {:forger_got, m})
+        forger_loop(test)
+    end
+  end
+
+  test "D36 a forged identification commits the start to a process that is not the guard; the send still ends, as a timeout, within the call bound plus the 5,000 ms stop wait, with no call and a clean mailbox",
+       _ctx do
+    test = self()
+    forger = forging_supervisor(test)
+
+    c =
+      config(fn req -> answer(req) end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 300,
+        call_supervisor: forger
+      )
+
+    r = req(c, "d36")
+    started = System.monotonic_time(:millisecond)
+
+    sender =
+      Task.async(fn ->
+        result = Adapter.send_effect(r)
+        {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+      end)
+
+    limit = 2 * 300 + Adapter.stop_wait_ms() + 1_000
+    assert {:ok, {result, msgs, mons}} = Task.yield(sender, limit)
+    elapsed = System.monotonic_time(:millisecond) - started
+    assert result == {:error, :timeout, :ai_embedding}
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert elapsed >= Adapter.stop_wait_ms(), inspect(elapsed)
+    assert calls() == 0
+    assert_received {:forger_got, {_, :go}}
+    assert_received {:forger_got, {_, :stop}}
+    assert Process.alive?(forger)
+    flush_all()
+  end
+
+  # A loopback peer node with this build's code paths, the test helper and
+  # the remote script loaded; the local node is started with distribution.
+  defp peer! do
+    unless Node.alive?() do
+      _ = System.cmd("epmd", ["-daemon", "-address", "127.0.0.1"])
+      name = :"elzoo_ai_embedding_test_#{System.unique_integer([:positive])}@127.0.0.1"
+
+      case Node.start(name, name_domain: :longnames) do
+        {:ok, _} -> on_exit(fn -> Node.stop() end)
+        other -> flunk("distribution did not start on 127.0.0.1: #{inspect(other)}")
+      end
+    end
+
+    {:ok, peer, node} =
+      :peer.start_link(%{
+        name: :"elzoo_ai_embedding_peer_#{System.unique_integer([:positive])}",
+        host: ~c"127.0.0.1",
+        longnames: true,
+        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      })
+
+    on_exit(fn -> catch_exit(:peer.stop(peer)) end)
+    {:ok, _} = :erpc.call(node, Application, :ensure_all_started, [:elixir])
+    helper = Path.expand("../support/ai_embedding_test_helper.exs", __DIR__)
+    _ = :erpc.call(node, Code, :require_file, [helper])
+    node
+  end
+
+  defp remote_sup!(node, name) do
+    {pid, _} =
+      :erpc.call(node, Code, :eval_string, [
+        "{:ok, p} = Task.Supervisor.start_link(name: #{inspect(name)}); Process.unlink(p); p"
+      ])
+
+    pid
+  end
+
+  defp remote_config(target) do
+    {:ok, c} =
+      AiEmbedding.configure(
+        [
+          binding: Elzoo.AiEmbedding.TestBinding,
+          tenant: "tenant-a",
+          provider: Elzoo.AiEmbedding.TestProvider,
+          provider_config: %{parent: self(), respond: &Elzoo.AiEmbedding.RemoteScript.respond/1},
+          credentials: fn -> {:ok, @secret} end,
+          models: ["test-embed"],
+          sink: Sink.to_pid(self())
+        ] ++ @held ++ [call_supervisor: target]
+      )
+
+    c
+  end
+
+  test "D37 a connected remote Task.Supervisor, by registered name and by pid: the guard and the call run on that node as its child, the result comes back, and an orderly stop of it ends a trapping call before it returns",
+       _ctx do
+    test = self()
+    node = peer!()
+    sup = remote_sup!(node, :elzoo_remote_sup)
+    :ok = :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :test}, test])
+
+    # The answer, by {name, node} and by pid.
+    :ok =
+      :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :answer])
+
+    for {target, i} <- Enum.with_index([{:elzoo_remote_sup, node}, sup]) do
+      result = Adapter.send_effect(req(remote_config(target), "d37-#{i}"))
+      assert is_map(result), inspect({target, result})
+      assert_received {:remote_call, call, ^node}
+      refute :erpc.call(node, Process, :alive?, [call])
+    end
+
+    assert calls() == 2
+
+    # A trapping call held on the peer: the guard is the remote supervisor's
+    # child, and Supervisor.stop of it returns only after the call has ended.
+    :ok = :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :hold])
+    r = req(remote_config({:elzoo_remote_sup, node}), "d37-hold")
+    spawn(fn -> send(test, {:sent, Adapter.send_effect(r)}) end)
+    assert_receive {:remote_call, call, ^node}, 5_000
+    {:links, [guard]} = :erpc.call(node, Process, :info, [call, :links])
+    assert guard in :erpc.call(node, Task.Supervisor, :children, [:elzoo_remote_sup])
+    :ok = :erpc.call(node, Supervisor, :stop, [:elzoo_remote_sup])
+    refute :erpc.call(node, Process, :alive?, [call])
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+    assert calls() == 1
     flush_all()
   end
 end

@@ -110,3 +110,28 @@ defmodule Elzoo.AiEmbedding.TestHelper do
     end
   end
 end
+
+defmodule Elzoo.AiEmbedding.RemoteScript do
+  # The provider answer for the connected-node test: it runs on the other node,
+  # reports its process to the test, and answers or holds (trapping exits) as
+  # the test set it there with :persistent_term.
+  def respond(request) do
+    test = :persistent_term.get({__MODULE__, :test})
+    send(test, {:remote_call, self(), node()})
+
+    case :persistent_term.get({__MODULE__, :mode}, :answer) do
+      :answer ->
+        n = length(request.inputs)
+        unit = fn i -> for k <- 0..3, do: if(k == i, do: 1.0, else: 0.0) end
+        items = for i <- 0..(n - 1), do: %{index: i, vector: unit.(i)}
+        {:ok, {:raw, Elzoo.AiEmbedding.TestHelper.raw(items)}}
+
+      :hold ->
+        Process.flag(:trap_exit, true)
+
+        receive do
+          :never -> {:transport, :timeout}
+        end
+    end
+  end
+end

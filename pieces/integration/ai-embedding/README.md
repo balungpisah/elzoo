@@ -88,18 +88,33 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          the end of that wait ends the guard without starting the call
          process. So a start whose outcome is unknown never runs `call/2`,
          and the fallback guard makes the only call.
-       - Identification: the guard's first act is `{ref, :ready, self()}`;
-         only the real guard can send it, because `ref` reaches only the
-         function given to `start_child`. The start commits, and the go is
-         sent, only when the pid of `{:ok, pid}` is the pid that so
-         identified itself, within `total_timeout_ms` (a bound of the start,
-         apart from the call's own bound). Otherwise no go was sent to
-         anyone, so no call ran for that attempt, and the fallback guard makes
-         the only call: an identified guard is told to stop (a message), and
-         a process that the reply named but that did not identify itself gets
-         no message and no signal. Every `ref` is an alias of the send task,
-         removed when the call ends, so a late message of an abandoned
-         attempt leaves nothing in its mailbox.
+       - Identification: the guard's first act is `{ref, :ready, self()}`.
+         The start commits, and the go is sent, only when the pid of
+         `{:ok, pid}` is the pid that so identified itself, within
+         `total_timeout_ms` (a bound of the identification only; the
+         `start_child` request itself has no bound). Otherwise no go was sent
+         to anyone, so no call ran for that attempt, and the fallback guard
+         makes the only call. Every `ref` is an alias of the send task; an
+         abandoned attempt (any reply but `{:ok, pid}` of the identified
+         guard, a supervisor that dies or exits during `start_child`, a
+         foreign identification, no identification in time) has its alias
+         removed and its messages flushed at once, so nothing of it stays in
+         the send task's mailbox, and a guard that identified itself is told
+         to stop (a message, never an exit signal). The same is done when the
+         call ends. Identification protects against a supervisor that starts
+         the wrong process, or replies with the wrong pid, by mistake. It
+         does not authenticate the guard against a hostile supervisor, which
+         can read `ref` from the function it is given and forge the
+         identification. What bounds such a target is the stop wait: after a
+         result, or after the stop at `total_timeout_ms`, the send task waits
+         for the guard's `:DOWN` at most `@stop_wait_ms` (5,000 ms,
+         `Elzoo.AiEmbedding.Adapter.stop_wait_ms/0`; a real guard's cleanup,
+         a kill and a monitor wait, takes far less), then returns `timeout`.
+         Counted from the supervisor's reply to `start_child` (whose delay a
+         hostile supervisor controls, see the Limits), the send then takes at
+         most the identification bound plus the call bound plus
+         `@stop_wait_ms`: up to 2 x `total_timeout_ms` + 5,000 ms when the
+         forged identification comes late. It never causes a second call.
        - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
          parent's stop or by its parent's death returns, and gives its
          `:DOWN`, only after the call process has ended (for example
@@ -134,7 +149,9 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      to it, a kill): the guard sees its `:DOWN` and reports a crash.
    - The guard ends without reporting: the send task sees its `:DOWN` and
      takes a crash; the call process, linked to the guard, ends through that
-     link unless it traps exits. A crash is the tag `adapter_error`.
+     link unless it traps exits or has unlinked itself from the guard (a
+     direct kill of the guard does not stop such a call). A crash is the tag
+     `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:DOWN`.
      (The check after the `:DOWN` is `Elzoo.AiEmbedding.Adapter.after_stop/1`,
@@ -146,7 +163,8 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      crash, not a timeout. A result that the call sent before the kill ended it
      but that sits behind the stop in the guard's mailbox is forwarded too,
      after the kill and before the guard ends, and is taken the same way.
-     Otherwise the tag is `timeout`.
+     Otherwise the tag is `timeout`. The send task waits for the guard's
+     `:DOWN` at most `@stop_wait_ms` (above); past it, the tag is `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
    - The named supervisor stops (only for a guard started there): the
@@ -347,8 +365,12 @@ no stub server and no process.
   with `spawn_monitor/1`; the name forms and check-then-call; a start whose
   outcome is unknown runs `call/2` once; on both paths the send task keeps no
   message or monitor of the call and is never linked to the guard; an exit
-  signal from another process does not end the call; the `total_timeout_ms`
-  edges; the kit's deadline check. Finite
+  signal from another process does not end the call; an abandoned start leaves
+  no message in the send task and its guard is told to stop; a forged
+  identification ends as `timeout` within the call bound plus the 5,000 ms stop
+  wait, with no call; a connected loopback peer runs the guard and the call as a
+  child of its `Task.Supervisor` (by name and by pid) and an orderly stop of it
+  ends a trapping call; the `total_timeout_ms` edges; the kit's deadline check. Finite
   scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
@@ -373,11 +395,11 @@ no stub server and no process.
   and the guard and the call process then run on its node with the call's
   arguments (the credential included). A direct kill of the named supervisor
   does not wait for the call. A guard that fell back gives the default
-  behaviour: no supervisor's stop waits for its call. A connected remote supervisor is not
-  tested: the tests use a pid of another node made without distribution (it
-  is called as given, and `:owner` with such a head is never called), because
-  the scripted provider and the guard's function would have to be loaded on
-  the other node.
+  behaviour: no supervisor's stop waits for its call. Identification does not
+  authenticate the guard against a hostile supervisor or remote target; after
+  its reply to `start_child`, such a target can hold the send for at most the
+  identification bound plus the call bound plus `@stop_wait_ms`, and never
+  causes a second call.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 

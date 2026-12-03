@@ -142,16 +142,14 @@ defmodule Elzoo.AiEmbedding.Adapter do
     try do
       await(guard, monitor, ref, deadline)
     after
-      # `ref` is an alias of the send task: nothing the guard sends after this
-      # point reaches the send task's mailbox.
-      :erlang.unalias(ref)
+      abandon(ref)
     end
   end
 
   defp await(guard, monitor, ref, deadline) do
     receive do
       {^ref, result} ->
-        await_down(monitor)
+        _ = await_down(monitor)
         result
 
       {:DOWN, ^monitor, :process, _, _} ->
@@ -159,8 +157,11 @@ defmodule Elzoo.AiEmbedding.Adapter do
     after
       remaining(deadline) ->
         send(guard, {ref, :stop})
-        await_down(monitor)
-        after_stop(ref)
+
+        case await_down(monitor) do
+          :ok -> after_stop(ref)
+          :expired -> :overrun
+        end
     end
   end
 
@@ -180,36 +181,100 @@ defmodule Elzoo.AiEmbedding.Adapter do
     end
   end
 
-  # Starts the guard under the named Task.Supervisor when the target passes
-  # the check, `start_child` returns `{:ok, pid}`, and that pid identifies
-  # itself as this attempt's guard; then commits to it with `{ref, :go}`.
-  # Otherwise the guard is started with `spawn_monitor/1`, with a new ref, and
-  # no error of the first attempt reaches the send. Each `ref` is an alias of
-  # the send task, so a message for an abandoned attempt is dropped.
-  defp start_guard(%Config{call_supervisor: named, total_timeout_ms: total}, callers, fun) do
-    caller = self()
+  # The stop wait: how long the send task waits for the guard's `:DOWN` once
+  # it has a result or has sent the stop. A real guard's cleanup is a kill
+  # and a monitor wait, which takes far less; 5,000 ms (the same as the
+  # guard's go wait) leaves room for a loaded host while capping what a
+  # process that is not the guard (a forged identification) can hold the
+  # send.
+  @stop_wait_ms 5_000
 
-    with {:ok, target} <- target(named),
-         ref = :erlang.alias(),
-         {:ok, pid} when is_pid(pid) and pid != caller <-
-           start_child(target, caller, ref, callers, fun) || unalias(ref),
-         {:ok, guard} <- identified(pid, ref, total) do
-      monitor = Process.monitor(guard)
-      send(guard, {ref, :go})
-      {guard, monitor, ref}
-    else
-      _ -> plain_guard(caller, callers, fun)
+  @doc false
+  def stop_wait_ms, do: @stop_wait_ms
+
+  defp await_down(monitor) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} -> :ok
+    after
+      @stop_wait_ms ->
+        Process.demonitor(monitor, [:flush])
+        :expired
     end
   end
 
-  # The guard's first act is `{ref, :ready, self()}`; only the real guard can
-  # send it, because `ref` reaches only the function given to `start_child`.
-  # The start commits only when the pid of the reply is the pid that so
-  # identified itself, within `total` ms (a bound of the start, apart from the
-  # call's own bound). Otherwise no go was sent to anyone, so no call ran for
-  # this attempt and the fallback makes the only call: the identified guard,
-  # if any, is told to stop (a message), and the process named by the reply
-  # gets nothing at all.
+  # Ends an attempt's alias: once it is removed no message sent to it is
+  # delivered, so a flush of the messages already delivered leaves the
+  # mailbox clean. A guard that identified itself but was not committed to is
+  # told to stop (a message, never an exit signal).
+  defp abandon(ref) do
+    :erlang.unalias(ref)
+    flush(ref)
+  end
+
+  defp flush(ref) do
+    receive do
+      {^ref, :ready, pid} ->
+        send(pid, {ref, :stop})
+        flush(ref)
+
+      {^ref, _} ->
+        flush(ref)
+    after
+      0 -> :ok
+    end
+  end
+
+  # Starts the guard under the named Task.Supervisor when the target passes
+  # the check, `start_child` returns `{:ok, pid}`, and that pid identifies
+  # itself as this attempt's guard; then commits to it with `{ref, :go}`.
+  # Otherwise the attempt is abandoned (its alias removed and its messages
+  # flushed) and the guard is started with `spawn_monitor/1`, with a new ref;
+  # no error of the first attempt reaches the send.
+  defp start_guard(%Config{call_supervisor: named, total_timeout_ms: total}, callers, fun) do
+    caller = self()
+
+    case target(named) do
+      {:ok, target} ->
+        ref = :erlang.alias()
+
+        case committed(target, caller, ref, callers, fun, total) do
+          {:ok, guard} ->
+            monitor = Process.monitor(guard)
+            send(guard, {ref, :go})
+            {guard, monitor, ref}
+
+          :error ->
+            abandon(ref)
+            plain_guard(caller, callers, fun)
+        end
+
+      :plain ->
+        plain_guard(caller, callers, fun)
+    end
+  end
+
+  defp committed(target, caller, ref, callers, fun, total) do
+    with {:ok, pid} when is_pid(pid) and pid != caller <-
+           start_child(target, caller, ref, callers, fun),
+         {:ok, guard} <- identified(pid, ref, total) do
+      {:ok, guard}
+    else
+      _ -> :error
+    end
+  end
+
+  # The guard's first act is `{ref, :ready, self()}`. The start commits only
+  # when the pid of the reply is the pid that so identified itself, within
+  # `total` ms (a bound of the identification only; the `start_child` request
+  # itself is not bounded). Otherwise no go was sent to anyone, so no call ran
+  # for this attempt and the fallback makes the only call. This protects
+  # against a supervisor that starts the wrong process or replies with the
+  # wrong pid by mistake; it does not authenticate the guard against a hostile
+  # supervisor, which can read `ref` from the function it is given. After its
+  # reply to `start_child` (a request with no bound of its own), such a target
+  # can hold the send for at most the identification bound plus the call
+  # bound plus `@stop_wait_ms`: up to 2 x `total_timeout_ms` + 5,000 ms when
+  # the forged identification comes late. It never causes a second call.
   defp identified(pid, ref, total) do
     receive do
       {^ref, :ready, ^pid} ->
@@ -217,15 +282,10 @@ defmodule Elzoo.AiEmbedding.Adapter do
 
       {^ref, :ready, other} ->
         send(other, {ref, :stop})
-        unalias(ref)
+        :error
     after
-      total -> unalias(ref)
+      total -> :error
     end
-  end
-
-  defp unalias(ref) do
-    :erlang.unalias(ref)
-    :error
   end
 
   defp plain_guard(caller, callers, fun) do
@@ -288,12 +348,6 @@ defmodule Elzoo.AiEmbedding.Adapter do
   defp task_supervisor?(pid) do
     :erlang.process_info(pid, {:dictionary, :"$initial_call"}) ==
       {{:dictionary, :"$initial_call"}, {:supervisor, Task.Supervisor, 1}}
-  end
-
-  defp await_down(monitor) do
-    receive do
-      {:DOWN, ^monitor, :process, _, _} -> :ok
-    end
   end
 
   # How long a guard started under a supervisor waits for the send task's
