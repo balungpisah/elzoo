@@ -58,23 +58,39 @@ record, so two stages never upload under one key.
    revision (staging, committed and deleted: `transition/5` copies `upload`
    from the staging record) carries `upload: :uncertain`; `upload:
    :committed` appears only on records of versions that earlier revisions
-   staged, which decode, commit, read and delete unchanged. `put/5` decides
-   the ELZ-487 absent rule from the upload outcome that its own `stage`
-   observed in this call (the staged event's `upload` value: `:committed`
-   aborts on `{:commit_failed, %{evidence: :absent}}`, `:uncertain` keeps),
-   not from the record field, which is now always `:uncertain`; ELZ-487's
-   acknowledged-absent abort case passes unchanged. A version kept that way
-   (unknown upload, object absent) stays `:staging` until `commit/4`
-   settles it or `reap/3` (after `staging_ttl_ms`) or `delete_all/3`
-   removes it.
+   staged, which decode, commit, read and delete unchanged. The fold is
+   unchanged (`upload` stays immutable). `put/5` decides the ELZ-487 absent
+   rule from the upload outcome that its own `stage` observed in this call
+   (the staged event's `upload` value: `:committed` aborts on
+   `{:commit_failed, %{evidence: :absent}}`, `:uncertain` keeps), not from
+   the record field; ELZ-487's acknowledged-absent abort case passes
+   unchanged. Consequence for `delete_all/3`: a version staged by this
+   revision and never committed is unsettled until a pass's reading is at or
+   past its `created_at_unix_ms + staging_ttl_ms`, whether or not its object
+   is present, because no Contract forbids a lower layer (a host Finch pool
+   or network path) from replaying a PUT whose response was lost;
+   `delete_all` reports `complete: false` until then, and the README says
+   so, with recipe-store's `delete/3` returning `{:delete_incomplete,
+   {:uploads_unsettled, versions}}` in that time. A version kept by `put/5`
+   (unknown upload, object absent) stays `:staging` until `commit/4` settles
+   it or `reap/3` (after `staging_ttl_ms`) or `delete_all/3` removes it.
 3. **Objects written by earlier revisions.**
-   `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`: one bounded page
-   of `Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`
-   (`opts`: `page_size`, `continuation`, forwarded), then a fresh `load` of
-   the stream, then a best-effort delete of each listed key that no record
-   of the stream names. The list comes before the load, so under this
-   revision any object present at list time already has its record in the
-   load. Tenant rule as `reap/3`. Result `{:ok, %{deleted: %{key =>
+   `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`: caller, segment
+   and `opts` checks (only `page_size` and `continuation`; any other key is
+   `{:error, :invalid}`), then a load of the stream with the checks of
+   `reap/3`'s load, so a caller transaction, an unavailable Store and a
+   damaged or retained stream fail before any object-store request; then one
+   bounded page of
+   `Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`
+   (`page_size` and `continuation` forwarded); a page holding any key that is
+   not a valid object key under that prefix (a store, proxy or gateway that
+   ignored the prefix) is `{:error, {:object_store_unknown, :unexpected}}` and
+   nothing is deleted; then a fresh `load` of the stream, then a best-effort
+   delete of each listed key that no record of the stream names (keys of
+   staging, committed and deleted versions are kept). The list comes before
+   the fresh load, so under this revision any object present at list time
+   already has its record in that load; a load that fails after the list
+   deletes nothing. Tenant rule as `reap/3`. Result `{:ok, %{deleted: %{key =>
    outcome}, kept: count, continuation: token | nil}}`; a list result other
    than a page is `{:error, {:object_store_refused, reason}}` or
    `{:error, {:object_store_unknown, reason}}`; load failures as `reap/3`.
@@ -93,11 +109,23 @@ record, so two stages never upload under one key.
    :uncertain` where a successful upload used to record `:committed`, and a refused
    upload now leaves a `:deleted` version that uses a version number where
    it left no version. To move: read the upload outcome from the staged
-   event or from `status/3`, not from the record's `upload` field. The entry gives the migration step: after every copy
-   runs this revision, call `sweep_unrecorded/4` page by page for each
-   artifact ID to remove objects that earlier revisions left with no record
-   (a copy of an earlier revision still uploads before recording, so a
-   sweep while one runs can delete its object between upload and record).
+   event or from `status/3`, not from the record's `upload` field. The entry
+   also names the other output changes: `delete_all/3` within
+   `staging_ttl_ms` of a never-committed stage of this revision returns
+   `complete: false` with that version under `unsettled`, even when its
+   upload was acknowledged, or refused and aborted (to move: call it again
+   after `staging_ttl_ms`); and after a refused first stage of a new
+   artifact ID, `delete_all/3` finds that `:deleted` version instead of
+   `{:error, :not_found}` and `new_version/4` stages version 2. The host
+   Need of ELZ-487 (README and `piece.json` `limits`) counts the staging
+   record append and the best-effort index write, which now come between
+   `created_at_unix_ms` and the PUT. The entry gives the migration step:
+   after every copy runs this revision, call `sweep_unrecorded/4` page by
+   page for each artifact ID to remove objects that earlier revisions left
+   with no record (a copy of an earlier revision still uploads before
+   recording, so a sweep while one runs can delete its object between upload
+   and record), and walk again from `continuation: nil` when any `deleted`
+   outcome was `:refused` or `:unknown`.
 
 Files changed in `state/artifact`: `lib/elzoo/artifact.ex`,
 `lib/elzoo/artifact/record.ex` (only if a helper is needed; no format
@@ -146,20 +174,47 @@ dependencies: none.
   keeps it.
 - Records with `upload` `"committed"` written by the base revision still
   load, commit, read and delete.
+- `delete_all/3` on a version staged by this revision and never committed
+  (object present, and object absent) reports it unsettled with
+  `complete: false` before `created_at_unix_ms + staging_ttl_ms`, and
+  `complete: true` with the object absent from a call whose reading is past
+  it; ELZ-487's `delete_all` cases that stage a version and expect
+  `complete: true` run their call after `staging_ttl_ms`; a case that stages
+  during the call (E15, the conflict case) advances the clock past the new
+  version's `created_at_unix_ms + staging_ttl_ms` before the final pass's
+  reading.
+- `sweep_unrecorded/4` fails closed: inside a caller transaction it is
+  `{:error, :caller_transaction}`, and on an unavailable or retained stream
+  the Store error, before any object-store request (shown with an object
+  store that answers every request 500); a load that fails after the list
+  deletes nothing; a list answered unknown is
+  `{:error, {:object_store_unknown, _}}`; a page holding a key of another
+  tenant, of a longer artifact ID or the bare prefix deletes nothing and is
+  `{:error, {:object_store_unknown, :unexpected}}`; options other than
+  `page_size` and `continuation` are `{:error, :invalid}`; a malformed
+  caller or artifact ID is `{:error, :invalid}` before any effect (as for
+  every entry point). Negative controls, recorded and reverted: no prefix
+  check, no caller and segment checks, an unknown list read as an empty
+  page, a failing load read as an empty stream, and the list before the
+  first load each fail a case above.
 - `sweep_unrecorded/4`: objects put directly under the prefix with no
   record (as an earlier revision left them) are deleted and reported;
   recorded objects of every state are kept; `page_size` 1 over three keys
   walks three calls to `continuation: nil`; another artifact whose ID
   extends this one (`a` and `ab`) is untouched; another tenant is
   untouched; a binding that does not allow `list` gives the refusal; a
-  stage that records and uploads between the sweep's list and its load
-  (forced) keeps its object.
+  stage that records and uploads after the sweep's first load (the one
+  before the list) has read the stream's head and before the list, so that
+  only the fresh load after the list names its key, and a stage that records
+  and uploads between the list and that fresh load (both forced) each keep
+  their object.
 - Each case runs on the Memory Store and on the PostgreSQL Store over the
   disposable S3 test server; both fail closed.
 - Negative controls, recorded and reverted: upload before the staging
   append again (the stage and put regressions and the invariant fail);
-  load before list in `sweep_unrecorded/4` (the forced concurrent stage
-  case loses its object); no abort after a refused upload (that case fails
+  `sweep_unrecorded/4` deciding from its load before the list, without the
+  fresh load after it (the first of the two forced stage cases loses its
+  object); no abort after a refused upload (that case fails
   with a staging version left).
 - The tests of the dependent ready Pieces that the small gate selects
   (`state/recipe-store`, `workflow/tool-result-limit` and the others it

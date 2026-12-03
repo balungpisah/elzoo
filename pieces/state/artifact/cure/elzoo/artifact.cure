@@ -65,6 +65,25 @@ mod Elzoo.Artifact
           EvAbort() -> RefuseInvalid()
       VDeleted() -> RefuseDeleted()
 
+  # The event of delete_all/3 for one version (ELZ-487): a staging version is
+  # aborted, a committed version that is due (past its access expiry or
+  # retention) is reaped, any other committed version is deleted. A deleted
+  # version is never moved; its value only makes the function total.
+  @total true
+  @reducible
+  fn committed_erase(due: Bool) -> VersionEvent =
+    pickup
+      due -> EvReap()
+      else -> EvDelete()
+
+  @total true
+  @reducible
+  fn erase_event(state: VersionState, due: Bool) -> VersionEvent =
+    match state
+      VStaging() -> EvAbort()
+      VCommitted() -> committed_erase(due)
+      VDeleted() -> EvDelete()
+
   # ── access laws (A1–A6) ─────────────────────────────────────────────
 
   fn absent_principal_denies(scopes_ok: Bool, order: StampOrder) -> Equivalent(AccessDecision, decide(False(), scopes_ok, order), AccessDenied()) =
@@ -110,6 +129,17 @@ mod Elzoo.Artifact
 
   fn committed_abort_refuses() -> Equivalent(Transition, step(VCommitted(), EvAbort()), RefuseInvalid()) =
     reflexive(RefuseInvalid())
+
+  # ── delete_all laws (E1–E3): every version it moves reaches VDeleted ─────
+
+  fn staged_erase_deletes(due: Bool) -> Equivalent(Transition, step(VStaging(), erase_event(VStaging(), due)), GoTo(VDeleted())) =
+    reflexive(GoTo(VDeleted()))
+
+  fn committed_due_erase_deletes() -> Equivalent(Transition, step(VCommitted(), erase_event(VCommitted(), True())), GoTo(VDeleted())) =
+    reflexive(GoTo(VDeleted()))
+
+  fn committed_live_erase_deletes() -> Equivalent(Transition, step(VCommitted(), erase_event(VCommitted(), False())), GoTo(VDeleted())) =
+    reflexive(GoTo(VDeleted()))
 
   fn deleted_refuses(event: VersionEvent) -> Equivalent(Transition, step(VDeleted(), event), RefuseDeleted()) =
     reflexive(RefuseDeleted())
