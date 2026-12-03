@@ -31,8 +31,8 @@ defmodule Elzoo.CheckSelection do
   #   consumers (filtered by tag, as in affected mode); export_test.exs asserts that all four modules are loaded.
   #   ELZ-152: export_test.exs also plans the export of every ready ID into one destination.
   #   ELZ-153: it also holds one consumer test (tag `new_piece_consumer`) for each ready ID outside the inventory
-  #   above. test/test_helper.exs excludes that tag; only `test_args/1` of piece mode includes it, for the IDs that
-  #   the change adds.
+  #   above. test/test_helper.exs excludes that tag; `test_args/1` of piece and affected mode includes it, for the
+  #   changed ready IDs (ELZ-463: also one that was ready at the base).
   # docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:
   # scripts/check-roadmap.py checks them in the plan job of the workflow.
   @piece_root_tests ~w(test/registry_test.exs test/install_configuration_test.exs test/elzoo_take_task_test.exs
@@ -46,13 +46,24 @@ defmodule Elzoo.CheckSelection do
   # own-consumer total and its limit, both in ms. The limit is the largest of 300 s, the longest limit that
   # one test of the Piece declares and twice the total, rounded up to whole 5 minutes, and at most
   # `@own_consumer_cap_ms`, half of the hosted check-piece job's 120 minutes (`own_consumer_rule/2`); the guard
-  # test in test/export_test.exs recomputes it. Totals: each the largest of runs of `mix test
-  # test/export_test.exs --trace --include new_piece_consumer:<ID> --only new_piece_consumer:<ID>`, alone and
-  # one at a time, on the shared 8-core developer host at unchanged main 76520267. The host's one-minute load
-  # stayed above its core count all day, so the runs are at the lowest load seen: assembly/checked-command
-  # 644.7, 717.9 and 998.5 s (load 14 to 17); assembly/run-engine 1,602.4 s (27); assembly/run-host 392.9 s
-  # (12); delivery/room 613.5 s (14 to 17); integration/text-chunking 15.8 s (13 to 15); state/recipe-store
-  # 285.6 s (12 to 14); workflow/skill 96.6 s (14).
+  # test in test/export_test.exs recomputes it. Each total is the largest of three runs of the ID's own
+  # consumer, alone and one at a time, on the shared 8-core developer host (Elixir 1.20.5, OTP 29.1.3). The
+  # one-minute load stayed above the 8 cores for most of the day, so the runs are at the lowest load seen,
+  # recorded per run. Runs at unchanged main 76520267 with `mix test test/export_test.exs --trace --include
+  # new_piece_consumer:<ID> --only new_piece_consumer:<ID>`, except those marked [sweep], which ran in the
+  # ELZ-463 sweep at task/ELZ-463 2251e7f2 under the table limit (`--only new_piece_consumer:<ID>`), passing;
+  # the load of a [sweep] run was not recorded per ID:
+  # - assembly/checked-command: 644.7, 717.9 and 998.5 s (load 14 to 17); also 711.4 s [sweep].
+  # - assembly/run-engine: 1,602.4 s (27), 1,441.0 s [sweep], 1,147.1 s (11).
+  # - assembly/run-host: 392.9 s (12), 321.1 s [sweep], 356.9 s (12).
+  # - delivery/room: 613.5 s (14), 426.4 s [sweep], 478.6 s (28).
+  # - integration/text-chunking: 15.8 s (15), 23.3 s [sweep], 12.7 s (12).
+  # - state/recipe-store: 285.6 s (12), 275.0 s [sweep], 451.3 s (13 to 28).
+  # - workflow/skill (its differential test declares timeout :infinity, so its entry rests on the measured
+  #   total alone): 96.6 s (14), 98.1 s [sweep], 84.1 s (5).
+  # No hosted check-piece run prints these IDs' own-consumer totals at their current tests; the hosted point of
+  # reference is assembly/checked-command's whole Piece suite of 294.6 s in check-piece run 46264697002.
+  # state/conversation has no entry until ELZ-547 (#1322) has merged; it is then measured with its new limit.
   @own_consumer_default_ms 300_000
   @own_consumer_cap_ms 3_600_000
   @own_consumer_limits %{
@@ -60,9 +71,9 @@ defmodule Elzoo.CheckSelection do
     "assembly/run-engine" => %{total_ms: 1_602_400, limit_ms: 3_300_000},
     "assembly/run-host" => %{total_ms: 392_900, limit_ms: 900_000},
     "delivery/room" => %{total_ms: 613_500, limit_ms: 1_500_000},
-    "integration/text-chunking" => %{total_ms: 15_800, limit_ms: 600_000},
-    "state/recipe-store" => %{total_ms: 285_600, limit_ms: 900_000},
-    "workflow/skill" => %{total_ms: 96_600, limit_ms: 300_000}
+    "integration/text-chunking" => %{total_ms: 23_300, limit_ms: 600_000},
+    "state/recipe-store" => %{total_ms: 451_300, limit_ms: 1_200_000},
+    "workflow/skill" => %{total_ms: 98_100, limit_ms: 300_000}
   }
 
   def own_consumer_default_ms, do: @own_consumer_default_ms
