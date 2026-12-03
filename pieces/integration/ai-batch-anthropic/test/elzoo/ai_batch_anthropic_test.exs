@@ -673,4 +673,91 @@ defmodule Elzoo.AiBatch.AnthropicTest do
     assert source =~ "retry: false"
     assert source =~ "redirect: false"
   end
+
+  # The interface's total deadline (ELZ-480), with the kit's deadline options:
+  # stub meaning :stall is a function plug that records the request, reports
+  # the process it runs in, then sleeps in steps of drip_interval_ms/0 for 20 s.
+  defp deadline_config(ctx, plug) do
+    {:ok, c} =
+      AiBatch.configure(
+        [
+          submit_binding: Elzoo.AiBatch.AnthropicTest.SubmitBinding,
+          cancel_binding: Elzoo.AiBatch.AnthropicTest.CancelBinding,
+          tenant: "tenant-a",
+          provider: Anthropic,
+          provider_config: %{plug: plug},
+          credentials: fn -> {:ok, @key} end,
+          submissions: {Staging, ctx.staging},
+          models: [@model],
+          max_output_tokens: 4096,
+          sink: Sink.to_pid(self())
+        ] ++ Conformance.deadline_options()
+      )
+
+    c
+  end
+
+  defp stall(test) do
+    fn _ ->
+      send(test, {:plug, self()})
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      AnthropicStub.ok(AnthropicStub.batch("in_progress"))
+    end
+  end
+
+  defp dispatched(pid, key) do
+    started = System.monotonic_time(:millisecond)
+    {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {AiBatch, ^key, delivery}, 10_000
+    {delivery, System.monotonic_time(:millisecond) - started}
+  end
+
+  defp timed(fun) do
+    started = System.monotonic_time(:millisecond)
+    result = fun.()
+    {result, System.monotonic_time(:millisecond) - started}
+  end
+
+  defp stall_run(:submit_stall, c, ctx) do
+    {:ok, a} =
+      AiBatch.admit_submit(
+        c,
+        Conformance.submit_declaration(Conformance.submission(@model), "stall-s", 10_000)
+      )
+
+    :ok = Staging.put(ctx.staging, a)
+    dispatched(owner(c.submit_binding, c, a, ctx), a.key)
+  end
+
+  defp stall_run(:cancel_stall, c, ctx) do
+    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, "stall-c", 10_000))
+    dispatched(owner(c.cancel_binding, c, a, ctx), a.key)
+  end
+
+  defp stall_run(:status_stall, c, _ctx), do: timed(fn -> AiBatch.status(c, @job) end)
+
+  defp stall_run(:results_stall, c, _ctx),
+    do: timed(fn -> AiBatch.results(c, @job, 0, join(c)) end)
+
+  test "B15 the kit's deadline scenarios: each stalled call ends at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-480)",
+       ctx do
+    assert Conformance.deadline_scenarios() ==
+             [:submit_stall, :cancel_stall, :status_stall, :results_stall]
+
+    for id <- Conformance.deadline_scenarios() do
+      {agent, plug} = AnthropicStub.start(stall(self()))
+      c = deadline_config(ctx, plug)
+      {observed, elapsed} = stall_run(id, c, ctx)
+      assert_received {:plug, plug_pid}
+      stopped = not Process.alive?(plug_pid)
+      requests = length(AnthropicStub.requests(agent))
+
+      assert Conformance.check_deadline(id, observed, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, observed, requests, elapsed, stopped})
+    end
+  end
 end

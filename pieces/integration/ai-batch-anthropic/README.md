@@ -122,7 +122,24 @@ invariant holds regardless: only the injected key is sent.
   types out of order, absent usage, errored types, malformed messages, unknown,
   duplicate and missing ids, contiguous pages, deep-cursor scan limit and line
   limit; redaction with ambient keys set; the Install configuration line; a source
-  audit.
+  audit; and the kit's four deadline scenarios (`:submit_stall`, `:cancel_stall`,
+  `:status_stall`, `:results_stall`) with `deadline_options/0`: a plug that
+  records the request and sleeps in steps of `drip_interval_ms/0` for 20 s gives
+  submit `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`
+  and both reads `{:error, :timeout}`, each with one request, within 3,000 ms
+  and with the plug's process dead (`check_deadline/4` returns `:ok`).
+- **Bounds.** `receive_timeout_ms` is passed to Req as `receive_timeout`, the
+  bound of one wait for socket data. The interface's `total_timeout_ms`
+  (`integration/ai-batch`, ELZ-480) ends each call, the upload of the create
+  body included: every callback calls `Req.request/1` synchronously in the
+  process that the interface kills at the bound.
+- **No socket case.** `provider_config/1` accepts only an `https://` base URL
+  (or the test plug), so no loopback socket is reached and no test seam is
+  added. The per-wait meaning of Req's `receive_timeout`, and the closing of the
+  connection when the call's process is killed, are upstream Req 0.7.5 and
+  Finch behaviour, not tested here over a socket; the socket tests of the text
+  providers of the same set of tasks show them for the same Req pipeline
+  shape.
 - **Upstream contracts.** Anthropic Message Batches semantics, limits, windows (24
   hours), retention (29 days), billing of result types and ordering as documented
   (named, not proved); `req_llm` 1.30.0 callbacks (Hex checksum
@@ -132,6 +149,11 @@ invariant holds regardless: only the injected key is sent.
   `not_applicable`.
 
 ## Changes
+
+- ELZ-481 (#1114, non-breaking): the provider is now tested against the
+  interface's total deadline (the kit's four deadline scenarios). The code is
+  unchanged. Take this revision together with the `integration/ai-batch`
+  revision from ELZ-480 or later.
 
 - ELZ-416 (2026-11-26): the lock that the limit names moves from req_llm 1.30.0
   to 1.31.0 (`mix.exs` keeps `~> 1.30`). The drift test over the fixed corpus
