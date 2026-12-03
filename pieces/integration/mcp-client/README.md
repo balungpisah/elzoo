@@ -79,8 +79,11 @@ not by load: 20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms
 wall-clock backstop (`backstop_ms`) only for a starved worker. The admission
 waits for that worker once for the build and once for the check. JSV build and
 validation never run in the admission's own process; only this Piece's `$id`
-scan and the linear dialect-keyword walk below run there, after `build/1` has
-bounded the schema's depth. Any refusal or overrun is
+scan and the dialect-keyword walk below run there, after `build/1` has bounded
+the schema to 1,048,576 encoded bytes and 64 levels (a snapshot from discovery
+is also within `max_descriptor_bytes`). Both are linear in the schema's size:
+the walk turns lists into tuples once, so a list item or a pointer segment is
+reached in constant time, and visits each subschema once. Any refusal or overrun is
 `refused{invalid_arguments}`; nothing is sent. What a host sees for each
 declared dialect (before is ex_json_schema 0.11.5, used before ELZ-471):
 

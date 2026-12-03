@@ -707,7 +707,112 @@ defmodule Elzoo.McpClientTest do
       }
 
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(shared)
-    assert Elzoo.McpClient.Snapshot.dialect_walk(shared) == {false, 34}
+    assert {false, 34, _} = Elzoo.McpClient.Snapshot.dialect_walk(shared)
+
+    assert requests() == []
+  end
+
+  test "T6d the no-$schema dialect walk is linear and follows multi-hop pointers (Snapshot; admission)",
+       ctx do
+    walk = &Elzoo.McpClient.Snapshot.dialect_walk/1
+
+    # Cost: a list of n items, each also the target of a property's `$ref` to
+    # the last item. Every list item and pointer segment is reached in
+    # constant time, so the steps are exactly 5n + 1 (root, n items, n
+    # properties, n pointer targets taken again, 2n pointer segments), and ten
+    # times the list gives ten times the steps.
+    list = fn n ->
+      %{
+        "type" => "object",
+        "allOf" => List.duplicate(%{"type" => "object"}, n),
+        "properties" => Map.new(1..n, &{"p#{&1}", %{"$ref" => "#/allOf/#{n - 1}"}})
+      }
+    end
+
+    for n <- [100, 1_000] do
+      assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(list.(n))
+      assert walk.(list.(n)) == {false, 2 * n + 1, 5 * n + 1}
+    end
+
+    # A list past the bounds never reaches the walk: discovery drops a
+    # descriptor over `max_descriptor_bytes` (at most 65,536), and the checker,
+    # which runs before the walk, refuses a schema over 1,048,576 encoded bytes
+    # (or over its heap budget while copying it).
+    huge = list.(40_000)
+
+    assert :error =
+             Elzoo.McpClient.Discovery.descriptor(%{"name" => "t", "inputSchema" => huge}, 65_536)
+
+    assert {:error, reason} = Elzoo.PayloadSchema.Untrusted.build(huge)
+    assert reason in [:invalid_schema, :budget_exceeded]
+
+    # Traversal: a chain of pointers with escaped segments (`~0` for `~`, `~1`
+    # for `/`) through a map, a list and a vendor key, none of them an
+    # applicator; the draft-07 keyword sits only at the far end.
+    chain = fn far ->
+      %{
+        "type" => "object",
+        "properties" => %{"x" => %{"$ref" => "#/default/a~0b"}},
+        "default" => %{"a~b" => %{"$ref" => "#/x-list/1/c~1d"}},
+        "x-list" => [%{"type" => "string"}, %{"c/d" => %{"$ref" => "#/x-end/f"}}],
+        "x-end" => %{"f" => far}
+      }
+    end
+
+    plain = chain.(%{"type" => "object"})
+    legacy = chain.(%{"type" => "object", "dependencies" => %{"x" => ["y"]}})
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(plain)
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(legacy)
+    # root, properties/x, default/a~b, x-list/1/c/d, x-end/f
+    assert {false, 5, _} = walk.(plain)
+    assert {true, 5, _} = walk.(legacy)
+
+    # A guarded cycle across `definitions` and `$defs` (through properties, so
+    # the checker accepts it) ends, each subschema visited once: root,
+    # properties/r, definitions/a, its property p, $defs/b, its property q.
+    cycle = %{
+      "type" => "object",
+      "properties" => %{"r" => %{"$ref" => "#/definitions/a"}},
+      "definitions" => %{
+        "a" => %{"type" => "object", "properties" => %{"p" => %{"$ref" => "#/$defs/b"}}}
+      },
+      "$defs" => %{
+        "b" => %{"type" => "object", "properties" => %{"q" => %{"$ref" => "#/definitions/a"}}}
+      }
+    }
+
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(cycle)
+    assert {false, 6, _} = walk.(cycle)
+
+    # Through admission: the far-end keyword refuses without `$schema`; the
+    # plain chain, the cycle and the draft-07 reading of the legacy chain admit.
+    s = session(ctx)
+    requests()
+
+    deep =
+      Enum.reduce(1..64, %{"type" => "object"}, fn _, inner ->
+        %{"properties" => %{"d" => inner}}
+      end)
+
+    snap =
+      untrusted_snapshot([
+        {"plain", plain},
+        {"legacy", legacy},
+        {"legacy07", Map.put(legacy, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"cycle", cycle},
+        {"deep", deep}
+      ])
+
+    for name <- ["plain", "legacy07", "cycle"] do
+      assert {:ok, _} = McpClient.admission(s.config, declaration(payload(name, %{})), snap)
+    end
+
+    # A schema past the checker's 64 levels is refused while the other tools
+    # of the same snapshot stay admissible.
+    for name <- ["legacy", "deep"] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, %{})), snap)
+    end
 
     assert requests() == []
   end
