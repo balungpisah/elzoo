@@ -512,13 +512,15 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-461](https://github.com/balungpisah/elzoo/issues/1140) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-542](https://github.com/balungpisah/elzoo/issues/1308) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-547](https://github.com/balungpisah/elzoo/issues/1326) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-467](https://github.com/balungpisah/elzoo/issues/1146) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-468](https://github.com/balungpisah/elzoo/issues/1147) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-544](https://github.com/balungpisah/elzoo/issues/1312) | V2 / later | ELZ-542, ELZ-463 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468, ELZ-544 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-470](https://github.com/balungpisah/elzoo/issues/1149) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-538](https://github.com/balungpisah/elzoo/issues/1297) | V2 / later | ELZ-470 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-471](https://github.com/balungpisah/elzoo/issues/1150) | V2 / later | ELZ-447, ELZ-470, ELZ-538 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -550,7 +552,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470, ELZ-538, ELZ-539 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469, ELZ-542 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-495](https://github.com/balungpisah/elzoo/issues/1175) | V2 / later | ELZ-463, ELZ-469, ELZ-542, ELZ-544 | published 2026-12-02 | coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-496](https://github.com/balungpisah/elzoo/issues/1176) | V2 / later | ELZ-482, ELZ-494 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-497](https://github.com/balungpisah/elzoo/issues/1213) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-498](https://github.com/balungpisah/elzoo/issues/1222) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -592,6 +594,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
 | [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -717,7 +721,7 @@ Baseline status is immutable inventory history, not a current planning status. R
 | [state/checkpoint](../../pieces/state/checkpoint/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Bounded immutable full-prefix checkpoints and fail-closed recovery through the Store boundary; preserves model, complete cursor and identity witnesses. |
 | [state/conversation](../../pieces/state/conversation/piece.json) | planned | V1B / pieces | ELZ-250 / P13 | ready-contract: One caller-supervised owner per conversation appends immutable, self-contained input, input-to-Run association and completed-answer records to the event-log stream conversation/<target_tenant>/<conversation_id> through the Store's head compare-and-set. Exact host-vouched DTOs; an identical record is {:ok, :already_present}; every other write follows the Cure decision table with today's refusal codes and precedence, and a refusal is decided only after reading the rows after the owner's head; a lost compare-and-set reads only the new rows and decides again, at most 9 attempts; an unknown append is resolved by its own nonce and bytes or by the identical record, never by the referenced input. check/2 decides ordered intents against a copy of the refreshed history without appending. Owner-free page/5 and tail/4 validate scope and grant before any Store call and every row they return. import_v1/3 migrates a version 1 field snapshot offline. No message cap; owner memory and start time grow with the conversation. No authentication, authorization, Run creation, retention or writer exclusivity. |
 | state/crdt | deferred | V3 / research | RC-34 / P12 | deferred-research: Only when a product needs replication; laws require merge semantics and clocks |
-| [state/event-log](../../pieces/state/event-log/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query and an explicit checkpoint hook, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. |
+| [state/event-log](../../pieces/state/event-log/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. |
 | [state/lease](../../pieces/state/lease/piece.json) | deferred | V1 / pieces | ELZ-028 / P01, P02, P03, P05, P06, P07, P08, P11 | ready-contract on task branch; task acceptance separate: Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, which refuse lease record kinds, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity. |
 | [state/outbox](../../pieces/state/outbox/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated committed pending offers, right-parsed derived idempotency keys and nonce-bound acknowledgement CAS through the Store; no effect dispatch. |
 | state/replication | deferred | V3 / research | RC-33 / P12 | deferred-research: Do not implement consensus in bootstrap; use an established service/library if needed |
@@ -7229,3 +7233,47 @@ Publication copy: [tasks/ELZ-543-root-a-piece-test-shards.md](../../tasks/ELZ-54
 **Product aims:** P09.
 
 **Acceptance:** The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.
+
+### ELZ-544
+
+ELZ-544 — flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge
+
+Publication copy: [tasks/ELZ-544-amendment-in-task-pull-request.md](../../tasks/ELZ-544-amendment-in-task-pull-request.md).
+
+**Product aims:** P09.
+
+**Acceptance:** A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).
+
+### ELZ-545
+
+ELZ-545 — workflow/skill: the differential test declares a finite time limit in both modes
+
+Publication copy: [tasks/ELZ-545-skill-differential-test-limit.md](../../tasks/ELZ-545-skill-differential-test-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** workflow/skill — The differential test declares a finite time limit in both modes.
+
+### ELZ-546
+
+ELZ-546 — roadmap check: every self-test control trips its own rule, and the plan job runs the self-test
+
+Publication copy: [tasks/ELZ-546-check-roadmap-self-test.md](../../tasks/ELZ-546-check-roadmap-self-test.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-547
+
+ELZ-547 — state/conversation: the 100,000-message PostgreSQL test declares a measured time limit
+
+Publication copy: [tasks/ELZ-547-conversation-100k-test-limit.md](../../tasks/ELZ-547-conversation-100k-test-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+**Secondary contribution:** state/conversation — The 100,000-message PostgreSQL test declares a measured time limit.
