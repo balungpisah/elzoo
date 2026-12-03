@@ -43,7 +43,9 @@ and `(table_prefix, table_name, table_pk)`), so each page scans all of
    earlier `up/1` migration, already run, then this step, which builds the
    index) and a fresh database that replays the same history (this
    revision's `up/1` already creates the index, and the step then does
-   nothing).
+   nothing). The identity check gives the same result whatever the
+   caller's `quote_all_identifiers` setting, and leaves that setting as it
+   found it, inside an explicit transaction too.
 4. **verify/3.** Also checks that the index exists on
    `<carbonite>.changes`, is valid (`pg_index.indisvalid`) and has `up/1`'s
    definition (the same identity check as the step of item 3); otherwise
@@ -110,6 +112,13 @@ dependencies: none.
   `{:error, :stream_index_missing}` from `verify/3`, and a further
   `add_stream_index/1` raises instead of skipping it; the README recovery
   (drop, then run again) makes `verify/3` give `:ok`.
+- Setting: the identity check accepts the valid index with
+  `quote_all_identifiers` on, set at session level and by `SET LOCAL`;
+  after `verify/3` (index present and absent) and after
+  `add_stream_index/1` the setting reads what it read before, inside an explicit transaction too (the add-index step's no-op on a present index, run inside a migration's transaction), and `off` stays `off`. Negative controls, recorded and
+  reverted: without the off step the check refuses the valid index
+  (`verify/3` gives `{:error, :stream_index_missing}`); without the restore
+  the setting reads `off` after the check.
 - `down/1` then `up/1` round-trips with the index present.
 - Negative controls, recorded and reverted: `up/1` without the index (the
   plan case and `verify/3` fail); the outer stream filter removed (the
