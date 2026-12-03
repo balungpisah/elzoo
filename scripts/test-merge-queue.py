@@ -3053,7 +3053,8 @@ class TaskAmendment(unittest.TestCase):
 
     def review(self, sha=A, suffix=" (code and amended task text)", association="MEMBER", newline="\n"):
         body = f"Reviewer: role; model{newline}Reviewed: {sha}{suffix}{newline}Verdict: no blocker open{newline}"
-        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": association, "body": body})
+        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": association, "body": body,
+                                      "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-{len(self.fake.pr_comments) + 1}"})
 
     def refuses(self, pattern):
         with self.assertRaisesRegex(queue.QueueError, pattern):
@@ -3174,7 +3175,7 @@ class TaskAmendment(unittest.TestCase):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
         first = "1" * 40
         self.review(first)
-        self.fake.pr_comments.append({"author_association": "COLLABORATOR",
+        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
                                       "body": f"Reviewer: role; model\nReviewed: second pass {first}..{A}\n"
                                               "Verdict: no blocker open\n"})
         self.q.process(79)
@@ -3182,8 +3183,10 @@ class TaskAmendment(unittest.TestCase):
 
     # Pre-review (Carbon B5): the verdict, the form of a record and an unbroken chain to the exact head.
 
-    def record(self, reviewed, verdict="no blocker open", reviewer="Reviewer: reviewer A; model"):
-        self.fake.pr_comments.append({"author_association": "MEMBER",
+    def record(self, reviewed, verdict="no blocker open", reviewer="Reviewer: reviewer A; model", login="reviewer"):
+        number = len(self.fake.pr_comments) + 1
+        self.fake.pr_comments.append({"user": {"login": login}, "author_association": "MEMBER",
+                                      "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-{number}",
                                       "body": f"{reviewer}\nReviewed: {reviewed}\nFindings: none\nVerdict: {verdict}\n"})
 
     def test_review_records_need_the_verdict_and_an_unbroken_chain(self):
@@ -3229,6 +3232,62 @@ class TaskAmendment(unittest.TestCase):
         self.fake.pr_comments.append({"author_association": "MEMBER", "body": f"Reviewed: {A}{mark}\n"
                                       "Verdict: no blocker open\nVerdict: blockers open\n"})
         self.refuses("amended task text without a review of it")
+
+    # Pre-review pass 3: the review rule fails closed. Hand-made record sets.
+
+    def test_the_review_rule_fails_closed(self):
+        mark, older = " (code and amended task text)", "1" * 40
+        cases = {
+            "another reviewer's open blocker on an older head, nothing since": (
+                [(A + mark, "no blocker open", "Reviewer: R1; model", "one"),
+                 (older + mark, "blockers open", "Reviewer: R2; model", "two")], "does not read no blocker open"),
+            "the same Reviewer line from two logins, the first with blockers open": (
+                [(A + mark, "blockers open", "Reviewer: role; model", "one"),
+                 (A + mark, "no blocker open", "Reviewer: role; model", "two")], "does not read no blocker open"),
+            "a second reviewer whose chain does not reach the head": (
+                [(A + mark, "no blocker open", "Reviewer: R1; model", "one"),
+                 (older + mark, "no blocker open", "Reviewer: R2; model", "two")], "without a review of it$"),
+        }
+        for label, (records, message) in cases.items():
+            with self.subTest(label=label):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                for reviewed, verdict, reviewer, login in records:
+                    self.record(reviewed, verdict, reviewer=reviewer, login=login)
+                self.refuses("amended task text without a review of it" + (": .*" if message.startswith("does") else "")
+                             + ("" if message.endswith("$") else message))
+
+    def test_a_review_record_that_does_not_parse_refuses_and_is_named(self):
+        mark = " (code and amended task text)"
+        malformed = {
+            "no Reviewer line": f"Reviewed: {A}{mark}\nVerdict: no blocker open\n",
+            "a short SHA in the range": f"Reviewer: R1; model\nReviewed: second pass {A[:12]}..{A}\nVerdict: blockers open\n",
+            "a trailing dot after the SHA": f"Reviewer: R1; model\nReviewed: {A}.\nVerdict: blockers open\n",
+            "another verdict": f"Reviewer: R1; model\nReviewed: {A}{mark}\nVerdict: blockers open (two)\n",
+            "no verdict": f"Reviewer: R1; model\nReviewed: {A}{mark}\n",
+            "two Reviewed lines": f"Reviewer: R1; model\nReviewed: {A}{mark}\nReviewed: {A}{mark}\nVerdict: no blocker open\n",
+            "a Verdict line alone": "A remark.\nVerdict: blockers open\n",
+        }
+        for label, body in malformed.items():
+            with self.subTest(label=label):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.record(A + mark, login="one", reviewer="Reviewer: R1; model")
+                self.fake.pr_comments.append({"user": {"login": "one"}, "author_association": "MEMBER", "body": body,
+                                              "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-77"})
+                self.refuses(r"a review record does not parse: https://github.com/.*#issuecomment-77")
+
+    def test_two_good_reviewers_and_ignored_comments_merge(self):
+        mark = " (code and amended task text)"
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.record(A + mark, reviewer="Reviewer: R1; model", login="one")
+        self.record(A + mark, reviewer="Reviewer: R2; other model", login="two")
+        self.fake.pr_comments.append({"user": {"login": "outsider"}, "author_association": "NONE",
+                                      "body": f"Reviewed: nonsense\nVerdict: blockers open\n"})
+        self.fake.pr_comments.append({"user": {"login": "one"}, "author_association": "MEMBER",
+                                      "body": "A plain comment with no review lines.\n"})
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
 
     # Pre-review (Carbon B8): queue-made heads, read from real merge commits.
 
@@ -3535,6 +3594,11 @@ class TaskAmendment(unittest.TestCase):
 
     # Note 14: the queue takes the same branch names as the check.
 
+    def test_the_queue_and_the_check_take_the_same_branch_names(self):
+        for branch in ("task/ELZ-001", "task/ELZ-100", "task/ELZ-1000", "task/ELZ-0100", "task/ELZ-10", "task/ELZ-100x"):
+            with self.subTest(branch=branch):
+                self.assertEqual(bool(queue.AMENDMENT.BRANCH.fullmatch(branch)), bool(queue.TASK_BRANCH.fullmatch(branch)))
+
     def test_the_queue_takes_task_branches_of_three_or_more_digits(self):
         self.head()
         self.fake.pr["headRefName"] = "task/ELZ-1000"
@@ -3595,6 +3659,24 @@ class TaskAmendment(unittest.TestCase):
         self.assertTrue(self.fake.merged)
         self.assertEqual([], self.patch_calls())
         self.assertIn(f"ELZOO ISSUE BODY VERIFIED #902 sha256={digest(text)}", self.fake.messages)
+        # Pre-review pass 3, note 7: a failed read-back on this path says NOT VERIFIED, since nothing is set.
+        self.setUp()
+        text = self.one_pr_head()
+        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
+        original = self.fake.execute
+
+        def edited_after_merge(argv, allowed=(0,)):
+            if self.fake.merged:
+                self.fake.issue_objects[902] = dict(self.fake.issue_objects[902], body="edited after the merge")
+            return original(argv, allowed)
+
+        self.q = queue.Queue(run=edited_after_merge, sleep=self.fake.sleep, clock=lambda: self.fake.now, timeout=30,
+                             poll=15, emit=lambda text, **_: self.fake.messages.append(text), pr_run_wait=0,
+                             git=self.fake.git)
+        with self.assertRaises(queue.StopRun):
+            self.q.process(79)
+        self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT VERIFIED #902") for m in self.fake.messages))
+        self.assertEqual([], self.patch_calls())
 
     # Pre-review pass 2: every failure after the merge call stops the run with the NOT UPDATED line.
 

@@ -183,7 +183,8 @@ agent writes in a worktree at a time.
     request). Change no other field of the row and no other task's file or
     row.
   - **What still needs a publication.** A change of the Dependencies line, the
-    title, the task's paths or outputs, or another task's text. A pull request
+    title or any line above the Dependencies line, the task's paths or outputs,
+    or another task's text. A pull request
     that changes only the task file, the plan file and the generated views is
     a publication too, and is refused.
   - **Narrowing needs the coordinator.** An amendment that removes or narrows
@@ -377,9 +378,6 @@ this body, and leave out a line that does not apply:
     Closes #<issue number>
     Contract: <unchanged | what changed>
     Amended: <each changed passage of the task file, quoted or named by its heading, and its reason (a finding, a fact of main with file and line, or the coordinator's comment)> | none
-
-  Write `Amended: ` exactly so, at the start of a line, one item per line (repeat the line for each item); the queue
-  reads no other form, and no continuation lines.
     Local gate: <each command and its exit code>
     Proof: <named Cure laws that Cure checked>
     Type check: <the checker and what it checked>
@@ -390,6 +388,10 @@ this body, and leave out a line that does not apply:
     Limits: <claims that this task does not make>
     Shared paths: <each path outside the Piece directory, or none>
     Friction: <a step that cost time and gave nothing, or none>
+
+Write `Amended: ` exactly so, at the start of a line, one item per line
+(repeat the line for each item); the queue reads no other form and no
+continuation lines.
 
 Keep the five kinds of grounding apart. A test is not a proof. A monitor is
 not a proof. An upstream contract is not our proof. Write "selected law
@@ -433,12 +435,15 @@ exact-head requirements, or hosted checks on a new head.
   it accepts or refuses. A second pass reads
   `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
   ` (code and amended task text)` when the text changed in its range. The
-  queue counts only records by an owner, member or collaborator of the
-  repository whose one `Verdict:` line reads `no blocker open`. It needs a
-  chain from a full record to the exact head: a full record with the mark, or
-  second passes that start where a counted record ends, one of them marked
-  when the first record is not. The newest record of each reviewer that ends
-  at the head must say `no blocker open`. A text change after the reviewed
+  queue reads records by an owner, member or collaborator of the repository.
+  A record has exactly one `Reviewer:`, one `Reviewed:` and one `Verdict:`
+  line (`no blocker open` or `blockers open`); a comment that has one of these
+  lines and does not parse refuses the merge. A reviewer is the comment's
+  author login with its `Reviewer:` line. Every reviewer that posted a record
+  needs its newest record to read `no blocker open`, and its own chain from a
+  full record to the exact head: a full record with the mark, or second
+  passes that start where its counted record ends, one of them marked when
+  the first record is not. A text change after the reviewed
   SHA is a change of reviewed code: it gets the second pass. The automated reviewer and the
   hosted checks run on the head that carries the amendment, because the
   amendment is committed before the ready mark.
@@ -537,13 +542,18 @@ worker with no coordinator takes the coordinator role for its own pull request.
 
 - Mark a pull request ready before merging it; a draft is not eligible to merge.
 
+    git fetch origin && git checkout --detach origin/main
     python3 scripts/merge-queue.py <PR number> [<PR number> ...]
+
+The queue runs only from a clean checkout of the current `main`: check it out
+before each run, also right after one, because the run's merges move `main`.
 
 The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
 hosted check on the exact head and then merges with a merge commit. After it
 merges a pull request that amended its task text, the queue sets the issue
-body to the merged task file. The
+body to the merged task file (a new task's issue of the one-PR path is only
+verified: its body must already be the new file before the merge). The
 required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except the classified repair path in the coordinator guide.
 
 - Reuse qualifying push-check evidence, including for non-task plan-only and publication merges; branch name does not decide reuse. Require the exact head and tree, the current base for PR evidence, the latest successful complete attempt and GitHub-hosted identity. A docs-only short check also requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence never skips the full main check. Keep the coordinator's main-green guards and merge paths unchanged (see [CI guide](docs/development/10-symbolic-ci.md)).

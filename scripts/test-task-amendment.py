@@ -528,7 +528,11 @@ class AmendmentCheck(unittest.TestCase):
                      "- \u1d05ependencies: ELZ-999", "- Dependenc\u026aes: ELZ-999", "- Dependenc\u04cfes: ELZ-999",
                      "- De\u0301pendencies: ELZ-999", "- Dependencies\ua789 ELZ-999", "\u2043 Dependencies: ELZ-999",
                      "\u2023 Dependencies: ELZ-999", "### Dependencies: ELZ-999", "| Dependencies: | ELZ-999 |",
-                     "> - Dependencies: ELZ-999", "Dependencies: ELZ-999", "  -  Dependencies : ELZ-999"):
+                     "> - Dependencies: ELZ-999", "Dependencies: ELZ-999", "  -  Dependencies : ELZ-999",
+                     # pre-review pass 3, note 3: what the renderer turns into plain text first
+                     "- [Dependencies](#x): ELZ-999", "- <b>Dependencies</b>: ELZ-999", "<p>Dependencies: ELZ-999</p>",
+                     "- Dependencies\\: ELZ-999", "- Dependencies&#58; ELZ-999", "- D&#101;pendencies: ELZ-999",
+                     "- Dependency: ELZ-999"):
             with self.subTest(line=line):
                 self.setUp()
                 self.amend(OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line))

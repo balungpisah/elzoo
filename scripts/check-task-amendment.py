@@ -30,6 +30,7 @@ exits 1. Any doubt (a Git failure, an unreadable plan file) is a refusal.
 """
 from collections import Counter
 import hashlib
+import html
 import json
 import os
 import re
@@ -56,7 +57,9 @@ STRICT_DEPENDENCIES = re.compile(r"- Dependencies: (?:none|ELZ-[0-9]+(?:, ELZ-[0
 LINE_TERMINATORS = set("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 # A second line of defence for a human reader (`reads_as_dependencies`): a line whose label reads "dependencies:"
 # after markup and list markers, where each letter may be the ASCII letter in any case or any non-ASCII character.
-LABEL = "dependencies:"
+LABELS = ("dependencies:", "dependency:")
+TAG = re.compile(r"<[^<>]*>")
+LINK_TARGET = re.compile(r"\]\([^()]*\)")
 LEAD_MARKUP = set("#>|*_~")
 NUMBERED = re.compile(r"[0-9]+[.)]")
 # Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
@@ -164,11 +167,14 @@ def fold(line):
 def reads_as_dependencies(line):
     """True when a line would read as a Dependencies line to a person: after leading markup (`# > | * _ ~`), list
     markers (any character that is not a letter or digit, or a number with `.` or `)`) and spaces,
-    the next thirteen characters are `dependencies:`, each one the ASCII character (any case) or any non-ASCII
-    character. A line with no leading marker counts only when it starts with a capital or non-ASCII letter, so that
+    the label is `dependencies:` or `dependency:`, each character the ASCII one (any case) or any non-ASCII
+    character. Character references, HTML tags, link targets and brackets, and backslashes are removed first. A line with no leading marker counts only when it starts with a capital or non-ASCII letter, so that
     wrapped prose ("New external\ndependencies: none.") does not, and a line that starts with a code span (a backtick
     after the markers) does not."""
-    text = unicodedata.normalize("NFKC", line)
+    # Pre-review pass 3, note 3: what the renderer turns into plain text first: character references, HTML tags,
+    # link targets and brackets, and backslash escapes.
+    text = LINK_TARGET.sub("", TAG.sub("", html.unescape(line))).replace("\\", "").replace("[", "").replace("]", "")
+    text = unicodedata.normalize("NFKC", text)
     text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
     rest, marked = text, False
     while rest:
@@ -183,12 +189,15 @@ def reads_as_dependencies(line):
         else:
             break
     rest = "".join(c for c in rest if c not in LEAD_MARKUP and not c.isspace())
-    label = rest[:len(LABEL)]
-    if len(label) < len(LABEL):
-        return False
-    if not marked and not (label[0] == "D" or not label[0].isascii()):
-        return False
-    return all(c.lower() == want or not c.isascii() for c, want in zip(label, LABEL))
+    for want in LABELS:
+        label = rest[:len(want)]
+        if len(label) < len(want):
+            continue
+        if not marked and not (label[0] == "D" or not label[0].isascii()):
+            continue
+        if all(c.lower() == letter or not c.isascii() for c, letter in zip(label, want)):
+            return True
+    return False
 
 
 def text_faults(path, text):

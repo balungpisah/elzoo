@@ -544,8 +544,9 @@ pattern (`^- Dependencies: (.+)$`, the line that it reads; on `main` every task 
 9), and it reads `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN` exactly, names the row's `dependencies` in
 order, and with every line above it is byte-equal to the base. A new file of the one-PR path has line 1 `# ` and the
 row's title. A line that only looks like the Dependencies line has no machine effect. As a second line of defence for a
-human reader, a line that reads as one is refused: after leading markup (`# > | * _ ~`), list markers and spaces, its
-label reads `dependencies:` with each character the ASCII one (any case) or any non-ASCII character, after NFKC and
+human reader, a line that reads as one is refused: after character references, HTML tags, link targets, brackets and
+backslashes are removed, and after leading markup (`# > | * _ ~`), list markers and spaces, its label reads
+`dependencies:` or `dependency:` with each character the ASCII one (any case) or any non-ASCII character, after NFKC and
 without format characters or combining marks; a line with no marker counts only when it starts with a capital or
 non-ASCII letter, and a line that starts with a code span does not count.
 
@@ -555,17 +556,24 @@ one counts as removed and is printed. An added Acceptance line that opens or clo
 `901` and `901.0`, or `1` and `true`, differ; a duplicate key in the plan file is refused.
 
 **The pull request body.** The queue reads `Amended: <item>` only in that strict ASCII form at the start of a line, one
-item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no item. It reads
-each comment over every line break, NFKC, without format characters, and counts a `Reviewed:` line only in the forms of
-`AGENTS.md` section 6 with full SHAs, from an owner, member or collaborator, with the one verdict `no blocker open`, on
-a chain to the exact head; the newest record of each reviewer that ends at the head must say `no blocker open`.
+item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no item.
+
+**The review records fail closed.** The queue reads each comment by an owner, member or collaborator over every line
+break, NFKC, without format characters. A comment with a `Reviewer:`, `Reviewed:` or `Verdict:` line is a record and
+must parse: one non-empty `Reviewer:` line, one `Reviewed:` line in a form of `AGENTS.md` section 6 with full SHAs, and
+one `Verdict:` line that reads `no blocker open` or `blockers open`; a record that does not parse refuses the merge and
+is named by its URL. A reviewer is the comment's author login together with its `Reviewer:` line. For every reviewer
+that posted a record on the pull request, the newest record must read `no blocker open` and its own records must reach
+the exact head with the amended text reviewed, so that one reviewer's open blocker is never outweighed by another
+reviewer's clean record.
 
 **The one-PR path.** A `task/ELZ-NNN` pull request (three digits, or more without a leading zero) whose base has no
 row of `ELZ-NNN` may add only a new file `tasks/ELZ-NNN-<slug>.md` that exists neither at the base nor at the merge
 base, with a new row whose `issue` is a positive integer that no other row has. Before the merge the queue requires that
 issue to be an open issue (not a pull request) whose title is the row's title and whose body is already the new file
 (the coordinator creates it from the file first). After the merge it never sets that body: it reads it back and prints
-`ELZOO ISSUE BODY VERIFIED #<n> sha256=<hash>`. A branch that starts with `task/` and does not match is refused.
+`ELZOO ISSUE BODY VERIFIED #<n> sha256=<hash>`; a failed read-back there prints `ELZOO ISSUE BODY NOT VERIFIED #<n>` and
+stops the run like a failed update. A branch that starts with `task/` and does not match is refused.
 
 **What the queue records of its own update.** `gh pr update-branch` returns no SHA. The queue records the head that it
 reads from the pull request right after the call, with the head it started from and the `main` SHA that it read just
@@ -584,8 +592,9 @@ not as an argument.
 **Limits.** Paths and outputs in a task text are prose and are not machine-checked: the reviewer refuses an amendment
 that changes them. An added sentence or other markup can still neutralise an acceptance item ("item 2 no longer
 applies", a `<div hidden>`, a `<del>`) without removing a visible line: only the reviewer sees it. A line that looks like
-the Dependencies line in a way that the second rule does not catch changes nothing that a machine reads, and the
-reviewer sees it as an added line of the change. Review records count by `author_association`, so they stop outside
+the Dependencies line in a way that the second rule does not catch (for example `- Depends on: ELZ-999` or
+`- Dependencies - ELZ-999`) changes nothing that a machine reads, and the reviewer sees it as an added line of the
+change. A record edited after it was posted counts as it reads now: the queue cannot tell an edit. Review records count by `author_association`, so they stop outside
 authors only: the workers and the coordinator post under the same login. Any changed path other than the own task file, the plan file and the views
 counts as work for the text-only rule, `LEDGER.md` included. The plan job runs the pull request's own copy of the check,
 the workflow step and the guard, so a pull request that changes them is judged by its own copy there; only the queue's

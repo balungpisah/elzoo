@@ -114,7 +114,7 @@ PASS_RECORD = re.compile(r"second pass ([0-9a-f]{40})\.\.([0-9a-f]{40})( \(code 
 # Pre-review note 1: a review record counts only from a person with write access to the repository.
 REVIEW_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # Pre-review note 14: the same pattern as scripts/check-task-amendment.py.
-TASK_BRANCH = re.compile(r"task/ELZ-[0-9]{3,}")
+TASK_BRANCH = re.compile(r"task/ELZ-(?:[0-9]{3}|[1-9][0-9]{3,})")
 COMMENT_URL = re.compile(r"https://github\.com/" + re.escape(REPO) + r"/issues/([0-9]+)#issuecomment-([0-9]+)")
 PLAN = "docs/plans/release-plan.json"
 
@@ -981,47 +981,63 @@ class Queue:
 
     def reviewed(self, pr):
         """True when the review records cover the exact head, or the head that this run's update-branch made it from
-        by a clean merge of main (see `queue_made`). A record is a comment by an owner, member or collaborator with a
-        `Reviewed:` line in one of two forms (full 40-character SHAs): `<SHA>[ (code and amended task text)]`, or
-        `second pass <SHA>..<SHA>[ (code and amended task text)]`, and a `Verdict:` line. Records with the verdict
-        `no blocker open` chain: a full record reviews its SHA; a second pass from a reviewed SHA reviews its end. The
-        amended text is reviewed at a SHA that a full record with the mark names, or that a marked second pass from a
-        reviewed SHA ends at, or that an unmarked second pass from such a SHA ends at. The head must be reached that
-        way, and the newest record of each reviewer (its `Reviewer:` line) that ends at the head must say
-        `no blocker open`."""
-        records = self.review_records(pr)
+        by a clean merge of main (see `queue_made`). Fail closed (pre-review pass 3):
+
+        - A record is a comment by an owner, member or collaborator that has a `Reviewer:`, `Reviewed:` or `Verdict:`
+          line. It must parse: one non-empty `Reviewer:` line, one `Reviewed:` line in one of two forms with full
+          40-character SHAs (`<SHA>[ (code and amended task text)]`, or
+          `second pass <SHA>..<SHA>[ (code and amended task text)]`), and one `Verdict:` line that reads
+          `no blocker open` or `blockers open`. A comment that does not parse refuses the merge, named.
+        - A reviewer is the comment's author login together with its `Reviewer:` line.
+        - For every reviewer that posted a record on the pull request, its newest record must read `no blocker open`,
+          and its own records must reach the head: a full record reviews its SHA, a second pass from a reviewed SHA
+          reviews its end, and the amended text is reviewed at a SHA that a marked full record names, or that a
+          marked second pass from a reviewed SHA ends at, or that an unmarked second pass from such a SHA ends at."""
+        reviewers = self.review_records(pr)
+        if not reviewers:
+            return False
+        newest_bad = [name for name, records in reviewers.items() if not records[-1]["good"]]
+        require(not newest_bad, "amended task text without a review of it: the newest record of " +
+                ", ".join(f"{login} ({line})" for login, line in newest_bad) + " does not read no blocker open")
         head = pr["headRefOid"]
-        while not self.covered(records, head):
+        while not all(self.covered(records, head) for records in reviewers.values()):
             head = self.queue_made(head)
             if head is None:
                 return False
         return True
 
     def review_records(self, pr):
+        """The records of each reviewer, in posting order, as {(login, Reviewer line): [record, ...]}."""
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
         require(isinstance(pages, list) and all(isinstance(page, list) for page in pages), "Invalid comment pages")
-        records = []
+        reviewers = {}
         for comment in [c for page in pages for c in page if isinstance(c, dict)]:
             if comment.get("author_association") not in REVIEW_ASSOCIATIONS:
                 continue
             body = normal_text(comment.get("body"))
-            reviewer = (REVIEWER_LINE.findall(body) or [""])[0].strip()
-            verdicts = [value.strip() for value in VERDICT_LINE.findall(body)]
-            good = verdicts == ["no blocker open"]
-            for value in REVIEWED_LINE.findall(body):
-                value = value.strip()
-                full, second = FULL_RECORD.fullmatch(value), PASS_RECORD.fullmatch(value)
-                if full:
-                    records.append(dict(reviewer=reviewer, start=None, end=full.group(1), mark=bool(full.group(2)),
-                                        good=good))
-                elif second:
-                    records.append(dict(reviewer=reviewer, start=second.group(1), end=second.group(2),
-                                        mark=bool(second.group(3)), good=good))
-        return records
+            names = [v.strip() for v in REVIEWER_LINE.findall(body)]
+            reviewed = [v.strip() for v in REVIEWED_LINE.findall(body)]
+            verdicts = [v.strip() for v in VERDICT_LINE.findall(body)]
+            if not (names or reviewed or verdicts):
+                continue
+            where = comment.get("html_url") or f"comment {comment.get('id')}"
+            login = (comment.get("user") or {}).get("login")
+            full = second = None
+            if len(reviewed) == 1:
+                full, second = FULL_RECORD.fullmatch(reviewed[0]), PASS_RECORD.fullmatch(reviewed[0])
+            require(isinstance(login, str) and login and len(names) == 1 and names[0] and len(reviewed) == 1 and
+                    (full or second) and len(verdicts) == 1 and verdicts[0] in ("no blocker open", "blockers open"),
+                    f"amended task text without a review of it: a review record does not parse: {where}")
+            record = (dict(start=None, end=full.group(1), mark=bool(full.group(2))) if full else
+                      dict(start=second.group(1), end=second.group(2), mark=bool(second.group(3))))
+            record["good"] = verdicts[0] == "no blocker open"
+            reviewers.setdefault((login, names[0]), []).append(record)
+        return reviewers
 
     @staticmethod
     def covered(records, head):
+        """True when the good records of one reviewer reach `head` with the amended text reviewed."""
         good = [r for r in records if r["good"]]
         code = {r["end"] for r in good if r["start"] is None}
         text = {r["end"] for r in good if r["start"] is None and r["mark"]}
@@ -1037,13 +1053,7 @@ class Queue:
                 if r["start"] in code and r["end"] not in text and (r["mark"] or r["start"] in text):
                     text.add(r["end"])
                     changed = True
-        if head not in text:
-            return False
-        newest = {}
-        for r in records:
-            if r["end"] == head:
-                newest[r["reviewer"]] = r
-        return all(r["good"] for r in newest.values())
+        return head in text
 
     def one_pr_issue(self, result):
         """The one-PR path: the new row's issue must be an open issue (not a pull request) whose title is the row's
@@ -1116,7 +1126,9 @@ class Queue:
             require(actual == expected, f"the body read back has sha256={actual}")
         except (QueueError, AMENDMENT.Refused, OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError,
                 AttributeError) as error:
-            self.emit(f"ELZOO ISSUE BODY NOT UPDATED #{issue}: {error}; repair: {repair}; "
+            # The one-PR path never sets the body: a failed read-back there is NOT VERIFIED (pre-review pass 3).
+            self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if result.new_row else 'NOT UPDATED'} #{issue}: {error}; "
+                      f"repair: {repair}; "
                       f"expected sha256={expected}; then run python3 scripts/check-roadmap.py --live on main",
                       flush=True)
             raise StopRun(f"Issue #{issue} body not updated after merge {merge_sha}; the run stops") from error
