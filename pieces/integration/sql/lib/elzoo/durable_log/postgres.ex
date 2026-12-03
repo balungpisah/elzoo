@@ -169,29 +169,38 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @doc """
   The committed record of `stream` holding `key` (needs `LookupMigration`):
-  at or below the head and above `low_water`, read in one snapshot. Without
-  the migration's column it returns `{:error, :lookup_unsupported}`.
+  above `low_water` and at or below the head revision, read in one statement
+  that joins the head, so the head and the row come from one snapshot.
+  Without the migration's column it returns `{:error, :lookup_unsupported}`.
+  An invalid stream or key cannot be held by any record: `{:ok, :absent}`,
+  with no statement, as Memory answers.
   """
   @impl true
   def lookup(store, stream, key) do
-    read(store, :lookup, fn opts ->
-      h = fetch_head(opts, stream)
+    if Codec.stream?(stream) and Codec.lookup_key?(key) do
+      read(store, :lookup, fn opts ->
+        rows = key_statement(fn -> query(opts, lookup_sql(opts), [stream, key]).rows end)
 
-      rows =
-        key_statement(fn ->
-          query(
-            opts,
-            "SELECT #{@record_fields}, lookup_key FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND lookup_key = $2 AND sequence > $3 AND sequence <= $4",
-            [stream, key, h.low_water, h.revision]
-          ).rows
-        end)
+        case rows do
+          [] -> {:ok, :absent}
+          [[_, _, _, _, _, _, _, _] = row] -> {:ok, record(opts, row)}
+          _ -> throw(:malformed)
+        end
+      end)
+    else
+      {:ok, :absent}
+    end
+  end
 
-      case rows do
-        [] -> {:ok, :absent}
-        [[_, _, _, _, _, _, _, _] = row] -> {:ok, record(opts, row)}
-        _ -> throw(:malformed)
-      end
-    end)
+  @doc false
+  # The one statement of lookup/3; public only so its plan can be tested.
+  def lookup_sql(opts) do
+    fields = @record_fields |> String.split(", ") |> Enum.map_join(", ", &"r.#{&1}")
+
+    "SELECT #{fields}, r.lookup_key FROM #{table(opts, "elzoo_log_records")} r " <>
+      "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+      "WHERE r.stream = $1 AND r.lookup_key = $2 " <>
+      "AND r.sequence > h.low_water AND r.sequence <= h.revision"
   end
 
   @impl true
@@ -511,6 +520,7 @@ defmodule Elzoo.DurableLog.Postgres do
   # These read callbacks send exactly one SELECT on every path.
   @one_statement_reads [
     :head,
+    :lookup,
     :latest_checkpoint,
     :read_checkpoint,
     :pending,

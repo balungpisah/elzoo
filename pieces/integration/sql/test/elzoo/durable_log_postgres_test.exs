@@ -10,6 +10,7 @@ defmodule Elzoo.DurableLog.PostgresTest do
   alias Elzoo.DurableLog.{
     Codec,
     Conformance,
+    Memory,
     Postgres,
     PostgresHarness,
     Record,
@@ -159,22 +160,122 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
-  test "#1125 lookup reads the row through the unique key index", %{prefix: prefix} do
-    {:ok, plan} =
-      TestRepo.transaction(fn ->
-        SQL.query!(TestRepo, "SET LOCAL enable_seqscan = off", [], log: false)
+  # Rows written straight to the table (bypassing append), so a test can put a
+  # keyed row where append never would: below low_water or above the head.
+  defp raw_keyed(prefix, stream, sequence, key) do
+    SQL.query!(
+      TestRepo,
+      "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest, lookup_key) VALUES ($1, $2, 'added', 1, 'event', $3, $4, $5)",
+      [stream, sequence, <<sequence::128>>, :crypto.hash(:sha256, "#{sequence}"), key],
+      log: false
+    )
+  end
 
-        SQL.query!(
-          TestRepo,
-          "EXPLAIN SELECT stream, sequence FROM #{prefix}.elzoo_log_records WHERE stream = $1 AND lookup_key = $2 AND sequence > $3 AND sequence <= $4",
-          ["pg", "k", 0, 10],
-          log: false
-        ).rows
-        |> List.flatten()
-        |> Enum.join("\n")
+  defp keyed(seq, nonce, key), do: Map.put(row(seq, nonce), :lookup_key, key)
+
+  test "#1125 lookup's own statement uses the unique key index on a populated table", %{
+    store: {_, opts},
+    prefix: prefix
+  } do
+    # 20,000 keyed rows in one stream and 20,000 in others, then ANALYZE: the
+    # planner has a real choice (the primary key covers stream and sequence).
+    for {stream, offset} <- [{"big", 0}, {"other", 20_000}] do
+      SQL.query!(
+        TestRepo,
+        "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest, lookup_key) " <>
+          "SELECT $1, g, 'added', 1, 'event', decode(lpad(to_hex(g), 32, '0'), 'hex'), sha256(int8send(g)), 'k-' || (g + $2) FROM generate_series(1, 20000) g",
+        [stream, offset],
+        log: false
+      )
+
+      SQL.query!(
+        TestRepo,
+        "INSERT INTO #{prefix}.elzoo_log_heads (stream, revision) VALUES ($1, 20000)",
+        [stream],
+        log: false
+      )
+    end
+
+    SQL.query!(TestRepo, "ANALYZE #{prefix}.elzoo_log_records", [], log: false)
+    SQL.query!(TestRepo, "ANALYZE #{prefix}.elzoo_log_heads", [], log: false)
+    statement = Postgres.lookup_sql(opts)
+
+    plan = fn sql, params ->
+      SQL.query!(TestRepo, sql, params, log: false).rows |> List.flatten() |> Enum.join("\n")
+    end
+
+    # The custom plan for one key, and the plan a prepared statement settles on
+    # after more than five executions on one connection (PostgreSQL's default
+    # plan cache mode may switch it to a generic plan); no planner setting is
+    # changed.
+    assert plan.("EXPLAIN " <> statement, ["big", "k-7"]) =~ "elzoo_log_records_lookup_key"
+
+    prepared =
+      TestRepo.checkout(fn ->
+        SQL.query!(TestRepo, "PREPARE elzoo_lookup(text, text) AS " <> statement, [], log: false)
+
+        for i <- 1..6,
+            do: SQL.query!(TestRepo, "EXECUTE elzoo_lookup('big', 'k-#{i}')", [], log: false)
+
+        result = plan.("EXPLAIN EXECUTE elzoo_lookup('big', 'k-9')", [])
+        SQL.query!(TestRepo, "DEALLOCATE elzoo_lookup", [], log: false)
+        result
       end)
 
-    assert plan =~ "elzoo_log_records_lookup_key"
+    assert prepared =~ "elzoo_log_records_lookup_key"
+
+    assert {:ok, %{sequence: 7, lookup_key: "k-7"}} =
+             Postgres.lookup({Postgres, opts}, "big", "k-7")
+  end
+
+  test "#1125 lookup never returns a row at or below low_water", %{store: s, prefix: prefix} do
+    n = <<5::128>>
+    rows = [keyed(1, n, "a"), keyed(2, n, "b")]
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, rows, [])
+    assert {:committed, 1} = Postgres.put_checkpoint(s, checkpoint(Enum.take(rows, 1)))
+    assert {:committed, 1} = Postgres.retain(s, "pg", 0, 1, <<6::128>>)
+    # A keyed row left below the new low_water (as an earlier retention could
+    # leave one): the bound, not its absence, keeps it out.
+    raw_keyed(prefix, "pg", 1, "a")
+    assert Postgres.lookup(s, "pg", "a") == {:ok, :absent}
+    assert {:ok, %{sequence: 2}} = Postgres.lookup(s, "pg", "b")
+  end
+
+  test "#1125 lookup never returns a row above the head revision", %{store: s, prefix: prefix} do
+    assert {:committed, 1} = Postgres.append(s, "pg", 0, [keyed(1, <<5::128>>, "a")], [])
+    # A keyed row above the committed head: never committed state.
+    raw_keyed(prefix, "pg", 3, "above")
+    assert Postgres.lookup(s, "pg", "above") == {:ok, :absent}
+    assert {:ok, %{sequence: 1}} = Postgres.lookup(s, "pg", "a")
+  end
+
+  test "#1125 the lookup_key CHECK refuses an empty or a 513-octet key at the SQL boundary", %{
+    prefix: prefix
+  } do
+    for key <- ["", String.duplicate("k", 513)] do
+      assert_raise Postgrex.Error, ~r/elzoo_record_lookup_key_bounds/, fn ->
+        raw_keyed(prefix, "check", 1, key)
+      end
+    end
+
+    raw_keyed(prefix, "check", 1, String.duplicate("k", 512))
+  end
+
+  test "#1125 Memory and PostgreSQL answer an invalid stream or key the same way", %{store: s} do
+    pid = start_supervised!({Memory, fold: fold(), limits: @limits})
+    memory = Memory.store(pid)
+
+    for {stream, key} <- [
+          {"pg", ""},
+          {"pg", <<0>>},
+          {"pg", <<255>>},
+          {"pg", String.duplicate("k", 513)},
+          {"", "k"},
+          {<<0>>, "k"}
+        ] do
+      assert {stream, key, Postgres.lookup(s, stream, key)} == {stream, key, {:ok, :absent}}
+      assert {stream, key, Memory.lookup(memory, stream, key)} == {stream, key, {:ok, :absent}}
+    end
   end
 
   test "#1125 a database without LookupMigration keeps every operation and refuses keys", %{
@@ -559,7 +660,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
                  pending: Postgres.pending(s, "pg", 10),
                  read_ack: Postgres.read_ack(s, hd(items).idempotency_key),
                  read_maintenance_retain: Postgres.read_maintenance(s, "pg", :retain),
-                 read_maintenance_repair: Postgres.read_maintenance(s, "pg", :repair_torn_tail)
+                 read_maintenance_repair: Postgres.read_maintenance(s, "pg", :repair_torn_tail),
+                 lookup: Postgres.lookup(s, "pg", "k")
                ]
 
                {first, results, SQL.query!(TestRepo, "SELECT 2", [], log: false).rows}
@@ -750,7 +852,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
       read_checkpoint: fn -> Postgres.read_checkpoint(s, "pg", 1, 1) end,
       pending: fn -> Postgres.pending(s, "pg", 10) end,
       read_ack: fn -> Postgres.read_ack(s, hd(items).idempotency_key) end,
-      read_maintenance: fn -> Postgres.read_maintenance(s, "pg", :retain) end
+      read_maintenance: fn -> Postgres.read_maintenance(s, "pg", :retain) end,
+      lookup: fn -> Postgres.lookup(s, "pg", "k") end
     ]
   end
 
@@ -761,7 +864,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
       read_checkpoint: "elzoo_checkpoints",
       pending: "elzoo_outbox",
       read_ack: "elzoo_outbox",
-      read_maintenance: "elzoo_log_heads"
+      read_maintenance: "elzoo_log_heads",
+      lookup: "elzoo_log_records"
     ]
 
   test "one_statement_reads_are_one_query: each changed read sends one SELECT, no transaction",
