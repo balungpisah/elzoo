@@ -2225,4 +2225,44 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       [%{"x" => 1}, %{"x" => "s"}]
     )
   end
+
+  test "a guarded shape inside a value JSV ignores is refused (a deliberate over-refusal)" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    pair = %{"items" => false, "prefixItems" => [true]}
+
+    # JSV ignores both outer values and enforces items of type integer, but
+    # the rules look into every value except literal data, so the pair inside
+    # is refused as a draft-07 prefixItems beside items.
+    for schema <- [
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => %{"type" => "integer"},
+            "prefixItems" => pair
+          },
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => %{"type" => "integer"},
+            "x-metadata" => pair
+          }
+        ] do
+      assert {:ok, root} = JSV.build(schema, @jsv_opts)
+      assert jsv_valid?(root, [1])
+      refute jsv_valid?(root, ["wrong"])
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :dialect, inspect(schema)
+    end
+
+    # The same values without the guarded shape are accepted and agree.
+    agrees(
+      %{
+        "$schema" => d7,
+        "type" => "array",
+        "items" => %{"type" => "integer"},
+        "x-metadata" => %{"note" => "ignored"}
+      },
+      [[1], ["wrong"]]
+    )
+  end
 end

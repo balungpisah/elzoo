@@ -94,12 +94,19 @@ reachable through them. `checked` is opaque and caller-owned, as for
   refused too, including a property or definition named `$schema`: JSV would
   switch the dialect of that subschema;
 - in draft-07, a subschema with a list-valued `prefixItems` beside `items`
-  (map or list form). Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its
-  draft-07 vocabulary fall back to the 2020-12 one, whose `prefixItems`
-  replaces the draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
-  `finalize_items/1`), so `["wrong"]` passes `items` of type integer.
-  `prefixItems` alone, or one that is not a list (JSV registers no validator
-  for it), is ignored, as draft-07 reads it, and is accepted. The same
+  (in map, list or boolean form). Draft-07 has no `prefixItems`, but JSV
+  0.28.1 lets its draft-07 vocabulary fall back to the 2020-12 one, whose
+  `prefixItems` replaces the draft-07 array check
+  (`JSV.Vocabulary.V202012.Applicator` `finalize_items/1`), so `["wrong"]`
+  passes `items` of type integer. A `prefixItems` alone, or one that is not
+  a list (JSV registers no validator for it), is ignored, as draft-07 reads
+  it, and is accepted when JSV builds it; a malformed list (one that is not a
+  list of schemas) is refused by JSV's own build (`:jsv_copy`). This rule and
+  the name-map rule look into every value of the schema except `const`,
+  `enum`, `default` and `examples` data (into which no pointer may point),
+  including the values of keywords JSV ignores, such as an `x-` extension or
+  a non-list `prefixItems`; a guarded shape inside such a value is refused
+  although JSV would ignore it, a deliberate over-refusal. The same
   fallback makes JSV apply the 2020-12 `dependentSchemas` and
   `dependentRequired` under draft-07, which is stricter than draft-07 (which
   ignores them), and leaves `minContains`, `maxContains` and `unevaluated*`
@@ -429,6 +436,8 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   other rule walked as one. How to move: drop the $id from those places, rename a
   root key "", rename a property or definition named $id or $ref, and under
   draft-07 drop prefixItems (draft-07 ignores it) or declare 2020-12 and
-  convert the array keywords (a list-valued items becomes prefixItems, and
-  additionalItems becomes items); point no $ref into const, enum, default or
-  examples data.
+  convert the array keywords (a list-valued items becomes prefixItems and
+  its additionalItems becomes items; beside a map-valued items, draft-07
+  ignores additionalItems, so drop it); and move a schema that a $ref targets
+  inside const, enum, default or examples data under $defs or definitions,
+  point the $ref there, and keep the annotation data as it was.
