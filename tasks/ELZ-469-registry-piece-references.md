@@ -1,6 +1,6 @@
 # ELZ-469 — registry: every module and application that a Piece's code references belongs to its declared closure
 
-- Dependencies: ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468
+- Dependencies: ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468, ELZ-544
 
 Closes #1121 and #1122.
 
@@ -94,6 +94,8 @@ Paths: `lib/elzoo/piece_references.ex` (new),
 `test/piece_references_test.exs` (new), `test/registry_test.exs`,
 `test/install_configuration_test.exs` or `test/elzoo_take_task_test.exs`,
 `docs/consuming.md`, `AGENTS.md`. New external dependencies: none.
+
+It merges after ELZ-544, which also changes `AGENTS.md` (sections 1 and 3 to 7, including section 5).
 
 ## Acceptance
 

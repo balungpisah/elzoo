@@ -33,6 +33,22 @@ defmodule Elzoo.AiBatch.Conformance do
   - `:cancel_accepted`: the provider acknowledges the cancel (cancelling).
   - `:cancel_lost`: a transport timeout after the cancel request was sent.
   - `:status_unauthorized`, `:status_not_found`: the documented 401 and 404.
+
+  Deadline scenarios (`deadline_scenarios/0`, apart from `scenarios/0`):
+  `:submit_stall`, `:cancel_stall`, `:status_stall` and `:results_stall`, each
+  with stub meaning `:stall` for its operation's request. The provider's test
+  configures `deadline_options/0` (`receive_timeout_ms` 1,000,
+  `total_timeout_ms` 2,000). Its stub records the request, then keeps the
+  response open past 10 × `total_timeout_ms`: a function plug sleeps in steps of
+  `drip_interval_ms/0`; a loopback socket sends a 200 head and then one chunked
+  body byte every `drip_interval_ms/0`, so no single wait reaches the receive
+  timeout. The test measures `elapsed_ms` from `:dispatch` (submit, cancel) or
+  from the read call (status, results) to the sink delivery or the return, and
+  observes `exchange_stopped`: for a plug, the process that ran the plug is
+  dead; for a socket, the client closed the connection. It passes the observed
+  result (the sink delivery for the writes, the return value for the reads)
+  and both observations to `check_deadline/4`. The kit keeps no stub server and
+  no process.
   """
   alias Elzoo.AiBatch.Join
 
@@ -54,9 +70,53 @@ defmodule Elzoo.AiBatch.Conformance do
     :status_not_found
   ]
 
+  @deadline_scenarios [:submit_stall, :cancel_stall, :status_stall, :results_stall]
+  @deadline_options [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
+  @drip_interval_ms 250
+  # The total bound of `deadline_options/0` plus a margin for scheduling.
+  @deadline_margin_ms 1_000
+
   def text, do: @text
   def ids, do: @ids
   def scenarios, do: @scenarios
+
+  @doc "The deadline scenarios, apart from `scenarios/0` (see the module documentation)."
+  def deadline_scenarios, do: @deadline_scenarios
+
+  @doc "The `configure/1` options of a deadline scenario."
+  def deadline_options, do: @deadline_options
+
+  @doc "The step, in ms, of a stalling or dripping stub; below the receive timeout of `deadline_options/0`."
+  def drip_interval_ms, do: @drip_interval_ms
+
+  @doc """
+  Checks a deadline scenario: the observed result (the sink delivery for
+  `:submit_stall` and `:cancel_stall`, the return value for `:status_stall` and
+  `:results_stall`), the number of requests the stub observed, the time to that
+  result and whether the exchange had stopped. Returns `:ok` or
+  `{:error, scenario, reason}`.
+  """
+  def check_deadline(id, observed, requests, %{elapsed_ms: e, exchange_stopped: stopped})
+      when id in @deadline_scenarios do
+    total = Keyword.fetch!(@deadline_options, :total_timeout_ms)
+
+    cond do
+      requests != 1 -> {:error, id, {:requests, requests}}
+      not overrun?(id, observed) -> {:error, id, :outcome}
+      not (is_integer(e) and e <= total + @deadline_margin_ms) -> {:error, id, :elapsed}
+      stopped != true -> {:error, id, :exchange_running}
+      true -> :ok
+    end
+  end
+
+  def check_deadline(id, _, _, %{elapsed_ms: _, exchange_stopped: _}),
+    do: {:error, id, :unknown_scenario}
+
+  def check_deadline(id, _, _, _), do: {:error, id, :observation}
+
+  defp overrun?(:submit_stall, d), do: outcome(d) == {:unknown, :timeout, %{orphans: []}}
+  defp overrun?(:cancel_stall, d), do: outcome(d) == {:unknown, :timeout}
+  defp overrun?(_read, r), do: r == {:error, :timeout}
 
   @doc "The text request of item `id` for `model`."
   def item_request(id, model) do

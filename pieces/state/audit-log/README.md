@@ -69,7 +69,11 @@ No Cure source; nothing here needs the Cure compiler.
   `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
   :unavailable}`, the first that holds in this order. `:stream_index_missing` means the stream
   index is absent, invalid, or not the index of `up/1` (on `changes`, with the key
-  `((table_pk[2])::text), transaction_id`): run the step above. `bind/2` does
+  `((table_pk[2])::text), transaction_id`): run the step above. `:not_secured` means the two
+  trigger functions are not both `SECURITY DEFINER` with `search_path` `pg_catalog, pg_temp`
+  (run `secure/1`). The search path is accepted as stored with or without identifier quoting
+  (`search_path=pg_catalog, pg_temp` or `search_path="pg_catalog", "pg_temp"`), so
+  `quote_all_identifiers` in the migration session does not matter. `bind/2` does
   no I/O, so a binding over a schema without the migration records nothing; `verify/3` is how
   the consumer finds out.
 - `Elzoo.AuditLog.read(repo, carbonite_prefix, stream:, limit:, after:)` — audit transactions
@@ -115,8 +119,8 @@ owner then stays read-only.
   Other pools (`Ecto.Adapters.SQL.Sandbox`, `DBConnection.Ownership`) and dynamic repos are not
   supported; `bind/2` refuses a Repo whose pool is not `DBConnection.ConnectionPool`.
 - A **dedicated non-superuser audit owner role** owns the audit schema, its tables and both
-  `SECURITY DEFINER` trigger functions (`search_path = pg_catalog, pg_temp`). Do not own them
-  with a superuser.
+  `SECURITY DEFINER` trigger functions (`search_path = pg_catalog, pg_temp`, which `verify/3`
+  accepts as stored with or without identifier quoting). Do not own them with a superuser.
 - The **application role** gets `USAGE` on the Store schema and only the Store-table privileges
   the Store needs (`SELECT, INSERT, UPDATE, DELETE`), **no** `TRUNCATE`, no ownership of the
   Store tables and **no privilege on the audit schema** (the migration revokes PUBLIC's).
@@ -159,7 +163,11 @@ owner then stays read-only.
   (and `session_replication_role` where the role is superuser); without the migration nothing is
   installed and the Store behaves as before; both definer functions with the exact `search_path`
   owned by the named non-superuser audit owner after the initial migration, after a Carbonite
-  re-migration plus `secure/1`, and after down/up; the application-role boundary (no audit-schema
+  re-migration plus `secure/1`, and after down/up; `secure/1` and `up/1` run in a migration
+  with `quote_all_identifiers` on store the quoted `search_path` and `verify/3` is `:ok` from
+  sessions with the setting off and on, while another `search_path` (another schema, another
+  order, an extra schema, only `pg_catalog`, an upper-case quoted name) under either setting and
+  `SECURITY INVOKER` with the right path are `:not_secured` (ELZ-526); the application-role boundary (no audit-schema
   privilege; captured append works; direct audit DML, TRUNCATE, trigger configuration, disable
   and schema creation refused) where the connected role may create roles.
 - `test/elzoo/audit_log_effect_intent_test.exs`: the real `Elzoo.EffectIntent` owner and
