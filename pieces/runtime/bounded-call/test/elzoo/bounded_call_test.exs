@@ -45,13 +45,19 @@ defmodule Elzoo.BoundedCallTest do
     end
   end
 
-  # The work's guard: its one link that is not a supervisor (a supervised work
-  # process is linked to its Task.Supervisor too).
+  # The work's guard: the one process linked to the work or monitoring it that
+  # is not a supervisor (a supervised work process is linked to its
+  # Task.Supervisor too). Links or monitors alone would tie the tests that use
+  # it to one of the two, and the negative controls drop each.
   defp guard_of(work) do
     {:links, links} = Process.info(work, :links)
+    {:monitored_by, watchers} = Process.info(work, :monitored_by)
 
     [guard] =
-      Enum.reject(links, fn pid ->
+      (links ++ watchers)
+      |> Enum.filter(&is_pid/1)
+      |> Enum.uniq()
+      |> Enum.reject(fn pid ->
         {:dictionary, dict} = Process.info(pid, :dictionary)
         Keyword.has_key?(dict, :"$initial_call")
       end)
