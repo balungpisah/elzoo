@@ -384,7 +384,7 @@ tenant index stream (every `artifact_index` row of the tenant, one per
 `stage` call, deduplicated at read), then loads the full stream of each id
 on the page exactly as `head/4` does (one Store head read and one read per
 1,000 rows, every row decoded and validated), so a page costs up to `limit`
-artifact loads, each linear in that artifact's recorded history (two or
+artifact loads, each linear in that artifact's recorded history (at most
 three rows per version), plus the index read; the streams are never pruned
 (the retention rule above), so both costs only grow. The index does not
 carry the head: the head and its access terms live only in the artifact
