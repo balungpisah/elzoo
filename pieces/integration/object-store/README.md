@@ -1,9 +1,11 @@
 # integration/object-store
 
-An S3-only object-store Adapter (ELZ-053) on [`req_s3`](https://hexdocs.pm/req_s3/0.2.5/ReqS3.html)
+An object-store Adapter for the S3 API (ELZ-053) on [`req_s3`](https://hexdocs.pm/req_s3/0.2.5/ReqS3.html)
 0.2.5 and the pinned Req. One `Elzoo.ObjectStore.Config` binds one S3-compatible endpoint and one
-bucket under a named backing-store identity. Each call performs one operation and returns one
-result of a finite table; the Adapter never retries. Contract record:
+bucket under a named backing-store identity, in one of two dialects: `:s3` (the default, the pinned
+MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, see [GCS dialect](#gcs-dialect)).
+Each call performs one operation and returns one result of a finite table; the Adapter never
+retries. Contract record:
 [docs/work/ELZ-053.md](../../../docs/work/ELZ-053.md).
 
 ## Interface
@@ -15,7 +17,8 @@ result of a finite table; the Adapter never retries. Contract record:
     endpoint: "http://127.0.0.1:9000",
     bucket: "reports",
     region: "us-east-1",
-    credentials: {MyApp.Secrets, :object_store, []}
+    credentials: {MyApp.Secrets, :object_store, []},
+    dialect: :s3
   )
 
 Elzoo.ObjectStore.put(store, "r/1.pdf", bytes, content_type: "application/pdf", deadline_ms: 5_000)
@@ -28,13 +31,17 @@ Elzoo.ObjectStore.reconcile_put(store, "r/1.pdf", sha256)
 Elzoo.ObjectStore.to_delivery_result(result, %{"message_id" => id})
 ```
 
+`dialect` is optional: `:s3` (the default; every request and result as before ELZ-497) or `:gcs`.
+Any other value, `nil` given explicitly included, is `{:error, {:invalid_config, :dialect}}`. The
+dialect never appears in a result or in `inspect/1` of the Config.
+
 A put body is a binary or `{:stream, enumerable, length}`; a stream needs `content_sha256`
 (32 raw bytes). Every result carries `operation`, `store`, `bucket`, and `key` for key-addressed
 operations or `prefix` for `list`.
 
 | Result | Meaning |
 | --- | --- |
-| `committed{etag, bytes, sha256}` | put: HTTP 200 **and** the provider echoed the SHA-256 checksum that was sent; delete: 204, which acknowledges the request, not that an object existed or that absence persists |
+| `committed{etag, bytes, sha256}` | put: HTTP 200 **and**, under `:s3`, the provider echoed the SHA-256 checksum that was sent (under `:gcs`: `x-goog-hash` carries the MD5 that was sent, and `sha256` is the SHA-256 sent as metadata, see [GCS dialect](#gcs-dialect)); delete: 204 (`:gcs` also 404 `NoSuchKey`), which acknowledges the request, not that an object existed or that absence persists |
 | `found{metadata, body}` / `found{metadata}` | get (body ≤ `max_object_bytes`, SHA-256 compared when stored) / head |
 | `absent` | get/head: `NoSuchKey` only |
 | `listed{keys, truncated, continuation}` | one bounded page; `continuation` is the next token when `truncated` |
@@ -50,6 +57,25 @@ An optional `declaration:` (an ELZ-011 `Elzoo.Effect` declaration) must name
 `presign`), otherwise `refused{invalid_request}`. `reconcile_put/4` checks a supplied declaration at
 the reconciliation boundary, accepting the operation `reconcile_put` or `put` (the uncertain write it
 reconciles), and runs its inner `head` without it. A declaration is not authorization.
+
+## GCS dialect
+
+With `dialect: :gcs` the Config speaks Google Cloud Storage's S3-interoperable XML API, signed by
+Req's AWS SigV4 with an HMAC key; set `endpoint` to the provider's XML API endpoint and `region` to
+`auto`. The rows that differ from `:s3`:
+
+| Call | `:gcs` row |
+| --- | --- |
+| `put/4`, binary body | sends `Content-MD5` (Base64 MD5 of the body) and `x-amz-meta-elzoo-sha256` (Base64 of the SHA-256 the put computes or is given), never `x-amz-checksum-sha256`. `committed` only on 200 when `x-goog-hash` carries the sent MD5 (every header value is read, each split on `,`; an item `md5=<value>` matches when `<value>` equals the sent Base64); a 200 without the matching MD5 is `unknown{unverified}`; `sha256` is the hex SHA-256 that was sent. 400 `BadDigest` (the provider's MD5 check) is `refused{checksum_mismatch}` |
+| `put/4`, `{:stream, _, _}` body | `refused{invalid_request}`, origin `:local`, no connection (the MD5 is not known before the body is sent); decided after every other local check |
+| `put/4`, `if_absent: true` | `refused{invalid_request}`, origin `:local`, no connection: under SigV4 the provider has no create-only header (`If-None-Match: *` overwrites; `x-goog-if-generation-match` cannot be combined with `x-amz-*` headers) |
+| `presign/3`, `method: :put` | `refused{invalid_request}`, origin `:local`, decided with the method and expiry check before the credential resolves: an object uploaded through such a URL would carry no `x-amz-meta-elzoo-sha256`. `method: :get` is unchanged |
+| `get/3`, `head/3` | `metadata.sha256` comes from `x-amz-meta-elzoo-sha256` with the same decode rule (absent: `nil`; not Base64 of 32 bytes: `unknown{integrity}`); `x-amz-checksum-sha256` is never read. A get still compares its body with `metadata.sha256` |
+| `delete/3` | a 404 whose error code is `NoSuchKey` (GCS's answer for a missing key, where S3 answers 204) is `committed{etag: nil, bytes: 0, sha256: nil}`, as a 204; as for S3 it acknowledges the request, not that an object existed. Any other 404 keeps its `:s3` row: `NoSuchBucket` is `refused{no_such_bucket}`, no code or another code is `unknown{unexpected}` |
+
+A missing-key head (404 with no code, then the one bucket HEAD), `list/3`, `reconcile_put/4` (through
+head) and the Binding take the existing paths. These rows are decided in the request before
+`Result.classify_error/4`, whose clauses keep their `:s3` meaning.
 
 ## Needs
 
@@ -74,8 +100,9 @@ their collection and redaction are your responsibility.
 Local checks run in the caller before any connection. The request runs in a monitored process that
 the caller kills at the deadline: a deadline after dispatch is `unknown{deadline}`, never `absent` or
 `committed`. A dropped connection or a failing body stream is `unknown{transport}`. After an
-`unknown` put, reconcile with `reconcile_put/3` (a `head` comparing the stored SHA-256): `:match`,
-`:mismatch` or `:absent`. Absence is an observation at that moment, never proof that the write had
+`unknown` put, reconcile with `reconcile_put/3` (a `head` comparing the stored SHA-256; under `:gcs`
+the SHA-256 stored as the object metadata `x-amz-meta-elzoo-sha256`, see Evidence and limits):
+`:match`, `:mismatch` or `:absent`. Absence is an observation at that moment, never proof that the write had
 no effect; do not re-send blindly.
 
 ## delivery/effect-intent Binding
@@ -95,7 +122,10 @@ object reference, never the body: the argument bound is 64 KiB) and
 `adapter_context: Elzoo.ObjectStore.Binding.context(store, body: fn ref -> bytes end)`. The fixed
 failure table attests no-send only for checks decided before a connection (`invalid_key`,
 `too_large`, `checksum_mismatch`, `invalid_request`, `credentials_unavailable`). `poll` reconciles by
-`head`: a matching SHA-256 completes; `absent` or another SHA-256 is pending, never `no_effect`. A
+`head`: a matching SHA-256 completes (under `:gcs` the metadata match of `reconcile_put/4`, which
+shows only that the object carries that SHA-256 as metadata); `absent` or another SHA-256 is pending,
+never `no_effect`. Under `:gcs`, a `body` function that returns `{:stream, …}` gives
+`refused{invalid_request}` (no-send attested). A
 delete binding completes when `absent` is observed at poll (an observation, not proof that this
 attempt deleted anything). Results carry a process-local HMAC seal, so a public observation cannot
 complete an attempt.
@@ -123,3 +153,49 @@ scripts/ci-minio.py; the tests fail closed without them) and a loopback stub; no
 S3 semantics, MinIO durability, `req_s3`, Req and Finch behaviour are upstream contracts. No
 versioning, retention, lifecycle, ACL, content ownership (`state/artifact`), cross-store atomicity,
 multipart or TLS certification. Apache-2.0 covers this source; `req_s3` and Req are Apache-2.0.
+
+The `:gcs` dialect:
+
+- Its rows are tested against a loopback stub that answers like finite observations of one GCS
+  bucket; no CI job reaches GCS. GCS behaviour (its XML API, SigV4 with HMAC keys, `x-goog-hash`,
+  error codes) is an upstream contract.
+- The SHA-256 is metadata written by the client, not a provider checksum: the provider checks the
+  MD5 on upload, and the get compares the body with the stored SHA-256.
+- `state/artifact` calls what `reconcile_put/4` checks "the stored transport checksum"; under
+  `:gcs` that value is client-written metadata.
+- An object written without that metadata (by another client, or with the `:s3` dialect) reads
+  with `sha256` nil.
+- No create-only put, no streamed put and no presigned PUT.
+- Every missing-key head sends the bucket HEAD, so the HMAC key's role needs read access to the
+  bucket; otherwise a missing key is `refused{denied}`, not `absent`. This reaches
+  `reconcile_put/4` and the delete Binding's poll.
+- A `reconcile_put/4` `:match`, and so a Binding put poll that completes with `match_at_poll`,
+  shows only that the object carries that SHA-256 as metadata: an object that this dialect wrote
+  had its MD5 checked by the provider in the same request, but any other writer with write access
+  to the object can store metadata that does not match its bytes.
+- MD5 detects corruption in transfer, not a deliberate substitution.
+- The provider's answer to the `:gcs` put request (a correct `Content-MD5` and the metadata header:
+  200 with the sent MD5 in the `md5=` item of `x-goog-hash`) was first observed with raw requests
+  (observation 7 of ELZ-497). On 2026-12-03 one run of `examples/gcs_monitor.exs` sent the Piece's
+  own `:gcs` requests to one GCS bucket in one region with an HMAC key: the put was `committed`,
+  head and get were `found` with the put's SHA-256, list held the key, a presigned GET answered 200
+  with the body, `reconcile_put/4` answered `:match`, and the delete of that key and of a missing
+  key were `committed`. That is one finite observation, not a proof. Not observed through the
+  Piece: a `BadDigest` refusal, an `unverified` 200, `refused{denied}` or `no_such_bucket`, a
+  missing-key head, an empty or a large body, other regions or buckets, and every local refusal
+  (they open no connection). The monitor prints one line per call: the operation with its
+  `status` and `reason`, for `reconcile_put/4` its `observation`, and for the presigned GET the
+  HTTP status of the fetch; never a URL, bucket, key ID or secret.
+- GCS accepted the signed `x-amz-content-sha256` on every request of observation 7; whether it
+  checks that value was not observed, and no claim rests on it.
+- The bucket rule is unchanged: a GCS bucket name with `_` or over 63 bytes is
+  `{:invalid_config, :bucket}`.
+
+## Changes
+
+- ELZ-497 (not breaking): a new optional Config setting `dialect` (`:s3` by default, or `:gcs` for
+  Google Cloud Storage's XML API with an HMAC key). A copy without `dialect` behaves as before and
+  needs no change; no result carries the setting. To use GCS, take again, set `dialect: :gcs` and
+  `region: "auto"`, give the HMAC key's role read access to the bucket, and do not use
+  `if_absent: true`, streamed bodies or a presigned PUT. Objects written to GCS before with the S3
+  dialect read `sha256: nil`, and `reconcile_put/4` answers `:mismatch` for them.

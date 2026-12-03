@@ -1,6 +1,6 @@
 # ELZ-525 — state/lease: the OD-1a schema check reads the catalog with quote_all_identifiers off, whatever the caller's session has, and leaves the caller's setting as it was
 
-- Dependencies: ELZ-519, ELZ-524
+- Dependencies: ELZ-519, ELZ-524, ELZ-551
 
 Closes #1251. It depends on
 ELZ-519 (published in pull request #1248), the other published task on
@@ -67,7 +67,7 @@ differs, stop and ask.
   `SHOW quote_all_identifiers` is still `on` afterwards. It also stays `on`
   inside an explicit transaction with `SET LOCAL … = on`. If the statement
   raises, its transaction is aborted and the rollback restores the setting.
-  The pins and `compare_shape/3` are unchanged.
+  The pins, including the optional lookup group, and `compare_shape/3` are unchanged.
 - **The test helper's guard** names what failed. In both places where it
   raises "unreachable" today (the `SELECT current_database()` reply and the
   final `rescue`), it raises

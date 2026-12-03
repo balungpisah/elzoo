@@ -17,7 +17,7 @@ defmodule Elzoo.DurableLog.ConformanceTest do
     :retention_bounded_by_checkpoint
   ]
   @limits %{max_record_bytes: 64, max_batch_size: 8, max_checkpoint_bytes: 10_000}
-  defp factory do
+  defp factory(visibility \\ :staged_uncommitted_tail) do
     fn ->
       fold = %{
         initial: 0,
@@ -29,7 +29,10 @@ defmodule Elzoo.DurableLog.ConformanceTest do
 
       pid =
         start_supervised!(
-          Supervisor.child_spec({Memory, fold: fold, limits: @limits}, id: make_ref())
+          Supervisor.child_spec(
+            {Memory, fold: fold, limits: @limits, append_visibility: visibility},
+            id: make_ref()
+          )
         )
 
       {Memory.store(pid),
@@ -52,6 +55,15 @@ defmodule Elzoo.DurableLog.ConformanceTest do
   for {name, index} <- Enum.with_index(@names, 1) do
     test "K#{index} #{name} against volatile Memory" do
       assert :ok == Keyword.fetch!(Conformance.checks(), unquote(name)).(factory())
+    end
+  end
+
+  for {name, index} <- Enum.with_index(Keyword.keys(Conformance.lookup_checks()), 1) do
+    test "#1125 L#{index} #{name} against volatile Memory" do
+      for visibility <- [:staged_uncommitted_tail, :atomic] do
+        check = Keyword.fetch!(Conformance.lookup_checks(), unquote(name))
+        assert {visibility, :ok} == {visibility, check.(factory(visibility))}
+      end
     end
   end
 

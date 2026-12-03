@@ -71,11 +71,13 @@ Under the existing Piece ID `integration/mcp-client`:
   A schema with no `$schema` changes reading from draft-07 to 2020-12. So that
   no draft-07 keyword is read with a different 2020-12 meaning (keywords new
   in 2020-12, and the `format` assertion, change as stated below), `Snapshot`
-  refuses such a schema when any
-  subschema (walked through `properties`, `patternProperties`, `definitions`,
-  `$defs`, `dependentSchemas`, `allOf`/`anyOf`/`oneOf`/`prefixItems` items,
-  `items`, `additionalProperties`, `not`, `if`/`then`/`else`, `contains`,
-  `propertyNames`, `unevaluated*`; property *names* are not keywords) has
+  refuses such a schema when any subschema (walked through `properties`,
+  `patternProperties`, `definitions`, `$defs`, `dependentSchemas`,
+  `allOf`/`anyOf`/`oneOf`/`prefixItems` items, `items`, `additionalProperties`,
+  `not`, `if`/`then`/`else`, `contains`, `propertyNames`, `unevaluated*`, and
+  from any subschema reached that way to the target of its `$ref`, wherever the
+  target lives, for example `#/default/s`; each subschema is visited at most
+  once, so the walk stays linear; property *names* are not keywords) has
   `dependencies`, `additionalItems`, an array-valued `items`, or a `$ref` with
   a sibling other than `$schema`, `$comment`, `title`, `description`,
   `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`,
@@ -147,7 +149,12 @@ external dependencies: none.
   `http://json-schema.org/draft-07/schemaXYZ` refuse a matching call
   `invalid_arguments`. Without `$schema`, a top-level
   `dependencies`, a nested `additionalItems` and a `$ref` with a `required`
-  sibling are refused; the same `$ref` schema with the draft-07 `$schema`, and
+  sibling are refused; a `$ref` target outside the listed containers (for
+  example `"not": {"$ref": "#/default/sub"}` where `#/default/sub` is a `$ref`
+  with a `required` sibling) is refused without `$schema`, and the same schema
+  with the draft-07 `$schema` keeps the draft-07 reading; an array-form `items`
+  schema is refused without `$schema` and admitted with the draft-07 `$schema`;
+  the same `$ref` schema with the draft-07 `$schema`, and
   a schema with a *property named* `dependencies`, are admitted.
 - `integration/mcp-runtime` and `integration/mcp-multi` tests pass unchanged
   (they run as dependents in the small gate).
