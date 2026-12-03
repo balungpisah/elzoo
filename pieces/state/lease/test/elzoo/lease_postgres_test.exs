@@ -1924,6 +1924,10 @@ defmodule Elzoo.LeasePostgresTest do
     on_exit(fn -> TestHelper.drop!(TestRepo, op_prefix) end)
     op = Postgres.identifier(op_prefix)
 
+    # A lease built on that prefix before the change (and before the operator exists).
+    op_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, op_prefix)
+    assert {:ok, op_before} = TestHelper.pg_lease(op_store)
+
     owner.(
       "CREATE FUNCTION #{sp}.ge(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT $1 OPERATOR(pg_catalog.>=) $2'"
     )
@@ -1949,9 +1953,15 @@ defmodule Elzoo.LeasePostgresTest do
                    unexpected: [{"elzoo_head_bounds", "c", bound}]
                  }
                }
-             }}} = TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, op_prefix))
+             }}} = TestHelper.pg_lease(op_store)
 
     assert bound =~ "OPERATOR(#{shadow}.>=)"
+    # A lease built on that prefix before the change is refused too, and nothing is written.
+    assert {:error, {:schema, _}} = Lease.claim(op_before, "op-bound", "alice", @minute)
+
+    for table <- ["elzoo_log_heads", "elzoo_log_records"],
+        do: assert([[0]] = owner.("SELECT count(*) FROM #{op}.#{table}").rows)
+
     assert show.() == path_before
     assert {:ok, _} = TestHelper.pg_lease(lookup_store)
 

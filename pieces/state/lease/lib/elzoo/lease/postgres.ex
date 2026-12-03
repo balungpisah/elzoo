@@ -139,10 +139,11 @@ defmodule Elzoo.Lease.Postgres do
         [backend.prefix]
       ).rows
 
-    # pg_get_constraintdef names a function or type bare when the session's search_path finds it,
-    # so the same text can mean another function (a schema's own octet_length ahead of
-    # pg_catalog). The read pins search_path to pg_catalog for this statement: anything not in
-    # pg_catalog then renders schema-qualified and equals no pin. The statement saves the caller's
+    # pg_get_constraintdef names a function or operator bare when the session's search_path finds
+    # it, so the same text can mean another function (a schema's own octet_length ahead of
+    # pg_catalog). The read pins search_path to pg_catalog for this statement: a function or
+    # operator binding of a pinned CHECK outside pg_catalog then renders schema-qualified and
+    # equals no pin. The statement saves the caller's
     # search_path, pins it, reads, and sets the saved value back (each step a MATERIALIZED CTE
     # that the next reads), so the session's setting is unchanged afterwards; a statement that
     # raises aborts its transaction, whose rollback restores it.

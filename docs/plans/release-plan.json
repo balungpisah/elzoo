@@ -17504,7 +17504,7 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/lease/piece.json",
-      "manifest_sha256": "3213ac1ecbf6c37c5677f3cf57b69844d3061c8fded5b488618404ced52a464b"
+      "manifest_sha256": "e6d7c2b1feb8dedd516faea88788231667b87add30960e00269e318d2e8098f1"
     },
     {
       "id": "state/outbox",

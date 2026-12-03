@@ -125,7 +125,7 @@ stamp (clock regression) refuses every operation except `seize`.
   every prefix is refused alike, with or without the group (ELZ-525 reads the
   catalog with it off). The constraints are read with `search_path` pinned to
   `pg_catalog` for that one statement and set back to the caller's value
-  after it, so a function, type or operator outside `pg_catalog` that a
+  after it, so a function or operator outside `pg_catalog` that a
   CHECK binds (a schema's own `octet_length` ahead of it on the caller's
   path) renders schema-qualified and is refused, and the session's
   `search_path` is unchanged. Both catalog reads qualify every relation,
