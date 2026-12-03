@@ -13,15 +13,17 @@ defmodule Elzoo.BoundedCall do
   `{:error, :crashed}`, `{:error, :timeout}` or, with `supervisor: sup` only,
   `{:error, :not_started}`. See the Piece README for the properties P1 to P9.
 
-  Mechanism: the caller starts a guard with `spawn_monitor/1` and waits for its
-  report or its `:DOWN`. The guard traps exits, monitors the caller, resolves
-  and checks `sup`, and starts the work process linked to itself. The work
-  process links to the guard as its first act (a late start under `sup` finds
-  the guard gone and runs nothing), monitors it, waits for the guard's go (sent
-  only after the start returned `{:ok, pid}`), runs `fun` and answers with its
-  exit reason. The guard reports only after the work process has ended and,
-  under `sup`, after `Task.Supervisor.terminate_child/2` has returned; the
-  caller returns only after the guard's `:DOWN`.
+  Mechanism: the caller starts a guard with `spawn_monitor/1`, waits for its
+  report or its `:DOWN`, and at the bound sends it a stop; every wait of the
+  caller ends by its second bound, `timeout_ms` plus 5,000 ms. The guard traps
+  exits, monitors the caller and holds the deadline itself. Under `sup` a
+  helper linked to the guard resolves and checks `sup` and makes the start
+  call. The work process links to the guard as its first act, monitors it and
+  identifies itself; the guard takes it as the work only then, monitors it and
+  sends the go; the work runs `fun` and answers with its exit reason. The
+  guard reports an answer as soon as the work has ended, ends a work it stops
+  through `sup`'s `terminate_child/2` (no supervisor report), releases the
+  slot, and ends; the caller returns after the guard's `:DOWN`. See the README.
   """
 
   @max_timeout 4_294_967_295
