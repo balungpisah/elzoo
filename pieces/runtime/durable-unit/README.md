@@ -125,11 +125,15 @@ Destination idempotency, acknowledgement and availability remain external.
 
 ## Grounding and operations
 
-`test/elzoo/durable_unit_test.exs` exercises exactly DU1–DU8: both intake forms
+`test/elzoo/durable_unit_test.exs` exercises DU1–DU8: both intake forms
 and validation; pre-input crash; interrupted evaluation/unresolved restarts;
 post-result recovery/offers/ack/64-item passes; checkpoint faults/version/pruned
 prefix/size limits; FIFO retention across restart; input/result conflicts;
-poison/unknown format/storage uncertainty/transient shutdown. Piece-local
+poison/unknown format/storage uncertainty/transient shutdown. It also runs the
+#1125 scenarios (the explicit checkpoint hook, and a failed model query at
+start and after an append) and the ELZ-501 scenarios (the call limit of
+`step/4` and `snapshot/2`, the limit each Writer call receives, a zero limit,
+and invalid limits). Piece-local
 instrumented fixtures place failures; production has no test hooks. The DU6
 negative control temporarily bypasses deduplication and must fail, then is
 reverted. These finite scenarios are not universal recovery/exactly-once proofs.

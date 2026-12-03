@@ -225,9 +225,17 @@ defmodule Elzoo.DurableUnitTest do
     unit_a = start(Keyword.put(ctx.opts, :stream, "limit-a"))
     ref_a = Process.monitor(unit_a)
 
-    assert {:timeout, {GenServer, :call, [_, _, 100]}} =
+    # The Unit is suspended, so only the caller's own 100 ms limit can end the
+    # call (an event: the Unit cannot reply first). Without the suspension the
+    # Unit's own 100 ms Writer bound races the caller's and may reply first.
+    :sys.suspend(unit_a)
+
+    assert {:timeout, {GenServer, :call, [_, {:step, "A", _, 100}, 100]}} =
              catch_exit(DurableUnit.step(unit_a, "A", input, 100))
 
+    # Resumed, the Unit takes the step still in its mailbox and its input
+    # append is held at the barrier.
+    :sys.resume(unit_a)
     held_writer("limit-a")
 
     # The Unit's own Writer call ends indeterminate and the Unit stops, as an
@@ -343,6 +351,13 @@ defmodule Elzoo.DurableUnitTest do
 
     send(writer, :continue)
     assert Task.await(step, :infinity) == {:ok, :applied}
+
+    # The 0 ms step Z is still queued in the Unit and may end it (its Writer
+    # calls have a 0 ms bound). End the Unit here and wait for its exit, so
+    # the test's cleanup cannot race whatever Z does.
+    ref = Process.monitor(unit)
+    Process.exit(unit, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^unit, _}, 30_000
   end
 
   test "ELZ-501 invalid_timeout", ctx do
