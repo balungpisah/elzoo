@@ -180,11 +180,14 @@ defmodule Elzoo.Artifact do
   @doc """
   `stage/3` of the Contract: `stage(art, caller, artifact_id, input)`.
   Validates bounds and segments, hashes the bytes under the declared
-  `hash_format`, `ObjectStore.put`s the content-addressed key, then commits
-  the staging record through the Store CAS. A `refused` put is a typed
-  failure with no record; an `unknown` put persists the staging record with
-  `upload: :uncertain` — resolved by `commit`/`status` verification, never
-  blind re-put. `input` keys: `bytes`, `media_type` (default
+  `hash_format`, appends the staging record (`upload: :uncertain`) through
+  the Store CAS, and only then `ObjectStore.put`s the content-addressed key
+  (ELZ-491), so no byte is written without a record. A lost CAS, a rejection
+  or an indeterminate append writes no byte. A `refused` put aborts the
+  version it just recorded and returns the typed failure; a committed and an
+  unknown put both return the record, and the staged event's `upload`
+  metadata says which was observed. The record's `:uncertain` is resolved by
+  `commit`/`status` verification, never blind re-put. `input` keys: `bytes`, `media_type` (default
   `application/octet-stream`), `access` (default
   `%{tenant: caller.tenant, principals: :any, scopes: :any}`; a supplied
   `access.tenant` must equal `caller.tenant`), `metadata` (JSON-encodable,
@@ -216,7 +219,9 @@ defmodule Elzoo.Artifact do
           version = view.folded.max_version + 1
           sha = Record.content_hash(art.hash_format, in_norm.bytes)
           osha = Base.encode16(:crypto.hash(:sha256, in_norm.bytes), case: :lower)
-          key = Record.object_key(caller.tenant, artifact_id, version, sha)
+
+          key =
+            Record.object_key(caller.tenant, artifact_id, version, sha, Record.stage_segment())
 
           rec = %{
             artifact_id: artifact_id,
@@ -243,15 +248,15 @@ defmodule Elzoo.Artifact do
           if payload_size > art.limits.max_record_bytes do
             {:error, :too_large}
           else
-            case put_object(art, key, in_norm.bytes, rec.media_type) do
-              :ok ->
-                staged(stage_record(art, view, rec), :committed)
+            # ELZ-491: the staging record is the intent. It is appended before any byte is
+            # written, so every key that this Piece writes is named by a record first and the
+            # staging TTL (reap) and the deleted-cleanup sweep cover it. The record cannot know
+            # the upload outcome, so it says :uncertain; commit/status verification resolves it.
+            rec = %{rec | upload: :uncertain}
 
-              {:uncertain, _} ->
-                staged(stage_record(art, view, %{rec | upload: :uncertain}), :uncertain)
-
-              {:error, _} = failure ->
-                failure
+            case stage_record(art, view, rec) do
+              {:ok, rec} -> upload(art, caller, rec, in_norm.bytes)
+              {:error, _} = failure -> failure
             end
           end
       end
@@ -261,8 +266,24 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp staged({:ok, rec}, upload), do: {:ok, rec, upload}
-  defp staged({:error, _} = failure, _upload), do: failure
+  # The object put after the staging record. A refused put aborts the record it just wrote (its
+  # object delete is reported by the deleted event); a failed abort leaves the version staging
+  # for reap/3 or delete_all/3. The staged event carries the observed outcome.
+  defp upload(art, caller, rec, bytes) do
+    case put_object(art, rec.object_key, bytes, rec.media_type) do
+      :ok ->
+        Telemetry.staged(%{rec | upload: :committed})
+        {:ok, rec, :committed}
+
+      {:uncertain, _} ->
+        Telemetry.staged(rec)
+        {:ok, rec, :uncertain}
+
+      {:error, _} = failure ->
+        _ = abort(art, caller, %{artifact_id: rec.artifact_id, version: rec.version})
+        failure
+    end
+  end
 
   defp stage_record(art, view, rec) do
     case append(art, view.stream, view.head.revision, [
@@ -270,7 +291,6 @@ defmodule Elzoo.Artifact do
          ]) do
       {:committed, _} ->
         index(art, rec.tenant, rec.artifact_id, rec.created_at_unix_ms)
-        Telemetry.staged(rec)
         {:ok, rec}
 
       {:error, _} = failure ->
@@ -972,6 +992,112 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  @doc """
+  `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
+  Removes objects that earlier revisions uploaded before their staging record
+  and left with no record (ELZ-491). Caller, segment and `opts` (only
+  `page_size` and `continuation`) are checked first, then the stream is
+  loaded as `reap/3` loads it, so a caller transaction, an unavailable Store
+  and a damaged or retained stream fail before any object-store request. Then
+  one bounded page of `Elzoo.ObjectStore.list/3` under
+  `artifacts/<tenant>/<artifact_id>/`; a page holding any key that is not a
+  valid key under that prefix is `{:error, {:object_store_unknown,
+  :unexpected}}` and nothing is deleted. Then a fresh load of the stream and
+  a best-effort delete of each listed key that no record of the stream names
+  and that no stage can still claim. A key in the current layout
+  (`v<version>/<stage>/<sha256>`) is written only by its own stage, after that
+  stage's record, so an unrecorded one is deleted. A key in the layout of
+  earlier revisions (`v<version>/<sha256>`, which a copy of an earlier
+  revision still writes before its record) whose version is above the fresh
+  load's `max_version` is kept, because that copy may still record it; once
+  the stream has passed that version, a later sweep deletes it. `kept` counts
+  the recorded keys and those claimable ones.
+  The list comes before the fresh load: under this revision a key exists only
+  after its record, so a key present at list time is named by that load.
+  Tenant rule as `reap/3` (the caller's tenant only; recorded principals and
+  scopes are not consulted). Needs the object-store binding to allow `list`.
+
+  `{:ok, %{deleted: %{key => outcome}, kept: count, continuation: token | nil}}`;
+  an outcome other than `:deleted` or `:absent` leaves that key, so a walk
+  that reports one runs again from `continuation: nil` once the store is
+  healed. A list that is refused or unknown is
+  `{:error, {:object_store_refused, reason}}` or
+  `{:error, {:object_store_unknown, reason}}`; load failures as `reap/3`.
+  """
+  def sweep_unrecorded(art, caller, artifact_id, opts \\ []) do
+    with :ok <- check_caller(caller),
+         :ok <- check_segment(:artifact_id, artifact_id),
+         :ok <- check_sweep_opts(opts),
+         {:ok, _} <- load(art, caller.tenant, artifact_id),
+         {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
+         {:ok, view} <- load(art, caller.tenant, artifact_id) do
+      recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
+      prefix = "artifacts/#{caller.tenant}/#{artifact_id}/"
+
+      # A key of the earlier layout whose version is above every version the fresh load saw may
+      # still be claimed: a copy of an earlier revision uploads v<N>/<sha> before it appends its
+      # record of version N, and that append succeeds only while no record holds N. Once a load
+      # has seen max_version >= N, a record holds N (the stream only grows), so that copy's
+      # append can no longer land and the key is an orphan. Keys of the current layout carry a
+      # stage segment and exist only after their record, so they are never claimable.
+      {kept, unrecorded} =
+        Enum.split_with(
+          page.keys,
+          &(MapSet.member?(recorded, &1) or claimable?(&1, prefix, view.folded.max_version))
+        )
+
+      {:ok,
+       %{
+         deleted: Map.new(unrecorded, &{&1, delete_object(art, &1)}),
+         kept: length(kept),
+         continuation: if(page.truncated, do: page.continuation, else: nil)
+       }}
+    end
+  end
+
+  # The earlier layout is v<version>/<64 hex>, the version written by Integer.to_string/1: a
+  # positive integer without leading zeros. It is parsed whole (Elixir integers are unbounded),
+  # so a very long version is above max_version and kept. A key of another shape (the current
+  # layout's stage segment, v0, v01, vx, no hash) is never claimed, and the sweep deletes it.
+  defp claimable?(key, prefix, max_version) do
+    case Regex.run(~r/\Av([1-9][0-9]*)\/[0-9a-f]{64}\z/, String.replace_prefix(key, prefix, "")) do
+      [_, n] -> String.to_integer(n) > max_version
+      nil -> false
+    end
+  end
+
+  defp check_sweep_opts(opts) do
+    if is_list(opts) and Keyword.keyword?(opts) and
+         Keyword.keys(opts) -- [:page_size, :continuation] == [],
+       do: :ok,
+       else: {:error, :invalid}
+  end
+
+  defp list_objects(art, tenant, artifact_id, opts) do
+    prefix = "artifacts/#{tenant}/#{artifact_id}/"
+    list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
+
+    case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do
+      %{status: :listed, keys: keys, truncated: truncated} = page ->
+        # A store, proxy or gateway that ignores the prefix must not turn the sweep into a
+        # delete of other artifacts' or other tenants' keys.
+        if Enum.all?(keys, &under?(&1, prefix)),
+          do:
+            {:ok, %{keys: keys, truncated: truncated, continuation: Map.get(page, :continuation)}},
+          else: {:error, {:object_store_unknown, :unexpected}}
+
+      %{status: :refused, reason: reason} ->
+        {:error, {:object_store_refused, reason}}
+
+      %{status: :unknown, reason: reason} ->
+        {:error, {:object_store_unknown, reason}}
+    end
+  end
+
+  # key?/1 refuses an empty segment, so the bare prefix (it ends in a slash) is refused too.
+  defp under?(key, prefix),
+    do: String.starts_with?(key, prefix) and Elzoo.ObjectStore.key?(key)
+
   defp cause(:EvAbort), do: :abort
   defp cause(:EvReap), do: :reap
   defp cause(:EvDelete), do: :delete
@@ -980,9 +1106,10 @@ defmodule Elzoo.Artifact do
   `status/2` of the Contract: `status(art, caller, %{artifact_id, version})`.
   The honest state of one version — the record plus observed object evidence
   (`:verified`, `:absent`, `:mismatch`, `{:refused, reason}`,
-  `{:unknown, reason}`) — under the recorded access terms. Staging records
-  created after an `unknown` put carry `upload: :uncertain`; status exposes
-  it, never converts it to absent.
+  `{:unknown, reason}`) — under the recorded access terms. Every staging
+  record of this revision carries `upload: :uncertain` (the record is written
+  before the put); status exposes the object evidence, never converts the
+  record's `upload` to absent.
   """
   def status(art, caller, %{artifact_id: artifact_id, version: version}) do
     with :ok <- check_caller(caller),
