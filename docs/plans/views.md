@@ -585,6 +585,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-532](https://github.com/balungpisah/elzoo/issues/1269) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-533](https://github.com/balungpisah/elzoo/issues/1270) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-534](https://github.com/balungpisah/elzoo/issues/1271) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532, ELZ-533 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-537](https://github.com/balungpisah/elzoo/issues/1283) | V2 / later | ELZ-488, ELZ-491, ELZ-527 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7144,3 +7145,15 @@ Publication copy: [tasks/ELZ-536-knowledge-ingest-call-supervisor.md](../../task
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** assembly/knowledge-ingest — Name the step's Task.Supervisor as the embedding sends' `call_supervisor`.
+
+### ELZ-537
+
+ELZ-537 — state/recipe-store: sweep_deleted/3 finishes the erase of every identity that carries a delete mark
+
+Publication copy: [tasks/ELZ-537-recipe-store-sweep-marked-identities.md](../../tasks/ELZ-537-recipe-store-sweep-marked-identities.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/recipe-store — Sweep_deleted/3 finishes the erase of every identity that carries a delete mark.

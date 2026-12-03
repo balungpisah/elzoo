@@ -14480,7 +14480,7 @@
       ],
       "issue": 1167,
       "url": "https://github.com/balungpisah/elzoo/issues/1167",
-      "issue_body_sha256": "ab31a2170bbb62f3bda6988bf32282042396c69f232c616663ba1d886478df01"
+      "issue_body_sha256": "065f8c084f3ed8d366998c01a7ca889ad25fbcaeb97b4be3972bd09ba29f80f2"
     },
     {
       "id": "ELZ-489",
@@ -15880,6 +15880,37 @@
       "issue": 1273,
       "url": "https://github.com/balungpisah/elzoo/issues/1273",
       "issue_body_sha256": "4362d3fa2e49fac0e0b26c5bf75c003dac4c49e57ba2b8edfb7306f0c17ea2d8"
+    },
+    {
+      "id": "ELZ-537",
+      "title": "ELZ-537 \u2014 state/recipe-store: sweep_deleted/3 finishes the erase of every identity that carries a delete mark",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-488",
+        "ELZ-491",
+        "ELZ-527"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-537-recipe-store-sweep-marked-identities.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "Sweep_deleted/3 finishes the erase of every identity that carries a delete mark."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1283,
+      "url": "https://github.com/balungpisah/elzoo/issues/1283",
+      "issue_body_sha256": "08e40fb78f44c96de332b403fe2b3669dca19d26d7c844998eb234ec0ab31059"
     }
   ],
   "entries": [
