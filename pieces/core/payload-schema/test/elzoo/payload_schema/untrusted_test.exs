@@ -1430,4 +1430,84 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 10) end
     assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 600_001) end
   end
+
+  # Records each call of its `__jsv__/2` (from the worker, another process) in
+  # a `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  defp recorder_called, do: :persistent_term.get({CastRecorder, :called}, nil)
+  defp reset_recorder, do: :persistent_term.erase({CastRecorder, :called})
+
+  defp fresh_names(prefix),
+    do: for(i <- 1..20, do: "#{prefix}_#{System.unique_integer([:positive])}_#{i}")
+
+  defp atom?(name) do
+    String.to_existing_atom(name)
+    true
+  rescue
+    ArgumentError -> false
+  end
+
+  defp aprops_schema(names) do
+    %{
+      "type" => "object",
+      "properties" => Map.new(names, &{&1, %{"type" => "integer"}}),
+      "x-jsv-cast" => [["Elixir.JSV.Cast", "aprops"]]
+    }
+  end
+
+  test "cast keywords are refused before JSV sees the schema" do
+    rec = Atom.to_string(CastRecorder)
+    cast = %{"x-jsv-cast" => rec}
+
+    schemas = [
+      %{"x-jsv-cast" => rec},
+      %{"type" => "string", "x-jsv-cast" => [[rec, "tag", 42]]},
+      %{"type" => "string", "jsv-cast" => [rec, "tag"]},
+      %{"type" => "object", "properties" => %{"x" => cast}},
+      %{"type" => "object", "properties" => %{"x" => %{"jsv-cast" => [rec, "tag"]}}},
+      %{"allOf" => [cast]},
+      %{"$defs" => %{"d" => cast}, "$ref" => "#/$defs/d"},
+      %{"type" => "array", "items" => cast},
+      %{"examples" => [cast]},
+      %{"default" => cast},
+      %{"const" => cast},
+      %{"enum" => [cast]},
+      %{"type" => "object", "properties" => %{"x-jsv-cast" => %{"type" => "string"}}}
+    ]
+
+    for schema <- schemas do
+      reset_recorder()
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+      assert recorder_called() == nil, "#{inspect(schema)} called the recorder"
+    end
+
+    # JSV's own aprops cast: no property name becomes an atom.
+    names = fresh_names("elz538_refused")
+    refute Enum.any?(names, &atom?/1)
+    assert build(aprops_schema(names)) == {:error, :invalid_schema}
+    assert Untrusted.explain(aprops_schema(names)) == :refs
+    refute Enum.any?(names, &atom?/1), "a property name became an atom"
+  end
+
+  test "JSV would call the recorder and create the aprops atoms" do
+    reset_recorder()
+    rec = Atom.to_string(CastRecorder)
+    jsv_opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+
+    assert {:ok, _} = JSV.build(%{"x-jsv-cast" => rec}, jsv_opts)
+    assert {:cast, [], %{"x-jsv-cast" => ^rec}} = recorder_called()
+    reset_recorder()
+
+    names = fresh_names("elz538_control")
+    refute Enum.any?(names, &atom?/1)
+    assert {:ok, _} = JSV.build(aprops_schema(names), Keyword.put(jsv_opts, :atoms, true))
+    assert Enum.all?(names, &atom?/1)
+  end
 end

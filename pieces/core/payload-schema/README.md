@@ -95,7 +95,10 @@ reachable through them. `checked` is opaque and caller-owned, as for
   switch the dialect of that subschema;
 - anywhere in the document (literal data and property or definition names
   included), an `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` or
-  `$recursiveAnchor` key; a `$id` key whose value is not a string or contains
+  `$recursiveAnchor` key; an `x-jsv-cast` or `jsv-cast` key (JSV's Elixir cast
+  extension, not a JSON Schema keyword: `JSV.build/2` loads the module such a
+  key names and calls its `__jsv__/2` with the schema's arguments, whatever
+  the build options); a `$id` key whose value is not a string or contains
   `#` (a draft-07 plain-name anchor); and a `$ref` key whose value is not `#`
   or `#/` followed by a JSON Pointer in its URI fragment form (RFC 6901
   section 6: percent-decode the fragment, split on `/`, then `~1` is `/` and
@@ -230,7 +233,7 @@ of the schema and value into the worker.
 **Refusal classes.** Each refusal belongs to one rule above, and the tests
 name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
 data, or too deep), `:size`, `:dialect`, `:refs` (reserved, anchor or
-dynamic keys; a nested `$schema`; keys inside `const` or `enum` data; a `$id`
+dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested `$schema`; keys inside `const` or `enum` data; a `$id`
 value that is not a string without `#`; a `$ref` that is not a local,
 unambiguous JSON Pointer), `:ids` (an `$id` that JSV would not register as
 written, a relative `$id` without a base, a conflicting duplicate), `:targets`
@@ -253,7 +256,10 @@ alone does not exclude executable `jsv:module:` references. A recursive map/list
 scan refuses every non-fragment `$ref`/`$dynamicRef` before build, including
 module references. It conservatively refuses these reserved keys inside literal
 schema data too. No custom resolver, vocabulary or executable schema input is
-accepted. Schema data is host-approved, not unreviewed discovery data.
+accepted. `Elzoo.PayloadSchema.Untrusted` also refuses the cast keywords
+`x-jsv-cast` and `jsv-cast` anywhere, so no schema input it accepts reaches a
+module: JSV's cast vocabulary is loaded for every build, and `atoms: false`
+only turns off JSV's own atom casts. Schema data is host-approved, not unreviewed discovery data.
 
 The host owns truthful identities, consistent schema meaning per ID/version
 pair and approved schema complexity. There is no digest or global identity
@@ -339,3 +345,11 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   nothing changes for an existing caller, so there is nothing to move. A
   consumer that takes this revision copies the new file
   `lib/elzoo/payload_schema/untrusted.ex` with it.
+- ELZ-538 (#1285): Untrusted.build/1,2 refuses a schema with an x-jsv-cast or
+  jsv-cast key anywhere ({:error, :invalid_schema}, class :refs). Before, JSV
+  loaded the module that such a key names and called its __jsv__/2 during the
+  build. What breaks: a schema that uses JSV's Elixir cast extension (not a
+  JSON Schema keyword) is refused. How to move: nothing for JSON Schemas; a
+  schema the host owns and that needs casts uses `Elzoo.PayloadSchema.build/2`
+  (the Port-bound checker of caller-owned schemas), not
+  `Elzoo.PayloadSchema.Untrusted`.
