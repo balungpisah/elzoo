@@ -14825,7 +14825,7 @@
       ],
       "issue": 1224,
       "url": "https://github.com/balungpisah/elzoo/issues/1224",
-      "issue_body_sha256": "320ba6098b6b289777fa1a1cec64076c3618507cfee7406dc4fa580a99e86eed"
+      "issue_body_sha256": "e948cc57406b35067461109b622b90523d906b2e8840e0f41255519ef3d23dfb"
     },
     {
       "id": "ELZ-501",
@@ -16009,7 +16009,7 @@
       ],
       "issue": 1299,
       "url": "https://github.com/balungpisah/elzoo/issues/1299",
-      "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+      "issue_body_sha256": "66ee88abbe6d00b413d87dd67b0be1e287b0f42fccfb0129bda0e310c0018451"
     },
     {
       "id": "ELZ-541",
@@ -16100,7 +16100,7 @@
       ],
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
-      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
+      "issue_body_sha256": "fbc66f0ddae9f847ea49297ee566b94b41dd621f44c89aaa197b32d346880791"
     },
     {
       "id": "ELZ-545",
@@ -16177,7 +16177,7 @@
       ],
       "issue": 1326,
       "url": "https://github.com/balungpisah/elzoo/issues/1326",
-      "issue_body_sha256": "575ec9bdfd4054048d59ce208c9f745399981ef48d9b92a9a9d5a8709992b835"
+      "issue_body_sha256": "485cecfba07a5933ad471520ec4545ab35048095b52c2a1032189127a3b00596"
     },
     {
       "id": "ELZ-548",
@@ -16292,6 +16292,31 @@
       "issue": 1335,
       "url": "https://github.com/balungpisah/elzoo/issues/1335",
       "issue_body_sha256": "200a32e550e6720c9229d8c6422ef52164a7ced8af9af18b00a16133b3662e48"
+    },
+    {
+      "id": "ELZ-552",
+      "title": "ELZ-552 \u2014 merge queue: every task pull request needs a covering review record and a finished automated review before the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-543",
+        "ELZ-544",
+        "ELZ-546"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-552-queue-enforces-review-record.md"
+      ],
+      "outputs": [],
+      "acceptance": "Every task pull request needs a covering review record and a finished automated review before the queue merges it; guard and fake-API tests, negative controls; affected gate, independent review, full hosted check (closes #1329).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1341,
+      "url": "https://github.com/balungpisah/elzoo/issues/1341",
+      "issue_body_sha256": "49a25bb9a138dcc119b1ed031fe57c60890da8a89573edabe029dc1e39c6849a"
     }
   ],
   "entries": [
