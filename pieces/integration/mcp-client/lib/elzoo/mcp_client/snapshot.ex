@@ -69,10 +69,11 @@ defmodule Elzoo.McpClient.Snapshot do
   defp draft07_reading?(root), do: root |> dialect_walk() |> elem(0)
 
   @doc false
-  # For tests: `{draft07_reading, visited objects, steps, visited-set bytes}`.
-  # A step is one worklist item taken or one pointer segment followed; the
-  # visited-set bytes are the external sizes of the terms handed to the
-  # visited set.
+  # For tests: `{draft07_reading, visited objects, steps, membership-key
+  # bytes}`. A step is one worklist item taken or one pointer segment followed;
+  # the membership-key bytes are the external sizes of the keys handed to
+  # `MapSet.member?/2`, one per object taken from the worklist (the same key is
+  # then handed to `MapSet.put/2` at most once, and is not counted again).
   def dialect_walk(root) do
     {tree, _next} = indexed(root, 0)
     walk([tree], tree, MapSet.new(), {0, 0})

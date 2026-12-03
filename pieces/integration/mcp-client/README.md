@@ -85,8 +85,11 @@ is also within `max_descriptor_bytes`). The `$id` scan visits each value once. T
 walk first gives every schema object an integer identifier and
 turns every list into a tuple, in one pass; it then reaches a child, a list
 item or a pointer segment in constant time, visits each object once, and
-remembers visited objects by identifier, so no key is read again for them.
-Following a pointer reads its segments once per `$ref`. Any refusal or overrun is
+looks up and records visited objects by identifier only, so no server key is
+read again for them. Pointer work scales with the encoded bytes of the
+references: each `$ref` decodes its pointer and looks up each segment in the
+schema, so a target referenced many times has its raw keys looked up once per
+reference, before the identifier check removes the repeat. Any refusal or overrun is
 `refused{invalid_arguments}`; nothing is sent. What a host sees for each
 declared dialect (before is ex_json_schema 0.11.5, used before ELZ-471):
 

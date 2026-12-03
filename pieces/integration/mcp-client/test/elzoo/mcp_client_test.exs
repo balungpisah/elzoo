@@ -737,7 +737,8 @@ defmodule Elzoo.McpClientTest do
 
     # The visited set is keyed by a small integer per object, not by the path
     # of server keys above it: one ancestor key of 10 or of 10,000 bytes above
-    # 1,000 descendants hands the set the same bytes, a few per object.
+    # 1,000 descendants gives the same membership-key bytes (the keys handed to
+    # MapSet.member?/2), a few per object.
     nested = fn key ->
       %{
         "type" => "object",
