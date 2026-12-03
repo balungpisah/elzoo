@@ -142,12 +142,12 @@ defmodule Elzoo.DeadLetterStore do
             s,
             """
             DELETE FROM #{s.prefix}.elzoo_dead_letters
-            WHERE (tenant, source, message_id) IN (
-              SELECT tenant, source, message_id FROM #{s.prefix}.elzoo_dead_letters
+            WHERE ctid = ANY(ARRAY(
+              SELECT ctid FROM #{s.prefix}.elzoo_dead_letters
               WHERE tenant = $1 AND state = 'resolved' AND resolved_at_ms < $2
               ORDER BY resolved_at_ms, source COLLATE "C", message_id COLLATE "C"
               LIMIT $3
-            ) AND state = 'resolved'
+            )) AND tenant = $1 AND state = 'resolved'
             """,
             [tenant, before, limit]
           )

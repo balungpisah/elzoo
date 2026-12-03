@@ -5,6 +5,7 @@ defmodule Elzoo.DeadLetterStoreTest do
   use ExUnit.Case, async: false
   alias Elzoo.DeadLetterStore, as: DLS
   alias Elzoo.DeadLetterStore.{AppRepo, DownRepo, Harness, IsoRepo, OwnerRepo, RaceRepo}
+  alias Elzoo.DeadLetterStore.{TestMigration, TestResolvedIndex}
   alias Elzoo.DurableLog.{Memory, Writer}
   alias Elzoo.Jobs.Relay
   import Harness, only: [record: 1, record: 2, q!: 2, q!: 3, q: 3]
@@ -784,9 +785,13 @@ defmodule Elzoo.DeadLetterStoreTest do
         end
       end
 
-      for bad <- ["Bad", "x;drop", "", nil, :atom, String.duplicate("a", 64)] do
+      for bad <- ["Bad", "x;drop", "", nil, :atom, String.duplicate("a", 64)],
+          ddl <- [
+            &Elzoo.DeadLetterStore.Migration.install/1,
+            &Elzoo.DeadLetterStore.Migration.add_resolved_index/1
+          ] do
         assert_raise ArgumentError, "invalid dead letter store prefix or options", fn ->
-          Elzoo.DeadLetterStore.Migration.install(bad)
+          ddl.(bad)
         end
       end
     end
@@ -844,5 +849,359 @@ defmodule Elzoo.DeadLetterStoreTest do
                {:error, :unavailable}
              ]
     end
+  end
+
+  describe "11: the purge index (ELZ-490)" do
+    # Bulk rows by the owner with FORCE dropped inside its transaction, then ANALYZE.
+    defp seed!(p, rows) do
+      {:ok, _} =
+        OwnerRepo.transact(fn ->
+          q!(OwnerRepo, ~s(ALTER TABLE "#{p}".elzoo_dead_letters NO FORCE ROW LEVEL SECURITY))
+
+          for {tenant, state, n} <- rows do
+            resolved = state == "resolved"
+
+            q!(
+              OwnerRepo,
+              """
+              INSERT INTO "#{p}".elzoo_dead_letters
+                (tenant, source, message_id, record, put_at_ms, state, resolution, actor_ref, resolved_at_ms)
+              SELECT $1, 'src-' || (i % 7), $2 || '-' || i, '{}', i, $2,
+                     CASE WHEN $3 THEN 'discarded' END, CASE WHEN $3 THEN 'op' END,
+                     CASE WHEN $3 THEN i END
+              FROM generate_series(1, $4::int) i
+              """,
+              [tenant, state, resolved, n]
+            )
+          end
+
+          q!(OwnerRepo, ~s(ALTER TABLE "#{p}".elzoo_dead_letters FORCE ROW LEVEL SECURITY))
+          {:ok, :seeded}
+        end)
+
+      q!(OwnerRepo, ~s(ANALYZE "#{p}".elzoo_dead_letters))
+    end
+
+    # The purge statement that purge/3 sends, captured from the application Repo's telemetry.
+    defp purge_sql(s, request) do
+      handler = make_ref()
+      :telemetry.attach(handler, [:elzoo_dls_app, :query], &__MODULE__.forward_query/4, self())
+      flush_queries()
+      DLS.purge(s, "T9", request)
+      :telemetry.detach(handler)
+      sqls = collect_queries([])
+      [sql] = Enum.filter(sqls, &String.contains?(&1, "DELETE FROM"))
+      sql
+    end
+
+    defp collect_queries(acc) do
+      receive do
+        {:query, q} -> collect_queries([q | acc])
+      after
+        0 -> acc
+      end
+    end
+
+    # EXPLAIN ANALYZE as the application role under the tenant scope, rolled back.
+    defp plan(sql, tenant, params) do
+      {:error, {:plan, [[json]]}} =
+        Elzoo.TenantIsolation.transact(AppRepo, %{tenant: tenant}, fn ->
+          {:error, {:plan, q!(AppRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params)}}
+        end)
+
+      json = if is_binary(json), do: Jason.decode!(json), else: json
+      nodes(hd(json)["Plan"])
+    end
+
+    defp nodes(node), do: [node | Enum.flat_map(Map.get(node, "Plans", []), &nodes/1)]
+
+    defp assert_resolved_index_plan(nodes, limit) do
+      scans = Enum.filter(nodes, &(&1["Relation Name"] == "elzoo_dead_letters"))
+      refute Enum.any?(scans, &(&1["Node Type"] == "Seq Scan")), inspect(scans)
+      refute Enum.any?(scans, &(&1["Node Type"] =~ "Bitmap")), inspect(scans)
+
+      # Every scan of the table, the delete's own included, reads at most `limit` rows.
+      for scan <- scans,
+          do:
+            assert(
+              (scan["Actual Rows"] + Map.get(scan, "Rows Removed by Filter", 0)) *
+                scan["Actual Loops"] <= limit,
+              inspect(scan)
+            )
+
+      [scan] = Enum.filter(nodes, &(&1["Index Name"] == "elzoo_dead_letters_resolved"))
+      assert scan["Node Type"] in ["Index Scan", "Index Only Scan"]
+      assert scan["Index Cond"] =~ "tenant"
+      assert scan["Index Cond"] =~ "resolved_at_ms"
+      assert scan["Actual Rows"] <= limit
+      assert Map.get(scan, "Rows Removed by Filter", 0) == 0
+      scan
+    end
+
+    # The plan case: 5,000 resolved and 5,000 open rows of T1 and 5,000 resolved rows of T2,
+    # then limit 1,000, a cutoff below the limit and limit 1.
+    defp plan_case!(p, store) do
+      rows = length(Harness.truth(p))
+      seed!(p, [{"T1", "resolved", 5_000}, {"T1", "open", 5_000}, {"T2", "resolved", 5_000}])
+      sql = purge_sql(store, %{before_ms: 4_000, limit: 1000})
+
+      for {before, limit} <- [{4_000, 1_000}, {50, 1_000}, {4_000, 1}] do
+        scan = assert_resolved_index_plan(plan(sql, "T1", ["T1", before, limit]), limit)
+
+        eligible =
+          Enum.count(Harness.truth(p), fn [t, _, _, state, _, _, at | _] ->
+            t == "T1" and state == "resolved" and at < before
+          end)
+
+        assert scan["Actual Rows"] == min(limit, eligible)
+      end
+
+      # Nothing was purged by the rolled-back plans.
+      assert length(Harness.truth(p)) == rows + 15_000
+    end
+
+    test("purge reads the calling tenant's resolved rows through the index", ctx,
+      do: plan_case!(ctx.prefix, ctx.store)
+    )
+
+    test "purge order is (resolved_at_ms, source bytes, message_id bytes)", %{store: s, prefix: p} do
+      keys = [{"b", "a"}, {"B", "a"}, {"a", "b"}, {"a", "B"}, {"a", "_"}]
+      for {src, id} <- keys, do: {:ok, :applied} = put(s, "T1", src, record(id), nil, 0)
+      for {src, id} <- keys, do: {:ok, :applied} = resolve(s, "T1", src, id, :discarded, "op", 7)
+      {:ok, :applied} = put(s, "T1", "a", record("early"), nil, 0)
+      {:ok, :applied} = resolve(s, "T1", "a", "early", :discarded, "op", 6)
+
+      order =
+        for _ <- 1..6 do
+          before = MapSet.new(for [_, src, id | _] <- Harness.truth(p), do: {src, id})
+          assert {:ok, 1} = DLS.purge(s, "T1", %{before_ms: 8, limit: 1})
+          after_ = MapSet.new(for [_, src, id | _] <- Harness.truth(p), do: {src, id})
+          [gone] = MapSet.to_list(MapSet.difference(before, after_))
+          gone
+        end
+
+      assert order == [{"a", "early"}, {"B", "a"}, {"a", "B"}, {"a", "_"}, {"a", "b"}, {"b", "a"}]
+    end
+
+    test "add_resolved_index/1 builds the index of install/1 on an earlier table",
+         %{store: s, prefix: p} do
+      [[def]] =
+        q!(OwnerRepo, "SELECT pg_get_indexdef($1::text::regclass)", [
+          "#{p}.elzoo_dead_letters_resolved"
+        ])
+
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      # Open and resolved rows of two tenants before the build.
+      for t <- ["T1", "T2"],
+          id <- ~w(x y z),
+          do: {:ok, :applied} = put(s, t, "src", record(id), nil, 0)
+
+      for t <- ["T1", "T2"],
+          do: {:ok, :applied} = resolve(s, t, "src", "x", :replayed, "op", 3)
+
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :ok = Ecto.Migrator.up(OwnerRepo, 2, TestResolvedIndex, prefix: p, log: false)
+
+      assert [[^def, true]] =
+               q!(
+                 OwnerRepo,
+                 "SELECT pg_get_indexdef(i.indexrelid), i.indisvalid FROM pg_index i WHERE i.indexrelid = $1::text::regclass",
+                 ["#{p}.elzoo_dead_letters_resolved"]
+               )
+
+      # The plan case holds on the rebuilt index.
+      plan_case!(p, s)
+
+      # A repeat on the valid index is a no-op.
+      :ok = Ecto.Migrator.up(OwnerRepo, 3, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+    end
+
+    defp create_index("UNIQUE INDEX " <> rest), do: "CREATE UNIQUE INDEX " <> rest
+    defp create_index(ddl), do: "CREATE INDEX elzoo_dead_letters_resolved #{ddl}"
+
+    test "a same-named index with another definition is refused, not taken as done",
+         %{prefix: p} do
+      q!(
+        OwnerRepo,
+        ~s|CREATE TABLE "#{p}".elzoo_dead_letters_copy (LIKE "#{p}".elzoo_dead_letters)|
+      )
+
+      [[def, true]] = index_row(p)
+      t = ~s("#{p}".elzoo_dead_letters)
+      :persistent_term.put({TestMigration, :prefix}, p)
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+
+      for {ddl, n} <-
+            Enum.with_index([
+              "ON #{t} (tenant)",
+              ~s|ON #{t} (tenant, resolved_at_ms, source, message_id) WHERE state = 'resolved'|,
+              ~s|ON #{t} (resolved_at_ms, tenant, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|,
+              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C")|,
+              ~s|ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'open'|,
+              # A UNIQUE copy of the right definition (only uniqueness differs).
+              ~s|UNIQUE INDEX elzoo_dead_letters_resolved ON #{t} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|,
+              # The right definition on another table of the schema.
+              ~s|ON "#{p}".elzoo_dead_letters_copy (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|
+            ]) do
+        q!(OwnerRepo, create_index(ddl))
+
+        assert Elzoo.DeadLetterStore.Migration.resolved_index_state(
+                 &q!(OwnerRepo, &1, &2),
+                 p
+               ) == :mismatch
+
+        assert_raise RuntimeError, ~r/another definition/, fn ->
+          Ecto.Migrator.up(OwnerRepo, 10 + n, TestResolvedIndex, prefix: p, log: false)
+        end
+
+        q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      end
+
+      :ok = Ecto.Migrator.up(OwnerRepo, 20, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p) ==
+               :valid
+    end
+
+    test "the identity check holds under quote_all_identifiers", %{prefix: p} do
+      quoted = &q!(Elzoo.DeadLetterStore.QuotedRepo, &1, &2)
+      assert [["on"]] = quoted.("SHOW quote_all_identifiers", [])
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(quoted, p) == :valid
+      [[def, true]] = index_row(p)
+      :persistent_term.put({TestMigration, :prefix}, p)
+
+      :ok =
+        Ecto.Migrator.up(Elzoo.DeadLetterStore.QuotedRepo, 30, TestResolvedIndex,
+          prefix: p,
+          log: false
+        )
+
+      assert [[^def, true]] = index_row(p)
+      # The check and the step leave the session's setting as they found it.
+      assert [["on"]] = quoted.("SHOW quote_all_identifiers", [])
+
+      # Off, and with the schema on the search_path (which drops the table's qualification
+      # from pg_get_indexdef, before USING), the check is the same.
+      assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p) ==
+               :valid
+
+      {:ok, state} =
+        OwnerRepo.transaction(fn ->
+          q!(OwnerRepo, ~s(SET LOCAL search_path TO "#{p}", public))
+          Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(OwnerRepo, &1, &2), p)
+        end)
+
+      assert state == :valid
+    end
+
+    test "the identity check sets the caller's quote_all_identifiers back", %{prefix: p} do
+      alias Elzoo.DeadLetterStore.{QuotedRepo, TestResolvedIndexInTransaction}
+
+      check = fn repo ->
+        Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(repo, &1, &2), p)
+      end
+
+      show = fn repo -> q!(repo, "SHOW quote_all_identifiers", []) end
+
+      # In an explicit transaction, with the value from the session and from SET LOCAL, for an
+      # index that is there and one that is not.
+      for {repo, set_local?} <- [{QuotedRepo, false}, {OwnerRepo, true}],
+          name <- [p, "elzoo_absent_schema"] do
+        {:ok, after_check} =
+          repo.transaction(fn ->
+            if set_local?, do: q!(repo, "SET LOCAL quote_all_identifiers = on", [])
+            assert [["on"]] = show.(repo)
+
+            assert Elzoo.DeadLetterStore.Migration.resolved_index_state(&q!(repo, &1, &2), name) ==
+                     if(name == p, do: :valid, else: :missing)
+
+            show.(repo)
+          end)
+
+        assert after_check == [["on"]]
+      end
+
+      # Off stays off.
+      {:ok, off} = OwnerRepo.transaction(fn -> {check.(OwnerRepo), show.(OwnerRepo)} end)
+      assert off == {:valid, [["off"]]}
+
+      # The add-index step inside the migration's transaction.
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :persistent_term.put({TestMigration, :pid}, self())
+
+      for {{repo, set_local?}, n} <- Enum.with_index([{QuotedRepo, false}, {OwnerRepo, true}]) do
+        :persistent_term.put({TestMigration, :set_local}, set_local?)
+        :ok = Ecto.Migrator.up(repo, 7 + n, TestResolvedIndexInTransaction, prefix: p, log: false)
+        assert_receive {:after_step, "on"}
+      end
+    end
+
+    test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do
+      # The consumer's migration history after an upgrade, replayed on an empty schema: the
+      # install migration (which now creates the index), then the step.
+      p = Harness.install!(role)
+      [[def, true]] = index_row(p)
+      :persistent_term.put({TestMigration, :prefix}, p)
+      :ok = Ecto.Migrator.up(OwnerRepo, 2, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+    end
+
+    test "an index left invalid by a failed build is refused, then rebuilt after the drop",
+         %{store: s, prefix: p} do
+      [[def, true]] = index_row(p)
+      q!(OwnerRepo, ~s(DROP INDEX "#{p}".elzoo_dead_letters_resolved))
+      {:ok, :applied} = put(s, "T1", "src", record("x"), nil, 0)
+
+      # A writer's open transaction holds ROW EXCLUSIVE on the table; the concurrent build
+      # commits its catalog entry, waits for that writer, and its statement_timeout ends it.
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          OwnerRepo.transaction(fn ->
+            q!(OwnerRepo, ~s(LOCK TABLE "#{p}".elzoo_dead_letters IN ROW EXCLUSIVE MODE))
+            send(parent, :held)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :held, 5_000
+      :persistent_term.put({TestMigration, :prefix}, p)
+
+      try do
+        assert_raise Postgrex.Error, ~r/statement timeout/, fn ->
+          Ecto.Migrator.up(Elzoo.DeadLetterStore.TimeoutRepo, 4, TestResolvedIndex,
+            prefix: p,
+            log: false
+          )
+        end
+      after
+        send(holder.pid, :release)
+        Task.await(holder)
+      end
+
+      assert [[_, false]] = index_row(p)
+
+      assert_raise RuntimeError, ~r/is invalid/, fn ->
+        Ecto.Migrator.up(OwnerRepo, 5, TestResolvedIndex, prefix: p, log: false)
+      end
+
+      q!(OwnerRepo, ~s(DROP INDEX CONCURRENTLY "#{p}".elzoo_dead_letters_resolved))
+      :ok = Ecto.Migrator.up(OwnerRepo, 6, TestResolvedIndex, prefix: p, log: false)
+      assert [[^def, true]] = index_row(p)
+    end
+
+    defp index_row(p),
+      do:
+        q!(
+          OwnerRepo,
+          "SELECT pg_get_indexdef(c.oid), i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'elzoo_dead_letters_resolved'",
+          [p]
+        )
   end
 end
