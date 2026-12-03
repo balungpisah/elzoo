@@ -1496,4 +1496,110 @@ defmodule Elzoo.LeasePostgresTest do
     assert :malformed = catch_throw(Lease.claim_expired(hooked, "sweeper", @minute, 1, ["swz"]))
     assert {:ok, %{status: :active, holder: %{owner: "sweeper"}}} = Lease.status(lease, "swz")
   end
+
+  # ── ELZ-519: the holder's write and complete refuse lease record kinds ──
+
+  # `fun`'s result and the number of calls of `mfa` during it, in any process.
+  defp counted(mfa, fun) do
+    1 = :erlang.trace_pattern(mfa, true, [:call_count])
+
+    try do
+      result = fun.()
+      {:call_count, n} = :erlang.trace_info(mfa, :call_count)
+      {result, n}
+    after
+      :erlang.trace_pattern(mfa, false, [:call_count])
+    end
+  end
+
+  defp pg_write(lease, held, records),
+    do:
+      counted({Elzoo.Lease.Postgres, :store_write, 7}, fn -> Lease.write(lease, held, records) end)
+
+  defp lease_spec("lease_released", owner, at),
+    do: {"lease_released", 1, Record.release_payload(owner, owner, at, :released)}
+
+  defp lease_spec(kind, owner, at), do: {kind, 1, Record.holder_payload(owner, at, @minute)}
+
+  defp snapshot(lease, store, key) do
+    {:ok, s} = Lease.status(lease, key)
+    {Map.take(s, [:status, :holder, :revision]), TestHelper.rows(store, key)}
+  end
+
+  test "ELZ-519 write/4 refuses each lease kind and a mixed list before any adapter call; a released kind keeps the holder active",
+       %{lease: lease, store: store} do
+    {:held, h} = Lease.claim(lease, "k", "alice", 60 * @minute)
+    before = snapshot(lease, store, "k")
+    assert {%{status: :active, revision: 1}, [_]} = before
+    now = TestHelper.pg_now(TestRepo)
+
+    for kind <- ~w(lease_claimed lease_renewed lease_seized lease_released) do
+      assert {{:error, {:invalid, :records}}, 0} =
+               pg_write(lease, h, [lease_spec(kind, "alice", now)])
+
+      assert snapshot(lease, store, "k") == before
+    end
+
+    assert {{:error, {:invalid, :records}}, 0} =
+             pg_write(lease, h, [{"added", 1, "x"}, lease_spec("lease_released", "alice", now)])
+
+    assert snapshot(lease, store, "k") == before
+    assert {:ok, %{status: :active, holder: %{owner: "alice"}}} = Lease.status(lease, "k")
+
+    assert {:lease_refused, %{reason: :active, holder: "alice"}} =
+             Lease.claim(lease, "k", "bob", @minute)
+
+    # control: a consumer write reaches the adapter once and commits
+    assert {{:held, %{live: %{revision: 2}}}, 1} = pg_write(lease, h, [{"added", 1, "x"}])
+  end
+
+  test "ELZ-519 complete/4 refuses a lease kind among its records; nothing is written and the lease stays held",
+       %{lease: lease, store: store} do
+    {:held, h} = Lease.claim(lease, "k", "alice", 60 * @minute)
+    before = snapshot(lease, store, "k")
+    now = TestHelper.pg_now(TestRepo)
+
+    for kind <- ~w(lease_claimed lease_renewed lease_seized lease_released) do
+      assert {:error, {:invalid, :records}} =
+               Lease.complete(lease, h, [{"done", 1, "r"}, lease_spec(kind, "alice", now)])
+
+      assert snapshot(lease, store, "k") == before
+    end
+
+    assert {:ok, %{status: :active, holder: %{owner: "alice"}}} = Lease.status(lease, "k")
+    assert {:held, h} = Lease.write(lease, h, [{"added", 1, "x"}])
+    assert {:completed, %{revision: 4}} = Lease.complete(lease, h, [{"done", 1, "r"}])
+  end
+
+  test "ELZ-519 Postgres.store_write/7 called directly refuses lease-kind rows; the head revision does not move",
+       %{lease: lease, store: store} do
+    {:held, _} = Lease.claim(lease, "k", "alice", 60 * @minute)
+    before = snapshot(lease, store, "k")
+    now = TestHelper.pg_now(TestRepo)
+
+    direct = fn specs ->
+      {:ok, rows, request} = Record.records("k", 1, specs, TestHelper.fold(), TestHelper.limits())
+
+      Elzoo.Lease.Postgres.store_write(
+        lease.backend,
+        lease.store,
+        "k",
+        1,
+        rows,
+        [],
+        Map.delete(request, :records)
+      )
+    end
+
+    for kind <- ~w(lease_claimed lease_renewed lease_seized lease_released) do
+      assert {:error, {:invalid, :records}} = direct.([lease_spec(kind, "alice", now)])
+
+      assert {:error, {:invalid, :records}} =
+               direct.([{"added", 1, "x"}, lease_spec(kind, "alice", now)])
+
+      assert snapshot(lease, store, "k") == before
+    end
+
+    assert {:committed, 2} = direct.([{"added", 1, "x"}])
+  end
 end

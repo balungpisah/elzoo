@@ -2368,8 +2368,8 @@ defmodule Elzoo.RunEngine do
 
   # An input reads the clock once, before current/1 (input_time/3). The input of a cancel
   # control takes the control's sample instead (`cancel_at`, which comes from the cancel
-  # control only, apply_control/5, never from a caller's context) and cancels the tasks of
-  # the local work that its step closed (closed_local/3).
+  # control only, apply_control/5, never from a caller's context). The tasks of the local
+  # work that its step closes are cancelled by the rule of every commit (closed_work/3).
   defp ingest(s, id, neutral, context, cancel_at \\ nil)
 
   defp ingest(
@@ -2409,7 +2409,7 @@ defmodule Elzoo.RunEngine do
       else
         with {:ok, at} <- input_time(s, context, cancel_at),
              {:ok, s} <- current(s) do
-          ingest_current(s, id, neutral, context, at, cancel_at != nil)
+          ingest_current(s, id, neutral, context, at)
         else
           {:error, reason, s} -> {{:error, reason}, s}
         end
@@ -2807,18 +2807,18 @@ defmodule Elzoo.RunEngine do
   # The input is recorded at `at`, its one clock sample, which input_time/3 (for the input
   # of a cancel control, control_time/3) took and checked before current/1. Every refusal
   # after current/1 serves the work that current/1 committed (refused/2).
-  defp ingest_current(s, id, neutral, context, at, cancel_work) do
+  defp ingest_current(s, id, neutral, context, at) do
     input = Map.put(neutral, "at_ms", at)
 
     with {:ok, _} <- decode_step(input, protocol_version(s)),
          {:ok, checked, correlation, s} <- checked_ingress(s, input, context) do
-      submit_ingress(s, id, input, checked, correlation, context, cancel_work)
+      submit_ingress(s, id, input, checked, correlation, context)
     else
       {:error, reason} -> refused(s, reason)
     end
   end
 
-  defp submit_ingress(s, id, input, checked, correlation, context, cancel_work \\ false) do
+  defp submit_ingress(s, id, input, checked, correlation, context) do
     record = %{
       version: protocol_version(s),
       kind: :protocol,
@@ -2839,17 +2839,17 @@ defmodule Elzoo.RunEngine do
          :ok <- pause_operand(s, record.context, record.input["at_ms"]),
          {before, s} = read_state(s),
          :ok <- actual_room(before, record),
+         held = s.work,
          result = DurableUnit.step(s.unit, id, record) do
       s = %{s | state: nil}
 
       case result do
         {:ok, disposition} ->
-          {closed, s} = closed_local(s, before, cancel_work)
+          # The closed work's tasks are cancelled before the drain dispatches anything.
+          s = closed_work(s, held, id)
 
           case drain(s) do
             {:ok, s} ->
-              Enum.each(closed, fn ref -> AsyncWork.cancel(s.opts.async_work, ref) end)
-
               {{:ok, disposition}, s}
 
             {:error, reason, s} ->
@@ -2868,31 +2868,38 @@ defmodule Elzoo.RunEngine do
     end
   end
 
-  # The local work that the step of a cancel control closed (`cancel_work`, which only
-  # apply_control/5 gives, never a caller's context): running before the step and settled
-  # after it, when no stop was pending before it. Only that work's AsyncWork task is
-  # cancelled, after the drain; a cancel that loses to a pending stop closes none, and the
-  # stop keeps its work. No other input cancels a task here.
-  defp closed_local(s, before, true) do
-    if is_nil(before.control.stop_pending) do
-      # The refs are taken before the read: the read drops the keys of settled slots.
-      work = s.work
-      {after_state, s} = read_state(s)
+  # ELZ-496: after each record that the engine commits, the held task of every local work
+  # that the record closed is cancelled at once, before anything else is dispatched: a
+  # cancel control, a change of Attempt, the end of the Run or an expiry pass. `held` is
+  # the engine's work (the tasks of running local work) taken before the step; the read
+  # after it drops the keys of the slots that the record settled. A slot settled by its own
+  # task's outcome needs no cancel. A cancel that loses to a pending stop, a slot that a
+  # request-cap stop retains, a duplicate and a refusal close nothing, so they cancel
+  # nothing. The cancel adds no record: the closing record is the slot's only record, a
+  # late offer of the task is refused as for any settled slot, and the kill does not undo
+  # an effect that the task had started (local work has none: AsyncWork's Need).
+  defp closed_work(s, held, _id) when map_size(held) == 0, do: s
 
-      closed =
-        for {key, %{kind: "local_work", phase: :running}} <- before.slots,
-            match?(%{phase: :settled}, Map.get(after_state.slots, key)),
-            ref = work[key],
-            ref != nil,
-            do: ref
+  defp closed_work(s, held, id) do
+    {_state, s} = read_state(s)
 
-      {closed, s}
-    else
-      {[], s}
-    end
+    for {key, ref} <- held,
+        not Map.has_key?(s.work, key),
+        id != stable_id("local:", {1, s.opts.run_id, key}),
+        do: cancel_task(s, ref)
+
+    s
   end
 
-  defp closed_local(s, _before, false), do: {[], s}
+  # A cancel is best effort for work that is already closed: the closing record has
+  # committed, so a cancel call that exits neither halts nor fails the engine. With
+  # AsyncWork gone the task runs to its own deadline; a call that exits on its limit can
+  # still take effect when AsyncWork answers later. A late offer is classified late.
+  defp cancel_task(s, ref) do
+    AsyncWork.cancel(s.opts.async_work, ref)
+  catch
+    :exit, _ -> :ok
+  end
 
   defp preflight_paused_event(s, %{version: 2, input: %{"kind" => "outside_event"}} = record) do
     {state, _s} = read_state(s)
@@ -5075,8 +5082,8 @@ defmodule Elzoo.RunEngine do
       context = Map.merge(context, %{run_id: c.run_id, attempt_id: attempt})
 
       # The cancel's input is recorded at the control's clock sample, `at`. The AsyncWork
-      # tasks of the local work that the cancel closed are cancelled after the drain
-      # (closed_local/3); a cancel that loses to a pending stop cancels none.
+      # tasks of the local work that the cancel closed are cancelled right after its commit
+      # (closed_work/3); a cancel that loses to a pending stop closes and cancels none.
       case ingest(s, id, input, context, at) do
         {{:ok, _}, s} ->
           {:ok, s}
@@ -5398,9 +5405,11 @@ defmodule Elzoo.RunEngine do
   end
 
   defp do_commit(s, id, record) do
+    held = s.work
+
     case DurableUnit.step(s.unit, id, record) do
       {:ok, :applied} ->
-        {:ok, :applied, %{s | state: nil, appended: true}}
+        {:ok, :applied, closed_work(%{s | state: nil, appended: true}, held, id)}
 
       {:ok, :duplicate} ->
         {:ok, :unchanged, %{s | state: nil}}

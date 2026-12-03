@@ -30,6 +30,30 @@ coordinator; finite observations, not proofs):
    `NextContinuationToken`, and a GET of a URL from `presign/3` (method
    `:get`, region `auto`) behave like the existing S3 rows. A presigned PUT
    was not observed.
+7. A second run, 2026-12-02 from 19:09 to 19:10 UTC, made with raw SigV4
+   requests (curl and a short script, not through the Piece) against one
+   bucket in one region, over HTTP/1.1 and once over HTTP/2:
+   - a put with a correct `Content-MD5` and `x-amz-meta-elzoo-sha256`, no
+     `x-amz-checksum-sha256`, and the signer's `x-amz-content-sha256` (the
+     hex SHA-256 of the body), for bodies of 11 bytes, 0 bytes and
+     1,000,000 bytes: each 200, with `x-goog-hash` as two header lines,
+     `crc32c=…` first and `md5=…` second, the `md5=` value equal to the
+     sent `Content-MD5`, the ETag the quoted hex MD5 of the body, and the
+     metadata not echoed on the put; the HTTP/2 put answered the same;
+   - head and get of the 11-byte object with `x-amz-checksum-mode:
+     ENABLED`: 200, `x-amz-meta-elzoo-sha256` equal to the sent value, no
+     `x-amz-checksum-sha256`, `x-amz-checksum-crc32c` present;
+   - delete of an existing key: 204 with `Content-Length: 0`; a HEAD of a
+     missing key: 404 with `Content-Type: application/xml` and a
+     `Content-Length`, but no body and no code header; the bucket HEAD:
+     200 with `Transfer-Encoding: chunked` and no `Content-Length`;
+   - observations 1 to 6 again, with the same answers (`If-None-Match: *`
+     not enforced; a presigned GET, built by the script, answered 200);
+     the error bodies of `BadDigest` and `NoSuchKey` name the bucket and
+     key in `<Details>`.
+   Not covered: a presigned PUT, a request without `x-amz-content-sha256`
+   or with a wrong one, multipart, range reads, and head or get of the
+   empty and the 1,000,000-byte objects.
 
 The unchanged Piece was also run against that bucket: `put/4` returns
 `unknown{unverified}` (the `200` branch of the put clause in `request.ex`
@@ -78,8 +102,8 @@ so not a breaking change):
     `:mismatch`. It is decided with the existing method and expiry check,
     before credentials resolve. `method: :get` is unchanged.
   - Get and head send the same request as under `:s3` (with
-    `x-amz-checksum-mode: ENABLED`; observation 6 was made with that
-    request). They take `metadata.sha256` from `x-amz-meta-elzoo-sha256` with
+    `x-amz-checksum-mode: ENABLED`; observations 6 and 7 were made with
+    that header). They take `metadata.sha256` from `x-amz-meta-elzoo-sha256` with
     the existing decode rule (absent: `nil`; present but not Base64 of 32
     bytes: `:malformed`, which gives `unknown{integrity}`), and never read
     `x-amz-checksum-sha256`. The existing comparison of the get body with
@@ -124,10 +148,15 @@ so not a breaking change):
     the provider in the same request, but any other writer with write
     access to the object can store metadata that does not match its bytes;
   - MD5 detects corruption in transfer, not a deliberate substitution;
-  - a `:gcs` put with a correct `Content-MD5` and the metadata header, and
-    the `md5=` item of its `x-goog-hash` answer, rest on GCS's documented
-    behaviour and the stub rows until a run of `examples/gcs_monitor.exs`
-    against a real bucket is recorded (Monitored, below);
+  - the provider's answer to the `:gcs` put request (a correct
+    `Content-MD5` and the metadata header: 200 with the sent MD5 in the
+    `md5=` item of `x-goog-hash`) was observed with raw requests
+    (observation 7), not through the Piece; the Piece's own `:gcs` requests
+    against a real bucket rest on observation 7 and the stub rows until a
+    run of `examples/gcs_monitor.exs` is recorded (Monitored, below);
+  - GCS accepted the signed `x-amz-content-sha256` on every request of
+    observation 7; whether it checks that value was not observed, and no
+    claim rests on it;
   - the bucket rule is unchanged: a GCS bucket name with `_` or over 63
     bytes is `{:invalid_config, :bucket}`;
   - GCS behaviour is an upstream contract.
@@ -186,13 +215,19 @@ other Piece.
   The existing stub modes keep their behaviour.
 - Config. The default is `:s3`. `:gcs` is accepted. `"gcs"`, `:azure` and
   an explicit `nil` are refused with `{:invalid_config, :dialect}`.
-- GCS rows against the loopback stub, answering like observations 1 to 6.
+- GCS rows against the loopback stub, answering like observations 1 to 7.
   Each case that reaches the stub reads the request from
   `{:stub_request, ref, head}`:
   - put committed when `x-goog-hash` carries the sent MD5, once as two
-    header values and once as one comma-separated value; the request has
-    `content-md5` and `x-amz-meta-elzoo-sha256` and no
+    header values in the observed order (`crc32c=…` first, `md5=…` second,
+    so a read of the first value alone fails) and once as one
+    comma-separated value; the request has `content-md5`,
+    `x-amz-meta-elzoo-sha256` and `x-amz-content-sha256` (the hex SHA-256
+    of the body, the request shape of observation 7) and no
     `x-amz-checksum-sha256`;
+  - put of an empty binary: the request carries `content-md5:
+    1B2M2Y8AsgTpgAmY7PhCfg==`, and the result is `committed` when that MD5
+    is echoed;
   - put `unknown{unverified}` when `x-goog-hash` is missing, has no `md5=`
     item, or has another MD5;
   - put 400 `BadDigest` gives `refused{checksum_mismatch}` with origin
@@ -208,9 +243,16 @@ other Piece.
     `sha256` nil;
   - head returns the metadata SHA-256 in hex when the same response also
     carries a different valid `x-amz-checksum-sha256`;
-  - head: object HEAD 404 with no code, then bucket HEAD 200, is `absent`;
-  - delete 404 `NoSuchKey` is `committed`; delete 404 `NoSuchBucket` is
-    `refused{no_such_bucket}`;
+  - head: object HEAD 404 with no code, then bucket HEAD 200, is `absent`,
+    with both replies shaped as observed: the object HEAD 404 carries
+    `content-type: application/xml` and a `content-length` but no body, and
+    the bucket HEAD 200 carries `transfer-encoding: chunked` and no
+    `content-length` (written as a raw reply);
+  - delete 204 with `content-length: 0` is `committed` as today; delete
+    404 `NoSuchKey` is `committed`; delete 404 `NoSuchBucket` is
+    `refused{no_such_bucket}`; the 404 bodies carry a `<Details>` element
+    with a marker text (GCS names the bucket and key there), and no result
+    or delivery map carries that marker;
   - `to_delivery_result/2` maps each of these rows as its row in the
     existing table.
 - `reconcile_put/4` under `:gcs` against the stub: `:match` when the
@@ -243,12 +285,14 @@ other Piece.
   - make the `:gcs` put compare `x-amz-checksum-sha256` as `:s3` does; the
     committed stub case then fails;
   - remove the `:gcs` stream refusal; the stream case then fails.
-- Monitored, outside CI. The `:gcs` put as a whole (a correct
-  `Content-MD5` and `x-amz-meta-elzoo-sha256` under SigV4, answered 200 with
-  the sent MD5 in the `md5=` item of `x-goog-hash`) was not observed against
-  GCS: observation 1 sent no `Content-MD5` and observation 2 a wrong one.
-  Until someone with a bucket runs it, that path rests on GCS's documented
-  behaviour and the stub rows. Add `examples/gcs_monitor.exs`. Its
+- Monitored, outside CI. The provider's answer to the `:gcs` put request
+  (a correct `Content-MD5` and `x-amz-meta-elzoo-sha256` under SigV4,
+  answered 200 with the sent MD5 in the `md5=` item of `x-goog-hash`) was
+  observed with raw requests (observation 7). The Piece itself has not run
+  against GCS with `dialect: :gcs`: until someone with a bucket runs the
+  check below, the Piece's own requests rest on observation 7 and the stub
+  rows. Add `examples/gcs_monitor.exs`, the check of the Piece itself
+  against a real bucket. Its
   credential Need reads `ELZOO_GCS_ACCESS_KEY_ID` and
   `ELZOO_GCS_SECRET_ACCESS_KEY`, and it reads `ELZOO_GCS_ENDPOINT` and
   `ELZOO_GCS_BUCKET`, as `examples/object_store.exs` reads its variables
@@ -266,9 +310,9 @@ other Piece.
   does not run it. A worker with a bucket runs it and records each printed
   line in the pull request body, by command and outcome only (no bucket,
   project, key ID or person). A worker without a bucket writes that in
-  `Assumptions:` (the `:gcs` put path rests on GCS's documented behaviour
-  and the stub rows; the example was not run), and the README limit above
-  stays.
+  `Assumptions:` (the Piece's own `:gcs` requests were not run against
+  GCS; they rest on observation 7, made with raw requests, and the stub
+  rows; the example was not run), and the README limit above stays.
 - Run `mix test pieces/integration/object-store/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
   command and its exit code.
