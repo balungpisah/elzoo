@@ -90,8 +90,10 @@ failure bound.
 4. Every existing test of the Piece passes:
    `mix test pieces/delivery/provider-stream/test` exits 0.
 5. Negative control, a temporary edit that is reverted: restore the sink
-   worker's `spawn_link` and receive. Group 2's non-trapping caller dies
-   `:killed`, and the trapping one gets `:sink_timeout`. Record both.
+   worker's `spawn_link` and receive. Group 2 fails: each caller, trapping
+   or not, gets `{:incomplete, :sink_timeout}` only after `ack_timeout_ms`,
+   instead of `{:incomplete, :sink_failed}` at once, and stays alive (the
+   loop traps exits and is never linked to the caller). Record it.
 6. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0 (local: credentials, an external effect), a green exact-head
    `check-piece`, and the full review.

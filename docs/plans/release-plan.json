@@ -13552,7 +13552,7 @@
       ],
       "issue": 1134,
       "url": "https://github.com/balungpisah/elzoo/issues/1134",
-      "issue_body_sha256": "d7a9a6940f358b70f5dce0e07898875bb06b73937b2417454fa4de89775420b2"
+      "issue_body_sha256": "04d1cfeaed77b2a5c1d5df88a520b366714b532c267588b7deb776d4d32b1167"
     },
     {
       "id": "ELZ-456",
@@ -13666,7 +13666,7 @@
       ],
       "issue": 1138,
       "url": "https://github.com/balungpisah/elzoo/issues/1138",
-      "issue_body_sha256": "f75a73918c1450b8f362667973f4f9939d8d8de5239df3806c512ca0483945ba"
+      "issue_body_sha256": "37749310412b5e41a6a95fe73bf7d31cf73425f91656730268373a94e743a1b1"
     },
     {
       "id": "ELZ-460",
@@ -14189,7 +14189,8 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-536"
+        "ELZ-536",
+        "ELZ-507"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14200,7 +14201,7 @@
       "contributions": [
         {
           "id": "integration/ai-embedding",
-          "role": "total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking)."
+          "role": "total_timeout_ms bounds each provider call through runtime/bounded-call (no guard of its own); call_supervisor takes effect; conformance deadline scenario (#1114 part, breaking)."
         }
       ],
       "acceptance": "Stall and drip end unknown{timeout} within bound with the call process dead; under-bound completes; failures stay adapter_error; configuration edges; dependents and repeated knowledge-ingest cases pass; negative control, Piece gate, full independent review.",
@@ -14209,7 +14210,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "dcfbc59dddf3df7ca2b3a9e59cf1a1f111d5bc95a631e5b0c6fc103042965b4f"
+      "issue_body_sha256": "2845ea20c91aaec01face5433e940875be6657d8157ed125075efdf3b5955cfa"
     },
     {
       "id": "ELZ-479",
@@ -15029,7 +15030,7 @@
       ],
       "issue": 1231,
       "url": "https://github.com/balungpisah/elzoo/issues/1231",
-      "issue_body_sha256": "622de964ad256430be54718de8695a58a512f7ae168bdbcc3ec7cbde47c60204"
+      "issue_body_sha256": "3e51db307dee040513ae5243081d5631feda3076bfa1e9f2e1fb0cfc2c9e7675"
     },
     {
       "id": "ELZ-508",
@@ -15145,7 +15146,7 @@
       ],
       "issue": 1235,
       "url": "https://github.com/balungpisah/elzoo/issues/1235",
-      "issue_body_sha256": "c78bab2884578c4786eca5aa860a84c452b6a4586850bac1f578c0f33089cb59"
+      "issue_body_sha256": "2eddc7e53f2bd9219a3d58593fd9f86a40d30f4ce5af8c20992f91aed63ac620"
     },
     {
       "id": "ELZ-512",
@@ -15174,7 +15175,7 @@
       ],
       "issue": 1236,
       "url": "https://github.com/balungpisah/elzoo/issues/1236",
-      "issue_body_sha256": "1619e50bedff4be7d5f9a4bddcf76b873594f4af08884c6d2acede76f3236094"
+      "issue_body_sha256": "e7d7df57b7b24780915e7dad8d3104293a31831318297aae6531b89af6a1cc78"
     },
     {
       "id": "ELZ-513",
@@ -15204,7 +15205,7 @@
       ],
       "issue": 1237,
       "url": "https://github.com/balungpisah/elzoo/issues/1237",
-      "issue_body_sha256": "12c6830cdd0cdc1ea1b56ebf8b9f9e646e44f6f5c4ace697a9bafdbec366ad94"
+      "issue_body_sha256": "78ee0f50bebd7eaefd9323b89457be2b41520d67d0de63ef8fdc3d0e195364cf"
     },
     {
       "id": "ELZ-514",
@@ -15216,18 +15217,13 @@
         "ELZ-478",
         "ELZ-507"
       ],
-      "status": "published 2026-12-02",
+      "status": "withdrawn 2026-12-03: folded into published ELZ-478 (owner decision: one shared guard; ELZ-478 bounds the provider call of integration/ai-embedding through runtime/bounded-call, ELZ-507, from the start, so no private guard is merged and nothing is left to replace); issue #1238 closed as not planned; no remaining output; not to be claimed",
+      "superseded_by": "ELZ-478",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
       "paths": [
         "tasks/ELZ-514-ai-embedding-adopt-bounded-call.md"
       ],
       "outputs": [],
-      "contributions": [
-        {
-          "id": "integration/ai-embedding",
-          "role": "The provider call runs through runtime/bounded-call, and the Piece's own guard goes."
-        }
-      ],
       "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
       "product_aims": [
         "P09"
@@ -16264,7 +16260,7 @@
       ],
       "issue": 1334,
       "url": "https://github.com/balungpisah/elzoo/issues/1334",
-      "issue_body_sha256": "1b622447ddd2a5abdfcea5385960868fd8b7575bca861e78d644880a7132d70d"
+      "issue_body_sha256": "e3a9a2283611e362dede1b1052a20f5b73b75c29619b1036520ac5baa8ff34bd"
     },
     {
       "id": "ELZ-551",
@@ -17705,11 +17701,11 @@
     {
       "id": "core/payload-schema",
       "job": "ELZ-115",
-      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key or JSV cast key (x-jsv-cast, jsv-cast) anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path.",
+      "note": "Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key or JSV cast key (x-jsv-cast, jsv-cast) anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, a $ref whose target is the root member named \"\" (whose only pointer, #/, JSV reads as the root), a $id inside examples data (JSV does not register it but derives a pointer's namespace from it), a draft-07 additionalItems with a $id beside a list-valued items (JSV then validates no element), a member named $id or $ref of a name map (properties, patternProperties, $defs, definitions, dependentSchemas, dependencies in either dialect, dependentRequired) whatever its value (a reserved-name policy: a string $id member was read as an identity and dropped from the copy where JSV refuses or raises on it), a draft-07 subschema with a list-valued prefixItems beside items (JSV falls back to the 2020-12 prefixItems and drops the draft-07 array check), a $ref whose target lies inside const, enum, default or examples data, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path.",
       "baseline_status": "not in baseline (new row, RC-44)",
       "disposition": "ready-contract",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "manifest_sha256": "9adc11ee067cd9efadc06c57765a7223b503b8944739499b9837244ad781e159",
+      "manifest_sha256": "f3b24968025b722f73ba785218db7cf7514752b9a0a227f208824dff5cfd2ae8",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
