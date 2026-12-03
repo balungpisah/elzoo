@@ -1191,7 +1191,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         |> put_if(String.starts_with?(ref, "#/examples/"), :examples_ref)
         |> put_if(String.starts_with?(ref, "#//"), :empty_member_ref)
         |> put_if(
-          draft07 and is_map_key(map, "prefixItems") and is_map_key(map, "items"),
+          draft07 and is_list(map["prefixItems"]) and is_map_key(map, "items"),
           :d7_prefix_beside_items
         )
         |> put_if(
@@ -1289,15 +1289,21 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         else: root
 
     # A schema under `examples`, with or without a $id, and a $ref into it
-    # (ELZ-539), sometimes.
+    # (ELZ-539), sometimes. Such a $ref is always refused, so only a third of
+    # the draws apply it (chosen by a hash, so the random stream, and with it
+    # every other generated schema, stays as it was).
     root =
       if :rand.uniform(10) == 1 do
         example = maybe_id(gen_schema(1))
         ref = %{"$ref" => "#/examples/0"}
 
-        root
-        |> Map.put("examples", [example])
-        |> Map.update("allOf", [ref], &[ref | &1])
+        if rem(:erlang.phash2(root), 3) == 0 do
+          root
+          |> Map.put("examples", [example])
+          |> Map.update("allOf", [ref], &[ref | &1])
+        else
+          root
+        end
       else
         root
       end
@@ -1991,7 +1997,11 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       assert Untrusted.explain(schema) == :refs
     end
 
-    agrees(%{"examples" => [%{"type" => "integer"}], "$ref" => "#/examples/0"}, [1, "s"])
+    # Without the $id, JSV builds the pointer into examples data, but no
+    # pointer may target annotation or literal data: refused, class :refs.
+    no_id = %{"examples" => [%{"type" => "integer"}], "$ref" => "#/examples/0"}
+    assert {:ok, _} = JSV.build(no_id, @jsv_opts)
+    assert Untrusted.explain(no_id) == :refs
 
     # A property named `examples` is a schema: its relative $id under an
     # absolute root $id is an ordinary resource.
@@ -2116,6 +2126,18 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       [1]
     ])
 
+    # A prefixItems that is not a list registers no validator in JSV: draft-07
+    # reads items alone, and so does the copy.
+    agrees(
+      %{
+        "$schema" => d7,
+        "type" => "array",
+        "items" => %{"type" => "integer"},
+        "prefixItems" => %{"note" => "metadata"}
+      },
+      [["wrong"], [1]]
+    )
+
     agrees(
       %{
         "type" => "array",
@@ -2153,5 +2175,54 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
              Enum.sort([["const", "properties"], [0, "allOf", "enum", "properties"]])
 
     assert_refs_read_back(checked, 0, schema)
+  end
+
+  test "no pointer may target const, enum, default or examples data" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+
+    # Data that one of this task's guards refuses where it is a schema, placed
+    # in literal data and reached by a pointer: JSV builds the target as a
+    # schema, so the pointer is refused whatever the data holds.
+    contents = [
+      {d7, %{"type" => "array", "items" => %{"type" => "integer"}, "prefixItems" => [true]}},
+      {nil, %{"properties" => %{"$id" => "https://example.invalid/inner"}}},
+      {d7, %{"items" => [true], "additionalItems" => %{"$id" => "https://example.invalid/x"}}},
+      {nil, %{"type" => "integer"}}
+    ]
+
+    for {dialect, data} <- contents,
+        {keyword, value, pointer} <- [
+          {"default", data, "#/default"},
+          {"examples", [data], "#/examples/0"},
+          {"const", data, "#/const"},
+          {"enum", [data], "#/enum/0"}
+        ] do
+      schema = %{keyword => value, "$ref" => pointer}
+      schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+    end
+
+    # What the first case would admit: JSV builds it and passes ["wrong"].
+    reached = %{
+      "$schema" => d7,
+      "default" => %{"type" => "array", "items" => %{"type" => "integer"}, "prefixItems" => [true]},
+      "$ref" => "#/default"
+    }
+
+    assert {:ok, root} = JSV.build(reached, @jsv_opts)
+    assert jsv_valid?(root, ["wrong"])
+
+    # A property named default is a schema, and a pointer to it is fine.
+    agrees(
+      %{
+        "type" => "object",
+        "properties" => %{
+          "default" => %{"type" => "integer"},
+          "x" => %{"$ref" => "#/properties/default"}
+        }
+      },
+      [%{"x" => 1}, %{"x" => "s"}]
+    )
   end
 end

@@ -358,18 +358,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp draft07?(schema), do: Map.get(schema, "$schema", "") =~ "draft-07"
 
   # Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
-  # vocabulary fall back to the 2020-12 one: `prefixItems` beside `items`
-  # replaces the draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
-  # `finalize_items/1`), which then validates no element. So a draft-07
-  # subschema with both is refused; `prefixItems` alone is ignored, as
-  # draft-07 reads it. Literal data (`const`, `enum`, `default`, `examples`)
-  # is not a schema and is not walked.
+  # vocabulary fall back to the 2020-12 one: a list-valued `prefixItems`
+  # beside `items` replaces the draft-07 array check
+  # (`JSV.Vocabulary.V202012.Applicator` `finalize_items/1`), which then
+  # validates no element. So a draft-07 subschema with both is refused; a
+  # `prefixItems` alone, or one that is not a list (JSV registers no validator
+  # for it), is ignored, as draft-07 reads it. Literal data (`const`, `enum`,
+  # `default`, `examples`) is not walked, and no pointer may target it.
   defp draft07_keywords(schema) do
     if draft07?(schema) and prefix_beside_items?(schema, false), do: :error, else: :ok
   end
 
   defp prefix_beside_items?(%{} = map, names) do
-    (not names and is_map_key(map, "prefixItems") and is_map_key(map, "items")) or
+    (not names and is_list(map["prefixItems"]) and is_map_key(map, "items")) or
       Enum.any?(map, fn
         {key, _} when key in ["const", "enum", "default", "examples"] and not names -> false
         {key, value} -> prefix_beside_items?(value, not names and key in @name_maps)
@@ -455,9 +456,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           end
 
         {"$ref", "#" <> fragment}, {:ok, acc} ->
-          case pointer(fragment) do
-            {:ok, target} -> {:cont, {:ok, [{path, ref_base, target} | acc]}}
-            :error -> {:halt, :error}
+          with {:ok, target} <- pointer(fragment),
+               false <- into_literal?(Enum.reverse(ref_base) ++ target) do
+            {:cont, {:ok, [{path, ref_base, target} | acc]}}
+          else
+            _ -> {:halt, :error}
           end
 
         {"$ref", _}, _ ->
@@ -586,6 +589,25 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     end
   rescue
     _ -> :error
+  end
+
+  # True when the (forward) path passes through the value of a `const`,
+  # `enum`, `default` or `examples` keyword (not a property of that name): a
+  # pointer into annotation or literal data. JSV builds such a target as a
+  # schema, but the scan's other rules do not walk that data as one, so the
+  # pointer is refused.
+  defp into_literal?(path) do
+    path
+    |> Enum.reduce_while(false, fn
+      segment, names when is_binary(segment) ->
+        if not names and segment in ["const", "enum", "default", "examples"],
+          do: {:halt, :literal},
+          else: {:cont, not names and segment in @name_maps}
+
+      _index, _names ->
+        {:cont, false}
+    end)
+    |> Kernel.==(:literal)
   end
 
   defp has_id?(%{} = map), do: is_map_key(map, "$id") or Enum.any?(Map.values(map), &has_id?/1)

@@ -93,12 +93,22 @@ reachable through them. `checked` is opaque and caller-owned, as for
   validator, so it is not guessed. A `$schema` key anywhere below the root is
   refused too, including a property or definition named `$schema`: JSV would
   switch the dialect of that subschema;
-- in draft-07, a subschema with both `prefixItems` and `items` (map or list
-  form). Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
-  vocabulary fall back to the 2020-12 one, whose `prefixItems` replaces the
-  draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
+- in draft-07, a subschema with a list-valued `prefixItems` beside `items`
+  (map or list form). Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its
+  draft-07 vocabulary fall back to the 2020-12 one, whose `prefixItems`
+  replaces the draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
   `finalize_items/1`), so `["wrong"]` passes `items` of type integer.
-  `prefixItems` alone is ignored, as draft-07 reads it, and is accepted;
+  `prefixItems` alone, or one that is not a list (JSV registers no validator
+  for it), is ignored, as draft-07 reads it, and is accepted. The same
+  fallback makes JSV apply the 2020-12 `dependentSchemas` and
+  `dependentRequired` under draft-07, which is stricter than draft-07 (which
+  ignores them), and leaves `minContains`, `maxContains` and `unevaluated*`
+  unenforced there; the checker does not refuse these, and validates them as
+  JSV does;
+- a `$ref` whose target lies inside the value of a `const`, `enum`,
+  `default` or `examples` keyword (not a property of that name): JSV builds
+  such a target as a schema, while the other rules do not walk that data as
+  one;
 - anywhere in the document (literal data and property or definition names
   included), an `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` or
   `$recursiveAnchor` key; an `x-jsv-cast` or `jsv-cast` key (JSV's Elixir cast
@@ -270,7 +280,8 @@ data, or too deep), `:size`, `:dialect` (also a draft-07 `prefixItems` beside
 dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested
 `$schema`; keys inside `const` or `enum` data; a `$id` inside `examples`
 data; a `$id` value that is not a string without `#`; a `$ref` that is not a
-local, unambiguous JSON Pointer), `:ids` (an `$id` that JSV would not
+local, unambiguous JSON Pointer, or that targets `const`, `enum`, `default` or
+`examples` data), `:ids` (an `$id` that JSV would not
 register as written, a relative `$id` without a base, a conflicting
 duplicate, a draft-07 `additionalItems` with a `$id` beside a list-valued
 `items`), `:targets` (an unresolved pointer, a name-map target or the root
@@ -403,8 +414,9 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   "", a draft-07 additionalItems that has a $id beside a list-valued items, a
   $id inside examples data, a member named $id or $ref of a name map
   (properties, patternProperties, $defs, definitions, dependentSchemas,
-  dependencies, dependentRequired) whatever its value, and a draft-07
-  subschema with prefixItems beside items. Before, the first two were
+  dependencies, dependentRequired) whatever its value, a draft-07 subschema
+  with a list-valued prefixItems beside items, and a $ref into const, enum,
+  default or examples data. Before, the first two were
   accepted and validated differently from JSV 0.28.1, and the third was
   accepted although JSV refuses it. The fourth is a reserved-name policy: a
   string $id member was read as the map's identity and dropped from the copy,
@@ -413,6 +425,10 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   string $ref member was rewritten or refused by JSV's own build; a
   schema-valued member of either name was already refused. The fifth was
   accepted with JSV's fallback to the 2020-12 prefixItems, which drops the
-  draft-07 array check. How to move: drop the $id from those places, rename a
+  draft-07 array check. The sixth let JSV build, as a schema, data that no
+  other rule walked as one. How to move: drop the $id from those places, rename a
   root key "", rename a property or definition named $id or $ref, and under
-  draft-07 drop prefixItems (draft-07 ignores it) or declare 2020-12.
+  draft-07 drop prefixItems (draft-07 ignores it) or declare 2020-12 and
+  convert the array keywords (a list-valued items becomes prefixItems, and
+  additionalItems becomes items); point no $ref into const, enum, default or
+  examples data.
