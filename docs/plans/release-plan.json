@@ -17725,11 +17725,11 @@
     {
       "id": "runtime/dynamic-units",
       "job": "ELZ-122",
-      "note": "Bounded local durable-Unit identity admission, serialized route processing barriers and idle sleep/wake over caller-owned OTP Registry and DynamicSupervisor, preserving the Unit's transient restart and shutdown policy.",
+      "note": "Bounded local durable-Unit identity admission, per-route processing barriers that run outside the directory (a start answers after the new Unit's first answer) and idle sleep/wake over caller-owned OTP Registry and DynamicSupervisor, preserving the Unit's transient restart and shutdown policy.",
       "baseline_status": "not in baseline (new row, RC-46)",
       "disposition": "ready-contract",
       "manifest": "pieces/runtime/dynamic-units/piece.json",
-      "manifest_sha256": "155b05583e7a34ef3a5c49f46b708f1d6078113adf8ee647ad9a59e684f6ffd6",
+      "manifest_sha256": "fb61b7d2d503e89472bb1a610ea0fb11e066ba412e50801b4ee8fafaabfa3b4e",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
