@@ -12,10 +12,10 @@ their measurements describe that earlier shape, not the current one. With ELZ-15
 
 | Job | Part / work | Success marker |
 | --- | --- | --- |
-| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike` and `ash` | Existing plan markers and spike plan line |
+| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, and (ELZ-542) `aggregate_shards` and `aggregate_count` | Existing plan markers, spike plan line and `ELZOO AGGREGATE PLAN: shards=<K>` |
 | `check-root` | `root-a`: root tests outside the fixed root-b files, plus the Ash spike exactly once | `ELZOO ROOT A SUITE PASSED` |
 | `check-root-b` | `root-b`: the fixed files below | `ELZOO ROOT B SUITE PASSED` |
-| `check-aggregate` | `aggregate`: the one all-ready-ID copied consumer | `ELZOO AGGREGATE CONSUMER PASSED` |
+| `check-aggregate (I/K)` | `aggregate --shard I/K` (ELZ-542): a matrix of K jobs, one per aggregate shard; shard 1 also runs the whole-catalogue test | `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>` |
 | `check-consumers-db` | `consumers-db`: the five PostgreSQL per-ID consumers | `ELZOO CONSUMERS DB PASSED` |
 | `check-consumers` | `consumers`: the 23 database-free per-ID consumers | `ELZOO CONSUMERS PASSED` |
 | `check-piece` | Unchanged small gate, only for a Piece-only pull request | Existing Piece marker, never the full marker |
@@ -42,7 +42,8 @@ requires all five and Piece skipped and spike successful. Docs-only or a qualifi
 all five, Piece and spike skipped. Only `check-hosted` emits the full marker, after checking every required result.
 
 The queue accepts complete legacy six/eight-job units and the nine-job unit, with matching per-shape steps and markers;
-mixed units are refused. The push-skip validator accepts the same full and docs-only evidence as before with
+mixed units are refused. Since ELZ-542 the aggregate part of the split unit is the matrix of shard jobs described in
+"Aggregate shards" below. The push-skip validator accepts the same full and docs-only evidence as before with
 a skipped `check-spike` treated as neutral. An executed `check-spike` is never push-skip evidence:
 every spike merge gets a full check on main.
 Exact tree/head/current-base/latest-attempt, hosted identity, green-parent/docs qualification, full-main, merge-window and
@@ -52,6 +53,74 @@ Before adoption, the task's PR records at least three complete attempts on each 
 bundle blobs and workload across arms. It records failures, actual cold/warm cache state, setup/stage/test durations,
 queue/wall/critical-path and summed runner time, medians and ranges. No cache hit is called a cold measurement, and no
 historical timing or planning target is a promised saving.
+
+## Aggregate shards (ELZ-542)
+
+Until ELZ-542 one ExUnit test copied every ready Piece into one consumer and ran every Piece's own tests there, under
+one limit of 2,700 s. Its time is the sum of every Piece's test time, so the limit was a cliff that each new Piece or
+test moved closer (#1303: up to 2,656 s green on a slow runner; push run 47034706511 timed out). The aggregate part now
+runs as shards of the ready Pieces, one matrix job per shard.
+
+**The rule (one rule, two readers).** The constants are `test/support/aggregate_shards.json`: `shard_size` and `heavy`.
+From the ready IDs sorted by ID, each `heavy` ID gets a shard of its own, in list order; the other ready IDs are dealt
+round-robin over `n = ceil(count / shard_size)` shards (the ID at sorted index `i` goes to shard `i rem n`); every shard
+is sorted. `K = length(heavy) + n`. A `heavy` ID that is not ready, a duplicate `heavy` entry and a `shard_size` that is
+not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (the tests and `mix check`) and
+`scripts/aggregate-shards.py` (the plan job, the queue, the skip decision) apply the rule; a root test in
+`test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
+`K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
+`["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+
+**A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
+limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
+own IDs (`only_tests_of:` a list), each inner test with the inner limit of 300 s; the inner run adds `--slowest-modules
+20` and prints its summary on success too. `mix check --part aggregate --shard I/K` runs shard `I`; it refuses, before
+any stage, a missing `--shard`, an `I` outside `1..K`, and a `K` that differs from the partition
+(`aggregate shard count mismatch: plan K=<k>, registry K=<k'>`). Its marker is
+`ELZOO AGGREGATE SHARD PASSED I/K ids=<sha256 of the shard's sorted IDs joined by newlines>`. The full check (`mix
+check`) and affected mode with the aggregate selected run every shard and the whole-catalogue test in sequence; the
+small gate runs none of them; root-a and root-b exclude the tags `aggregate_shard` and `aggregate_whole`.
+
+A Piece test that calls a module outside its own closure, which the single aggregate hid because the module was present,
+can fail in its shard. That is a defect of that Piece (as ELZ-460 to ELZ-462 were): it is reported as its own task, and
+the Piece is not moved to another shard to hide it.
+
+**The budget warning.** A shard whose `total` time is over 50 % of its limit (900 s) prints
+`ELZOO AGGREGATE SHARD OVER BUDGET I/K: <s> s > 900 s`, its IDs, its slowest modules and the two cures: raise
+`shard_size` or add the ID to `heavy`. It does not fail the test, because the runner classes differ by up to 1.45×; the
+test's limit, 1,800,000 ms, is the only hard bound and is never raised to pass. The warning surfaces in two places: the
+same line as a workflow command, `::warning title=Aggregate shard over budget::<line>` (an annotation on the run page and
+in the pull request's checks), and a line appended to `$GITHUB_STEP_SUMMARY` (the run summary). `scripts/merge-queue.py`
+copies every such line of the evidence run into its own output before its merge line and never refuses on one; the
+skip decision ignores it. The coordinator's rule for a warning is in the [coordinator guide](13-coordinator.md).
+
+**The whole-catalogue test** (`@tag :aggregate_whole`, limit 600,000 ms, run in shard 1's job) plans and writes every
+ready ID into one consumer, compiles it with `mix compile --warnings-as-errors` in the isolated VM with only the injected
+upstream code paths, and runs the install-configuration check and the runtime VM (the consumer application starts,
+without the compiler and without Elzoo). It runs no inner test file. It keeps what only one consumer of every ready Piece
+shows: the copies compile together outside Elzoo, the merged install configuration applies, and every Piece's
+applications start together. Duplicate module names are refused by the root compile, and target or setting conflicts by
+the plan-only test "every ready Piece plans into one destination". Until the root-a sharding task (ELZ-543), the root
+parts run all Piece tests in one VM, under the root configuration.
+
+**The workflow.** The plan job runs `python3 scripts/aggregate-shards.py github` for every event: it writes the outputs
+`aggregate_shards` (`[1, ..., K]`) and `aggregate_count`, prints one line per shard and `ELZOO AGGREGATE PLAN:
+shards=<K>`, and fails on a refused constant. `check-aggregate` is a matrix job over `aggregate_shards` with
+`fail-fast: false`, the name `check-aggregate (I/K)` and a 60-minute limit; it runs `mix check --part aggregate --shard
+I/K`. `check-hosted` keeps its name, its `needs` and its steps: the matrix's combined result is `success` only when every
+shard passed. Branch protection is unchanged. The workflow guard pins the matrix lines, the plan step and outputs and the
+partition test step.
+
+**The evidence readers.** The queue and the skip decision accept a split unit whose aggregate jobs are exactly
+`check-aggregate (I/K)` for `I` in `1..K`, once each, or, when the work jobs are skipped, the one unexpanded matrix job,
+skipped (GitHub lists it under the unexpanded name `check-aggregate (${{ matrix.shard }}/${{
+needs.check-plan.outputs.aggregate_count }})`). They compute `K` and every shard's digest themselves, with their own copy
+of the partition (the queue: `scripts/aggregate-shards.py` next to it, from `main`; the skip decision: `git show
+origin/main:scripts/aggregate-shards.py`) over the head's catalogue and constants. A run is no evidence unless its plan
+line gives that `K` and each shard job prints exactly one marker, its own, with that digest. So a pull request that
+changes the partition rule is checked against `main`'s rule: the queue refuses it until `main` carries the new rule.
+
+**Measured** (the hosted run of ELZ-542's pull request; see the pull request body for each shard): MEASURED.
 
 ## Spike-only pull requests (ELZ-158)
 

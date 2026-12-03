@@ -27,6 +27,8 @@ HOSTED_PLAN_HEADER = """    permissions:
       piece: ${{ steps.plan.outputs.piece }}
       spike: ${{ steps.plan.outputs.spike }}
       ash: ${{ steps.spike.outputs.ash }}
+      aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}
+      aggregate_count: ${{ steps.shards.outputs.aggregate_count }}
     steps:""".split("\n")
 HOSTED_AGG_HEADER = """    permissions:
       contents: read
@@ -58,6 +60,17 @@ HOSTED_BACKEND_HEADER = """    permissions:
           --health-timeout 5s
           --health-retries 20
     steps:""".split("\n")
+# ELZ-542: the aggregate part runs as a matrix of shards, one job per shard of scripts/aggregate-shards.py (plan
+# outputs `aggregate_shards` and `aggregate_count`). `fail-fast: false` lets every shard report; the job name carries
+# the shard and the count, which the queue and the skip decision read. Its other header lines are a work job's, with
+# a 60-minute limit (a shard test's own limit is 30 minutes).
+AGGREGATE_MATRIX_LINES = """    name: check-aggregate (${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.check-plan.outputs.aggregate_shards) }}""".split("\n")
+HOSTED_AGGREGATE_HEADER = (AGGREGATE_MATRIX_LINES + HOSTED_BACKEND_HEADER[:2] + ["    timeout-minutes: 60"]
+                           + HOSTED_BACKEND_HEADER[3:])
 HOSTED_GLEAM_HEADER = """    timeout-minutes: 30
     defaults:
       run:
@@ -161,7 +174,7 @@ expected = {
         ("check-plan", [HOSTED_BACKEND_GATE], HOSTED_LABEL, HOSTED_PLAN_HEADER, "plan"),
         ("check-root", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
         ("check-root-b", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
-        ("check-aggregate", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
+        ("check-aggregate", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_AGGREGATE_HEADER, "work"),
         ("check-consumers-db", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
         ("check-consumers", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
         ("check-piece", [PIECE_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
@@ -228,6 +241,9 @@ MIX_CHECK_STEPS = {
 PIECE_STEP = """      - name: Run the small gate
         run: sh scripts/run-ci-check.sh --piece HEAD^1"""
 MIX_CHECK_STEPS["check-piece"] = PIECE_STEP
+# ELZ-542: one shard of the aggregate part per matrix job.
+MIX_CHECK_STEPS["check-aggregate"] = """      - name: Run mix check
+        run: sh scripts/run-ci-check.sh --part aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}"""
 ROADMAP_STEP = """      - name: Check the roadmap views
         if: ${{ steps.skip.outputs.skip != 'true' && steps.class.outputs.docs_only != 'true' }}
         run: python3 scripts/check-roadmap.py"""
@@ -285,7 +301,7 @@ PLAN_STEP = '''      - name: Plan the work jobs
 # the full-check marker.
 FULL_MARKER = "ELZOO CHECK PASSED"
 # The marker lines that `mix check --part` and `mix check --piece` print (Elzoo.CheckSelection.success_marker/1).
-PART_MARKERS = ("ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED", "ELZOO AGGREGATE CONSUMER PASSED",
+PART_MARKERS = ("ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED", "ELZOO AGGREGATE SHARD PASSED",
                 "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED", "ELZOO PIECE CHECK PASSED",
                 "ELZOO ROOT SUITE PASSED")
 AGG_STEP = """      - name: Require every job
@@ -352,8 +368,13 @@ REPORT_STEP_IF = ("      - name: Report container resource observations", "     
 SPIKE_CLASS_STEP = """      - name: Classify a spike change
         id: spike
         run: python3 scripts/ci-change-class.py github-spike"""
+# ELZ-542: the plan job computes the aggregate shards (its outputs feed the matrix) and runs the partition's tests.
+AGGREGATE_PLAN_STEP = """      - name: Plan the aggregate shards
+        id: shards
+        run: python3 scripts/aggregate-shards.py github"""
+AGGREGATE_TEST_STEP = "      - run: python3 scripts/test-aggregate-shards.py"
 PLAN_PINNED = [CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
-               PLAN_STEP]
+               AGGREGATE_TEST_STEP, AGGREGATE_PLAN_STEP + "\n" + PLAN_STEP]
 PLAN_STEP_IFS = [
     ("      - name: Check the roadmap views", SKIP_IF),
     ("      - name: Docs-only check", DOCS_IF),
