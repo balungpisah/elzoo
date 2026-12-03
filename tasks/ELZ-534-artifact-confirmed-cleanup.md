@@ -155,12 +155,13 @@ one differs, stop and ask.
        and still inside its window, a `:deleted` or `:absent` outcome
        observed in this call. With rule 2.2 this differs from the base only
        when a confirmation append fails;
-     - a repeat call makes no object-store call and reads no chunk exactly when
-       no version is live or pending: the root's `live_count` and
-       `pending_cleanup` are 0 and the rows since the root (folded onto the
-       subtrees they touch) add no live or pending version, or there is no root
-       and the loaded view has none. It reads the root and those rows, as every
-       selective load does. Neither an earlier
+     - a repeat call makes no object-store call and reads no chunk other than
+       those that the rows since the root touch, exactly when no version is
+       live or pending: the root's `live_count` and `pending_cleanup` are 0 and
+       the rows since the root (folded onto the subtrees they touch) add no
+       live or pending version, or there is no root and the loaded view has
+       none. It reads the root and those rows, as every selective load does.
+       Neither an earlier
        `complete: true` nor elapsed time gives that on its own. A committed
        version deleted inside its window stays pending after
        `complete: true`. So the first call past its window still deletes its
