@@ -1116,4 +1116,168 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert calls() == 3
     flush_all()
   end
+
+  ## Issue #1340 and the second review of pull request 1184
+
+  @short [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+
+  # Claims to be a Task.Supervisor, starts the real guard as a Task.Supervisor
+  # would, reports it, then answers with `reply.(guard)` (or never, for
+  # `:hold`).
+  defp stand_in(test, reply) do
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :stand_in_ready)
+
+        receive do
+          {:"$gen_call", from, {:start_task, args, _, _}} ->
+            {:ok, guard} = apply(Task.Supervised, :start_link, args)
+            send(test, {:real_guard, guard})
+
+            case reply.(guard) do
+              :hold -> :ok
+              answer -> GenServer.reply(from, answer)
+            end
+
+            Process.sleep(:infinity)
+        end
+      end)
+
+    assert_receive :stand_in_ready, 5_000
+    pid
+  end
+
+  defp bounded_send(r, ms) do
+    task = Task.async(fn -> Adapter.send_effect(r) end)
+    Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) || :no_return
+  end
+
+  test "D26 a start reply naming an unrelated live process: the send ends within the bound as adapter_error, call/2 never runs (#1340 case 1)",
+       _ctx do
+    test = self()
+    other = spawn(fn -> Process.sleep(:infinity) end)
+    sup = stand_in(test, fn _guard -> {:ok, other} end)
+    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+    assert {:ok, {:error, :adapter_error, :ai_embedding}} = bounded_send(req(c, "d26"), 2_000)
+    assert_receive {:real_guard, guard}, 5_000
+    assert Process.alive?(other)
+    # The real guard never got its go: it ends after its wait, without a call.
+    assert_receive_down(guard, 6_000, :normal)
+    assert calls() == 0
+    flush_all()
+  end
+
+  defp assert_receive_down(pid, ms, reason) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, ^reason}, ms
+  end
+
+  test "D27 a provider call that unlinks itself from the guard and returns: the send completes, with and without the option (#1340 case 2)",
+       _ctx do
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    unlinking = fn req ->
+      {:links, links} = Process.info(self(), :links)
+      Enum.each(links, &Process.unlink/1)
+      answer(req)
+    end
+
+    for {extra, i} <- Enum.with_index([[], [call_supervisor: sup]]) do
+      c = config(unlinking, @short ++ extra)
+      assert {:ok, result} = bounded_send(req(c, "d27-#{i}"), 2_000)
+      assert is_map(result), inspect({extra, result})
+    end
+
+    assert calls() == 2
+    flush_all()
+  end
+
+  test "D28 a result or crash report the guard holds when the bound runs out is taken, not an overrun (the production wiring of after_stop/1)",
+       _ctx do
+    test = self()
+
+    for {outcome, i} <- Enum.with_index([:answer, :raise]) do
+      c =
+        config(
+          fn req ->
+            {:links, [guard]} = Process.info(self(), :links)
+            send(test, {:entered, self(), guard})
+
+            receive do
+              :go -> if outcome == :raise, do: raise("late #{@secret}"), else: answer(req)
+            end
+          end,
+          receive_timeout_ms: 1_000,
+          total_timeout_ms: 1_000
+        )
+
+      {_sender, call, guard} = run_outside(c, "d28-#{i}")
+      :erlang.suspend_process(guard)
+      send(call, :go)
+      _ = down(call)
+      # The guard holds the result, the call's :DOWN and :EXIT; at the bound the
+      # send task adds the stop. Only then is the guard resumed.
+      await_queue(guard, 4)
+      :erlang.resume_process(guard)
+      assert_receive {:sent, result}, 5_000
+
+      case outcome do
+        :answer -> assert is_map(result), inspect(result)
+        :raise -> assert result == {:error, :adapter_error, :ai_embedding}
+      end
+    end
+
+    assert calls() == 2
+    flush_all()
+  end
+
+  defp await_queue(pid, n) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, len} when len >= n ->
+        :ok
+
+      _ ->
+        Process.sleep(10)
+        await_queue(pid, n)
+    end
+  end
+
+  defmodule ExitingVia do
+    def whereis_name(_), do: exit(:lookup)
+  end
+
+  test "D29 start edges: a lookup that exits falls back; a pending start whose send task dies never runs call/2; a start that is refused after the guard was spawned leaves that guard to end after 5,000 ms without a call",
+       _ctx do
+    test = self()
+
+    # A {:via, mod, n} lookup that exits takes the fallback.
+    c = held(test, call_supervisor: {:via, ExitingVia, :x})
+    {_sender, call, guard} = run_outside(c, "d29-via")
+    assert plain?(guard, call)
+    release(call)
+    assert calls() == 1
+
+    # The send task dies while its start is pending: the guard ends at once.
+    sup = stand_in(test, fn _guard -> :hold end)
+    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+    r = req(c, "d29-pending")
+    sender = spawn(fn -> Adapter.send_effect(r) end)
+    assert_receive {:real_guard, guard}, 5_000
+    guard_ref = Process.monitor(guard)
+    Process.exit(sender, :kill)
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 1_000
+    assert calls() == 0
+
+    # The start is refused after the guard was spawned: the fallback guard
+    # makes the only call; the first guard never gets its go and ends.
+    sup = stand_in(test, fn _guard -> {:error, :refused} end)
+    c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
+    assert {:ok, result} = bounded_send(req(c, "d29-refused"), 2_000)
+    assert is_map(result)
+    assert_receive {:real_guard, guard}, 5_000
+    assert_receive_down(guard, 6_000, :normal)
+    assert calls() == 1
+    flush_all()
+  end
 end

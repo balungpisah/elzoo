@@ -54,9 +54,14 @@ defmodule Elzoo.AiEmbedding do
   `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
   `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
   both atoms). With it, each call in flight takes one temporary child slot of
-  that supervisor, and a stop of that supervisor waits for the call to end; a
-  value that does not name a live `Task.Supervisor`, or a refused start, falls
-  back to the default. Any other value is `{:error, :configuration}`.
+  that supervisor, and an orderly stop of that supervisor (`Supervisor.stop/1`,
+  its parent's stop or death) waits for the call to end; a direct kill of it
+  does not. A local value (or the `:owner` head) that does not name a live
+  local `Task.Supervisor`, and a refused start, fall back to the default; a
+  remote pid or `{name, node}` is called unchecked. Starting the guard is a
+  call to that supervisor outside `total_timeout_ms` and can wait as long as
+  the supervisor does not answer. Any other value is
+  `{:error, :configuration}`. The README call path has the full mechanism.
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),

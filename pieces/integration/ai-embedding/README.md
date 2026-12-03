@@ -88,6 +88,19 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          the end of that wait ends the guard without starting the call
          process. So a start whose outcome is unknown never runs `call/2`,
          and the fallback guard makes the only call.
+       - Acknowledgement: the guard answers the go with `{ref, :started}`
+         before it starts the call process; only the real guard can, because
+         `ref` reaches only the function given to `start_child`. The send
+         task waits for it within `total_timeout_ms` (the deadline is armed
+         before the go, so the wait counts against the bound). If it does not
+         come (the `{:ok, pid}` named another process, or the guard is too
+         slow), the call is a crash (`adapter_error`), not the fallback: a
+         real guard that acknowledges late has already received the go and
+         starts the call, so a fallback guard could run `call/2` a second
+         time. The send task then sends `{ref, :stop}` to the returned pid, a
+         plain message that an unrelated process ignores (never an exit
+         signal). Every `ref` is an alias of the send task, removed when the
+         call ends, so a late acknowledgement or result leaves no message.
        - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
          parent's stop or by its parent's death returns, and gives its
          `:DOWN`, only after the call process has ended (for example
@@ -108,20 +121,23 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      - Either way the send task is never linked to the guard, and its
        trap-exit flag is never read or changed.
    - The guard traps exits, monitors the send task and starts the call process
-     with `spawn_link/1` (linked to the guard only). The call process has the
-     send task in `$callers`.
+     linked to the guard only and monitored by it from the start
+     (`spawn_opt/2` with `[:link, :monitor]`). The guard waits on the call
+     process's `:DOWN`, which `call/2` cannot remove, not on its `:EXIT`,
+     which an unlink would remove. The call process has the send task in
+     `$callers`.
    - `call/2` returns: the call process sends the result to the guard and
-     ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+     ends; the guard waits for its `:DOWN`, forwards the result and ends; the
      send task takes the result and waits for the guard's `:DOWN`.
    - A raise, throw or exit inside `call/2`: caught in the call process and
      reported as a crash.
    - The call process ends before it sent a result (a crashed process linked
-     to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+     to it, a kill): the guard sees its `:DOWN` and reports a crash.
    - The guard ends without reporting: the send task sees its `:DOWN` and
      takes a crash; the call process, linked to the guard, ends through that
      link unless it traps exits. A crash is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
-     its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
+     its `:DOWN`; the guard kills the call process and waits for its `:DOWN`.
      (The check after the `:DOWN` is `Elzoo.AiEmbedding.Adapter.after_stop/1`,
      `@doc false`, a function of its own only so that a test can load the
      mailbox and check each case.)
@@ -133,10 +149,10 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      kills the call process and ends.
    - The named supervisor stops (only for a guard started there): the
      guard, which traps exits, receives `{:EXIT, supervisor, reason}`, kills
-     the call process, waits for its `:EXIT` and ends with that reason. The
+     the call process, waits for its `:DOWN` and ends with that reason. The
      guard takes its supervisor's pid from the head of its own `$ancestors`
      and acts only on an `:EXIT` from that pid and on its call process's
-     `:EXIT`; a trappable exit signal from any other process, `:normal`
+     `:DOWN`; a trappable exit signal from any other process, `:normal`
      included, is ignored and does not end the call, and the default guard
      ignores them likewise. A `:kill` from any process kills the guard, which
      is a crash of its own call only. A guard started there is a temporary child: it is never

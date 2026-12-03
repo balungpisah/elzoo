@@ -136,9 +136,21 @@ defmodule Elzoo.AiEmbedding.Adapter do
   defp bounded_call(%Config{total_timeout_ms: total, call_supervisor: named}, fun) do
     caller = self()
     callers = [caller | Process.get(:"$callers", [])]
-    {guard, monitor, ref} = start_guard(named, callers, fun)
+    {guard, monitor, ref, mode} = start_guard(named, callers, fun)
     deadline = System.monotonic_time(:millisecond) + total
 
+    try do
+      if mode == :plain or acknowledged?(guard, monitor, ref, deadline),
+        do: await(guard, monitor, ref, deadline),
+        else: :crashed
+    after
+      # `ref` is an alias of the send task: nothing the guard sends after this
+      # point reaches the send task's mailbox.
+      :erlang.unalias(ref)
+    end
+  end
+
+  defp await(guard, monitor, ref, deadline) do
     receive do
       {^ref, result} ->
         await_down(monitor)
@@ -147,12 +159,35 @@ defmodule Elzoo.AiEmbedding.Adapter do
       {:DOWN, ^monitor, :process, _, _} ->
         :crashed
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
+      remaining(deadline) ->
         send(guard, {ref, :stop})
         await_down(monitor)
         after_stop(ref)
     end
   end
+
+  # A guard started under a supervisor answers the go with `{ref, :started}`,
+  # which only the real guard can send (`ref` is new for each attempt and
+  # reaches only the function given to `start_child`). The send task waits for
+  # it within the bound: a pid that is not the guard never answers, and the
+  # call is a crash, with no provider call run for it.
+  defp acknowledged?(guard, monitor, ref, deadline) do
+    receive do
+      {^ref, :started} ->
+        true
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        send(guard, {ref, :stop})
+        false
+    after
+      remaining(deadline) ->
+        send(guard, {ref, :stop})
+        Process.demonitor(monitor, [:flush])
+        false
+    end
+  end
+
+  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @doc false
   # After the stop and the guard's `:DOWN`: a result or a crash report that
@@ -169,39 +204,49 @@ defmodule Elzoo.AiEmbedding.Adapter do
   end
 
   # Starts the guard under the named Task.Supervisor when the target passes
-  # the check and `start_child` returns `{:ok, guard}`; then commits to it
-  # with `{ref, :go}`. Otherwise the guard is started with `spawn_monitor/1`,
-  # with a new ref, and no error of the first attempt reaches the send.
+  # the check and `start_child` returns `{:ok, pid}`; then commits to it with
+  # `{ref, :go}` (the guard acknowledges it, see `acknowledged?/4`). Otherwise
+  # the guard is started with `spawn_monitor/1`, with a new ref, and no error
+  # of the first attempt reaches the send. Each `ref` is an alias of the send
+  # task, so a message for an abandoned attempt is dropped.
   defp start_guard(named, callers, fun) do
     caller = self()
 
     with {:ok, target} <- target(named),
-         ref = make_ref(),
+         ref = :erlang.alias(),
          {:ok, guard} when is_pid(guard) and guard != caller <-
-           start_child(target, caller, ref, callers, fun) do
+           start_child(target, caller, ref, callers, fun) || unalias(ref) do
       monitor = Process.monitor(guard)
       send(guard, {ref, :go})
-      {guard, monitor, ref}
+      {guard, monitor, ref, :supervised}
     else
       _ -> plain_guard(caller, callers, fun)
     end
   end
 
+  defp unalias(ref) do
+    :erlang.unalias(ref)
+    :error
+  end
+
   defp plain_guard(caller, callers, fun) do
-    ref = make_ref()
+    ref = :erlang.alias()
     {guard, monitor} = spawn_monitor(fn -> guard(caller, ref, callers, fun, :plain) end)
-    {guard, monitor, ref}
+    {guard, monitor, ref, :plain}
   end
 
   defp start_child(target, caller, ref, callers, fun) do
-    Task.Supervisor.start_child(
-      target,
-      fn -> guard(caller, ref, callers, fun, :supervised) end,
-      restart: :temporary,
-      shutdown: :infinity
-    )
+    case Task.Supervisor.start_child(
+           target,
+           fn -> guard(caller, ref, callers, fun, :supervised) end,
+           restart: :temporary,
+           shutdown: :infinity
+         ) do
+      {:ok, _} = ok -> ok
+      _ -> nil
+    end
   catch
-    _, _ -> :error
+    _, _ -> nil
   end
 
   # The target of `start_child`, or `:plain`. `:owner` is the head of the send
@@ -269,7 +314,7 @@ defmodule Elzoo.AiEmbedding.Adapter do
     if mode == :supervised do
       receive do
         {^ref, :go} ->
-          :ok
+          send(ref, {ref, :started})
 
         {:EXIT, ^supervisor, reason} ->
           exit(if reason == :killed, do: :shutdown, else: reason)
@@ -284,53 +329,59 @@ defmodule Elzoo.AiEmbedding.Adapter do
     run(caller, caller_monitor, supervisor, ref, callers, fun)
   end
 
-  defp run(caller, caller_monitor, supervisor, ref, callers, fun) do
+  # The call process is linked to the guard (so it ends with the guard) and
+  # monitored by it from its start: the guard waits for its `:DOWN`, which the
+  # work cannot remove, not for its `:EXIT`, which an unlink would remove.
+  defp run(_caller, caller_monitor, supervisor, ref, callers, fun) do
     guard = self()
 
-    call =
-      spawn_link(fn ->
-        Process.put(:"$callers", callers)
+    {call, call_monitor} =
+      spawn_opt(
+        fn ->
+          Process.put(:"$callers", callers)
 
-        result =
-          try do
-            {:returned, fun.()}
-          catch
-            _, _ -> :crashed
-          end
+          result =
+            try do
+              {:returned, fun.()}
+            catch
+              _, _ -> :crashed
+            end
 
-        send(guard, {ref, :result, result})
-      end)
+          send(guard, {ref, :result, result})
+        end,
+        [:link, :monitor]
+      )
 
     receive do
       {^ref, :result, result} ->
         receive do
-          {:EXIT, ^call, _} -> :ok
+          {:DOWN, ^call_monitor, :process, _, _} -> :ok
         end
 
-        send(caller, {ref, result})
+        send(ref, {ref, result})
 
-      {:EXIT, ^call, _} ->
-        send(caller, {ref, :crashed})
+      {:DOWN, ^call_monitor, :process, _, _} ->
+        send(ref, {ref, :crashed})
 
       {^ref, :stop} ->
-        stop(call)
+        stop(call, call_monitor)
 
       {:DOWN, ^caller_monitor, :process, _, _} ->
-        stop(call)
+        stop(call, call_monitor)
 
       # Only the guard's own supervisor (nil for a plain guard, so never
       # matched): kill the call process, wait for it, end with that reason.
       {:EXIT, ^supervisor, reason} when is_pid(supervisor) ->
-        stop(call)
+        stop(call, call_monitor)
         exit(reason)
     end
   end
 
-  defp stop(call) do
+  defp stop(call, call_monitor) do
     Process.exit(call, :kill)
 
     receive do
-      {:EXIT, ^call, _} -> :ok
+      {:DOWN, ^call_monitor, :process, _, _} -> :ok
     end
   end
 
