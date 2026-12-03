@@ -30,7 +30,15 @@ defmodule Mix.Tasks.Check do
           {nil, nil, base}
 
         ["--part", "aggregate", "--shard", spec] ->
-          # ELZ-542: refused before any stage when the count or the index does not fit the partition.
+          # ELZ-542: refused before any stage when the count or the index does not fit the partition. A malformed
+          # value is refused before the Registry is loaded.
+          unless Regex.match?(~r/\A[1-9][0-9]*\/[1-9][0-9]*\z/, spec),
+            do:
+              Mix.raise(
+                "mix check --part aggregate refuses: malformed --shard #{inspect(spec)}: " <>
+                  "expected I/K with positive integers"
+              )
+
           case Elzoo.CheckSelection.aggregate_part(Elzoo.Registry.load!(), spec) do
             {:ok, shard} -> {nil, shard, nil}
             {:error, reason} -> Mix.raise("mix check --part aggregate refuses: #{reason}")

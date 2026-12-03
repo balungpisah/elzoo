@@ -469,7 +469,7 @@ defmodule Elzoo.CheckSelectionTest do
       Mix.Tasks.Check.run(["--part", "aggregate", "--shard", "#{count + 1}/#{count}"])
     end
 
-    for spec <- ["0/#{count}", "1", "a/b", "1/#{count}/1", ""] do
+    for spec <- ["0/#{count}", "1/#{count}/1"] do
       assert_raise Mix.Error, ~r/malformed --shard/, fn ->
         Mix.Tasks.Check.run(["--part", "aggregate", "--shard", spec])
       end
@@ -576,6 +576,9 @@ defmodule Elzoo.CheckSelectionTest do
 
       assert {:error, _} = Selection.aggregate_part(registry, "#{count + 1}/#{count}")
       assert {:error, _} = Selection.aggregate_part(registry, "0/#{count}")
+
+      for spec <- ["1", "a/b", "1/#{count}/1", "", "-1/#{count}"],
+          do: assert({:error, "malformed --shard" <> _} = Selection.aggregate_part(registry, spec))
     end
   end
 
