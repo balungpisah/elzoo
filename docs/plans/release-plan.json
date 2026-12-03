@@ -17549,12 +17549,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "79dabe1fa621383d504940deb572edee8dba4028f8e6458cbd7f4f1f1a5accc4"
+      "manifest_sha256": "027a571d9e0df72dc729c706a2078b5c420c9cfba1956407ac4a6ab56140ebd4"
     },
     {
       "id": "state/lease",
