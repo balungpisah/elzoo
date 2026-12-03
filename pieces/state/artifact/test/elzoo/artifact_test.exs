@@ -136,7 +136,9 @@ defmodule Elzoo.ArtifactTest do
       Artifact.get(art, c, aid, version),
       Artifact.delete(art, c, aid, version),
       Artifact.abort(art, c, %{artifact_id: aid, version: version}),
-      Artifact.status(art, c, %{artifact_id: aid, version: version})
+      Artifact.status(art, c, %{artifact_id: aid, version: version}),
+      Artifact.delete_all(art, c, aid),
+      Artifact.sweep_unrecorded(art, c, aid)
     ]
 
     assert Enum.all?(results, &(&1 == {:error, :invalid})), inspect(results)
@@ -947,7 +949,7 @@ defmodule Elzoo.ArtifactTest do
     probe = %{
       proto
       | artifact_id: "size",
-        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256)
+        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256, Record.stage_segment())
     }
 
     base = byte_size(Record.payload(probe))
@@ -1010,6 +1012,42 @@ defmodule Elzoo.ArtifactTest do
              )
 
     assert byte_size(Record.payload(final)) == 4_096
+  end
+
+  test "R12 the decoder refuses a current-layout key of another tenant or a malformed segment" do
+    {m, _fake} = fake_memory()
+    c = caller("keys")
+    assert {:ok, rec} = Artifact.put(m.art, c, "keyed", %{bytes: "data"})
+    spec = Map.put(H.fold(), :limits, H.limits())
+    {rows, _} = H.stream_rows(m.store, Record.stream(c.tenant, "keyed"))
+    sha = rec.sha256
+    seg = String.duplicate("a", 32)
+    dir = "artifacts/#{c.tenant}/keyed/v#{rec.version}/"
+
+    rekey = fn row, key ->
+      data = row.payload |> Jason.decode!() |> Map.put("object_key", key)
+      changed = %{row | payload: Jason.encode!(data)}
+      %{changed | digest: Elzoo.DurableLog.digest(changed)}
+    end
+
+    for row <- rows do
+      assert {:record, %{object_key: key}} = Record.event(row, spec)
+      assert key =~ ~r|\A#{Regex.escape(dir)}[0-9a-f]{32}/#{sha}\z|
+      assert {:record, _} = Record.event(rekey.(row, dir <> seg <> "/" <> sha), spec)
+
+      for bad <- [
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{seg}/#{sha}",
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{sha}",
+            dir <> String.duplicate("a", 31) <> "/" <> sha,
+            dir <> String.duplicate("a", 33) <> "/" <> sha,
+            dir <> String.duplicate("A", 32) <> "/" <> sha,
+            dir <> String.duplicate("g", 32) <> "/" <> sha,
+            dir <> String.duplicate("a", 30) <> "/-/" <> sha,
+            dir <> seg <> "/" <> sha <> "/x"
+          ] do
+        assert :unreadable = Record.event(rekey.(row, bad), spec), bad
+      end
+    end
   end
 
   test "L31 published timestamp keys roundtrip exactly and drive expiry and retention" do
@@ -1215,4 +1253,46 @@ defmodule Elzoo.ArtifactTest do
               {:GoTo, :VDeleted}
           )
   end
+
+  # ── ELZ-491: the staging record before the object put; sweep_unrecorded/4 ─
+
+  alias Elzoo.Artifact.RecordFirstScenarios, as: R
+
+  test "R1 a stage that loses its record append writes no byte (#1133)",
+    do: R.stage_race(s3_memory())
+
+  test "R2 put/5 through the same race records every key", do: R.put_race(s3_memory())
+
+  test "R3 no object put without a staging record; a landed record without an object is reaped" do
+    {m, pid} = fake_memory()
+    R.no_put_without_record(m, pid)
+  end
+
+  test "R4 refused, acknowledged and unknown object puts after the record" do
+    {m, pid} = fake_memory()
+    R.upload_outcomes(m, pid)
+  end
+
+  test "R5 a staged object never committed is reaped with its bytes",
+    do: R.staged_never_committed(s3_memory())
+
+  test "R6 a staging record of the base revision still commits, reads and deletes",
+    do: R.old_record_shape(s3_memory())
+
+  test "R8 a never-committed version is unsettled until staging_ttl_ms, object present or absent" do
+    {m, pid} = fake_memory()
+    R.never_committed_unsettled(m, pid)
+  end
+
+  test "R11 a commit before the stage's own PUT finds nothing under the stage's key",
+    do: R.commit_before_own_put(s3_memory())
+
+  test "R10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim",
+    do: R.sweep_keeps_claimable(s3_memory())
+
+  test "R9 sweep_unrecorded/4 fails closed before it deletes anything",
+    do: R.sweep_fails_closed(s3_memory())
+
+  test "R7 sweep_unrecorded/4 removes objects with no record and keeps recorded ones",
+    do: R.sweep(s3_memory())
 end

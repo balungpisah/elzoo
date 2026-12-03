@@ -10,7 +10,7 @@ defmodule Elzoo.Artifact.Telemetry do
 
   | event | when | measurements | metadata |
   | --- | --- | --- | --- |
-  | `[:elzoo, :artifact, :staged]` | a staging record committed | `size_bytes`, `version` | `tenant`, `artifact_id`, `upload` |
+  | `[:elzoo, :artifact, :staged]` | after the staging record committed, the object put returned committed or unknown (`upload` says which); not on a refused put | `size_bytes`, `version` | `tenant`, `artifact_id`, `upload` |
   | `[:elzoo, :artifact, :committed]` | a version record committed | `size_bytes`, `version` | `tenant`, `artifact_id` |
   | `[:elzoo, :artifact, :deleted]` | abort or delete moved a version to `:deleted` | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`) |
   | `[:elzoo, :artifact, :integrity_failure]` | `get`/`status`/`commit` found hash evidence disagreeing with the record | `version` | `tenant`, `artifact_id`, `via` (`:get`, `:commit`, `:status`) |
