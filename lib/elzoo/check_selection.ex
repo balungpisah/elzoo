@@ -47,35 +47,40 @@ defmodule Elzoo.CheckSelection do
   # one test of the Piece declares and twice the total, rounded up to whole 5 minutes, and at most
   # `@own_consumer_cap_ms`, half of the hosted check-piece job's 120 minutes (`own_consumer_rule/2`); the guard
   # test in test/export_test.exs recomputes it. Each total is the largest of three runs of the ID's own
-  # consumer, alone and one at a time, on the shared 8-core developer host (Elixir 1.20.5, OTP 29.1.3). The
-  # one-minute load stayed above the 8 cores for most of the day, so the runs are at the lowest load seen,
-  # recorded per run. Runs at unchanged main 76520267 with `mix test test/export_test.exs --trace --include
-  # new_piece_consumer:<ID> --only new_piece_consumer:<ID>`, except those marked [sweep], which ran in the
-  # ELZ-463 sweep at task/ELZ-463 2251e7f2 under the table limit (`--only new_piece_consumer:<ID>`), passing;
-  # the load of a [sweep] run was not recorded per ID:
-  # - assembly/checked-command: 644.7, 717.9 and 998.5 s (load 14 to 17); also 711.4 s [sweep].
-  # - assembly/run-engine: 1,602.4 s (27), 1,441.0 s [sweep], 1,147.1 s (11).
-  # - assembly/run-host: 392.9 s (12), 321.1 s [sweep], 356.9 s (12).
-  # - delivery/room: 613.5 s (14), 426.4 s [sweep], 478.6 s (28).
-  # - integration/text-chunking: 15.8 s (15), 23.3 s [sweep], 12.7 s (12).
-  # - state/conversation (after ELZ-547, at main 8e04e2b4, its PostgreSQL test of 100,000 messages declares
-  #   1,500,000 ms): 963.0 s (load 9 to 16), 716.2 s (7 to 13), 689.8 s (7 to 9).
-  # - state/recipe-store: 285.6 s (12), 275.0 s [sweep], 451.3 s (13 to 28).
+  # consumer, each alone and one at a time, on the shared 8-core developer host (Elixir 1.20.5, OTP 29.1.3),
+  # with `mix test test/export_test.exs --trace --include new_piece_consumer:<ID> --only new_piece_consumer:<ID>`,
+  # exit 0 each. The one-minute load did not stay below the 8 cores through any ID's three runs, so the runs
+  # are at the lowest load seen; each run gives its commit and its one-minute load at start -> end:
+  # - assembly/checked-command: 741.0 s (3f4aa533, 12.1 -> 5.8), 662.6 s (3f4aa533, 5.8 -> 21.3),
+  #   519.7 s (3f4aa533, 21.3 -> 6.3).
+  # - assembly/run-engine: 1,602.4 s (76520267, 27.4 -> 12.4), 1,147.1 s (76520267, 11.3 -> 7.4),
+  #   975.3 s (3f4aa533, 3.3 -> 8.1).
+  # - assembly/run-host: 392.9 s (76520267, 12.4 -> 13.5), 356.9 s (76520267, 11.9 -> 11.3),
+  #   313.7 s (3f4aa533, 5.2 -> 3.3).
+  # - delivery/room: 613.5 s (76520267, 13.8 -> 17.4), 478.6 s (76520267, 28.0 -> 11.9),
+  #   335.9 s (3f4aa533, 6.5 -> 5.2).
+  # - integration/text-chunking: 15.8 s (76520267, 14.7 -> 13.2), 12.7 s (76520267, 12.3 -> 13.3),
+  #   8.3 s (3f4aa533, 6.5 -> 6.0).
+  # - state/conversation (after ELZ-547; its PostgreSQL test of 100,000 messages declares 1,500,000 ms):
+  #   963.0 s (8e04e2b4, 8.7 -> 12.7), 716.2 s (8e04e2b4, 12.7 -> 6.7), 689.8 s (8e04e2b4, 6.7 -> 7.0).
+  # - state/recipe-store: 285.6 s (76520267, 11.7 -> 13.7), 451.3 s (76520267, 13.3 -> 28.0),
+  #   191.7 s (3f4aa533, 6.0 -> 6.5).
   # - workflow/skill (its differential test declares timeout :infinity, so its entry rests on the measured
-  #   total alone): 96.6 s (14), 98.1 s [sweep], 84.1 s (5).
+  #   total alone): 96.6 s (76520267, 13.7 -> 14.1), 84.1 s (76520267, 5.1 -> 12.3), 62.2 s (3f4aa533,
+  #   6.3 -> 6.5).
   # No hosted check-piece run prints these IDs' own-consumer totals at their current tests; the hosted point of
   # reference is assembly/checked-command's whole Piece suite of 294.6 s in check-piece run 46264697002.
   @own_consumer_default_ms 300_000
   @own_consumer_cap_ms 3_600_000
   @own_consumer_limits %{
-    "assembly/checked-command" => %{total_ms: 998_500, limit_ms: 2_100_000},
+    "assembly/checked-command" => %{total_ms: 741_000, limit_ms: 1_800_000},
     "assembly/run-engine" => %{total_ms: 1_602_400, limit_ms: 3_300_000},
     "assembly/run-host" => %{total_ms: 392_900, limit_ms: 900_000},
     "delivery/room" => %{total_ms: 613_500, limit_ms: 1_500_000},
-    "integration/text-chunking" => %{total_ms: 23_300, limit_ms: 600_000},
+    "integration/text-chunking" => %{total_ms: 15_800, limit_ms: 600_000},
     "state/conversation" => %{total_ms: 963_000, limit_ms: 2_100_000},
     "state/recipe-store" => %{total_ms: 451_300, limit_ms: 1_200_000},
-    "workflow/skill" => %{total_ms: 98_100, limit_ms: 300_000}
+    "workflow/skill" => %{total_ms: 96_600, limit_ms: 300_000}
   }
 
   def own_consumer_default_ms, do: @own_consumer_default_ms
@@ -97,6 +102,67 @@ defmodule Elzoo.CheckSelection do
   end
 
   @doc """
+  ELZ-463: the time limits that the tests of one test file declare, read from its source without compiling it.
+  Each `@tag` and `@moduletag` whose keyword list holds `timeout:` gives one value (`@tag timeout: 1_000`,
+  `@tag [timeout: 1_000]`, `@tag slow: true, timeout: 1_000`): a literal integer; a module attribute of the same
+  file that holds a literal integer; for a limit chosen by an environment variable (an expression that reads
+  `System.get_env`, `System.fetch_env` or `System.fetch_env!`), the file's `@default_limit_ms`, the value in the
+  mode in which a consumer runs it. `:infinity`, and any limit that cannot be read so, is `:no_bound`.
+  """
+  def declared_test_limits(source) do
+    {:ok, ast} = Code.string_to_quoted(source)
+
+    {_, attributes} =
+      Macro.prewalk(ast, %{}, fn
+        {:@, _, [{name, _, [value]}]} = node, acc when is_atom(name) and is_integer(value) ->
+          {node, Map.put(acc, name, value)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    {_, limits} =
+      Macro.prewalk(ast, [], fn
+        {:@, _, [{tag, _, [options]}]} = node, acc
+        when tag in [:tag, :moduletag] and is_list(options) ->
+          if Keyword.keyword?(options) and Keyword.has_key?(options, :timeout),
+            do: {node, [declared_limit(Keyword.fetch!(options, :timeout), attributes) | acc]},
+            else: {node, acc}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    Enum.reverse(limits)
+  end
+
+  defp declared_limit(value, _) when is_integer(value), do: value
+
+  defp declared_limit({:@, _, [{name, _, context}]}, attributes)
+       when is_atom(name) and is_atom(context),
+       do: Map.get(attributes, name, :no_bound)
+
+  defp declared_limit(expression, attributes) do
+    if environment_selected?(expression),
+      do: Map.get(attributes, :default_limit_ms, :no_bound),
+      else: :no_bound
+  end
+
+  defp environment_selected?(expression) do
+    {_, found} =
+      Macro.prewalk(expression, false, fn
+        {{:., _, [{:__aliases__, _, [:System]}, function]}, _, _} = node, _
+        when function in [:get_env, :fetch_env, :fetch_env!] ->
+          {node, true}
+
+        node, found ->
+          {node, found}
+      end)
+
+    found
+  end
+
+  @doc """
   ELZ-463: the over-budget line of a selection, or nil. A small gate runs the own consumers of the changed IDs
   one after another; when their limits add up to more than the cap, `mix check --piece` prints this line before
   it runs any test, and runs them anyway.
@@ -111,6 +177,23 @@ defmodule Elzoo.CheckSelection do
   end
 
   def over_budget_line(_), do: nil
+
+  @doc """
+  ELZ-463: what `mix check` prints about a selection before it runs any test: the report and, when the own
+  consumers are over the budget, the over-budget line, with a `::warning::` copy in a hosted run
+  (`GITHUB_ACTIONS=true`). The gate runs the selected tests either way.
+  """
+  def announce(selection, hosted? \\ System.get_env("GITHUB_ACTIONS") == "true") do
+    IO.puts(report(selection))
+
+    if line = over_budget_line(selection) do
+      IO.puts(line)
+      if hosted?, do: IO.puts("::warning::" <> line)
+    end
+
+    :ok
+  end
+
   def postgres_consumer_ids, do: @postgres_consumer_ids
   def parts, do: @parts
   def piece_root_tests, do: @piece_root_tests

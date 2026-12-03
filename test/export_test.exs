@@ -136,7 +136,8 @@ defmodule Elzoo.ExportTest do
 
     {output, status} =
       timed("consumer=runtime/unit consumer_mix_test", fn ->
-        System.cmd("mix", ["test"],
+        # ELZ-463: test-file warnings are fatal here too, as in every other copied consumer.
+        System.cmd("mix", ["test", "--warnings-as-errors"],
           cd: ctx.destination,
           stderr_to_stdout: true,
           env: [{"MIX_ENV", "test"}, {"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil}]
@@ -482,7 +483,8 @@ defmodule Elzoo.ExportTest do
 
   # ELZ-463 (#1302): every own-consumer limit covers the longest test limit its Piece declares; an ID outside
   # the table declares none above the default and no test without a bound; a table limit is the one the rule
-  # gives from its measured total, and at most the cap.
+  # gives from its measured total, and at most the cap. The declared limits are read by
+  # `Elzoo.CheckSelection.declared_test_limits/1`, whose forms test/check_selection_test.exs covers.
   test "every own-consumer limit covers the longest test limit its Piece declares (ELZ-463)", ctx do
     alias Elzoo.CheckSelection, as: S
     table = S.own_consumer_limits()
@@ -490,35 +492,16 @@ defmodule Elzoo.ExportTest do
     evidence =
       "a table entry in Elzoo.CheckSelection needs the own-consumer total measured alone without a limit " <>
         "(`mix test test/export_test.exs --trace --include new_piece_consumer:<ID> --only " <>
-        "new_piece_consumer:<ID>`), with the commit and the host's load, recorded in the comment above the table"
+        "new_piece_consumer:<ID>`), three runs with the commit and the host's load, recorded in the comment " <>
+        "above the table"
 
-    # A literal integer, a module attribute of the same file holding one, or the file's `@default_limit_ms`
-    # for a limit chosen by an environment variable; anything else, and `:infinity`, is no bound declared.
     declared = fn id ->
       entry = ctx.registry.entries[id]
 
       for file <- entry["files"],
           String.starts_with?(file, "test/") and String.ends_with?(file, ".exs"),
-          source = File.read!(Path.join(entry["directory"], file)),
-          [_, value] <- Regex.scan(~r/@(?:module)?tag timeout: ([^\n]+)/, source) do
-        attribute = fn name ->
-          case Regex.run(~r/^\s*@#{name} ([0-9_]+)\s*$/m, source) do
-            [_, digits] -> String.to_integer(String.replace(digits, "_", ""))
-            _ -> nil
-          end
-        end
-
-        value = String.trim(value)
-
-        limit =
-          cond do
-            value =~ ~r/^[0-9_]+$/ -> String.to_integer(String.replace(value, "_", ""))
-            value =~ ~r/^@[a-z_]+$/ -> attribute.(String.trim_leading(value, "@"))
-            true -> attribute.("default_limit_ms")
-          end
-
-        {file, limit || :no_bound}
-      end
+          value <- S.declared_test_limits(File.read!(Path.join(entry["directory"], file))),
+          do: {file, value}
     end
 
     own =
@@ -527,7 +510,9 @@ defmodule Elzoo.ExportTest do
           do: id
 
     for id <- Map.keys(table) do
-      assert id in own, "#{id} is in the limit table but is not a ready ID outside the inventory"
+      assert id in own,
+             "#{id} is in the limit table but is not a ready ID outside the inventory; remove its entry, or " <>
+               "for a ready ID outside the inventory, #{evidence}"
     end
 
     for id <- own do
@@ -535,14 +520,21 @@ defmodule Elzoo.ExportTest do
 
       case table do
         %{^id => %{total_ms: total, limit_ms: limit}} ->
-          longest =
-            limits |> Enum.map(&elem(&1, 1)) |> Enum.filter(&is_integer/1) |> Enum.max(fn -> 0 end)
+          {file, longest} =
+            limits
+            |> Enum.filter(&is_integer(elem(&1, 1)))
+            |> Enum.max_by(&elem(&1, 1), fn -> {"no test file", 0} end)
 
-          assert limit == S.own_consumer_rule(longest, total),
-                 "#{id}: the table limit #{limit} ms is not the rule's #{S.own_consumer_rule(longest, total)} ms " <>
-                   "from its measured total #{total} ms and longest declared limit #{longest} ms; #{evidence}"
+          rule = S.own_consumer_rule(longest, total)
 
-          assert limit <= S.own_consumer_cap_ms(), "#{id}: #{limit} ms is above the cap"
+          assert limit == rule,
+                 "#{id}: the table limit #{limit} ms is not the rule's #{rule} ms from its measured total " <>
+                   "#{total} ms and its longest declared limit #{longest} ms (#{file}); #{evidence}"
+
+          assert limit <= S.own_consumer_cap_ms(),
+                 "#{id}: its limit #{limit} ms is above the cap of #{S.own_consumer_cap_ms()} ms; its suite " <>
+                   "must shrink, or, if the totals were measured above the core count, ask the coordinator; " <>
+                   evidence
 
         _ ->
           for {file, value} <- limits do

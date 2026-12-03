@@ -90,12 +90,7 @@ defmodule Mix.Tasks.Check do
           Elzoo.CheckSelection.from_git(registry, base)
       end
 
-    Mix.shell().info(Elzoo.CheckSelection.report(selection))
-
-    if line = Elzoo.CheckSelection.over_budget_line(selection) do
-      Mix.shell().info(line)
-      if System.get_env("GITHUB_ACTIONS") == "true", do: Mix.shell().info("::warning::" <> line)
-    end
+    Elzoo.CheckSelection.announce(selection)
 
     System.at_exit(fn status ->
       if status == 0, do: Mix.shell().info(Elzoo.CheckSelection.success_marker(selection))

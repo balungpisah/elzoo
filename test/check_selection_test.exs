@@ -35,23 +35,98 @@ defmodule Elzoo.CheckSelectionTest do
 
   # ELZ-463 (#1302): own consumers whose limits add up to more than the cap get the over-budget line before any
   # test runs; the gate still runs them.
+  # ELZ-463 (#1302): the forms of a declared test limit that the guard reads, and those it counts as no bound.
+  test "declared test limits: keyword forms, attributes, the environment-selected default and :infinity" do
+    read = &Selection.declared_test_limits/1
+
+    assert read.("""
+           defmodule T do
+             @moduletag timeout: 1_000
+             @tag timeout: 2_000
+             @tag [timeout: 3_000]
+             @tag slow: true, timeout: 600_000
+             @tag :postgres
+             @tag capture_log: true
+           end
+           """) == [1_000, 2_000, 3_000, 600_000]
+
+    assert read.("""
+           defmodule T do
+             @tag timeout: :infinity
+             @tag [timeout: :infinity]
+             @tag slow: true, timeout: :infinity
+           end
+           """) == [:no_bound, :no_bound, :no_bound]
+
+    # An attribute holding a literal integer is read; an unknown attribute is no bound.
+    assert read.("""
+           defmodule T do
+             @limit_ms 1_500_000
+             @tag timeout: @limit_ms
+             @tag timeout: @unknown_ms
+           end
+           """) == [1_500_000, :no_bound]
+
+    # `@default_limit_ms` counts only for a limit chosen by an environment variable, never for :infinity or
+    # another expression.
+    with_default = """
+    defmodule T do
+      @default_limit_ms 200_000
+      @full_limit_ms 6_000_000
+      @tag timeout: if(System.get_env("ELZOO_SCAN_DIFFERENTIAL") == "full", do: @full_limit_ms, else: @default_limit_ms)
+      @tag timeout: :infinity
+      @tag timeout: limit()
+      @tag timeout: 10 * 1_000
+    end
+    """
+
+    assert read.(with_default) == [200_000, :no_bound, :no_bound, :no_bound]
+  end
+
   test "own consumers over the budget get the over-budget line naming them, and still run" do
-    over = %{
-      mode: :piece,
-      skipped: [],
-      test_paths: [],
-      new_piece_consumers: ["assembly/checked-command", "assembly/run-engine"]
-    }
+    import ExUnit.CaptureIO
+    registry = Elzoo.Registry.load!()
+    two = ["assembly/run-engine", "assembly/checked-command"]
+    over = Selection.piece(registry, %{pieces: two, added: []}, File.cwd!())
+    assert over.new_piece_consumers == ["assembly/checked-command", "assembly/run-engine"]
+    args = Selection.test_args(over)
+    for id <- two, do: assert("new_piece_consumer:#{id}" in args)
 
-    assert Selection.over_budget_line(over) ==
-             "ELZOO OWN CONSUMERS OVER BUDGET: 5400 s > 3600 s ids=assembly/checked-command,assembly/run-engine"
+    line =
+      "ELZOO OWN CONSUMERS OVER BUDGET: 5100 s > 3600 s ids=assembly/checked-command,assembly/run-engine"
 
-    assert "new_piece_consumer:assembly/run-engine" in Selection.test_args(over)
-    assert "new_piece_consumer:assembly/checked-command" in Selection.test_args(over)
+    local = capture_io(fn -> Selection.announce(over, false) end)
+    assert local =~ Selection.report(over)
+    assert local =~ line
+    refute local =~ "::warning::"
 
-    one = %{over | new_piece_consumers: ["assembly/run-engine"]}
-    assert Selection.over_budget_line(one) == nil
+    hosted = capture_io(fn -> Selection.announce(over, true) end)
+    assert hosted =~ "::warning::" <> line
+
+    one = Selection.piece(registry, %{pieces: ["assembly/run-engine"], added: []}, File.cwd!())
+    assert one.new_piece_consumers == ["assembly/run-engine"]
+
+    for hosted? <- [false, true],
+        do: refute(capture_io(fn -> Selection.announce(one, hosted?) end) =~ "OVER BUDGET")
+
     assert Selection.own_consumer_limit("core/effect") == Selection.own_consumer_default_ms()
+
+    # `mix check` prints the announcement before it runs any test: Mix.Tasks.Check.run/1 calls announce/1 on
+    # its selection, before the test stage.
+    {:ok, ast} = Code.string_to_quoted(File.read!("lib/mix/tasks/check.ex"))
+
+    {_, calls} =
+      Macro.prewalk(ast, [], fn
+        {{:., _, [{:__aliases__, _, [:Elzoo, :CheckSelection]}, :announce]}, _,
+         [{:selection, _, _}]} = node,
+        acc ->
+          {node, [:announce | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    assert calls == [:announce]
   end
 
   # ELZ-463: affected mode runs the own consumer of each changed ready ID outside the inventory, also when a
