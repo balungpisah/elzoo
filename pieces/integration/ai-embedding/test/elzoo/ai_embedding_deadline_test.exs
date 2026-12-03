@@ -212,6 +212,24 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           assert {:outcome, _, {:unknown, :provider_error}} = delivery
           assert {:error, :adapter_error, :ai_embedding} == send_effect(config(fail))
           drain()
+
+          # A sender with either trap-exit flag keeps it, and gets no :EXIT.
+          for trap <- [false, true] do
+            r = req(config(fail), "fail-#{i}-#{trap}")
+            test = self()
+
+            spawn(fn ->
+              Process.flag(:trap_exit, trap)
+              result = Adapter.send_effect(r)
+              send(test, {:trapped, result, Process.info(self(), :trap_exit), leftovers()})
+            end)
+
+            assert_receive {:trapped, result, flag, left}, 5_000
+            assert result == {:error, :adapter_error, :ai_embedding}
+            assert flag == {:trap_exit, trap}, inspect({kind, trap})
+            assert left == [], inspect({kind, trap, left})
+            drain()
+          end
         end)
 
       refute log =~ @secret
@@ -258,7 +276,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert %{"inputs" => [_, _, _]} = Conformance.request(id, "m", nil)
     assert Conformance.stub(id, 4) == :stall
     assert length(Conformance.items(id, 4)) == 3
-    assert Conformance.drip_interval_ms() < Conformance.deadline_options()[:receive_timeout_ms]
+    assert Conformance.drip_interval_ms() == 250
+    assert Conformance.deadline_options() == [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
 
     good = {:outcome, "a", {:unknown, :timeout}}
     seen = %{elapsed_ms: 2_100, exchange_stopped: true}
@@ -477,6 +496,18 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     after
       0 -> :ok
     end
+  end
+
+  # The calling process's reply, :DOWN and :EXIT messages.
+  defp leftovers do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    Enum.filter(messages, fn
+      {:EXIT, _, _} -> true
+      {:DOWN, _, _, _, _} -> true
+      {ref, _} when is_reference(ref) -> true
+      _ -> false
+    end)
   end
 
   # ---- call_supervisor, through runtime/bounded-call -------------------
@@ -719,14 +750,19 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     def whereis_name(_), do: exit(:lookup)
   end
 
-  # Claims to be a Task.Supervisor. On {:start_task, args, _, _} it starts the
-  # real child with `apply(Task.Supervised, :start_link, args)`, lets it
-  # identify itself, reports it, and answers `reply.(child, caller)` (or
-  # nothing, for `:hold`). It answers the release, {:terminate_child, pid},
-  # by ending that pid and replying :ok (or {:error, :not_found}).
-  defp stand_in(test, reply) do
+  # Claims to be a Task.Supervisor. It traps exits, so it lives on through
+  # its child's exit. On {:start_task, args, _, _} it starts the real child
+  # with `apply(Task.Supervised, :start_link, args)`, lets it identify itself,
+  # reports it, and answers `reply.(child, caller)`; `{:delay, ms, answer}`
+  # answers after `ms`. It reports the release, {:terminate_child, pid}, as
+  # {:release, pid}, and answers it by ending that pid and replying :ok (or
+  # {:error, :not_found}); with `release: :silent` it never answers it.
+  defp stand_in(test, reply, opts \\ []) do
+    release = Keyword.get(opts, :release, :answer)
+
     pid =
       spawn(fn ->
+        Process.flag(:trap_exit, true)
         Process.put(:"$initial_call", @task_supervisor)
         send(test, :stand_in_ready)
 
@@ -737,11 +773,15 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
             send(test, {:child, child})
 
             case reply.(child, caller) do
-              :hold -> :ok
-              answer -> GenServer.reply(from, answer)
+              {:delay, ms, answer} ->
+                Process.sleep(ms)
+                GenServer.reply(from, answer)
+
+              answer ->
+                GenServer.reply(from, answer)
             end
 
-            stand_in_loop([child])
+            stand_in_loop(test, [child], release)
         end
       end)
 
@@ -749,21 +789,28 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     owned(pid)
   end
 
-  defp stand_in_loop(children) do
+  defp stand_in_loop(test, children, release) do
     receive do
       {:"$gen_call", from, {:terminate_child, pid}} ->
-        if pid in children do
-          Process.unlink(pid)
-          Process.exit(pid, :kill)
-          GenServer.reply(from, :ok)
-        else
-          GenServer.reply(from, {:error, :not_found})
+        send(test, {:release, pid})
+
+        cond do
+          release == :silent ->
+            :ok
+
+          pid in children ->
+            Process.unlink(pid)
+            Process.exit(pid, :kill)
+            GenServer.reply(from, :ok)
+
+          true ->
+            GenServer.reply(from, {:error, :not_found})
         end
 
-        stand_in_loop(children -- [pid])
+        stand_in_loop(test, children -- [pid], release)
 
       _ ->
-        stand_in_loop(children)
+        stand_in_loop(test, children, release)
     end
   end
 
@@ -1025,23 +1072,24 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     test = self()
     sasl_reports_on()
 
-    # Positive control: a supervisor report reaches the capture.
+    # Positive control: the supervisor report of a killed child of a
+    # Task.Supervisor reaches the capture.
+    {:ok, s} = Task.Supervisor.start_link()
+
     control =
       capture_log([level: :debug], fn ->
-        {:ok, s} =
-          Supervisor.start_link([%{id: :a, start: {Agent, :start_link, [fn -> 1 end]}}],
-            strategy: :one_for_one
-          )
-
-        [{_, a, _, _}] = Supervisor.which_children(s)
-        ref = Process.monitor(a)
-        Process.exit(a, :kill)
-        assert_receive {:DOWN, ^ref, :process, ^a, _}, 5_000
-        _ = Supervisor.which_children(s)
-        Supervisor.stop(s)
+        {:ok, child} = Task.Supervisor.start_child(s, fn -> Process.sleep(:infinity) end)
+        Process.exit(child, :kill)
+        _ = down(child)
+        _ = Task.Supervisor.children(s)
+        Logger.flush()
       end)
 
-    assert control =~ "Supervisor"
+    assert control =~ "Child :undefined of Supervisor #{inspect(s)} (Task.Supervisor) terminated",
+           control
+
+    assert control =~ "** (exit) killed", control
+    Supervisor.stop(s)
 
     {:ok, sup} = Task.Supervisor.start_link()
 
@@ -1080,7 +1128,11 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       assert is_map(result), inspect({i, result})
       assert calls() == 1
       assert_receive {:child, child}, 1_000
-      _ = down(child)
+      # The uncommitted child was released through the stand-in, which lived
+      # on through the child's exit.
+      assert_received {:release, ^child}
+      refute Process.alive?(child)
+      assert Process.alive?(sup)
     end
 
     dying =
@@ -1115,6 +1167,9 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     {result, _} = probed(1_000 + @second_bound + @margin)
     assert is_map(result), inspect(result)
     assert calls() == 1
+    assert_received {:child, child}
+    assert_received {:release, ^child}
+    refute Process.alive?(child)
     assert Process.alive?(other)
     assert Process.info(other, :message_queue_len) == {:message_queue_len, 0}
     flush_all()
@@ -1152,15 +1207,26 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     flush_all()
   end
 
-  # Waits until `pid`'s message queue holds at least `n` messages.
-  defp await_queue(pid, n) do
-    case Process.info(pid, :message_queue_len) do
-      {:message_queue_len, len} when len >= n ->
+  # Waits, within `ms`, until the suspended guard's queue holds the caller's
+  # stop (`{ref, :stop}`, runtime/bounded-call's stop message); fails the
+  # test otherwise.
+  defp await_stop(guard, ms) do
+    await_stop_until(guard, System.monotonic_time(:millisecond) + ms)
+  end
+
+  defp await_stop_until(guard, until) do
+    {:messages, messages} = Process.info(guard, :messages)
+
+    cond do
+      Enum.any?(messages, &match?({ref, :stop} when is_reference(ref), &1)) ->
         :ok
 
-      _ ->
+      System.monotonic_time(:millisecond) >= until ->
+        flunk("no stop reached the guard: #{inspect(messages)}")
+
+      true ->
         Process.sleep(10)
-        await_queue(pid, n)
+        await_stop_until(guard, until)
     end
   end
 
@@ -1182,15 +1248,17 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           @short ++ extra
         )
 
-      {_sender, call, guard} = run_outside(c, "d23-#{i}")
+      probe(req(c, "d23-#{i}"))
+      assert_receive {:entered, call, guard}, 5_000
       :erlang.suspend_process(guard)
       # The stop from the send task, at the bound.
-      await_queue(guard, 1)
+      await_stop(guard, 1_000 + @margin)
       send(call, :go)
       _ = down(call)
       :erlang.resume_process(guard)
-      assert_receive {:sent, result}, @second_bound + @margin
+      {result, elapsed} = probed(@second_bound + @margin)
       assert is_map(result), inspect({extra, result})
+      assert elapsed <= 1_000 + @second_bound, inspect(elapsed)
     end
 
     assert calls() == 2
@@ -1215,11 +1283,12 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           @short ++ extra
         )
 
-      started = System.monotonic_time(:millisecond)
-      {_sender, call, guard} = run_outside(c, "d24-#{i}")
+      probe(req(c, "d24-#{i}"))
+      assert_receive {:entered, call, guard}, 5_000
       :erlang.suspend_process(guard)
-      assert_receive {:sent, {:error, :timeout, :ai_embedding}}, 1_000 + @second_bound + @margin
-      assert System.monotonic_time(:millisecond) - started <= 1_000 + @second_bound + @margin
+      {result, elapsed} = probed(1_000 + @second_bound + @margin)
+      assert result == {:error, :timeout, :ai_embedding}
+      assert elapsed <= 1_000 + @second_bound + @margin, inspect(elapsed)
       refute Process.alive?(call)
       refute Process.alive?(guard)
     end
@@ -1248,16 +1317,18 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           @short ++ extra
         )
 
-      {_sender, call, guard} = run_outside(c, "d25-#{i}-#{phase}")
+      probe(req(c, "d25-#{i}-#{phase}"))
+      assert_receive {:entered, call, guard}, 5_000
 
       if phase == :stop_wait do
         :erlang.suspend_process(guard)
-        await_queue(guard, 1)
+        await_stop(guard, 1_000 + @margin)
       end
 
       killed_at = System.monotonic_time(:millisecond)
       Process.exit(guard, :kill)
-      assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 2_000
+      {result, _} = probed(2_000)
+      assert result == {:error, :adapter_error, :ai_embedding}, inspect({extra, phase})
       assert System.monotonic_time(:millisecond) - killed_at <= 2_000
       refute Process.alive?(call), inspect({extra, phase})
     end
@@ -1306,6 +1377,80 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     end
 
     assert calls() == 4
+    flush_all()
+  end
+
+  ## The budget at the start and at the fallback
+
+  defmodule SlowVia do
+    # A lookup that takes `ms` before it names `sup`.
+    def whereis_name({sup, ms}) do
+      Process.sleep(ms)
+      sup
+    end
+  end
+
+  test "D28 a start refused late: the plain run gets only the time left of total_timeout_ms, not a new budget",
+       _ctx do
+    test = self()
+    # The stand-in refuses the start 800 ms into the 1,000 ms budget, so the
+    # start did not commit and the adapter runs the plain form.
+    sup = stand_in(test, fn _child, _caller -> {:delay, 800, {:error, :max_children}} end)
+    probe(req(config(stall(test), @short ++ [call_supervisor: sup]), "d28"))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:error, :timeout, :ai_embedding}
+    # About 1,000 ms; a full new budget for the plain run would give about
+    # 1,800 ms.
+    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    assert calls() == 1
+    flush_all()
+  end
+
+  test "D29 a slow supervisor lookup is inside total_timeout_ms: the call gets only the time left",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    via = {:via, SlowVia, {sup, 800}}
+    probe(req(config(stall(test), @short ++ [call_supervisor: via]), "d29"))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:error, :timeout, :ai_embedding}
+    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    assert calls() == 1
+    assert Task.Supervisor.children(sup) == []
+    flush_all()
+  end
+
+  test "D30 a start still pending at the bound is a timeout; the late start never invokes the provider",
+       _ctx do
+    test = self()
+    # The stand-in starts the child at once but replies only after the bound.
+    sup = stand_in(test, fn child, _caller -> {:delay, 1_500, {:ok, child}} end)
+
+    probe(req(config(fn req -> answer(req) end, @short ++ [call_supervisor: sup]), "d30"))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:error, :timeout, :ai_embedding}
+    assert elapsed < 1_000 + @margin, inspect(elapsed)
+    assert_received {:child, child}
+    _ = down(child)
+    refute_receive {:call, _, _}, 1_000
+    assert calls() == 0
+    flush_all()
+  end
+
+  test "D31 a release the stand-in never answers: a timeout within the second bound with no provider call",
+       _ctx do
+    test = self()
+    sup = stand_in(test, fn _child, _caller -> {:ok, nil} end, release: :silent)
+    probe(req(config(fn req -> answer(req) end, @short ++ [call_supervisor: sup]), "d31"))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    # The :not_started comes only after the guard's cleanup bound, past the
+    # deadline, so no time is left for the plain run, which never starts it.
+    assert result == {:error, :timeout, :ai_embedding}
+    assert elapsed <= 1_000 + @second_bound + @margin, inspect(elapsed)
+    assert_received {:child, child}
+    assert_received {:release, ^child}
+    refute Process.alive?(child)
+    assert calls() == 0
     flush_all()
   end
 

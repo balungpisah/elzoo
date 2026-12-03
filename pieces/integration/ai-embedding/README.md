@@ -57,9 +57,10 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      is at `max_children` or absent, or the start did not commit; the call
      never ran, P8b, P8c), the plain form runs with the time left of
      `total_timeout_ms`, so `call/2` runs once and no error of the first
-     attempt reaches the send. With a supervisor, each call in flight is a
-     temporary child of it: one slot per call, so with the send task under the
-     same supervisor `max_children` caps concurrent sends at about half.
+     attempt reaches the send. Each call that runs under a supervisor is a
+     temporary child of it and takes one of its slots while it runs; a
+     supervisor at `max_children` (also one that the send tasks fill) gives
+     `:not_started`, and the call then runs in the plain form.
    - The bound covers the start of the call under a supervisor too (P6a).
 
    The results: `{:ok, result}` is decoded as before; `{:error, :crashed}` (a
@@ -69,9 +70,11 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    (Contract outcome `unknown{timeout}`). What the send task, the call and a
    named supervisor get is `runtime/bounded-call`'s: no link to the send task
    and its trap-exit flag untouched (P1), no message or monitor left (P2), a
-   crash as a result (P3), the bound with a result held at the stop taken
-   (P4), the send task's death stops the call (P5), down before return (P6,
-   with P6a and P6b), `$callers` (P7), a single start with identification
+   crash as a result (P3), the bound, with an answer held at the stop or
+   given inside the 500 ms window after the deadline of a supervised call
+   returned (P4), the call ended once the send task is down, which it may
+   briefly outlive (P5), the call's process down before a normal return,
+   within the Limits below (P6, with P6a and P6b), `$callers` (P7), a single start with identification
    (P8b, P8c), the call watched through a monitor (E-2), and an orderly stop
    of the named supervisor waits for the call (P9). `decode/2` and the
    interface's checks run afterwards in the send task; the call options stay
@@ -194,8 +197,10 @@ accepting that the first request may have been processed. Only
 `credentials_unavailable` is retried automatically, after `:rearm`, within the
 policy and the deadline; `unknown` is never retried, in every policy mode.
 
-A provider call that has not returned within `total_timeout_ms` is the tag
-`timeout`, like a transport timeout after the request was sent.
+A provider call that has not answered by `total_timeout_ms` is the tag
+`timeout`, like a transport timeout after the request was sent. Under a named
+supervisor, an answer or crash that the call gives inside the 500 ms window
+after the deadline is returned instead (ELZ-507 P4).
 
 ## Conformance kit
 
@@ -259,9 +264,13 @@ no stub server and no process.
   `forged_identification`, `result_behind_the_stop`,
   `suspended_guard_is_killed`, `guard_killed_mid_call`,
   `guard_killed_in_the_stop_wait`, `unlinked_then_stalls`,
-  `provider_unlinks_itself`); a connected loopback peer by name and by pid; the
-  `total_timeout_ms` edges; the kit's deadline check. Finite scenarios, not
-  proofs.
+  `provider_unlinks_itself`), with the sender's elapsed time, mailbox and
+  monitors and stand-ins that are asked for the child's release; a start
+  refused late and a slow supervisor lookup leave the call only the time left;
+  a start still pending at the bound, and a release that the supervisor never
+  answers, are a timeout with no provider call; a connected loopback peer by
+  name and by pid; the `total_timeout_ms` edges; the kit's deadline check.
+  Finite scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `runtime/bounded-call`
   Contracts (its properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2,
@@ -273,14 +282,26 @@ no stub server and no process.
   `decode/2` and the response checks run outside it.
 - Return time: the send can last beyond `total_timeout_ms`, by at most
   `runtime/bounded-call`'s second bound of 5,000 ms (ELZ-507 P6a), whatever the
-  supervisor does. On the named-supervisor path, a `:not_started` that arrives
-  late (at most about 3,000 ms after the deadline, the guard's cleanup bound)
-  is followed by the plain run with the time left plus its own second bound.
-- Under a named supervisor the call may still run, and its answer be returned,
-  for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
-- The credential on a remote node: a remote pid or `{name, node}` is used as
-  given, unchecked, and the call then runs on that node with the call's
-  arguments, the credential included (ELZ-507: the work runs on that node).
+  supervisor does. With a pid or a name, a `:not_started` that arrives late
+  (at most about 3,000 ms after the deadline, the guard's cleanup bound) is
+  followed by the plain run with the time left, which after the deadline is
+  none: that run never starts the call (ELZ-507 P4) and returns within its own
+  second bound.
+- Under a named supervisor the call may still run, and its answer or crash be
+  returned, for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
+- The send task's death is seen through a monitor, so the call may run briefly
+  after it (ELZ-507 P5 and Limits).
+- The call's process is down before a normal return (ELZ-507 P6) except as
+  ELZ-507's Limits state: a call inside a long native call ends only when that
+  call returns, and past the second bound the send returns without having seen
+  it end.
+- The credential on a remote node: with `call_supervisor` as a remote pid, as
+  `{name, node}` for another node, or as a name (`{:global, n}`,
+  `{:via, mod, n}`) that `GenServer.whereis/1` resolves to a pid on another
+  node, the call runs on that node, unchecked, with the call's arguments, the
+  credential included (ELZ-507: a remote value is used as given and the work
+  runs on that node). A host that keeps the credential on its own node names a
+  local supervisor.
 - A remote partition: a remote call that traps exits can keep running there,
   holding its provider connection and the credential, and its slot release is
   not confirmed (ELZ-507 Limits).
@@ -308,9 +329,11 @@ no stub server and no process.
   2. `call/2` runs in a process of its own through `runtime/bounded-call`,
      not in the send task itself. By default (the plain form) the call ends
      after the send task, and no supervisor's stop waits for it.
-  3. With `call_supervisor`, each call in flight takes one child slot of the
-     named `Task.Supervisor`. If the send task also runs under it,
-     `max_children` caps concurrent sends at about half.
+  3. With `call_supervisor`, each call that runs under the named
+     `Task.Supervisor` takes one child slot of it while it runs. When that
+     supervisor is at `max_children` (also when the send tasks under it fill
+     it), the call runs in the plain form instead: no slot, and no stop of
+     that supervisor waits for it.
 
   How to move:
   1. Set `total_timeout_ms` (up to 3,600,000) if calls legitimately run

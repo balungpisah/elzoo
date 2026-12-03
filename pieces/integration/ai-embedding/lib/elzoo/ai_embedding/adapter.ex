@@ -112,7 +112,8 @@ defmodule Elzoo.AiEmbedding.Adapter do
 
   # `call/2` runs through `runtime/bounded-call` under `total_timeout_ms`
   # (Req's receive timeout bounds only one wait for data): never linked to the
-  # send task, its process dead when this returns (ELZ-507 P1 to P9). With
+  # send task, its process down when this returns as ELZ-507 P6 and its Limits
+  # state (ELZ-507 P1 to P9). With
   # `call_supervisor` the call is a child of that `Task.Supervisor`
   # (`:owner`: the head of the send task's `$ancestors`). A named supervisor
   # that gives `:not_started` (`fun` never ran) is followed by the plain form

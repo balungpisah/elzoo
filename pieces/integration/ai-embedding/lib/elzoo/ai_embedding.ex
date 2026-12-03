@@ -42,8 +42,9 @@ defmodule Elzoo.AiEmbedding do
   32,768), `max_request_bytes` (1..65,536, default 65,536; the canonical payload
   bound), `receive_timeout_ms` (1..600,000, default 60,000: the provider's
   inactivity bound of one wait for data), `total_timeout_ms` (1..3,600,000,
-  default 600,000: the whole provider call, enforced by the Adapter, which kills
-  the call at the bound; no ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
+  default 600,000: the whole provider call, enforced through
+  `runtime/bounded-call`, which ends the call at the bound, ELZ-507 P4; no
+  ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
   below). Fixed for the Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
 
@@ -57,8 +58,11 @@ defmodule Elzoo.AiEmbedding do
   supervisor, and an orderly stop of that supervisor (`Supervisor.stop/1`,
   its parent's stop or death) returns only after the call has ended; a direct
   kill of it does not wait. A value that does not name a live local
-  `Task.Supervisor`, or a start that does not commit, is followed by the plain
-  form with the time left; a remote pid or `{name, node}` is used unchecked.
+  `Task.Supervisor`, a supervisor at `max_children`, or a start that does not
+  commit, is followed by the plain form with the time left; a remote pid,
+  `{name, node}` for another node, or a name that resolves to a pid on
+  another node is used unchecked, and the call, credential included, runs
+  there.
   The bound covers the start too. Any other value is
   `{:error, :configuration}`. The README call path has the details.
   """
