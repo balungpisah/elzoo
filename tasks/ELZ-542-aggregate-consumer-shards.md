@@ -178,8 +178,12 @@ with a variable aggregate:
   to the plan job's `ELZOO AGGREGATE PLAN: shards=<K>` line.
 - **The markers.** Each shard job prints exactly one marker, its own: `ELZOO AGGREGATE SHARD PASSED I/K ids=<sha256 of its sorted IDs joined by newlines>`, and no other shard's or part's marker.
 - **The rest** of the unit is as today. A missing, extra or duplicated shard, a `K` that differs between
-  plan and shards, or a missing marker is no evidence.
-- **The queue computes the shards itself.** `scripts/merge-queue.py` and `scripts/ci-skip-decision.py` run their own copy of the partition (`scripts/aggregate-shards.py` from the queue's checkout of `main`, not the run's) over the head's `registry/catalogue.json` and `test/support/aggregate_shards.json` (read with `git show <head>:<path>`). They compute `K` and, for each `I`, the digest of shard `I`'s sorted IDs. A run is no evidence unless its plan line gives that `K` and each shard job's marker gives that digest. A pull request that changes the partition rule itself is checked against `main`'s rule, so its merge needs the rule change reviewed first: the queue refuses it until `main` carries the new rule. (in the skip decision, `main`'s copy is read with `git show origin/main:scripts/aggregate-shards.py`)
+  plan and shards, or a missing marker is no evidence. A full run needs every shard job, run and successful; a
+  docs-only, Piece or spike run needs the one unexpanded matrix job, skipped, and no expanded shard job. The plan
+  line gives `K` exactly once, in every shape. The retired marker `ELZOO AGGREGATE CONSUMER PASSED` is refused with
+  the other part markers. The legacy six-job unit is evidence only for a head without
+  `test/support/aggregate_shards.json`.
+- **The queue computes the shards itself.** `scripts/merge-queue.py` and `scripts/ci-skip-decision.py` run their own copy of the partition (`scripts/aggregate-shards.py`: the merge queue reads it from its checkout of `main`, not the run's; the skip decision reads it from the push merge's first parent, `git show <first parent>:scripts/aggregate-shards.py`) over the head's `registry/catalogue.json` and `test/support/aggregate_shards.json` (read with `git show <head>:<path>`). They compute `K` and, for each `I`, the digest of shard `I`'s sorted IDs. A run is no evidence unless its plan line gives that `K` and each shard job's marker gives that digest. A pull request that changes the partition rule itself is checked against `main`'s rule, so its merge needs the rule change reviewed first: the queue refuses it until `main` carries the new rule. The first parent is `main` before the merge: in a push run `origin/main` already holds the merged pull request, whose own rule must not judge it. A first parent without that script means the full check.
 - **The skipped shape.** Record from real runs the job name GitHub gives the skipped matrix job (Piece,
   spike and docs-only runs), and accept exactly that.
 - **The guards.** `scripts/check-ci-runners.py` pins the matrix job.
@@ -215,7 +219,8 @@ Paths:
   `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs`;
 - `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`,
   `scripts/merge-queue.py`, `scripts/test-merge-queue.py`, `scripts/ci-skip-decision.py`,
-  `scripts/test-ci-skip.py`;
+  `scripts/test-ci-skip.py`, `scripts/test-ci-change-class.py` (one reviewed entry in its documentation
+  guard, for the synthetic guide that the new export tests write in their temporary source root);
 - `docs/development/10-symbolic-ci.md`, `docs/development/13-coordinator.md`.
 
 New external dependencies: none. Repository settings: none (branch protection is unchanged).
@@ -247,9 +252,27 @@ New external dependencies: none. Repository settings: none (branch protection is
    review.
 4. **Negative control: a count mismatch.** `mix check --part aggregate --shard 1/<K+1>` refuses with the
    mismatch message before any stage. `--part aggregate` without `--shard` refuses too.
-5. **The whole-catalogue test passes.** Negative control, recorded and reverted: pick a Piece `A` with
-   an application callback and a Piece `B` in another shard. Make `A`'s start raise when a module of `B`
-   is loadable. The whole test then fails in its runtime VM, and the shards of `A` and of `B` both pass.
+5. **The whole-catalogue test passes.** Negative control, recorded and reverted. It controls what only this
+   test shows: the copies of all ready Pieces compile together outside Elzoo. Choose two ready Pieces `A`
+   and `B`, at the base you build on, such that:
+   - `scripts/aggregate-shards.py list` puts them in different shards;
+   - neither is in the closure of the other's shard;
+   - no ready Piece depends on either.
+
+   At `dedf4313`, `A` = `delivery/debounce` (shard 2, `Elzoo.Debounce`) and `B` = `delivery/rate-limit`
+   (shard 4, `Elzoo.RateLimit`) meet these conditions; check them again at your base and record the shard
+   numbers. In a temporary edit, a module of `A` raises at compile time when
+   `Code.ensure_compiled(<module of B>)` returns `{:module, _}` and `Code.ensure_compiled(Elzoo.Registry)`
+   does not. `Elzoo.Registry` exists only in the root project, which compiles every Piece with it, so the
+   root compile is unaffected. No ready Piece has an application callback, so a raise at the start of `A`
+   cannot be built, and the consumer's start runs no Piece code; this control covers the compile half of
+   the test.
+   - Deterministic in the whole catalogue: the parallel compiler makes `Code.ensure_compiled/1` wait until
+     a module of the same project is compiled. Run the whole test three times: each run fails, and the
+     record names the whole-catalogue test and the raise.
+   - Deterministic in the shards: `B` is in no closure of `A`'s shard, and each consumer is a fresh
+     destination with its own `_build` and only the provider applications' ebins injected. With the same
+     edit in place, the shards of `A` and of `B` both pass (on the hosted run of that temporary commit).
    A duplicate module name is not a usable control: the root compile already refuses it.
 6. **Guards.**
    - `python3 scripts/test-ci-runners.py`, `python3 scripts/test-merge-queue.py` and
