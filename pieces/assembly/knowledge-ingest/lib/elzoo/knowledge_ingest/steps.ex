@@ -534,15 +534,20 @@ defmodule Elzoo.KnowledgeIngest.Steps do
     KI.declaration(c.request, ref, contents, c.intent.clock.() + wait)
   end
 
-  defp configure(c, tenant),
-    do: AiEmbedding.configure(c.embedding ++ [tenant: tenant, sink: Sink.to_pid(self())])
+  # The step's task supervisor is the embedding sends' `call_supervisor`, so the
+  # provider call, too, ends before that supervisor's stop returns.
+  defp configure(c, tenant, task_sup) do
+    opts = c.embedding ++ [tenant: tenant, sink: Sink.to_pid(self())]
+    AiEmbedding.configure(Keyword.put(opts, :call_supervisor, task_sup))
+  end
 
   defp dispatch(c, j, n, contents) do
     outcome =
       supervised(fn sup ->
-        with {:ok, cfg} <- configure(c, j.tenant) |> or_retry(:configure),
+        task_sup = override(c, :task_supervisor, info(j), fn -> sup end)
+
+        with {:ok, cfg} <- configure(c, j.tenant, task_sup) |> or_retry(:configure),
              {:ok, a} <- admit(cfg, declaration(c, j, n, contents)),
-             task_sup = override(c, :task_supervisor, info(j), fn -> sup end),
              {:ok, owner} <- start_owner(c, cfg, a, task_sup, true) do
           try do
             case EffectIntent.advance(owner, :dispatch) do
@@ -564,7 +569,7 @@ defmodule Elzoo.KnowledgeIngest.Steps do
   defp classify(c, j, n, contents) do
     outcome =
       supervised(fn sup ->
-        with {:ok, cfg} <- configure(c, j.tenant) |> or_retry(:recovery),
+        with {:ok, cfg} <- configure(c, j.tenant, sup) |> or_retry(:recovery),
              {:ok, a} <- admit(cfg, declaration(c, j, n, contents)),
              {:ok, owner} <- start_owner(c, cfg, a, sup, false) do
           try do

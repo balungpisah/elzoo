@@ -25,11 +25,18 @@ Design: **the staging record is the intent.** It is appended before any
 byte is written, so every key that the Piece writes is named by a record
 first, and the existing obligations (staging past `staging_ttl_ms`, and the
 `:deleted` cleanup sweep of `reap/3`) cover it. The issue's per-attempt
-nonce key is not used: it still loses the key when the process dies between
-the upload and the record append, and on an indeterminate append. A
-separate intent record kind is not needed: the staging record already
-carries the key, and CAS on it makes one version number owned by exactly one
-record, so two stages never upload under one key.
+nonce key alone does not fix the orphan: with the upload first, it still loses
+the key when the process dies between the upload and the record append, and
+on an indeterminate append. Under record-first that reason no longer applies,
+because the key is in the record before any byte is written; so each stage
+also draws a stage segment of its own for its key (item 2), which makes a
+current-layout key exist only through its own stage's PUT. Without it, an earlier revision's
+orphan of equal bytes under the key a new stage computes could satisfy
+another caller's `commit/4` between that stage's staging append and its own
+PUT, and the stage's PUT would put the key back after a completed
+`delete_all/3`. A separate intent record kind is not needed: the staging
+record already carries the key, and CAS on it makes one version number owned
+by exactly one record.
 
 1. **Record first.** `stage/4` keeps its checks and the `:too_large`
    reservation before any write, then appends the staging record with
@@ -54,7 +61,24 @@ record, so two stages never upload under one key.
      fails, the record stays staging and `reap/3` or `delete_all/3` remove
      it.
    The tenant index entry is written after the record, as today.
-2. **Record format.** Unchanged. Every record of a version staged by this
+2. **Record format.** Unchanged; the `object_key` field keeps its type, and
+   the key of a version staged by this revision has a stage segment:
+   `artifacts/<tenant>/<id>/v<version>/<stage>/<sha256>`, `stage` being 32
+   lowercase hex characters (128 bits from `:crypto.strong_rand_bytes/1`, so a
+   collision of two stages of one version and hash is not a practical event)
+   drawn once per stage call and written into the staging record before the
+   PUT. The segment comes before the hash, so no new key lies under an
+   earlier-layout key (an object store that keeps keys as paths, such as
+   MinIO, cannot hold an object at a path and another under it). Records of
+   earlier revisions keep `artifacts/<tenant>/<id>/v<version>/<sha256>`; the
+   decoder accepts either layout for the record's own tenant, ID, version and
+   hash, and every operation of this revision takes the key from the record
+   and never rebuilds it. The uniqueness is of current-layout keys: copies of
+   an earlier revision still compute one shared earlier-layout key for one
+   version and hash. A reader of an earlier revision does not decode the new
+   layout and fails closed on an artifact once a record of this revision is
+   in its stream, so readers are rolled out first (item 4). Every record of a
+   version staged by this
    revision (staging, committed and deleted: `transition/5` copies `upload`
    from the staging record) carries `upload: :uncertain`; `upload:
    :committed` appears only on records of versions that earlier revisions
@@ -87,7 +111,32 @@ record, so two stages never upload under one key.
    ignored the prefix) is `{:error, {:object_store_unknown, :unexpected}}` and
    nothing is deleted; then a fresh `load` of the stream, then a best-effort
    delete of each listed key that no record of the stream names (keys of
-   staging, committed and deleted versions are kept). The list comes before
+   staging, committed and deleted versions are kept) and that no stage can
+   still claim. A key of the current layout (`v<version>/<stage>/<sha256>`)
+   is written only by its own stage, after that stage's record, so an
+   unrecorded one is deleted. A key of the earlier layout
+   (`v<version>/<sha256>`, the version a positive integer without leading
+   zeros, parsed whole) whose version is above the fresh load's
+   `max_version` is kept and counted in `kept`: a copy of an earlier revision
+   uploads such a key before it appends its record of that version, and that
+   append can still land while no record holds the version. `max_version`
+   never goes down (records are only appended; a retained prefix or a missing
+   row fails every load closed), so once a load has seen it at or above the
+   key's version a record holds that version, the earlier copy's append can
+   no longer land, and a later sweep deletes the key. This holds while copies
+   of an earlier revision still run. An earlier-layout orphan at version N is
+   deleted by the first sweep, after a record holds N, whose listing page
+   holds the still-unrecorded orphan and whose delete of it succeeds (a
+   refused or unknown delete leaves it for the next walk); each stage records only
+   the next version, so it takes N minus the current maximum stages to get
+   there, and the orphan is kept for ever if the stream never reaches N (an
+   ID never staged again, or a version far above the maximum). To release
+   it by hand, an operator deletes the object once no copy of an earlier
+   revision runs and every staging write those copies started has drained
+   (no PUT or record append of one can still land); where N is only a few versions above the maximum, staging
+   and deleting content under that ID until a record holds N also releases
+   it for the next sweep. A key under the prefix in no layout is one that no
+   stage writes, and it is deleted. The list comes before
    the fresh load, so under this revision any object present at list time
    already has its record in that load; a load that fails after the list
    deletes nothing. Tenant rule as `reap/3`. Result `{:ok, %{deleted: %{key =>
@@ -119,17 +168,28 @@ record, so two stages never upload under one key.
    `{:error, :not_found}` and `new_version/4` stages version 2. The host
    Need of ELZ-487 (README and `piece.json` `limits`) counts the staging
    record append and the best-effort index write, which now come between
-   `created_at_unix_ms` and the PUT. The entry gives the migration step:
-   after every copy runs this revision, call `sweep_unrecorded/4` page by
-   page for each artifact ID to remove objects that earlier revisions left
-   with no record (a copy of an earlier revision still uploads before
-   recording, so a sweep while one runs can delete its object between upload
-   and record), and walk again from `continuation: nil` when any `deleted`
-   outcome was `:refused` or `:unknown`.
+   `created_at_unix_ms` and the PUT. It names the new key layout of newly
+   staged versions (`.../v<version>/<stage>/<sha256>`): a consumer that builds
+   keys itself takes them from the record instead; records of earlier
+   revisions keep their keys and still read, commit and delete. It says to
+   roll out readers first: a copy of an earlier revision does not decode the
+   new layout and fails closed on an artifact once a record of this revision
+   is in its stream, so this revision runs everywhere that reads or writes
+   an artifact before any copy stages with it, or earlier copies are kept off
+   artifacts this revision has staged. The entry
+   gives the migration step: call `sweep_unrecorded/4` page by page for each
+   artifact ID to remove objects that earlier revisions left with no record
+   (safe while copies of an earlier revision still run, by item 3), walk
+   again from `continuation: nil` when any `deleted` outcome was `:refused`
+   or `:unknown`, and release an earlier-layout orphan kept above its
+   artifact's versions as item 3 says (by hand after earlier staging writes
+   have drained, or by staging until a record holds its version). The README example and the `piece.json` `limits` entry
+   on `sweep_unrecorded/4` say the same and no longer ask to wait until every
+   copy runs this revision.
 
 Files changed in `state/artifact`: `lib/elzoo/artifact.ex`,
-`lib/elzoo/artifact/record.ex` (only if a helper is needed; no format
-change), `test/elzoo/artifact_test.exs`,
+`lib/elzoo/artifact/record.ex` (the key of item 2 and its check in the
+decoder; no change of the stored fields), `test/elzoo/artifact_test.exs`,
 `test/elzoo/artifact_postgres_test.exs`,
 `test/support/artifact_test_helper.exs`, `examples/elzoo/artifact.exs`,
 `README.md`, `piece.json`.
@@ -197,6 +257,33 @@ dependencies: none.
   check, no caller and segment checks, an unknown list read as an empty
   page, a failing load read as an empty stream, and the list before the
   first load each fail a case above.
+- A commit before the stage's own PUT: an earlier revision's orphan of
+  equal bytes sits under the earlier-layout key of the version a new stage
+  takes; between that stage's staging append and its own PUT, another
+  caller's `commit/4` is `{:error, {:commit_failed, %{evidence: :absent}}}`
+  (the stage's own key is not there yet), a sweep in that window deletes the
+  orphan, and after the PUT the version commits, reads and `delete_all/3`
+  reports `complete: true` at once with every key gone. Two stages of one
+  artifact, one version and equal bytes (B winning version 1 inside A's
+  staging append) get keys that differ only in their stage segments, and B's
+  is the one recorded. A record whose `object_key` is in the earlier
+  layout decodes, lists that key, commits, reads and deletes. Each runs on
+  the Memory and the PostgreSQL Store. Negative controls, recorded and
+  reverted: a stage key without its segment, and a constant segment, each
+  fail the commit case or the different-segments case; a decoder that accepts only the current layout fails
+  the earlier-layout case.
+- `sweep_unrecorded/4` keeps what a stage may still claim: an earlier-layout
+  key at the next version, uploaded by a copy of an earlier revision, is
+  kept, and that copy's record appended inside the sweep's fresh load leaves
+  it kept; earlier-layout orphans at or below `max_version`, an unrecorded
+  current-layout key and keys of no layout (no hash, `v0`, a leading zero,
+  not a number) are deleted; one at `max_version + 1` and one with a
+  40-digit version are kept; an earlier-layout key and a current-layout key
+  of one version and hash coexist; `delete_all/3` leaves the maximum, so the
+  next put takes the next version; a later sweep deletes the kept orphan
+  once the stream has passed its version. Each runs on both Stores. Negative
+  control, recorded and reverted: deleting unrecorded keys regardless of
+  their version fails this case.
 - `sweep_unrecorded/4`: objects put directly under the prefix with no
   record (as an earlier revision left them) are deleted and reported;
   recorded objects of every state are kept; `page_size` 1 over three keys
