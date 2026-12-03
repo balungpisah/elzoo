@@ -913,7 +913,9 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       {:links, [guard]} = Process.info(self(), :links)
       {:links, owner_links} = Process.info(owner, :links)
       {:monitors, monitors} = Process.info(owner, :monitors)
-      send(test, {:during, guard in owner_links, monitors == [{:process, guard}]})
+      # The send task monitors exactly the guard and this call process.
+      watched = Enum.sort(monitors) == Enum.sort([{:process, guard}, {:process, self()}])
+      send(test, {:during, guard in owner_links, watched})
       answer(req)
     end
   end
