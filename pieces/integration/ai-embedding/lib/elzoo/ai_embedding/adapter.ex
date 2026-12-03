@@ -146,29 +146,83 @@ defmodule Elzoo.AiEmbedding.Adapter do
     end
   end
 
-  defp await(guard, monitor, ref, deadline) do
+  # The send task's wait. `call` is the call process once the guard has
+  # reported it and the send task has verified, monitored and authorized it:
+  # `{:local, pid, monitor}` (the send task may kill it) or
+  # `{:remote, pid, monitor}` (on the guard's node; never killed from here).
+  defp await(guard, monitor, ref, deadline, call \\ nil) do
     receive do
+      {^ref, :call, pid} when call == nil ->
+        case authorize(pid, guard, ref) do
+          {:ok, call} ->
+            await(guard, monitor, ref, deadline, call)
+
+          :forged ->
+            # Not a call process of this guard: a crash of this attempt; the
+            # named pid gets no signal and no message.
+            send(guard, {ref, :stop})
+            Process.demonitor(monitor, [:flush])
+            :crashed
+        end
+
       {^ref, result} ->
         # A result is returned even when the guard's :DOWN does not come in
-        # time; the guard and the call are then killed first.
-        _ = await_down(guard, monitor, ref)
+        # time; the call and then the guard are killed first.
+        _ = await_down(guard, monitor, call)
+        release(call)
         result
 
       # The guard ended without a report (killed from outside, for example):
       # a call that traps exits or has unlinked itself would live on, so the
-      # reported call is killed too before the crash is returned.
+      # verified call is killed before the crash is returned.
       {:DOWN, ^monitor, :process, _, _} ->
-        kill_call(ref, System.monotonic_time(:millisecond) + @kill_wait_ms)
+        kill_call(call, System.monotonic_time(:millisecond) + kill_wait_ms())
+        release(call)
         :crashed
     after
       remaining(deadline) ->
         send(guard, {ref, :stop})
-
         # Also past the stop wait, a result already in the mailbox is taken.
-        _ = await_down(guard, monitor, ref)
+        _ = await_down(guard, monitor, call)
+        release(call)
         after_stop(ref)
     end
   end
+
+  # A reported call pid is accepted only when it is a call process of this
+  # guard: on this node, linked to the guard; or on the guard's own other
+  # node (it cannot be checked from here, so it is never killed from here).
+  # The send task monitors it and only then lets it run `call/2`, so no
+  # provider code runs before the send task holds and watches the pid.
+  defp authorize(pid, guard, ref) do
+    kind =
+      cond do
+        not is_pid(pid) or pid == self() -> nil
+        node(pid) == node() and node(guard) == node() -> linked_to(pid, guard)
+        node(pid) != node() and node(pid) == node(guard) -> :remote
+        true -> nil
+      end
+
+    case kind do
+      nil ->
+        :forged
+
+      kind ->
+        call_monitor = Process.monitor(pid)
+        send(pid, {ref, :run})
+        {:ok, {kind, pid, call_monitor}}
+    end
+  end
+
+  defp linked_to(pid, guard) do
+    case Process.info(pid, :links) do
+      {:links, links} -> if guard in links, do: :local
+      _ -> nil
+    end
+  end
+
+  defp release(nil), do: :ok
+  defp release({_, _, call_monitor}), do: Process.demonitor(call_monitor, [:flush])
 
   defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
@@ -198,40 +252,38 @@ defmodule Elzoo.AiEmbedding.Adapter do
   def stop_wait_ms, do: @stop_wait_ms
 
   # Past the stop wait the send task does not return while the call may run:
-  # it kills the guard and the call process (whose pid the guard sent when it
-  # spawned it) and waits for both at most `@kill_wait_ms`. Only a call on a
-  # node that cannot be reached can outlive the send then.
+  # it kills the verified local call process first and waits for its :DOWN,
+  # then kills the guard, so the guard's supervisor never sees its child end
+  # while the provider still runs; both waits together last at most
+  # `@kill_wait_ms`. Only a call on a node that cannot be reached, a call on
+  # the remote guard's node, or one stuck in a long NIF or dirty call can
+  # outlive the send then.
   @kill_wait_ms 1_000
 
   @doc false
   def kill_wait_ms, do: @kill_wait_ms
 
-  defp await_down(guard, monitor, ref) do
+  defp await_down(guard, monitor, call) do
     receive do
       {:DOWN, ^monitor, :process, _, _} ->
         :ok
     after
       @stop_wait_ms ->
-        Process.exit(guard, :kill)
         deadline = System.monotonic_time(:millisecond) + @kill_wait_ms
-        kill_call(ref, deadline)
+        kill_call(call, deadline)
+        Process.exit(guard, :kill)
         await_killed(monitor, deadline)
         :expired
     end
   end
 
-  # Kills the call process that the guard reported, if any, and waits for it
-  # until `deadline`.
-  defp kill_call(ref, deadline) do
-    receive do
-      {^ref, :call, call} ->
-        call_monitor = Process.monitor(call)
-        Process.exit(call, :kill)
-        await_killed(call_monitor, deadline)
-    after
-      0 -> :ok
-    end
+  # Kills a verified local call process and waits for it until `deadline`.
+  defp kill_call({:local, pid, call_monitor}, deadline) do
+    Process.exit(pid, :kill)
+    await_killed(call_monitor, deadline)
   end
+
+  defp kill_call(_, _deadline), do: :ok
 
   defp await_killed(monitor, deadline) do
     receive do
@@ -442,8 +494,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
         fn ->
           Process.put(:"$callers", callers)
 
-          # The gate: the provider runs only after the guard has reported
-          # this process's pid to the send task.
+          # The gate: the provider runs only after the send task has
+          # received this process's pid, verified it and monitored it; the
+          # send task itself sends the run.
           receive do
             {^ref, :run} -> :ok
           end
@@ -460,10 +513,8 @@ defmodule Elzoo.AiEmbedding.Adapter do
         [:link, :monitor]
       )
 
-    # The send task kills this pid too if the guard has not ended within the
-    # stop wait; the call runs only after this report.
+    # The send task verifies and monitors this pid, then lets it run.
     send(ref, {ref, :call, call})
-    send(call, {ref, :run})
 
     receive do
       {^ref, :result, result} ->

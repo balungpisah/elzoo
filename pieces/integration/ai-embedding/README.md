@@ -112,12 +112,21 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          `Elzoo.AiEmbedding.Adapter.stop_wait_ms/0`; a real guard's cleanup,
          a kill and a monitor wait, normally takes far less). If it does not
          come, the send task does not return while the call may still run:
-         it kills the guard and the call process (whose pid the guard sent it
-         when it spawned the call) with `:kill` and waits for both at most
-         `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). The call process runs
-         `call/2` only after the guard has reported its pid (the guard sends
-         the report, then `{ref, :run}` to the call process), so the pid is
-         known whenever the provider may be running. The send task then
+         it kills the call process with `:kill` and waits for its `:DOWN`,
+         and only then kills the guard, so the guard's supervisor never sees
+         its child end while the provider still runs; both waits together
+         last at most `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). The call
+         process runs `call/2` only after the send task has authorized it:
+         the guard spawns the call process (which waits), reports
+         `{ref, :call, pid}`, and the send task checks that the pid is a call
+         process of this guard (on this node and linked to the guard, or on
+         the remote guard's own node), monitors it and itself sends
+         `{ref, :run}`. So no provider code runs before the send task holds
+         and watches the pid. A report that names any other process (the
+         send task itself, or an unrelated process) is a crash of that send:
+         the named process gets no signal and no message. A call on a remote
+         guard's node is authorized and monitored but never killed from the
+         send task. The send task then
          returns the result it already holds, or after a stop a result already
          in its mailbox, else `timeout`. A real guard's
          result is real; the send task does not wait for the guard's end to
@@ -164,7 +173,7 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      takes a crash; the call process, linked to the guard, ends through that
      link unless it traps exits or has unlinked itself from the guard; such a
      call (when the guard was killed from outside, for example) is killed by
-     the send task itself, which kills the call pid the guard reported and
+     the send task itself, which kills the verified local call process and
      waits for it at most `@kill_wait_ms` before it returns the crash. A crash
      is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
@@ -417,10 +426,11 @@ no stub server and no process.
   its reply to `start_child`, such a target can hold the send for at most the
   identification bound plus the call bound plus `@stop_wait_ms` plus
   `@kill_wait_ms`, never causes a second call, and can forge a result, which
-  is returned. Past the stop wait the send task kills the guard and the call
-  before it returns; only a call on a node that cannot be reached (where the
-  kill does not arrive), or one stuck in a long NIF or dirty call (which a
-  kill does not interrupt at once), can outlive the send.
+  is returned. Past the stop wait the send task kills the verified call and
+  then the guard before it returns; only a call on a node that cannot be
+  reached, a call on a remote guard's node (which the send task does not
+  kill), or one stuck in a long NIF or dirty call (which a kill does not
+  interrupt at once), can outlive the send.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 

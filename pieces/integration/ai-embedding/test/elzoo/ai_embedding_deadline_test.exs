@@ -1770,4 +1770,164 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert calls() == 1
     flush_all()
   end
+
+  ## Fifth round of reviews of pull request 1184
+
+  test "D41 the provider runs only while the send task already monitors its process (supervised and plain)",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    watched = fn req ->
+      [caller | _] = Process.get(:"$callers")
+      {:monitors, monitors} = Process.info(caller, :monitors)
+      send(test, {:watched, {:process, self()} in monitors})
+      answer(req)
+    end
+
+    for {extra, i} <- Enum.with_index([[], [call_supervisor: sup]]) do
+      result = Adapter.send_effect(req(config(watched, @short ++ extra), "d41-#{i}"))
+      assert is_map(result)
+      assert_receive {:watched, true}, 1_000
+    end
+
+    assert calls() == 2
+    flush_all()
+  end
+
+  test "D42 the startup race: with the send task suspended, a guard that got its go spawns and reports its call, and the provider does not run until the send task authorizes it",
+       _ctx do
+    test = self()
+
+    sup =
+      owned(
+        spawn(fn ->
+          Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+          send(test, :d42_ready)
+
+          receive do
+            {:"$gen_call", {caller, _} = from, {:start_task, args, _, _}} ->
+              [_owner, _callers, {:erlang, :apply, [fun, []]}] = args
+              {:env, env} = :erlang.fun_info(fun, :env)
+              ref = Enum.find(env, &is_reference/1)
+              {:ok, guard} = apply(Task.Supervised, :start_link, args)
+              settle(guard)
+              send(test, {:started, guard, caller, ref})
+
+              receive do
+                :reply -> GenServer.reply(from, {:ok, guard})
+              end
+
+              Process.sleep(:infinity)
+          end
+        end)
+      )
+
+    assert_receive :d42_ready, 5_000
+    r = req(held(test, call_supervisor: sup), "d42")
+    owned(spawn(fn -> send(test, {:sent, Adapter.send_effect(r)}) end))
+    assert_receive {:started, guard, sender, ref}, 5_000
+    # The send task is held before it reads the start reply; the guard gets
+    # its go from here, spawns the call and reports it to the held send task.
+    :erlang.suspend_process(sender)
+    send(guard, {ref, :go})
+    refute_receive {:entered, _, _}, 300
+    send(sup, :reply)
+    :erlang.resume_process(sender)
+    assert_receive {:entered, call, ^guard}, 5_000
+    send(call, :go)
+    assert_receive {:sent, result}, 5_000
+    assert is_map(result)
+    assert calls() == 1
+    flush_all()
+  end
+
+  # A hostile stand-in: forges the identification and, on the go, reports
+  # `target.(caller)` as the call process.
+  defp reporting_forger(test, target) do
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :reporter_ready)
+
+        receive do
+          {:"$gen_call", {caller, _} = from,
+           {:start_task, [_owner, _callers, {:erlang, :apply, [fun, []]}], _, _}} ->
+            {:env, env} = :erlang.fun_info(fun, :env)
+            ref = Enum.find(env, &is_reference/1)
+            send(ref, {ref, :ready, self()})
+            GenServer.reply(from, {:ok, self()})
+
+            receive do
+              {^ref, :go} -> send(ref, {ref, :call, target.(caller)})
+            end
+
+            forger_loop(test, false)
+        end
+      end)
+
+    assert_receive :reporter_ready, 5_000
+    owned(pid)
+  end
+
+  test "D43 a forged call report naming the send task itself or an unrelated process: a crash of that send; the named process gets no signal and no message",
+       _ctx do
+    test = self()
+    other = owned(spawn(fn -> Process.sleep(:infinity) end))
+
+    for {target, i} <- Enum.with_index([fn caller -> caller end, fn _ -> other end]) do
+      forger = reporting_forger(test, target)
+      r = req(config(fn req -> answer(req) end, @short ++ [call_supervisor: forger]), "d43-#{i}")
+
+      sender =
+        Task.async(fn ->
+          result = Adapter.send_effect(r)
+          {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+        end)
+
+      assert {:ok, {result, msgs, mons}} = Task.yield(sender, 2_000)
+      assert result == {:error, :adapter_error, :ai_embedding}
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert Process.alive?(other)
+      assert Process.info(other, :message_queue_len) == {:message_queue_len, 0}
+      assert_receive {:forger_got, {_, :stop}}, 1_000
+    end
+
+    assert calls() == 0
+    flush_all()
+  end
+
+  test "D44 kill order: past the stop wait the call is killed and gone before the guard, so an orderly stop of the named supervisor cannot finish while the provider is alive",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+
+    c =
+      config(
+        fn _req ->
+          Process.flag(:trap_exit, true)
+          {:links, [guard]} = Process.info(self(), :links)
+          Process.unlink(guard)
+          send(test, {:entered, self(), guard})
+
+          receive do
+            :never -> {:transport, :timeout}
+          end
+        end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 300,
+        call_supervisor: sup
+      )
+
+    {_sender, call, guard} = run_outside(c, "d44")
+    :erlang.suspend_process(guard)
+    stop_async(sup, call)
+    limit = 300 + Adapter.stop_wait_ms() + Adapter.kill_wait_ms() + 1_000
+    assert_receive {:sent, {:error, :timeout, :ai_embedding}}, limit
+    assert_receive {:stopped, false}, 5_000
+    refute Process.alive?(call)
+    assert calls() == 1
+    flush_all()
+  end
 end
