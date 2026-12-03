@@ -16335,7 +16335,7 @@
       "baseline_status": "not in baseline (new row, ELZ-421)",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/run-host/piece.json",
-      "manifest_sha256": "29536855d7cb004e58f340ddd5a7ef0e3b9e2e7fbb5633c4d8ffccfb5b91c5c5",
+      "manifest_sha256": "c9bb2c34f2d459fd2b7435984f379cfcd767ada31b3c134cf01e4c3a565e52c9",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
