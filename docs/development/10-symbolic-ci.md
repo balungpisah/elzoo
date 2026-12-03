@@ -656,8 +656,16 @@ without a per-ID consumer, ...`.
 --warnings-as-errors`, and the copied Cure compiler fails on a Cure warning under that option. So a call into a module
 that the copied closure lacks, an "is undefined" warning in the root-free consumer, fails the consumer suite.
 
-Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`. No other limit
-changed. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
+Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`, unless the table
+`@own_consumer_timeouts` of `test/export_test.exs` gives its ID its own limit (ELZ-463, #1302). A table value is the
+largest of 300 s, the longest limit that one test of the Piece declares, and twice the largest measured own-consumer
+total, rounded up to whole 5 minutes, and at most 3,600 s (half of the hosted `check-piece` job's 120 minutes):
+`assembly/checked-command` 2,100 s, `assembly/run-engine` 3,300 s, `assembly/run-host` 900 s and `delivery/room`
+1,500 s, from totals of 998.5, 1,602.4, 392.9 and 613.5 s measured alone on a loaded developer host. A guard test in
+`test/export_test.exs` fails when an ID outside the table declares a test limit above 300 s, when a table value is
+shorter than the longest test limit its Piece declares, or when it is above the cap. Inside the copied consumer each
+test still stops at its own declared limit; a consumer that exceeds its own-consumer limit still fails. The ELZ-153
+basis of the 300 s default follows. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
 80 s keeps the default limit of 120 s, more than 80 s and at most 200 s gives 300 s, more than 200 s delivers nothing
 (80 s and 200 s are two thirds of the limit above them: a margin for a slower hosted runner, not a measured ratio).
 The measurement: five existing IDs that stand for a new Piece, three runs each, one at a time, on a developer host.

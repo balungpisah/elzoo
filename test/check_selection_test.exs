@@ -33,6 +33,27 @@ defmodule Elzoo.CheckSelectionTest do
     assert_partition(selection)
   end
 
+  # ELZ-463 (#1302): own consumers whose limits add up to more than the cap get the over-budget line before any
+  # test runs; the gate still runs them.
+  test "own consumers over the budget get the over-budget line naming them, and still run" do
+    over = %{
+      mode: :piece,
+      skipped: [],
+      test_paths: [],
+      new_piece_consumers: ["assembly/checked-command", "assembly/run-engine"]
+    }
+
+    assert Selection.over_budget_line(over) ==
+             "ELZOO OWN CONSUMERS OVER BUDGET: 5400 s > 3600 s ids=assembly/checked-command,assembly/run-engine"
+
+    assert "new_piece_consumer:assembly/run-engine" in Selection.test_args(over)
+    assert "new_piece_consumer:assembly/checked-command" in Selection.test_args(over)
+
+    one = %{over | new_piece_consumers: ["assembly/run-engine"]}
+    assert Selection.over_budget_line(one) == nil
+    assert Selection.own_consumer_limit("core/effect") == Selection.own_consumer_default_ms()
+  end
+
   # ELZ-463: affected mode runs the own consumer of each changed ready ID outside the inventory, also when a
   # shared path selects everything; an inventory ID, an unknown directory and a dependant get none.
   test "affected mode includes the own consumer of each changed ready ID outside the inventory",

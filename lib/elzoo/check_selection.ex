@@ -40,6 +40,64 @@ defmodule Elzoo.CheckSelection do
                        test/consumer_group_b_test.exs test/consumer_group_c_test.exs)
 
   def consumer_ids, do: @consumer_ids
+
+  # ELZ-463 (#1302): the limit of the copied consumer of its own (the `new_piece_consumer` tests of
+  # test/export_test.exs) is 300 s unless this table gives the ID its own. Each entry holds the ID's measured
+  # own-consumer total and its limit, both in ms. The limit is the largest of 300 s, the longest limit that
+  # one test of the Piece declares and twice the total, rounded up to whole 5 minutes, and at most
+  # `@own_consumer_cap_ms`, half of the hosted check-piece job's 120 minutes (`own_consumer_rule/2`); the guard
+  # test in test/export_test.exs recomputes it. Totals: each the largest of runs of `mix test
+  # test/export_test.exs --trace --include new_piece_consumer:<ID> --only new_piece_consumer:<ID>`, alone and
+  # one at a time, on the shared 8-core developer host at unchanged main 76520267. The host's one-minute load
+  # stayed above its core count all day, so the runs are at the lowest load seen: assembly/checked-command
+  # 644.7, 717.9 and 998.5 s (load 14 to 17); assembly/run-engine 1,602.4 s (27); assembly/run-host 392.9 s
+  # (12); delivery/room 613.5 s (14 to 17); integration/text-chunking 15.8 s (13 to 15); state/recipe-store
+  # 285.6 s (12 to 14); workflow/skill 96.6 s (14).
+  @own_consumer_default_ms 300_000
+  @own_consumer_cap_ms 3_600_000
+  @own_consumer_limits %{
+    "assembly/checked-command" => %{total_ms: 998_500, limit_ms: 2_100_000},
+    "assembly/run-engine" => %{total_ms: 1_602_400, limit_ms: 3_300_000},
+    "assembly/run-host" => %{total_ms: 392_900, limit_ms: 900_000},
+    "delivery/room" => %{total_ms: 613_500, limit_ms: 1_500_000},
+    "integration/text-chunking" => %{total_ms: 15_800, limit_ms: 600_000},
+    "state/recipe-store" => %{total_ms: 285_600, limit_ms: 900_000},
+    "workflow/skill" => %{total_ms: 96_600, limit_ms: 300_000}
+  }
+
+  def own_consumer_default_ms, do: @own_consumer_default_ms
+  def own_consumer_cap_ms, do: @own_consumer_cap_ms
+  def own_consumer_limits, do: @own_consumer_limits
+
+  @doc "The own-consumer limit of `id` in ms: its table entry, or the default."
+  def own_consumer_limit(id) do
+    case @own_consumer_limits do
+      %{^id => %{limit_ms: limit}} -> limit
+      _ -> @own_consumer_default_ms
+    end
+  end
+
+  @doc "The rule of the table: the largest of the default, the declared limit and twice the total, up to 5 minutes."
+  def own_consumer_rule(declared_ms, total_ms) do
+    raw = Enum.max([@own_consumer_default_ms, declared_ms, 2 * total_ms])
+    div(raw + 299_999, 300_000) * 300_000
+  end
+
+  @doc """
+  ELZ-463: the over-budget line of a selection, or nil. A small gate runs the own consumers of the changed IDs
+  one after another; when their limits add up to more than the cap, `mix check --piece` prints this line before
+  it runs any test, and runs them anyway.
+  """
+  def over_budget_line(%{new_piece_consumers: ids}) when ids != [] do
+    total = ids |> Enum.map(&own_consumer_limit/1) |> Enum.sum()
+
+    if total > @own_consumer_cap_ms,
+      do:
+        "ELZOO OWN CONSUMERS OVER BUDGET: #{div(total, 1000)} s > #{div(@own_consumer_cap_ms, 1000)} s " <>
+          "ids=#{Enum.join(ids, ",")}"
+  end
+
+  def over_budget_line(_), do: nil
   def postgres_consumer_ids, do: @postgres_consumer_ids
   def parts, do: @parts
   def piece_root_tests, do: @piece_root_tests

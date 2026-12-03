@@ -203,10 +203,11 @@ defmodule Elzoo.ExportTest do
   # 90.0 s; `assembly/http-job` 58.4, 57.4 and 58.2 s; `workflow/agent-loop` 21.3, 21.3 and 22.5 s;
   # `integration/ai-token-count` 19.1, 19.8 and 20.1 s; `workflow/context-compaction` 14.1, 14.7 and
   # 14.8 s. The largest, 90.7 s, is above 80 s. The other 61 IDs outside the inventory are not measured.
-  @new_piece_consumer_timeout 300_000
+  # ELZ-463 (#1302): an ID with an entry in `Elzoo.CheckSelection.own_consumer_limits/0` takes that limit;
+  # the table, its rule and its measurements are in lib/elzoo/check_selection.ex.
   for {id, %{"status" => "ready"}} <- Enum.sort(Elzoo.Registry.load!().entries),
       id not in Elzoo.CheckSelection.consumer_ids() do
-    @tag timeout: @new_piece_consumer_timeout
+    @tag timeout: Elzoo.CheckSelection.own_consumer_limit(id)
     @tag new_piece_consumer: id
     test "#{id} runs its own tests in a copied consumer of its own (small gate, changed Piece)",
          ctx do
@@ -422,7 +423,8 @@ defmodule Elzoo.ExportTest do
         refute Map.has_key?(test.tags, tag), "#{test.tags.new_piece_consumer} has the tag #{tag}"
       end
 
-      assert test.tags.timeout == 300_000
+      assert test.tags.timeout ==
+               Elzoo.CheckSelection.own_consumer_limit(test.tags.new_piece_consumer)
     end
 
     default = Enum.filter(ExUnit.configuration()[:exclude], &(&1 == :new_piece_consumer))
@@ -476,5 +478,83 @@ defmodule Elzoo.ExportTest do
     inventory = piece.(added, added)
     assert inventory.affected -- Elzoo.CheckSelection.consumer_ids() != []
     assert runs.(inventory) == []
+  end
+
+  # ELZ-463 (#1302): every own-consumer limit covers the longest test limit its Piece declares; an ID outside
+  # the table declares none above the default and no test without a bound; a table limit is the one the rule
+  # gives from its measured total, and at most the cap.
+  test "every own-consumer limit covers the longest test limit its Piece declares (ELZ-463)", ctx do
+    alias Elzoo.CheckSelection, as: S
+    table = S.own_consumer_limits()
+
+    evidence =
+      "a table entry in Elzoo.CheckSelection needs the own-consumer total measured alone without a limit " <>
+        "(`mix test test/export_test.exs --trace --include new_piece_consumer:<ID> --only " <>
+        "new_piece_consumer:<ID>`), with the commit and the host's load, recorded in the comment above the table"
+
+    # A literal integer, a module attribute of the same file holding one, or the file's `@default_limit_ms`
+    # for a limit chosen by an environment variable; anything else, and `:infinity`, is no bound declared.
+    declared = fn id ->
+      entry = ctx.registry.entries[id]
+
+      for file <- entry["files"],
+          String.starts_with?(file, "test/") and String.ends_with?(file, ".exs"),
+          source = File.read!(Path.join(entry["directory"], file)),
+          [_, value] <- Regex.scan(~r/@(?:module)?tag timeout: ([^\n]+)/, source) do
+        attribute = fn name ->
+          case Regex.run(~r/^\s*@#{name} ([0-9_]+)\s*$/m, source) do
+            [_, digits] -> String.to_integer(String.replace(digits, "_", ""))
+            _ -> nil
+          end
+        end
+
+        value = String.trim(value)
+
+        limit =
+          cond do
+            value =~ ~r/^[0-9_]+$/ -> String.to_integer(String.replace(value, "_", ""))
+            value =~ ~r/^@[a-z_]+$/ -> attribute.(String.trim_leading(value, "@"))
+            true -> attribute.("default_limit_ms")
+          end
+
+        {file, limit || :no_bound}
+      end
+    end
+
+    own =
+      for {id, %{"status" => "ready"}} <- ctx.registry.entries,
+          id not in S.consumer_ids(),
+          do: id
+
+    for id <- Map.keys(table) do
+      assert id in own, "#{id} is in the limit table but is not a ready ID outside the inventory"
+    end
+
+    for id <- own do
+      limits = declared.(id)
+
+      case table do
+        %{^id => %{total_ms: total, limit_ms: limit}} ->
+          longest =
+            limits |> Enum.map(&elem(&1, 1)) |> Enum.filter(&is_integer/1) |> Enum.max(fn -> 0 end)
+
+          assert limit == S.own_consumer_rule(longest, total),
+                 "#{id}: the table limit #{limit} ms is not the rule's #{S.own_consumer_rule(longest, total)} ms " <>
+                   "from its measured total #{total} ms and longest declared limit #{longest} ms; #{evidence}"
+
+          assert limit <= S.own_consumer_cap_ms(), "#{id}: #{limit} ms is above the cap"
+
+        _ ->
+          for {file, value} <- limits do
+            assert value != :no_bound,
+                   "#{id}: #{file} declares a test without a bound, so only the own-consumer limit bounds it; " <>
+                     evidence
+
+            assert value <= S.own_consumer_default_ms(),
+                   "#{id}: #{file} declares a test limit of #{value} ms, longer than the default own-consumer " <>
+                     "limit of #{S.own_consumer_default_ms()} ms; #{evidence}"
+          end
+      end
+    end
   end
 end
