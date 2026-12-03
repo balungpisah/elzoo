@@ -391,6 +391,591 @@ defmodule Elzoo.McpClientTest do
     assert requests() == []
   end
 
+  # Runs `fun` in a monitored process with a deadline: a schema that makes the
+  # check loop fails the test instead of hanging the suite or the node.
+  defp within(ms, fun) do
+    task = Task.async(fn -> :timer.tc(fun) end)
+
+    case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {micros, result}} -> {result, div(micros, 1_000)}
+      nil -> flunk("no result within #{ms} ms")
+    end
+  end
+
+  # Runs `fun` in a fresh process traced for every process it (or a child)
+  # spawns. Returns the result, the elapsed ms, that process's messages,
+  # monitors and links before and after the call (and its memory after), and
+  # the spawned pids. A call that does not return within `ms` fails the test.
+  defp traced_call(ms, fun) do
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        receive do
+          :go -> :ok
+        end
+
+        before = Process.info(self(), [:messages, :monitors, :links])
+        {micros, result} = :timer.tc(fun)
+        after_call = Process.info(self(), [:messages, :monitors, :links, :memory])
+        send(parent, {:traced, self(), result, div(micros, 1_000), before, after_call})
+      end)
+
+    :erlang.trace(pid, true, [:procs, :set_on_spawn])
+    send(pid, :go)
+
+    {result, elapsed, before, after_call} =
+      receive do
+        {:traced, ^pid, result, elapsed, before, after_call} ->
+          {result, elapsed, before, after_call}
+      after
+        ms ->
+          Process.exit(pid, :kill)
+          flunk("no result within #{ms} ms")
+      end
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 1_000
+    trace_ref = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^trace_ref}, 1_000
+
+    spawned =
+      Stream.repeatedly(fn ->
+        receive do
+          {:trace, _, :spawn, child, _} -> {:spawn, child}
+          {:trace, _, _, _} -> :other
+          {:trace, _, _, _, _} -> :other
+        after
+          0 -> :done
+        end
+      end)
+      |> Enum.take_while(&(&1 != :done))
+      |> Enum.flat_map(fn
+        {:spawn, child} -> [child]
+        :other -> []
+      end)
+
+    {result, elapsed, before, after_call, spawned}
+  end
+
+  defp untrusted_snapshot(tools) do
+    descriptors =
+      for {name, schema} <- tools do
+        {:ok, d} =
+          Elzoo.McpClient.Discovery.descriptor(%{"name" => name, "inputSchema" => schema}, 65_536)
+
+        assert d["trust"] == "untrusted"
+        d
+      end
+
+    %{tools: descriptors}
+  end
+
+  test "T6b untrusted snapshot schemas: cycles and fan-out refused invalid_arguments within the budget, before any send; dialect rules (admission; #1113)",
+       ctx do
+    s = session(ctx)
+    requests()
+
+    cycles = [
+      {"root", %{"$ref" => "#"}},
+      {"pair",
+       %{
+         "definitions" => %{
+           "a" => %{"$ref" => "#/definitions/b"},
+           "b" => %{"$ref" => "#/definitions/a"}
+         },
+         "$ref" => "#/definitions/a"
+       }},
+      {"allof", %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}}
+    ]
+
+    snap = untrusted_snapshot(cycles)
+
+    for {name, _} <- cycles do
+      assert {{:error, :invalid_arguments}, _} =
+               within(3_000, fn -> Elzoo.McpClient.Snapshot.check(snap, name, %{"x" => 1}) end)
+
+      # On the base (ex_json_schema in the caller) the caller's memory grew past
+      # 700 MiB within 3 s; here the refusal leaves the caller small and every
+      # process the check started has ended.
+      assert {{:error, {:refused, :invalid_arguments}}, _, _, after_call, spawned} =
+               traced_call(3_000, fn ->
+                 McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), snap)
+               end)
+
+      assert after_call[:memory] < 16 * 1_048_576
+      assert spawned != [] and Enum.all?(spawned, &(not Process.alive?(&1)))
+    end
+
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    fan_schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
+    fan = untrusted_snapshot([{"fan", fan_schema}])
+
+    # Acyclic, so the build accepts it; the 2^30 in-place fan-out is stopped
+    # by the checker's work bound (20,000,000 reductions, about a second of the
+    # worker's own CPU), far below the 30,000 ms wall-clock backstop.
+    assert {:ok, checked} = Elzoo.PayloadSchema.Untrusted.build(fan_schema)
+    assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.check(checked, %{})
+
+    # One build wait and one check wait, each bounded by the work budget; the
+    # margin allows a loaded host.
+    budget = 3_000
+
+    assert {{:error, {:refused, :invalid_arguments}}, ms, before, after_call, spawned} =
+             traced_call(budget * 2 + 4_000, fn ->
+               McpClient.admission(s.config, declaration(payload("fan", %{})), fan)
+             end)
+
+    assert ms < budget * 2 + 1_000
+    assert ms < Elzoo.PayloadSchema.Untrusted.limits().backstop_ms
+    assert before[:messages] == [] and after_call[:messages] == []
+    assert after_call[:monitors] == before[:monitors]
+    assert after_call[:links] == before[:links]
+    # A guard and a worker for the build and for the check, all ended.
+    assert length(spawned) >= 4
+    assert Enum.all?(spawned, &(not Process.alive?(&1)))
+    refute_received _
+
+    object = %{
+      "type" => "object",
+      "properties" => %{"x" => %{"type" => "string"}},
+      "required" => ["x"]
+    }
+
+    dialects =
+      untrusted_snapshot([
+        {"none", object},
+        {"d07", Map.put(object, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"d2020", Map.put(object, "$schema", "https://json-schema.org/draft/2020-12/schema")},
+        {"d04", Map.put(object, "$schema", "http://json-schema.org/draft-04/schema#")},
+        {"d06", Map.put(object, "$schema", "http://json-schema.org/draft-06/schema#")},
+        {"d07s", Map.put(object, "$schema", "https://json-schema.org/draft-07/schema")},
+        {"latest", Map.put(object, "$schema", "http://json-schema.org/schema#")},
+        {"d07x", Map.put(object, "$schema", "http://json-schema.org/draft-07/schemaXYZ")},
+        {"tree",
+         %{
+           "type" => "object",
+           "properties" => %{"x" => %{"type" => "string"}, "child" => %{"$ref" => "#"}}
+         }}
+      ])
+
+    for name <- ["none", "d07", "d07s", "d2020"] do
+      assert {:ok, _} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => "a"})), dialects)
+
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), dialects)
+    end
+
+    for name <- ["d04", "d06", "latest", "d07x"] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, %{"x" => "a"})), dialects)
+    end
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("tree", %{"x" => "a", "child" => %{"child" => %{}}})),
+               dialects
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("tree", %{"child" => %{"x" => 1}})),
+               dialects
+             )
+
+    # No $schema is read as 2020-12; keywords that draft-07 (this Piece's earlier
+    # default) reads differently are refused, not given a new meaning.
+    sibling = %{
+      "type" => "object",
+      "definitions" => %{"s" => %{"type" => "object"}},
+      "properties" => %{"x" => %{"$ref" => "#/definitions/s", "required" => ["y"]}}
+    }
+
+    items_array = %{
+      "type" => "object",
+      "properties" => %{"x" => %{"type" => "array", "items" => [%{"type" => "integer"}]}}
+    }
+
+    # A `$ref` target outside the applicators (here under the vendor key
+    # `x-defs`; a target inside `default` data is refused by the checker since
+    # ELZ-539) is walked too: draft-07 reads `#/x-defs/sub` as `#/x-defs/s`
+    # alone (it ignores the
+    # `required` sibling), 2020-12 applies both, so `%{"x" => %{}}` was refused
+    # under draft-07 and would be admitted under 2020-12.
+    ref_target = %{
+      "type" => "object",
+      "x-defs" => %{
+        "s" => %{"type" => "object"},
+        "sub" => %{"$ref" => "#/x-defs/s", "required" => ["y"]}
+      },
+      "properties" => %{"x" => %{"not" => %{"$ref" => "#/x-defs/sub"}}}
+    }
+
+    ambiguous =
+      untrusted_snapshot([
+        {"deps", %{"type" => "object", "dependencies" => %{"x" => ["y"]}}},
+        {"addl", %{"type" => "object", "properties" => %{"x" => %{"additionalItems" => false}}}},
+        {"sibling", sibling},
+        {"sibling07", Map.put(sibling, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"named",
+         %{
+           "type" => "object",
+           "definitions" => %{"s" => %{"type" => "string"}},
+           "properties" => %{
+             "dependencies" => %{"$ref" => "#/definitions/s", "description" => "a name"}
+           }
+         }},
+        {"items_array", items_array},
+        {"items_array07",
+         Map.put(items_array, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"ref_target", ref_target},
+        {"ref_target07", Map.put(ref_target, "$schema", "http://json-schema.org/draft-07/schema#")}
+      ])
+
+    # Each call matches its schema under either reading, so the refusal is the
+    # dialect rule, not a mismatch.
+    for {name, args} <- [
+          {"deps", %{"x" => 1, "y" => 2}},
+          {"addl", %{"x" => %{}}},
+          {"sibling", %{"x" => %{"y" => 1}}},
+          {"items_array", %{"x" => [1]}}
+        ] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, args)), ambiguous)
+    end
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("sibling07", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("named", %{"dependencies" => "a"})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_array07", %{"x" => [1]})),
+               ambiguous
+             )
+
+    # The `$ref` target case is refused without `$schema`; with the draft-07
+    # `$schema` it keeps the draft-07 reading (the call is refused as a mismatch,
+    # and a call that matches under draft-07 is admitted).
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target07", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target07", %{"x" => 1})),
+               ambiguous
+             )
+
+    # The walk visits each subschema once, whether a list item is reached
+    # through its applicator (`allOf`, index 0) or through a `$ref` pointer
+    # (`#/allOf/0`): root, the `allOf` item and the 32 properties.
+    shared =
+      %{
+        "type" => "object",
+        "allOf" => [%{"type" => "object"}],
+        "properties" => Map.new(1..32, &{"p#{&1}", %{"$ref" => "#/allOf/0"}})
+      }
+
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(shared)
+    assert {false, 34, _, _} = Elzoo.McpClient.Snapshot.dialect_walk(shared)
+
+    assert requests() == []
+  end
+
+  test "T6d the no-$schema dialect walk is linear and follows multi-hop pointers (Snapshot; admission)",
+       ctx do
+    walk = &Elzoo.McpClient.Snapshot.dialect_walk/1
+
+    # Cost: a list of n items, each also the target of a property's `$ref` to
+    # the last item. Every list item and pointer segment is reached in
+    # constant time, so the steps are exactly 5n + 1 (root, n items, n
+    # properties, n pointer targets taken again, 2n pointer segments), and ten
+    # times the list gives ten times the steps.
+    list = fn n ->
+      %{
+        "type" => "object",
+        "allOf" => List.duplicate(%{"type" => "object"}, n),
+        "properties" => Map.new(1..n, &{"p#{&1}", %{"$ref" => "#/allOf/#{n - 1}"}})
+      }
+    end
+
+    for n <- [100, 1_000] do
+      assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(list.(n))
+      assert {false, visits, steps, _} = walk.(list.(n))
+      assert {visits, steps} == {2 * n + 1, 5 * n + 1}
+    end
+
+    # The visited set is keyed by a small integer per object, not by the path
+    # of server keys above it: one ancestor key of 10 or of 10,000 bytes above
+    # 1,000 descendants gives the same membership-key bytes (the keys handed to
+    # MapSet.member?/2), a few per object.
+    nested = fn key ->
+      %{
+        "type" => "object",
+        "properties" => %{
+          key => %{
+            "type" => "object",
+            "properties" => Map.new(1..1_000, &{"p#{&1}", %{"type" => "string"}})
+          }
+        }
+      }
+    end
+
+    short = nested.(String.duplicate("k", 10))
+    long = nested.(String.duplicate("k", 10_000))
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(long)
+    assert {false, 1_002, steps, bytes} = walk.(short)
+    assert walk.(long) == {false, 1_002, steps, bytes}
+    assert bytes <= 10 * 1_002
+
+    # A list past the bounds never reaches the walk: discovery drops a
+    # descriptor over `max_descriptor_bytes` (at most 65,536), and the checker,
+    # which runs before the walk, refuses a schema over 1,048,576 encoded bytes
+    # (or over its heap budget while copying it).
+    huge = list.(40_000)
+
+    assert :error =
+             Elzoo.McpClient.Discovery.descriptor(%{"name" => "t", "inputSchema" => huge}, 65_536)
+
+    assert {:error, reason} = Elzoo.PayloadSchema.Untrusted.build(huge)
+    assert reason in [:invalid_schema, :budget_exceeded]
+
+    # Traversal: a chain of pointers with escaped segments (`~0` for `~`, `~1`
+    # for `/`) through a map, a list and a vendor key, none of them an
+    # applicator; the draft-07 keyword sits only at the far end.
+    chain = fn far ->
+      %{
+        "type" => "object",
+        "properties" => %{"x" => %{"$ref" => "#/x-defs/a~0b"}},
+        "x-defs" => %{"a~b" => %{"$ref" => "#/x-list/1/c~1d"}},
+        "x-list" => [%{"type" => "string"}, %{"c/d" => %{"$ref" => "#/x-end/f"}}],
+        "x-end" => %{"f" => far}
+      }
+    end
+
+    plain = chain.(%{"type" => "object"})
+    legacy = chain.(%{"type" => "object", "dependencies" => %{"x" => ["y"]}})
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(plain)
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(legacy)
+    # root, properties/x, x-defs/a~b, x-list/1/c/d, x-end/f
+    assert {false, 5, _, _} = walk.(plain)
+    assert {true, 5, _, _} = walk.(legacy)
+
+    # A guarded cycle across `definitions` and `$defs` (through properties, so
+    # the checker accepts it) ends, each subschema visited once: root,
+    # properties/r, definitions/a, its property p, $defs/b, its property q.
+    cycle = %{
+      "type" => "object",
+      "properties" => %{"r" => %{"$ref" => "#/definitions/a"}},
+      "definitions" => %{
+        "a" => %{"type" => "object", "properties" => %{"p" => %{"$ref" => "#/$defs/b"}}}
+      },
+      "$defs" => %{
+        "b" => %{"type" => "object", "properties" => %{"q" => %{"$ref" => "#/definitions/a"}}}
+      }
+    }
+
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(cycle)
+    assert {false, 6, _, _} = walk.(cycle)
+
+    # Through admission: the far-end keyword refuses without `$schema`; the
+    # plain chain, the cycle and the draft-07 reading of the legacy chain admit.
+    s = session(ctx)
+    requests()
+
+    snap =
+      untrusted_snapshot([
+        {"plain", plain},
+        {"legacy", legacy},
+        {"legacy07", Map.put(legacy, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"cycle", cycle}
+      ])
+
+    for name <- ["plain", "legacy07", "cycle"] do
+      assert {:ok, _} = McpClient.admission(s.config, declaration(payload(name, %{})), snap)
+    end
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("legacy", %{})), snap)
+
+    assert requests() == []
+  end
+
+  test "T6e a refreshed listing with a schema past the depth bound: that tool is refused, another tool of the same listing is admitted (list_tools + admission)",
+       ctx do
+    s = session(ctx)
+    assert {:ok, first} = McpClient.list_tools(s)
+    assert "strict" in Enum.map(first.tools, & &1["name"])
+
+    # 64 nested `properties` maps: 129 container levels, past the checker's 64,
+    # and far below `max_descriptor_bytes`.
+    deep =
+      Enum.reduce(1..64, %{"type" => "object"}, fn _, inner ->
+        %{"type" => "object", "properties" => %{"d" => inner}}
+      end)
+
+    ok = %{"type" => "object", "properties" => %{"x" => %{"type" => "string"}}}
+
+    Server.mode(
+      ctx.server,
+      {:tool_list,
+       [
+         %{name: "deep", description: "Too deep", inputSchema: deep},
+         %{name: "plain", description: "A string x", inputSchema: ok}
+       ]}
+    )
+
+    assert {:ok, fresh} = McpClient.list_tools(s)
+    assert Enum.map(fresh.tools, & &1["name"]) == ["deep", "plain"]
+    assert Enum.all?(fresh.tools, &(&1["trust"] == "untrusted"))
+    requests()
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("deep", %{})), fresh)
+
+    assert {:ok, _} =
+             McpClient.admission(s.config, declaration(payload("plain", %{"x" => "a"})), fresh)
+
+    assert {:error, {:refused, :unknown_tool}} =
+             McpClient.admission(s.config, declaration(payload("strict", %{"x" => "a"})), fresh)
+
+    assert requests() == []
+  end
+
+  test "T6f draft-07 prefixItems beside items and a $ref into annotation data are refused through admission; prefixItems alone under draft-07 is ignored (admission; ELZ-539)",
+       ctx do
+    s = session(ctx)
+    requests()
+    d07 = "http://json-schema.org/draft-07/schema#"
+
+    values = fn array ->
+      %{
+        "$schema" => d07,
+        "type" => "object",
+        "properties" => %{"values" => Map.put(array, "type", "array")}
+      }
+    end
+
+    snap =
+      untrusted_snapshot([
+        {"both",
+         values.(%{"items" => %{"type" => "integer"}, "prefixItems" => [%{"type" => "integer"}]})},
+        {"both_list",
+         values.(%{"items" => [%{"type" => "integer"}], "prefixItems" => [%{"type" => "integer"}]})},
+        {"prefix_only", values.(%{"prefixItems" => [%{"type" => "integer"}]})},
+        {"items_only", values.(%{"items" => %{"type" => "integer"}})},
+        {"into_default",
+         %{
+           "type" => "object",
+           "default" => %{"s" => %{"type" => "integer"}},
+           "properties" => %{"x" => %{"$ref" => "#/default/s"}}
+         }}
+      ])
+
+    # Without ELZ-539, JSV's draft-07 fallback to the 2020-12 prefixItems drops
+    # the items check and {"values": ["wrong"]} is admitted.
+    for name <- ["both", "both_list"], args <- [%{"values" => ["wrong"]}, %{"values" => [1]}] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, args)), snap)
+    end
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("into_default", %{"x" => 1})), snap)
+
+    # Draft-07 ignores prefixItems alone; items alone keeps its draft-07 check.
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("prefix_only", %{"values" => ["a"]})),
+               snap
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_only", %{"values" => ["wrong"]})),
+               snap
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_only", %{"values" => [1]})),
+               snap
+             )
+
+    assert requests() == []
+  end
+
+  # Records each call of its `__jsv__/2` (from any process) in a
+  # `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  test "T6c cast keywords in a server tool schema are refused invalid_arguments before any send, and the named module is never called (admission; ELZ-538)",
+       ctx do
+    s = session(ctx)
+    requests()
+    rec = Atom.to_string(CastRecorder)
+    :persistent_term.erase({CastRecorder, :called})
+
+    snap =
+      untrusted_snapshot([
+        {"root_x", %{"type" => "object", "x-jsv-cast" => rec}},
+        {"prop_x",
+         %{
+           "type" => "object",
+           "properties" => %{"x" => %{"type" => "integer", "x-jsv-cast" => rec}}
+         }},
+        {"root_jsv", %{"type" => "object", "jsv-cast" => [rec, "t"]}}
+      ])
+
+    results =
+      for name <- ["root_x", "prop_x", "root_jsv"] do
+        McpClient.admission(s.config, declaration(payload(name, %{"x" => 1})), snap)
+      end
+
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+    assert results == List.duplicate({:error, {:refused, :invalid_arguments}}, 3)
+    assert requests() == []
+  end
+
   test "T7 too-large arguments are refused pre-send at admission and at send (admission; Adapter)",
        ctx do
     s = session(ctx, max_request_bytes: 512)

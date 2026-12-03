@@ -7,6 +7,20 @@ defmodule Elzoo.DurableLog.UnreachableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# Repos for the quote_all_identifiers cases (ELZ-524). Each has its own Postgrex types module, so
+# its type bootstrap is not shared with the suite's Repos (Postgrex keeps one type table per
+# server and types module in the VM).
+Postgrex.Types.define(Elzoo.DurableLog.QuoteOnTypes, [], [])
+Postgrex.Types.define(Elzoo.DurableLog.QuoteOffTypes, [], [])
+
+defmodule Elzoo.DurableLog.QuoteOnRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
+defmodule Elzoo.DurableLog.QuoteOffRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.DurableLog.TestMigration do
   use Ecto.Migration
   def up, do: Elzoo.DurableLog.Postgres.Migration.up()
@@ -29,18 +43,74 @@ defmodule Elzoo.DurableLog.PostgresHarness do
       raise "ELZOO_TEST_DATABASE_URL is required: PostgreSQL tests fail closed; provide a disposable local database (never skipped)"
   end
 
+  @unreachable "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+  @refused "PostgreSQL test database refused the first query: "
+  @types_hint "; quote_all_identifiers may be on for this role or database; see the integration/sql README"
+
+  @doc """
+  Fails closed unless `repo` answers `SELECT 1`, with the message of `failure_message/1`.
+  """
   def reachable!(repo) do
-    case SQL.query(repo, "SELECT 1", [], timeout: 2_000, log: false) do
-      {:ok, _} ->
-        :ok
+    result =
+      try do
+        SQL.query(repo, "SELECT 1", [], timeout: 2_000, log: false)
+      rescue
+        exception -> {:raised, exception}
+      end
+
+    case result do
+      {:ok, _} -> :ok
+      {:raised, exception} -> raise failure_message(exception)
+      error -> raise failure_message(error)
+    end
+  end
+
+  @doc """
+  The message for a first query that failed, from its `{:error, reason}` or its exception
+  (ELZ-524). Pure and credential-safe by construction: it copies no text or data from the
+  failure, which may carry the database URL, user or password. It never writes a module name
+  taken from the failure and calls no function of a module the failure names; the only module
+  names it writes are its own fixed labels "Postgrex.QueryError" and "Postgrex.Error". Three
+  known shapes are matched by pattern; every other failure is described by its kind only.
+
+  - `%DBConnection.ConnectionError{}` keeps the "unreachable" text.
+  - `%Postgrex.QueryError{}` that says a type "can not be handled by the types module" gives a
+    fixed text with the `quote_all_identifiers` hint.
+  - `%Postgrex.Error{}` whose `pg_code` is in Postgrex's SQLSTATE table
+    (`Postgrex.ErrorCode.code_to_name/1`) gives a fixed text with that condition name; a code
+    not in the table gives its kind.
+  - Anything else: "a reason of kind <exception|atom|tuple|map|list|binary|other>".
+  """
+  def failure_message({:error, reason}), do: failure_message(reason)
+  def failure_message(%DBConnection.ConnectionError{}), do: @unreachable
+
+  def failure_message(%Postgrex.QueryError{message: message} = reason) when is_binary(message) do
+    if message =~ "can not be handled by the types module",
+      do:
+        @refused <>
+          "Postgrex.QueryError: a type can not be handled by the types module" <> @types_hint,
+      else: @refused <> "a reason of kind " <> kind(reason)
+  end
+
+  def failure_message(%Postgrex.Error{postgres: %{pg_code: code}} = reason) when is_binary(code) do
+    case Postgrex.ErrorCode.code_to_name(code) do
+      name when is_atom(name) and not is_nil(name) ->
+        @refused <> "Postgrex.Error (SQLSTATE condition " <> Atom.to_string(name) <> ")"
 
       _ ->
-        raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+        @refused <> "a reason of kind " <> kind(reason)
     end
-  rescue
-    _ ->
-      raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
   end
+
+  def failure_message(other), do: @refused <> "a reason of kind " <> kind(other)
+
+  defp kind(%{__exception__: true}), do: "exception"
+  defp kind(term) when is_atom(term), do: "atom"
+  defp kind(term) when is_tuple(term), do: "tuple"
+  defp kind(term) when is_map(term), do: "map"
+  defp kind(term) when is_list(term), do: "list"
+  defp kind(term) when is_binary(term), do: "binary"
+  defp kind(_), do: "other"
 
   def start_link(_), do: Agent.start_link(fn -> %{faults: %{}, paused: %{}, history: []} end)
   def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
