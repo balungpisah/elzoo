@@ -124,15 +124,18 @@ defmodule Elzoo.MemoryRecord.Migration do
     p = prefix!(prefix)
     unless repo().in_transaction?(), do: raise(ArgumentError, @transaction)
 
-    # Ecto runs a migration's statements only after up/0 returns, so the check above judges only
-    # the moment of the call. The check that holds is queued first, as a callback that runs on
-    # the migration's connection right before the locks: it refuses unless that moment is inside
-    # a transaction at READ COMMITTED (SHOW takes no snapshot). So a SET TRANSACTION or a read
-    # queued before the step, or a transaction of the caller's own that closed before Ecto runs
-    # the queue, gets the same refusal before any effect. A transaction's isolation cannot change
-    # after its first query, and nothing runs between this callback and the next statement, so
-    # at READ COMMITTED every step below reads after the locks and the fill holds every write
-    # committed before them.
+    # Ecto runs a migration's commands when it flushes its queue (after up/0 returns, or earlier
+    # at flush/0), so the check above judges only the moment of the call. The check that holds is
+    # queued first, as a callback that runs on the migration's connection right before the locks:
+    # it refuses unless that moment is inside a transaction at READ COMMITTED. So anything that is
+    # not READ COMMITTED when the queue runs (REPEATABLE READ or SERIALIZABLE however set,
+    # including by a SET TRANSACTION queued before the step), and a transaction of the caller's
+    # own that closed before the queue runs, get the same refusal before any effect; a queued
+    # read or SET TRANSACTION ISOLATION LEVEL READ COMMITTED passes. The check reads the
+    # isolation with a SELECT, which takes a snapshot and so fixes the isolation for the rest of
+    # the transaction in the same statement: nothing that runs after it (a telemetry handler of
+    # the Repo's query event included) can SET TRANSACTION. So at READ COMMITTED every step below
+    # reads after the locks and the fill holds every write committed before them.
     execute(fn -> read_committed_transaction!() end)
 
     # The lock order of every path (records, tombstones, current): the upgrade waits for the
@@ -184,7 +187,11 @@ defmodule Elzoo.MemoryRecord.Migration do
     unless repo().in_transaction?() and
              match?(
                %{rows: [["read committed"]]},
-               repo().query!("SHOW transaction_isolation", [], log: false)
+               repo().query!(
+                 "SELECT pg_catalog.current_setting('transaction_isolation')",
+                 [],
+                 log: false
+               )
              ),
            do: raise(ArgumentError, @transaction)
   end

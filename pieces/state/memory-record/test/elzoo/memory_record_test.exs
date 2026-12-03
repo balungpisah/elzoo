@@ -2625,4 +2625,51 @@ defmodule Elzoo.MemoryRecordTest do
     assert ids(recall!(m, "T1", [{:subject, "s1"}])) == []
     assert current_rows(p) == oracle_current(p)
   end
+
+  # A handler of the Repo's query event runs synchronously on the migration's connection right
+  # after the isolation check: it tries to switch the transaction to REPEATABLE READ there.
+  def handle_guard(_event, _measurements, meta, parent) do
+    if meta.query =~ "transaction_isolation" and
+         Process.get(:elz486_guard_seen) == nil do
+      Process.put(:elz486_guard_seen, true)
+
+      send(
+        parent,
+        {:set_after_guard,
+         SQL.query(AdminRepo, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [], log: false)}
+      )
+    end
+  end
+
+  test "ELZ-486 the isolation check fixes the isolation: nothing after it can change it",
+       %{m: m, p: p} do
+    w!(m, "T1", prop("a"))
+    :persistent_term.put({TestMigration, :prefix}, p)
+    before = catalog(p)
+    handler = "elzoo-memory-record-guard-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :memory_record, :admin_repo, :query],
+      &__MODULE__.handle_guard/4,
+      self()
+    )
+
+    try do
+      # The check reads the isolation with a snapshot-taking SELECT, so PostgreSQL refuses the
+      # handler's SET TRANSACTION; the failed statement aborts the transaction and nothing is
+      # done.
+      assert_raise Postgrex.Error, fn ->
+        Ecto.Migrator.up(AdminRepo, 6, TestUpgrade, prefix: p, log: false)
+      end
+
+      assert_received {:set_after_guard,
+                       {:error, %Postgrex.Error{postgres: %{code: :active_sql_transaction}}}}
+    after
+      :telemetry.detach(handler)
+    end
+
+    assert catalog(p) == before
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+  end
 end
