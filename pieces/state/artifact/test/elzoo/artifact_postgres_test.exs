@@ -253,6 +253,10 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   test("PR7 sweep_unrecorded/4 on the PostgreSQL Store", ctx, do: R.sweep(pg_fx(ctx)))
 
+  test("PR10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim", ctx,
+    do: R.sweep_keeps_claimable(pg_fx(ctx))
+  )
+
   test("PR9 sweep_unrecorded/4 fails closed before it deletes anything", ctx,
     do: R.sweep_fails_closed(pg_fx(ctx))
   )

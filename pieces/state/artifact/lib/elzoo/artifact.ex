@@ -1001,7 +1001,13 @@ defmodule Elzoo.Artifact do
   `artifacts/<tenant>/<artifact_id>/`; a page holding any key that is not a
   valid key under that prefix is `{:error, {:object_store_unknown,
   :unexpected}}` and nothing is deleted. Then a fresh load of the stream and
-  a best-effort delete of each listed key that no record of the stream names.
+  a best-effort delete of each listed key that no record of the stream names
+  and that no later stage can claim: a key in the stage layout
+  (`v<version>/<sha256>`) whose version is above the fresh load's
+  `max_version` is kept, because `stage` allocates `max_version + 1` and a
+  stage of the same bytes writes that very key; once the stream has passed
+  that version, a later sweep deletes it. `kept` counts the recorded keys and
+  those claimable ones.
   The list comes before the fresh load: under this revision a key exists only
   after its record, so a key present at list time is named by that load.
   Tenant rule as `reap/3` (the caller's tenant only; recorded principals and
@@ -1022,7 +1028,17 @@ defmodule Elzoo.Artifact do
          {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
          {:ok, view} <- load(art, caller.tenant, artifact_id) do
       recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
-      {kept, unrecorded} = Enum.split_with(page.keys, &MapSet.member?(recorded, &1))
+      prefix = "artifacts/#{caller.tenant}/#{artifact_id}/"
+
+      # A key in the stage layout whose version is above every version the fresh load saw may
+      # still be claimed: stage allocates max_version + 1, so a later stage of the same bytes
+      # can take that version and write this very key. Once a load has seen max_version >= N,
+      # no later stage takes version N again (the stream only grows), so such a key is safe.
+      {kept, unrecorded} =
+        Enum.split_with(
+          page.keys,
+          &(MapSet.member?(recorded, &1) or claimable?(&1, prefix, view.folded.max_version))
+        )
 
       {:ok,
        %{
@@ -1030,6 +1046,17 @@ defmodule Elzoo.Artifact do
          kept: length(kept),
          continuation: if(page.truncated, do: page.continuation, else: nil)
        }}
+    end
+  end
+
+  # The stage layout is v<version>/<64 hex>, the version written by Integer.to_string/1: a
+  # positive integer without leading zeros. It is parsed whole (Elixir integers are unbounded),
+  # so a very long version is above max_version and kept. A segment of another shape (v0, v01,
+  # vx, no hash) is a key that no stage writes, so it is never claimed and the sweep deletes it.
+  defp claimable?(key, prefix, max_version) do
+    case Regex.run(~r/\Av([1-9][0-9]*)\/[0-9a-f]{64}\z/, String.replace_prefix(key, prefix, "")) do
+      [_, n] -> String.to_integer(n) > max_version
+      nil -> false
     end
   end
 

@@ -262,8 +262,18 @@ gateway that ignored the prefix) is `{:error, {:object_store_unknown,
 :unexpected}}` and nothing is deleted; then a fresh load of the stream, then a
 best-effort delete of each listed key that no record names (the keys of
 staging, committed and deleted versions are all kept; reap's cleanup owns a
-deleted version's key): `{:ok, %{deleted: %{key => outcome}, kept,
-continuation}}`. The list comes before the fresh load, so under this revision a
+deleted version's key) and that no later stage can claim: `{:ok, %{deleted:
+%{key => outcome}, kept, continuation}}`. A key in the stage layout
+(`v<version>/<sha256>`) whose version is above the fresh load's `max_version`
+is kept and counted in `kept`: `stage` allocates `max_version + 1`, so a stage
+of the same bytes could take that version and write this very key, and a
+delete after its commit would remove its bytes. The maximum never goes down:
+records are only appended (`delete`, `reap` and `delete_all` append
+`:deleted` records), and a retained prefix or a missing row fails every load
+closed. So once a load has seen `max_version` at or above a key's version, no
+stage takes that version again, and a later sweep deletes the key. A key under
+the prefix in any other shape (no hash, `v0`, a leading zero, not a number) is
+one that no stage writes, and it is deleted. The list comes before the fresh load, so under this revision a
 key present at list time is named by that load; a load that fails after the
 list deletes nothing. An outcome other than `:deleted` or `:absent` leaves that
 key: once the store is healed, walk again from `continuation: nil`. It needs
@@ -380,7 +390,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   stage, stops after the last conflict, and moves versions in batches; the
   `erase_event/2` table; `put` also aborts after a size mismatch,
   `:staging_expired`, `:access_denied` and `:expired`, and tries an abort that
-  lost its CAS again; and R1–R9 (ELZ-491): a stage that loses its record
+  lost its CAS again; and R1–R10 (ELZ-491): a stage that loses its record
   append writes no byte (with other and with equal bytes), `put` through the
   same race records every key, a rejected or indeterminate staging append puts
   no object, a landed record without an object (an indeterminate append that
@@ -405,7 +415,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
   retained as a separate positive control within P2. PE1–PE9 run the
-  ELZ-487 scenarios on this Store; PR1–PR9 the ELZ-491 ones; P4 also shows
+  ELZ-487 scenarios on this Store; PR1–PR10 the ELZ-491 ones; P4 also shows
   `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
   object-store request.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
@@ -442,4 +452,5 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   after every copy runs this revision, call `sweep_unrecorded/4` page by page
   for each artifact ID (not while a copy of an earlier revision still stages),
   and walk again from `continuation: nil` if any `deleted` outcome was
-  `:refused` or `:unknown`.
+  `:refused` or `:unknown`. An orphan whose version is above the artifact's
+  recorded versions is kept until the artifact's stream passes that version.

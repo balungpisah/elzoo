@@ -1248,6 +1248,9 @@ defmodule Elzoo.ArtifactTest do
     R.never_committed_unsettled(m, pid)
   end
 
+  test "R10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim",
+    do: R.sweep_keeps_claimable(s3_memory())
+
   test "R9 sweep_unrecorded/4 fails closed before it deletes anything",
     do: R.sweep_fails_closed(s3_memory())
 

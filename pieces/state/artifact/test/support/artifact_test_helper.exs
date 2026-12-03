@@ -1891,6 +1891,104 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
   end
 
   @doc """
+  A legacy orphan in the stage layout whose version no record has reached may still be claimed
+  by a stage of the same bytes, which writes this very key: the sweep keeps it. A same-bytes put
+  forced between the sweep's fresh load and its deletes commits that version and stays readable.
+  Once a record has taken the version, the orphan is deleted.
+  """
+  defp prefix_key(c, aid), do: "artifacts/#{c.tenant}/#{aid}/"
+
+  def sweep_keeps_claimable(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("a")
+    bytes = "report"
+
+    key = fn v, b ->
+      prefix_key(c, aid) <> "v#{v}/" <> Record.content_hash(fx.art.hash_format, b)
+    end
+
+    assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
+
+    # The earlier revision's orphan of version 2 (the next version): a stage may claim it.
+    v2 = key.(2, bytes)
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, v2, bytes)
+    assert {:ok, %{deleted: d, kept: 2}} = Artifact.sweep_unrecorded(fx.art, c, aid)
+    assert d == %{}
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, v2)
+
+    # A same-bytes put forced inside the sweep's fresh load (after it sampled the head, at its
+    # second rows read): it records, uploads and commits version 2 under that key, and the sweep
+    # does not delete it.
+    stream = Record.stream(c.tenant, aid)
+    test = self()
+
+    read_hook = fn read ->
+      if read == stream do
+        n = Process.get(:elz491_claim_reads, 0) + 1
+        Process.put(:elz491_claim_reads, n)
+
+        if n == 2 do
+          assert {:ok, %{version: 2, object_key: ^v2, state: :committed}} =
+                   Artifact.put(fx.art, c, aid, H.input(bytes))
+
+          send(test, :put_committed)
+        end
+      end
+    end
+
+    assert {:ok, %{deleted: d}} =
+             Artifact.sweep_unrecorded(
+               hooked(fx.art, fn _, _, _ -> :pass end, nil, read_hook),
+               c,
+               aid
+             )
+
+    assert_received :put_committed
+    assert d == %{}
+    assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 2)
+
+    # max_version is 2. Orphans of other bytes: v1 and v2 (at or below the maximum) are deleted,
+    # v3 (maximum + 1) and a very long version are kept; keys under the prefix without the stage
+    # layout (no hash, v0, a leading zero, a non-number) are deleted.
+    sha = Record.content_hash(fx.art.hash_format, "other")
+    taken = [key.(1, "other"), key.(2, "other")]
+
+    claimable = [
+      key.(3, "other"),
+      prefix_key(c, aid) <> "v" <> String.duplicate("9", 40) <> "/" <> sha
+    ]
+
+    shapeless = [
+      prefix_key(c, aid) <> "v1/notahash",
+      prefix_key(c, aid) <> "v0/" <> sha,
+      prefix_key(c, aid) <> "v01/" <> sha,
+      prefix_key(c, aid) <> "vx/" <> sha
+    ]
+
+    for k <- taken ++ claimable ++ shapeless,
+        do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "x"))
+
+    assert {:ok, %{deleted: deleted, kept: kept}} = Artifact.sweep_unrecorded(fx.art, c, aid)
+    assert Enum.sort(Map.keys(deleted)) == Enum.sort(taken ++ shapeless)
+    # kept: the two recorded keys (v1 of "one", v2 of "report") and the two claimable orphans.
+    assert kept == 4
+    for k <- claimable, do: assert(%{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k))
+
+    # delete_all does not lower the maximum: every version is deleted, and the next put takes v3.
+    assert {:ok, %{complete: _}} = Artifact.delete_all(DeleteAllScenarios.later(fx.art), c, aid)
+    assert {:ok, %{version: 3}} = Artifact.put(fx.art, c, aid, H.input("three"))
+
+    # A later sweep deletes the v3 orphan once the stream has passed its version (v3 now names
+    # another key); the very long version stays.
+    assert {:ok, %{deleted: later}} = Artifact.sweep_unrecorded(fx.art, c, aid)
+    assert Map.keys(later) == [key.(3, "other")]
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, List.last(claimable))
+    assert {:ok, %{bytes: "three"}} = Artifact.get(fx.art, c, aid, 3)
+    assert %{status: :committed} = Elzoo.ObjectStore.delete(fx.object_store, List.last(claimable))
+    assert_recorded!(fx, c, aid)
+  end
+
+  @doc """
   sweep_unrecorded/4 fails closed before it deletes anything (Memory and PostgreSQL Store): a retained or
   unavailable stream fails before the list, a load that fails after the list deletes nothing,
   a list answered unknown is the unknown error, and a page holding a key outside the caller's
