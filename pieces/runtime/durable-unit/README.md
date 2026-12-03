@@ -149,9 +149,15 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
   which a step also uses for each of its own Writer calls. Breaking under the
   rule of AGENTS.md section 4, because a failure guarantee moves for a caller
   that passes a limit: a Writer call that takes between 5 s and that limit now
-  commits instead of ending `{:indeterminate, :storage_unknown}`. How to move:
-  nothing; `step/3` and `snapshot/1` are unchanged and keep the 5,000 ms
-  bound for every call.
+  commits instead of ending `{:indeterminate, :storage_unknown}`. The other
+  way round, a limit under 5,000 ms now also bounds the Unit's Writer calls:
+  a Writer call slower than that limit, which `step/3` would have let commit,
+  ends `{:indeterminate, :storage_unknown}` and stops the Unit
+  (`{:shutdown, :durable_unit_indeterminate}`); its commit is unknown, so
+  reconcile before reopening, as for any indeterminate result. How to move:
+  nothing for `step/3` and `snapshot/1`, which are unchanged and keep the
+  5,000 ms bound for every call; a caller of `step/4` chooses a limit no
+  shorter than its Store's write path.
 - ELZ-457 (#1125): internal; no Contract change and nothing to move. The Unit
   reads its model through `Writer.query/3` instead of the Writer's snapshot
   call, which copied the Writer's whole replay state (model, cursor and the

@@ -230,10 +230,12 @@ defmodule Elzoo.DurableUnitTest do
 
     held_writer("limit-a")
 
-    # The Unit's own Writer call has the same 100 ms bound: it ends
-    # indeterminate and the Unit stops, as an exit of a Writer call always did.
+    # The Unit's own Writer call ends indeterminate and the Unit stops, as an
+    # exit of a Writer call always did. That the call had the 100 ms bound is
+    # shown by what was passed ("every Writer call of a step gets that step's
+    # limit"), not by this receive window.
     assert_receive {:DOWN, ^ref_a, :process, ^unit_a, {:shutdown, :durable_unit_indeterminate}},
-                   5_000
+                   30_000
 
     # (b) :infinity waits past the 5,000 ms default for the held append
     unit_b = start(Keyword.put(ctx.opts, :stream, "limit-b"))
@@ -272,15 +274,94 @@ defmodule Elzoo.DurableUnitTest do
     assert after_step == DurableUnit.snapshot(unit)
   end
 
+  # The limit each Writer call of the Unit receives, observed as the last
+  # argument of the traced calls to Writer.append/4 and Writer.query/3 in the
+  # Unit process (what was passed, not how long anything took).
+  defp writer_limits(unit, fun) do
+    :erlang.trace_pattern({Writer, :append, 4}, true, [:local])
+    :erlang.trace_pattern({Writer, :query, 3}, true, [:local])
+    :erlang.trace(unit, true, [:call, {:tracer, self()}])
+
+    try do
+      fun.()
+    after
+      :erlang.trace(unit, false, [:call])
+      :erlang.trace_pattern({Writer, :append, 4}, false, [:local])
+      :erlang.trace_pattern({Writer, :query, 3}, false, [:local])
+    end
+
+    traced([])
+  end
+
+  defp traced(acc) do
+    receive do
+      {:trace, _, :call, {Writer, f, args}} when f in [:append, :query] ->
+        traced([{f, List.last(args)} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  test "ELZ-501 every Writer call of a step gets that step's limit", ctx do
+    unit = start(ctx.opts)
+    each = fn limit -> [{:append, limit}, {:query, limit}, {:append, limit}, {:query, limit}] end
+
+    # step/4: the input append, its model read, the result append and its
+    # model read all receive the caller's limit.
+    assert writer_limits(unit, fn ->
+             assert {:ok, :applied} = DurableUnit.step(unit, "L1", {3, 5, false}, 7_777)
+           end) == each.(7_777)
+
+    assert writer_limits(unit, fn ->
+             assert {:ok, :applied} = DurableUnit.step(unit, "L2", {3, 5, false}, :infinity)
+           end) == each.(:infinity)
+
+    # step/3 and the info form keep 5,000 ms for every call.
+    assert writer_limits(unit, fn ->
+             assert {:ok, :applied} = DurableUnit.step(unit, "L3", {3, 5, false})
+           end) == each.(5_000)
+
+    assert writer_limits(unit, fn ->
+             send(unit, {:durable_unit_input, "L4", {3, 5, false}})
+             _ = DurableUnit.snapshot(unit)
+           end) == each.(5_000)
+  end
+
+  test "ELZ-501 a limit of 0 passes the guard and bounds the call", ctx do
+    hold_input_appends()
+    unit = start(Keyword.put(ctx.opts, :stream, "zero-limit"))
+    step = Task.async(fn -> DurableUnit.step(unit, "H", {3, 5, false}, :infinity) end)
+    writer = held_writer("zero-limit")
+
+    # The Unit is busy with the held step, so a 0 ms call times out (an event,
+    # not a measured time) instead of being refused by the guard.
+    assert {:timeout, {GenServer, :call, [_, :snapshot, 0]}} =
+             catch_exit(DurableUnit.snapshot(unit, 0))
+
+    assert {:timeout, {GenServer, :call, [_, {:step, "Z", _, 0}, 0]}} =
+             catch_exit(DurableUnit.step(unit, "Z", {3, 5, false}, 0))
+
+    send(writer, :continue)
+    assert Task.await(step, :infinity) == {:ok, :applied}
+  end
+
   test "ELZ-501 invalid_timeout", ctx do
     unit = start(ctx.opts)
     assert {:ok, :applied} = DurableUnit.step(unit, "I", {3, 5, false}, 1_000)
     before = DurableUnit.snapshot(unit, 1_000)
     rows_before = rows(ctx.store)
 
+    # The refusal is this module's guard, not OTP's: the error names
+    # DurableUnit.step/4 and DurableUnit.snapshot/2.
     for limit <- [-1, 1.5, :forever, nil, "100"] do
-      assert_raise FunctionClauseError, fn -> DurableUnit.step(unit, "J", {3, 5, false}, limit) end
-      assert_raise FunctionClauseError, fn -> DurableUnit.snapshot(unit, limit) end
+      e =
+        assert_raise FunctionClauseError, fn ->
+          DurableUnit.step(unit, "J", {3, 5, false}, limit)
+        end
+
+      assert {e.module, e.function, e.arity} == {DurableUnit, :step, 4}
+      e = assert_raise FunctionClauseError, fn -> DurableUnit.snapshot(unit, limit) end
+      assert {e.module, e.function, e.arity} == {DurableUnit, :snapshot, 2}
     end
 
     assert {:message_queue_len, 0} = Process.info(unit, :message_queue_len)
