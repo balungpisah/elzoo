@@ -21,6 +21,7 @@ defmodule Elzoo.AiBatch.Config do
     :receive_timeout_ms,
     :store_timeout_ms,
     :total_timeout_ms,
+    :call_supervisor,
     :sink,
     :seal_key
   ]

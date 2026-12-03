@@ -31,13 +31,19 @@ create body), `max_submission_bytes`, `max_item_bytes` (at most 65,536),
 bound of one wait for data), `store_timeout_ms` (1..60,000, default 5,000: one
 submission-store fetch runs in an isolated task killed at this bound) and
 `total_timeout_ms` (1..3,600,000, default 600,000: the whole of each provider
-call; no ordering rule against `receive_timeout_ms`). Fixed for the Config's lifetime.
+call; no ordering rule against `receive_timeout_ms`), and the optional
+`call_supervisor`: `nil` (the default), `:owner`, a pid or a name of a
+`Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
+`{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
+both atoms; any other value is `{:error, :configuration}`), which names where
+the guard of each provider call starts (below). Fixed for the Config's
+lifetime.
 
 **Total bound of each provider call.** `submit/2`, `cancel/2`, `status/2` and
 `results/3` each run in a process of their own, never in the caller (the send
 task for the two writes, the host's process for the two reads), and the caller
-is never linked to it. The caller starts a guard with `spawn_monitor/1`; the
-guard traps exits, monitors the caller and runs the callback in a process
+is never linked to it. The caller starts a guard (by default with
+`spawn_monitor/1`); the guard traps exits, monitors the caller and runs the callback in a process
 linked to the guard. When the call has not returned within `total_timeout_ms`,
 the caller tells the guard to stop, the guard kills the callback's process, and
 submit is `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`,
@@ -55,19 +61,47 @@ whole exchange in the callback's process (or in processes linked to it).
 
 The mechanism, exactly:
 
-- Where the guard starts: when the head of the caller's `$ancestors` is a
-  live `Task.Supervisor` (its `$initial_call` is
-  `{:supervisor, Task.Supervisor, 1}`, read without calling it), as for a task
-  of `Task.Supervisor.async_nolink/3` like the EffectIntent owner's send task,
-  the guard is started there with `Task.Supervisor.start_child/3` as a
-  temporary child, and the caller monitors it. Why: stopping that supervisor
-  (by `Supervisor.stop/1`, or because its parent was killed) then waits for the
-  guard, and the guard ends only after the callback's process ended, so a call
-  never outlives the supervisor that owns its caller. Otherwise (no such head,
-  not alive, not a `Task.Supervisor`, `start_child` refused or exiting) the
-  guard is started with `spawn_monitor/1`, and no error of the first attempt
-  reaches the caller. Either way the caller is not linked to the guard, and
-  its trap-exit flag is never read or changed.
+- Where the guard starts.
+  - **Default (`call_supervisor: nil`).** The caller starts the guard with
+    `spawn_monitor/1`: the caller monitors the guard and is not linked to it.
+    The guard takes no slot of any supervisor. The callback's process ends
+    after the caller has ended; no supervisor's stop waits for it.
+  - **With `call_supervisor`** (`:owner` is the `Task.Supervisor` at the head
+    of the caller's `$ancestors`, as for a task of
+    `Task.Supervisor.async_nolink/3` like the EffectIntent owner's send task):
+    for each call the guard is started as a temporary child of that
+    supervisor with `Task.Supervisor.start_child/3` and `shutdown: :infinity`,
+    and the caller monitors it.
+    - The supervisor is recognised by its `$initial_call`,
+      `{:supervisor, Task.Supervisor, 1}`, read without calling it, after
+      `node(pid) == node()` is tested; a remote pid, and `{name, node}` for
+      another node, are used as given. A name is resolved once with
+      `GenServer.whereis/1`, and `start_child` goes to the pid that was
+      resolved and checked, never to the name again; a name that resolves to
+      nothing, or a lookup that raises or exits, takes the fallback.
+    - Single commit of the start: the guard waits up to 5,000 ms for
+      `{ref, :go}`, which the caller sends once `start_child` returned
+      `{:ok, guard}` and the guard is monitored (`ref` is new for each
+      attempt). An `:EXIT` from its supervisor, the caller's `:DOWN` or the
+      end of that wait ends the guard without starting the callback's process.
+      So a start whose outcome is unknown never runs the callback, and the
+      fallback guard makes the only call.
+    - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
+      parent's stop or by its parent's death returns, and gives its `:DOWN`,
+      only after the callback's process has ended. The guarantee is about the
+      named supervisor only; an orderly stop of it while the caller lives on
+      ends the call with a crash for the caller.
+    - Cost: one child slot of that supervisor per call in flight. If the
+      caller also runs under it, `max_children` caps concurrent calls at
+      about half.
+    - Fallback: a value that does not name a live local `Task.Supervisor`, a
+      name that resolves to nothing, and a `start_child` that is refused
+      (`max_children`) or exits start the guard with `spawn_monitor/1`, as by
+      default, and no error of the first attempt reaches the caller. A guard
+      that fell back loses the guarantee: no supervisor's stop waits for its
+      call.
+  - Either way the caller is never linked to the guard, and its trap-exit flag
+    is never read or changed.
 - The guard traps exits, monitors the caller and starts the callback's process
   with `spawn_link/1` (linked to the guard only). The callback's process has
   the caller in `$callers`.
@@ -91,10 +125,15 @@ The mechanism, exactly:
   `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
 - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
   callback's process and ends.
-- The supervisor that owns the caller stops (only for a guard started there):
-  the guard, which traps exits, receives `{:EXIT, supervisor, reason}`, kills
-  the callback's process, waits for its `:EXIT` and ends with that reason. A
-  guard started there is a temporary child: it is never restarted, its crash
+- The named supervisor stops (only for a guard started there): the guard,
+  which traps exits, receives `{:EXIT, supervisor, reason}`, kills the
+  callback's process, waits for its `:EXIT` and ends with that reason. The
+  guard takes its supervisor's pid from the head of its own `$ancestors` and
+  acts only on an `:EXIT` from that pid and on its callback's process's
+  `:EXIT`; a trappable exit signal from any other process, `:normal`
+  included, is ignored and does not end the call, and the default guard
+  ignores them likewise. A `:kill` from any process kills the guard, which is
+  a crash of its own call only. A guard started there is a temporary child: it is never restarted, its crash
   takes only its own call (the caller gets a crash), and after a normal call it
   leaves no child behind.
 
@@ -252,11 +291,20 @@ the socket closed by the client). The kit keeps no stub server and no process.
   no credential in the logs, in a trapping and a non-trapping caller; a reader
   shut down or killed takes the callback's process with it, and a trapping
   caller keeps another link's EXIT; a cancel write in a trapping process keeps
-  no message of the call; when the `Task.Supervisor` that owns a cancel send
-  or a reader stops (`Supervisor.stop/1` or its parent killed), the callback's
-  process is dead by then, also with the guard's cleanup delayed; a normal
-  call leaves no child behind and a killed guard is a crash of that call only;
-  every fallback case starts the guard standalone; the `total_timeout_ms`
+  no message of the call; the `call_supervisor` edges; by default the guard
+  takes no slot of the caller's `Task.Supervisor`; with the option, a stop of
+  the named supervisor (`Supervisor.stop/1` of the one running a cancel send
+  with `:owner`, `Supervisor.stop/1` or a killed parent of the one named for
+  a reader outside it, and under the deprecated `shutdown: :brutal_kill`)
+  waits, while the guard is suspended, for a callback that traps exits, which
+  is dead once the stop returns; a normal call leaves no child behind and a
+  killed guard is a crash of that call only; every fallback case (`:owner`
+  heads, dead pid, Agent, `DynamicSupervisor`, a false `Task.Supervisor`, a
+  name, none, `max_children`) starts the guard with `spawn_monitor/1`; the
+  name forms and check-then-call; a start whose outcome is unknown runs the
+  callback once; on both paths the caller keeps no message or monitor of the
+  call after each operation and is never linked to the guard; an exit signal
+  from another process does not end the call; the `total_timeout_ms`
   edges; the
   kit's deadline check. Finite scenarios, not proofs; equality is claimed for
   the corpus only.
@@ -265,7 +313,12 @@ the socket closed by the client). The kit keeps no stub server and no process.
   Contracts; Cure, Elixir 1.20.5, OTP 29.1.3 (`:crypto`). The total bound
   relies on OTP `spawn_monitor/1`, links, trap-exit in the guard and the
   ordering of signals between one pair of processes (a message sent before an
-  exit arrives before that exit's `:EXIT` or `:DOWN`).
+  exit arrives before that exit's `:EXIT` or `:DOWN`). `call_supervisor`
+  relies on Elixir `Task.Supervisor.start_child/3` (it runs the child's
+  function before the supervisor replies), `DynamicSupervisor` child
+  termination (it waits for each child up to its shutdown) and the
+  process-dictionary keys `$ancestors` and `$initial_call` that the check
+  reads.
 - Telemetry `planned`; Config `supported` at construction only; Control
   `not_applicable` (the owner's Control covers dispatch, rearm and expiry; cancel
   is a request to the provider, not a local drain).
@@ -273,6 +326,14 @@ the socket closed by the client). The kit keeps no stub server and no process.
   has its own `store_timeout_ms`). A multi-step provider killed during a
   submit cannot report its orphans: the overrun reports `orphans: []`. No such
   provider exists in this repository.
+- With `call_supervisor`, starting the guard is a call to that supervisor and
+  is not inside `total_timeout_ms`: a supervisor that does not answer delays
+  the caller, and so does a process that claims the `Task.Supervisor`
+  `$initial_call` and never answers. A remote supervisor is called unchecked,
+  and the guard and the callback's process then run on its node with the
+  callback's arguments (the credential included). A direct kill of the named
+  supervisor does not wait for the call. A guard that fell back gives the
+  default behaviour: no supervisor's stop waits for its call.
 - Not supplied: poll scheduling, durable job storage, webhooks, embeddings or
   other endpoints in batch, cost computation, retention beyond the provider's
   window.
@@ -281,16 +342,23 @@ the socket closed by the client). The kit keeps no stub server and no process.
 
 - ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
   results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
-  default 600,000). What breaks: a call that runs longer than
-  `total_timeout_ms` in total now ends at the bound (submit
-  `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`,
-  `status/2` and `results/4` `{:error, :timeout}`); before, an upload of the
-  create body had no time bound and a response only had the per-wait
-  `receive_timeout_ms`. The four provider callbacks now run in a process
-  of their own under a guard (a temporary child of the `Task.Supervisor` that
-  owns the caller when it has one), not in the caller itself. How to move: set
-  `total_timeout_ms` (up to 3,600,000) for large submissions or deep result
-  scans on slow links; a host-written provider does its whole exchange in the
-  callback's process that the interface starts for it (or in processes linked
-  to that process) and does not rely on `self()` being the caller; recopy `integration/ai-batch-anthropic` at its revision
-  from ELZ-481 or later, whose test uses `deadline_scenarios/0`.
+  default 600,000), and the new optional `call_supervisor` names where its
+  guard starts. What breaks:
+  1. A submit, cancel, status or results call that runs longer than
+     `total_timeout_ms` (600,000 by default) in total now ends at the bound.
+     Before, an upload had no time bound, and a receive only had the per-wait
+     bound.
+  2. The four provider callbacks run in a process linked only to a guard,
+     not in the caller. By default the guard is started with
+     `spawn_monitor/1`: the callback ends after the caller, and no
+     supervisor's stop waits for it.
+  3. With `call_supervisor`, each call in flight takes one child slot of the
+     named `Task.Supervisor`. If the caller also runs under it, `max_children`
+     caps concurrent calls at about half.
+
+  How to move:
+  1. Set `total_timeout_ms` (up to 3,600,000) for large submissions or deep
+     scans on slow links.
+  2. A host-written provider does its exchange in the calling process.
+  3. Recopy `integration/ai-batch-anthropic` at its revision from this set of
+     tasks.

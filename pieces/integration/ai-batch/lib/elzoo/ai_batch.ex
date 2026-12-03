@@ -37,6 +37,7 @@ defmodule Elzoo.AiBatch do
     :receive_timeout_ms,
     :store_timeout_ms,
     :total_timeout_ms,
+    :call_supervisor,
     :sink
   ]
   @read_reasons [
@@ -92,6 +93,17 @@ defmodule Elzoo.AiBatch do
     provider's inactivity bound of one wait for data; no ordering rule binds
     the two.
 
+  `call_supervisor` (optional) names where the guard of each provider call
+  starts: `nil` (the default; the caller starts it with `spawn_monitor/1` and
+  no supervisor's stop waits for the call), `:owner` (the `Task.Supervisor` at
+  the head of the caller's `$ancestors`), a pid, or a name of a
+  `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
+  `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
+  both atoms). With it, each call in flight takes one temporary child slot of
+  that supervisor, and a stop of that supervisor waits for the call to end; a
+  value that does not name a live `Task.Supervisor`, or a refused start, falls
+  back to the default. Any other value is refused.
+
   Fixed for the Config's lifetime; no hot update.
   """
   def configure(opts) when is_list(opts) do
@@ -126,7 +138,9 @@ defmodule Elzoo.AiBatch do
          {:ok, scan} <- bound(opts, :max_scan_bytes, 1024 * @mib, 64 * @mib),
          {:ok, timeout} <- bound(opts, :receive_timeout_ms, 600_000, 120_000),
          {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000),
-         {:ok, total} <- bound(opts, :total_timeout_ms, 3_600_000, 600_000) do
+         {:ok, total} <- bound(opts, :total_timeout_ms, 3_600_000, 600_000),
+         call_supervisor = Keyword.get(opts, :call_supervisor),
+         true <- call_supervisor?(call_supervisor) do
       {:ok,
        %Config{
          submit_binding: opts[:submit_binding],
@@ -148,6 +162,7 @@ defmodule Elzoo.AiBatch do
          receive_timeout_ms: timeout,
          store_timeout_ms: store_timeout,
          total_timeout_ms: total,
+         call_supervisor: call_supervisor,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)
        }}
@@ -159,6 +174,15 @@ defmodule Elzoo.AiBatch do
   end
 
   def configure(_), do: {:error, :configuration}
+
+  defp call_supervisor?(nil), do: true
+  defp call_supervisor?(:owner), do: true
+  defp call_supervisor?(pid) when is_pid(pid), do: true
+  defp call_supervisor?(name) when is_atom(name), do: name not in [true, false]
+  defp call_supervisor?({:global, _}), do: true
+  defp call_supervisor?({:via, mod, _}) when is_atom(mod), do: true
+  defp call_supervisor?({name, node}) when is_atom(name) and is_atom(node), do: true
+  defp call_supervisor?(_), do: false
 
   defp bound(opts, key, max, default) do
     case Keyword.get(opts, key, default) do
@@ -547,35 +571,29 @@ defmodule Elzoo.AiBatch do
   @doc false
   # One provider callback, bounded by `total_timeout_ms`, without linking to or
   # changing the calling process (the send task for submit and cancel, the
-  # host's process for status and results):
+  # host's process for status and results). See the README mechanism list.
   #
-  # - The caller starts a guard (see `start_guard/1`: under the Task.Supervisor
-  #   that owns the caller, else with `spawn_monitor/1`; never linked) and waits for
-  #   its result or its `:DOWN`. The caller's trap-exit flag is never touched
-  #   and no link to it exists, so no exit signal is turned into a message and
-  #   no `:EXIT` message can reach it from the call.
+  # - By default (`call_supervisor: nil`) the caller starts a guard with
+  #   `spawn_monitor/1`; it takes no slot of any supervisor.
+  # - With `call_supervisor` the guard is started as a temporary child of the
+  #   named `Task.Supervisor` (`shutdown: :infinity`), after an exact check of
+  #   the target; on any failure of that start the guard is started with
+  #   `spawn_monitor/1`. A guard started under a supervisor waits for the
+  #   caller's `{ref, :go}` (sent once `start_child` returned `{:ok, guard}`)
+  #   before it starts the callback, so a start whose outcome is unknown never
+  #   runs the callback; `ref` is new for each attempt.
   # - The guard traps exits, monitors the caller and runs the callback in a
-  #   process linked to the guard. The callback never exits its process
-  #   abnormally (a raise, throw or exit inside it is `:crashed`); an exit of
-  #   that process before it sent a result (a crashed process linked to it, a
-  #   kill) reaches the guard as `{:EXIT, pid, reason}` and the caller as
-  #   `:crashed`.
-  # - When the caller goes down, the guard sees `:DOWN` and kills the callback's
-  #   process, so a caller's death takes the call with it. When the bound runs
-  #   out, the caller tells the guard to stop; the guard kills the callback's
-  #   process and ends, and the caller waits for that `:DOWN`. A result that the
-  #   guard sent before it saw the stop is still taken (it is ordered before
-  #   the `:DOWN`); otherwise the call is `:overrun`.
-  # - The guard forwards a result only after the callback's process ended, so
-  #   that process is gone when the caller returns.
+  #   process linked to the guard only. It acts only on its callback's
+  #   `:EXIT`, the caller's `:DOWN`, the caller's stop, and an `:EXIT` from its
+  #   own supervisor (the head of its `$ancestors`); other trappable exit
+  #   signals are ignored.
   #
-  # A result is `{:returned, result}`. The callback process gets the caller in
-  # `$callers`, as a `Task` would.
-  def bounded(%Config{total_timeout_ms: total}, fun) do
+  # A result is `{:returned, result}`; `:crashed` and `:overrun` are the two
+  # failures. The callback process gets the caller in `$callers`.
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: named}, fun) do
     caller = self()
-    ref = make_ref()
     callers = [caller | Process.get(:"$callers", [])]
-    {guard, monitor} = start_guard(fn -> guard(caller, ref, callers, fun) end)
+    {guard, monitor, ref} = start_guard(named, caller, callers, fun)
     deadline = System.monotonic_time(:millisecond) + total
 
     receive do
@@ -598,27 +616,72 @@ defmodule Elzoo.AiBatch do
     end
   end
 
-  # The guard is started under the Task.Supervisor that owns the caller (the
-  # head of its `$ancestors`, as for a task of `Task.Supervisor.async_nolink/3`,
-  # like the EffectIntent owner's send task), as a temporary child, so that
-  # stopping that supervisor (by `Supervisor.stop/1` or because its parent was
-  # killed) waits for the guard, and the guard ends only after the callback's
-  # process ended: the call never outlives the supervisor that owns the caller.
-  # The caller is still neither linked to the guard nor changed. When the head
-  # of `$ancestors` is not a live `Task.Supervisor` (read from its
-  # `$initial_call` without calling it), or `start_child` is refused or exits,
-  # the guard is started with `spawn_monitor/1` instead; no error of that
-  # attempt reaches the caller.
-  defp start_guard(fun) do
-    with [sup | _] when is_pid(sup) <- Process.get(:"$ancestors"),
-         true <- task_supervisor?(sup),
-         {:ok, guard} <- Task.Supervisor.start_child(sup, fun, restart: :temporary) do
-      {guard, Process.monitor(guard)}
+  # Starts the guard under the named Task.Supervisor when the target passes
+  # the check and `start_child` returns `{:ok, guard}`; then commits to it
+  # with `{ref, :go}`. Otherwise the guard is started with `spawn_monitor/1`,
+  # with a new ref, and no error of the first attempt reaches the caller.
+  defp start_guard(named, caller, callers, fun) do
+    with {:ok, target} <- target(named, caller),
+         ref = make_ref(),
+         {:ok, guard} <- start_child(target, caller, ref, callers, fun) do
+      monitor = Process.monitor(guard)
+      send(guard, {ref, :go})
+      {guard, monitor, ref}
     else
-      _ -> spawn_monitor(fun)
+      _ -> plain_guard(caller, callers, fun)
+    end
+  end
+
+  defp plain_guard(caller, callers, fun) do
+    ref = make_ref()
+    {guard, monitor} = spawn_monitor(fn -> guard(caller, ref, callers, fun, :plain) end)
+    {guard, monitor, ref}
+  end
+
+  defp start_child(target, caller, ref, callers, fun) do
+    Task.Supervisor.start_child(
+      target,
+      fn -> guard(caller, ref, callers, fun, :supervised) end,
+      restart: :temporary,
+      shutdown: :infinity
+    )
+  catch
+    _, _ -> :error
+  end
+
+  # The target of `start_child`, or `:plain`. `:owner` is the head of the
+  # caller's `$ancestors`; a name is resolved once with `GenServer.whereis/1`.
+  # A local pid must be a live `Task.Supervisor` (its `$initial_call`, read
+  # without calling it); a remote pid or a remote `{name, node}` is used as
+  # given. `start_child` is then sent to that resolved target, never to a
+  # local name again.
+  defp target(nil, _caller), do: :plain
+
+  defp target(:owner, _caller) do
+    case Process.get(:"$ancestors") do
+      [head | _] when is_pid(head) -> checked(head)
+      _ -> :plain
+    end
+  end
+
+  defp target(pid, _caller) when is_pid(pid), do: checked(pid)
+
+  defp target(name, _caller) do
+    case GenServer.whereis(name) do
+      pid when is_pid(pid) -> checked(pid)
+      {n, node} = remote when is_atom(n) and is_atom(node) and node != node() -> {:ok, remote}
+      _ -> :plain
     end
   catch
-    _, _ -> spawn_monitor(fun)
+    _, _ -> :plain
+  end
+
+  defp checked(pid) do
+    cond do
+      node(pid) != node() -> {:ok, pid}
+      task_supervisor?(pid) -> {:ok, pid}
+      true -> :plain
+    end
   end
 
   defp task_supervisor?(pid) do
@@ -632,9 +695,39 @@ defmodule Elzoo.AiBatch do
     end
   end
 
-  defp guard(caller, ref, callers, fun) do
+  # @go_wait_ms bounds how long a guard started under a supervisor waits for
+  # the caller's commitment before it ends without starting the callback.
+  @go_wait_ms 5_000
+
+  defp guard(caller, ref, callers, fun, mode) do
     Process.flag(:trap_exit, true)
     caller_monitor = Process.monitor(caller)
+
+    supervisor =
+      case mode do
+        :supervised -> hd(Process.get(:"$ancestors"))
+        :plain -> nil
+      end
+
+    if mode == :supervised do
+      receive do
+        {^ref, :go} ->
+          :ok
+
+        {:EXIT, ^supervisor, reason} ->
+          exit(if reason == :killed, do: :shutdown, else: reason)
+
+        {:DOWN, ^caller_monitor, :process, _, _} ->
+          exit(:normal)
+      after
+        @go_wait_ms -> exit(:normal)
+      end
+    end
+
+    run(caller, caller_monitor, supervisor, ref, callers, fun)
+  end
+
+  defp run(caller, caller_monitor, supervisor, ref, callers, fun) do
     guard = self()
 
     call =
@@ -668,11 +761,9 @@ defmodule Elzoo.AiBatch do
       {:DOWN, ^caller_monitor, :process, _, _} ->
         stop(call)
 
-      # Under a Task.Supervisor the guard is its linked child: a shutdown of
-      # the supervisor arrives as a message (the guard traps exits); the
-      # callback's process is killed and has ended before the guard ends with
-      # that reason.
-      {:EXIT, _supervisor, reason} ->
+      # Only the guard's own supervisor (nil for a plain guard, so never
+      # matched): kill the callback, wait for it, end with that reason.
+      {:EXIT, ^supervisor, reason} when is_pid(supervisor) ->
         stop(call)
         exit(reason)
     end

@@ -23,23 +23,23 @@ defmodule Elzoo.AiBatchDeadlineTest do
     %{intents: start_supervised!({Task.Supervisor, name: nil}, id: :intent), staging: staging}
   end
 
-  defp config(ctx, respond, bounds \\ Conformance.deadline_options()) do
-    {:ok, c} =
-      AiBatch.configure(
-        [
-          submit_binding: Elzoo.AiBatch.TestSubmitBinding,
-          cancel_binding: Elzoo.AiBatch.TestCancelBinding,
-          tenant: "tenant-a",
-          provider: Elzoo.AiBatch.TestProvider,
-          provider_config: %{parent: self(), respond: respond},
-          credentials: fn -> {:ok, @secret} end,
-          submissions: {Staging, ctx.staging},
-          models: [@model],
-          max_output_tokens: 1000,
-          sink: Sink.to_pid(self())
-        ] ++ bounds
-      )
+  defp options(ctx, respond) do
+    [
+      submit_binding: Elzoo.AiBatch.TestSubmitBinding,
+      cancel_binding: Elzoo.AiBatch.TestCancelBinding,
+      tenant: "tenant-a",
+      provider: Elzoo.AiBatch.TestProvider,
+      provider_config: %{parent: self(), respond: respond},
+      credentials: fn -> {:ok, @secret} end,
+      submissions: {Staging, ctx.staging},
+      models: [@model],
+      max_output_tokens: 1000,
+      sink: Sink.to_pid(self())
+    ]
+  end
 
+  defp config(ctx, respond, bounds \\ Conformance.deadline_options()) do
+    {:ok, c} = AiBatch.configure(options(ctx, respond) ++ bounds)
     c
   end
 
@@ -514,7 +514,10 @@ defmodule Elzoo.AiBatchDeadlineTest do
       c = config(ctx, respond)
 
       req =
-        direct_cancel(c, "trap-#{map_size(%{expected => 1})}-#{System.unique_integer([:positive])}")
+        direct_cancel(
+          c,
+          "trap-#{map_size(%{expected => 1})}-#{System.unique_integer([:positive])}"
+        )
 
       runner =
         spawn(fn ->
@@ -668,58 +671,163 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
   end
 
-  # A callback that reports :entered and blocks until :go.
-  defp blocking_config(ctx, test) do
-    config(ctx, fn op, arg ->
-      send(test, {:entered, self()})
+  # ---- call_supervisor -------------------------------------------------
 
-      receive do
-        :go -> answer(op, arg)
-      end
-    end)
+  # The invariant tests use a total bound no case reaches.
+  @held [receive_timeout_ms: 1_000, total_timeout_ms: 60_000]
+
+  # A callback that reports {:entered, itself, its guard} (its only link) and
+  # blocks until :go. With `trap` it traps exits, so only a kill ends it.
+  defp held(ctx, test, extra, trap \\ false) do
+    config(
+      ctx,
+      fn op, arg ->
+        if trap, do: Process.flag(:trap_exit, true)
+        {:links, [guard]} = Process.info(self(), :links)
+        send(test, {:entered, self(), guard})
+
+        receive do
+          :go -> answer(op, arg)
+        end
+      end,
+      @held ++ extra
+    )
   end
 
-  # Runs `fun` as a task of `sup`, as the EffectIntent owner runs a send, and
-  # returns {task, callback process, guard}; the guard is the one process the
-  # task monitors.
+  # Runs `fun` as a task of `sup`, as the EffectIntent owner runs a send.
   defp run_under(sup, fun) do
     test = self()
     task = Task.Supervisor.async_nolink(sup, fn -> send(test, {:ran, fun.()}) end)
-    assert_receive {:entered, callback}, 5_000
-    {:monitors, [{:process, guard}]} = Process.info(task.pid, :monitors)
+    assert_receive {:entered, callback, guard}, 5_000
     {task.pid, callback, guard}
   end
 
-  test "B15 invariant, write: when the Task.Supervisor that owns a cancel send has stopped (Supervisor.stop), the callback's process is dead; the stop waits for a delayed guard",
-       ctx do
+  # Runs `fun` in a process outside any supervisor.
+  defp run_outside(fun, ancestors \\ nil) do
     test = self()
-    c = blocking_config(ctx, test)
-    req = direct_cancel(c, "b15")
-    {:ok, sup} = Task.Supervisor.start_link()
 
-    {_task, callback, guard} =
-      run_under(sup, fn -> Elzoo.AiBatch.CancelAdapter.send_effect(req) end)
+    pid =
+      spawn(fn ->
+        if ancestors, do: Process.put(:"$ancestors", ancestors)
+        send(test, {:ran, fun.()})
+      end)
 
-    :erlang.suspend_process(guard)
+    assert_receive {:entered, callback, guard}, 5_000
+    {pid, callback, guard}
+  end
+
+  defp down(pid) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+    reason
+  end
+
+  defp stop_async(sup, callback) do
+    test = self()
 
     spawn(fn ->
-      Process.unlink(sup)
       :ok = Supervisor.stop(sup)
       send(test, {:stopped, Process.alive?(callback)})
     end)
+  end
 
+  # A guard started under `sup` is its child; a plain guard is linked to its
+  # callback's process only.
+  defp supervised?(guard, sup), do: guard in Task.Supervisor.children(sup)
+  defp plain?(guard, callback), do: Process.info(guard, :links) == {:links, [callback]}
+
+  defp release(callback) do
+    send(callback, :go)
+    assert_receive {:ran, {:ok, %{state: :ending}}}, 5_000
+  end
+
+  test "B15 call_supervisor: nil, :owner, a pid and the name forms are accepted and kept; other values are refused; the default is nil",
+       ctx do
+    respond = fn op, arg -> answer(op, arg) end
+    assert config(ctx, respond).call_supervisor == nil
+
+    for v <- [
+          nil,
+          :owner,
+          self(),
+          :some_name,
+          {:global, :x},
+          {:via, Registry, {:reg, :x}},
+          {:x, node()}
+        ] do
+      assert config(ctx, respond, call_supervisor: v).call_supervisor == v
+    end
+
+    for v <- ["sup", {"x", :nonode@nohost}, {:via, "Registry", :x}, 1, true, false, []] do
+      assert AiBatch.configure(options(ctx, respond) ++ [call_supervisor: v]) ==
+               {:error, :configuration},
+             inspect(v)
+    end
+  end
+
+  test "B16 default: the guard takes no slot of the Task.Supervisor that runs the reader",
+       ctx do
+    test = self()
+    c = held(ctx, test, [])
+    {:ok, sup} = Task.Supervisor.start_link(max_children: 2)
+    {_task, callback, guard} = run_under(sup, fn -> AiBatch.status(c, @job) end)
+    refute supervised?(guard, sup)
+    assert plain?(guard, callback)
+    assert {:ok, _} = Task.Supervisor.start_child(sup, fn -> :ok end)
+    release(callback)
+    flush()
+  end
+
+  test "B17 invariant, write: Supervisor.stop of the Task.Supervisor that runs a cancel send with call_supervisor: :owner returns only after the trapping callback has ended",
+       ctx do
+    test = self()
+    c = held(ctx, test, [call_supervisor: :owner], true)
+    req = direct_cancel(c, "b17")
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+
+    {task, callback, guard} =
+      run_under(sup, fn -> Elzoo.AiBatch.CancelAdapter.send_effect(req) end)
+
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    guard_ref = Process.monitor(guard)
+    stop_async(sup, callback)
+    _ = down(task)
     refute_receive {:stopped, _}, 300
     assert Process.alive?(callback)
     :erlang.resume_process(guard)
     assert_receive {:stopped, false}, 5_000
+    # The send task's :DOWN may reach the guard before the supervisor's
+    # :EXIT; either way the guard ends only after the callback (B18 is the
+    # case where only the :EXIT can end it).
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 5_000
+    assert calls(:cancel) == 1
     flush()
   end
 
-  test "B16 invariant, read: when the Task.Supervisor that owns a reader stops because its parent was killed, the callback's process is dead by the supervisor's :DOWN",
+  test "B18 invariant, read: a status read outside the Task.Supervisor with call_supervisor: sup; Supervisor.stop of sup, or its parent killed, ends only after the trapping callback has ended; the reader gets provider_error",
        ctx do
     test = self()
-    c = blocking_config(ctx, test)
 
+    # Supervisor.stop: the guard ends with :shutdown once the callback is dead.
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+    c = held(ctx, test, [call_supervisor: sup], true)
+    {reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    guard_ref = Process.monitor(guard)
+    stop_async(sup, callback)
+    refute_receive {:stopped, _}, 300
+    assert Process.alive?(callback) and Process.alive?(reader)
+    :erlang.resume_process(guard)
+    assert_receive {:stopped, false}, 5_000
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :shutdown}, 5_000
+    assert_receive {:ran, {:error, :provider_error}}, 5_000
+    assert calls(:status) == 1
+
+    # The supervisor's parent killed.
     parent =
       spawn(fn ->
         {:ok, sup} = Task.Supervisor.start_link()
@@ -731,7 +839,9 @@ defmodule Elzoo.AiBatchDeadlineTest do
       end)
 
     assert_receive {:sup, sup}, 5_000
-    {_task, callback, guard} = run_under(sup, fn -> AiBatch.status(c, @job) end)
+    c = held(ctx, test, [call_supervisor: sup], true)
+    {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(guard, sup)
     :erlang.suspend_process(guard)
     sup_ref = Process.monitor(sup)
     Process.exit(parent, :kill)
@@ -740,73 +850,344 @@ defmodule Elzoo.AiBatchDeadlineTest do
     :erlang.resume_process(guard)
     assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 5_000
     refute Process.alive?(callback)
+    assert_receive {:ran, {:error, :provider_error}}, 5_000
+    assert calls(:status) == 1
     flush()
   end
 
-  test "B17 the guard as a child: a normal call leaves no child behind; a killed guard is a crash of that call only and takes no sibling or the supervisor down",
+  test "B19 guard shutdown: under a Task.Supervisor started with the deprecated shutdown: :brutal_kill, the stop still waits for the trapping callback",
        ctx do
     test = self()
-    c = blocking_config(ctx, test)
+
+    {{:ok, sup}, _} =
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        Task.Supervisor.start_link(shutdown: :brutal_kill)
+      end)
+
+    Process.unlink(sup)
+    c = held(ctx, test, [call_supervisor: sup], true)
+    {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    stop_async(sup, callback)
+    refute_receive {:stopped, _}, 300
+    assert Process.alive?(callback)
+    :erlang.resume_process(guard)
+    assert_receive {:stopped, false}, 5_000
+    assert_receive {:ran, {:error, :provider_error}}, 5_000
+    flush()
+  end
+
+  test "B20 the guard as a child: a normal call leaves no child behind; a killed guard is a crash of that call only and takes no sibling or the supervisor down",
+       ctx do
+    test = self()
     {:ok, sup} = Task.Supervisor.start_link()
-    sibling = Task.Supervisor.async_nolink(sup, fn -> Process.sleep(:infinity) end)
+    c = held(ctx, test, call_supervisor: sup)
+    {:ok, sibling} = Task.Supervisor.start_child(sup, fn -> Process.sleep(:infinity) end)
 
-    {task, callback, guard} = run_under(sup, fn -> AiBatch.status(c, @job) end)
-    assert guard in Task.Supervisor.children(sup)
-    send(callback, :go)
-    assert_receive {:ran, {:ok, %{state: :ending}}}, 5_000
-    ref = Process.monitor(task)
-    assert_receive {:DOWN, ^ref, :process, ^task, _}, 5_000
-    refute Process.alive?(guard)
-    assert Task.Supervisor.children(sup) == [sibling.pid]
+    {reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(guard, sup)
+    release(callback)
+    _ = down(reader)
+    _ = down(guard)
+    assert Task.Supervisor.children(sup) == [sibling]
 
-    {task, callback, guard} = run_under(sup, fn -> AiBatch.status(c, @job) end)
-    callback_ref = Process.monitor(callback)
+    {reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
     Process.exit(guard, :kill)
     assert_receive {:ran, {:error, :provider_error}}, 5_000
-    assert_receive {:DOWN, ^callback_ref, :process, ^callback, _}, 5_000
-    ref = Process.monitor(task)
-    assert_receive {:DOWN, ^ref, :process, ^task, _}, 5_000
-    assert Process.alive?(sup) and Process.alive?(sibling.pid)
-    assert Task.Supervisor.children(sup) == [sibling.pid]
+    _ = down(callback)
+    _ = down(reader)
+    assert Task.Supervisor.children(sup) == [sibling]
+    assert Process.alive?(sup) and Process.alive?(sibling)
     flush()
   end
 
-  test "B18 fallback: when the head of $ancestors is not a live Task.Supervisor that accepts the child, the guard is started with spawn_monitor and the read completes",
+  test "B21 fallback: a value that does not name a live Task.Supervisor that accepts the child starts the guard with spawn_monitor; the read completes; nothing else is called",
        ctx do
     test = self()
-    c = config(ctx, fn op, arg -> answer(op, arg) end)
-
     dead = spawn(fn -> :ok end)
-    ref = Process.monitor(dead)
-    assert_receive {:DOWN, ^ref, :process, ^dead, _}
-    {:ok, agent} = Agent.start_link(fn -> :ok end)
+    _ = down(dead)
+    {:ok, agent} = Agent.start(fn -> :ok end)
     {:ok, dynamic} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
 
-    fake =
+    claims =
       spawn(fn ->
         Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :claims_ready)
 
         receive do
           _ -> exit(:boom)
         end
       end)
 
-    for ancestors <- [[dead], [agent], [dynamic], [fake], [:a_name], []] do
-      spawn(fn ->
-        Process.put(:"$ancestors", ancestors)
-        send(test, {:fallback, AiBatch.status(c, @job)})
-      end)
+    assert_receive :claims_ready, 5_000
 
-      assert_receive {:fallback, {:ok, %{state: :ending}}}, 5_000
+    # :owner, by the head of the reader's $ancestors.
+    owner = held(ctx, test, call_supervisor: :owner)
+
+    for ancestors <- [[dead], [agent], [dynamic], [claims], [:a_name], []] do
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(owner, @job) end, ancestors)
+      assert plain?(guard, callback), inspect(ancestors)
+      release(callback)
     end
 
-    # The full supervisor: the reader is its only child, so start_child is
-    # refused ({:error, :max_children}) and the guard is started standalone.
-    task = Task.Supervisor.async_nolink(full, fn -> AiBatch.status(c, @job) end)
-    assert {:ok, {:ok, %{state: :ending}}} = Task.yield(task, 5_000)
-    assert Process.alive?(full) and Process.alive?(dynamic) and Process.alive?(agent)
+    # A Task.Supervisor at max_children: the reader is its only child.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+    {_task, callback, guard} = run_under(full, fn -> AiBatch.status(owner, @job) end)
+    assert plain?(guard, callback)
+    release(callback)
+
+    # The value given directly.
+    for v <- [dead, agent, dynamic, :b21_unregistered] do
+      c = held(ctx, test, call_supervisor: v)
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      assert plain?(guard, callback), inspect(v)
+      release(callback)
+    end
+
+    assert Process.alive?(agent) and Process.alive?(dynamic) and Process.alive?(full)
     assert DynamicSupervisor.which_children(dynamic) == []
+    assert calls(:status) == 11
+    flush()
+  end
+
+  defmodule RaisingVia do
+    def whereis_name(_), do: raise("lookup")
+  end
+
+  defmodule FlipVia do
+    # The first lookup gives the Task.Supervisor, every later one the Agent.
+    def whereis_name({counter, sup, agent}) do
+      n = :counters.get(counter, 1)
+      :counters.add(counter, 1, 1)
+      if n == 0, do: sup, else: agent
+    end
+  end
+
+  test "B22 name forms: an atom, {:global, n}, {:via, mod, n} and {name, node()} naming a Task.Supervisor make the guard its child; naming an Agent or nothing starts it with spawn_monitor",
+       ctx do
+    test = self()
+    reg = :"b22_reg_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: reg})
+
+    forms = fn tag ->
+      atom = :"b22_#{tag}_#{System.unique_integer([:positive])}"
+      g = {:global, atom}
+      via = {:via, Registry, {reg, atom}}
+      {[atom, g, via, {atom, node()}], [name: atom], [name: g], [name: via]}
+    end
+
+    {[atom, g, via, local], a, b, d} = forms.(:sup)
+
+    sups =
+      for opts <- [a, b, d] do
+        {:ok, pid} = Task.Supervisor.start_link(opts)
+        pid
+      end
+
+    for {name, sup} <- Enum.zip([atom, g, via, local], sups ++ [hd(sups)]) do
+      c = held(ctx, test, call_supervisor: name)
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      assert supervised?(guard, sup), inspect(name)
+      release(callback)
+    end
+
+    {[atom, g, via, local], a, b, d} = forms.(:agent)
+
+    agents =
+      for opts <- [a, b, d] do
+        {:ok, pid} = Agent.start(fn -> :ok end, opts)
+        pid
+      end
+
+    {nothing, _, _, _} = forms.(:none)
+
+    for name <- [atom, g, via, local] ++ nothing ++ [{:via, RaisingVia, :x}] do
+      c = held(ctx, test, call_supervisor: name)
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      assert plain?(guard, callback), inspect(name)
+      release(callback)
+    end
+
+    assert Enum.all?(agents, &Process.alive?/1)
+    flush()
+  end
+
+  test "B23 check, then call: start_child goes to the pid resolved and checked, never to the name again",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    {:ok, agent} = Agent.start(fn -> :ok end)
+    counter = :counters.new(1, [])
+    c = held(ctx, test, call_supervisor: {:via, FlipVia, {counter, sup, agent}})
+    {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(guard, sup)
+    assert :counters.get(counter, 1) == 1
+    release(callback)
+    assert Process.alive?(agent)
+    assert Process.info(agent, :message_queue_len) == {:message_queue_len, 0}
+    flush()
+  end
+
+  # Claims to be a Task.Supervisor, starts the child as a Task.Supervisor
+  # would, lets it settle, then is killed before it replies: the start's
+  # outcome is unknown to the caller.
+  defp dying_supervisor(test) do
+    fake =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :fake_ready)
+
+        receive do
+          {:"$gen_call", _from, {:start_task, args, _, _}} ->
+            {:ok, child} = apply(Task.Supervised, :start_link, args)
+            settle(child)
+            send(test, {:first_guard, child})
+            Process.exit(self(), :kill)
+        end
+      end)
+
+    assert_receive :fake_ready, 5_000
+    fake
+  end
+
+  defp settle(pid) do
+    {:links, links} = Process.info(pid, :links) || {:links, []}
+
+    if Enum.all?([pid | links -- [self()]], &settled?/1),
+      do: :ok,
+      else: settle_again(pid)
+  end
+
+  defp settle_again(pid) do
+    :erlang.yield()
+    settle(pid)
+  end
+
+  defp settled?(pid), do: Process.info(pid, :status) in [nil, {:status, :waiting}]
+
+  test "B24 single start: a start whose outcome is unknown never runs the callback; the fallback guard makes the only call",
+       ctx do
+    test = self()
+    fake = dying_supervisor(test)
+    c = config(ctx, fn op, arg -> answer(op, arg) end, @held ++ [call_supervisor: fake])
+    assert {{:ok, %{state: :ending}}, _} = read(:status, c)
+    assert_receive {:first_guard, first}, 5_000
+    assert down(first) in [:shutdown, :noproc]
+    refute Process.alive?(fake)
+    flush()
+  end
+
+  # In the caller: each operation in turn; after each, the caller's messages
+  # and monitors. During each call the callback reports whether its guard is
+  # linked to the caller and what the caller monitors.
+  defp probe(c, ctx, test) do
+    {:ok, a} =
+      AiBatch.admit_submit(
+        c,
+        Conformance.submit_declaration(
+          Conformance.submission(@model),
+          "b25-#{inspect(self())}",
+          10_000
+        )
+      )
+
+    :ok = Staging.put(ctx.staging, a)
+
+    submit = %{
+      context: c,
+      key: a.key,
+      attempt_id: "att-1",
+      arguments: a.arguments,
+      binding: Elzoo.AiBatch.TestSubmitBinding.__effect_intent_binding__().digest
+    }
+
+    cancel = direct_cancel(c, "b25-#{inspect(self())}")
+
+    for {op, run} <- [
+          submit: fn -> Elzoo.AiBatch.SubmitAdapter.send_effect(submit) end,
+          cancel: fn -> Elzoo.AiBatch.CancelAdapter.send_effect(cancel) end,
+          status: fn -> AiBatch.status(c, @job) end,
+          results: fn -> AiBatch.results(c, @job, 0, join(c)) end
+        ] do
+      result = run.()
+
+      send(
+        test,
+        {:after, op, result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+      )
+    end
+  end
+
+  defp observe(test) do
+    fn op, arg ->
+      [caller | _] = Process.get(:"$callers")
+      {:links, [guard]} = Process.info(self(), :links)
+      {:links, caller_links} = Process.info(caller, :links)
+      {:monitors, monitors} = Process.info(caller, :monitors)
+      send(test, {:during, op, guard in caller_links, monitors == [{:process, guard}]})
+      answer(op, arg)
+    end
+  end
+
+  defp assert_clean(path) do
+    for op <- [:submit, :cancel, :status, :results] do
+      assert_receive {:during, ^op, linked?, monitored?}, 5_000
+      refute linked?, inspect({path, op})
+      assert monitored?, inspect({path, op})
+      assert_receive {:after, ^op, _result, messages, monitors}, 5_000
+      assert messages == {:messages, []}, inspect({path, op, messages})
+      assert monitors == {:monitors, []}, inspect({path, op, monitors})
+      assert calls(op) == 1
+    end
+  end
+
+  test "B25 caller invariants on both paths: no message or monitor of the call after each operation; the guard is not linked to the caller",
+       ctx do
+    test = self()
+
+    # Supervised: the caller outside the named Task.Supervisor.
+    {:ok, sup} = Task.Supervisor.start_link()
+    c = config(ctx, observe(test), @held ++ [call_supervisor: sup])
+    spawn(fn -> probe(c, ctx, test) end)
+    assert_clean(:supervised)
+
+    # Fallback: a Task.Supervisor at max_children, the caller its only child.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+    c = config(ctx, observe(test), @held ++ [call_supervisor: :owner])
+    Task.Supervisor.start_child(full, fn -> probe(c, ctx, test) end)
+    assert_clean(:fallback)
+
+    # The default.
+    c = config(ctx, observe(test), @held)
+    spawn(fn -> probe(c, ctx, test) end)
+    assert_clean(:default)
+    flush()
+  end
+
+  test "B26 an exit signal (:normal or :boom) from a process other than the guard's supervisor does not end the call, with and without the option",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]], reason <- [:normal, :boom] do
+      c = held(ctx, test, extra)
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      :erlang.suspend_process(guard)
+
+      sender =
+        spawn(fn ->
+          Process.exit(guard, reason)
+          send(callback, :go)
+        end)
+
+      _ = down(sender)
+      _ = down(callback)
+      :erlang.resume_process(guard)
+      assert_receive {:ran, {:ok, %{state: :ending}}}, 5_000, inspect({extra, reason})
+    end
+
+    assert calls(:status) == 4
     flush()
   end
 end
