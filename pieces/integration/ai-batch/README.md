@@ -27,8 +27,119 @@ bounds: `max_output_tokens` (per item), `max_items` (1 to the provider's cap),
 `max_create_wire_bytes` (1 to the provider's cap, measured on the exact encoded
 create body), `max_submission_bytes`, `max_item_bytes` (at most 65,536),
 `page_size` (1..1,000), `max_line_bytes`, `max_scan_bytes`,
-`receive_timeout_ms` and `store_timeout_ms` (1..60,000, default 5,000: one
-submission-store fetch runs in an isolated task killed at this bound). Fixed for the Config's lifetime.
+`receive_timeout_ms` (1..600,000, default 120,000: the provider's inactivity
+bound of one wait for data), `store_timeout_ms` (1..60,000, default 5,000: one
+submission-store fetch runs in an isolated task killed at this bound) and
+`total_timeout_ms` (1..3,600,000, default 600,000: the whole of each provider
+call; no ordering rule against `receive_timeout_ms`), and the optional
+`call_supervisor`: `nil` (the default), `:owner`, a pid or a name of a
+`Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
+`{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
+both atoms; any other value is `{:error, :configuration}`), which names where
+the guard of each provider call starts (below). Fixed for the Config's
+lifetime.
+
+**Total bound of each provider call.** `submit/2`, `cancel/2`, `status/2` and
+`results/3` each run in a process of their own, never in the caller (the send
+task for the two writes, the host's process for the two reads), and the caller
+is never linked to it. The caller starts a guard (by default with
+`spawn_monitor/1`); the guard traps exits, monitors the caller and runs the callback in a process
+linked to the guard. When the call has not returned within `total_timeout_ms`,
+the caller tells the guard to stop, the guard kills the callback's process, and
+submit is `{:unknown, :timeout, %{orphans: []}}`, cancel `{:unknown, :timeout}`,
+and `status/2` and `results/4` return `{:error, :timeout}` (the caller keeps its
+join unchanged). The bound covers the upload of the create body too, which a
+receive timeout does not. A raise, throw or exit inside a callback, or an exit
+of its process before the bound (a crashed process linked to it, a kill), gives
+the existing results: `adapter_error` for the writes, `{:error, :provider_error}`
+for the reads; the guard observes that exit and the caller survives it. When the
+caller goes down, the guard kills the callback's process. The caller's
+trap-exit flag is never changed and no link to it is made, so a caller keeps no
+reply, `:DOWN` or `:EXIT` message from a call, and an exit signal sent to a
+caller during a call acts on it exactly as without the call. A provider does its
+whole exchange in the callback's process (or in processes linked to it).
+
+The mechanism, exactly:
+
+- Where the guard starts.
+  - **Default (`call_supervisor: nil`).** The caller starts the guard with
+    `spawn_monitor/1`: the caller monitors the guard and is not linked to it.
+    The guard takes no slot of any supervisor. The callback's process ends
+    after the caller has ended; no supervisor's stop waits for it.
+  - **With `call_supervisor`** (`:owner` is the `Task.Supervisor` at the head
+    of the caller's `$ancestors`, as for a task of
+    `Task.Supervisor.async_nolink/3` like the EffectIntent owner's send task):
+    for each call the guard is started as a temporary child of that
+    supervisor with `Task.Supervisor.start_child/3` and `shutdown: :infinity`,
+    and the caller monitors it.
+    - The supervisor is recognised by its `$initial_call`,
+      `{:supervisor, Task.Supervisor, 1}`, read without calling it, after
+      `node(pid) == node()` is tested; a remote pid, and `{name, node}` for
+      another node, are used as given. A name is resolved once with
+      `GenServer.whereis/1`, and `start_child` goes to the pid that was
+      resolved and checked, never to the name again; a name that resolves to
+      nothing, or a lookup that raises or exits, takes the fallback.
+    - Single commit of the start: the guard waits up to 5,000 ms for
+      `{ref, :go}`, which the caller sends once `start_child` returned
+      `{:ok, guard}` and the guard is monitored (`ref` is new for each
+      attempt). An `:EXIT` from its supervisor, the caller's `:DOWN` or the
+      end of that wait ends the guard without starting the callback's process.
+      So a start whose outcome is unknown never runs the callback, and the
+      fallback guard makes the only call.
+    - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
+      parent's stop or by its parent's death returns, and gives its `:DOWN`,
+      only after the callback's process has ended. The guarantee is about the
+      named supervisor only; an orderly stop of it while the caller lives on
+      ends the call with a crash for the caller.
+    - Cost: one child slot of that supervisor per call in flight. If the
+      caller also runs under it, `max_children` caps concurrent calls at
+      about half.
+    - Fallback: a local value (or the `:owner` head of `$ancestors`) that
+      does not name a live local `Task.Supervisor`, a name that resolves to
+      nothing, and a `start_child` that is refused (`max_children`), exits or
+      returns anything but `{:ok, pid}` of a process other than the caller
+      start the guard with `spawn_monitor/1`, as by default, and no error of the first attempt reaches the caller. A guard
+      that fell back loses the guarantee: no supervisor's stop waits for its
+      call.
+  - Either way the caller is never linked to the guard, and its trap-exit flag
+    is never read or changed.
+- The guard traps exits, monitors the caller and starts the callback's process
+  with `spawn_link/1` (linked to the guard only). The callback's process has
+  the caller in `$callers`.
+- The callback returns: the callback's process sends the result to the guard
+  and ends; the guard waits for its `:EXIT`, forwards the result and ends; the
+  caller takes the result and waits for the guard's `:DOWN`.
+- A raise, throw or exit inside the callback: caught in the callback's process
+  and reported as a crash.
+- The callback's process ends before it sent a result (a crashed process linked
+  to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+- The guard ends without reporting: the caller sees its `:DOWN` and takes a
+  crash; the callback's process, linked to the guard, ends through that link
+  unless it traps exits. A crash is `adapter_error` for submit and cancel and
+  `{:error, :provider_error}` for status and results.
+- The bound runs out: the caller sends the guard a stop and waits for its
+  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. (The
+  check after the `:DOWN` is `Elzoo.AiBatch.after_stop/1`, `@doc false`, a
+  function of its own only so that a test can load the mailbox and check each
+  case.) If the guard received the
+  callback's result before it read the stop, it forwards that result, which
+  arrives before its `:DOWN` and is taken; a crash report the guard sent
+  before it read the stop is taken the same way and gives a crash, not a
+  timeout; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
+  `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
+- The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
+  callback's process and ends.
+- The named supervisor stops (only for a guard started there): the guard,
+  which traps exits, receives `{:EXIT, supervisor, reason}`, kills the
+  callback's process, waits for its `:EXIT` and ends with that reason. The
+  guard takes its supervisor's pid from the head of its own `$ancestors` and
+  acts only on an `:EXIT` from that pid and on its callback's process's
+  `:EXIT`; a trappable exit signal from any other process, `:normal`
+  included, is ignored and does not end the call, and the default guard
+  ignores them likewise. A `:kill` from any process kills the guard, which is
+  a crash of its own call only. A guard started there is a temporary child: it is never restarted, its crash
+  takes only its own call (the caller gets a crash), and after a normal call it
+  leaves no child behind.
 
 ### Submit
 
@@ -107,7 +218,8 @@ provider in this slice offers a caller tag or receipt to reconcile by.
 ### Status and results
 
 `status/2` returns `{:ok, %{state: job_state}}` or `{:error, reason}`,
-`reason` in `read_reasons/0`. `results/4` returns `{:ok, %{items, next, join}}`
+`reason` in `read_reasons/0` (`timeout` when the provider call overran
+`total_timeout_ms`). `results/4` returns `{:ok, %{items, next, join}}`
 or `{:error, reason}`, `reason` in `results_reasons/0` (adds `malformed_page`,
 `result_line_limit`, `result_scan_limit`).
 
@@ -149,6 +261,15 @@ lost and throttled; a status sequence; mixed, unknown-id, duplicate-id and
 missing results; cancel accepted and lost; 401 and 404) and plain checks. A
 provider's own test realizes each stub meaning in its documented format.
 
+`deadline_scenarios/0` holds `:submit_stall`, `:cancel_stall`, `:status_stall`
+and `:results_stall` apart from `scenarios/0`: the provider's test configures
+`deadline_options/0` (`receive_timeout_ms` 1,000, `total_timeout_ms` 2,000),
+its stub keeps the response open (a plug that sleeps in steps of
+`drip_interval_ms/0`, or a loopback socket that sends one body byte every
+`drip_interval_ms/0`), and `check_deadline/4` requires one request, the overrun
+result within 3,000 ms and the exchange stopped (the plug's process dead, or
+the socket closed by the client). The kit keeps no stub server and no process.
+
 ## Grounding, operations and limits
 
 - Type/contract check: pinned Cure compiles the reused outcome decision; both
@@ -159,14 +280,89 @@ provider's own test realizes each stub meaning in its documented format.
   completion equality corpus against the synchronous text path (text, finishes,
   tool proposals well-formed and malformed, structured valid, invalid and
   missing, usage absent, request id absent, malformed responses), redaction and
-  a source audit. Finite scenarios, not proofs; equality is claimed for the corpus
-  only.
+  a source audit. Tests (`test/elzoo/ai_batch_deadline_test.exs`): each of the
+  four provider calls that never returns ends at `total_timeout_ms` with its
+  process dead; a results call that drips below the receive timeout is ended
+  too; a caller that traps exits keeps no message from a read; a caller is never
+  linked to the call and its trap-exit flag is not changed during it (the
+  design control); 100 exit signals sent while the call is in
+  progress (the call reports that it entered) each end the caller and the call,
+  100 sent after the read returned each find trap-exit false and no `:EXIT`
+  message, and 500 jittered signals check the same per run (a stress, not a
+  detector of a narrow trap window); calls within the
+  bound give their normal results; a raise, throw or exit inside a callback, a
+  crashed process linked to it and a kill of it give the existing results with
+  no credential in the logs, in a trapping and a non-trapping caller; a reader
+  shut down or killed takes the callback's process with it, and a trapping
+  caller keeps another link's EXIT; a cancel write in a trapping process keeps
+  no message of the call; the `call_supervisor` edges; by default the guard
+  takes no slot of the caller's `Task.Supervisor`; with the option, a stop of
+  the named supervisor (`Supervisor.stop/1` of the one running a cancel send
+  with `:owner`, `Supervisor.stop/1` or a killed parent of the one named for
+  a reader outside it, and under the deprecated `shutdown: :brutal_kill`)
+  waits, while the guard is suspended, for a callback that traps exits, which
+  is dead once the stop returns; a normal call leaves no child behind and a
+  killed guard is a crash of that call only; every fallback case (`:owner`
+  heads, dead pid, Agent, `DynamicSupervisor`, a false `Task.Supervisor`, a
+  name, none, `max_children`) starts the guard with `spawn_monitor/1`; the
+  name forms and check-then-call; a start whose outcome is unknown runs the
+  callback once; on both paths the caller keeps no message or monitor of the
+  call after each operation and is never linked to the guard; an exit signal
+  from another process does not end the call; the `total_timeout_ms`
+  edges; the
+  kit's deadline check. Finite scenarios, not proofs; equality is claimed for
+  the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `integration/ai-text`
-  Contracts; Cure, Elixir 1.20.4, OTP 29.1.2 (`:crypto`).
+  Contracts; Cure, Elixir 1.20.5, OTP 29.1.3 (`:crypto`). The total bound
+  relies on OTP `spawn_monitor/1`, links, trap-exit in the guard and the
+  ordering of signals between one pair of processes (a message sent before an
+  exit arrives before that exit's `:EXIT` or `:DOWN`). `call_supervisor`
+  relies on Elixir `Task.Supervisor.start_child/3` (it runs the child's
+  function before the supervisor replies), `DynamicSupervisor` child
+  termination (it waits for each child up to its shutdown) and the
+  process-dictionary keys `$ancestors` and `$initial_call` that the check
+  reads.
 - Telemetry `planned`; Config `supported` at construction only; Control
   `not_applicable` (the owner's Control covers dispatch, rearm and expiry; cancel
   is a request to the provider, not a local drain).
+- The total bound covers the provider call only (the submission-store fetch
+  has its own `store_timeout_ms`). A multi-step provider killed during a
+  submit cannot report its orphans: the overrun reports `orphans: []`. No such
+  provider exists in this repository.
+- With `call_supervisor`, starting the guard is a call to that supervisor and
+  is not inside `total_timeout_ms`: a supervisor that does not answer delays
+  the caller, and so does a process that claims the `Task.Supervisor`
+  `$initial_call` and never answers. A remote supervisor is called unchecked,
+  and the guard and the callback's process then run on its node with the
+  callback's arguments (the credential included). A direct kill of the named
+  supervisor does not wait for the call. A guard that fell back gives the
+  default behaviour: no supervisor's stop waits for its call.
 - Not supplied: poll scheduling, durable job storage, webhooks, embeddings or
   other endpoints in batch, cost computation, retention beyond the provider's
   window.
+
+## Changes
+
+- ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
+  results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
+  default 600,000), and the new optional `call_supervisor` names where its
+  guard starts. What breaks:
+  1. A submit, cancel, status or results call that runs longer than
+     `total_timeout_ms` (600,000 by default) in total now ends at the bound.
+     Before, an upload had no time bound, and a receive only had the per-wait
+     bound.
+  2. The four provider callbacks run in a process linked only to a guard,
+     not in the caller. By default the guard is started with
+     `spawn_monitor/1`: the callback ends after the caller, and no
+     supervisor's stop waits for it.
+  3. With `call_supervisor`, each call in flight takes one child slot of the
+     named `Task.Supervisor`. If the caller also runs under it, `max_children`
+     caps concurrent calls at about half.
+
+  How to move:
+  1. Set `total_timeout_ms` (up to 3,600,000) for large submissions or deep
+     scans on slow links.
+  2. A host-written provider does its exchange in the calling process.
+  3. Recopy `integration/ai-batch-anthropic` at its revision from this set of
+     tasks.
