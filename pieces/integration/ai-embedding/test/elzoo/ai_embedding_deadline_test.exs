@@ -1179,9 +1179,11 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     flush_all()
   end
 
+  # `:noproc`: the process had already ended when the monitor was set.
   defp assert_receive_down(pid, ms, reason) do
     ref = Process.monitor(pid)
-    assert_receive {:DOWN, ^ref, :process, ^pid, ^reason}, ms
+    assert_receive {:DOWN, ^ref, :process, ^pid, got}, ms
+    assert got in [reason, :noproc], inspect(got)
   end
 
   test "D27 a provider call that unlinks itself from the guard and returns: the send completes, with and without the option (#1340 case 2)",

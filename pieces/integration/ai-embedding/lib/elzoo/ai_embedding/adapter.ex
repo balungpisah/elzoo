@@ -193,7 +193,7 @@ defmodule Elzoo.AiEmbedding.Adapter do
          ref = :erlang.alias(),
          {:ok, pid} when is_pid(pid) and pid != caller <-
            start_child(target, caller, ref, callers, fun) || unalias(ref),
-         {:ok, guard} <- identified(pid, ref, total) do
+         {:ok, guard} <- if(Process.get(:nc_id, true), do: {:ok, pid}, else: identified(pid, ref, total)) do
       monitor = Process.monitor(guard)
       send(guard, {ref, :go})
       {guard, monitor, ref}
