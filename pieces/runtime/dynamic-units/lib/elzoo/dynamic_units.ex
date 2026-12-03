@@ -747,8 +747,12 @@ defmodule Elzoo.DynamicUnits do
           do: {:absent, state},
           else: {:busy, state}
 
-      %{phase: phase} when phase in [:starting, :reconciling, :settling] ->
+      %{phase: phase} when phase in [:starting, :settling] ->
         {phase, state}
+
+      # A reconciling entry (its Unit has exited; a helper reads the supervisor's children) is
+      # read here directly, as a live one is: a call about this identity waits for the
+      # supervisor as before, while the DOWN itself held no other identity.
 
       entry ->
         children = DynamicSupervisor.which_children(state.supervisor)
@@ -768,11 +772,23 @@ defmodule Elzoo.DynamicUnits do
         entry = state.entries[identity]
 
         case entry && decide(state, identity, entry, children) do
-          nil -> {:absent, state}
-          {:live, pid} -> {{:live, pid}, state}
-          :absent -> {:absent, drop(state, identity)}
-          :busy when entry.phase in [:starting, :reconciling, :settling] -> {entry.phase, state}
-          :busy -> {:busy, state}
+          nil ->
+            {:absent, state}
+
+          {:live, pid} ->
+            {{:live, pid}, state}
+
+          :absent when entry.phase == :reconciling ->
+            {:absent, drop(state, identity, {:error, :start_failed})}
+
+          :absent ->
+            {:absent, drop(state, identity)}
+
+          :busy when entry.phase in [:starting, :settling] ->
+            {entry.phase, state}
+
+          :busy ->
+            {:busy, state}
         end
     end
   end

@@ -431,13 +431,15 @@ defmodule Elzoo.DynamicUnitsTest do
       assert_receive {:restart_start, start_reply}, 30_000
       assert start_reply in [{:ok, restarted}, {:error, :busy}]
     else
-      # ELZ-516: the restart's init holds the supervisor, not the directory. The restarting
-      # identity is busy at once; the start of "four" waits in its own starter.
-      assert_receive {:restart_start, {:error, :busy}}, 30_000
-      refute_receive {:restart_capacity, _}, 30
+      # With recovery in init/1 the restart holds the supervisor, and a call about the
+      # restarting identity reads the supervisor, so it waits; the start of "four" waits in
+      # its own starter.
+      refute_receive {:restart_start, _}, 30
       assert Registry.count(p.registry) == 2
       probe(%{block_offer: false})
       send(restarted, :continue)
+      assert_receive {:restart_start, start_reply}, 30_000
+      assert start_reply in [{:ok, restarted}, {:error, :busy}]
     end
 
     assert_receive {:restart_capacity, {:error, :capacity}}, 30_000
@@ -1232,8 +1234,6 @@ defmodule Elzoo.DynamicUnitsTest do
     # The restart's init holds the supervisor; an unrelated identity needs only the Registry.
     timed_call(:find, fn -> DynamicUnits.find(d, "unrelated") end)
     assert {:not_found, find_ms} = answer(:find)
-    timed_call(:busy, fn -> DynamicUnits.find(d, "restarting") end)
-    assert {{:error, :busy}, _} = answer(:busy)
     IO.puts("restart in init: find of an unrelated identity #{find_ms} ms")
     probe(%{block_offer: false})
     send(restarted, :continue)
