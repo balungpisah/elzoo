@@ -67,6 +67,9 @@ defmodule MyApp.ArtifactExample do
     {:ok, %{record: _, object: outcome}} = Elzoo.Artifact.delete(art, caller, "report-2026-02", 1)
     {:ok, %{reaped: reaped, object: results}} = Elzoo.Artifact.reap(art, caller, "report-2026-02")
 
+    # remove every remaining version and its bytes; complete: false means call again later
+    {:ok, %{complete: complete}} = Elzoo.Artifact.delete_all(art, caller, "report-2026-02")
+
     %{
       first: v1,
       second: v2,
@@ -78,7 +81,8 @@ defmodule MyApp.ArtifactExample do
       evidence: evidence,
       delete: outcome,
       reaped: reaped,
-      cleanup: results
+      cleanup: results,
+      erased: complete
     }
   end
 end

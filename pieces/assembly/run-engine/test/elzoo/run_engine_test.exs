@@ -2844,6 +2844,144 @@ defmodule Elzoo.RunEngineTest do
       end
     end
 
+    # ELZ-494: the Resource's cleanup is read with its entry, then the Resource's phase is read
+    # again. A stand-in for the Resource passes every call on; once armed, it answers a
+    # phase read (`read/2` from 0) that the Resource answers `:closing` with `phase`
+    # instead, as a Resource that closed between the two reads does, and it counts the
+    # dispatch commands that it passes on.
+    test "closed_cleanup_is_consumed: a cleanup read while the Resource reports closed is consumed with no dispatch, no halt and no second consumption at a restart" do
+      %{c: c, engine: engine, proxy: proxy, bindings: bindings, armed_at: armed_at} =
+        ending_with_cleanup(:closed)
+
+      assert {:ok, :applied} = RunEngine.input(engine, "observe-ending", wake(), verified())
+      refute_receive {:effect_started, _, _}, 300
+      v = view(engine)
+      assert v.reconciliation == nil
+      assert v.outcome == :failed
+      assert proxy_dispatches(proxy) == armed_at
+
+      # The cursor passed the cleanup's entry, with no intent owner of the cleanup.
+      {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
+      before = DurableUnit.snapshot(unit).control
+      {:ok, %{entries: []}} = Elzoo.RunResource.read(proxy, before.cursors["document"])
+      refute Enum.any?(Map.keys(:sys.get_state(engine).intents), &match?({:resource, _, _}, &1))
+
+      # A restart consumes nothing twice.
+      GenServer.stop(engine)
+      engine = start(c, resources: %{"document" => proxy}, bindings: bindings)
+      assert {:ok, :applied} = RunEngine.input(engine, "after-restart", wake(), verified())
+      assert view(engine).reconciliation == nil
+      after_restart = DurableUnit.snapshot(unit).control
+      assert after_restart.cursors == before.cursors
+      assert after_restart.budgets == before.budgets
+      refute_receive {:effect_started, _, _}, 300
+      assert proxy_dispatches(proxy) == armed_at
+    end
+
+    test "closing_cleanup_unchanged: a phase other than closing or closed still halts unknown_resource_intent" do
+      %{engine: engine, proxy: proxy, armed_at: armed_at} = ending_with_cleanup(:open)
+      RunEngine.input(engine, "observe-ending", wake(), verified())
+      refute_receive {:effect_started, _, _}, 300
+      assert view(engine).reconciliation == :unknown_resource_intent
+      assert proxy_dispatches(proxy) == armed_at
+    end
+
+    # An opened Resource whose Run then ends :failed; the stand-in is armed with `phase`
+    # before the input that observes the ending (and so reads the cleanup).
+    defp ending_with_cleanup(phase) do
+      a =
+        action("open", "resource_open", %{
+          "run_id" => "run",
+          "resource_name" => "document",
+          "data" => %{}
+        })
+
+      c = fixture(pattern: {TestPattern, :resource_step, {:open, request([a])}})
+      {owner, bindings} = resource(c)
+      proxy = phase_proxy(owner)
+      engine = start(c, resources: %{"document" => proxy}, bindings: bindings)
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:effect_started, opening, _}
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "open-evidence",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      send(opening, {:result, %{}})
+      assert {:ok, :applied} = RunEngine.input(engine, "consume", wake(), verified())
+      assert view(engine).slots[{1, 0}].outcome == "completed"
+      Agent.update(c.clock, fn _ -> 3_000 end)
+      {:ok, run} = Run.status(c.run, "run")
+
+      assert {:ok, _, _} =
+               Run.command(c.run, %{
+                 kind: :complete,
+                 run_id: "run",
+                 attempt_id: "attempt",
+                 expected_revision: run.revision,
+                 outcome: :failed,
+                 reason: "named_ending",
+                 evidence_ref: nil
+               })
+
+      send(proxy, {:arm, phase})
+      # The open action's own dispatch went through the stand-in before it was armed.
+      armed_at = proxy_dispatches(proxy)
+      %{c: c, owner: owner, proxy: proxy, engine: engine, bindings: bindings, armed_at: armed_at}
+    end
+
+    defp phase_proxy(owner) do
+      parent = self()
+      spawn_link(fn -> phase_proxy_loop(owner, parent, nil, 0) end)
+    end
+
+    defp phase_proxy_loop(owner, parent, phase, dispatches) do
+      receive do
+        {:arm, phase} ->
+          phase_proxy_loop(owner, parent, phase, dispatches)
+
+        {:dispatches, from} ->
+          send(from, {:dispatches, dispatches})
+          phase_proxy_loop(owner, parent, phase, dispatches)
+
+        {:"$gen_call", from, {:read, 0} = call} ->
+          reply =
+            case GenServer.call(owner, call, 60_000) do
+              {:ok, %{state: %{phase: :closing}} = read} when phase != nil ->
+                {:ok, put_in(read.state.phase, phase)}
+
+              other ->
+                other
+            end
+
+          GenServer.reply(from, reply)
+          phase_proxy_loop(owner, parent, phase, dispatches)
+
+        {:"$gen_call", from, {:command, %{body: {:dispatch, _, _}}} = call} ->
+          GenServer.reply(from, GenServer.call(owner, call, 60_000))
+          phase_proxy_loop(owner, parent, phase, dispatches + 1)
+
+        {:"$gen_call", from, call} ->
+          GenServer.reply(from, GenServer.call(owner, call, 60_000))
+          phase_proxy_loop(owner, parent, phase, dispatches)
+      end
+    end
+
+    defp proxy_dispatches(proxy) do
+      send(proxy, {:dispatches, self()})
+
+      receive do
+        {:dispatches, n} -> n
+      after
+        5_000 -> flunk("the Resource stand-in did not answer")
+      end
+    end
+
     # ELZ-216: a Resource that refuses a dispatch as closing or closed leaves the action with
     # the Resource; the engine goes on. Use B is queued behind use A. B's intent deadline
     # (`intent_ms`) and slot deadline (`slot_ms`) are set by the caller.
