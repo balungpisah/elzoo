@@ -149,7 +149,7 @@ defmodule Elzoo.ExportTest do
 
   # ELZ-542: the aggregate consumer runs as shards of the ready Pieces, one test per shard, and one
   # whole-catalogue test compiles and starts every ready Piece together. The rule, the constants, the budget
-  # warning and the measured times are in docs/development/10-symbolic-ci.md, "Aggregate shards".
+  # warning and the measured times are in the CI guide, section "Aggregate shards".
   # ELZ-073: the inner limit of each inner test, named so that the part test below can assert it.
   @aggregate_inner_timeout 300_000
   def aggregate_inner_timeout, do: @aggregate_inner_timeout
@@ -205,7 +205,7 @@ defmodule Elzoo.ExportTest do
 
       IO.puts(
         "Cures: raise shard_size or add the ID to heavy in test/support/aggregate_shards.json " <>
-          "(docs/development/10-symbolic-ci.md, \"Aggregate shards\"); never raise the limit."
+          "(the CI guide, section \"Aggregate shards\"); never raise the limit."
       )
 
       IO.puts("::warning title=Aggregate shard over budget::#{line}")
