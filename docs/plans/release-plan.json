@@ -13761,7 +13761,8 @@
         "ELZ-462",
         "ELZ-458",
         "ELZ-542",
-        "ELZ-547"
+        "ELZ-547",
+        "ELZ-554"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13775,7 +13776,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "2aaa18b72fdfe458fb6e4b95a8fbef8deedfd763df0d04401313a09620828dcc"
+      "issue_body_sha256": "5ea2b58776e2e36a99c10ca33ceb4d8b56032b782ce2bbbfdf3ff40ae25f4d44"
     },
     {
       "id": "ELZ-464",
@@ -16346,6 +16347,29 @@
       "issue": 1348,
       "url": "https://github.com/balungpisah/elzoo/issues/1348",
       "issue_body_sha256": "a9eb675d77328562ae6a2978d5cd68d6f8559089403c11e401946c4150d742d3"
+    },
+    {
+      "id": "ELZ-554",
+      "title": "ELZ-554 \u2014 flow: a text-only pull request (task texts and their plan files) merges on its own green check and review, without waiting for a green `main`",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-554-text-only-merge-without-main-green.md"
+      ],
+      "outputs": [],
+      "acceptance": "A text-only pull request (task texts and their plan files) merges on its own green check and review without waiting for a green main; classifier and queue tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1355,
+      "url": "https://github.com/balungpisah/elzoo/issues/1355",
+      "issue_body_sha256": "f983399fdf96cb7ec6b22e8b45e9ef4a00b84d0fc9f80e072a5186a7697d0db3"
     }
   ],
   "entries": [

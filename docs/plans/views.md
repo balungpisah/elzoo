@@ -514,7 +514,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-542](https://github.com/balungpisah/elzoo/issues/1308) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-547](https://github.com/balungpisah/elzoo/issues/1326) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-554](https://github.com/balungpisah/elzoo/issues/1355) | V2 / later | ELZ-542 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547, ELZ-554 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -7353,3 +7354,13 @@ Publication copy: [tasks/ELZ-553-ai-batch-guard-bounded-waits.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** integration/ai-batch — The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept.
+
+### ELZ-554
+
+ELZ-554 — flow: a text-only pull request (task texts and their plan files) merges on its own green check and review, without waiting for a green `main`
+
+Publication copy: [tasks/ELZ-554-text-only-merge-without-main-green.md](../../tasks/ELZ-554-text-only-merge-without-main-green.md).
+
+**Product aims:** P09.
+
+**Acceptance:** A text-only pull request (task texts and their plan files) merges on its own green check and review without waiting for a green main; classifier and queue tests, negative controls; affected gate, independent review, full hosted check.
