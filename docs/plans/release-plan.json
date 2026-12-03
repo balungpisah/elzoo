@@ -17371,7 +17371,7 @@
       "baseline_status": "not in baseline (new row, RC-44)",
       "disposition": "ready-contract",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "manifest_sha256": "c22c5d4baa1462c2eecbdaee7ae6ace146a28138334136cca750fd60076f0eb5",
+      "manifest_sha256": "9adc11ee067cd9efadc06c57765a7223b503b8944739499b9837244ad781e159",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

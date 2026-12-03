@@ -233,10 +233,11 @@ of the schema and value into the worker.
 **Refusal classes.** Each refusal belongs to one rule above, and the tests
 name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
 data, or too deep), `:size`, `:dialect`, `:refs` (reserved, anchor or
-dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested `$schema`; keys inside `const` or `enum` data; a `$id`
-value that is not a string without `#`; a `$ref` that is not a local,
-unambiguous JSON Pointer), `:ids` (an `$id` that JSV would not register as
-written, a relative `$id` without a base, a conflicting duplicate), `:targets`
+dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested
+`$schema`; keys inside `const` or `enum` data; a `$id` value that is not a
+string without `#`; a `$ref` that is not a local, unambiguous JSON
+Pointer), `:ids` (an `$id` that JSV would not register as written, a relative
+`$id` without a base, a conflicting duplicate), `:targets`
 (an unresolved pointer or a name-map target), `:cycle`, and `:budget`. The
 differential test asserts that every schema the checker refuses while JSV
 builds the original falls into one of these classes. Known over-refusals of
@@ -255,11 +256,15 @@ Because JSV always appends its Embedded/Internal resolvers, `resolver: []`
 alone does not exclude executable `jsv:module:` references. A recursive map/list
 scan refuses every non-fragment `$ref`/`$dynamicRef` before build, including
 module references. It conservatively refuses these reserved keys inside literal
-schema data too. No custom resolver, vocabulary or executable schema input is
-accepted. `Elzoo.PayloadSchema.Untrusted` also refuses the cast keywords
-`x-jsv-cast` and `jsv-cast` anywhere, so no schema input it accepts reaches a
+schema data too. No custom resolver or vocabulary is accepted. `build/2` does
+not refuse JSV's cast keywords `x-jsv-cast` and `jsv-cast`: in a host-approved
+schema they make the build load the module they name and call its `__jsv__/2`
+(the cast itself never runs, since validation uses `cast: false`). So
+`build/2` takes only schemas the host owns. `Elzoo.PayloadSchema.Untrusted`
+refuses the cast keywords anywhere, so no schema input it accepts reaches a
 module: JSV's cast vocabulary is loaded for every build, and `atoms: false`
-only turns off JSV's own atom casts. Schema data is host-approved, not unreviewed discovery data.
+only turns off JSV's own atom casts. Schema data is host-approved, not
+unreviewed discovery data.
 
 The host owns truthful identities, consistent schema meaning per ID/version
 pair and approved schema complexity. There is no digest or global identity
@@ -346,10 +351,14 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   consumer that takes this revision copies the new file
   `lib/elzoo/payload_schema/untrusted.ex` with it.
 - ELZ-538 (#1285): Untrusted.build/1,2 refuses a schema with an x-jsv-cast or
-  jsv-cast key anywhere ({:error, :invalid_schema}, class :refs). Before, JSV
-  loaded the module that such a key names and called its __jsv__/2 during the
-  build. What breaks: a schema that uses JSV's Elixir cast extension (not a
-  JSON Schema keyword) is refused. How to move: nothing for JSON Schemas; a
-  schema the host owns and that needs casts uses `Elzoo.PayloadSchema.build/2`
-  (the Port-bound checker of caller-owned schemas), not
-  `Elzoo.PayloadSchema.Untrusted`.
+  jsv-cast key anywhere ({:error, :invalid_schema}, class :refs), including
+  as a map key inside literal data such as `const`, `enum`, `default` or
+  `examples` (a `$ref` into that data makes JSV build it); the key's name as a
+  string value is not affected. Before, JSV loaded the module that such a key
+  names and called its __jsv__/2 during the build. What breaks: a schema that
+  uses JSV's Elixir cast extension (not a JSON Schema keyword) is refused. How
+  to move: nothing for JSON Schemas; a schema the host owns and that carries
+  cast keys uses `Elzoo.PayloadSchema.build/2` (the Port-bound checker of
+  caller-owned schemas), not `Elzoo.PayloadSchema.Untrusted`. There the build
+  accepts the keys, but `check/3` validates with `cast: false`, so the cast
+  never runs.

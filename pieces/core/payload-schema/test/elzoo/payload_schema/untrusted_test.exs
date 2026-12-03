@@ -1,4 +1,77 @@
 # SPDX-License-Identifier: Apache-2.0
+# Every position where a schema can sit, in each dialect, for one cast key `c`
+# (a map holding only that key): `{label, schema, JSV calls the recorder when
+# it builds the original}`. Positions in literal data are refused too (README:
+# reserved keys are refused anywhere): JSV builds such data when a `$ref`
+# points into it.
+defmodule Elzoo.PayloadSchema.UntrustedTest.CastPositions do
+  def cast("x-jsv-cast", module), do: %{"x-jsv-cast" => module}
+  def cast("jsv-cast", module), do: %{"jsv-cast" => [module, "tag"]}
+
+  def table(c) do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    d2020 = "https://json-schema.org/draft/2020-12/schema"
+
+    for {dialect, root} <- [
+          {"none", %{}},
+          {"2020-12", %{"$schema" => d2020}},
+          {"draft-07", %{"$schema" => d7}}
+        ],
+        {label, schema, jsv_calls} <-
+          [
+            {"root", c, true},
+            {"properties", %{"properties" => %{"p" => c}}, true},
+            {"patternProperties", %{"patternProperties" => %{"^p" => c}}, true},
+            {"additionalProperties", %{"additionalProperties" => c}, true},
+            {"propertyNames", %{"propertyNames" => c}, true},
+            {"items (schema)", %{"items" => c}, true},
+            {"contains", %{"contains" => c}, true},
+            {"allOf", %{"allOf" => [c]}, true},
+            {"anyOf", %{"anyOf" => [c]}, true},
+            {"oneOf", %{"oneOf" => [c]}, true},
+            {"not", %{"not" => c}, true},
+            {"if", %{"if" => c}, true},
+            {"then", %{"if" => true, "then" => c}, true},
+            {"else", %{"if" => true, "else" => c}, true},
+            {"$defs, as a $ref target", %{"$defs" => %{"d" => c}, "$ref" => "#/$defs/d"}, true},
+            {"definitions, as a $ref target",
+             %{"definitions" => %{"d" => c}, "$ref" => "#/definitions/d"}, true},
+            {"$defs, unreferenced", %{"$defs" => %{"d" => c}}, false},
+            {"end of a $ref chain",
+             %{"$defs" => %{"a" => %{"$ref" => "#/$defs/b"}, "b" => c}, "$ref" => "#/$defs/a"},
+             true},
+            {"a definition named after the key",
+             %{
+               "$defs" => %{Enum.at(Map.keys(c), 0) => %{"type" => "string"}},
+               "$ref" => "#/$defs/#{Enum.at(Map.keys(c), 0)}"
+             }, false},
+            {"enum data", %{"enum" => [c]}, false},
+            {"const data", %{"const" => c}, false},
+            {"default data", %{"default" => c}, false},
+            {"examples data", %{"examples" => [c]}, false},
+            {"$ref into const data", %{"const" => c, "$ref" => "#/const"}, true},
+            {"$ref into enum data", %{"enum" => [c], "$ref" => "#/enum/0"}, true},
+            {"$ref into default data", %{"default" => c, "$ref" => "#/default"}, true},
+            {"$ref into examples data", %{"examples" => [c], "$ref" => "#/examples/0"}, true}
+          ] ++
+            if(dialect == "draft-07",
+              do: [
+                {"items (list)", %{"items" => [c]}, true},
+                {"additionalItems", %{"items" => [true], "additionalItems" => c}, true},
+                {"dependencies", %{"dependencies" => %{"a" => c}}, true}
+              ],
+              else: [
+                {"prefixItems", %{"prefixItems" => [c]}, true},
+                {"dependentSchemas", %{"dependentSchemas" => %{"a" => c}}, true},
+                {"unevaluatedProperties", %{"unevaluatedProperties" => c}, true},
+                {"unevaluatedItems", %{"unevaluatedItems" => c}, true}
+              ]
+            ) do
+      {"#{dialect}: #{label}", Map.merge(root, schema), jsv_calls}
+    end
+  end
+end
+
 defmodule Elzoo.PayloadSchema.UntrustedTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
@@ -1509,5 +1582,89 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     refute Enum.any?(names, &atom?/1)
     assert {:ok, _} = JSV.build(aprops_schema(names), Keyword.put(jsv_opts, :atoms, true))
     assert Enum.all?(names, &atom?/1)
+  end
+
+  # Every position where a schema can sit, in each dialect, for both cast
+  # keys: `{label, schema with the key at that position, JSV calls the
+  # recorder when it builds the original}`. Positions in literal data are
+  # refused too (README: reserved keys are refused anywhere), though JSV
+  # never builds them.
+  alias Elzoo.PayloadSchema.UntrustedTest.CastPositions
+
+  # One named test per cast key and position, so a failing case cannot hide
+  # another.
+  for key <- ["x-jsv-cast", "jsv-cast"],
+      {label, _schema, _jsv_calls} <- CastPositions.table(CastPositions.cast(key, "m")) do
+    @tag cast_key: key, cast_label: label
+    test "cast key #{key} is refused with no call: #{label}", %{cast_key: key, cast_label: label} do
+      rec = Atom.to_string(CastRecorder)
+      table = CastPositions.table(CastPositions.cast(key, rec))
+      {^label, schema, jsv_calls} = List.keyfind(table, label, 0)
+
+      reset_recorder()
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :refs
+      assert recorder_called() == nil, "the checker called the recorder"
+
+      # The position is real: JSV, given the original, calls the recorder
+      # exactly where it builds a schema.
+      reset_recorder()
+      jsv_opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+      _ = JSV.build(schema, jsv_opts)
+      assert recorder_called() != nil == jsv_calls, "JSV call: #{inspect(recorder_called())}"
+    end
+  end
+
+  test "a cast key with a scalar value is refused; the key names as scalar data are accepted" do
+    jsv_opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+
+    for key <- ["x-jsv-cast", "jsv-cast"] do
+      for value <- [1, "s", true, nil] do
+        assert build(%{key => value}) == {:error, :invalid_schema}
+        assert Untrusted.explain(%{key => value}) == :refs
+      end
+
+      # The key's name as data is not a key: accepted, and it agrees with JSV.
+      data = %{
+        "enum" => [key, "other"],
+        "const" => key,
+        "default" => key,
+        "examples" => [key],
+        "description" => key
+      }
+
+      assert {:ok, checked} = build(data)
+      assert {:ok, root} = JSV.build(data, jsv_opts)
+      assert Untrusted.check(checked, key) == :ok
+      assert match?({:ok, _}, JSV.validate(key, root, cast: false))
+      assert Untrusted.check(checked, "other") == {:error, :schema_mismatch}
+      refute match?({:ok, _}, JSV.validate("other", root, cast: false))
+    end
+  end
+
+  # A module on the code path, not loaded, whose name is an existing atom:
+  # `Code.ensure_compiled!/1` in JSV's cast path would load it.
+  defp unloaded_module do
+    :code.all_available()
+    |> Enum.filter(fn {_, _, loaded} -> loaded == false end)
+    |> Enum.map(fn {name, _, _} -> to_string(name) end)
+    |> Enum.filter(&String.starts_with?(&1, "Elixir."))
+    |> Enum.sort()
+    |> Enum.find(&atom?/1)
+  end
+
+  test "a module named by a cast key stays unloaded" do
+    name = unloaded_module() || flunk("no unloaded module with an existing atom on the code path")
+    module = String.to_existing_atom(name)
+    jsv_opts = [resolver: [], formats: false, atoms: false, warnings: :silence]
+
+    for schema <- [%{"x-jsv-cast" => name}, %{"type" => "string", "jsv-cast" => [name, "t"]}] do
+      assert build(schema) == {:error, :invalid_schema}
+      assert :code.is_loaded(module) == false, "#{name} was loaded by #{inspect(schema)}"
+    end
+
+    # The control: JSV, given the same schema, loads the module.
+    _ = JSV.build(%{"x-jsv-cast" => name}, jsv_opts)
+    assert {:file, _} = :code.is_loaded(module)
   end
 end
