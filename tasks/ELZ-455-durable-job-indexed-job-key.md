@@ -1,8 +1,10 @@
 # ELZ-455 — assembly/durable-job: indexed job-key uniqueness, no per-submit copy and no restart replay
 
-- Dependencies: ELZ-453, ELZ-454
+- Dependencies: ELZ-453, ELZ-454, ELZ-551
 
 Closes #1125.
+
+It merges after ELZ-551: this task makes `LookupMigration` a required step for `assembly/durable-job`, and only after that task does `state/lease` accept a Store prefix on which `LookupMigration` has run, so a consumer can run durable-job and the `state/lease` users (`workflow/run`, `workflow/run-resource`, `workflow/run-approval-release`, `assembly/run-engine`, `assembly/run-host`) on one prefix.
 
 ## Outcome and scope
 

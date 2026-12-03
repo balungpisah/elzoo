@@ -503,7 +503,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-452](https://github.com/balungpisah/elzoo/issues/1130) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-453](https://github.com/balungpisah/elzoo/issues/1131) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-454](https://github.com/balungpisah/elzoo/issues/1132) | V2 / later | ELZ-453 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-455](https://github.com/balungpisah/elzoo/issues/1134) | V2 / later | ELZ-453, ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-551](https://github.com/balungpisah/elzoo/issues/1335) | V2 / later | ELZ-454 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-455](https://github.com/balungpisah/elzoo/issues/1134) | V2 / later | ELZ-453, ELZ-454, ELZ-551 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-456](https://github.com/balungpisah/elzoo/issues/1135) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-457](https://github.com/balungpisah/elzoo/issues/1136) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-458](https://github.com/balungpisah/elzoo/issues/1137) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -580,7 +581,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-522](https://github.com/balungpisah/elzoo/issues/1246) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-523](https://github.com/balungpisah/elzoo/issues/1247) | V2 / later | ELZ-459 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-524](https://github.com/balungpisah/elzoo/issues/1254) | V2 / later | ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524, ELZ-551 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-526](https://github.com/balungpisah/elzoo/issues/1256) | V2 / later | ELZ-489 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-527](https://github.com/balungpisah/elzoo/issues/1257) | V2 / later | ELZ-488, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-528](https://github.com/balungpisah/elzoo/issues/1258) | V2 / later | ELZ-491, ELZ-520, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -596,6 +597,10 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-548](https://github.com/balungpisah/elzoo/issues/1332) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-549](https://github.com/balungpisah/elzoo/issues/1333) | V2 / later | ELZ-536 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-550](https://github.com/balungpisah/elzoo/issues/1334) | V2 / later | ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -737,7 +742,7 @@ Baseline status is immutable inventory history, not a current planning status. R
 | [workflow/state-machine](../../pieces/workflow/state-machine/piece.json) | planned | V1 / pieces | ELZ-010 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | merged-ready-contract; task acceptance separate: Job-Run lifecycle decision Elzoo.JobRun: total step/4 over phase, attempt-identity input (current/stale result, start/duplicate/stale start, cancel), supplied expiry and the unchanged ELZ-006 RetryDecision; Cure identity classification start_input/4 and result_input/3; validating Elixir projection. No statecharts, gen_statem framework, saga or compensation. |
 | [workflow/work-item](../../pieces/workflow/work-item/piece.json) | deferred | V1B / pieces | ELZ-347 / P13 | ready-contract: Durable work items over a consumer-owned Ecto Repo on PostgreSQL 19 in one Piece-owned table that Migration.install/1 creates with PRIMARY KEY (tenant, item_id), UNIQUE (tenant, child_run_id) and an open-item index, protected with the state/tenant-isolation floor (ELZ-347 replaces RC-11, narrowed to one item per child Run): create/3 stores an item open at revision 1 with a stable workflow/untrusted-content intent of 1..4,096 bytes, the assignee child_run_id, the host-vouched owner, acceptance :parent and a parent-close rule (:abandon, :request_cancel, :cancel), idempotent by item_id (equal canonical bytes duplicate, else conflict) and conflict for another item's child_run_id; start/4, offer/4 (only from the assignee, evidence an opaque 1..256-byte reference), decide/4 (accepted or rejected, only by the owner) and close/4 (cancel_requested, cancelled, abandoned) move it through open, running, offered, accepted or rejected and the closing states, checking in order unknown_item, the no-op (target state with equal facts: {:ok, :unchanged}, nothing written, whatever the revision), not_assignee or not_owner, {:state, state}, stale_revision, then one UPDATE guarded by the expected revision, so two concurrent decisions commit one; get/3 returns the item with its intent as the neutral map; list_open/3 returns the non-final items of one parent Run in item_id byte order after a cursor, limit 1..256, with more. A Run result is evidence only through offer/4, never completion; an Attempt cancel changes no item. Shape, then the caller's open transaction, before any query; writes refuse an isolation other than READ COMMITTED; fixed errors that echo no ID or intent; log: false, no telemetry. |
 | [workflow/pattern-step](../../pieces/workflow/pattern-step/piece.json) | not in baseline (new row, RC-68) | V1B / pieces | ELZ-114 / P13 | ready-contract: Exact v1/v2 pattern-step maps and pure per-request action settlement; no runtime or payload-schema validation. |
-| [core/payload-schema](../../pieces/core/payload-schema/piece.json) | not in baseline (new row, RC-44) | V1B / pieces | ELZ-115 / P13 | ready-contract: Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path. |
+| [core/payload-schema](../../pieces/core/payload-schema/piece.json) | not in baseline (new row, RC-44) | V1B / pieces | ELZ-115 / P13 | ready-contract: Caller-owned JSON Schema checking bound to exact Port direction, schema ID and version; original JSON payload retained, compact encoding at most 65,536 bytes and container depth at most 32; failures return fixed tags or at most 16 key-redacted structural violations. Elzoo.PayloadSchema.Untrusted checks schemas the caller does not own, not bound to a Port. Governing rule: every accepted schema is validated as its canonical copy, which validates every value as JSV 0.28.1 does against the original; where JSV would refuse the original or its meaning is ambiguous, the checker refuses. build/1 refuses non-JSON data, over 1,048,576 encoded bytes or 64 levels, a root $schema other than absent, 2020-12 or draft-07 (http or https spelling), any anchor or dynamic-reference key or JSV cast key (x-jsv-cast, jsv-cast) anywhere (literal data and property names included), a $id key whose value is not a string without #, an absolute $id not in reserialised form, a relative $id below the root without an enclosing base that has an authority (a relative root $id without an authority is an opaque key; a network-path root $id is refused), two subschemas registering the same $id URI with different content (in draft-07 also equal copies with a sibling $ref), a $schema key anywhere below the root, a $ref, $id or $schema key inside the value of a const or enum keyword (a property or definition merely named const or enum is a schema, not affected), a $ref key whose value is not a local JSON Pointer (RFC 6901 fragment form; #/, a bad ~ escape and a pointer that JSV's decoding order reads differently refused) resolving to a schema in its $id resource (in draft-07 a $ref beside a nested $id uses the enclosing resource when it has a $id), a $ref whose target is a name map itself (such as #/properties or #/$defs) rather than one of its schemas, and any in-place reference cycle ($ref, allOf/anyOf/oneOf, not, if/then/else, dependentSchemas, draft-07 dependencies) with {:error, :invalid_schema} (or {:error, :budget_exceeded} when the build overruns); check/2 returns :ok, {:error, :schema_mismatch} or {:error, :budget_exceeded}; JSV builds a copy with every $id removed and every $ref replaced by the canonical root pointer of the target the scan resolved, the value of each const or enum keyword copied unchanged; building and validation run in an unlinked worker bounded by work, not load: 20,000,000 reductions sampled by the caller and checked by the worker before it answers, a 4,194,304-word heap, and a wall-clock backstop_ms option (default 30,000, 1,000..600,000, the only option; any other raises ArgumentError) only for a starved worker; the caller starts a guard first, the guard starts the worker linked to itself and kills it if the caller dies, the worker answers through its exit reason, and the call returns only after the guard has ended, so no process, message or monitor is left on any path. |
 | [runtime/durable-unit](../../pieces/runtime/durable-unit/piece.json) | not in baseline (new row, RC-45) | V1B / pieces | ELZ-117 / P13 | ready-contract: One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries. |
 | [runtime/dynamic-units](../../pieces/runtime/dynamic-units/piece.json) | not in baseline (new row, RC-46) | V1B / pieces | ELZ-122 / P13 | ready-contract: Bounded local durable-Unit identity admission, serialized route processing barriers and idle sleep/wake over caller-owned OTP Registry and DynamicSupervisor, preserving the Unit's transient restart and shutdown policy. |
 | [runtime/async-work](../../pieces/runtime/async-work/piece.json) | not in baseline (new row, RC-47) | V1B / pieces | ELZ-118 / P13 | ready-contract: Bounded volatile local computation under an injected Task.Supervisor: a per-owner controller serializes completion, DOWN, cancel and monotonic deadlines, counts tasks through actual termination and offers one caller-wrapped outcome through the owner's current Registry name. Cancel brutally kills active tasks; success processed at or after deadline is timed_out. Owner-only restart preserves controller tracking but the replacement owner rejects unknown actions as late; controller restart loses tracking. No queue, durable delivery, retry or engine policy. |
@@ -7277,3 +7282,61 @@ Publication copy: [tasks/ELZ-547-conversation-100k-test-limit.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
 
 **Secondary contribution:** state/conversation — The 100,000-message PostgreSQL test declares a measured time limit.
+
+### ELZ-548
+
+ELZ-548 — runtime/os-isolation: owner-death tests do not race the observation bound, and the bound-passed branch has its own test
+
+Publication copy: [tasks/ELZ-548-os-isolation-owner-death-tests.md](../../tasks/ELZ-548-os-isolation-owner-death-tests.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/os-isolation — Owner-death tests do not race the observation bound, and the bound-passed branch has its own test.
+
+### ELZ-549
+
+ELZ-549 — assembly/knowledge-ingest: restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`
+
+Publication copy: [tasks/ELZ-549-knowledge-ingest-restart-test-wait.md](../../tasks/ELZ-549-knowledge-ingest-restart-test-wait.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/knowledge-ingest — Restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`.
+
+### ELZ-550
+
+ELZ-550 — state/audit-log: verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect
+
+Publication copy: [tasks/ELZ-550-audit-log-verify-binds-functions.md](../../tasks/ELZ-550-audit-log-verify-binds-functions.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/audit-log — Verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect.
+
+### ELZ-551
+
+ELZ-551 — state/lease: accept integration/sql's lookup columns, in exactly their known definitions
+
+Publication copy: [tasks/ELZ-551-lease-accepts-lookup-columns.md](../../tasks/ELZ-551-lease-accepts-lookup-columns.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/lease — Accept integration/sql's lookup columns, in exactly their known definitions.
+
+### ELZ-552
+
+ELZ-552 — merge queue: every task pull request needs a covering review record and a finished automated review before the merge
+
+Publication copy: [tasks/ELZ-552-queue-enforces-review-record.md](../../tasks/ELZ-552-queue-enforces-review-record.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Every task pull request needs a covering review record and a finished automated review before the queue merges it; guard and fake-API tests, negative controls; affected gate, independent review, full hosted check (closes #1329).

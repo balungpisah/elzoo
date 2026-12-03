@@ -73,6 +73,19 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
     status(env, t, r)
   end
 
+  # Same bound as settled/4; false when the bound runs out, so the caller's message names the rows.
+  defp rescued_job_completed?(env) do
+    Harness.poll(
+      fn -> Enum.any?(Harness.jobs(env), fn [_, s, _, a] -> s == "completed" and a == 2 end) end,
+      1_200
+    )
+
+    true
+  rescue
+    e in RuntimeError ->
+      if e.message == "poll timeout", do: false, else: reraise(e, __STACKTRACE__)
+  end
+
   test "6 a node killed during prepare, between batches and after the index write resumes to indexed",
        ctx do
     cases = [
@@ -98,9 +111,9 @@ defmodule Elzoo.KnowledgeIngestRestartTest do
       assert match?(%{state: :indexed}, status), "#{rows.()} status: #{inspect(status)}"
       assert stored(env, t, "doc-1") == [1], rows.()
       assert Harness.staged(env, t) == 0, rows.()
-      # the rescued job ran again (attempt 2)
-      assert Enum.any?(Harness.jobs(env), fn [_, s, _, a] -> s == "completed" and a == 2 end),
-             rows.()
+      # The document becomes :indexed inside the rescued attempt (attempt 2); Oban completes the
+      # job row in a separate write after the worker returns, so wait for the row.
+      assert rescued_job_completed?(env), rows.()
     end
   end
 
