@@ -155,9 +155,16 @@ one differs, stop and ask.
        and still inside its window, a `:deleted` or `:absent` outcome
        observed in this call. With rule 2.2 this differs from the base only
        when a confirmation append fails;
-     - a repeat call after `complete` makes no object-store call and reads
-       no chunk once every version's window has passed; inside it, it
-       deletes again only the committed versions still pending.
+     - a repeat call makes no object-store call and reads no chunk exactly
+       when the root's `live_count` and `pending_cleanup` are 0: every
+       version is deleted and recorded absent. Neither an earlier
+       `complete: true` nor elapsed time gives that on its own. A committed
+       version deleted inside its window stays pending after
+       `complete: true`. So the first call past its window still deletes its
+       key (a replay inside the window may have installed it again) and
+       records it; only the calls after that take this fast path. Inside the
+       window, a repeat deletes again only the committed versions still
+       pending.
    - **`sweep_unrecorded/4`:** the new `stray` map (item 3).
    - **`abort/3` and `delete/4`:** results unchanged.
    - **Telemetry:** the `[:elzoo, :artifact, :deleted]` event gains the
@@ -261,11 +268,19 @@ pass".
      version has exactly one `artifact_absent` row, the second call reports
      `confirm_interrupted` (a CAS conflict), and the next load shows no fold
      damage.
-4. **Repeat after complete.** Past every version's window, a second
-   `delete_all/3` after `complete: true` makes no object-store call, reads
-   the root only (its `live_count` and `pending_cleanup` are 0), and returns
-   `complete: true`. Inside the window, it deletes only the committed
-   versions still pending and returns `complete: true`.
+4. **Repeat after complete.** Build a committed version and a version
+   never committed, and `delete_all/3` them inside the window.
+   - **Inside the window.** A second `delete_all/3` deletes only the
+     committed version still pending, records nothing, and returns
+     `complete: true`.
+   - **The first call past the window.** FakeS3 has installed the committed
+     version's key again (a replayed PUT) before the window ends. The first
+     `delete_all/3` past the window deletes that key (one delete request in
+     `H.fake_requests/1`), records both versions, and returns
+     `complete: true`.
+   - **After confirmation.** The next `delete_all/3` makes no object-store
+     call, reads the root only (its `live_count` and `pending_cleanup` are
+     0), and returns `complete: true`.
 5. **Stray key.** PUT a confirmed version's key again directly in FakeS3.
    - `reap` and `delete_all` do not touch it.
    - `sweep_unrecorded/4` deletes it and reports it under `stray`.
@@ -290,6 +305,10 @@ pass".
     - (b3) Record a committed version at once, without the wait: case 2's
       replay case fails, because the reap inside the window skips the
       version and the replayed key stays.
+    - (b4) Take the fast path on an earlier `complete: true` or on elapsed
+      time instead of on `live_count` and `pending_cleanup` being 0: case
+      4's first call past the window makes no delete, the replayed key
+      stays, the version is never recorded, and the case fails.
     - (c) Clean up every deleted version, ignoring `x`: case 1's delete
       counts fail (500 against 50).
     - (d) Scan every chunk instead of descending by the aggregates: case 1's
