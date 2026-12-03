@@ -13552,7 +13552,7 @@
       ],
       "issue": 1134,
       "url": "https://github.com/balungpisah/elzoo/issues/1134",
-      "issue_body_sha256": "b2849806c7a3826e987883666e9a976a199c7409aefe78fe60c116c74e6d5680"
+      "issue_body_sha256": "d7a9a6940f358b70f5dce0e07898875bb06b73937b2417454fa4de89775420b2"
     },
     {
       "id": "ELZ-456",
@@ -13761,7 +13761,8 @@
         "ELZ-462",
         "ELZ-458",
         "ELZ-542",
-        "ELZ-547"
+        "ELZ-547",
+        "ELZ-554"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13775,7 +13776,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "2aaa18b72fdfe458fb6e4b95a8fbef8deedfd763df0d04401313a09620828dcc"
+      "issue_body_sha256": "5ea2b58776e2e36a99c10ca33ceb4d8b56032b782ce2bbbfdf3ff40ae25f4d44"
     },
     {
       "id": "ELZ-464",
@@ -15005,7 +15006,7 @@
       ],
       "issue": 1230,
       "url": "https://github.com/balungpisah/elzoo/issues/1230",
-      "issue_body_sha256": "152ab032b5a3c50978448031128bea86e97866eb136cff6a546cfa37d5b227f8"
+      "issue_body_sha256": "8c8970985c57f1a32dc3dcdb16a28a2ac83f434770495e6a968c1dfd3e6155ee"
     },
     {
       "id": "ELZ-507",
@@ -15493,7 +15494,7 @@
       ],
       "issue": 1247,
       "url": "https://github.com/balungpisah/elzoo/issues/1247",
-      "issue_body_sha256": "35f3948920e8782c9143d8a80f8f1f19d8b7b19303f6fd4c8f5b3edba2916abc"
+      "issue_body_sha256": "c717cf0c0d9e883dd0959584962cb30176ce503ce1f918b83d3b81995015d6d9"
     },
     {
       "id": "ELZ-524",
@@ -15522,7 +15523,7 @@
       ],
       "issue": 1254,
       "url": "https://github.com/balungpisah/elzoo/issues/1254",
-      "issue_body_sha256": "a7886a5c89f90113097c17ad52ca6c2d19f46d1998bd38afb67b9a1600a3fc6a"
+      "issue_body_sha256": "a90b9f26af26c1564abd0b35bea3531d22a21a7ec4d6070c8bc01785788c772f"
     },
     {
       "id": "ELZ-525",
@@ -15612,7 +15613,7 @@
       ],
       "issue": 1257,
       "url": "https://github.com/balungpisah/elzoo/issues/1257",
-      "issue_body_sha256": "8090c6cab9679f6f7668154bb457bea782914969050fcaab7bc0cd6dd91d86d3"
+      "issue_body_sha256": "0efd7d39df9e795df47a312fc548c63956d39533a082d0daf22b9b48fe6c7900"
     },
     {
       "id": "ELZ-528",
@@ -15643,7 +15644,7 @@
       ],
       "issue": 1258,
       "url": "https://github.com/balungpisah/elzoo/issues/1258",
-      "issue_body_sha256": "5f58aace4785bec861e7320cbcd7710446195af6bb28d88c3bbd609fe36147df"
+      "issue_body_sha256": "4e32ed4cb856da68ccb7d4c191387231823a601a409cc9c1fea21198ac28097c"
     },
     {
       "id": "ELZ-529",
@@ -15673,7 +15674,7 @@
       ],
       "issue": 1259,
       "url": "https://github.com/balungpisah/elzoo/issues/1259",
-      "issue_body_sha256": "bc456f822bcd8551f0c1013f277e6aeddd79a26e6e7a6961dfce87a853345713"
+      "issue_body_sha256": "3a1844163ea104052007ee3fdcf26c20c42bc07a570b80d32047b3179dd8bbc5"
     },
     {
       "id": "ELZ-530",
@@ -15955,7 +15956,7 @@
     },
     {
       "id": "ELZ-539",
-      "title": "ELZ-539 \u2014 core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree",
+      "title": "ELZ-539 \u2014 core/payload-schema: the untrusted checker refuses the four placements where its canonical copy and JSV 0.28.1 disagree, a draft-07 `prefixItems` that JSV reads as 2020-12, and a pointer into annotation data",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -15980,7 +15981,7 @@
       ],
       "issue": 1298,
       "url": "https://github.com/balungpisah/elzoo/issues/1298",
-      "issue_body_sha256": "553fcd17bef7c0a9512fa2b4e8b49c644fdaefa58e962f622c975bae11f53f6b"
+      "issue_body_sha256": "5f49045a6f4dc3b24e249fe7042643c4886fb69114e83739ee4a2af3359a7b4a"
     },
     {
       "id": "ELZ-540",
@@ -16061,6 +16062,7 @@
       "stage": "later",
       "dependencies": [
         "ELZ-542",
+        "ELZ-556",
         "ELZ-463",
         "ELZ-495"
       ],
@@ -16076,7 +16078,7 @@
       ],
       "issue": 1309,
       "url": "https://github.com/balungpisah/elzoo/issues/1309",
-      "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+      "issue_body_sha256": "c8b1b34d53be2d3a30aaedd08ea099b6ef6c10aa04bba5462108a30a9b0de898"
     },
     {
       "id": "ELZ-544",
@@ -16291,7 +16293,7 @@
       ],
       "issue": 1335,
       "url": "https://github.com/balungpisah/elzoo/issues/1335",
-      "issue_body_sha256": "200a32e550e6720c9229d8c6422ef52164a7ced8af9af18b00a16133b3662e48"
+      "issue_body_sha256": "67a0969fa359e85ed821203b17b08c8014043264716adc87ae349e3a52d05ab5"
     },
     {
       "id": "ELZ-552",
@@ -16327,18 +16329,13 @@
       "dependencies": [
         "ELZ-480"
       ],
-      "status": "published 2026-12-03",
+      "status": "withdrawn 2026-12-03: superseded for integration/ai-batch by published ELZ-513 (owner decision: #1340 is fixed through runtime/bounded-call, ELZ-507); issue #1348 closed as not planned; pull request #1357 closed unmerged, branch kept; no remaining output; not to be claimed",
+      "superseded_by": "ELZ-513",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
       "paths": [
         "tasks/ELZ-553-ai-batch-guard-bounded-waits.md"
       ],
       "outputs": [],
-      "contributions": [
-        {
-          "id": "integration/ai-batch",
-          "role": "The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept."
-        }
-      ],
       "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
       "product_aims": [
         "P09"
@@ -16346,6 +16343,73 @@
       "issue": 1348,
       "url": "https://github.com/balungpisah/elzoo/issues/1348",
       "issue_body_sha256": "a9eb675d77328562ae6a2978d5cd68d6f8559089403c11e401946c4150d742d3"
+    },
+    {
+      "id": "ELZ-554",
+      "title": "ELZ-554 \u2014 flow: a text-only pull request (task texts and their plan files) merges on its own green check and review, without waiting for a green `main`",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-554-text-only-merge-without-main-green.md"
+      ],
+      "outputs": [],
+      "acceptance": "A text-only pull request (task texts and their plan files) merges on its own green check and review without waiting for a green main; classifier and queue tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1355,
+      "url": "https://github.com/balungpisah/elzoo/issues/1355",
+      "issue_body_sha256": "f983399fdf96cb7ec6b22e8b45e9ef4a00b84d0fc9f80e072a5186a7697d0db3"
+    },
+    {
+      "id": "ELZ-555",
+      "title": "ELZ-555 \u2014 spikes/ash_foundation: the comparison support compiles integration/sql's LookupMigration",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge",
+      "paths": [
+        "tasks/ELZ-555-spike-compiles-lookup-migration.md"
+      ],
+      "outputs": [],
+      "acceptance": "The Ash spike's comparison support also compiles integration/sql's LookupMigration, so the spike stage runs with no warning; the spike's own checks, the full hosted check and the independent review (red main 2eea5a39, run 47145694931, issue #98).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1363,
+      "url": "https://github.com/balungpisah/elzoo/issues/1363",
+      "issue_body_sha256": "c513b3ec73ba04f1be9556c35087d3e1f6dbf6a09dcc5f7cc5f080cfc8aa28d4"
+    },
+    {
+      "id": "ELZ-556",
+      "title": "ELZ-556 \u2014 CI: `assembly/run-engine` gets an aggregate shard of its own and `shard_size` goes to 35, so every shard stays under its budget on a slow runner",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-556-ci-aggregate-shard5-constant.md"
+      ],
+      "outputs": [],
+      "acceptance": "assembly/run-engine gets an aggregate shard of its own and shard_size goes to 35, so no shard prints the budget warning on a slow runner; partition and guard tests; full hosted check; independent review (closes #1358).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1366,
+      "url": "https://github.com/balungpisah/elzoo/issues/1366",
+      "issue_body_sha256": "c7eb2f18aa6a98b5dd2ca630d16faf5ca2068a89fba788da1a7ae1592efe7c5a"
     }
   ],
   "entries": [
@@ -17431,12 +17495,12 @@
     {
       "id": "state/memory-record",
       "job": "ELZ-332",
-      "note": "Durable scoped memory records over a consumer-owned Ecto Repo on PostgreSQL 19 in two Piece-owned tables, records and tombstones, that Migration.install/1 creates and protects with the state/tenant-isolation floor (absorbs domain/memory-scope and workflow/memory-write-policy): one immutable record per (tenant, memory_id) with one closed tagged scope ({:tenant}, {:space, id}, {:subject, id}, {:bot, id}), a kind (fact, preference, summary), workflow/untrusted-content marked content of 1..4,096 bytes, 1..16 ordered distinct provenance references and a domain/principal writer kind; the pure check_write/2 (Cure) over a host policy of triples {scope_kind, kind, writer_kind} to allow, ask or deny, an unlisted triple denied and no default policy; write/4 writes only on allow or on an ask with an approval whose digest equals digest/2 (SHA-256 of a documented encoding of the tenant and every field but written_at_ms), keeps the approval ref, is idempotent by memory_id (equal digest duplicate, else conflict) and admits one successor per record of the same scope; recall/3 returns the current records (not superseded, not forgotten, not expired at now_ms) of 1..16 scopes and optional kinds newest first within max_records and max_bytes with more, each entry a workflow/context-selection candidate without estimate and priority, its node with check nil, its scope, kind, neutral marked map and updated_at; forget/3 deletes the record and keeps a tombstone without content or provenance; erase_subject/3 forgets a subject's records in bounded resumable batches over records and tombstones. A write, forget and erase of one ID are serialized by a per-ID advisory transaction lock taken in ascending key order (no row lock, no UPDATE grant), so a forgotten ID is never written again. Shape, the policy, then the caller's open transaction, before any query; writes refuse an isolation other than READ COMMITTED; fixed error atoms that echo no ID or content; log: false, no telemetry.",
+      "note": "Durable scoped memory records over a consumer-owned Ecto Repo on PostgreSQL 19 in three Piece-owned tables, records, tombstones and the insert/delete-only current records kept by a row trigger on the records (upgrade_current/1, refused with a fixed ArgumentError at its call outside a transaction and, by its first queued command, unless its queue runs inside a READ COMMITTED transaction, adds them to an earlier install and, run again, re-creates whatever of them is missing, the trigger enabled, and refills the table), that Migration.install/1 creates and protects with the state/tenant-isolation floor (absorbs domain/memory-scope and workflow/memory-write-policy): one immutable record per (tenant, memory_id) with one closed tagged scope ({:tenant}, {:space, id}, {:subject, id}, {:bot, id}), a kind (fact, preference, summary), workflow/untrusted-content marked content of 1..4,096 bytes, 1..16 ordered distinct provenance references and a domain/principal writer kind; the pure check_write/2 (Cure) over a host policy of triples {scope_kind, kind, writer_kind} to allow, ask or deny, an unlisted triple denied and no default policy; write/4 writes only on allow or on an ask with an approval whose digest equals digest/2 (SHA-256 of a documented encoding of the tenant and every field but written_at_ms), keeps the approval ref, is idempotent by memory_id (equal digest duplicate, else conflict) and admits one successor per record of the same scope; recall/3 returns the current records (not superseded, not forgotten, not expired at now_ms) of 1..16 scopes and optional kinds newest first within max_records and max_bytes with more, in one statement that also reads the trigger's state and answers unavailable while the trigger is missing or disabled, in the tested plan reading per scope and kind its current rows newest first until its own (max_records + 1)-th unexpired one or the end of the scope and kind, so also every unpurged expired row it passes (an observed bound; purge_expired/3 bounds the expired rows), each entry a workflow/context-selection candidate without estimate and priority, its node with check nil, its scope, kind, neutral marked map and updated_at; forget/3 deletes the record and keeps a tombstone without content or provenance; erase_subject/3 forgets a subject's records in bounded resumable batches over records and tombstones; purge_expired/3 forgets a tenant's expired records (superseded ones included) in bounded batches with reason expired, reading max_batch + 1 IDs, locking all of them and burying the first max_batch. A write, forget, erase and purge of one ID are serialized by a per-ID advisory transaction lock taken in ascending key order (no row lock, no UPDATE grant), so a forgotten ID is never written again; every call takes the tables in the order records, tombstones, current records, and upgrade_current/1 locks them in that order first, so the upgrade does not deadlock with a call of this revision (a write of an earlier revision still running can meet it in a 40P01 deadlock; one side rolls back and a retry is safe). Shape, the policy, then the caller's open transaction, before any query; writes refuse an isolation other than READ COMMITTED; fixed error atoms that echo no ID or content; log: false, no telemetry.",
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/memory-record/piece.json",
-      "manifest_sha256": "d1e2494f5b53bfa81cac218386855463737326da4cde36b7522b1648fae485c0"
+      "manifest_sha256": "8625d4115d90aa9b58851ea04886e1c04dd0dfb71bd3015638e5d7bfd5defcce"
     },
     {
       "id": "state/artifact",
