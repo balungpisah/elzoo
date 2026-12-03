@@ -101,12 +101,15 @@ reachable through them. `checked` is opaque and caller-owned, as for
   passes `items` of type integer. A `prefixItems` alone, or one that is not
   a list (JSV registers no validator for it), is ignored, as draft-07 reads
   it, and is accepted when JSV builds it; a malformed list (one that is not a
-  list of schemas) is refused by JSV's own build (`:jsv_copy`). This rule and
-  the name-map rule look into every value of the schema except `const`,
-  `enum`, `default` and `examples` data (into which no pointer may point),
-  including the values of keywords JSV ignores, such as an `x-` extension or
-  a non-list `prefixItems`; a guarded shape inside such a value is refused
-  although JSV would ignore it, a deliberate over-refusal. The same
+  list of schemas) is refused by JSV's own build (`:jsv_copy`). Both rules
+  look into the values of keywords JSV ignores, such as an `x-` extension or
+  a non-list `prefixItems`, so a guarded shape inside such a value is refused
+  although JSV would ignore it, a deliberate over-refusal. Their walks differ
+  only in literal data, into which no pointer may point: this rule skips
+  `const`, `enum`, `default` and `examples` data; the name-map rule's walk
+  also descends into `default` and `examples` data (where a `$id` is refused
+  anyway), and the values of `const` and `enum` have their own check, which
+  refuses a `$ref`, `$id` or `$schema` key inside them. The same
   fallback makes JSV apply the 2020-12 `dependentSchemas` and
   `dependentRequired` under draft-07, which is stricter than draft-07 (which
   ignores them), and leaves `minContains`, `maxContains` and `unevaluated*`
