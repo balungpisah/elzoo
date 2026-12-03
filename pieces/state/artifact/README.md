@@ -393,7 +393,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   a never-committed version is unsettled until its `created_at_unix_ms +
   staging_ttl_ms`, `sweep_unrecorded/4` removes objects with no record, keeps
   recorded ones of every state, pages, leaves a longer ID and another tenant,
-  keeps the object of a stage that lands after its list, refuses other
+  keeps the objects of stages forced before and after its list, refuses other
   options, and is refused without a listing binding, and it fails closed
   before deleting anything: an unavailable or retained stream fails before the
   list, a load failing after the list deletes nothing, an unknown list is the
