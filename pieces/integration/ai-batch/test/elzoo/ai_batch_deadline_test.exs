@@ -1276,4 +1276,59 @@ defmodule Elzoo.AiBatchDeadlineTest do
     refute log =~ @secret
     flush()
   end
+
+  test "B29 after the stop: a result or a crash report already in the mailbox is taken; nothing is an overrun; a message of another call is left alone" do
+    ref = make_ref()
+    other = make_ref()
+
+    send(self(), {ref, {:returned, {:ok, :ending}}})
+    assert AiBatch.after_stop(ref) == {:returned, {:ok, :ending}}
+
+    send(self(), {ref, :crashed})
+    assert AiBatch.after_stop(ref) == :crashed
+
+    assert AiBatch.after_stop(ref) == :overrun
+
+    send(self(), {other, {:returned, :late}})
+    assert AiBatch.after_stop(ref) == :overrun
+    assert_received {^other, {:returned, :late}}
+  end
+
+  # Claims to be a Task.Supervisor and answers {:start_task, ...} with
+  # `reply.(caller)`, starting nothing.
+  defp lying_supervisor(test, reply) do
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :liar_ready)
+
+        receive do
+          {:"$gen_call", {caller, _} = from, {:start_task, _, _, _}} ->
+            GenServer.reply(from, reply.(caller))
+        end
+      end)
+
+    assert_receive :liar_ready, 5_000
+    pid
+  end
+
+  test "B30 a start_child reply that is not {:ok, pid} of another process starts the guard with spawn_monitor and the read completes",
+       ctx do
+    test = self()
+
+    for reply <- [
+          fn _ -> {:ok, :undefined} end,
+          fn _ -> {:ok, nil} end,
+          fn caller -> {:ok, caller} end
+        ] do
+      liar = lying_supervisor(test, reply)
+      c = held(ctx, test, call_supervisor: liar)
+      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      assert plain?(guard, callback)
+      release(callback)
+    end
+
+    assert calls(:status) == 3
+    flush()
+  end
 end

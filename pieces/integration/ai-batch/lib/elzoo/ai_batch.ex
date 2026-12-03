@@ -607,12 +607,21 @@ defmodule Elzoo.AiBatch do
       max(deadline - System.monotonic_time(:millisecond), 0) ->
         send(guard, {ref, :stop})
         await_down(monitor)
+        after_stop(ref)
+    end
+  end
 
-        receive do
-          {^ref, result} -> result
-        after
-          0 -> :overrun
-        end
+  @doc false
+  # After the stop and the guard's `:DOWN`: a result or a crash report that
+  # the guard sent before it read the stop is already in the caller's mailbox
+  # (it was sent before the guard ended), so it is taken; otherwise the call
+  # is an overrun. A function of its own so that a test can load the mailbox
+  # first and check each case.
+  def after_stop(ref) do
+    receive do
+      {^ref, result} -> result
+    after
+      0 -> :overrun
     end
   end
 
@@ -623,7 +632,8 @@ defmodule Elzoo.AiBatch do
   defp start_guard(named, caller, callers, fun) do
     with {:ok, target} <- target(named),
          ref = make_ref(),
-         {:ok, guard} <- start_child(target, caller, ref, callers, fun) do
+         {:ok, guard} when is_pid(guard) and guard != caller <-
+           start_child(target, caller, ref, callers, fun) do
       monitor = Process.monitor(guard)
       send(guard, {ref, :go})
       {guard, monitor, ref}

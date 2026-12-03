@@ -94,10 +94,11 @@ The mechanism, exactly:
     - Cost: one child slot of that supervisor per call in flight. If the
       caller also runs under it, `max_children` caps concurrent calls at
       about half.
-    - Fallback: a value that does not name a live local `Task.Supervisor`, a
-      name that resolves to nothing, and a `start_child` that is refused
-      (`max_children`) or exits start the guard with `spawn_monitor/1`, as by
-      default, and no error of the first attempt reaches the caller. A guard
+    - Fallback: a local value (or the `:owner` head of `$ancestors`) that
+      does not name a live local `Task.Supervisor`, a name that resolves to
+      nothing, and a `start_child` that is refused (`max_children`), exits or
+      returns anything but `{:ok, pid}` of a process other than the caller
+      start the guard with `spawn_monitor/1`, as by default, and no error of the first attempt reaches the caller. A guard
       that fell back loses the guarantee: no supervisor's stop waits for its
       call.
   - Either way the caller is never linked to the guard, and its trap-exit flag
@@ -117,7 +118,10 @@ The mechanism, exactly:
   unless it traps exits. A crash is `adapter_error` for submit and cancel and
   `{:error, :provider_error}` for status and results.
 - The bound runs out: the caller sends the guard a stop and waits for its
-  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. If the guard received the
+  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. (The
+  check after the `:DOWN` is `Elzoo.AiBatch.after_stop/1`, `@doc false`, a
+  function of its own only so that a test can load the mailbox and check each
+  case.) If the guard received the
   callback's result before it read the stop, it forwards that result, which
   arrives before its `:DOWN` and is taken; a crash report the guard sent
   before it read the stop is taken the same way and gives a crash, not a
