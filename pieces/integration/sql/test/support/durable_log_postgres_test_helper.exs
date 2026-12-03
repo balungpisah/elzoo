@@ -68,15 +68,17 @@ defmodule Elzoo.DurableLog.PostgresHarness do
   @doc """
   The message for a first query that failed, from its `{:error, reason}` or its exception
   (ELZ-524). Pure and credential-safe by construction: it copies no text or data from the
-  failure, which may carry the database URL, user or password, names no module and calls no
-  function of one. Three known shapes are matched by pattern; every other failure is described
-  by its kind only.
+  failure, which may carry the database URL, user or password. It never writes a module name
+  taken from the failure and calls no function of a module the failure names; the only module
+  names it writes are its own fixed labels "Postgrex.QueryError" and "Postgrex.Error". Three
+  known shapes are matched by pattern; every other failure is described by its kind only.
 
   - `%DBConnection.ConnectionError{}` keeps the "unreachable" text.
   - `%Postgrex.QueryError{}` that says a type "can not be handled by the types module" gives a
     fixed text with the `quote_all_identifiers` hint.
-  - `%Postgrex.Error{}` gives a fixed text with the SQLSTATE condition name that Postgrex's
-    fixed table gives for its `pg_code`.
+  - `%Postgrex.Error{}` whose `pg_code` is in Postgrex's SQLSTATE table
+    (`Postgrex.ErrorCode.code_to_name/1`) gives a fixed text with that condition name; a code
+    not in the table gives its kind.
   - Anything else: "a reason of kind <exception|atom|tuple|map|list|binary|other>".
   """
   def failure_message({:error, reason}), do: failure_message(reason)

@@ -17328,7 +17328,7 @@
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/sql/piece.json",
-      "manifest_sha256": "cb7e5ebcc4aafc6d2e100d9fd99f2c7b865c3417411e3d492aacea1b0444fe79"
+      "manifest_sha256": "9cf1a1cbaf5ef1a86d2e31770253f3c10dedf47ed71dab109b6cd445ab4164b2"
     },
     {
       "id": "integration/text-chunking",
