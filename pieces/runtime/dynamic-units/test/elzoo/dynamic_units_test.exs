@@ -314,9 +314,7 @@ defmodule Elzoo.DynamicUnitsTest do
     # Killed in recovery: inside init/1 the start fails; after runtime/durable-unit moves recovery
     # to handle_continue/2 the start has returned, and an abnormal end before the first answer
     # is busy (the supervisor restarts it).
-    true = Code.ensure_loaded?(DurableUnit)
-
-    if function_exported?(DurableUnit, :handle_continue, 2),
+    if recovery_after_init?(),
       do: assert_receive({:startup_route, {:error, :busy}}, 30_000),
       else: assert_receive({:startup_route, {:error, :start_failed}}, 30_000)
 
@@ -423,13 +421,25 @@ defmodule Elzoo.DynamicUnitsTest do
 
     async_call(:restart_start, fn -> DynamicUnits.start(d, "one") end)
     async_call(:restart_capacity, fn -> DynamicUnits.start(d, "four") end)
-    # ELZ-516: the restart's init holds the supervisor, not the directory. The restarting
-    # identity is busy at once; the start of "four" waits in its own starter.
-    assert_receive {:restart_start, {:error, :busy}}, 30_000
-    refute_receive {:restart_capacity, _}, 30
-    assert Registry.count(p.registry) == 2
-    probe(%{block_offer: false})
-    send(restarted, :continue)
+
+    if recovery_after_init?() do
+      # ELZ-517: the restart's recovery runs after init; the restarting identity's start waits
+      # for its first answer (or is busy before the restart announced itself).
+      assert Registry.count(p.registry) == 2
+      probe(%{block_offer: false})
+      send(restarted, :continue)
+      assert_receive {:restart_start, start_reply}, 30_000
+      assert start_reply in [{:ok, restarted}, {:error, :busy}]
+    else
+      # ELZ-516: the restart's init holds the supervisor, not the directory. The restarting
+      # identity is busy at once; the start of "four" waits in its own starter.
+      assert_receive {:restart_start, {:error, :busy}}, 30_000
+      refute_receive {:restart_capacity, _}, 30
+      assert Registry.count(p.registry) == 2
+      probe(%{block_offer: false})
+      send(restarted, :continue)
+    end
+
     assert_receive {:restart_capacity, {:error, :capacity}}, 30_000
     eventually(fn -> DynamicUnits.find(d, "one") == {:ok, restarted} end)
     assert DurableUnit.snapshot(restarted) == 11
@@ -489,7 +499,10 @@ defmodule Elzoo.DynamicUnitsTest do
     sup = p.supervisor
     observer = self()
 
-    for {id, reason} <- [{"unadopted", :killed}, {"terminal", :normal}] do
+    # With recovery in init/1 a restart holds the supervisor, which opens the window below; after
+    # ELZ-517 it does not, and the variant after this loop keeps the same safety claims.
+    for {id, reason} <- [{"unadopted", :killed}, {"terminal", :normal}],
+        not recovery_after_init?() do
       {:ok, first} = DynamicUnits.start(d, id)
       assert {:ok, :applied} = DurableUnit.step(first, "committed", 5)
 
@@ -594,6 +607,63 @@ defmodule Elzoo.DynamicUnitsTest do
       assert :sys.get_state(d).entries == %{}
       :sys.no_debug(d)
       :sys.no_debug(sup)
+    end
+
+    if recovery_after_init?() do
+      for {id, reason} <- [{"unadopted", :killed}, {"terminal", :normal}] do
+        {:ok, first} = DynamicUnits.start(d, id)
+        assert {:ok, :applied} = DurableUnit.step(first, "committed", 5)
+        assert_receive {:offered, ^first, %Outbox.Item{stream: ^id}}, 30_000
+        probe(%{block_offer: true})
+
+        second =
+          try do
+            assert :erlang.suspend_process(d)
+            Process.exit(first, :kill)
+
+            assert_receive {:offered, second, %Outbox.Item{stream: ^id}} when second != first,
+                           30_000
+
+            second_ref = Process.monitor(second)
+
+            if reason == :normal do
+              # Released from its held offer first, so it can take the system message.
+              probe(%{block_offer: false})
+              send(second, :continue)
+              :sys.terminate(second, :normal)
+            else
+              Process.exit(second, :kill)
+            end
+
+            assert_receive {:DOWN, ^second_ref, :process, ^second, ^reason}, 5000
+            second
+          after
+            resume_suspended(d)
+            probe(%{block_offer: false})
+          end
+
+        if reason == :killed do
+          # The supervisor restarts again: the identity is never reported absent meanwhile.
+          refute DynamicUnits.find(d, id) == :not_found
+          assert_receive {:offered, third, %Outbox.Item{stream: ^id}} when third != second, 30_000
+          eventually(fn -> DynamicUnits.find(d, id) == {:ok, third} end)
+          assert DurableUnit.snapshot(third) == 11
+          assert :ok = DynamicUnits.stop(d, id)
+        else
+          absent(p, id)
+
+          for fresh <- ["fresh-one", "fresh-two"] do
+            assert {:ok, pid} = DynamicUnits.start(d, fresh)
+            assert {:ok, ^pid} = DynamicUnits.find(d, fresh)
+          end
+
+          assert {:error, :capacity} = DynamicUnits.start(d, "overflow")
+          for fresh <- ["fresh-one", "fresh-two"], do: assert(:ok = DynamicUnits.stop(d, fresh))
+        end
+
+        assert DynamicSupervisor.count_children(sup).specs == 0
+        eventually(fn -> :sys.get_state(d).entries == %{} end)
+      end
     end
 
     # A terminal child and another identity's unadopted replacement share a snapshot.
@@ -740,6 +810,12 @@ defmodule Elzoo.DynamicUnitsTest do
     end)
   end
 
+  # Whether the installed Unit recovers after init/1 (runtime/durable-unit, ELZ-517).
+  defp recovery_after_init? do
+    true = Code.ensure_loaded?(DurableUnit)
+    function_exported?(DurableUnit, :handle_continue, 2)
+  end
+
   # Holds identity `id` before its first answer on its next start, with today's Unit
   # (recovery in init) and after runtime/durable-unit moves recovery after init. No sleep.
   defp hold(p, id, input) do
@@ -748,9 +824,7 @@ defmodule Elzoo.DynamicUnitsTest do
     # The seed Unit offers its item once; that offer is not the held start's.
     assert_receive {:offered, ^pid, %Outbox.Item{stream: ^id}}, 30_000
 
-    true = Code.ensure_loaded?(DurableUnit)
-
-    if function_exported?(DurableUnit, :handle_continue, 2) do
+    if recovery_after_init?() do
       # Recovery after init: a pending input, whose replay in handle_continue/2 holds the Unit.
       observer = self()
       ref = Process.monitor(pid)
@@ -1005,9 +1079,8 @@ defmodule Elzoo.DynamicUnitsTest do
     p = pool(Map.put(ctx, :observer, self()))
     d = p.directory
     hold(p, "held", :fail)
-    true = Code.ensure_loaded?(DurableUnit)
 
-    if function_exported?(DurableUnit, :handle_continue, 2) do
+    if recovery_after_init?() do
       # After runtime/durable-unit's change the Unit ends in handle_continue/2, before or after
       # the directory's monitor; either way the start fails.
       assert {:error, :start_failed} = DynamicUnits.start(d, "held")
