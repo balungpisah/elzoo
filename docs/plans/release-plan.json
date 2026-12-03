@@ -16522,12 +16522,12 @@
     {
       "id": "assembly/durable-job",
       "job": "ELZ-010",
-      "note": "Tally durable job flow: submit/5 appends a requested record and jobs outbox item to the per-queue submission stream through an ELZ-010-owned Submitter; the Relay creates the Run stream (accepted) and a unique Oban job; each worker execution classifies its start and results with Elzoo.JobRun and writes attempt and terminal records by ELZ-009 CAS; cancel/3 (also before relay) and status/2. Attempt count, absolute deadline and policy persist with the Run. Entry points refuse inside a transaction on the configured Repo.",
+      "note": "Tally durable job flow: submit/5 appends a requested record, keyed by its job_key so that a duplicate is found by one Store lookup, and a jobs outbox item to the per-queue submission stream through an ELZ-010-owned Submitter; the Relay creates the Run stream (accepted) and a unique Oban job; each worker execution classifies its start and results with Elzoo.JobRun and writes attempt and terminal records by ELZ-009 CAS; cancel/3 (also before relay) and status/2. Attempt count, absolute deadline and policy persist with the Run. Entry points refuse inside a transaction on the configured Repo.",
       "baseline_status": "planned",
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/assembly/durable-job/piece.json",
-      "manifest_sha256": "8ae09105a44038fa915fe4194b1496ab3b34ac168d31c814c0e3490005797810"
+      "manifest_sha256": "d633746469bf3b8fe40e13d183b8376f06722371c3b07419684b5eb517500370"
     },
     {
       "id": "assembly/http-job",
