@@ -472,6 +472,105 @@ defmodule Elzoo.AiTextTest do
     end
   end
 
+  ## Request schemas are untrusted: bounded checker of core/payload-schema (#1113)
+
+  test "request schemas with an in-place reference cycle are refused invalid_request before any send; a recursive properties schema still validates (Schema; admission)",
+       ctx do
+    c = config()
+
+    tool = fn schema ->
+      %{"name" => "lookup", "description" => "Look up a term.", "input_schema" => schema}
+    end
+
+    cycles = [
+      %{"$ref" => "#"},
+      %{
+        "definitions" => %{
+          "a" => %{"$ref" => "#/definitions/b"},
+          "b" => %{"$ref" => "#/definitions/a"}
+        },
+        "$ref" => "#/definitions/a"
+      },
+      %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}
+    ]
+
+    for schema <- cycles do
+      task =
+        Task.async(fn ->
+          {admit(c, request(%{"tools" => [tool.(schema)]})),
+           admit(c, request(%{"output_schema" => schema}))}
+        end)
+
+      assert {:ok, {tools, output}} = Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+      assert {:error, {:refused, :invalid_request}} = tools
+      assert {:error, {:refused, :invalid_request}} = output
+    end
+
+    for dialect <- ["http://json-schema.org/draft-04/schema#", "https://example.test/dialect"] do
+      assert {:error, {:refused, :invalid_request}} =
+               admit(c, request(%{"output_schema" => %{"$schema" => dialect, "type" => "object"}}))
+    end
+
+    refute_received {:call, _, _}
+
+    tree = %{
+      "type" => "object",
+      "required" => ["answer"],
+      "properties" => %{"answer" => %{"type" => "integer"}, "child" => %{"$ref" => "#"}}
+    }
+
+    for {json, expected, i} <- [
+          {~s({"answer":1,"child":{"answer":2}}),
+           {:valid, %{"answer" => 1, "child" => %{"answer" => 2}}}, 1},
+          {~s({"answer":1,"child":{"answer":"x"}}), {:invalid, :schema_mismatch}, 2}
+        ] do
+      c = config(respond: fn _ -> {:ok, {:raw, TestHelper.raw("", %{structured_json: json})}} end)
+
+      {_, _, _, {:outcome, _, {:completed, body}}} =
+        dispatch(c, request(%{"output_schema" => tree}), ctx, "tree-#{i}")
+
+      assert body.structured == expected
+    end
+  end
+
+  test "a tool proposal whose declared schema has exponential in-place fan-out is schema_mismatch within the checker budget; the adapter survives (Schema; Adapter)",
+       ctx do
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
+    assert {:ok, checked} = Elzoo.AiText.Schema.build(schema)
+    # The checker stops the fan-out by work in about a second of its own CPU.
+    budget = 3_000
+
+    task = Task.async(fn -> :timer.tc(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end) end)
+
+    assert {:ok, {micros, {:error, :schema_mismatch}}} =
+             Task.yield(task, budget + 2_000) || Task.shutdown(task, :brutal_kill)
+
+    assert div(micros, 1_000) < budget + 1_000
+
+    tools = [%{"name" => "fan", "description" => "Fan out.", "input_schema" => schema}]
+    calls = [%{id: "f1", name: "fan", arguments_json: ~s({})}]
+
+    c =
+      config(
+        respond: fn _ ->
+          {:ok, {:raw, TestHelper.raw("", %{tool_calls: calls, finish: :tool_calls})}}
+        end
+      )
+
+    {_, _, _, {:outcome, _, {:completed, body}}} =
+      dispatch(c, request(%{"tools" => tools}), ctx, "fan-1")
+
+    assert [%{id: "f1", arguments: nil, malformed: :schema_mismatch}] = body.tool_proposals
+  end
+
   ## Request codec
 
   test "request codec: canonical bytes, duplicate keys, unknown members, roles and bounds (Request)" do
