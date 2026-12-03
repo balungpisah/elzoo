@@ -1338,23 +1338,32 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
   test "ELZ-526 other_search_paths_refused: another search_path or SECURITY INVOKER is not secured under both settings",
        c do
-    for qai <- ~w(off on) do
-      for path <- [
-            "public, pg_temp",
-            "pg_temp, pg_catalog",
-            "pg_catalog",
-            ~s("PG_CATALOG", pg_temp)
-          ] do
+    # Every near miss is written under both settings and read from both sessions; the paths
+    # that verify/3 does not refuse are collected, so a loosened check names each one it lets
+    # through.
+    near_misses = [
+      "public, pg_temp",
+      "pg_catalog, pg_temp, public",
+      "pg_temp, pg_catalog",
+      "pg_catalog",
+      ~s("PG_CATALOG", pg_temp)
+    ]
+
+    accepted =
+      for qai <- ~w(off on), path <- near_misses do
         alter_both(c, qai, "SET search_path = #{path}")
 
         refute Enum.any?(proconfigs(c), fn [_, config] ->
                  config in [["search_path=pg_catalog, pg_temp"], [@quoted]]
                end)
 
-        assert verify_both(c) == {{:error, :not_secured}, {:error, :not_secured}},
-               "search_path #{path} written with quote_all_identifiers #{qai}"
+        {qai, path, verify_both(c)}
       end
+      |> Enum.reject(fn {_, _, r} -> r == {{:error, :not_secured}, {:error, :not_secured}} end)
 
+    assert accepted == []
+
+    for qai <- ~w(off on) do
       # control: the right path in this setting's stored form is verified
       alter_both(c, qai, "SECURITY DEFINER SET search_path = pg_catalog, pg_temp")
       assert verify_both(c) == {:ok, :ok}

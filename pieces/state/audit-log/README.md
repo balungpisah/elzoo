@@ -166,7 +166,7 @@ owner then stays read-only.
   re-migration plus `secure/1`, and after down/up; `secure/1` and `up/1` run in a migration
   with `quote_all_identifiers` on store the quoted `search_path` and `verify/3` is `:ok` from
   sessions with the setting off and on, while another `search_path` (another schema, another
-  order, only `pg_catalog`, an upper-case quoted name) under either setting and
+  order, an extra schema, only `pg_catalog`, an upper-case quoted name) under either setting and
   `SECURITY INVOKER` with the right path are `:not_secured` (ELZ-526); the application-role boundary (no audit-schema
   privilege; captured append works; direct audit DML, TRUNCATE, trigger configuration, disable
   and schema creation refused) where the connected role may create roles.
