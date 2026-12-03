@@ -254,9 +254,20 @@ test-only dependency and imports no provider fixture.
     reserialised form, a relative `$id` below the root without an enclosing
     base that has an authority, a network-path root `$id`, or a second
     subschema registering the same resolved `$id` with different content (in
-    draft-07 also an equal copy with a sibling `$ref`). Other `$id` uses are
-    accepted as before, with references inside a `$id` subschema resolved
-    against it; a relative root `$id` such as `CreateIssueInput` is accepted;
+    draft-07 also an equal copy with a sibling `$ref`); and, since ELZ-539, a
+    `$ref` that resolves to the root member named `""`, a draft-07
+    `additionalItems` that has a `$id` beside a list-valued `items`, and a
+    `$id` inside `examples` data. Other `$id` uses are accepted as before,
+    with references inside a `$id` subschema resolved against it; a relative
+    root `$id` such as `CreateIssueInput` is accepted;
+  - a member named `$id` or `$ref` of a name map (`properties`,
+    `patternProperties`, `$defs`, `definitions`, `dependentSchemas`,
+    `dependencies`, `dependentRequired`), whatever its value (ELZ-539);
+  - a draft-07 subschema with a list-valued `prefixItems` beside `items`
+    (ELZ-539: JSV would read it as 2020-12 and skip the draft-07 `items`
+    check);
+  - a `$ref` whose target lies inside `const`, `enum`, `default` or
+    `examples` data (ELZ-539: JSV would build that data as a schema);
   - more than 1,048,576 encoded bytes (above this Piece's 65,536-byte
     canonical request bound, so no request within that bound is refused for
     schema size) or more than 64 levels;
@@ -269,6 +280,11 @@ test-only dependency and imports no provider fixture.
   reported as that mismatch. For a provider with its own cycle check,
   `{"$ref":"#"}` is now `invalid_request` from this interface instead of the
   provider's `unsupported_feature` (the `integration/ai-text-google` G3 case
-  accepts either, ELZ-492). How to move: fix such schemas before the request;
-  recopy `core/payload-schema` and `core/port` at this revision, together with
-  this Piece.
+  accepts either, ELZ-492). How to move: fix such schemas before the request
+  (drop a `$id` from the places above, rename a root key `""`, rename a
+  property or definition named `$id` or `$ref`, under draft-07 drop
+  `prefixItems`, which draft-07 ignores, or declare 2020-12 and convert the
+  array keywords, and move a schema that a `$ref` targets inside `const`,
+  `enum`, `default` or `examples` data under `$defs` or `definitions`);
+  recopy `core/payload-schema` and `core/port` at this revision (ELZ-539 or
+  later), together with this Piece.
