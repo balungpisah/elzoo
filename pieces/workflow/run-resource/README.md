@@ -149,9 +149,10 @@ Recovery folds the patches in order and validates each record's changed
 members and the whole-state rules. A version-2 state is refused when its FIFO
 holds a settled use, its active slot holds a resolved use, an unpaused open
 resource has a free slot and a queued use, or an action and its intent do not
-name each other. The
-recovery record of an opening, open or closing resource first applies the
-possibly-sent rule to every applied observation receipt, the same function
+name each other; a record is refused when it changes an existing action other
+than its outcome, or an existing intent other than its status (no writer does
+either). The recovery record of an opening, open or closing resource first
+applies the possibly-sent rule to every applied observation receipt, the same function
 that an observation runs, and persists the result; a version-1 state, whose
 code did not record that fact in the status, gets it there, and for a
 version-2 state (or one with no receipts) nothing changes. A not-dispatched

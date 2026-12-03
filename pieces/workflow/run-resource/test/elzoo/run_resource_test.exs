@@ -1470,6 +1470,31 @@ defmodule Elzoo.RunResourceTest do
              b_key = Jason.encode!(use.("B").identity)
              %{"actions" => %{"A" => %{model["actions"]["A"] | "intent" => b_key}}}
            end},
+          # finished A (in neither slot) replaced by a valid resource_close request with the
+          # same ID and no intent link, while A's intent still names A
+          {completed_a,
+           fn model ->
+             a = model["actions"]["A"]
+
+             request =
+               update_in(a["request"], ["actions"], fn [action] ->
+                 [%{action | "kind" => "resource_close"}]
+               end)
+
+             # the patch leaves A's intent untouched, so only the action side can see it
+             %{
+               "intents" => %{},
+               "actions" => %{
+                 "A" => %{a | "request" => request, "kind" => "resource_close", "intent" => nil}
+               }
+             }
+           end},
+          # A's intent re-pointed: its descriptor kept, its kind changed
+          {completed_a,
+           fn model ->
+             a_key = Jason.encode!(use.("A").identity)
+             %{"intents" => %{a_key => %{model["intents"][a_key] | "kind" => "resource_open"}}}
+           end},
           # intent of A linked to action B (B's action still names its own intent)
           {admit.(["A", "B"]),
            fn model ->
