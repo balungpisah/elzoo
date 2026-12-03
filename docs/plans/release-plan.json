@@ -16536,10 +16536,10 @@
       "job": "ELZ-011",
       "note": "Bounded immutable JSON publication at a fixed HTTP origin through EffectIntent and Jobs; no provider replay/no-effect grounds, explicit read-only recovery and job-control-only cancellation.",
       "baseline_status": "planned",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/assembly/http-job/piece.json",
-      "manifest_sha256": "1eaebd30f625430aff2530e2e7014071cce074ca6dde79a60f7112b57f08e32e"
+      "manifest_sha256": "321c69aac7b23da95eea9067c3b09289f4dca39effc4d3ea8383f08c7de492bc"
     },
     {
       "id": "assembly/ingest-dedup-accumulate",

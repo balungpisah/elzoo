@@ -18,7 +18,7 @@ defmodule Elzoo.HttpJob.Call do
       end
     end
 
-    case Elzoo.BoundedCall.run(wrapped, timeout, supervisor: supervisor) do
+    case Elzoo.BoundedCall.run(wrapped, timeout, supervisor: pool(supervisor)) do
       {:ok, {:value, value}} -> {:ok, value}
       {:ok, :fault} -> {:error, :call_failed}
       {:error, :crashed} -> {:error, :call_failed}
@@ -30,4 +30,10 @@ defmodule Elzoo.HttpJob.Call do
   catch
     _, _ -> {:error, :call_unavailable}
   end
+
+  # The configured supervisor as given: a name is resolved to its registered process, so the
+  # name :owner never selects bounded-call's :owner mode (which could run the call outside
+  # this pool); an unregistered :owner becomes nil, which bounded-call refuses as not started.
+  defp pool(:owner), do: GenServer.whereis(:owner)
+  defp pool(supervisor), do: supervisor
 end

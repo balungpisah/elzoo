@@ -19,15 +19,12 @@ defmodule Elzoo.HttpJobCallTest do
   defp in_caller(call, trap) do
     test = self()
 
-    caller =
-      spawn(fn ->
-        Process.flag(:trap_exit, trap)
-        result = call.()
-        {:messages, messages} = Process.info(self(), :messages)
-        send(test, {:caller_done, self(), result, messages})
-      end)
-
-    {caller, Process.monitor(caller)}
+    spawn_monitor(fn ->
+      Process.flag(:trap_exit, trap)
+      result = call.()
+      {:messages, messages} = Process.info(self(), :messages)
+      send(test, {:caller_done, self(), result, messages})
+    end)
   end
 
   defp await_caller({caller, ref}) do
@@ -98,12 +95,44 @@ defmodule Elzoo.HttpJobCallTest do
 
   test "caller_death_stops_call", %{sup: sup} do
     test = self()
-    {caller, _ref} = in_caller(fn -> Call.run(sup, @bound, held(test)) end, false)
+    # The call's bound (60,000 ms) lies past the 5,000 ms window below, so only the caller's
+    # death can end the held child within it.
+    {caller, caller_ref} = in_caller(fn -> Call.run(sup, 60_000, held(test)) end, false)
     assert_receive {:held, child}, @bound
     ref = Process.monitor(child)
+    killed_at = System.monotonic_time(:millisecond)
     Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^child, _}, @bound
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^child, _}, 5_000
+    assert System.monotonic_time(:millisecond) - killed_at < 5_000
     wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+  end
+
+  test "a supervisor configured under the name :owner is that pool, full or absent" do
+    test = self()
+
+    run = fn ->
+      send(test, :ran)
+      :ran
+    end
+
+    # Absent: no process is registered as :owner; the call is refused and does not run.
+    nil = Process.whereis(:owner)
+    assert Call.run(:owner, 1_000, run) == {:error, :call_unavailable}
+    refute_received :ran
+
+    # Full: a one-slot pool registered as :owner, its slot held.
+    start_supervised!({Task.Supervisor, name: :owner, max_children: 1}, id: :owner_pool)
+    first = Task.async(fn -> Call.run(:owner, @bound, held(test)) end)
+    assert_receive {:held, child}, @bound
+    assert Call.run(:owner, 1_000, run) == {:error, :call_unavailable}
+    refute_received :ran
+    send(child, :go)
+    assert {:ok, :done} = Task.await(first, @bound)
+
+    # With the slot free, the same name runs the call in that pool.
+    assert Call.run(:owner, 1_000, run) == {:ok, :ran}
+    assert_received :ran
   end
 
   test "slot_free_on_return" do

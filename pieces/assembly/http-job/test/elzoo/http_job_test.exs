@@ -878,8 +878,8 @@ defmodule Elzoo.HttpJobTest do
 
     mutation(
       "elzoo/http_job/call.ex",
-      "Elzoo.BoundedCall.run(wrapped, timeout, supervisor: supervisor)",
-      "Elzoo.BoundedCall.run(wrapped, max(timeout, 5000), supervisor: supervisor)",
+      "Elzoo.BoundedCall.run(wrapped, timeout, supervisor: pool(supervisor))",
+      "Elzoo.BoundedCall.run(wrapped, max(timeout, 5000), supervisor: pool(supervisor))",
       fn ->
         start = System.monotonic_time(:millisecond)
         H.Adapter.send_effect(request)
