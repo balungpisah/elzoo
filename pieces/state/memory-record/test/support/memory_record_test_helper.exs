@@ -128,6 +128,20 @@ defmodule Elzoo.MemoryRecord.TestUpgrade do
       )
 end
 
+# The ELZ-486 step in a migration that runs outside a transaction: upgrade_current/1 refuses.
+defmodule Elzoo.MemoryRecord.TestUpgradeNoTransaction do
+  @moduledoc false
+  use Ecto.Migration
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+
+  def up,
+    do:
+      Elzoo.MemoryRecord.Migration.upgrade_current(
+        :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+      )
+end
+
 defmodule Elzoo.MemoryRecord.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL

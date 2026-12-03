@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.MemoryRecord do
   @moduledoc """
-  Scoped memory records over a consumer-owned Ecto Repo on PostgreSQL 19, in the two tables
+  Scoped memory records over a consumer-owned Ecto Repo on PostgreSQL 19, in the three tables
   that `Elzoo.MemoryRecord.Migration.install/1` creates under the `state/tenant-isolation`
   floor.
 
@@ -128,10 +128,7 @@ defmodule Elzoo.MemoryRecord do
     with :ok <- valid(memory?(memory) and text?(tenant, 128) and request?(request)),
          :ok <- outside(memory),
          {:ok, rows} <-
-           scoped(memory, tenant, fn repo, t ->
-             with :ok <- current_kept(repo, memory.prefix),
-                  do: recall_rows(repo, t, tenant, request)
-           end) do
+           scoped(memory, tenant, &recall_rows(&1, &2, memory.prefix, tenant, request)) do
       {entries, more} = within(rows, request.max_records, request.max_bytes, [])
       {:ok, %{entries: Enum.map(entries, &entry(&1, tenant, request)), more: more}}
     end
@@ -297,9 +294,13 @@ defmodule Elzoo.MemoryRecord do
   # ── write ───────────────────────────────────────────────────────────────
 
   defp store(repo, t, memory, tenant, p, digest, opts) do
+    # Under the per-ID lock a record and a tombstone of one ID never both exist, so the order of
+    # these two reads decides nothing but the table lock order: records, then tombstones, then
+    # (through the trigger) the current records, the one order of every path (README "Table lock
+    # order").
     with :ok <- lock(repo, memory, tenant, [p.memory_id | List.wrap(p.supersedes)]),
-         :absent <- tombstone(repo, t, tenant, p.memory_id),
          :absent <- existing(repo, t, tenant, p.memory_id, digest),
+         :absent <- tombstone(repo, t, tenant, p.memory_id),
          :ok <- predecessor(repo, t, tenant, p) do
       insert(repo, t, tenant, p, digest, get_in(opts, [:approval, :ref]))
     end
@@ -470,57 +471,72 @@ defmodule Elzoo.MemoryRecord do
 
   # ── recall ──────────────────────────────────────────────────────────────
 
-  # Recall reads elzoo_memory_current, which only the trigger keeps; a missing or disabled
-  # trigger would let it answer stale rows, so recall is :unavailable then (repair:
-  # Migration.upgrade_current/1). Writes made while the trigger is enabled but does not fire
-  # for the writing session (session_replication_role = replica) cannot be seen here; the
-  # README names that Need.
-  defp current_kept(repo, prefix) do
-    case query(repo, Migration.trigger_check_sql(), [prefix]) do
-      {:ok, %{rows: [[true]]}} -> :ok
-      {:ok, _} -> {:error, :unavailable}
-      {:error, _} -> {:error, :unavailable}
-    end
-  end
-
-  # One statement, so the current records and their rows come from one snapshot. For each
-  # named scope and wanted kind, the newest max_records + 1 current, unexpired records through
-  # the (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id) index of
-  # elzoo_memory_current; then merged, ordered and limited again, and only then joined to the
-  # records by primary key. At most max_records + 1 rows: one more tells whether a current
-  # record was left out.
-  defp recall_rows(repo, t, tenant, r) do
+  # One statement, so the trigger's state, the current records and their rows come from one
+  # snapshot. Recall reads elzoo_memory_current, which only the trigger keeps, so the statement
+  # first reads whether that trigger exists and fires for ordinary writes (tgenabled 'O' or
+  # 'A'), and answers nothing else when it does not: :unavailable (repair:
+  # Migration.upgrade_current/1). A trigger disabled or dropped after the snapshot is taken
+  # holds a lock that waits for every write in flight, so no write that skipped it is in the
+  # snapshot either. Writes that the snapshot holds and that the trigger did not see (made while
+  # it was disabled and since re-enabled, or by a session where it does not fire, such as
+  # session_replication_role = replica) cannot be seen here; the README names that Need.
+  #
+  # For each named scope and wanted kind, the newest max_records + 1 current, unexpired records
+  # through the (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id) index of
+  # elzoo_memory_current; then merged, ordered and limited again, and joined to the records by
+  # primary key. At most max_records + 1 rows: one more tells whether a current record was left
+  # out. The records are named before the current table, so the statement takes their locks in
+  # the order of every path (README "Table lock order").
+  defp recall_rows(repo, t, prefix, tenant, r) do
     sql = """
-    WITH pairs AS (
-      SELECT s.scope_kind, s.scope_id, k.kind
-      FROM unnest($2::text[], $3::text[]) AS s(scope_kind, scope_id)
-      CROSS JOIN unnest($4::text[]) AS k(kind)
-    ), picked AS (
-      SELECT c.memory_id, c.written_at_ms
-      FROM pairs
-      CROSS JOIN LATERAL (
-        SELECT c.memory_id, c.written_at_ms FROM #{t.cur} c
-        WHERE c.tenant = $1 AND c.scope_kind = pairs.scope_kind
-          AND c.scope_id = pairs.scope_id AND c.kind = pairs.kind
-          AND (c.expires_at_ms IS NULL OR c.expires_at_ms > $5)
+    SELECT k.ok, x.memory_id, x.scope_kind, x.scope_id, x.kind, x.schema_id, x.schema_version,
+           x.sources, x.trust, x.max_bytes, x.content, x.written_at_ms
+    FROM (
+      SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_trigger g
+        JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $7 AND c.relname = 'elzoo_memory_records'
+          AND g.tgname = 'elzoo_memory_current_sync' AND g.tgenabled IN ('O', 'A')
+      ) AS ok
+    ) k
+    LEFT JOIN LATERAL (
+      SELECT r.memory_id, r.scope_kind, r.scope_id, r.kind, r.schema_id, r.schema_version,
+             r.sources, r.trust, r.max_bytes, r.content, r.written_at_ms
+      FROM #{t.rec} r
+      JOIN (
+        SELECT c.memory_id, c.written_at_ms
+        FROM unnest($2::text[], $3::text[]) AS s(scope_kind, scope_id)
+        CROSS JOIN unnest($4::text[]) AS w(kind)
+        CROSS JOIN LATERAL (
+          SELECT c.memory_id, c.written_at_ms FROM #{t.cur} c
+          WHERE c.tenant = $1 AND c.scope_kind = s.scope_kind
+            AND c.scope_id = s.scope_id AND c.kind = w.kind
+            AND (c.expires_at_ms IS NULL OR c.expires_at_ms > $5)
+          ORDER BY c.written_at_ms DESC, c.memory_id COLLATE "C"
+          LIMIT $6
+        ) c
         ORDER BY c.written_at_ms DESC, c.memory_id COLLATE "C"
         LIMIT $6
-      ) c
-      ORDER BY c.written_at_ms DESC, c.memory_id COLLATE "C"
-      LIMIT $6
-    )
-    SELECT r.memory_id, r.scope_kind, r.scope_id, r.kind, r.schema_id, r.schema_version,
-           r.sources, r.trust, r.max_bytes, r.content, r.written_at_ms
-    FROM picked JOIN #{t.rec} r ON r.tenant = $1 AND r.memory_id = picked.memory_id
-    ORDER BY picked.written_at_ms DESC, picked.memory_id COLLATE "C"
+      ) picked ON r.tenant = $1 AND r.memory_id = picked.memory_id
+      WHERE k.ok
+    ) x ON true
+    ORDER BY x.written_at_ms DESC, x.memory_id COLLATE "C"
     """
 
     {kinds, ids} = r.scopes |> Enum.map(&scope_columns/1) |> Enum.unzip()
     wanted = r |> Map.get(:kinds, @kinds) |> Enum.map(&Atom.to_string/1)
+    params = [tenant, kinds, ids, wanted, r.now_ms, r.max_records + 1, prefix]
 
-    case query(repo, sql, [tenant, kinds, ids, wanted, r.now_ms, r.max_records + 1]) do
-      {:ok, %{rows: rows}} -> {:ok, rows}
-      {:error, _} -> {:error, :unavailable}
+    case query(repo, sql, params) do
+      {:ok, %{rows: [[true | _] | _] = rows}} ->
+        {:ok, for([true | row] <- rows, hd(row) != nil, do: row)}
+
+      {:ok, _} ->
+        {:error, :unavailable}
+
+      {:error, _} ->
+        {:error, :unavailable}
     end
   end
 

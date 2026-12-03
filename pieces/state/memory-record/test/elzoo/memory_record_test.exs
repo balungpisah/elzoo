@@ -6,7 +6,7 @@ defmodule Elzoo.MemoryRecordTest do
   alias Ecto.Adapters.SQL
   alias Elzoo.MemoryRecord, as: MR
   alias Elzoo.MemoryRecord.{AdminRepo, AppRepo, Harness, Migration, RepeatableRepo}
-  alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade}
+  alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade, TestUpgradeNoTransaction}
   alias Elzoo.TenantIsolation, as: TI
   alias Elzoo.UntrustedContent, as: UC
 
@@ -1160,14 +1160,15 @@ defmodule Elzoo.MemoryRecordTest do
             w(m, "T1", prop("m2")),
             MR.recall(m, "T1", req([{:subject, "s1"}])),
             forget(m, "T1", "m1"),
-            erase(m, "T1", "s1", nil)
+            erase(m, "T1", "s1", nil),
+            purge(m, "T1", 1, 1)
           ]
 
           refute_received {:query, _}
           {:ok, results}
         end)
 
-      assert results == List.duplicate({:error, :in_transaction}, 4)
+      assert results == List.duplicate({:error, :in_transaction}, 5)
 
       # Invalid calls make no query either.
       flush_queries()
@@ -1194,6 +1195,7 @@ defmodule Elzoo.MemoryRecordTest do
     assert MR.recall(missing, "T1", req([{:tenant}])) == {:error, :unavailable}
     assert forget(missing, "T1", "m1") == {:error, :unavailable}
     assert erase(missing, "T1", "s1", nil) == {:error, :unavailable}
+    assert purge(missing, "T1", 1, 1) == {:error, :unavailable}
   end
 
   def handle_query(_event, _measurements, meta, parent), do: send(parent, {:query, meta.query})
@@ -1344,6 +1346,11 @@ defmodule Elzoo.MemoryRecordTest do
 
     for prefix <- ["Bad", "a-b", "", nil, :atom, String.duplicate("a", 64)],
         do: assert_raise(ArgumentError, @message, fn -> Migration.install(prefix) end)
+
+    # upgrade_current/1 checks the prefix first, before it asks for the migration's Repo (which
+    # outside a migration would raise another error).
+    for prefix <- ["Bad", "a-b", "", nil, :atom, String.duplicate("a", 64)],
+        do: assert_raise(ArgumentError, @message, fn -> Migration.upgrade_current(prefix) end)
 
     assert w(%{repo: AppRepo, prefix: "ok"}, "T1", prop("m")) == {:error, :invalid}
   end
@@ -1654,6 +1661,12 @@ defmodule Elzoo.MemoryRecordTest do
 
     assert w(m, "T1", prop("pred")) == {:error, :forgotten}
     assert truth(p, ~s(SELECT memory_id FROM "#{p}".#{@rec} WHERE tenant = 'T2')) == [["other"]]
+
+    # Equal expires_at_ms: memory_id bytes decide ("B" 0x42 < "a" 0x61 < "b" 0x62), not a
+    # locale order.
+    for id <- ["tb", "ta", "tB"], do: w!(m, "T1", prop(id, expires_at_ms: 4000))
+    assert {:ok, %{forgotten: ["tB", "ta"], more: true}} = purge(m, "T1", 4000, 2)
+    assert {:ok, %{forgotten: ["tb"], more: false}} = purge(m, "T1", 4000, 2)
   end
 
   test "ELZ-486 purge_expired/3 and forget of one ID queued behind its lock leave one tombstone",
@@ -1669,6 +1682,21 @@ defmodule Elzoo.MemoryRecordTest do
     )
 
     assert truth(p, ~s(SELECT reason FROM "#{p}".#{@tomb} WHERE memory_id = 'q')) == [["expired"]]
+
+    # The other order: forget/3 takes the lock first; purge_expired/3 read the ID, waited, and
+    # returns only the IDs it buried itself (none).
+    w!(m, "T1", prop("r", expires_at_ms: 100))
+
+    queued(
+      p,
+      "T1",
+      "r",
+      [fn -> forget(m, "T1", "r") end, fn -> purge(m, "T1", 1000, 10) end],
+      [{:ok, :applied}, {:ok, %{forgotten: [], more: false}}]
+    )
+
+    assert truth(p, ~s(SELECT reason FROM "#{p}".#{@tomb} WHERE memory_id = 'r')) ==
+             [["user_request"]]
   end
 
   test "ELZ-486 purge_expired/3 refusals", %{m: m, p: p} do
@@ -1825,6 +1853,14 @@ defmodule Elzoo.MemoryRecordTest do
 
     # Disabled, or enabled only for replica sessions: recall refuses instead of answering from a
     # table that the trigger no longer keeps.
+    # Enabled always ('A') fires for every session: recall answers.
+    Harness.query!(
+      AdminRepo,
+      ~s(ALTER TABLE "#{p}".#{@rec} ENABLE ALWAYS TRIGGER elzoo_memory_current_sync)
+    )
+
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+
     for mode <- ["DISABLE", "ENABLE REPLICA"] do
       Harness.query!(
         AdminRepo,
@@ -1879,5 +1915,315 @@ defmodule Elzoo.MemoryRecordTest do
              p,
              "SELECT tgenabled FROM pg_trigger WHERE tgname = 'elzoo_memory_current_sync' AND tgrelid = '\"#{p}\".#{@rec}'::regclass"
            ) == [["O"]]
+  end
+
+  # ── ELZ-486 second review: lock order, transaction guard, repair, one statement ──
+
+  defp rel_waiters(p) do
+    [[n]] =
+      Harness.query!(
+        AdminRepo,
+        ~s|SELECT count(*) FROM pg_locks WHERE relation = '"#{p}".#{@rec}'::regclass AND NOT granted|
+      ).rows
+
+    n
+  end
+
+  # Another connection reads the records in an open transaction; upgrade_current/1 (the repair)
+  # starts and waits for its ACCESS EXCLUSIVE lock on the records; then `op` starts and waits
+  # on the records too; then the reader commits. Every path takes the tables in one order
+  # (records, tombstones, current), so `op` holds none of them while it waits, and neither side
+  # can deadlock: the upgrade finishes, then `op`.
+  defp behind_upgrade(p, op) do
+    parent = self()
+    version = System.unique_integer([:positive, :monotonic]) + 1_000_000
+
+    reader =
+      Task.async(fn ->
+        AdminRepo.transact(fn ->
+          Harness.query!(AdminRepo, ~s(SELECT 1 FROM "#{p}".#{@rec} LIMIT 0))
+          send(parent, :reading)
+
+          receive do
+            :release -> {:ok, :released}
+          end
+        end)
+      end)
+
+    assert_receive :reading, 5000
+    :persistent_term.put({TestMigration, :prefix}, p)
+
+    upgrade =
+      Task.async(fn ->
+        try do
+          Ecto.Migrator.up(AdminRepo, version, TestUpgrade, prefix: p, log: false)
+        rescue
+          e -> {:raised, e}
+        end
+      end)
+
+    try do
+      wait_until(fn -> rel_waiters(p) == 1 end)
+      task = Task.async(op)
+      wait_until(fn -> rel_waiters(p) == 2 or not Process.alive?(task.pid) end)
+      waited = Process.alive?(task.pid)
+      send(reader.pid, :release)
+      assert Task.await(reader) == {:ok, :released}
+      {Task.await(upgrade, 30_000), Task.await(task, 30_000), waited}
+    after
+      send(reader.pid, :release)
+    end
+  end
+
+  test "ELZ-486 write/4 behind a concurrent upgrade_current/1 keeps the lock order", %{m: m, p: p} do
+    w!(m, "T1", prop("a", written_at_ms: 1))
+
+    assert {:ok, {:ok, :applied}, true} =
+             behind_upgrade(p, fn -> w(m, "T1", prop("b", supersedes: "a", written_at_ms: 2)) end)
+
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["b"]
+  end
+
+  test "ELZ-486 recall/3 behind a concurrent upgrade_current/1 keeps the lock order", %{m: m, p: p} do
+    w!(m, "T1", prop("a"))
+
+    assert {:ok, {:ok, %{entries: [%{candidate: %{item_id: "a"}}]}}, true} =
+             behind_upgrade(p, fn -> MR.recall(m, "T1", req([{:subject, "s1"}])) end)
+  end
+
+  test "ELZ-486 forget/3 behind a concurrent upgrade_current/1 keeps the lock order", %{m: m, p: p} do
+    w!(m, "T1", prop("a"))
+    assert {:ok, {:ok, :applied}, true} = behind_upgrade(p, fn -> forget(m, "T1", "a") end)
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == []
+  end
+
+  test "ELZ-486 upgrade_current/1 refuses to run outside a transaction and changes nothing",
+       %{m: m, p: p} do
+    w!(m, "T1", prop("a"))
+    :persistent_term.put({TestMigration, :prefix}, p)
+
+    assert_raise ArgumentError, "memory record upgrade must run in one migration transaction", fn ->
+      Ecto.Migrator.up(AdminRepo, 7, TestUpgradeNoTransaction, prefix: p, log: false)
+    end
+
+    assert Harness.query!(
+             AdminRepo,
+             ~s|SELECT c.relname, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'r' AND c.relname LIKE 'elzoo_memory_%' ORDER BY 1|,
+             [p]
+           ).rows == [[@cur, true], [@rec, true], [@tomb, true]]
+
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+  end
+
+  test "ELZ-486 upgrade_current/1 run again re-creates every object that it creates", %{m: m, p: p} do
+    w!(m, "T1", prop("a", written_at_ms: 1))
+
+    for sql <- [
+          ~s(DROP TRIGGER elzoo_memory_current_sync ON "#{p}".#{@rec}),
+          ~s|DROP FUNCTION "#{p}".elzoo_memory_current_sync()|,
+          ~s(DROP INDEX "#{p}".elzoo_memory_current_recall),
+          ~s(DROP INDEX "#{p}".elzoo_memory_records_expiry),
+          ~s(DROP POLICY elzoo_tenant_floor ON "#{p}".#{@cur}),
+          ~s(DROP POLICY elzoo_tenant_allow ON "#{p}".#{@cur}),
+          ~s(ALTER TABLE "#{p}".#{@cur} NO FORCE ROW LEVEL SECURITY)
+        ],
+        do: Harness.query!(AdminRepo, sql)
+
+    :persistent_term.put({TestMigration, :prefix}, p)
+    :ok = Ecto.Migrator.up(AdminRepo, 8, TestUpgrade, prefix: p, log: false)
+
+    assert Harness.query!(
+             AdminRepo,
+             "SELECT indexname FROM pg_indexes WHERE schemaname = $1 ORDER BY 1",
+             [p]
+           ).rows
+           |> List.flatten()
+           |> Enum.filter(&(&1 in ["elzoo_memory_current_recall", "elzoo_memory_records_expiry"])) ==
+             ["elzoo_memory_current_recall", "elzoo_memory_records_expiry"]
+
+    assert Harness.query!(
+             AdminRepo,
+             ~s|SELECT relforcerowsecurity, (SELECT count(*) FROM pg_policies WHERE schemaname = $1 AND tablename = $2) FROM pg_class WHERE oid = ('"' \|\| $1 \|\| '".' \|\| $2)::regclass|,
+             [p, @cur]
+           ).rows == [[true, 2]]
+
+    assert truth(
+             p,
+             ~s|SELECT tgenabled FROM pg_trigger WHERE tgname = 'elzoo_memory_current_sync' AND tgrelid = '"#{p}".#{@rec}'::regclass|
+           ) == [["O"]]
+
+    w!(m, "T1", prop("b", supersedes: "a", written_at_ms: 2))
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["b"]
+  end
+
+  test "ELZ-486 recall checks the trigger in its one statement", %{m: m} do
+    w!(m, "T1", prop("a"))
+    handler = "elzoo-memory-record-one-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :memory_record, :app_repo, :query],
+      &__MODULE__.handle_statement/4,
+      self()
+    )
+
+    try do
+      flush_statements()
+      assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+
+      reads =
+        for {sql, _} <- received_statements([]),
+            sql =~ "elzoo_memory" or sql =~ "pg_trigger",
+            do: sql
+
+      # One statement reads the trigger's state and the current records, so both come from one
+      # snapshot; the records are named before the current table (the lock order).
+      assert [sql] = reads
+      assert sql =~ "pg_catalog.pg_trigger"
+      {at_rec, _} = :binary.match(sql, ".#{@rec}")
+      {at_cur, _} = :binary.match(sql, ".#{@cur}")
+      assert at_rec < at_cur
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  # One multi-row INSERT as the application role, successor before or after its predecessor.
+  defp insert_rows!(p, tenant, rows) do
+    values =
+      for {id, supersedes, at} <- rows do
+        sup = if supersedes, do: "'#{supersedes}'", else: "NULL"
+
+        "('#{tenant}', '#{id}', 'subject', 's1', 'fact', 's', 1, '{a}', 'untrusted', 1, 'a', " <>
+          "'{run}', '{r}', 'w', 'agent', #{at}, #{sup}, 'd')"
+      end
+
+    direct_params(
+      tenant,
+      """
+      INSERT INTO "#{p}".#{@rec} (tenant, memory_id, scope_kind, scope_id, kind, schema_id,
+        schema_version, sources, trust, max_bytes, content, provenance_kinds, provenance_ids,
+        written_by, writer_kind, written_at_ms, supersedes, digest)
+      VALUES #{Enum.join(values, ", ")}
+      """,
+      []
+    )
+  end
+
+  test "ELZ-486 the trigger keeps the table for multi-row inserts and COPY in any row order",
+       %{m: m, p: p} do
+    # Successor first, then predecessor; and a chain z <- y <- x given in reverse.
+    insert_rows!(p, "T1", [{"a", "z", 2}, {"z", nil, 1}])
+    insert_rows!(p, "T2", [{"x", "y", 3}, {"y", "w", 2}, {"w", nil, 1}])
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+    assert ids(recall!(m, "T2", [{:subject, "s1"}])) == ["x"]
+    assert current_rows(p) == oracle_current(p)
+
+    # Predecessor first, then successor.
+    insert_rows!(p, "T1", [{"p", nil, 3}, {"q", "p", 4}])
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["q", "a"]
+
+    # COPY by the owner (row security does not allow COPY FROM, so the owner turns forcing off
+    # for its own transaction), successor first.
+    line = fn id, sup, at ->
+      Enum.join(
+        ["T1", id, "subject", "s1", "fact", "s", "1", "{a}", "untrusted", "1", "\\\\x61", "{run}"] ++
+          ["{r}", "w", "agent", Integer.to_string(at), sup || "\\N", "\\\\x64"],
+        "\t"
+      ) <> "\n"
+    end
+
+    {:ok, _} =
+      TI.transact(AdminRepo, %{tenant: "T1"}, fn ->
+        Harness.query!(AdminRepo, ~s(ALTER TABLE "#{p}".#{@rec} NO FORCE ROW LEVEL SECURITY))
+
+        stream =
+          SQL.stream(
+            AdminRepo,
+            """
+            COPY "#{p}".#{@rec} (tenant, memory_id, scope_kind, scope_id, kind, schema_id,
+              schema_version, sources, trust, max_bytes, content, provenance_kinds,
+              provenance_ids, written_by, writer_kind, written_at_ms, supersedes, digest)
+            FROM STDIN
+            """,
+            [],
+            log: false
+          )
+
+        Enum.into([line.("cb", "ca", 6), line.("ca", nil, 5)], stream)
+        Harness.query!(AdminRepo, ~s(ALTER TABLE "#{p}".#{@rec} FORCE ROW LEVEL SECURITY))
+        {:ok, :copied}
+      end)
+
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["cb", "q", "a"]
+  end
+
+  test "ELZ-486 the trigger function runs as the writing role with a fixed search_path",
+       %{m: m, p: p, role: role} do
+    assert truth(
+             p,
+             ~s|SELECT prosecdef, proconfig FROM pg_proc WHERE oid = '"#{p}".elzoo_memory_current_sync()'::regprocedure|
+           ) == [[false, ["search_path=pg_catalog, pg_temp"]]]
+
+    w!(m, "T1", prop("a"))
+
+    # Without its grant on the current table the application role cannot write or forget: the
+    # trigger runs as that role, and the record's write rolls back with it.
+    Harness.query!(AdminRepo, ~s(REVOKE ALL ON "#{p}".#{@cur} FROM "#{role}"))
+    assert w(m, "T1", prop("b")) == {:error, :unavailable}
+    assert forget(m, "T1", "a") == {:error, :unavailable}
+    Harness.grant_current!(AdminRepo, p, role)
+    assert truth(p, ~s(SELECT memory_id FROM "#{p}".#{@rec})) == [["a"]]
+  end
+
+  test "ELZ-486 install/1 creates the expiry index, and purge_expired/3 reads through it",
+       %{m: m, p: p} do
+    assert Harness.query!(
+             AdminRepo,
+             "SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND indexname LIKE 'elzoo_memory_records_%' ORDER BY 1",
+             [p]
+           ).rows ==
+             [
+               ["elzoo_memory_records_expiry"],
+               ["elzoo_memory_records_pkey"],
+               ["elzoo_memory_records_scope_id"],
+               ["elzoo_memory_records_supersedes"]
+             ]
+
+    bulk!(p, "T1", prefix: "x", n: 1000, at: 0, expires: 100)
+    bulk!(p, "T1", prefix: "l", n: 1000, at: 0)
+    bulk!(p, "T2", prefix: "t", n: 1000, at: 0, expires: 100)
+    for t <- [@rec, @tomb, @cur], do: Harness.query!(AdminRepo, ~s(ANALYZE "#{p}".#{t}))
+
+    handler = "elzoo-memory-record-purge-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :memory_record, :app_repo, :query],
+      &__MODULE__.handle_statement/4,
+      self()
+    )
+
+    try do
+      flush_statements()
+      assert {:ok, %{forgotten: forgotten, more: true}} = purge(m, "T1", 1000, 10)
+      assert length(forgotten) == 10
+
+      [{sql, params}] =
+        for {sql, params} <- received_statements([]), sql =~ "expires_at_ms <=", do: {sql, params}
+
+      {:ok, [[plan]]} =
+        TI.transact(AppRepo, %{tenant: "T1"}, fn ->
+          {:ok,
+           SQL.query!(AppRepo, "EXPLAIN (ANALYZE, FORMAT JSON) " <> sql, params, log: false).rows}
+        end)
+
+      plan = if is_binary(plan), do: Jason.decode!(plan), else: plan
+      nodes = plan |> hd() |> Map.fetch!("Plan") |> plan_nodes() |> Enum.filter(&(&1.table == @rec))
+      assert [%{index: "elzoo_memory_records_expiry", read: read}] = nodes, inspect(nodes)
+      assert read <= 11, inspect(nodes)
+    after
+      :telemetry.detach(handler)
+    end
   end
 end
