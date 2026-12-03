@@ -77,14 +77,30 @@ differs, stop and ask.
   message is chosen like this:
   - a `DBConnection.ConnectionError` (from `{:error, _}` or raised) keeps
     "ELZOO_TEST_DATABASE_URL is unreachable";
-  - any other error or exception gives "PostgreSQL test database refused the
-    first query: <module>: <Exception.message/1>" (`reachable!/1` raises it);
+  - any other failure gives "PostgreSQL test database refused the first
+    query: a reason of kind <kind>" (`reachable!/1` raises it), the kind being
+    exception, atom, tuple, map, list, binary or other;
   - a `Postgrex.QueryError` whose message says a type "can not be handled by
-    the types module" adds: "quote_all_identifiers may be on for this role or
-    database; see the integration/sql README".
+    the types module" gives "... refused the first query:
+    Postgrex.QueryError: a type can not be handled by the types module;
+    quote_all_identifiers may be on for this role or database; see the
+    integration/sql README";
+  - a `Postgrex.Error` whose `pg_code` is in Postgrex's SQLSTATE table gives
+    "... refused the first query: Postgrex.Error (SQLSTATE condition
+    <name>)", the name from `Postgrex.ErrorCode.code_to_name/1` (for example
+    `invalid_password`); a code not in the table gives the kind.
 
-  The message never includes the URL or a credential. The tests still fail
-  closed: nothing is skipped.
+  These three shapes and the connection error are matched by pattern. The
+  message never includes the URL or a credential: it copies no text or data
+  from the failure (no exception message, server message or inspected term),
+  never writes a module name taken from the failure, and calls no function
+  of a module the failure names (no load, no struct or exception callback),
+  because any of them can carry or run what the failure chose. It is built
+  only from the fixed texts above, whose "Postgrex.QueryError" and
+  "Postgrex.Error" are fixed labels of the helper and not names copied from
+  the failure, and the SQLSTATE condition name of a code in Postgrex's
+  table. The tests still fail closed:
+  nothing is skipped.
 - No `## Changes` entry: no accepted input, output or guarantee of a copy
   changes. The README states an existing provider limit.
 - The `entries` row in `docs/plans/release-plan.json` gets the new
@@ -131,9 +147,35 @@ In `test/elzoo/durable_log_postgres_test.exs`.
 4a. **`failure_message_rules`**: `failure_message/1` gives the "unreachable"
    text for `{:error, %DBConnection.ConnectionError{}}` and for a raised one.
    For a `Postgrex.QueryError` with "can not be handled by the types module" it
-   names the module and adds the `quote_all_identifiers` hint. For any other
-   exception it names the exception module and its message. No result holds
-   the URL.
+   gives the fixed text with the `quote_all_identifiers` hint; for a
+   `Postgrex.Error` whose `pg_code` is in Postgrex's SQLSTATE table, the
+   fixed text with its condition name; for any other failure (another `Postgrex.QueryError`,
+   another exception, a `Postgrex.Error` whose `pg_code` is not in that table, a
+   map, a list, a tuple, a binary or other) its kind only. Each expected
+   message is asserted exactly.
+4b. **`failure_message_never_copies_a_credential`**: with a synthetic URL,
+   user and password, each path is fed a failure that carries them, bare and
+   as `{:error, _}`: a generic exception whose message holds the URL, an
+   exception whose message holds the password, a type-bootstrap
+   `Postgrex.QueryError` whose text holds the password, the user and the URL,
+   another `Postgrex.QueryError`, a `Postgrex.Error` whose message and
+   `postgres` fields hold them (and one with a `pg_code` that is no SQLSTATE),
+   a `DBConnection.ConnectionError` whose message holds the URL, a map that
+   looks like an exception of an unknown module, a map, a keyword list, a
+   tuple, a binary, an atom and a function. No message contains the URL, the
+   user, the password or the host. Negative control, recorded and reverted: a
+   formatter that appends the inspected reason fails this test.
+4c. **`failure_message_never_names_or_calls_a_module`**: exception-shaped maps
+   whose `__struct__` is (1) an exception module with an `@on_load` callback,
+   on the code path but not loaded, (2) a loaded module that only exports
+   `exception/1`, and (3) a loaded module whose own `__struct__/0` records
+   that it was called and returns an exception struct, each bare and as
+   `{:error, _}`, give "a reason of kind exception" and never the module's
+   name; module (1) stays unloaded, its on-load callback does not run, and
+   the `__struct__/0` of (3) is not called. `ArgumentError` also gives "a
+   reason of kind exception". Negative control, recorded and reverted: naming
+   a loaded module whose own `__struct__/0` returns an exception struct fails
+   this test.
 5. Negative control, a temporary edit that is reverted: restore today's
    `reachable!/1`. Group 1 then gets "unreachable". Record it.
 6. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
