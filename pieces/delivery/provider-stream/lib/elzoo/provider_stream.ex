@@ -6,9 +6,13 @@ defmodule Elzoo.ProviderStream do
   time, and one result assembled inside a byte bound.
 
   `run(payload, sink, settings)` makes at most one POST and returns when the
-  call has ended. It blocks the calling process. The HTTP exchange and each
-  sink call run in workers linked to that process; both are dead before it
-  returns. The result is `{:complete, result}`, `{:incomplete, reason}`,
+  call has ended. It blocks the calling process. The call runs in a process
+  that is never linked to the caller (`runtime/bounded-call`); the HTTP worker
+  is linked to that process, and each sink call runs through
+  `runtime/bounded-call` from it. No reply, `:DOWN` or `:EXIT` message is left
+  in the caller. Both workers are dead before it returns, except on the
+  backstop path, where the HTTP worker ends through its link to the killed
+  process. The result is `{:complete, result}`, `{:incomplete, reason}`,
   `{:refused, reason}` or `{:error, :configuration}`; each reason is a fixed
   atom and no result holds provider text other than the assembled output.
   """
@@ -48,12 +52,29 @@ defmodule Elzoo.ProviderStream do
         deadline = System.monotonic_time(:millisecond) + c.total_timeout_ms
 
         case Request.prepare(payload, c.models) do
-          {:ok, body, model} -> exchange(body, model, sink, c, deadline, seam)
+          {:ok, body, model} -> bounded(body, model, sink, c, deadline, seam)
           {:error, reason} -> {:refused, reason}
         end
 
       _ ->
         {:error, :configuration}
+    end
+  end
+
+  # The exchange runs as one runtime/bounded-call function, never linked to the
+  # caller. The bound is a backstop only: the loop's own deadline ends every
+  # path first. The loop traps exits; the HTTP worker stays linked to it, so a
+  # caller's death (which kills the loop) also kills the worker and its socket.
+  defp bounded(body, model, sink, c, deadline, seam) do
+    exchange = fn ->
+      Process.flag(:trap_exit, true)
+      exchange(body, model, sink, c, deadline, seam)
+    end
+
+    case Elzoo.BoundedCall.run(exchange, c.total_timeout_ms + c.ack_timeout_ms + 5_000) do
+      {:ok, result} -> result
+      {:error, :crashed} -> {:incomplete, :adapter_error}
+      {:error, :timeout} -> {:incomplete, :timeout}
     end
   end
 
@@ -156,8 +177,10 @@ defmodule Elzoo.ProviderStream do
   defp done(s, :source_stop), do: close(s, {:incomplete, :malformed_response})
   defp done(s, reason), do: close(s, {:incomplete, reason})
 
-  # One frame offered; nothing else is decoded or read until its sink worker
-  # answers, because the HTTP worker waits for the reply to this block.
+  # One frame offered; nothing else is decoded or read until its sink call
+  # answers, because the HTTP worker waits for the reply to this block. The sink
+  # call runs through runtime/bounded-call: a sink whose process ends, a kill
+  # included, is :sink_failed at once.
   defp offer(s, kind, payload) do
     frame = %Frame{
       callback_ref: s.callback_ref,
@@ -166,25 +189,25 @@ defmodule Elzoo.ProviderStream do
     }
 
     s = %{s | seq: s.seq + 1}
-    {parent, tag, sink} = {self(), s.tag, s.sink}
-    worker = spawn_link(fn -> send(parent, {tag, self(), {:sink, call(sink, frame)}}) end)
-    monitor = Process.monitor(worker)
+    sink = s.sink
 
-    receive do
-      {^tag, ^worker, {:sink, answer}} ->
-        receive do
-          {:DOWN, ^monitor, :process, _, _} -> :ok
-        end
+    case Elzoo.BoundedCall.run(fn -> call(sink, frame) end, min(s.ack_timeout_ms, remaining(s))) do
+      {:ok, {:ack, ref, seq}} when ref == frame.callback_ref and seq == frame.seq ->
+        reply(s, :ok)
 
-        case answer do
-          {:ack, ref, seq} when ref == frame.callback_ref and seq == frame.seq -> reply(s, :ok)
-          {:cancel, :caller_cancelled} -> close(s, {:incomplete, :caller_cancelled})
-          {:error, :disconnected} -> close(s, {:incomplete, :disconnected})
-          _ -> close(s, {:incomplete, :sink_failed})
-        end
-    after
-      min(s.ack_timeout_ms, remaining(s)) ->
-        kill(worker, monitor)
+      {:ok, {:cancel, :caller_cancelled}} ->
+        close(s, {:incomplete, :caller_cancelled})
+
+      {:ok, {:error, :disconnected}} ->
+        close(s, {:incomplete, :disconnected})
+
+      {:ok, _} ->
+        close(s, {:incomplete, :sink_failed})
+
+      {:error, :crashed} ->
+        close(s, {:incomplete, :sink_failed})
+
+      {:error, :timeout} ->
         close(s, {:incomplete, if(remaining(s) == 0, do: :timeout, else: :sink_timeout)})
     end
   end

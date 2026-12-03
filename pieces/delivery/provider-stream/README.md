@@ -13,8 +13,13 @@ Elzoo.ProviderStream.run(payload, sink, settings)
 ```
 
 `run/3` makes at most one POST and returns when the call has ended. It blocks
-the calling process. The HTTP exchange and each sink call run in workers linked
-to that process; both are dead before it returns.
+the calling process. `run/3` runs in a process that is never linked to the
+caller (`runtime/bounded-call`); the HTTP worker is linked to that process; each
+sink call runs through `runtime/bounded-call`; no reply, `:DOWN` or `:EXIT`
+message is left in the caller. Both workers are dead before `run/3` returns,
+except on the backstop path (the bound `total_timeout_ms + ack_timeout_ms +
+5,000`, which the loop's own deadline reaches first), where the HTTP worker ends
+through its link to the killed process.
 
 **Settings**, a keyword list; an unknown, missing or duplicate key, or a sink
 that is not a function of one argument, gives `{:error, :configuration}` and
@@ -49,7 +54,8 @@ tool results becomes one user message of `tool_result` blocks) and, with tools,
 **Sink.** `sink` is called with one `%Elzoo.ProviderStream.Frame{callback_ref,
 seq, chunk}` at a time and returns `{:ack, frame.callback_ref, frame.seq}`,
 `{:cancel, :caller_cancelled}` or `{:error, :disconnected}`. Each other return
-or an exception is `:sink_failed`. `seq` starts at 0 and advances on offer.
+or an exception is `:sink_failed`, and so is a sink whose process ends (a kill
+included), at once. `seq` starts at 0 and advances on offer.
 `chunk` is `%{seq, kind, payload}`:
 
 - `:text_delta`, payload a text, and `:tool_delta`, payload `%{index, delta}`
@@ -130,7 +136,8 @@ sink. The host keeps the result and the usage.
 
 Direct Pieces: `delivery/data-stream` (its private `Framer` and
 `Transport.request/5`, `headers/2`, `endpoint/1`, unchanged),
-`integration/ai-text` (`Request.decode/1`), `integration/ai-model`. Direct
+`integration/ai-text` (`Request.decode/1`), `integration/ai-model`,
+`runtime/bounded-call` (`run/2`). Direct
 providers: Req 0.7.5, Jason, server_sent_events 1.1.0, Elixir, OTP.
 
 ## Evidence

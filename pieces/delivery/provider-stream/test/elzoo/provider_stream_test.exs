@@ -660,6 +660,92 @@ defmodule Elzoo.ProviderStreamTest do
     end
   end
 
+  describe "ELZ-512: runtime/bounded-call" do
+    # Runs run/4 in a spawned caller (trapping exits when asked); await_caller/1
+    # gives the result and the messages the caller holds 100 ms after the return.
+    defp in_caller(sink, settings, origin, trap) do
+      test = self()
+      payload = Fixture.read("text.ai-text.json")
+
+      caller =
+        spawn(fn ->
+          Process.flag(:trap_exit, trap)
+          started = System.monotonic_time(:millisecond)
+
+          result =
+            Elzoo.ProviderStream.run(payload, sink, settings, {:loopback, origin, nil})
+
+          elapsed = System.monotonic_time(:millisecond) - started
+          Process.sleep(100)
+          {:messages, messages} = Process.info(self(), :messages)
+          send(test, {:caller_done, self(), result, elapsed, messages})
+        end)
+
+      {caller, Process.monitor(caller)}
+    end
+
+    defp await_caller({caller, ref}) do
+      receive do
+        {:caller_done, ^caller, result, elapsed, messages} ->
+          assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+          {result, elapsed, messages}
+
+        {:DOWN, ^ref, :process, ^caller, reason} ->
+          flunk("the caller died: #{inspect(reason)}")
+      after
+        30_000 -> flunk("the caller did not return")
+      end
+    end
+
+    defp trace?(message) do
+      case message do
+        {:EXIT, _, _} -> true
+        {:DOWN, _, _, _, _} -> true
+        {ref, _} when is_reference(ref) -> true
+        _ -> false
+      end
+    end
+
+    test "run_leaves_no_message" do
+      origin = Peer.start(Fixture.whole(Fixture.read("text.sse")))
+      caller = in_caller(Fixture.acking_sink(), Fixture.settings(), origin, true)
+      assert {{:complete, _}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages, limit: 5)
+    end
+
+    test "ended_sink_is_sink_failed" do
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      sink = fn _frame -> Process.exit(self(), :kill) end
+
+      for trap <- [false, true] do
+        origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+        caller = in_caller(sink, settings, origin, trap)
+        # await_caller/1 fails if the caller died.
+        assert {{:incomplete, :sink_failed}, elapsed, messages} = await_caller(caller)
+        assert elapsed < 10_000, "trap #{trap}: #{elapsed} ms"
+        refute Enum.any?(messages, &trace?/1), "trap #{trap}: #{inspect(messages)}"
+        assert_receive {:peer_close, ^origin, {:error, :closed}}, 30_000
+      end
+    end
+
+    test "caller_death_closes_request" do
+      test = self()
+
+      sink = fn frame ->
+        send(test, {:held, frame.seq})
+        Process.sleep(:infinity)
+      end
+
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      {caller, _ref} = in_caller(sink, settings, origin, false)
+      assert_receive {:held, 0}, 30_000
+      refute_received {:peer_close, _, _}
+      Process.exit(caller, :kill)
+      assert_receive {:peer_close, ^origin, {:error, :closed}}, 30_000
+    end
+  end
+
   describe "protocol" do
     # Hand-built event sequences, applied one raw block at a time.
     defp feed(events, limit \\ 1_000) do
