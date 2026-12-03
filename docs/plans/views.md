@@ -595,14 +595,15 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-537](https://github.com/balungpisah/elzoo/issues/1283) | V2 / later | ELZ-488, ELZ-491, ELZ-527 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
-| [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-556](https://github.com/balungpisah/elzoo/issues/1366) | V2 / later | ELZ-542 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-556, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-548](https://github.com/balungpisah/elzoo/issues/1332) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-549](https://github.com/balungpisah/elzoo/issues/1333) | V2 / later | ELZ-536 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-550](https://github.com/balungpisah/elzoo/issues/1334) | V2 / later | ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | withdrawn 2026-12-03: superseded for integration/ai-batch by published ELZ-513 (owner decision: #1340 is fixed through runtime/bounded-call, ELZ-507); issue #1348 closed as not planned; pull request #1357 closed unmerged, branch kept; no remaining output; not to be claimed | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-555](https://github.com/balungpisah/elzoo/issues/1363) | V2 / later | none | published 2026-12-03 | repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge |
 
 ## Catalogue accounting
@@ -7190,7 +7191,7 @@ Publication copy: [tasks/ELZ-538-payload-schema-cast-keywords.md](../../tasks/EL
 
 ### ELZ-539
 
-ELZ-539 — core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree
+ELZ-539 — core/payload-schema: the untrusted checker refuses the four placements where its canonical copy and JSV 0.28.1 disagree, a draft-07 `prefixItems` that JSV reads as 2020-12, and a pointer into annotation data
 
 Publication copy: [tasks/ELZ-539-payload-schema-jsv-agreement.md](../../tasks/ELZ-539-payload-schema-jsv-agreement.md).
 
@@ -7354,8 +7355,6 @@ Publication copy: [tasks/ELZ-553-ai-batch-guard-bounded-waits.md](../../tasks/EL
 
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
-**Secondary contribution:** integration/ai-batch — The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept.
-
 ### ELZ-554
 
 ELZ-554 — flow: a text-only pull request (task texts and their plan files) merges on its own green check and review, without waiting for a green `main`
@@ -7375,3 +7374,13 @@ Publication copy: [tasks/ELZ-555-spike-compiles-lookup-migration.md](../../tasks
 **Product aims:** P09.
 
 **Acceptance:** The Ash spike's comparison support also compiles integration/sql's LookupMigration, so the spike stage runs with no warning; the spike's own checks, the full hosted check and the independent review (red main 2eea5a39, run 47145694931, issue #98).
+
+### ELZ-556
+
+ELZ-556 — CI: `assembly/run-engine` gets an aggregate shard of its own and `shard_size` goes to 35, so every shard stays under its budget on a slow runner
+
+Publication copy: [tasks/ELZ-556-ci-aggregate-shard5-constant.md](../../tasks/ELZ-556-ci-aggregate-shard5-constant.md).
+
+**Product aims:** P09.
+
+**Acceptance:** assembly/run-engine gets an aggregate shard of its own and shard_size goes to 35, so no shard prints the budget warning on a slow runner; partition and guard tests; full hosted check; independent review (closes #1358).
