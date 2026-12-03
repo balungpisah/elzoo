@@ -11,8 +11,11 @@
 ]
 |> Enum.find(&File.exists?/1)
 |> case do
-  nil -> raise "integration/sql test support not found: assembly/durable-job depends on integration/sql"
-  path -> Code.require_file(path)
+  nil ->
+    raise "integration/sql test support not found: assembly/durable-job depends on integration/sql"
+
+  path ->
+    Code.require_file(path)
 end
 
 defmodule Elzoo.DurableJob.TestRepo do
