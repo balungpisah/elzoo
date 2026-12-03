@@ -1028,6 +1028,17 @@ defmodule Elzoo.BoundedCallTest do
     for {:"$gen_call", {pid, _}, {:start_task, _, _, _}} <- messages, do: pid
   end
 
+  defp trace_events(pid) do
+    receive do
+      {:trace, ^pid, :receive, {:DOWN, _, :process, _, _}} -> [:work_down | trace_events(pid)]
+      {:trace, ^pid, :exit, _} -> [:guard_exit | trace_events(pid)]
+      {:trace, ^pid, _, _} -> trace_events(pid)
+      {:trace, ^pid, _, _, _} -> trace_events(pid)
+    after
+      0 -> []
+    end
+  end
+
   describe "at_bound/3: the caller's step when its bound passes" do
     # Runs at_bound/3 in a fresh caller whose mailbox `load` fills first,
     # against a stand-in guard the caller monitors. On the stop the stand-in
@@ -1112,28 +1123,33 @@ defmodule Elzoo.BoundedCallTest do
     end
 
     test "past the second bound the work is killed before the guard" do
-      test = self()
       work = spawn(fn -> receive do: (:never -> :ok) end)
 
-      {_, result, _, _, _} =
+      {_, {result, events}, _, _, _} =
         in_caller(fn ->
           tag = make_ref()
 
-          # A guard that ignores the stop and reports whether it saw the work
-          # end while it was still alive.
+          # A guard that ignores the stop and watches the work.
           {guard, monitor} =
             spawn_monitor(fn ->
-              ref = Process.monitor(work)
-              receive do: ({:DOWN, ^ref, :process, _, _} -> send(test, :guard_saw_the_work_end))
+              Process.monitor(work)
               receive do: (:never -> :ok)
             end)
 
-          BoundedCall.at_bound(guard, monitor, tag, {work, :plain})
+          wait_until(fn -> Process.info(work, :monitored_by) != {:monitored_by, []} end)
+          # The guard's received signals and its exit, in the order it took them.
+          1 = :erlang.trace(guard, true, [:receive, :procs, {:tracer, self()}])
+          result = BoundedCall.at_bound(guard, monitor, tag, {work, :plain})
+          ref = :erlang.trace_delivered(guard)
+          receive do: ({:trace_delivered, ^guard, ^ref} -> :ok)
+          {result, trace_events(guard)}
         end)
 
       assert result == {:error, :timeout}
-      assert_receive :guard_saw_the_work_end, @bound
       refute Process.alive?(work)
+      # The work's :DOWN reached the guard before the guard's own end.
+      assert [:work_down, :guard_exit] =
+               Enum.filter(events, &(&1 in [:work_down, :guard_exit]))
     end
 
     test "every message of the attempt, of any shape, is flushed" do
