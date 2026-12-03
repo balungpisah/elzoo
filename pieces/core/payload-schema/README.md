@@ -93,6 +93,12 @@ reachable through them. `checked` is opaque and caller-owned, as for
   validator, so it is not guessed. A `$schema` key anywhere below the root is
   refused too, including a property or definition named `$schema`: JSV would
   switch the dialect of that subschema;
+- in draft-07, a subschema with both `prefixItems` and `items` (map or list
+  form). Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
+  vocabulary fall back to the 2020-12 one, whose `prefixItems` replaces the
+  draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
+  `finalize_items/1`), so `["wrong"]` passes `items` of type integer.
+  `prefixItems` alone is ignored, as draft-07 reads it, and is accepted;
 - anywhere in the document (literal data and property or definition names
   included), an `$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef` or
   `$recursiveAnchor` key; an `x-jsv-cast` or `jsv-cast` key (JSV's Elixir cast
@@ -107,16 +113,24 @@ reachable through them. `checked` is opaque and caller-owned, as for
   (a percent-encoded `~` or `/`, such as `#/$defs/a%7E1b`) is ambiguous and
   refused; `#/$defs/x%20y` and `#/$defs/a~1b` read the same both ways and are
   fine. `#/` alone (the member named "", which JSV reads as the root) and a
-  `~` not followed by `0` or `1` are refused. A member named `$id` or `$ref` of
-  a name map (`properties`, `patternProperties`, `$defs`, `definitions`,
-  `dependentSchemas`, draft-07 `dependencies`) is refused whatever its value:
-  its value must be a schema, and JSV refuses a string there, while reading it
-  as an identity would drop the member from the copy;
+  `~` not followed by `0` or `1` are refused;
+- a member named `$id` or `$ref` of a name map (`properties`,
+  `patternProperties`, `$defs`, `definitions`, `dependentSchemas`,
+  `dependencies` in either dialect, and `dependentRequired`), whatever its
+  value. This is a reserved-name policy that closes a demonstrated
+  disagreement. A string `$id` member was read as the map's identity and
+  dropped from the copy. JSV refuses that original under `properties`,
+  `patternProperties` and `dependentSchemas`; under `dependentRequired` it
+  builds it and raises when it validates an object with a `$id` property;
+  under `$defs` or `definitions` it can accept an unused string member. A
+  string `$ref` member was rewritten as a reference in the copy, or refused by
+  JSV's own build. A schema-valued member of either name was already refused
+  (as a `$id` that is not a string, or a `$ref` that is not a pointer);
 - a `$ref`, `$id` or `$schema` key anywhere inside the value of a `const` or
   `enum` keyword. Only the keyword counts: a property, pattern property or
   definition merely named `const` or `enum` (a key of `properties`,
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
-  draft-07 `dependencies`) is a schema like any other, and its `$ref` is
+  `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
 - a `$id` anywhere inside the value of the `examples` keyword (only the
   keyword counts, as for `const` and `enum`: a property named `examples` is a
@@ -251,7 +265,8 @@ of the schema and value into the worker.
 
 **Refusal classes.** Each refusal belongs to one rule above, and the tests
 name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
-data, or too deep), `:size`, `:dialect`, `:refs` (reserved, anchor or
+data, or too deep), `:size`, `:dialect` (also a draft-07 `prefixItems` beside
+`items`), `:refs` (reserved, anchor or
 dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested
 `$schema`; keys inside `const` or `enum` data; a `$id` inside `examples`
 data; a `$id` value that is not a string without `#`; a `$ref` that is not a
@@ -386,11 +401,18 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
 - ELZ-539 (#1286, #1287, #1288): Untrusted.build/1,2 newly refuses
   ({:error, :invalid_schema}) a $ref that resolves to the root member named
   "", a draft-07 additionalItems that has a $id beside a list-valued items, a
-  $id inside examples data, and a member named $id or $ref of a name map
+  $id inside examples data, a member named $id or $ref of a name map
   (properties, patternProperties, $defs, definitions, dependentSchemas,
-  draft-07 dependencies) whatever its value. Before, the first two were
-  accepted and validated differently from JSV 0.28.1, the third was accepted
-  although JSV refuses it, and the fourth, with a string value, was read as an
-  identity and dropped from the copy although JSV refuses it. How to move:
-  drop the $id from those places, rename a root key "", and rename a
-  property or definition named $id or $ref.
+  dependencies, dependentRequired) whatever its value, and a draft-07
+  subschema with prefixItems beside items. Before, the first two were
+  accepted and validated differently from JSV 0.28.1, and the third was
+  accepted although JSV refuses it. The fourth is a reserved-name policy: a
+  string $id member was read as the map's identity and dropped from the copy,
+  where JSV refuses the original (properties, patternProperties,
+  dependentSchemas) or raises on it at validation (dependentRequired); a
+  string $ref member was rewritten or refused by JSV's own build; a
+  schema-valued member of either name was already refused. The fifth was
+  accepted with JSV's fallback to the 2020-12 prefixItems, which drops the
+  draft-07 array check. How to move: drop the $id from those places, rename a
+  root key "", rename a property or definition named $id or $ref, and under
+  draft-07 drop prefixItems (draft-07 ignores it) or declare 2020-12.

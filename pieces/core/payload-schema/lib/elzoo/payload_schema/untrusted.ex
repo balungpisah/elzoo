@@ -41,9 +41,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @in_place_lists ~w(allOf anyOf oneOf)
   @in_place_single ~w(not if then else)
   @in_place_maps ~w(dependentSchemas dependencies)
-  # Keywords whose value maps names to subschemas: its keys are names, not
-  # keywords, so a property named `const` or `enum` is a schema like any other.
-  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
+  # Keywords whose value maps names to subschemas (or, for
+  # `dependentRequired`, to lists of names): its keys are names, not keywords,
+  # so a property named `const` or `enum` is a schema like any other.
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies dependentRequired)
 
   @doc """
   The budgets of one build or check: `%{max_bytes:, max_depth:, heap_words:,
@@ -257,6 +258,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
          {:json, {:ok, encoded}} <- {:json, Jason.encode(schema)},
          {:size, true} <- {:size, byte_size(encoded) <= @max_bytes},
          {:dialect, {:ok, schema}} <- {:dialect, dialect(schema)},
+         {:dialect, :ok} <- {:dialect, draft07_keywords(schema)},
          {:refs, {:ok, refs}} <-
            {:refs, refs(schema, [], {[], false, [], false}, {draft07?(schema), false}, [])},
          {:ids, :ok} <- {:ids, unique_ids(schema)},
@@ -297,8 +299,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @doc false
   # The refusal class of `build/1` for tests: `:accepted`, `:budget` or one of
   # `:shape`, `:json`, `:size`, `:dialect`, `:refs`, `:ids`, `:targets`,
-  # `:cycle` (the README's refusal rules), or `:jsv_copy` / `:exception`,
-  # which no schema should reach.
+  # `:cycle` (the README's refusal rules), `:jsv_copy` (a schema that passes
+  # every rule and that `JSV.build/2` still refuses: an intended library-side
+  # refusal, for example a 2020-12 list-valued `items`) or `:exception` (an
+  # unexpected raise inside the scan or JSV). All of them but `:accepted` and
+  # `:budget` are refusals (`:invalid_schema`), not overruns.
   def explain(schema, opts \\ []) do
     case run(fn -> compile(schema) end, opts) do
       {:ok, {:ok, _}} -> :accepted
@@ -352,6 +357,30 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   defp draft07?(schema), do: Map.get(schema, "$schema", "") =~ "draft-07"
 
+  # Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
+  # vocabulary fall back to the 2020-12 one: `prefixItems` beside `items`
+  # replaces the draft-07 array check (`JSV.Vocabulary.V202012.Applicator`
+  # `finalize_items/1`), which then validates no element. So a draft-07
+  # subschema with both is refused; `prefixItems` alone is ignored, as
+  # draft-07 reads it. Literal data (`const`, `enum`, `default`, `examples`)
+  # is not a schema and is not walked.
+  defp draft07_keywords(schema) do
+    if draft07?(schema) and prefix_beside_items?(schema, false), do: :error, else: :ok
+  end
+
+  defp prefix_beside_items?(%{} = map, names) do
+    (not names and is_map_key(map, "prefixItems") and is_map_key(map, "items")) or
+      Enum.any?(map, fn
+        {key, _} when key in ["const", "enum", "default", "examples"] and not names -> false
+        {key, value} -> prefix_beside_items?(value, not names and key in @name_maps)
+      end)
+  end
+
+  defp prefix_beside_items?(list, _names) when is_list(list),
+    do: Enum.any?(list, &prefix_beside_items?(&1, false))
+
+  defp prefix_beside_items?(_, _), do: false
+
   # Every `$ref` in the document (conservatively, also inside literal data),
   # as `{holder path, resource base path, parsed local JSON Pointer}`. A map
   # with a `$id` starts a new resource: `#...` references below it resolve
@@ -366,9 +395,11 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp refs(%{} = map, path, {base, base_id, _, _} = bases, {draft07, names}, acc) do
     inner =
       case Map.fetch(map, "$id") do
-        # In a name map (`properties`, `$defs`, ...) `$id` and `$ref` are names
-        # whose values must be schemas; a property named either is refused, as
-        # the README says, rather than read as an identity or a reference.
+        # In a name map (`properties`, `$defs`, `dependentRequired`, ...) `$id`
+        # and `$ref` are names. A member named either is refused (a reserved-name
+        # policy), rather than read as an identity or a reference: a string
+        # `$id` there was read as the map's identity and dropped from the copy,
+        # which disagrees with JSV wherever JSV uses the member.
         _ when names and (is_map_key(map, "$id") or is_map_key(map, "$ref")) ->
           :error
 

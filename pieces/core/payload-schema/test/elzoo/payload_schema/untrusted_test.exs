@@ -1152,7 +1152,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   end
 
   # The scanner's name-map keywords: the keys of their values are names.
-  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies dependentRequired)
 
   # The ELZ-539 placements a final generated schema really contains, found
   # with the predicates of the rules (draft-07 from the root `$schema`, the
@@ -1190,6 +1190,16 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         |> put_if(Map.has_key?(map, "examples") and contains_id?(map["examples"]), :examples_id)
         |> put_if(String.starts_with?(ref, "#/examples/"), :examples_ref)
         |> put_if(String.starts_with?(ref, "#//"), :empty_member_ref)
+        |> put_if(
+          draft07 and is_map_key(map, "prefixItems") and is_map_key(map, "items"),
+          :d7_prefix_beside_items
+        )
+        |> put_if(
+          Enum.any?(@name_maps, fn k ->
+            is_map(map[k]) and (is_map_key(map[k], "$id") or is_map_key(map[k], "$ref"))
+          end),
+          :name_map_member
+        )
       end
 
     Enum.reduce(map, found, fn
@@ -1218,7 +1228,9 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     :examples_id,
     :examples_ref,
     :empty_member_id,
-    :empty_member_ref
+    :empty_member_ref,
+    :d7_prefix_beside_items,
+    :name_map_member
   ]
 
   defp maybe_id(%{} = schema),
@@ -1306,6 +1318,28 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         |> Map.update("allOf", [ref], &[ref | &1])
       else
         root
+      end
+
+    # A member named $id or $ref of a name map, and (under draft-07) a
+    # prefixItems beside items, sometimes. Chosen from a hash of the schema,
+    # not from the random stream, so the other generated schemas stay as they
+    # were.
+    h = :erlang.phash2(root)
+    at = fn list, salt -> Enum.at(list, rem(:erlang.phash2({h, salt}), length(list))) end
+
+    root =
+      case rem(h, 30) do
+        0 ->
+          map = at.(["properties", "dependentRequired", "$defs", "patternProperties"], 1)
+          member = at.([{"$id", at.(@ids, 2)}, {"$ref", "#"}], 3)
+          Map.update(root, map, Map.new([member]), &Map.new([member | Map.to_list(&1)]))
+
+        1 ->
+          items = at.([%{"type" => "integer"}, [%{"type" => "integer"}]], 4)
+          Map.merge(root, %{"items" => items, "prefixItems" => [true]})
+
+        _ ->
+          root
       end
 
     # Duplicate an existing subschema (equal copy) under another property, sometimes.
@@ -1990,7 +2024,9 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
           {nil, "$defs"},
           {nil, "definitions"},
           {nil, "dependentSchemas"},
-          {d7, "dependencies"}
+          {nil, "dependencies"},
+          {d7, "dependencies"},
+          {nil, "dependentRequired"}
         ] do
       schema = %{"type" => "object", keyword => %{name => value, "a" => %{"type" => "integer"}}}
       schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
@@ -2028,5 +2064,94 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       assert Untrusted.explain(schema) == :jsv_copy
       assert {:error, _} = JSV.build(schema, @jsv_opts)
     end
+  end
+
+  test "draft-07 prefixItems beside items is refused; prefixItems alone is ignored" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    # JSV 0.28.1 lets draft-07 fall back to the 2020-12 prefixItems, which
+    # replaces the draft-07 array check: ["wrong"] passes against items
+    # of type integer.
+    for items <- [%{"type" => "integer"}, [%{"type" => "integer"}]],
+        schema <- [
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => items,
+            "prefixItems" => [%{"type" => "integer"}]
+          },
+          %{
+            "$schema" => d7,
+            "properties" => %{
+              "a" => %{"type" => "array", "items" => items, "prefixItems" => [true]}
+            }
+          }
+        ] do
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :dialect, inspect(schema)
+    end
+
+    # The library's own reading, which the refusal keeps out.
+    {:ok, root} =
+      JSV.build(
+        %{
+          "$schema" => d7,
+          "type" => "array",
+          "items" => %{"type" => "integer"},
+          "prefixItems" => [true]
+        },
+        @jsv_opts
+      )
+
+    assert jsv_valid?(root, ["wrong"])
+
+    # Accepted: draft-07 items alone, prefixItems alone (ignored, as draft-07
+    # reads it), and 2020-12 prefixItems beside items.
+    agrees(%{"$schema" => d7, "type" => "array", "items" => %{"type" => "integer"}}, [
+      ["wrong"],
+      [1]
+    ])
+
+    agrees(%{"$schema" => d7, "type" => "array", "prefixItems" => [%{"type" => "integer"}]}, [
+      ["wrong"],
+      [1]
+    ])
+
+    agrees(
+      %{
+        "type" => "array",
+        "prefixItems" => [%{"type" => "integer"}],
+        "items" => %{"type" => "string"}
+      },
+      [["wrong"], [1], [1, "s"], [1, 2]]
+    )
+  end
+
+  test "dependentRequired: a string $id member was dropped from the copy while JSV raises on it" do
+    schema = %{"dependentRequired" => %{"$id" => "https://example.invalid/inner"}}
+    # JSV builds the original, and its validation raises on an object with
+    # the property `$id`; the checker refuses the schema instead.
+    assert {:ok, root} = JSV.build(schema, @jsv_opts)
+    assert_raise ArgumentError, fn -> JSV.validate(%{"$id" => "marker"}, root, cast: false) end
+    assert build(schema) == {:error, :invalid_schema}
+    assert Untrusted.explain(schema) == :refs
+  end
+
+  test "the read-back covers $refs under properties named const and enum" do
+    schema = %{
+      "$defs" => %{"n" => %{"type" => "integer"}},
+      "type" => "object",
+      "properties" => %{
+        "const" => %{"$ref" => "#/$defs/n"},
+        "enum" => %{"allOf" => [%{"$ref" => "#/$defs/n"}]}
+      }
+    }
+
+    assert {:ok, checked} = build(schema)
+    assert {:ok, _copy, targets} = Untrusted.scan(schema)
+
+    assert Enum.sort(Map.keys(targets)) ==
+             Enum.sort([["const", "properties"], [0, "allOf", "enum", "properties"]])
+
+    assert_refs_read_back(checked, 0, schema)
   end
 end
