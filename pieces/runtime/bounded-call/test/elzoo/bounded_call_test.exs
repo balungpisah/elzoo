@@ -65,6 +65,25 @@ defmodule Elzoo.BoundedCallTest do
     guard
   end
 
+  # Spawns a stand-in that claims the Task.Supervisor $initial_call and returns
+  # its pid only once the claim is in place, so a run never reads it early.
+  defp claiming(fun) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, {:claimed, self()})
+        fun.()
+      end)
+
+    receive do
+      {:claimed, ^pid} -> pid
+    after
+      @bound -> flunk("the stand-in did not claim")
+    end
+  end
+
   # A fun that reports its own pid and its guard's pid, then waits for :go.
   defp held(test, value \\ :done) do
     fn ->
@@ -384,9 +403,7 @@ defmodule Elzoo.BoundedCallTest do
   # child is blocked, and is killed before it replies: the start's outcome is
   # unknown to the caller of start_child.
   defp start_then_die(test) do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
+    claiming(fn ->
       receive do
         {:"$gen_call", _from, {:start_task, args, _restart, _shutdown}} ->
           {:ok, child} = apply(Task.Supervised, :start_link, args)
@@ -442,9 +459,7 @@ defmodule Elzoo.BoundedCallTest do
   # blocked, and then answers :ignore (`how: :answer`, staying alive) or exits
   # :normal with no answer (`how: :exit`).
   defp proxy(test, real, how) do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
+    claiming(fn ->
       receive do
         {:"$gen_call", from, {:start_task, _, _, _} = start} ->
           {:ok, child} = GenServer.call(real, start)
@@ -600,8 +615,7 @@ defmodule Elzoo.BoundedCallTest do
 
   # A process that claims the Task.Supervisor $initial_call and exits on a call.
   defp claims_and_exits do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+    claiming(fn ->
       receive do: (_ -> exit(:normal))
     end)
   end
@@ -715,9 +729,7 @@ defmodule Elzoo.BoundedCallTest do
   # kills it before its first act, and only then replies {:ok, child}; any later
   # call (terminate_child/2) is answered {:error, :not_found}.
   defp start_kill_reply(test) do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
+    claiming(fn ->
       receive do
         {:"$gen_call", from, {:start_task, args, _restart, _shutdown}} ->
           Process.flag(:trap_exit, true)
@@ -814,9 +826,7 @@ defmodule Elzoo.BoundedCallTest do
   # A stand-in Task.Supervisor that answers the start call with `answer` and
   # any later call with {:error, :not_found}.
   defp answering(test, answer) do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
+    claiming(fn ->
       receive do
         {:"$gen_call", from, {:start_task, _args, _restart, _shutdown}} ->
           send(test, {:start_call, self()})
@@ -984,17 +994,28 @@ defmodule Elzoo.BoundedCallTest do
     for {:"$gen_call", {pid, _}, {:start_task, _, _, _}} <- messages, do: pid
   end
 
-  describe "at_bound/3: the caller's step when its bound passes before a reported start" do
-    # Runs at_bound/3 in a fresh caller whose mailbox `load` fills first, against a
-    # stand-in guard that the caller monitors; returns the result, whether the
-    # guard is alive afterwards, and the messages left.
-    defp at_bound_with(load) do
+  describe "at_bound/3: the caller's step when its bound passes" do
+    # Runs at_bound/3 in a fresh caller whose mailbox `load` fills first,
+    # against a stand-in guard the caller monitors. On the stop the stand-in
+    # does `on_stop.(tag)` and then exits :normal; `:ignore` makes it ignore the
+    # stop. Returns the result, whether the guard is alive afterwards, and the
+    # messages left.
+    defp at_bound_with(load, on_stop, work \\ nil) do
       {_, result, _, _, _} =
         in_caller(fn ->
-          {guard, monitor} = spawn_monitor(fn -> receive do: (:never -> :ok) end)
+          caller = self()
           tag = make_ref()
+
+          {guard, monitor} =
+            spawn_monitor(fn ->
+              receive do
+                {^tag, :stop} when on_stop == :ignore -> receive do: (:never -> :ok)
+                {^tag, :stop} -> on_stop.(caller, tag)
+              end
+            end)
+
           load.(tag)
-          result = BoundedCall.at_bound(guard, monitor, tag)
+          result = BoundedCall.at_bound(guard, monitor, tag, work)
           {:messages, messages} = Process.info(self(), :messages)
           {result, Process.alive?(guard), messages}
         end)
@@ -1002,9 +1023,19 @@ defmodule Elzoo.BoundedCallTest do
       result
     end
 
+    defp silent(_caller, _tag), do: :ok
+
     test "a report already in the mailbox is the result" do
       for report <- [{:ok, :value}, {:error, :crashed}, {:error, :not_started}] do
-        assert {^report, false, []} = at_bound_with(&send(self(), {&1, :result, report}))
+        assert {^report, false, []} =
+                 at_bound_with(&send(self(), {&1, :result, report}), &silent/2)
+      end
+    end
+
+    test "the guard's answer to the stop is the result" do
+      for answer <- [{:ok, :answered}, {:error, :timeout}] do
+        assert {^answer, false, []} =
+                 at_bound_with(fn _ -> :ok end, &send(&1, {&2, :result, answer}))
       end
     end
 
@@ -1012,178 +1043,134 @@ defmodule Elzoo.BoundedCallTest do
       work = spawn(fn -> receive do: (:never -> :ok) end)
 
       assert {{:ok, :value}, false, []} =
-               at_bound_with(fn tag ->
-                 send(self(), {tag, :started, work, :plain})
-                 send(self(), {tag, :result, {:ok, :value}})
-               end)
+               at_bound_with(
+                 fn tag ->
+                   send(self(), {tag, :started, work, :plain})
+                   send(self(), {tag, :result, {:ok, :value}})
+                 end,
+                 &silent/2
+               )
 
       assert Process.alive?(work)
       Process.exit(work, :kill)
     end
 
-    test "a reported start without a report: timeout, and the work is killed" do
+    test "a guard that dies without a report: crashed, and the reported work is ended" do
       work = spawn(fn -> receive do: (:never -> :ok) end)
       ref = Process.monitor(work)
 
-      assert {{:error, :timeout}, false, []} =
-               at_bound_with(&send(self(), {&1, :started, work, :plain}))
+      assert {{:error, :crashed}, false, []} =
+               at_bound_with(&send(self(), {&1, :started, work, :plain}), &silent/2)
 
       assert_receive {:DOWN, ^ref, :process, ^work, :killed}, @bound
     end
 
-    test "an empty mailbox: timeout and the guard killed" do
-      assert {{:error, :timeout}, false, []} = at_bound_with(fn _tag -> :ok end)
+    test "a guard that ignores the stop is killed after the second bound" do
+      work = spawn(fn -> receive do: (:never -> :ok) end)
+      ref = Process.monitor(work)
+      started = System.monotonic_time(:millisecond)
+
+      assert {{:error, :timeout}, false, []} =
+               at_bound_with(fn _ -> :ok end, :ignore, {work, :plain})
+
+      assert System.monotonic_time(:millisecond) - started < 10_000
+      assert_receive {:DOWN, ^ref, :process, ^work, :killed}, @bound
     end
 
     test "a report for another tag is left alone" do
       other = make_ref()
 
       assert {{:error, :timeout}, false, [{^other, :result, {:ok, :other}}]} =
-               at_bound_with(fn _tag -> send(self(), {other, :result, {:ok, :other}}) end)
+               at_bound_with(
+                 fn _tag -> send(self(), {other, :result, {:ok, :other}}) end,
+                 &send(&1, {&2, :result, {:error, :timeout}})
+               )
     end
   end
 
-  ## Third review of #1314 (findings by reading at e6d7eb42), as probes
-
-  test "trapping_work_ends_on_guard_death", %{sup: sup} do
+  test "a timeout returns only after the work has ended", %{sup: sup} do
     test = self()
+
+    tracer =
+      spawn(fn ->
+        loop = fn loop, pids ->
+          receive do
+            {:trace, _, :spawn, pid, _} ->
+              loop.(loop, [pid | pids])
+
+            {:trace, _, _, _, _} ->
+              loop.(loop, pids)
+
+            {:trace, _, _, _} ->
+              loop.(loop, pids)
+
+            {:get, from} ->
+              send(from, {:spawned, pids})
+              loop.(loop, pids)
+          end
+        end
+
+        loop.(loop, [])
+      end)
 
     for v <- variants() do
-      fun = fn ->
-        Process.flag(:trap_exit, true)
-        send(test, {:entered, self(), guard_of(self())})
-        receive do: (:never -> :ok)
-      end
+      caller =
+        spawn(fn ->
+          receive do: (:go -> :ok)
 
-      caller = start_caller(fn -> BoundedCall.run(fun, @bound, opts(v, sup)) end, false)
-      assert_receive {:entered, work, guard}, @bound
-      ref = Process.monitor(work)
-      Process.exit(guard, :kill)
-      assert {_, {:error, :crashed}, _, _, _} = await_caller(caller)
-      assert_receive {:DOWN, ^ref, :process, ^work, _}, 5_000
-      if v == :supervised, do: wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+          for _ <- 1..300 do
+            if BoundedCall.run(fn -> :value end, 0, opts(v, sup)) == {:error, :timeout} do
+              ref = :erlang.trace_delivered(:all)
+              receive do: ({:trace_delivered, :all, ^ref} -> :ok)
+              send(tracer, {:get, self()})
+
+              receive do: ({:spawned, pids} ->
+                             send(test, {:alive, Enum.filter(pids, &Process.alive?/1)}))
+            end
+          end
+
+          send(test, :done)
+        end)
+
+      1 = :erlang.trace(caller, true, [:procs, :set_on_spawn, {:tracer, tracer}])
+      send(caller, :go)
+      assert_receive :done, @bound
+      alive = collect_alive()
+      assert alive == [], "#{v}: #{inspect(alive, limit: 5)}"
+    end
+
+    Process.exit(tracer, :kill)
+  end
+
+  defp collect_alive do
+    receive do
+      {:alive, pids} -> pids ++ collect_alive()
+    after
+      0 -> []
     end
   end
 
-  # A stand-in that starts the child on `real` and holds its answer until the
-  # test sends :reply.
-  defp holding_start(test, real) do
-    spawn(fn ->
-      Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
-      receive do
-        {:"$gen_call", from, {:start_task, _, _, _} = start} ->
-          {:ok, child} = GenServer.call(real, start)
-          send(test, {:held_start, self(), child})
-          receive do: (:reply -> GenServer.reply(from, {:ok, child}))
-      end
-
-      forward(real)
-    end)
-  end
-
-  test "caller_death_during_a_pending_start" do
+  test "the waiting work ends on a silent guard's :DOWN" do
     test = self()
-    real = start_supervised!({Task.Supervisor, max_children: 1}, id: :pending)
-    sup = holding_start(test, real)
-    caller = spawn(fn -> BoundedCall.run(fn -> send(test, :ran) end, 200, supervisor: sup) end)
-    assert_receive {:held_start, ^sup, child}, @bound
-    wait_until(fn -> Process.info(child, :status) == {:status, :waiting} end)
-    {:links, links} = Process.info(child, :links)
-    [guard] = links -- [real]
-    guard_ref = Process.monitor(guard)
-    child_ref = Process.monitor(child)
-    Process.exit(caller, :kill)
-    # Through and beyond the caller's bound, with the start's answer still held.
-    assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 2_000
-    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 2_000
-    send(sup, :reply)
-    refute_receive :ran, 200
-    wait_until(fn -> Task.Supervisor.children(real) == [] end)
+    tag = make_ref()
+    guard = spawn(fn -> receive do: (:exit -> :ok) end)
+    work = spawn(fn -> BoundedCall.work(guard, tag, fn -> send(test, :ran) end, [test]) end)
+    ref = Process.monitor(work)
+    wait_until(fn -> Process.info(work, :status) == {:status, :waiting} end)
+    # The guard never sends the go and exits :normal, which the link ignores.
+    send(guard, :exit)
+    assert_receive {:DOWN, ^ref, :process, ^work, :normal}, 5_000
+    refute_received :ran
   end
 
-  defmodule BlockingVia do
-    @moduledoc false
-    # whereis_name/1 waits for the test's :resolve before it answers.
-    def whereis_name({test, sup}) do
-      send(test, {:lookup, self()})
-      receive do: (:resolve -> sup)
-    end
-  end
-
-  test "no_go_after_the_deadline" do
-    test = self()
-    sup = start_supervised!({Task.Supervisor, max_children: 10}, id: :deadline)
-    name = {:via, BlockingVia, {test, sup}}
-
-    caller =
-      spawn(fn ->
-        send(test, {:result, BoundedCall.run(fn -> send(test, :ran) end, 50, supervisor: name)})
+  test "callers when the caller's $callers is not a list" do
+    {caller, result, _, _, _} =
+      in_caller(fn ->
+        Process.put(:"$callers", nil)
+        BoundedCall.run(fn -> Process.get(:"$callers") end, 1_000)
       end)
 
-    assert_receive {:lookup, guard}, @bound
-    :erlang.suspend_process(caller)
-    started = System.monotonic_time(:millisecond)
-    wait_until(fn -> System.monotonic_time(:millisecond) - started > 200 end)
-    send(guard, :resolve)
-    # The guard runs on while the caller cannot enforce its bound.
-    ref = Process.monitor(guard)
-    assert_receive {:DOWN, ^ref, :process, ^guard, _}, @bound
-    :erlang.resume_process(caller)
-    assert_receive {:result, result}, @bound
-    refute_received :ran
-    assert result == {:error, :timeout}
-  end
-
-  test "helper_death_during_the_start" do
-    test = self()
-    real = start_supervised!({Task.Supervisor, max_children: 1}, id: :helper_death)
-
-    # A stand-in that starts the child on `real`, reports the start's caller
-    # (the helper) and holds the answer.
-    sup =
-      spawn(fn ->
-        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
-
-        receive do
-          {:"$gen_call", {helper, _}, {:start_task, _, _, _} = start} ->
-            {:ok, child} = GenServer.call(real, start)
-            send(test, {:helper, helper, child})
-            receive do: (:never -> :ok)
-        end
-      end)
-
-    caller =
-      start_caller(
-        fn -> BoundedCall.run(fn -> send(test, :ran) end, @bound, supervisor: sup) end,
-        true
-      )
-
-    assert_receive {:helper, helper, child}, @bound
-    wait_until(fn -> Process.info(child, :status) == {:status, :waiting} end)
-    Process.exit(helper, :kill)
-    assert {_, {:error, :not_started}, [], [], true} = await_caller(caller)
-    refute Process.alive?(child)
-    refute_received :ran
-    wait_until(fn -> Task.Supervisor.children(real) == [] end)
-    Process.exit(sup, :kill)
-  end
-
-  test "the caller's end of the work leaves no trace and releases once", %{sup: sup} do
-    test = self()
-
-    fun = fn ->
-      Process.flag(:trap_exit, true)
-      send(test, {:entered, self(), guard_of(self())})
-      receive do: (:never -> :ok)
-    end
-
-    caller = start_caller(fn -> BoundedCall.run(fun, @bound, supervisor: sup) end, true)
-    assert_receive {:entered, work, guard}, @bound
-    Process.exit(guard, :kill)
-    assert {_, {:error, :crashed}, [], [], true} = await_caller(caller)
-    refute Process.alive?(work)
-    assert Task.Supervisor.children(sup) == []
+    assert result == {:ok, [caller]}
   end
 
   test "example: both variants from a trapping caller, mailbox empty" do
