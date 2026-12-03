@@ -1758,4 +1758,16 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert calls() == 1
     flush_all()
   end
+
+  test "D40 a guard killed from outside while its call traps exits: the send kills the reported call before it returns adapter_error",
+       _ctx do
+    test = self()
+    c = held(test, [], true)
+    {_sender, call, guard} = run_outside(c, "d40")
+    Process.exit(guard, :kill)
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 1_000 + Adapter.kill_wait_ms()
+    refute Process.alive?(call)
+    assert calls() == 1
+    flush_all()
+  end
 end

@@ -162,9 +162,11 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      to it, a kill): the guard sees its `:DOWN` and reports a crash.
    - The guard ends without reporting: the send task sees its `:DOWN` and
      takes a crash; the call process, linked to the guard, ends through that
-     link unless it traps exits or has unlinked itself from the guard (a
-     direct kill of the guard does not stop such a call). A crash is the tag
-     `adapter_error`.
+     link unless it traps exits or has unlinked itself from the guard; such a
+     call (when the guard was killed from outside, for example) is killed by
+     the send task itself, which kills the call pid the guard reported and
+     waits for it at most `@kill_wait_ms` before it returns the crash. A crash
+     is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:DOWN`.
      (The check after the `:DOWN` is `Elzoo.AiEmbedding.Adapter.after_stop/1`,

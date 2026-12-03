@@ -154,7 +154,11 @@ defmodule Elzoo.AiEmbedding.Adapter do
         _ = await_down(guard, monitor, ref)
         result
 
+      # The guard ended without a report (killed from outside, for example):
+      # a call that traps exits or has unlinked itself would live on, so the
+      # reported call is killed too before the crash is returned.
       {:DOWN, ^monitor, :process, _, _} ->
+        kill_call(ref, System.monotonic_time(:millisecond) + @kill_wait_ms)
         :crashed
     after
       remaining(deadline) ->
@@ -208,20 +212,24 @@ defmodule Elzoo.AiEmbedding.Adapter do
         :ok
     after
       @stop_wait_ms ->
-        call =
-          receive do
-            {^ref, :call, pid} -> pid
-          after
-            0 -> nil
-          end
-
-        call_monitor = call && Process.monitor(call)
         Process.exit(guard, :kill)
-        if call, do: Process.exit(call, :kill)
         deadline = System.monotonic_time(:millisecond) + @kill_wait_ms
+        kill_call(ref, deadline)
         await_killed(monitor, deadline)
-        if call_monitor, do: await_killed(call_monitor, deadline)
         :expired
+    end
+  end
+
+  # Kills the call process that the guard reported, if any, and waits for it
+  # until `deadline`.
+  defp kill_call(ref, deadline) do
+    receive do
+      {^ref, :call, call} ->
+        call_monitor = Process.monitor(call)
+        Process.exit(call, :kill)
+        await_killed(call_monitor, deadline)
+    after
+      0 -> :ok
     end
   end
 
