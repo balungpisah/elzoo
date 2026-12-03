@@ -593,6 +593,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
 | [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7240,3 +7241,15 @@ Publication copy: [tasks/ELZ-544-amendment-in-task-pull-request.md](../../tasks/
 **Product aims:** P09.
 
 **Acceptance:** A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).
+
+### ELZ-545
+
+ELZ-545 — workflow/skill: the differential test declares a finite time limit in both modes
+
+Publication copy: [tasks/ELZ-545-skill-differential-test-limit.md](../../tasks/ELZ-545-skill-differential-test-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** workflow/skill — The differential test declares a finite time limit in both modes.

@@ -14375,7 +14375,7 @@
       ],
       "issue": 1163,
       "url": "https://github.com/balungpisah/elzoo/issues/1163",
-      "issue_body_sha256": "f7d92b584bfb75119495b8e0f3cc8d9562bab95eae17728006ace445c0fb7dda"
+      "issue_body_sha256": "9880d5df3ad32152289554cda0aadfbb1c8aa9bb7fb93b3760a7514d9d1c2c25"
     },
     {
       "id": "ELZ-485",
@@ -14429,7 +14429,7 @@
       ],
       "issue": 1165,
       "url": "https://github.com/balungpisah/elzoo/issues/1165",
-      "issue_body_sha256": "533c395173c29884e3c38550f0c2744d4559d36954df630bdd5397e2567a551a"
+      "issue_body_sha256": "2d6bc4f218fa0ad3d9d410b1ff0c0d0f756e04318cc13dc658997584ed116392"
     },
     {
       "id": "ELZ-487",
@@ -14568,7 +14568,7 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "0451abab95f3cef4d9fe67cec649f24376ba492512f9dd2157395aa8d2ae8479"
+      "issue_body_sha256": "5151e7de19ca554577eebfe657c099298a22fbf8ccd96bc18c3c3f9bf969c715"
     },
     {
       "id": "ELZ-492",
@@ -16098,6 +16098,33 @@
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
       "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
+    },
+    {
+      "id": "ELZ-545",
+      "title": "ELZ-545 \u2014 workflow/skill: the differential test declares a finite time limit in both modes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-545-skill-differential-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/skill",
+          "role": "The differential test declares a finite time limit in both modes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1317,
+      "url": "https://github.com/balungpisah/elzoo/issues/1317",
+      "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
     }
   ],
   "entries": [
