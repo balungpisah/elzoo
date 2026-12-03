@@ -17655,7 +17655,7 @@
       "baseline_status": "not in baseline (new row, RC-45)",
       "disposition": "ready-contract",
       "manifest": "pieces/runtime/durable-unit/piece.json",
-      "manifest_sha256": "99a5e47498ad2e4fe4264fd50053f11873b2739d4866cf3f6a7e5897d5bfd44c",
+      "manifest_sha256": "0c5825b49007c5904f9ad04ee21ceb8750bd59c42f3e935813c5247426f7b444",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

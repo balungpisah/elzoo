@@ -58,6 +58,10 @@ append and every model read) with that same limit; `step/3`, `snapshot/1` and
 the info form keep GenServer's 5,000 ms default for every call. Only the bound
 moves: an exit of a Writer call is still `{:indeterminate, :storage_unknown}`
 with the same stop, and an exit of the caller's call is still uncertain.
+The guard admits any non-negative integer, but the pinned OTP refuses a call
+limit above 4,294,967,295 ms at run time, after the request has been sent:
+the call then raises `ErlangError` with `:timeout_value` (a `step/4` so
+refused may still be applied, so treat it as uncertain).
 
 Validation errors are `:invalid_input`, `:input_too_large` and
 `:input_id_conflict`, with no append/transition for refused admission. Retained
@@ -153,7 +157,9 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
   which a step also uses for each of its own Writer calls. Breaking under the
   rule of AGENTS.md section 4, because a failure guarantee moves for a caller
   that passes a limit: a Writer call that takes between 5 s and that limit now
-  commits instead of ending `{:indeterminate, :storage_unknown}`. The other
+  returns its own result (an append still commits, conflicts, is rejected or
+  is uncertain as the Store answers; a model read returns the model) instead
+  of ending `{:indeterminate, :storage_unknown}`. The other
   way round, a limit under 5,000 ms now also bounds the Unit's Writer calls:
   a Writer call slower than that limit, which `step/3` would have let commit,
   ends `{:indeterminate, :storage_unknown}` and stops the Unit

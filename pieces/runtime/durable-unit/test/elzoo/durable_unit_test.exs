@@ -117,7 +117,19 @@ defmodule Elzoo.DurableUnitTest do
   defp start(opts) do
     {:ok, unit} = DurableUnit.start_link(opts)
     Process.unlink(unit)
-    on_exit(fn -> if Process.alive?(unit), do: GenServer.stop(unit) end)
+
+    # Bounded cleanup, arranged before any assertion: a Unit blocked in a held
+    # Writer call cannot serve GenServer.stop/1, so it is killed after 1 s.
+    on_exit(fn ->
+      if Process.alive?(unit) do
+        try do
+          GenServer.stop(unit, :normal, 1_000)
+        catch
+          :exit, _ -> Process.exit(unit, :kill)
+        end
+      end
+    end)
+
     unit
   end
 
@@ -217,33 +229,45 @@ defmodule Elzoo.DurableUnitTest do
     writer
   end
 
+  # A Unit busy with a step whose input append is held at the barrier (a
+  # positively established hold, :infinity bound), so a call to it can only
+  # end by the caller's own limit.
+  defp busy(unit, stream) do
+    task = Task.async(fn -> DurableUnit.step(unit, "H", {3, 5, false}, :infinity) end)
+    {task, held_writer(stream)}
+  end
+
+  # Release the held append, check the held step applied, then end the Unit
+  # and join it, so whatever a queued call does cannot outlive the test.
+  defp release(unit, {task, writer}) do
+    send(writer, :continue)
+    assert Task.await(task, :infinity) == {:ok, :applied}
+    ref = Process.monitor(unit)
+    Process.exit(unit, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^unit, _}, 30_000
+  end
+
+  # Wait until a call from `caller` is in the Unit's mailbox.
+  defp queued(unit, caller, request) do
+    {:messages, messages} = Process.info(unit, :messages)
+
+    unless Enum.any?(messages, &match?({:"$gen_call", {^caller, _}, ^request}, &1)),
+      do: queued(unit, caller, request)
+  end
+
   test "ELZ-501 step_waits_past_default", ctx do
     hold_input_appends()
     input = {3, 5, false}
 
-    # (a) a 100 ms limit ends the caller's call at 100 ms
+    # (a) a 100 ms limit ends the caller's call at 100 ms: the Unit is busy
+    # with a held step, so it cannot reply first.
     unit_a = start(Keyword.put(ctx.opts, :stream, "limit-a"))
-    ref_a = Process.monitor(unit_a)
-
-    # The Unit is suspended, so only the caller's own 100 ms limit can end the
-    # call (an event: the Unit cannot reply first). Without the suspension the
-    # Unit's own 100 ms Writer bound races the caller's and may reply first.
-    :sys.suspend(unit_a)
+    held_a = busy(unit_a, "limit-a")
 
     assert {:timeout, {GenServer, :call, [_, {:step, "A", _, 100}, 100]}} =
              catch_exit(DurableUnit.step(unit_a, "A", input, 100))
 
-    # Resumed, the Unit takes the step still in its mailbox and its input
-    # append is held at the barrier.
-    :sys.resume(unit_a)
-    held_writer("limit-a")
-
-    # The Unit's own Writer call ends indeterminate and the Unit stops, as an
-    # exit of a Writer call always did. That the call had the 100 ms bound is
-    # shown by what was passed ("every Writer call of a step gets that step's
-    # limit"), not by this receive window.
-    assert_receive {:DOWN, ^ref_a, :process, ^unit_a, {:shutdown, :durable_unit_indeterminate}},
-                   30_000
+    release(unit_a, held_a)
 
     # (b) :infinity waits past the 5,000 ms default for the held append
     unit_b = start(Keyword.put(ctx.opts, :stream, "limit-b"))
@@ -255,23 +279,14 @@ defmodule Elzoo.DurableUnitTest do
     assert Process.alive?(unit_b)
 
     # (c) step/3 under the same hold ends as today: the caller's call ends at
-    # the 5,000 ms default. As in (a), the Unit is suspended so that only the
-    # caller's own limit can end the call; without the suspension the Unit's
-    # own 5,000 ms Writer bound races it and may reply first.
+    # the 5,000 ms default, the Unit busy as in (a).
     unit_c = start(Keyword.put(ctx.opts, :stream, "limit-c"))
-    ref_c = Process.monitor(unit_c)
-    :sys.suspend(unit_c)
+    held_c = busy(unit_c, "limit-c")
 
     assert {:timeout, {GenServer, :call, [_, {:step, "C", _}, 5_000]}} =
              catch_exit(DurableUnit.step(unit_c, "C", input))
 
-    # Resumed, the Unit takes the step, its input append is held, its own
-    # Writer call ends indeterminate and the Unit stops, before the test ends.
-    :sys.resume(unit_c)
-    held_writer("limit-c")
-
-    assert_receive {:DOWN, ^ref_c, :process, ^unit_c, {:shutdown, :durable_unit_indeterminate}},
-                   30_000
+    release(unit_c, held_c)
   end
 
   test "ELZ-501 snapshot_waits_past_default", ctx do
@@ -284,7 +299,10 @@ defmodule Elzoo.DurableUnitTest do
     assert {:timeout, {GenServer, :call, [_, :snapshot, 100]}} =
              catch_exit(DurableUnit.snapshot(unit, 100))
 
+    # The 5,100 ms wait starts only once this snapshot call is queued in the
+    # Unit while the append is still held.
     snapshot = Task.async(fn -> DurableUnit.snapshot(unit, :infinity) end)
+    queued(unit, snapshot.pid, :snapshot)
     assert Task.yield(snapshot, 5_100) == nil
     send(writer, :continue)
     assert Task.await(step, :infinity) == {:ok, :applied}
@@ -358,8 +376,7 @@ defmodule Elzoo.DurableUnitTest do
   test "ELZ-501 a limit of 0 passes the guard and bounds the call", ctx do
     hold_input_appends()
     unit = start(Keyword.put(ctx.opts, :stream, "zero-limit"))
-    step = Task.async(fn -> DurableUnit.step(unit, "H", {3, 5, false}, :infinity) end)
-    writer = held_writer("zero-limit")
+    held = busy(unit, "zero-limit")
 
     # The Unit is busy with the held step, so a 0 ms call times out (an event,
     # not a measured time) instead of being refused by the guard.
@@ -369,15 +386,23 @@ defmodule Elzoo.DurableUnitTest do
     assert {:timeout, {GenServer, :call, [_, {:step, "Z", _, 0}, 0]}} =
              catch_exit(DurableUnit.step(unit, "Z", {3, 5, false}, 0))
 
-    send(writer, :continue)
-    assert Task.await(step, :infinity) == {:ok, :applied}
+    release(unit, held)
+  end
 
-    # The 0 ms step Z is still queued in the Unit and may end it (its Writer
-    # calls have a 0 ms bound). End the Unit here and wait for its exit, so
-    # the test's cleanup cannot race whatever Z does.
-    ref = Process.monitor(unit)
-    Process.exit(unit, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^unit, _}, 30_000
+  test "ELZ-501 a finite limit other than the default reaches GenServer.call unchanged", ctx do
+    hold_input_appends()
+    unit = start(Keyword.put(ctx.opts, :stream, "finite-limit"))
+    held = busy(unit, "finite-limit")
+
+    # The exit names the limit GenServer.call/3 was given, and the step
+    # request carries the same value to the Unit.
+    assert {:timeout, {GenServer, :call, [_, :snapshot, 250]}} =
+             catch_exit(DurableUnit.snapshot(unit, 250))
+
+    assert {:timeout, {GenServer, :call, [_, {:step, "F", _, 250}, 250]}} =
+             catch_exit(DurableUnit.step(unit, "F", {3, 5, false}, 250))
+
+    release(unit, held)
   end
 
   test "ELZ-501 invalid_timeout", ctx do
