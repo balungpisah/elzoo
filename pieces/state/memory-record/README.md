@@ -76,21 +76,25 @@ unless that moment is inside a transaction at READ COMMITTED. Anything that is n
 COMMITTED when the queue runs is refused: REPEATABLE READ or SERIALIZABLE however set, including
 by a `SET TRANSACTION` queued before the step, and a transaction opened around the call alone
 that closed before the queue runs; a queued read, or `SET TRANSACTION ISOLATION LEVEL READ
-COMMITTED`, passes. The check reads the isolation with a `SELECT`, which takes a snapshot and so
-fixes the isolation for the rest of the transaction in the same statement: nothing that runs
-after it, a telemetry handler of the Repo's query event included, can change it. At those levels
-a snapshot fixed by an earlier statement would make the fill miss the writes committed before
-the step's locks; at READ COMMITTED every step reads after the locks, so the fill holds every
-write committed before them. In that one transaction it locks the records, the tombstones and
-then the current table `IN ACCESS EXCLUSIVE MODE` (the table lock order below), creates the
-current table, its recall index, the trigger function and the trigger where they are missing,
-sets `NO FORCE ROW LEVEL SECURITY` on the three tables so that the owner reads every tenant,
-fills the current table with the records that no record and no tombstone supersedes, restores
-`FORCE ROW LEVEL SECURITY`, protects the current table with the floor, creates the expiry index
-where it is missing, and drops the old recall index `elzoo_memory_records_recall`. A revision
-taken without the step gets `{:error, :unavailable}` from `recall/3`; `purge_expired/3` reads
-and writes only records and tombstones, so it works before the step. Copies of an earlier
-revision that still write after the step stay correct, because the trigger keeps the table.
+COMMITTED`, passes. A raw `COMMIT` that the caller queued before the step ends the transaction
+without Ecto knowing: the check then passes in a new implicit transaction, and `LOCK TABLE`
+fails with an untyped Postgrex error (SQLSTATE 25P01, `no_active_sql_transaction`) before any
+other effect, so nothing is done. The check reads the isolation with a `SELECT`, which takes a
+snapshot and so fixes the isolation for the rest of the transaction in the same statement:
+nothing that runs after it, a telemetry handler of the Repo's query event included, can change
+it. At those levels a snapshot fixed by an earlier statement would make the fill miss the writes
+committed before the step's locks; at READ COMMITTED every step reads after the locks, so the
+fill holds every write committed before them. In that one transaction it locks the records, the
+tombstones and then the current table `IN ACCESS EXCLUSIVE MODE` (the table lock order below),
+creates the current table, its recall index, the trigger function and the trigger where they are
+missing, sets `NO FORCE ROW LEVEL SECURITY` on the three tables so that the owner reads every
+tenant, fills the current table with the records that no record and no tombstone supersedes,
+restores `FORCE ROW LEVEL SECURITY`, protects the current table with the floor, creates the
+expiry index where it is missing, and drops the old recall index `elzoo_memory_records_recall`.
+A revision taken without the step gets `{:error, :unavailable}` from `recall/3`;
+`purge_expired/3` reads and writes only records and tombstones, so it works before the step.
+Copies of an earlier revision that still write after the step stay correct, because the trigger
+keeps the table.
 
 **Repairing the current-record table.** In its one statement, and so in one snapshot, `recall/3`
 reads whether the trigger `elzoo_memory_current_sync` exists on `elzoo_memory_records` and fires
