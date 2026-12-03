@@ -210,3 +210,5 @@
 
 - Change `AGENTS.md`, this page, CI or the queue only when the owner asks. Collect the
   `Friction:` lines from pull requests and bring them to the owner.
+
+Scratch line for ELZ-542 (skipped matrix job name); this pull request is closed unmerged.
