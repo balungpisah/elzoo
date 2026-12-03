@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.Debounce do
   @moduledoc "Bounded validating boundary for a pure trailing-edge debounce policy."
+  # ELZ-542 negative control (temporary, reverted by the next commit): the copies of delivery/debounce and
+  # delivery/rate-limit compile together outside Elzoo only in the whole-catalogue consumer.
+  if match?({:module, _}, Code.ensure_compiled(Elzoo.RateLimit)) and
+       not match?({:module, _}, Code.ensure_compiled(Elzoo.Registry)),
+     do: raise("ELZ-542 control: Elzoo.Debounce compiled together with Elzoo.RateLimit outside Elzoo")
   @operator :"Cure.Elzoo.Debounce"
   @max_integer 9_223_372_036_854_775_807
   @max_quiet_ms 86_400_000
