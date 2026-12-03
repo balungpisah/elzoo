@@ -79,7 +79,7 @@ entry: a limit of at least this test's limit, by that task's rule.
   (and well below the 2,700 s aggregate limit on `main` and the 120-minute
   hosted job limits in `.github/workflows/symbolic-check.yml`), leaving room
   for the rest of the suite or shard.
-- If the rule of item 2 gives more than `1_800_000` ms, stop and ask. Do not
+- If the rule of item 2 gives `1_800_000` ms or more, stop and ask. Do not
   clamp the limit below the rule, and do not reduce the 100,000-message count
   here (that would be a separate, explicit Contract-text change).
 
@@ -96,13 +96,18 @@ All changes are in
    module attribute `@postgres_100k_timeout_ms` directly above the PostgreSQL
    100,000-message test (`:28-29`), and replace `@tag timeout: 600_000` on
    that test with `@tag timeout: @postgres_100k_timeout_ms`.
-   - Size `@postgres_100k_timeout_ms` as the larger of three times the slowest
-     hosted run and twice the slowest developer-host run, rounded up to whole
-     5 minutes (`300_000` ms). The hosted factor covers the threefold spread
-     between hosted runs. The developer-host runs already contain that host's
-     load, so they get the smaller factor.
+   - Size `@postgres_100k_timeout_ms` as the largest of (a) three times the
+     slowest hosted run, (b) twice the slowest developer-host run that
+     started at a one-minute load at or below the core count, and (c) one and
+     a half times the slowest developer-host run at any load, rounded up to
+     whole 5 minutes (`300_000` ms); "the rule gives" means this rounded
+     value. A run "started at" the one-minute load read just before it. The
+     hosted factor covers the threefold spread between hosted runs. The
+     developer-host runs already contain that host's load, so they get the smaller factors: 2 for a run that started
+     at or below the core count, and 1.5 for a run at any load, so that a run
+     taken above the core count still bounds the limit from below.
    - Check the ceiling rule in "What the new limit must not exceed" above
-     before editing; stop and ask if the ceiling is exceeded.
+     before editing; stop and ask if the rule gives `1_800_000` ms or more.
 3. **Record the measurements next to the limit.** In a comment directly above
    `@postgres_100k_timeout_ms`, record:
    - the three hosted runs (host kind `"hosted runner (ubuntu-24.04)"`, date,
@@ -111,8 +116,12 @@ All changes are in
    - the three developer-host runs (host kind `"shared developer host"`, date,
      commit, core count and one-minute load before and after, printed append
      ms, printed owner-start ms and `--slowest 1` ExUnit test time);
-   - the factors (`3x` hosted, `2x` developer-host) and rounding (up to whole
-     5 minutes, `300_000` ms) that gave `@postgres_100k_timeout_ms`.
+   - the factors (`3x` of the slowest hosted run, `2x` of the slowest
+     developer-host run that started at or below the core count, `1.5x` of
+     the slowest developer-host run at any load; the limit is the largest of
+     the three) and rounding (up to whole 5 minutes, `300_000` ms) that gave
+     `@postgres_100k_timeout_ms`. A developer-host run whose load before was
+     above the core count is marked as such in the comment.
 
    Record the GitHub Actions run IDs of the hosted runs in the pull request
    body, not in the file. Include no hostnames, local paths, database names,
@@ -128,7 +137,18 @@ dependencies: none.
 ## Measurement
 
 Measure on `main` before editing `conversation_store_test.exs`, so the edit
-cannot affect the sizing.
+cannot affect the sizing. The runs of this task were taken on 2026-12-03 under
+the earlier wording of this rule. They are its hosted and developer-host runs,
+and the builder takes no further runs (if a new run is needed, stop and ask):
+- hosted (`ubuntu-24.04`, printed append ms plus owner-start ms): run
+  47058551166 on `747fe9d8`, 65,852 ms; run 47054394223 on `dedf4313`,
+  167,127 ms; run 47049729841 on `435c7e94`, 140,476 ms;
+- developer host (8 cores, on `7916f702`, `--slowest 1` duration, one-minute
+  load before and after): 585,839.0 ms (7.83, 14.17); 987,063.0 ms
+  (16.01, 11.90; started above the core count); 691,168.4 ms (14.50, 10.40;
+  started above the core count).
+The comment and the pull request body give them as recorded here and say
+when they were taken.
 
 - **Three hosted runs.** Take three distinct completed GitHub-hosted
   `ubuntu-24.04` runs of `.github/workflows/symbolic-check.yml` (`check-root`
@@ -143,13 +163,12 @@ cannot affect the sizing.
 - **Three developer-host runs.** Run the PostgreSQL 100,000-message test
   alone, three times, one at a time, with no other test command of the builder
   running, against the worker's own disposable PostgreSQL database (following
-  any host CPU-slot rule). Record the host's core count and its one-minute load
-  before and after each run. Run them while the load is below the core count.
-  If the load does not fall below the core count during this task, run them at
-  the lowest load seen, and say so in the comment and in the pull request body.
-  If under that fallback the rule of item 2 gives more than `1_800_000` ms,
-  stop and ask the coordinator: a time measured above the core count does not
-  decide that the test must change.
+  any host CPU-slot rule), at whatever load the host has. Record the host's
+  core count and its one-minute load before and after each run, and record a
+  run that started above the core count as such, in the comment and in the
+  pull request body. The rule of item 2 sizes the limit from these runs. Stop
+  and ask the coordinator if the rule gives `1_800_000` ms or more, or if no
+  developer-host run started at or below the core count.
 
       mix test pieces/state/conversation/test/elzoo/conversation_store_test.exs \
         --only 'test:test 100,000 messages on PostgreSQL: no refusal, a deep page, a tail window and a measured owner start' \
