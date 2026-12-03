@@ -13975,7 +13975,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-447",
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13995,7 +13996,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "ab26baa3285a44a32925dfd1474d65271d51b888a7fb54888736ed973723f3d8"
+      "issue_body_sha256": "3cb2f5432ae112267c564c5dc526707a7b8e1ba7ce6639ff81ca0fcff7d166c3"
     },
     {
       "id": "ELZ-472",
@@ -14006,7 +14007,9 @@
       "dependencies": [
         "ELZ-442",
         "ELZ-470",
-        "ELZ-492"
+        "ELZ-492",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14026,7 +14029,7 @@
       ],
       "issue": 1151,
       "url": "https://github.com/balungpisah/elzoo/issues/1151",
-      "issue_body_sha256": "f9176ba3bd86f40ff2475c2555b28b6da24722ad6a9e5ec39e583936e3935e7c"
+      "issue_body_sha256": "8b06a749babe0524802fa5b5bf18b5c53f1b15fa129ad94af1352c3067d5929b"
     },
     {
       "id": "ELZ-473",
@@ -14601,7 +14604,9 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14621,7 +14626,7 @@
       ],
       "issue": 1173,
       "url": "https://github.com/balungpisah/elzoo/issues/1173",
-      "issue_body_sha256": "5484813e3feb9ac22f035bd0f656ecf5cb280f7499087a469480afd0b5426eaf"
+      "issue_body_sha256": "106e146b39fd13f339edef9875b1a1749978fd6dd5ffcad8d7fd9c6e710d29af"
     },
     {
       "id": "ELZ-494",
@@ -14814,7 +14819,7 @@
       ],
       "issue": 1224,
       "url": "https://github.com/balungpisah/elzoo/issues/1224",
-      "issue_body_sha256": "6a7d7e3a31ad65fa45a032217cb9b24cf104c085159018419b34ee32a837885f"
+      "issue_body_sha256": "320ba6098b6b289777fa1a1cec64076c3618507cfee7406dc4fa580a99e86eed"
     },
     {
       "id": "ELZ-501",
@@ -15911,6 +15916,93 @@
       "issue": 1283,
       "url": "https://github.com/balungpisah/elzoo/issues/1283",
       "issue_body_sha256": "aac9808fc627f341b3c70de68ea5095e9cde510c6e931eff2fa2cb6ad1c4ad03"
+    },
+    {
+      "id": "ELZ-538",
+      "title": "ELZ-538 \u2014 core/payload-schema: the untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-538-payload-schema-cast-keywords.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1297,
+      "url": "https://github.com/balungpisah/elzoo/issues/1297",
+      "issue_body_sha256": "0c8e44be75b9d7229fcc1fb8b60e78ddedba720084f5e3ec7eaf071eff5cddfd"
+    },
+    {
+      "id": "ELZ-539",
+      "title": "ELZ-539 \u2014 core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-538"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-539-payload-schema-jsv-agreement.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1298,
+      "url": "https://github.com/balungpisah/elzoo/issues/1298",
+      "issue_body_sha256": "553fcd17bef7c0a9512fa2b4e8b49c644fdaefa58e962f622c975bae11f53f6b"
+    },
+    {
+      "id": "ELZ-540",
+      "title": "ELZ-540 \u2014 core/payload-schema: the untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-539"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-540-payload-schema-worker-lifecycle.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1299,
+      "url": "https://github.com/balungpisah/elzoo/issues/1299",
+      "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
     }
   ],
   "entries": [
