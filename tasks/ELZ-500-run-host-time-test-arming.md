@@ -50,6 +50,21 @@ numbers moved, confirm the code they name, not the number.
   (`lib/elzoo/run_host.ex` `now/0` at 1741, `Process.send_after` at 1139-1142
   and 1221), so a slow host overruns the 150 ms. Item 4 failed by 15 ms.
   ELZ-483's local gate also saw this test fail.
+- Item 4's first assertion, `assert moved >= a + 250 and moved < a + 340`
+  (base line 2528), bounds a `Process.sleep(250)` plus one `lease_reading`
+  call to 90 ms of overshoot. During this task's acceptance, at load 8 to 11
+  on 8 cores, it failed before any changed line (`moved - a` measured 343 and
+  376 ms). The repair needs only `moved >= a + 250` (it sleeps to
+  `moved - 190`). The reading must still be of the claim's record, before the
+  first renewal commits (about 2 s after the claim at a TTL of 4 s), or
+  `held!(owner)` never sees that renewal.
+- The other tests that this task touches carry upper wall-clock bounds of the
+  same kind: `:late` (line 679) `lost_at <= cutoff.by + @timer` and
+  `lost_at < committed_at + 1_500`; `:overtaken` (line 790)
+  `lost_at < cutoff.from - @sampling` with a 1,500 ms receive limit; `:cut`
+  (line 1300) `lost_at <= cutoff.by + @timer`. The run-host deadline fence
+  loses a Run `:expired` with no reading (`lib/elzoo/run_host.ex` about lines
+  797-803).
 
 ## The repair
 
@@ -62,7 +77,8 @@ numbers moved, confirm the code they name, not the number.
      message. The test reads `passes/2` and sends `:go`. Only then does the
      renewal go on to its commit and to the existing `:after_commit` behavior
      (the 1.5 s delay at line 679, the `:go` handshake at line 790).
-   - `renewals(env, spec) == 1` and the `lost_at` bounds stay as they are.
+   - `renewals(env, spec) == 1` and the lower `lost_at` bounds stay as they
+     are. The upper `lost_at` bounds go, by item 3.
 2. **Item 4: take the setup out of the window before the deadline.** Suspend
    the host on its chase timer as soon as the pending renewal's chase is a timer
    (after the `eventually` at about line 2541), not 150 ms before `a`. Then wait
@@ -92,6 +108,40 @@ numbers moved, confirm the code they name, not the number.
      with a node-time seam in `lib/elzoo/run_host.ex`, after this task and
      ELZ-483. Name that task in the PR.
 
+3. **No upper wall-clock bound in the touched tests; events carry the claims.**
+   - `:revived` (item 4): keep `moved >= a + 250`; drop `moved < a + 340`.
+     Suspend the host (`:sys.suspend/1`) right after the claim's `run/2`
+     read and resume it after the reading and the `hold_after_commit` cell
+     are set: the host's renewal message waits in its queue, so the reading
+     is of the claim's record by event. (The memory Lease calls its hook in
+     the lease server, so a Lease-hook hold would block the reading.)
+   - `:late`: drop `lost_at <= cutoff.by + @timer` and
+     `lost_at < committed_at + 1_500`. The hook no longer sleeps 1.5 s: at the
+     armed `:after_commit` it sends the test `{:renewal_committed, self()}` and
+     waits for `:release`, so the renewal's reply cannot reach the host until
+     the test allows it. The test sends `:release` only after
+     `{:lost, :late, :expired, lost_at}` has arrived, which proves by order
+     that the fence, not the reply, decided. Keep
+     `lost_at >= cutoff.from - @sampling` and `renewals(env, spec) == 1`.
+   - `:overtaken`: drop `lost_at < cutoff.from - @sampling` and the
+     `passes/2` read it needs; raise the loss's receive limit to 5_000 ms like
+     the other tests.
+     The loss reason `{:lease_lost, %{holder: "operator"}}` excludes the
+     fence, which loses `:expired` with no reading. It does not exclude the
+     ordinary expiry check, which is armed 200 ms before the claim's until
+     (`lib/elzoo/run_host.ex` about lines 1190-1194) and whose reading would
+     also show the operator. So the test also traces the host's received
+     messages from `send(owner, :go)` to the loss. In that trace, the result of
+     the pending renewal's reading (the host's `{:expiry, :overtaken, _,
+     {:pending, _}}` job) comes before any ordinary expiry-check message
+     `{:expiry, :overtaken, _, deadline}` with an integer `deadline`. Keep
+     `lost_at >= seized`.
+   - `:cut`: drop `lost_at <= cutoff.by + @timer`; keep the lower bound and
+     `refute_received :renewing_again` at the loss, which decides that the
+     shorter cutoff, not the renewal's own until, lost the Run.
+   - Each claim keeps a negative control (acceptance 4). If one does not
+     fail, stop and ask: do not keep an upper wall-clock bound instead.
+
 No other test changes. If item 4 cannot be made to pass without loosening an
 order assertion, stop and report. The other repair is the node-time seam of
 ELZ-506.
@@ -110,7 +160,28 @@ ELZ-506.
    admission and `assert now_ms() < a` fails on the base and passes after the
    repair. Record both, then revert.
 4. `mix test pieces/assembly/run-host/test/elzoo/run_host_time_test.exs:<each changed test> --repeat-until-failure 30`
-   (one launch per test) and `mix test pieces/assembly/run-host/test` exit 0 on
+   (one launch per test), run on the shared host as it is (record the load
+   average at each launch; no quiet host is needed). Negative controls, each a
+   temporary edit that is reverted:
+   - `:revived`: a temporary `Process.sleep(2_500)` before the test's reading
+     passes after the repair (the suspended host's renewal waits for the
+     reading). It fails when only the suspension is removed, with
+     `moved < a + 340` still dropped: the renewal commits first, so the
+     reading is of the renewal's record, or `held!` waits in vain.
+   - `:late`: the hook does not wait for `:release` (the reply comes at
+     once): the renewal is confirmed, and the test fails with no loss.
+   - `:overtaken`: the host ignores a reading that shows another holder (an
+     edit of `lib/elzoo/run_host.ex` that the implementer names), so only the
+     fence can lose the Run, `:expired`: the test fails at the loss match.
+   - `:overtaken`, second control: the host ignores only the pending
+     renewal's reading (the `{:pending, _}` key), so the ordinary expiry
+     check loses the Run, with the same reason. The test fails at the trace
+     order.
+   - `:cut`: the host keeps the renewal's own until where a reading shows a
+     shorter one (an edit of `lib/elzoo/run_host.ex` that the implementer
+     names): the test fails at `refute_received :renewing_again` or by
+     receiving no loss.
+   Then `mix test pieces/assembly/run-host/test` exits 0 on
    the disposable PostgreSQL.
 5. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0. Require a green exact-head `check-piece`, the review of `AGENTS.md`
