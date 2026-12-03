@@ -23,6 +23,17 @@ differs, stop and ask.
   in 21 ms; one `string.find` with a costly pattern ends
   `{:host_outcome, :wall_time}` after about 1,001 ms with `steps=1e6` and
   also with `steps=100`.
+- Reproduced by the reviewer of PR 1277 on its head `cdfa21d8` (native host
+  unchanged from `main`) through `Elzoo.LuaSandbox.run/2`, `wall_ms: 1_000`:
+  `string.find(s, ".-.-.-.-b")` over 60 KiB of `"a"` ends
+  `{:host_outcome, :wall_time}` after 1,002 ms with `steps=100` and with
+  `steps=1e6`; `table.sort` of a 1,000-element list is `{:refused, :steps}`
+  with `steps=50` and returns with `steps=2000`, because `w_generic` runs
+  `check_dense`, which charges n + 1 steps for a table of length n
+  (`lua_sandbox_host.c:1313`, `:1368-1374`) before the upstream call; the
+  wrapped table functions are `concat`, `insert`, `move` (also its argument
+  5), `remove`, `sort` and `unpack`. `string.rep("aa", 100000)` is
+  `{:refused, :value_size}` in 9 ms: its size is refused before the call.
 - No sentence says that `steps` does not bound the time spent inside one
   library call. The verifier asked for exactly that line (audit verification,
   runtime-state-harness-sql-3).
@@ -34,20 +45,26 @@ differs, stop and ask.
 1. `README.md`, directly after the limits table (after the `wall_ms` row at
    `:88`), add:
 
-   > `steps` counts VM instructions only: one call of a standard-library
-   > function is one instruction, however long the C code inside it runs (for
-   > example `string.find`, `string.match`, `string.gmatch` or `string.gsub`
-   > with a backtracking pattern over a long subject). Only `wall_ms` bounds
-   > that time; such a run ends with the `wall_time` host outcome, whatever
-   > `steps` allows. The ten `helpers` charge steps for their own work, and Lua
-   > functions that a library calls back (a `table.sort` comparator, a `gsub`
-   > replacement function) run counted instructions.
+   > `steps` does not bound the C work inside a standard-library call. The
+   > call instruction counts once. `table.concat`, `table.insert`,
+   > `table.move`, `table.remove`, `table.sort` and `table.unpack` first
+   > charge n + 1 steps for each table argument of length n. The rest of the
+   > call is not counted: for example `string.find`, `string.match`,
+   > `string.gmatch` or `string.gsub` with a backtracking pattern over a long
+   > subject, or the comparisons of `table.sort` without a comparator. Only
+   > `wall_ms` bounds that time; such a run ends with the `wall_time` host
+   > outcome, whatever `steps` allows. The ten `helpers` charge steps for
+   > their own work, and Lua functions that a library calls back (a
+   > `table.sort` comparator, a `gsub` replacement function) run counted
+   > instructions.
 
 2. `piece.json` `limits`: add the same statement in one sentence:
-   "steps counts VM instructions only: one standard-library call (such as a
-   backtracking string.find or string.gsub pattern) is one instruction
-   whatever it costs; only wall_ms bounds its time, ending the run with the
-   wall_time host outcome."
+   "steps does not bound the C work inside a standard-library call: the call
+   instruction counts once, table.concat, insert, move, remove, sort and
+   unpack first charge n + 1 steps for each table argument of length n, and
+   the rest of the call (such as a backtracking string.find or string.gsub
+   pattern) is not counted; only wall_ms bounds that time, ending the run
+   with the wall_time host outcome."
 
 Files changed: `pieces/runtime/lua-sandbox/README.md`,
 `pieces/runtime/lua-sandbox/piece.json`.
@@ -61,12 +78,15 @@ external dependencies: none.
 ## Acceptance
 
 - Both sentences are present.
-  `rg "one call of a standard-library" pieces/runtime/lua-sandbox` finds the
-  README line.
+  `rg "does not bound the C work" pieces/runtime/lua-sandbox` finds the
+  README line and the `piece.json` line, and
+  `rg "one call of a standard-library|is one instruction" pieces/runtime/lua-sandbox`
+  finds nothing.
 - Check the statement once against the code before writing it: one
   `string.find` of a backtracking pattern such as `".-.-.-.-b"` over a
   60 KiB subject of `"a"` (no `b`) under `steps: 100, wall_ms: 1_000` ends
-  `{:host_outcome, :wall_time}`.
+  `{:host_outcome, :wall_time}`, and `table.sort` of a 1,000-element list
+  under `steps: 50` is `{:refused, :steps}` and under `steps: 2000` returns.
   Run it as a throwaway script, and record the command and output in the
   pull request body. Do not add a test: wall-time tests are slow and
   host-dependent.

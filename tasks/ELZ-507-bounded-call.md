@@ -10,8 +10,9 @@ and its `docs/plans/release-plan.json` `entries` row with this task's job. This
 new Piece is the job's one primary output.
 
 It is written from the properties below. Two published tasks are its references, not its dependencies: the guards of ELZ-478 in `integration/ai-embedding` and of ELZ-480 in `integration/ai-batch`, as reading. It does not change
-`integration/ai-batch`: that Piece moves to this one in its own adopt task,
-whose acceptance requires ELZ-480's tests to pass unchanged on this Piece.
+`integration/ai-batch`: that Piece moves to this one in its own adopt task
+(ELZ-513), whose acceptance runs ELZ-480's tests on this Piece with only the
+child-vs-guard adaptations named there.
 
 ### Why a Piece (capability model, admission rules 1-6)
 
@@ -60,14 +61,43 @@ whose acceptance requires ELZ-480's tests to pass unchanged on this Piece.
 
 ### Interface
 
-`Elzoo.BoundedCall.run(fun, timeout_ms)` and
-`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: sup)`:
+`Elzoo.BoundedCall.run(fun, timeout_ms)`,
+`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: sup)` and
+`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: :owner)`:
 
 - `fun` is a zero-arity function.
 - `timeout_ms` is an integer in 0..4_294_967_295. Anything else raises
   `FunctionClauseError` in the caller before any process starts.
-- With `supervisor:`, `sup` is a `Task.Supervisor` (pid or name). No other
-  option is accepted.
+- With `supervisor:`, `sup` is a `Task.Supervisor` (pid or name), or the atom
+  `:owner`. No other option is accepted.
+- `supervisor: :owner` uses the head of the caller's `$ancestors`.
+  - If that head is a pid of a live `Task.Supervisor` (its `$initial_call`
+    is `{:supervisor, Task.Supervisor, 1}`, read with
+    `:erlang.process_info/2` and without calling it), `run` behaves as
+    `supervisor: that_pid`.
+  - If that returns `{:error, :not_started}`, `run` runs the plain variant
+    with the remaining time of `timeout_ms` (at least 0), and `fun` runs
+    once.
+  - In every other case it runs the plain variant: no head, a name, a dead
+    pid, any other process, or a lookup that raises or exits.
+  - `:owner` never returns `{:error, :not_started}`.
+- With `supervisor:` a pid or a name, `run` first resolves a name with
+  `GenServer.whereis/1` (an atom, `{:global, _}`, `{:via, _, _}` or
+  `{name, node}`). A local pid is then checked, without calling it, by the
+  same `$initial_call` check; if it is not a live `Task.Supervisor`, the
+  result is `{:error, :not_started}`, `fun` never runs, and no message is sent
+  to that process. A name that resolves to nothing is `{:error,
+  :not_started}`. A lookup that raises or exits (a `{:via, mod, _}` module's
+  `whereis_name/1`) gives `{:error, :not_started}`.
+  A remote pid, and `{name, node}` for another node (which
+  `GenServer.whereis/1` returns unchanged), are not checked and are used as
+  given. The work then runs on that node.
+- Check, then call: `start_child` is sent to the local pid that was resolved
+  and checked, or to the remote value as given, never to a local name again.
+  A name registered anew in between cannot redirect the call to an unchecked
+  process. A pid that dies in between gives `noproc`, which is already
+  `{:error, :not_started}`; so is an exit of the call to a remote value
+  (`{:nodedown, _}`).
 
 The result is one of:
 
@@ -124,6 +154,36 @@ No exception text, exit reason or value is logged or returned in any failure.
      `fun`, so `fun` never runs and nothing is logged (the child may end `:noproc` through the link's exit signal, which produces no report). (An unguarded
      `Process.link/1` to a dead guard raises `noproc`, and the Task then logs
      an error report with the reason and the function.)
+8b. **P8b Single start (supervised variant).** The work's process monitors
+   the guard before waiting for the guard's go, and runs `fun` only on that
+   go (demonitoring with `:flush`), which the guard sends only after
+   `start_child` returned `{:ok, pid}`. On the guard's `:DOWN` while waiting,
+   the work's process returns at once without running `fun` and logs nothing.
+   So if `start_child` exits after `sup` spawned the work (for example
+   because `sup` died before it replied, or on a remote disconnect), no go is
+   sent, the work's process ends on the guard's `:DOWN` (even when the guard
+   exits `:normal`) without running `fun`, and the result is
+   `{:error, :not_started}`, so "fun never ran" stays true. Because
+   `start_child` returned no pid, that uncommitted child ends asynchronously
+   on the guard's exit (an exception to P6's synchronous wait, alongside
+   P6b). This completes property 8's late-start rule for a start whose
+   outcome is unknown at return, and it makes the adopters' plain run after
+   `:not_started` the only run.
+9. **P9 Explicit forms only: an orderly stop of `sup` waits for the work.**
+   This holds with `supervisor: sup`, and with `supervisor: :owner` when it
+   resolves to a supervisor.
+   - The work's process is `sup`'s child. On a stop of `sup` by
+     `Supervisor.stop/1`, by its parent's stop or by its parent's death,
+     whatever the child shutdown, the stop returns, and `sup`'s `:DOWN`
+     arrives, only after the work's process has ended.
+   - Cost: one child slot of `sup` per call in flight. If the caller also
+     runs under `sup`, `max_children` caps concurrent calls at about half.
+   - Limits: a direct kill of `sup` does not wait (the work's process then
+     gets the link signal: it ends unless it traps exits, and otherwise the
+     guard stops it at the bound or on the caller's death); `:owner` that
+     falls back to the plain variant gives no P9.
+   - The plain form takes no slot of any supervisor, and P9 does not apply
+     to it.
 
 One mechanism with these properties (the shape of ELZ-478's and ELZ-480's guards as reading, extended as above):
 
@@ -148,6 +208,11 @@ One mechanism with these properties (the shape of ELZ-478's and ELZ-480's guards
     `dependencies: []`, the contract, the limits, the test, upstream and
     assumption grounding, and operations (telemetry `planned`; config and
     control `not_applicable`).
+    The `upstream` grounding names Elixir `Task.Supervisor.start_child/3` and
+    `terminate_child/2`, `GenServer.whereis/1`, `DynamicSupervisor` child
+    termination waiting, and the `$ancestors`, `$initial_call` and `$callers`
+    dictionary keys, plus OTP `spawn_monitor/1`, links, monitors and
+    `Process.exit/2` with `:kill`.
 - README Limits:
   - the bound stops the BEAM process, not an external effect it started;
   - a failure result proves nothing about what `fun` did;
@@ -176,7 +241,8 @@ one. Holds are by message (a `fun` that waits for `:go`), not by sleep. A
 2. **`no_trace_after_value`**: in a process that traps exits, 500 calls that
    return. Afterwards its mailbox holds no `{:EXIT, _, _}`, no
    `{:DOWN, _, _, _, _}` and no `{reference, _}`;
-   `Process.info(self(), :monitors)` is `[]`; `:trap_exit` is still `true`.
+   `Process.info(self(), :monitors)` is `{:monitors, []}`; `:trap_exit` is
+   still `true`.
 3. **`no_link`**: while `fun` is held, `Process.info(caller, :links)` contains
    no process of the call.
 4. **`crash_is_result`**: a `fun` that raises, one that throws, one that runs
@@ -188,9 +254,10 @@ one. Holds are by message (a `fun` that waits for `:go`), not by sleep. A
 5. **`killed_from_outside`**: while `fun` is held, the test kills the work's
    process (its pid is sent by `fun`). The result is `{:error, :crashed}`, and
    a non-trapping caller survives.
-6. **`timeout`**: a held `fun` with `timeout_ms` 50 gives `{:error, :timeout}`.
-   At return, the work's process is not alive (monitor it from the test).
-   Releasing it later sends nothing to the caller.
+6. **`timeout`**: a held `fun` with `timeout_ms` 50 gives `{:error, :timeout}`,
+   with no trace in a trapping caller (as in 2). At return, the work's process
+   is not alive (monitor it from the test). Releasing it later sends nothing
+   to the caller.
 7. **`answer_before_stop_is_taken`**: `fun` sends the test the guard's pid
    (its link) and then waits for `:go`. The test suspends the guard
    (`:erlang.suspend_process/1`) and sends `:go`, so `fun` returns `:x` into the
@@ -219,12 +286,75 @@ one. Holds are by message (a `fun` that waits for `:go`), not by sleep. A
     `Task.Supervisor.children(sup) == []`.
 12. **Supervised: `not_started`**: an absent supervisor (a dead pid) and a full
     one (one held call on `max_children: 1`) each give
-    `{:error, :not_started}`, and `fun` did not run (it would send a message).
+    `{:error, :not_started}` with no trace in a trapping caller (as in 2), and
+    `fun` did not run (it would send a message).
 13. **Supervised: `late_start_runs_nothing`**: a supervisor suspended
     (`:sys.suspend`) during the start, with `timeout_ms` 100. The result is
-    `{:error, :timeout}`. After `:sys.resume`, `fun` does not run (no message
-    within the failure bound), the supervisor has no child, and
-    `capture_log` holds nothing.
+    `{:error, :timeout}` with no trace in a trapping caller (as in 2). After
+    `:sys.resume`, `fun` does not run (no message within the failure bound),
+    the supervisor has no child, and `capture_log` holds nothing.
+13b. **`owner_stop_waits_for_the_work`** (explicit forms). The caller is a
+    task of `sup` and calls `run(fun, 10_000, supervisor: :owner)`, and in a
+    second run `run(fun, 10_000, supervisor: sup)`. `fun` reports `:entered`
+    and its guard (the link that is not `sup`) and blocks; the test suspends
+    the guard before the stop or the kill and resumes it afterwards.
+    - When `Supervisor.stop/1` (from another process) returns, `fun`'s
+      process is dead.
+    - In a second run the supervisor's parent is killed. By `sup`'s `:DOWN`,
+      `fun`'s process is dead.
+    - With `:owner`, each fallback case gives `{:ok, value}` with `fun` run
+      once. The head of `$ancestors` is:
+      - a dead pid;
+      - an Agent;
+      - a `DynamicSupervisor`;
+      - a process that claims the `Task.Supervisor` `$initial_call` and
+        exits on a call;
+      - a name;
+      - absent;
+      - a `Task.Supervisor` at `max_children` (the supervised attempt is
+        `:not_started` and the plain variant runs).
+    - Negative control: resolve `:owner` to the plain variant; the stop
+      returns (or `:DOWN` arrives) with `fun`'s process alive.
+13c. **`plain_form_takes_no_slot`**. A `Task.Supervisor` with
+    `max_children: 2` runs a caller task that holds `run(fun, 10_000)`. A
+    second task is accepted. `Task.Supervisor.children(sup)` holds only the
+    two tasks, and no work process.
+13d. **`explicit_form_limits`**. `run(fun, 10_000, supervisor: sup)` with a
+    held `fun`, and the test kills `sup` with `Process.exit(sup, :kill)`.
+    `fun`'s process may be alive at `sup`'s `:DOWN`. Assert only that it ends
+    within the failure bound and that the caller gets `{:error, :crashed}` or
+    `{:error, :timeout}` with no trace (as in 2). This is the documented
+    limit.
+13e. **`not_a_task_supervisor`**: `supervisor:` an Agent, a
+    `DynamicSupervisor` and an unregistered name each give
+    `{:error, :not_started}`; `fun` did not run, and the Agent and the
+    `DynamicSupervisor` are still alive. Negative control: drop the check;
+    the Agent dies.
+13f. **`name_forms_and_check_then_call`**:
+    - `{:via, mod, n}` and `{:global, n}` names that resolve to a
+      `Task.Supervisor` run `fun` under it (`{:ok, _}`).
+    - The same names resolving to an Agent give `{:error, :not_started}`, and
+      the Agent is still alive.
+    - A `{:via, mod, n}` name that resolves to nothing (`:undefined`) gives
+      `{:error, :not_started}`.
+    - A `{:via, mod, n}` whose `whereis_name/1` raises gives
+      `{:error, :not_started}`, and `fun` did not run.
+    - A `{:via, mod, n}` name whose `mod.whereis_name/1` returns a
+      `Task.Supervisor` the first time and an Agent on any later call:
+      `fun` runs under the `Task.Supervisor`, the Agent receives no message
+      and is still alive.
+    - Negative control: send `start_child` to the name instead of the checked
+      pid; the re-registered case calls the Agent and it dies.
+13g. **`single_start`**: a process claims the `Task.Supervisor`
+    `$initial_call` and answers `{:start_task, args, _, _}` by starting the
+    child with `apply(Task.Supervised, :start_link, args)`, yielding until
+    that child has status `:waiting` or has ended, and then killing itself
+    with `Process.exit(self(), :kill)` before it replies.
+    `run(fun, 1_000, supervisor: that_pid)` gives `{:error, :not_started}`
+    and `fun` did not run; with `supervisor: :owner` under that process,
+    `fun` runs exactly once (the plain variant). Negative control: run `fun`
+    without waiting for the go; `fun` runs before `:not_started` is returned,
+    and twice with `:owner`.
 14. **Negative controls**, temporary edits that are reverted, each recorded in
     the PR with its failure:
     - start the work with `spawn_link` from the caller: groups 2 and 4 fail

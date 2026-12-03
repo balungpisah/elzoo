@@ -38,7 +38,14 @@ differs, stop and ask.
 - C3 (line 60) has the same exposure in a narrower window. It melts under
   `@name` and asserts `:fuse.ask(@fuse, :sync) == :blown` straight after the
   melt (line 75). A stale reset from C6, C7 or C10, which run in random order,
-  that arrives between the melt and the ask gives `:ok`.
+  that arrives between the melt and the ask gives `:ok`. C3 also has a window
+  of its own: its owner uses `cooldown_ms: 30` in real time, so a stall of
+  more than 30 ms between the melt and the assertions at lines 75 and 82
+  (`:blown` and `C.admit(owner) == {:refused, :open}`) lets the fuse's own
+  reset timer fire and the local cooldown expire. No other test of the file
+  asserts something that holds only while less than its real-time cooldown
+  has passed (`status(owner).mode == :open` holds until an `admit`; C5, C9,
+  C10 and C21 inject the clock).
 - `circuit_lifecycle_test.exs` uses its own single name but never asserts
   `:blown` (it waits for `:ok` at lines 253 and 271), so it is not exposed. Reproduced on the unchanged base:
   `mix test pieces/delivery/circuit-breaker/test/elzoo/circuit_breaker_test.exs:239:306 --seed 0 --repeat-until-failure 200`
@@ -75,7 +82,21 @@ from anything but the claim under test:
   reset an assertion failure. Add a comment that names #1212 and the declared
   Limit.
 
-Apart from the names, no other test changes.
+- Split C3 so that no assertion depends on a real-time gap. Its first part
+  uses an owner with `cooldown_ms: 60_000`: cold probation, the neutral and
+  healthy probes, the melt by the first unhealthy result, then `:blown`, the
+  melt counts, `:open` with `tracked == 0` and `epoch == 1`, the stale
+  permits and `{:refused, :open}`, all as today, now with no reset timer
+  that can fire during the test. Its second part proves the recovery with a
+  second owner under its own unique name and the default `cooldown_ms: 30`:
+  it melts that owner (no assertion of `:blown` or `{:refused, :open}`
+  there), waits with `eventually` until the fuse is `:ok` and
+  `cooldown_remaining_ms == 0`, then runs the neutral probe, the probe that
+  ends `:unknown` (and `:open`), the second wait and the healthy probe, and
+  asserts the old permit of its first epoch is `{:error, :stale_permit}` and
+  the mode `:closed`, as today. A comment names #1212 and the review note.
+
+Apart from the names and C3, no other test changes.
 
 ## Acceptance
 
@@ -93,7 +114,14 @@ Apart from the names, no other test changes.
    `:fuse.reset({:elzoo_circuit_breaker, name})` before the registration. C8
    then fails at the `:blown` assertion after the duplicate start. Record the
    output.
-4. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
+4. C3 after the repair: with a temporary `Process.sleep(100)` right after the
+   melt in its first part (reverted, never committed), C3 passes, and
+   `mix test pieces/delivery/circuit-breaker/test/elzoo/circuit_breaker_test.exs:<C3 line> --repeat-until-failure 200`
+   exits 0 without it. Negative control, a temporary edit that is reverted
+   and never committed: the same sleep with the first part's `cooldown_ms`
+   set back to 30 makes C3 fail at the `:blown` or `{:refused, :open}`
+   assertion. Record both outputs.
+5. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0. Require a green exact-head `check-piece`, the light review of
    `AGENTS.md` section 6 (a test-only change), and the automated review pass or
    its authorized replacement before the merge queue.
