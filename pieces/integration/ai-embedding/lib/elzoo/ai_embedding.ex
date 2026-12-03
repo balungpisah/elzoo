@@ -47,21 +47,20 @@ defmodule Elzoo.AiEmbedding do
   below). Fixed for the Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
 
-  `call_supervisor` (optional, default `nil`) names where the guard of each
-  provider call starts: `nil` (the send task starts it with `spawn_monitor/1`;
-  no supervisor's stop waits for the call), `:owner` (the `Task.Supervisor` at
-  the head of the send task's `$ancestors`), a pid, or a name of a
+  `call_supervisor` (optional, default `nil`) names where each provider call
+  runs, through `runtime/bounded-call`: `nil` (the plain form; no supervisor's
+  stop waits for the call), `:owner` (the `Task.Supervisor` at the head of the
+  send task's `$ancestors`, else the plain form), a pid, or a name of a
   `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
   `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
-  both atoms). With it, each call in flight takes one temporary child slot of
-  that supervisor, and an orderly stop of that supervisor (`Supervisor.stop/1`,
-  its parent's stop or death) waits for the call to end; a direct kill of it
-  does not. A local value (or the `:owner` head) that does not name a live
-  local `Task.Supervisor`, and a refused start, fall back to the default; a
-  remote pid or `{name, node}` is called unchecked. Starting the guard is a
-  call to that supervisor outside `total_timeout_ms` and can wait as long as
-  the supervisor does not answer. Any other value is
-  `{:error, :configuration}`. The README call path has the full mechanism.
+  both atoms). With it, each call in flight is a temporary child of that
+  supervisor, and an orderly stop of that supervisor (`Supervisor.stop/1`,
+  its parent's stop or death) returns only after the call has ended; a direct
+  kill of it does not wait. A value that does not name a live local
+  `Task.Supervisor`, or a start that does not commit, is followed by the plain
+  form with the time left; a remote pid or `{name, node}` is used unchecked.
+  The bound covers the start too. Any other value is
+  `{:error, :configuration}`. The README call path has the details.
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),

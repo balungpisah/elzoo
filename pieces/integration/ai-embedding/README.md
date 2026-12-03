@@ -25,8 +25,8 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    the two. The optional `call_supervisor` (`nil` by default, `:owner`, a pid,
    or a `Task.Supervisor` name: an atom other than `nil`, `true`, `false` and
    `:owner`, `{:global, n}`, `{:via, mod, n}` or `{name, node}`; any other
-   value is `{:error, :configuration}`) names where the guard of each provider
-   call starts (item 3).
+   value is `{:error, :configuration}`) names where each provider call runs
+   (item 3).
    Fixed for its lifetime; no hot reconfiguration.
 2. `Elzoo.AiEmbedding.admission/2` takes a `core/effect` declaration (untrusted,
    capability `integration/ai-embedding`, operation `embed`, command schema
@@ -40,170 +40,42 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    advances `:dispatch`. `Elzoo.AiEmbedding.Adapter.send_effect/1` calls the
    credential Need, the provider's pure `translate/2`, exactly one `call/2`,
    then `decode/2` or `classify_failure/1`, then the interface's response
-   checks. The Adapter never retries. `call/2` runs in a process of its own,
-   never in the send task, and the send task is never linked to it: the send
-   task starts a guard (by default with `spawn_monitor/1`); the guard traps exits, monitors
-   the send task and runs `call/2` in a process linked to the guard. When the
-   call has not returned within `total_timeout_ms`, the guard kills that
-   process and the outcome is `unknown{timeout}`. A provider does its whole
-   exchange in that process (or in processes linked to it), so the kill stops
-   the exchange and frees its connection. A raise, throw or exit inside
-   `call/2`, or an exit of that process before the bound (a crashed process
-   linked to it, a kill), is the tag `adapter_error` (Contract outcome
-   `unknown{provider_error}`): the guard observes the exit and the send task
-   survives it. When the send task goes down, the guard kills the call
-   process. The send task's trap-exit flag is never changed and no link to it
-   is made, so an exit signal sent to the send task during the call acts on it
-   exactly as without the call, and no `:EXIT` message reaches it.
-   The mechanism, exactly:
-   - Where the guard starts.
-     - **Default (`call_supervisor: nil`).** The send task starts the guard
-       with `spawn_monitor/1`: it monitors the guard and is not linked to it.
-       The guard takes no slot of any supervisor. The call process ends after
-       the send task has ended (the guard sees the send task's `:DOWN` and
-       kills it). No supervisor's stop waits for it.
-     - **With `call_supervisor`** (`:owner` is the `Task.Supervisor` at the
-       head of the send task's `$ancestors`, as for a task of
-       `Task.Supervisor.async_nolink/3` like the EffectIntent owner's send
-       task): for each call the guard is started as a temporary child of that
-       supervisor with `Task.Supervisor.start_child/3` and
-       `shutdown: :infinity`, and the send task monitors it.
-       - The supervisor is recognised by its `$initial_call`,
-         `{:supervisor, Task.Supervisor, 1}`, read with
-         `:erlang.process_info/2` and without calling it, after
-         `node(pid) == node()` is tested; a remote pid, and `{name, node}` for
-         another node, are used as given. A name is resolved once with
-         `GenServer.whereis/1`, and `start_child` goes to the pid that was
-         resolved and checked, never to the name again; a name that resolves
-         to nothing, or a lookup that raises or exits, takes the fallback.
-         `:owner` takes the fallback when the head of the send task's
-         `$ancestors` is not a pid of a live local `Task.Supervisor` (for
-         example an Agent or GenServer under a locally named
-         `Task.Supervisor`, whose head is the atom name, or a process started
-         by `Task.async/1` or `spawn_link/1` inside a supervised task).
-       - Single commit of the start: the guard waits up to 5,000 ms for
-         `{ref, :go}`, which the send task sends once `start_child` returned
-         `{:ok, guard}` and the guard is monitored (`ref` is new for each
-         attempt). An `:EXIT` from its supervisor, the send task's `:DOWN` or
-         the end of that wait ends the guard without starting the call
-         process. So a start whose outcome is unknown never runs `call/2`,
-         and the fallback guard makes the only call.
-       - Identification: the guard's first act is `{ref, :ready, self()}`.
-         The start commits, and the go is sent, only when the pid of
-         `{:ok, pid}` is the pid that so identified itself, within
-         `total_timeout_ms` (a bound of the identification only; the
-         `start_child` request itself has no bound). Otherwise no go was sent
-         to anyone, so no call ran for that attempt, and the fallback guard
-         makes the only call. Every `ref` is an alias of the send task; an
-         abandoned attempt (any reply but `{:ok, pid}` of the identified
-         guard, a supervisor that dies or exits during `start_child`, a
-         foreign identification, no identification in time) has its alias
-         removed and its messages flushed at once, so nothing of it stays in
-         the send task's mailbox, and a guard that identified itself is told
-         to stop (a message, never an exit signal). The same is done when the
-         call ends. Identification protects against a supervisor that starts
-         the wrong process, or replies with the wrong pid, by mistake. It
-         does not authenticate the guard against a hostile supervisor, which
-         can read `ref` from the function it is given and forge the
-         identification (and could forge a result too). What bounds such a
-         target is the stop wait: after a result, or after the stop at
-         `total_timeout_ms`, the send task waits for the guard's `:DOWN` at
-         most `@stop_wait_ms` (5,000 ms,
-         `Elzoo.AiEmbedding.Adapter.stop_wait_ms/0`; a real guard's cleanup,
-         a kill and a monitor wait, normally takes far less). If it does not
-         come, the send task does not return while the call may still run:
-         it kills the call process with `:kill` and waits for its `:DOWN`,
-         and only then kills the guard, so the guard's supervisor never sees
-         its child end while the provider still runs; both waits together
-         last at most `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). The call
-         process runs `call/2` only after the send task has authorized it:
-         the guard spawns the call process (which waits), reports
-         `{ref, :call, pid}`, and the send task checks that the pid is a call
-         process of this guard (on this node and linked to the guard, or on
-         the remote guard's own node), monitors it and itself sends
-         `{ref, :run}`. So no provider code runs before the send task holds
-         and watches the pid. A report that names any other process (the
-         send task itself, or an unrelated process) is a crash of that send:
-         the named process gets no signal and no message. A call on a remote
-         guard's node is authorized and monitored but never killed from the
-         send task. The send task then
-         returns the result it already holds, or after a stop a result already
-         in its mailbox, else `timeout`. A real guard's
-         result is real; the send task does not wait for the guard's end to
-         accept it (the task text's "waits for the guard's `:DOWN`" is that
-         bounded wait). Counted from the supervisor's reply to `start_child`
-         (whose delay a hostile supervisor controls, see the Limits), the send
-         then takes at most the identification bound plus the call bound plus
-         `@stop_wait_ms` plus `@kill_wait_ms`: up to 2 x `total_timeout_ms` +
-         6,000 ms when the forged identification comes late. It never causes
-         a second call.
-       - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
-         parent's stop or by its parent's death returns, and gives its
-         `:DOWN`, only after the call process has ended (for example
-         `assembly/knowledge-ingest`'s per-step supervisor, which it names).
-         The guarantee is about the named supervisor only; an orderly stop of
-         it while the send task lives on ends the call with the tag
-         `adapter_error`.
-       - Cost: one child slot of that supervisor per call in flight. If the
-         send task also runs under it, `max_children` caps concurrent sends
-         at about half.
-       - Fallback: a local value (or the `:owner` head of `$ancestors`) that
-         does not name a live local `Task.Supervisor`, a name that resolves to
-         nothing, and a `start_child` that is refused (`max_children`), exits
-         or returns anything but `{:ok, pid}` of a process other than the send
-         task start the guard with `spawn_monitor/1`, as by default, and no error of the first attempt reaches the send. A
-         guard that fell back loses the guarantee: no supervisor's stop waits
-         for its call.
-     - Either way the send task is never linked to the guard, and its
-       trap-exit flag is never read or changed.
-   - The guard traps exits, monitors the send task and starts the call process
-     linked to the guard only and monitored by it from the start
-     (`Process.spawn/2` with `[:link, :monitor]`). The guard waits on the call
-     process's `:DOWN`, which `call/2` cannot remove, not on its `:EXIT`,
-     which an unlink would remove. The call process has the send task in
-     `$callers`.
-   - `call/2` returns: the call process sends the result to the guard and
-     ends; the guard waits for its `:DOWN`, forwards the result and ends; the
-     send task takes the result and waits for the guard's `:DOWN`.
-   - A raise, throw or exit inside `call/2`: caught in the call process and
-     reported as a crash.
-   - The call process ends before it sent a result (a crashed process linked
-     to it, a kill): the guard sees its `:DOWN` and reports a crash.
-   - The guard ends without reporting: the send task sees its `:DOWN` and
-     takes a crash; the call process, linked to the guard, ends through that
-     link unless it traps exits or has unlinked itself from the guard; such a
-     call (when the guard was killed from outside, for example) is killed by
-     the send task itself, which kills the verified local call process and
-     waits for it at most `@kill_wait_ms` before it returns the crash. A crash
-     is the tag `adapter_error`.
-   - The bound runs out: the send task sends the guard a stop and waits for
-     its `:DOWN`; the guard kills the call process and waits for its `:DOWN`.
-     (The check after the `:DOWN` is `Elzoo.AiEmbedding.Adapter.after_stop/1`,
-     `@doc false`, a function of its own only so that a test can load the
-     mailbox and check each case.)
-     If the guard received the call's result before it read the stop, it forwards
-     that result, which arrives before its `:DOWN` and is taken; a crash report
-     the guard sent before it read the stop is taken the same way and gives a
-     crash, not a timeout. A result that the call sent before the kill ended it
-     but that sits behind the stop in the guard's mailbox is forwarded too,
-     after the kill and before the guard ends, and is taken the same way.
-     Otherwise the tag is `timeout`. The send task waits for the guard's
-     `:DOWN` at most `@stop_wait_ms` (above); past it, it kills the guard and
-     the call and waits for them at most `@kill_wait_ms`, and the tag is
-     `timeout`.
-   - The send task ends (any reason): the guard sees the send task's `:DOWN`,
-     kills the call process and ends.
-   - The named supervisor stops (only for a guard started there): the
-     guard, which traps exits, receives `{:EXIT, supervisor, reason}`, kills
-     the call process, waits for its `:DOWN` and ends with that reason. The
-     guard takes its supervisor's pid from the head of its own `$ancestors`
-     and acts only on an `:EXIT` from that pid and on its call process's
-     `:DOWN`; a trappable exit signal from any other process, `:normal`
-     included, is ignored and does not end the call, and the default guard
-     ignores them likewise. A `:kill` from any process kills the guard, which
-     is a crash of its own call only. A guard started there is a temporary child: it is never
-     restarted, its crash takes only its own call (the send gets a crash),
-     and after a normal call it leaves no child behind.
+   checks. The Adapter never retries. `call/2` runs through
+   `runtime/bounded-call` (ELZ-507) with `timeout_ms` = `total_timeout_ms`, in
+   a process of its own, never in the send task; this Piece keeps no guard of
+   its own. A provider does its whole exchange in that process (or in
+   processes linked to it), so ending it stops the exchange and frees its
+   connection. Where the call runs:
+   - `call_supervisor: nil`: the plain form,
+     `Elzoo.BoundedCall.run(fun, total_timeout_ms)`. It takes no slot of any
+     supervisor, and no supervisor's stop waits for the call.
+   - `:owner`: `supervisor: :owner`, the `Task.Supervisor` at the head of the
+     send task's `$ancestors`; `runtime/bounded-call` runs the plain form
+     itself when there is none.
+   - A pid or a name: `supervisor:` that value. On `{:error, :not_started}`
+     (the value does not name a live local `Task.Supervisor`, the supervisor
+     is at `max_children` or absent, or the start did not commit; the call
+     never ran, P8b, P8c), the plain form runs with the time left of
+     `total_timeout_ms`, so `call/2` runs once and no error of the first
+     attempt reaches the send. With a supervisor, each call in flight is a
+     temporary child of it: one slot per call, so with the send task under the
+     same supervisor `max_children` caps concurrent sends at about half.
+   - The bound covers the start of the call under a supervisor too (P6a).
+
+   The results: `{:ok, result}` is decoded as before; `{:error, :crashed}` (a
+   raise, throw or exit inside `call/2`, or an end of its process before it
+   answered) is the tag `adapter_error` (Contract outcome
+   `unknown{provider_error}`); `{:error, :timeout}` is the tag `timeout`
+   (Contract outcome `unknown{timeout}`). What the send task, the call and a
+   named supervisor get is `runtime/bounded-call`'s: no link to the send task
+   and its trap-exit flag untouched (P1), no message or monitor left (P2), a
+   crash as a result (P3), the bound with a result held at the stop taken
+   (P4), the send task's death stops the call (P5), down before return (P6,
+   with P6a and P6b), `$callers` (P7), a single start with identification
+   (P8b, P8c), the call watched through a monitor (E-2), and an orderly stop
+   of the named supervisor waits for the call (P9). `decode/2` and the
+   interface's checks run afterwards in the send task; the call options stay
+   `%{credential, receive_timeout_ms}`.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}`). The
    completed envelope holds only an outcome digest and a process-local seal:
@@ -364,73 +236,57 @@ no stub server and no process.
   bound at exactly 65,536 and 65,537 bytes, response defects, the tolerance edge,
   retries, one identity one send, the classification table against Cure, sink
   failures, descriptor compatibility, configuration and redaction, the
-  batch-size example and a source audit of this Piece's own files. Tests
-  (`test/elzoo/ai_embedding_deadline_test.exs`): a call that never returns and
-  a call that drips below the receive timeout both end `unknown{timeout}` at
-  `total_timeout_ms` with the call's process dead; a call within the bound
-  completes; a raise, throw or exit inside it, a crashed process linked to
-  it and a kill of it are the tag `adapter_error` (reaching the sink) with no
+  batch-size example and a source audit of this Piece's own files.
+- Tests (`test/elzoo/ai_embedding_deadline_test.exs`), through the adapter: a
+  call that never returns and a call that drips below the receive timeout both
+  end `unknown{timeout}` at `total_timeout_ms` with the call's process dead; a
+  call within the bound completes; a raise, throw or exit inside it, a crashed
+  process linked to it and a kill of it are the tag `adapter_error` with no
   credential in the logs; a send task shut down or killed during the call takes
-  the call process with it; the send task is never linked to the call and its
-  trap-exit flag is not changed during it (the design control); 100 exit signals sent while the call is in
-  progress (the call reports that it entered) each end the send task and the call,
-  100 sent after the send returned each find trap-exit false and no `:EXIT`
-  message, and 500 jittered signals check the same per run (a stress, not a
-  detector of a narrow trap window); by default the guard takes no slot of
-  the send task's `Task.Supervisor`; with `call_supervisor: :owner` (the send
-  a task of that supervisor) and `call_supervisor: sup` (the send outside it),
-  while the guard is suspended neither `Supervisor.stop/1` returns nor, after
-  its parent is killed, the supervisor's `:DOWN` arrives, and once the guard
-  resumes the call, which traps exits, is dead (also under the deprecated
-  `shutdown: :brutal_kill`); during a call the guard is a child of the named
-  supervisor, a normal call leaves no child behind and a killed guard is a
-  crash of that send only; every fallback case (`:owner` heads that are dead,
-  an Agent, a `DynamicSupervisor`, a false `Task.Supervisor`, a name or absent,
-  a `Task.Supervisor` at `max_children`; a dead pid, an Agent, a
-  `DynamicSupervisor` or an unregistered name given directly) starts the guard
-  with `spawn_monitor/1`; the name forms and check-then-call; a start whose
-  outcome is unknown runs `call/2` once; on both paths the send task keeps no
-  message or monitor of the call and is never linked to the guard; an exit
-  signal from another process does not end the call; an abandoned start leaves
-  no message in the send task and its guard is told to stop; a forged
-  identification ends as `timeout` within the call bound plus the 5,000 ms stop
-  wait, with no call; a connected loopback peer runs the guard and the call as a
-  child of its `Task.Supervisor` (by name and by pid) and an orderly stop of it
-  ends a trapping call; the `total_timeout_ms` edges; the kit's deadline check. Finite
-  scenarios, not proofs.
+  the call with it; the send task is never linked to the call and its trap-exit
+  flag is not changed (with an exit-signal stress); by default the call takes no
+  slot; with `call_supervisor: :owner` and `call_supervisor: sup` the call is
+  the supervisor's child, and `Supervisor.stop/1` or the parent's death ends
+  only with a trapping call dead (also under the deprecated
+  `shutdown: :brutal_kill`); every fallback (`:owner` heads, values that do not
+  commit a start, a start reply naming another process) runs the call once in
+  the plain form; the name forms; the caller invariants on all paths for a
+  normal call, a crash, an overrun and a killed call; `decode/2` runs in the
+  send task; an exit signal from a third process to the guard does not end the
+  call; no credential in the logs on the supervised paths, with SASL reports on
+  and shown to be captured; the review cases of the shared guard
+  (`abandoned_start_leaves_nothing`, `start_reply_names_another_process`,
+  `forged_identification`, `result_behind_the_stop`,
+  `suspended_guard_is_killed`, `guard_killed_mid_call`,
+  `guard_killed_in_the_stop_wait`, `unlinked_then_stalls`,
+  `provider_unlinks_itself`); a connected loopback peer by name and by pid; the
+  `total_timeout_ms` edges; the kit's deadline check. Finite scenarios, not
+  proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
-  `delivery/retry-timeout` and `integration/ai-model` Contracts; Jason; Cure,
-  Elixir 1.20.5 and OTP 29.1.3 (`:crypto` HMAC). The total bound relies on
-  OTP `spawn_monitor/1`, links, trap-exit in the guard and the ordering of
-  signals between one pair of processes (a message sent before an exit arrives
-  before that exit's `:EXIT` or `:DOWN`). `call_supervisor` relies on Elixir
-  `Task.Supervisor.start_child/3` (it runs the child's function before the
-  supervisor replies), `DynamicSupervisor` child termination (it waits for
-  each child up to its shutdown) and the process-dictionary keys `$ancestors`
-  and `$initial_call` that the check reads.
+  `delivery/retry-timeout`, `integration/ai-model` and `runtime/bounded-call`
+  Contracts (its properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2,
+  and its Limits); Jason; Cure, Elixir 1.20.5 and OTP 29.1.3 (`:crypto` HMAC).
 - Telemetry `planned` (no Elzoo event). Config `supported` at construction only.
   Control `not_applicable`: dispatch, rearm and expiry are the EffectIntent
   owner's Control; a deadline cannot erase a dispatched call.
 - The total bound covers `call/2` only: the credential Need, `translate/2`,
-  `decode/2` and the response checks run outside it, so a send task can last
-  somewhat longer than `total_timeout_ms`.
-- With `call_supervisor`, starting the guard is a call to that supervisor and
-  is not inside `total_timeout_ms`: a supervisor that does not answer delays
-  the send, and so does a process that claims the `Task.Supervisor`
-  `$initial_call` and never answers. A remote supervisor is called unchecked,
-  and the guard and the call process then run on its node with the call's
-  arguments (the credential included). A direct kill of the named supervisor
-  does not wait for the call. A guard that fell back gives the default
-  behaviour: no supervisor's stop waits for its call. Identification does not
-  authenticate the guard against a hostile supervisor or remote target; after
-  its reply to `start_child`, such a target can hold the send for at most the
-  identification bound plus the call bound plus `@stop_wait_ms` plus
-  `@kill_wait_ms`, never causes a second call, and can forge a result, which
-  is returned. Past the stop wait the send task kills the verified call and
-  then the guard before it returns; only a call on a node that cannot be
-  reached, a call on a remote guard's node (which the send task does not
-  kill), or one stuck in a long NIF or dirty call (which a kill does not
-  interrupt at once), can outlive the send.
+  `decode/2` and the response checks run outside it.
+- Return time: the send can last beyond `total_timeout_ms`, by at most
+  `runtime/bounded-call`'s second bound of 5,000 ms (ELZ-507 P6a), whatever the
+  supervisor does. On the named-supervisor path, a `:not_started` that arrives
+  late (at most about 3,000 ms after the deadline, the guard's cleanup bound)
+  is followed by the plain run with the time left plus its own second bound.
+- Under a named supervisor the call may still run, and its answer be returned,
+  for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
+- The credential on a remote node: a remote pid or `{name, node}` is used as
+  given, unchecked, and the call then runs on that node with the call's
+  arguments, the credential included (ELZ-507: the work runs on that node).
+- A remote partition: a remote call that traps exits can keep running there,
+  holding its provider connection and the credential, and its slot release is
+  not confirmed (ELZ-507 Limits).
+- What does not wait: a direct kill of the named supervisor does not wait for
+  the call, and `:owner` that falls back to the plain form gives no P9 (ELZ-507
+  P9 and Limits).
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 
@@ -449,9 +305,9 @@ no stub server and no process.
   takes effect. What breaks:
   1. A provider call that runs longer than `total_timeout_ms` (600,000 by
      default) in total is now `{:unknown, :timeout}`.
-  2. `call/2` runs in a process linked only to a guard, not in the send task
-     itself. By default the guard is started with `spawn_monitor/1`: the call
-     ends after the send task, and no supervisor's stop waits for it.
+  2. `call/2` runs in a process of its own through `runtime/bounded-call`,
+     not in the send task itself. By default (the plain form) the call ends
+     after the send task, and no supervisor's stop waits for it.
   3. With `call_supervisor`, each call in flight takes one child slot of the
      named `Task.Supervisor`. If the send task also runs under it,
      `max_children` caps concurrent sends at about half.

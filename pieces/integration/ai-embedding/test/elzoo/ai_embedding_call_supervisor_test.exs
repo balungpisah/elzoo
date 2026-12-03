@@ -5,7 +5,8 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
   # The construction option `call_supervisor` (ELZ-535): validated and kept,
   # and the guarantee that a provider call never outlives a stop of the
   # Task.Supervisor that runs the send when the option names it (ELZ-478:
-  # the guard is that supervisor's child; nil gives no such guarantee).
+  # through runtime/bounded-call the call is that supervisor's child; nil gives
+  # no such guarantee).
   use ExUnit.Case, async: false
 
   alias Elzoo.AiEmbedding
