@@ -1890,14 +1890,14 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
         do: assert({:error, :invalid} = Artifact.sweep_unrecorded(fx.art, c, aid, opts))
   end
 
+  defp prefix_key(c, aid), do: "artifacts/#{c.tenant}/#{aid}/"
+
   @doc """
   A legacy orphan in the stage layout whose version no record has reached may still be claimed
   by a stage of the same bytes, which writes this very key: the sweep keeps it. A same-bytes put
   forced between the sweep's fresh load and its deletes commits that version and stays readable.
   Once a record has taken the version, the orphan is deleted.
   """
-  defp prefix_key(c, aid), do: "artifacts/#{c.tenant}/#{aid}/"
-
   def sweep_keeps_claimable(fx) do
     c = H.caller("t-#{id("t")}")
     aid = id("a")
