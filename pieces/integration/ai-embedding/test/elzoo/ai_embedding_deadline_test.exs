@@ -977,4 +977,86 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert calls() == 4
     flush_all()
   end
+
+  # A pid of another node, made without distribution (NEW_PID_EXT).
+  defp remote_pid do
+    node = "elzoo_remote@nohost"
+    :erlang.binary_to_term(<<131, 88, 119, byte_size(node), node::binary, 1::32, 0::32, 1::32>>)
+  end
+
+  test "D22 :owner with the head of $ancestors on another node takes the fallback without calling it; a remote pid given directly is called as given",
+       _ctx do
+    test = self()
+    remote = remote_pid()
+    refute node(remote) == node()
+    :erlang.trace_pattern({Task.Supervisor, :start_child, 3}, true, [:local])
+
+    try do
+      for {{value, ancestors, called?}, i} <-
+            Enum.with_index([{:owner, [remote], false}, {remote, nil, true}]) do
+        r = req(config(fn req -> answer(req) end, @held ++ [call_supervisor: value]), "d22-#{i}")
+
+        sender =
+          spawn(fn ->
+            if ancestors, do: Process.put(:"$ancestors", ancestors)
+
+            receive do
+              :go -> send(test, {:sent, Adapter.send_effect(r)})
+            end
+          end)
+
+        :erlang.trace(sender, true, [:call])
+        send(sender, :go)
+        assert_receive {:sent, result}, 5_000
+        assert is_map(result), inspect(result)
+
+        called =
+          receive do
+            {:trace, ^sender, :call, {Task.Supervisor, :start_child, [^remote | _]}} -> true
+          after
+            100 -> false
+          end
+
+        assert called == called?, inspect(value)
+      end
+    after
+      :erlang.trace_pattern({Task.Supervisor, :start_child, 3}, false, [:local])
+    end
+
+    assert calls() == 2
+    flush_all()
+  end
+
+  test "D23 no credential in the logs on the paths that can log: the overrun through the owner, a refused supervisor start, a killed supervised guard, a provider failure carrying the credential",
+       ctx do
+    test = self()
+
+    log =
+      capture_log([level: :debug], fn ->
+        # The overrun through the EffectIntent owner.
+        {delivery, _, _} = dispatch(config(stall(test)), ctx, "d23-overrun")
+        assert {:outcome, _, {:unknown, :timeout}} = delivery
+
+        # A Task.Supervisor at max_children refuses the guard: the fallback.
+        {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+        r = req(config(fn req -> answer(req) end, @held ++ [call_supervisor: :owner]), "d23-full")
+        task = Task.Supervisor.async_nolink(full, fn -> Adapter.send_effect(r) end)
+        assert {:ok, result} = Task.yield(task, 5_000)
+        assert is_map(result)
+
+        # A supervised guard killed mid-call.
+        {:ok, sup} = Task.Supervisor.start_link()
+        k = held(test, call_supervisor: sup)
+        {_sender, _call, guard} = run_outside(k, "d23-kill")
+        Process.exit(guard, :kill)
+        assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+
+        # A provider failure whose meta carries the credential.
+        f = config(fn _req -> {:ok, {:status, :provider_error, %{body: @secret}}} end, @held)
+        assert {:error, _, :ai_embedding} = Adapter.send_effect(req(f, "d23-fail"))
+      end)
+
+    refute log =~ @secret
+    flush_all()
+  end
 end
