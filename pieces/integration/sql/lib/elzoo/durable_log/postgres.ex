@@ -111,7 +111,7 @@ defmodule Elzoo.DurableLog.Postgres do
                 )
 
             barrier(opts, :append, :after_head_cas)
-            refuse_held_keys(opts, stream, records)
+            refuse_held_keys(opts, stream, expected, records)
             Enum.each(records, &insert_record(opts, &1))
             Enum.each(items, &insert_item(opts, &1))
             {:committed, info.target}
@@ -169,29 +169,38 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @doc """
   The committed record of `stream` holding `key` (needs `LookupMigration`):
-  at or below the head and above `low_water`, read in one snapshot. Without
-  the migration's column it returns `{:error, :lookup_unsupported}`.
+  above `low_water` and at or below the head revision, read in one statement
+  that joins the head, so the head and the row come from one snapshot.
+  Without the migration's column it returns `{:error, :lookup_unsupported}`.
+  An invalid stream or key cannot be held by any record: `{:ok, :absent}`,
+  with no statement, as Memory answers.
   """
   @impl true
   def lookup(store, stream, key) do
-    read(store, :lookup, fn opts ->
-      h = fetch_head(opts, stream)
+    if Codec.stream?(stream) and Codec.lookup_key?(key) do
+      read(store, :lookup, fn opts ->
+        rows = key_statement(fn -> query(opts, lookup_sql(opts), [stream, key]).rows end)
 
-      rows =
-        key_statement(fn ->
-          query(
-            opts,
-            "SELECT #{@record_fields}, lookup_key FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND lookup_key = $2 AND sequence > $3 AND sequence <= $4",
-            [stream, key, h.low_water, h.revision]
-          ).rows
-        end)
+        case rows do
+          [] -> {:ok, :absent}
+          [[_, _, _, _, _, _, _, _] = row] -> {:ok, record(opts, row)}
+          _ -> throw(:malformed)
+        end
+      end)
+    else
+      {:ok, :absent}
+    end
+  end
 
-      case rows do
-        [] -> {:ok, :absent}
-        [[_, _, _, _, _, _, _, _] = row] -> {:ok, record(opts, row)}
-        _ -> throw(:malformed)
-      end
-    end)
+  @doc false
+  # The one statement of lookup/3; public only so its plan can be tested.
+  def lookup_sql(opts) do
+    fields = @record_fields |> String.split(", ") |> Enum.map_join(", ", &"r.#{&1}")
+
+    "SELECT #{fields}, r.lookup_key FROM #{table(opts, "elzoo_log_records")} r " <>
+      "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+      "WHERE r.stream = $1 AND r.lookup_key = $2 " <>
+      "AND r.sequence > h.low_water AND r.sequence <= h.revision"
   end
 
   @impl true
@@ -511,6 +520,7 @@ defmodule Elzoo.DurableLog.Postgres do
   # These read callbacks send exactly one SELECT on every path.
   @one_statement_reads [
     :head,
+    :lookup,
     :latest_checkpoint,
     :read_checkpoint,
     :pending,
@@ -683,7 +693,13 @@ defmodule Elzoo.DurableLog.Postgres do
 
   # After the head CAS (the head row is locked), so no other append of the
   # stream can commit a key between this check and the insert.
-  defp refuse_held_keys(opts, stream, records) do
+  # Only a committed, unpruned record holds a key: a row above low_water and at
+  # or below the revision before this append's CAS (`expected`), as Memory's
+  # key index. A row outside that window (written past the Store) does not
+  # make the append a duplicate; if it has the same key, the unique index
+  # refuses the insert as a physical collision (a conflict), and nothing is
+  # written.
+  defp refuse_held_keys(opts, stream, expected, records) do
     case for %{lookup_key: key} when key != nil <- records, do: key do
       [] ->
         :ok
@@ -693,8 +709,11 @@ defmodule Elzoo.DurableLog.Postgres do
           key_statement(fn ->
             query(
               opts,
-              "SELECT 1 FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND lookup_key = ANY($2) LIMIT 1",
-              [stream, keys]
+              "SELECT 1 FROM #{table(opts, "elzoo_log_records")} r " <>
+                "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+                "WHERE r.stream = $1 AND r.lookup_key = ANY($2) " <>
+                "AND r.sequence > h.low_water AND r.sequence <= $3 LIMIT 1",
+              [stream, keys, expected]
             ).rows
           end)
 

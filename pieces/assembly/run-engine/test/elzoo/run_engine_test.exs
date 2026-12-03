@@ -2620,6 +2620,20 @@ defmodule Elzoo.RunEngineTest do
       assert {:error, _} = RunEngine.input(engine, "consume-use", wake(), verified())
       assert_receive :died_before_cursor
       GenServer.stop(engine)
+
+      # The Unit stopped itself (indeterminate append), and the directory may not have
+      # settled it yet: until it does, a stop answers the declared `{:error, :busy}`
+      # (#1198). Wait until the directory tells the Unit as live or absent.
+      assert bounded(fn ->
+               Enum.any?(Stream.interval(1), fn _ ->
+                 case DynamicUnits.find(directory, c.prefix) do
+                   {:ok, _} -> true
+                   :not_found -> true
+                   _ -> false
+                 end
+               end)
+             end)
+
       assert :ok = DynamicUnits.stop(directory, c.prefix)
       Agent.update(c.host_mode, fn _ -> :recover end)
 
