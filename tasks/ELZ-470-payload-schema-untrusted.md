@@ -170,11 +170,12 @@ it against JSV on generated schemas.
   Anything other than a value from `build/1`, and an exception inside JSV, is
   `{:error, :schema_mismatch}`.
 - Options of `build` and `check`: one, `backstop_ms` (default 30,000, at least
-  1,000 and at most 600,000); any other value raises `ArgumentError`.
+  1,000 and at most 600,000); any other option, and any other value, raises
+  `ArgumentError`, so nothing else (no test hook) is reachable through them.
 - `limits()` returns the bounds and the default backstop:
   `%{max_bytes: 1_048_576, max_depth: 64, heap_words: 4_194_304,
   max_reductions: 20_000_000, backstop_ms: 30_000}`.
-- The worker: a fresh process started with `spawn_monitor` (not linked),
+- The worker: a fresh process started by the guard below and linked to it,
   bounded by the work it does, not by how busy the node is:
   - **Work:** the caller samples the worker's reduction count every 5 ms while
     it waits, and kills it past 20,000,000 reductions. The worker checks its
@@ -189,11 +190,19 @@ it against JSV on generated schemas.
   - **Wall clock, as a backstop only:** `backstop_ms`, for a worker that is
     starved or blocked without doing work. The worker arms its own
     `:timer.kill_after/2` for the same backstop.
-  - **Caller death:** a small guard process monitors the caller and the worker
-    and kills the worker as soon as the caller dies; it ends with the worker.
+  - **Lifecycle:** the caller first starts a guard (unlinked, monitored); the
+    guard monitors the caller and only then starts the worker linked to
+    itself, so no worker runs without a guard. The worker answers with its
+    exit reason, so the guard forwards an answer only after the worker has
+    ended. If the caller dies, the guard kills the worker and ends. If
+    anything raises in the caller after the guard started, the caller stops
+    the guard (which kills the worker and waits for its exit) and waits for
+    it before raising on.
 
-  The caller receives only the result term, flushes the monitor message and
-  leaves no process and no message behind. A worker killed by any of these
+  The caller returns only after the guard's `:DOWN`, so when `build` or
+  `check` returns, the worker and the guard have both ended on every path
+  (answer, work bound seen by the caller or by the worker, backstop, heap,
+  crash), and no process, message or monitor is left. A worker killed by any of these
   bounds is `{:error, :budget_exceeded}` from `build` and `check`. The bounds
   cover one call's worker reductions, heap and backstop wall time, not the
   scheduler time other processes lose while it runs, nor the copy of the
@@ -295,7 +304,12 @@ external dependencies: none (JSV 0.28.1 and Jason are already providers).
   allocates beyond 4,194,304 words: it is reported as an overrun, no message is
   left in the caller, and a following small run returns its result. A worker
   blocked without doing work is ended by `backstop_ms`; a caller that dies
-  during a call leaves no worker behind. `backstop_ms` 999, 600,001 and a
+  during a call leaves no worker behind, nor its guard, also when it is
+  killed right after the guard started, after the worker is known, or while
+  sampling; `run/2` does not return while its guard is alive, on the answer
+  and on the overrun path (shown by holding the guard before it ends); a
+  raise in the caller at any of those steps leaves no worker, guard, monitor
+  or message; an option other than `backstop_ms` raises `ArgumentError`. `backstop_ms` 999, 600,001 and a
   non-integer raise `ArgumentError`; 1,000 and 600,000 are accepted; the
   default is 30,000.
 - Existing `build/2` and `check/3` tests pass unchanged, and so do the tests
