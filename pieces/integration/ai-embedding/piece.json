@@ -26,6 +26,7 @@
     "The descriptor's model is the requested model identifier, which the served model must equal; model aliases and snapshots need a later Contract.",
     "Chunking, storage, similarity, int8 or binary dtypes, base64 encoding, batch-mode submission and caching are not supplied.",
     "The failure table duplicates integration/ai-text's (same tags and delivery results) so the two interfaces stay independently copyable; a shared family outcome would be a new Piece.",
+    "call_supervisor (optional, default nil): a Task.Supervisor that a provider call must not outlive, given as a pid, a name (an atom, {:global, n}, {:via, mod, n} or {name, node}), or :owner (the Task.Supervisor at the head of the send task's $ancestors). On this revision the value is validated and kept and has no other effect, because every provider call runs inside the send task. So for a send that runs as a task of a Task.Supervisor (as the EffectIntent owner's sends do), a stop of that supervisor by Supervisor.stop/1, by its parent's stop or by its parent's death returns only after the send task, and with it the call, has ended, whatever the child shutdown. A direct kill of that supervisor does not wait. For a named supervisor that the send does not run under, this revision gives no guarantee.",
     "Finite scenarios with a scripted test provider and a volatile store; no proof is claimed."
   ],
   "files": [
@@ -41,6 +42,7 @@
     "lib/elzoo/ai_embedding/request.ex",
     "lib/elzoo/ai_embedding/retry.ex",
     "lib/elzoo/ai_embedding/sink.ex",
+    "test/elzoo/ai_embedding_call_supervisor_test.exs",
     "test/elzoo/ai_embedding_test.exs",
     "test/support/ai_embedding_test_helper.exs"
   ],
@@ -57,6 +59,11 @@
       "kind": "test",
       "file": "test/elzoo/ai_embedding_test.exs",
       "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: completed call path with vectors only through the sink; every conformance-kit scenario; local refusals before intent, credential and call; the canonical payload bound at exactly 65,536 and 65,537 bytes with escaping and whitespace; count, index-set, length, value and served-model defects unknown{malformed_response} with no vectors; reordering by validated index; the fixed norm tolerance on both sides; requested and native dimensions; retries (credentials_unavailable retried, throttled and overloaded unresolved and not redispatched, unknown never, also under redispatch_idempotent); second dispatch refused; classification table against Cure; envelope validation and seal; sink failures; descriptor compatibility; configuration and redaction; the batch-size example; a source audit of this Piece's own listed files. Finite scenarios, not proofs."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_embedding_call_supervisor_test.exs",
+      "claim": "Listed scenarios with a scripted test provider: call_supervisor accepts nil, :owner, a live or dead pid and the name forms (an atom, {:global, n}, {:via, mod, n}, {name, node}) and refuses a string, a non-atom module or name, an integer, true, false and a list; absent is nil; the Config keeps the value and inspect shows no secret; with the send run as a task of a Task.Supervisor, Supervisor.stop of that supervisor returns with the process that ran call/2 dead, and the supervisor's :DOWN after its parent is killed finds it dead, for every accepted form naming that supervisor (its pid, an atom name, {:global, n}, {:via, Registry, n}, {name, node()}), :owner and nil. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -82,9 +89,10 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive timeout and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
+      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive timeout, optional call_supervisor (nil, :owner, a pid or a name of a Task.Supervisor a provider call must not outlive) and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
       "evidence": [
-        "test/elzoo/ai_embedding_test.exs"
+        "test/elzoo/ai_embedding_test.exs",
+        "test/elzoo/ai_embedding_call_supervisor_test.exs"
       ]
     },
     "control": {

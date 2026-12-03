@@ -207,7 +207,13 @@ defmodule Elzoo.AuditLog do
     _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
   end
 
-  defp secured?([_, true, config]), do: "search_path=pg_catalog, pg_temp" in config
+  # `SET search_path = pg_catalog, pg_temp` is stored in `pg_proc.proconfig` as text written by
+  # the session that ran it: unquoted, or with each identifier quoted when quote_all_identifiers
+  # was on there. Both name the same two schemas in the same order (a quoted lower-case name is
+  # the same identifier), so exactly these two texts are accepted and any other is not secured.
+  @search_paths ["search_path=pg_catalog, pg_temp", ~s(search_path="pg_catalog", "pg_temp")]
+
+  defp secured?([_, true, config]), do: Enum.any?(@search_paths, &(&1 in config))
   defp secured?(_), do: false
 
   @doc false
