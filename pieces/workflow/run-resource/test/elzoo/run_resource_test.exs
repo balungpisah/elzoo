@@ -1175,6 +1175,79 @@ defmodule Elzoo.RunResourceTest do
     assert [{:release, _}] = budget_commands(stuck)
     assert [%{"outcome" => "resource_lost"}] = outcomes(stuck, "open")
     assert effects(stuck) == []
+
+    # Version-1 code did not record a report's possibly-sent fact in the status. Recovery
+    # derives it from the applied observation receipts with the rule of version 2.
+    open_key = Jason.encode!(open_intent.identity)
+    status_of = fn g, key -> :sys.get_state(g.owner).model["intents"][key]["status"] end
+
+    # An unknown report before any dispatch: version 1 left the open ready in closing. The
+    # provider may hold the resource, so recovery keeps closing, no release, cleanup listed.
+    seen = fixture()
+    assert {:ok, _} = RunResource.command(seen.owner, action(seen, "open", "resource_open"))
+    assert {:ok, _} = observed(seen, "open-unknown", open_intent, {:unknown, nil})
+    assert status_of.(seen, open_key) == "reserved"
+    model = put_in(:sys.get_state(seen.owner).model, ["intents", open_key, "status"], "ready")
+    seen = legacy(seen, model, [])
+    assert snapshot(seen).state.phase == :closing
+    assert budget_commands(seen) == []
+    assert [%{identity: identity}] = effects(seen)
+    assert identity == seen.options.resource.close_intent.identity
+    assert status_of.(seen, open_key) == "reserved"
+    # Recovered again: the first recovery record persisted the status; nothing changes.
+    first = :sys.get_state(seen.owner).model["intents"]
+    seen = restart(seen)
+    assert :sys.get_state(seen.owner).model["intents"] == first
+
+    refute Map.has_key?(
+             List.last(state_records(seen)) |> Jason.decode!() |> Map.fetch!("patch"),
+             "intents"
+           )
+
+    assert snapshot(seen).state.phase == :closing and budget_commands(seen) == []
+
+    # A reserved open reported not dispatched while closing: version 1 stayed in closing.
+    # Nothing was opened, so recovery closes with release and makes the cleanup obsolete.
+    sent = fixture()
+    assert {:ok, _} = RunResource.command(sent.owner, action(sent, "open", "resource_open"))
+    owner = effect(sent, open_intent)
+    assert {:ok, %{disposition: :accepted}} = dispatch(sent, "send-open", open_intent, owner)
+    assert_receive {:provider_call, _, _}
+    assert {:ok, _} = RunResource.command(sent.owner, action(sent, "close", "resource_close"))
+    assert snapshot(sent).state.phase == :closing
+    model = :sys.get_state(sent.owner).model
+    seq = List.last(:sys.get_state(sent.owner).entries)["seq"]
+
+    report = %{
+      "command" => [0, ["observed", open_intent.identity, ["failed", "not_dispatched", nil]]],
+      "receipt" => ["ok", seq, "applied"]
+    }
+
+    model = put_in(model, ["receipts", Jason.encode!(["observation", "open-not-sent"])], report)
+    assert model["intents"][open_key]["status"] == "reserved"
+    sent = legacy(sent, model, [])
+    assert snapshot(sent).state.phase == :closed
+    assert [{:release, _}] = budget_commands(sent)
+    assert effects(sent) == []
+    before = snapshot(sent)
+    assert snapshot(restart(sent)) == before
+
+    # Mixed, in one closing state: use A reported unknown before its dispatch (version 1 left
+    # it ready) and use B queued and never sent. A becomes reserved; B stays ready.
+    mixed = fixture() |> open()
+    use = &intent(&1, "resource_use")
+    assert {:ok, _} = RunResource.command(mixed.owner, action(mixed, "A", "resource_use"))
+    assert {:ok, _} = RunResource.command(mixed.owner, action(mixed, "B", "resource_use"))
+    assert {:ok, _} = observed(mixed, "A-unknown", use.("A"), {:unknown, nil})
+    assert {:ok, _} = RunResource.command(mixed.owner, action(mixed, "close", "resource_close"))
+    a_key = Jason.encode!(use.("A").identity)
+    b_key = Jason.encode!(use.("B").identity)
+    model = put_in(:sys.get_state(mixed.owner).model, ["intents", a_key, "status"], "ready")
+    mixed = legacy(mixed, model, [])
+    assert snapshot(mixed).state.phase == :closing
+    assert status_of.(mixed, a_key) == "reserved"
+    assert status_of.(mixed, b_key) == "ready"
+    assert status_of.(mixed, open_key) == "resolved"
   end
 
   test "settled_queued_use_frees_fifo" do
@@ -1503,6 +1576,38 @@ defmodule Elzoo.RunResourceTest do
         assert state_records(f) == records
         assert {:ok, ^renewed} = Store.read(f.store, :head, [f.options.held.live.key])
       end
+
+      # A restart: a closed resource writes nothing, its startup renewal included; a closing
+      # one still renews (one Lease row) besides its recovery record.
+      GenServer.stop(f.owner)
+      key = f.options.held.live.key
+      # The host's own acquisition comes first: the timers above let the lease lapse.
+      {:held, held} =
+        case Lease.hold(f.lease, key, "owner") do
+          {:held, _} = held -> held
+          {:lease_refused, %{reason: :stale}} -> Lease.claim(f.lease, key, "owner", 60_000)
+        end
+
+      {:ok, head} = Store.read(f.store, :head, [key])
+      lease_rows = fn -> Enum.count(log_rows(f.store, key), &(&1.kind != "run_resource_state")) end
+      leases = lease_rows.()
+      states = length(state_records(f))
+      {:ok, owner} = RunResource.start_link(%{f.options | held: held})
+      {:ok, after_start} = Store.read(f.store, :head, [key])
+
+      case setup do
+        :closed ->
+          assert after_start == head
+
+        :closing ->
+          assert lease_rows.() == leases + 1
+          assert length(state_records(f)) == states + 1
+
+        :open ->
+          assert after_start.revision > head.revision
+      end
+
+      GenServer.stop(owner)
     end
 
     # Each record holds only what changed, so its size does not grow with history.

@@ -41,7 +41,8 @@ defmodule Elzoo.RunResource do
          s = %{lease: lease, held: held, clock: clock, ttl: ttl, model: nil, entries: []},
          {:ok, s} <- recover(s),
          true <- s.model == nil or s.model["resource"] == descriptor,
-         {:ok, s} <- renew(s),
+         # A recovered closed resource writes nothing, its startup renewal included.
+         {:ok, s} <- if(closed?(s.model), do: {:ok, s}, else: renew(s)),
          {:ok, s} <- initialize(s, descriptor) do
       if s.model["phase"] != "closed", do: Process.send_after(self(), :renew, max(1, div(ttl, 2)))
       deadline_timer(s)
@@ -82,7 +83,7 @@ defmodule Elzoo.RunResource do
 
   defp initialize(s, _) do
     if s.model["phase"] in ["opening", "open", "closing"] do
-      internal(s, "recovery", now(s), fn m -> lose(m, now(s)) end)
+      internal(s, "recovery", now(s), fn m -> m |> observed_statuses() |> lose(now(s)) end)
     else
       {:ok, s}
     end
@@ -866,15 +867,7 @@ defmodule Elzoo.RunResource do
         settle(m, record["action"], outcome, data, at)
       end
 
-    # The status of an intent, the cleanup included, records whether it was possibly sent.
-    # Authoritative not-dispatched evidence resolves it; any other failure or unknown report
-    # on an intent that was never reserved still counts as possibly sent.
-    m =
-      cond do
-        dispatch == "not_dispatched" -> put_in(m, ["intents", key, "status"], "resolved")
-        record["status"] == "ready" -> put_in(m, ["intents", key, "status"], "reserved")
-        true -> m
-      end
+    m = observed(m, key, observation)
 
     cond do
       record["kind"] == "resource_open" and dispatch == "not_dispatched" and m["opened"] == nil and
@@ -967,6 +960,37 @@ defmodule Elzoo.RunResource do
     {m, effects, dropped, budget} = close(m, at, "closed")
     {m, effects, inputs ++ settled ++ dropped, budget}
   end
+
+  # The one rule for what a failed or unknown report says about an intent, the cleanup
+  # included: authoritative not-dispatched evidence resolves it; any other failure or unknown
+  # report on an intent that was never reserved counts as possibly sent.
+  defp observed(m, key, observation) do
+    case {m["intents"][key]["status"], observation} do
+      {_, ["failed", "not_dispatched", _]} -> put_in(m, ["intents", key, "status"], "resolved")
+      {"ready", ["failed", _, _]} -> put_in(m, ["intents", key, "status"], "reserved")
+      {"ready", ["unknown", _]} -> put_in(m, ["intents", key, "status"], "reserved")
+      _ -> m
+    end
+  end
+
+  # Recovery applies observed/3 to every applied observation receipt. Code before the patch
+  # format did not record that fact in the status, so a version-1 state gets it here; a
+  # version-2 state already holds it, so nothing changes. The result does not depend on the
+  # order: resolved is final, and reserved is reached only from ready.
+  defp observed_statuses(m) do
+    Enum.reduce(m["receipts"], m, fn
+      {_,
+       %{"command" => [_, ["observed", identity, observation]], "receipt" => ["ok", _, "applied"]}},
+      m ->
+        key = Jason.encode!(identity)
+        if Map.has_key?(m["intents"], key), do: observed(m, key, observation), else: m
+
+      _, m ->
+        m
+    end)
+  end
+
+  defp closed?(m), do: m != nil and m["phase"] == "closed"
 
   # Whether the provider may hold the resource: it reported the open, or the open intent was
   # possibly sent (reserved for dispatch, or reported dispatched or unknown). This fact, not

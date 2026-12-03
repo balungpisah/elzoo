@@ -81,8 +81,9 @@ for events). Lifecycle event IDs derive from stream/sequence/input index.
 
 ## Lifetime, recovery and accounting
 
-Lease renewal occurs at startup, before commands and after dispatch returns,
-and halfway through the initial TTL. A renewal or deadline timer commits only
+Lease renewal occurs at startup (except for a recovered closed resource),
+before commands and after dispatch returns, and halfway through the initial
+TTL. A renewal or deadline timer commits only
 due expiry: no tick record, no receipt and no usage update, so an idle owner
 adds no state record. Closed is terminal and write-free: the owner stops
 renewing and arms no timer, and a new command is answered from the state with
@@ -145,7 +146,12 @@ report lost once and retain original cleanup, never replay open/use. Unknown
 writes stop the temporary owner for Store/Lease confirmation and deliberate recovery.
 Recovery folds the patches in order and validates each record's changed
 members and the whole-state rules; a version-2 state whose FIFO holds a
-settled use, or whose active slot holds a resolved use, is refused.
+settled use, or whose active slot holds a resolved use, is refused. The
+recovery record of an opening, open or closing resource first applies the
+possibly-sent rule to every applied observation receipt, the same function
+that an observation runs, and persists the result; a version-1 state, whose
+code did not record that fact in the status, gets it there, and for a
+version-2 state (or one with no receipts) nothing changes.
 No checkpoint, retention, subscription or ownership-transfer API. Caller
 receipts, actions and history grow with host commands until existing Store
 capacity refuses them, fail closed. Until closure, renewal adds one small
@@ -231,6 +237,8 @@ Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consum
   To move: no host configuration changes. Hosts that counted timer entries or
   relied on the closing phase for an unsent open read the release instead.
   Stored version-1 streams need no migration step: recovery reads them, drops
-  their unretryable receipts and heals a FIFO that kept a settled use; the
+  their unretryable receipts, heals a FIFO that kept a settled use and derives
+  each intent's possibly-sent status from its applied observation receipts
+  (so an open reported unknown before its dispatch keeps its cleanup); the
   next write is version 2. Do not roll back to earlier code after a version-2
   record is written.
