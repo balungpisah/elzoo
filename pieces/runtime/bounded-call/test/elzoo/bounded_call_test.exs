@@ -1120,7 +1120,7 @@ defmodule Elzoo.BoundedCallTest do
     end
   end
 
-  test "a timeout returns only after the work has ended", %{sup: sup} do
+  test "a call returns only after the processes it spawned have ended", %{sup: sup} do
     test = self()
 
     tracer =
@@ -1151,14 +1151,14 @@ defmodule Elzoo.BoundedCallTest do
           receive do: (:go -> :ok)
 
           for _ <- 1..300 do
-            if BoundedCall.run(fn -> :value end, 0, opts(v, sup)) == {:error, :timeout} do
-              ref = :erlang.trace_delivered(:all)
-              receive do: ({:trace_delivered, :all, ^ref} -> :ok)
-              send(tracer, {:get, self()})
+            # Every return, whatever its result: bound 0 meets the start.
+            _ = BoundedCall.run(fn -> :value end, 0, opts(v, sup))
+            ref = :erlang.trace_delivered(:all)
+            receive do: ({:trace_delivered, :all, ^ref} -> :ok)
+            send(tracer, {:get, self()})
 
-              receive do: ({:spawned, pids} ->
-                             send(test, {:alive, Enum.filter(pids, &Process.alive?/1)}))
-            end
+            receive do: ({:spawned, pids} ->
+                           send(test, {:alive, Enum.filter(pids, &Process.alive?/1)}))
           end
 
           send(test, :done)
