@@ -63,10 +63,13 @@ The result is one of:
   ran.
 
 No exception text, exit reason or value is logged or returned in any failure.
-The supervisor ends its own child when this Piece ends it
-(`terminate_child/2` on a child started with `shutdown: :brutal_kill`), so a
-host with `handle_sasl_reports: true` sees no supervisor report either,
-except where the Limits say the work is killed directly. Run
+When this Piece ends a supervised work it asks the supervisor to end its own
+child (`terminate_child/2`, in a helper, on a child started with
+`shutdown: :brutal_kill`), which a responsive supervisor does without a
+supervisor report; the work is killed directly only if it has not ended
+500 ms later, so a slow supervisor cannot keep it running. That kill, a `fun`
+that kills itself and a work killed from outside are reported by the
+supervisor on a host with `handle_sasl_reports: true` (a Limit). Run
 `mix run pieces/runtime/bounded-call/examples/elzoo/bounded_call.exs` for
 both variants from a caller that traps exits.
 
@@ -119,8 +122,10 @@ both variants from a caller that traps exits.
 8. **Supervised variant.** The work's process is a child of `sup` while it
    runs, so `sup`'s `max_children` counts it. Before `run` returns,
    `Task.Supervisor.terminate_child/2` of that child has returned (an
-   `{:error, :not_found}` answer means the supervisor already removed it), so
-   the slot is free at return. A start that `sup` performs after the call has
+   `{:error, :not_found}` answer means the supervisor already removed it)
+   when `sup` answers within the guard's cleanup bound, so the slot is free
+   at return; the work itself is killed directly if it has not ended 500 ms
+   after the guard asked `sup` to end it. A start that `sup` performs after the call has
    returned neither runs `fun` nor logs anything. The start passes
    `restart: :temporary` (so a supervisor's deprecated `restart:` default
    does not refuse it) and `shutdown: :brutal_kill`.
@@ -196,10 +201,12 @@ both variants from a caller that traps exits.
   start call, before the reply). Under `sup` a helper linked to the guard
   resolves and checks `sup` and makes the start call, because a lookup or a
   silent supervisor can block; the guard waits for the helper's answer, the
-  helper's death (`:not_started`), a stop, the caller's `:DOWN` or its
+  helper's death (`:not_started`, released through the supervisor the
+  helper had resolved, if it had), a stop, the caller's `:DOWN` or its
   deadline, and on any of the last three it kills the helper (which a lookup
-  that traps exits cannot stop) and ends at once; a start that `sup`
-  performs later finds the guard gone. The guard then identifies the work
+  that traps exits cannot stop), sees it end, and ends at once; a start that
+  `sup` performs later finds the guard gone. The caller also learns the
+  helper's pid and kills it if the guard dies from outside meanwhile. The guard then identifies the work
   (P8c), checks the caller, a stop and the deadline, reports the start to the
   caller and only then sends the work its go.
 - The work process links to the guard as its first act, inside a `try`: a
@@ -213,15 +220,19 @@ both variants from a caller that traps exits.
 - The guard takes the work's `:DOWN` (the answer), a stop, the caller's
   `:DOWN` and its own deadline in arrival order. On the answer it reports at
   once and then releases the slot with `terminate_child/2`; on a stop, its
-  deadline or the caller's death it has the supervisor end the child
-  (`terminate_child/2`, no report), kills only what that did not end, waits
-  for the work's `:DOWN` and reports. The caller returns only after the
-  guard's `:DOWN`, so the slot is free at return.
+  deadline or the caller's death it asks the supervisor to end the child
+  (`terminate_child/2` in a linked helper, no report), takes the work's
+  `:DOWN` (one already queued first, so an answer behind the stop is kept),
+  and kills the work directly if it has not ended 500 ms after asking. No
+  wait on the supervisor holds the guard past its cleanup bound (2,000 ms
+  before the caller's second bound). The caller returns only after the
+  guard's `:DOWN`, so with a responsive supervisor the slot is free at
+  return.
 - A start that spawned a work process but did not commit gives
   `{:error, :not_started}`: before it reports, the guard ends each work
-  process linked to it (by `terminate_child/2`, or a `:shutdown` signal,
-  which a supervisor does not report), waits for its end, and frees its
-  slot. The guard then exits `:shutdown`; a work process that links later
+  process linked to it with a `:shutdown` signal (which a supervisor does
+  not report), waits for its end, and releases its slot through the
+  supervisor, within its cleanup bound. The guard then exits `:shutdown`; a work process that links later
   finds the guard gone, or gets the link's signal or its monitor's `:DOWN`,
   and returns without running `fun`.
 
@@ -233,10 +244,12 @@ both variants from a caller that traps exits.
 - No retry, queue or result cache.
 - The caller's death is seen through a monitor, so the work may run briefly
   after it.
-- A supervisor that does not answer `terminate_child/2` delays the return by
-  up to the second bound; past it the caller returns without the release
-  confirmed, and the work is then killed directly, which the supervisor
-  reports as a `:killed` child exit on a host that handles SASL reports.
+- A supervisor that does not end its child within 500 ms of being asked has
+  the work killed directly, which it reports as a `:killed` child exit on a
+  host that handles SASL reports (as for a `fun` that kills itself or a work
+  killed from outside). A supervisor that does not answer
+  `terminate_child/2` delays the return by up to the second bound; past it
+  the caller returns without the release confirmed.
 - A work inside a long native call ends only when that call returns; past
   the second bound the caller returns without having seen it end.
 - A start that `sup` performs after the call returned holds its slot until
@@ -269,6 +282,10 @@ both variants from a caller that traps exits.
   back to the plain variant gives no P9.
 - A hostile supervisor is out of scope: it receives the start function and
   runs the work (see P8c).
+
+## Changes
+
+None yet: this is the Piece's first revision.
 
 ## Grounding
 

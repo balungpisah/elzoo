@@ -1442,13 +1442,15 @@ defmodule Elzoo.BoundedCallTest do
         send(test, {:result, BoundedCall.run(fn -> send(test, :ran) end, 50, supervisor: name)})
       end)
 
-    assert_receive {:lookup, guard}, @bound
+    assert_receive {:lookup, helper}, @bound
+    # The lookup runs in the guard's start helper; the guard is its one link.
+    {:links, [guard]} = Process.info(helper, :links)
+    ref = Process.monitor(guard)
     :erlang.suspend_process(caller)
     started = System.monotonic_time(:millisecond)
     wait_until(fn -> System.monotonic_time(:millisecond) - started > 200 end)
-    send(guard, :resolve)
-    # The guard runs on while the caller cannot enforce its bound.
-    ref = Process.monitor(guard)
+    send(helper, :resolve)
+    # The guard itself ends while the caller cannot enforce its bound.
     assert_receive {:DOWN, ^ref, :process, ^guard, _}, @bound
     :erlang.resume_process(caller)
     assert_receive {:result, result}, @bound
@@ -1468,7 +1470,7 @@ defmodule Elzoo.BoundedCallTest do
           {:"$gen_call", {helper, _}, {:start_task, _, _, _} = start} ->
             {:ok, child} = GenServer.call(real, start)
             send(test, {:helper, helper, child})
-            receive do: (:never -> :ok)
+            forward_reporting(test, real)
         end
       end)
 
@@ -1484,8 +1486,24 @@ defmodule Elzoo.BoundedCallTest do
     assert {_, {:error, :not_started}, [], [], true} = await_caller(caller)
     refute Process.alive?(child)
     refute_received :ran
+    # The guard kept the supervisor the helper had resolved and released the
+    # child there before the return.
+    assert_received {:terminate_child, ^child}
     wait_until(fn -> Task.Supervisor.children(real) == [] end)
     Process.exit(sup, :kill)
+  end
+
+  defp forward_reporting(test, real) do
+    receive do
+      {:"$gen_call", from, {:terminate_child, pid} = call} ->
+        send(test, {:terminate_child, pid})
+        GenServer.reply(from, GenServer.call(real, call))
+
+      {:"$gen_call", from, call} ->
+        GenServer.reply(from, GenServer.call(real, call))
+    end
+
+    forward_reporting(test, real)
   end
 
   # With the caller gone too, nobody but the link ends a work whose guard dies.
@@ -1721,6 +1739,79 @@ defmodule Elzoo.BoundedCallTest do
     assert System.monotonic_time(:millisecond) - started < 8_000
     :sys.resume(sup)
     wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+  end
+
+  ## Fourth round of #1314 (be75c092): the supervisor path
+
+  test "supervised: a suspended supervisor does not keep the work past the bound" do
+    test = self()
+    sup = start_supervised!({Task.Supervisor, []}, id: :suspended_stop)
+
+    # At the bound: the stop goes through the suspended supervisor, which
+    # cannot end the work; the guard kills it after its short wait.
+    caller =
+      spawn(fn -> send(test, {:result, BoundedCall.run(held(test), 300, supervisor: sup)}) end)
+
+    assert_receive {:held, work, _guard}, @bound
+    ref = Process.monitor(work)
+    :sys.suspend(sup)
+    assert_receive {:DOWN, ^ref, :process, ^work, _}, 3_000
+    assert_receive {:result, {:error, :timeout}}, 8_000
+
+    # On the caller's death, the same.
+    :sys.resume(sup)
+    caller2 = spawn(fn -> BoundedCall.run(held(test), @bound, supervisor: sup) end)
+    assert_receive {:held, work2, _guard2}, @bound
+    ref2 = Process.monitor(work2)
+    :sys.suspend(sup)
+    Process.exit(caller2, :kill)
+    assert_receive {:DOWN, ^ref2, :process, ^work2, _}, 3_000
+    :sys.resume(sup)
+    wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+    _ = caller
+  end
+
+  test "supervised: an answer queued behind the stop survives a suspended supervisor" do
+    test = self()
+    sup = start_supervised!({Task.Supervisor, []}, id: :queued_answer)
+
+    fun = fn ->
+      send(test, {:held, self(), guard_of(self())})
+      receive do: (:go -> :x)
+    end
+
+    spawn(fn -> send(test, {:result, BoundedCall.run(fun, 100, supervisor: sup)}) end)
+    assert_receive {:held, work, guard}, @bound
+    :erlang.suspend_process(guard)
+    wait_until(fn -> stop_queued?(guard) end)
+    ref = Process.monitor(work)
+    send(work, :go)
+    assert_receive {:DOWN, ^ref, :process, ^work, _}, @bound
+    :sys.suspend(sup)
+    :erlang.resume_process(guard)
+    assert_receive {:result, {:ok, :x}}, 8_000
+    :sys.resume(sup)
+    wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+  end
+
+  test "a lookup that traps exits ends when the guard is killed from outside" do
+    test = self()
+
+    caller =
+      start_caller(
+        fn ->
+          BoundedCall.run(fn -> send(test, :ran) end, @bound, supervisor: {:via, TrappingVia, test})
+        end,
+        true
+      )
+
+    assert_receive {:lookup, helper}, @bound
+    {:links, [guard]} = Process.info(helper, :links)
+    ref = Process.monitor(helper)
+    Process.exit(guard, :kill)
+    assert {_, {:error, :crashed}, [], [], true} = await_caller(caller)
+    assert_receive {:DOWN, ^ref, :process, ^helper, _}, 5_000
+    refute_received :ran
   end
 
   test "example: both variants from a trapping caller, mailbox empty" do
