@@ -25,7 +25,10 @@ defmodule Elzoo.AuditLog.TransientTestRepo do
 end
 
 # The application connections: every connection runs SET ROLE to ELZOO_TEST_APP_ROLE (ELZ-285).
-# verify/3 and verify/4 that expect :ok run here, never as the audit owner.
+# verify/3 and verify/4 that expect :ok run here, never as the audit owner. A test convenience
+# only: their session_user is the connected migration role, which is the audit owner, so a RESET
+# ROLE on them gives back every owner right. A consumer's Store Repo logs in as the application
+# role (README Needs).
 defmodule Elzoo.AuditLog.AppRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end

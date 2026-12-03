@@ -116,7 +116,8 @@ No Cure source; nothing here needs the Cure compiler.
   must succeed and be in the table itself; then, without the attribution, an `UPDATE` of each of
   the seven columns to another valid value and a `DELETE` must each be refused. Only the Piece's
   refusal (`42501`, `elzoo audit:`) or Carbonite's (`23503` or `P0002`, `(carbonite)`) counts. A
-  step that succeeds where it must fail is `:not_secured`; any other error (a `CHECK`, `NOT
+  step that succeeds where it must fail is `:not_secured`; an `UPDATE` or `DELETE` that reaches no
+  row (row security hiding the probe's row) is `:unavailable`; any other error (a `CHECK`, `NOT
   NULL` or unique violation, row security, a column privilege), a lock or statement timeout and
   a read-only server are `:unavailable`: the probe could not show the refusal. It never
   commits. It raises `ArgumentError` inside a caller's transaction (`repo.in_transaction?()`);
@@ -186,7 +187,10 @@ owner then stays read-only.
   `secure/1` keeps it. Capture then works through the definer functions while direct
   audit-table writes are refused.
 - Call `verify` through the Repo the Store writes through (the role check sees only the calling
-  role), and `verify/4` with `probe: true` against the primary.
+  role), and `verify/4` with `probe: true` against the primary. That Repo logs in as the
+  application role. Do not reach the application role by `SET ROLE` from a login role that is a
+  member of the audit owner or of the Store-table owner: `verify` reads `current_user`, and a
+  `RESET ROLE` on such a connection gives back every owner right while `verify` answered `:ok`.
 - Audit readers (`read/3`, `Retention.expired/5`) use the audit owner or a separate reader role
   granted `USAGE` on the audit schema and `SELECT` on `transactions` and `changes`.
 - `inserted_at` is the database host's clock at transaction start, stored as UTC.

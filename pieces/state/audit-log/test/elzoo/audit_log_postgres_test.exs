@@ -1523,6 +1523,17 @@ defmodule Elzoo.AuditLog.PostgresTest do
   defp change_count(c),
     do: hd(hd(query!(TestRepo, "SELECT count(*) FROM #{c.carbonite}.changes").rows))
 
+  defp prosrc(schema, name) do
+    assert [[src]] =
+             query!(
+               TestRepo,
+               "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2",
+               [schema, name]
+             ).rows
+
+    src
+  end
+
   test "ELZ-550 1 verify_ok_as_application_role: both modes :ok, no probe row; templates, tgtype and the triggers row pinned",
        c do
     assert {:committed, 1} = write(c.bound, :append, ["s", 0, [row("s", 1)], []])
@@ -1533,17 +1544,29 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert [[0]] =
              query!(TestRepo, "SELECT count(*) FROM #{table(c)} WHERE stream <> 's'").rows
 
-    # A fresh install's prosrc of the five functions is the Piece's template (the Carbonite pin check).
-    for {name, _} <- Definitions.functions() do
-      assert [[src]] =
-               query!(
-                 TestRepo,
-                 "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2",
-                 [c.carbonite, name]
-               ).rows
+    # A fresh install's prosrc of the five functions is the Piece's template.
+    for {name, _} <- Definitions.functions(),
+        do: assert(prosrc(c.carbonite, name) == Definitions.body(name, c.carbonite), name)
 
-      assert src == Definitions.body(name, c.carbonite), name
-    end
+    # The Carbonite pin check: up/1 ends with secure/1, which writes the templates, so the three
+    # Carbonite bodies are compared on a schema that Carbonite's own migrations 1..12 alone made.
+    carbonite_only = "audcp_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{carbonite_only} CASCADE") end)
+
+    query!(TestRepo, "CREATE SCHEMA #{carbonite_only}")
+
+    :persistent_term.put({__MODULE__.Step, :fun}, fn ->
+      Carbonite.Migrations.up(1..12, carbonite_prefix: carbonite_only)
+    end)
+
+    :ok = Ecto.Migrator.up(TestRepo, 1, __MODULE__.Step, log: false, prefix: carbonite_only)
+
+    for name <- ~w(capture_changes jsonb_redact_keys set_transaction_id),
+        do:
+          assert(
+            prosrc(carbonite_only, name) == Definitions.body(name, carbonite_only),
+            "Carbonite's #{name}() differs from the Piece's template"
+          )
 
     assert query!(
              TestRepo,
@@ -1845,6 +1868,31 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert both(c) == {:ok, :ok}
   end
 
+  test "ELZ-550 7e the test-only catalog option is accepted only as catalog: false with probe: true",
+       c do
+    # With the attribution trigger dropped, an unchecked catalog: option would pass a verdict
+    # with no check at all.
+    ddl!("DROP TRIGGER elzoo_audit_attribution ON #{table(c)}")
+
+    for opts <- [
+          [catalog: false],
+          [catalog: false, probe: false],
+          [catalog: nil],
+          [catalog: nil, probe: true],
+          [catalog: "false", probe: true]
+        ],
+        do:
+          assert(
+            AuditLog.verify(AppRepo, c.prefix, c.carbonite, opts) == {:error, :invalid_option},
+            inspect(opts)
+          )
+
+    assert AuditLog.verify(AppRepo, c.prefix, c.carbonite, catalog: true) ==
+             {:error, :not_installed}
+
+    assert probe_alone(c) == {:error, :not_secured}
+  end
+
   test "ELZ-550 7e probe_refusals: read-only server, caller's transaction, CHECK, a held lock", c do
     # a server in default_transaction_read_only = on
     result =
@@ -1870,6 +1918,20 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     assert both(c) == {:ok, {:error, :unavailable}}
     ddl!("ALTER TABLE #{table(c)} DROP CONSTRAINT no_probe")
+
+    # row security that hides the probe's row from UPDATE: the update reaches no row, so the
+    # probe could not show the refusal (a 0-row update is never read as accepted)
+    for {policy, clause} <- [
+          {"ins", "FOR INSERT WITH CHECK (true)"},
+          {"sel", "FOR SELECT USING (true)"},
+          {"upd", "FOR UPDATE USING (stream NOT LIKE 'elzoo-verify-probe-%')"},
+          {"del", "FOR DELETE USING (true)"}
+        ],
+        do: ddl!("CREATE POLICY #{policy} ON #{table(c)} #{clause}")
+
+    ddl!("ALTER TABLE #{table(c)} ENABLE ROW LEVEL SECURITY")
+    assert both(c) == {:ok, {:error, :unavailable}}
+    ddl!("ALTER TABLE #{table(c)} DISABLE ROW LEVEL SECURITY")
 
     # a probe step held behind a SHARE lock of another session
     parent = self()
@@ -2104,7 +2166,12 @@ defmodule Elzoo.AuditLog.PostgresTest do
             {"GRANT CREATE ON SCHEMA #{c.carbonite}", "REVOKE CREATE ON SCHEMA #{c.carbonite}"},
             {"GRANT SELECT ON #{c.carbonite}.changes", "REVOKE SELECT ON #{c.carbonite}.changes"},
             {"GRANT EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}",
-             "REVOKE EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}"}
+             "REVOKE EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}"},
+            # column privileges, which has_table_privilege does not see
+            {"GRANT UPDATE (data) ON #{c.carbonite}.changes",
+             "REVOKE UPDATE (data) ON #{c.carbonite}.changes"},
+            {"GRANT SELECT (mode), UPDATE (mode) ON #{c.carbonite}.triggers",
+             "REVOKE SELECT (mode), UPDATE (mode) ON #{c.carbonite}.triggers"}
           ] do
         ddl!(~s(#{grant} TO "#{app()}"))
         result = both(c)

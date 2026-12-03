@@ -199,20 +199,26 @@ defmodule Elzoo.AuditLog do
   covered insert (the attribution `bind/2` writes, for exactly that record) must commit and be in
   the table itself; then, without the attribution, an `UPDATE` of each of the seven columns and a
   `DELETE` must each be refused. A refusal counts only as the Piece's (`42501`, `elzoo audit:`) or
-  Carbonite's (`23503` or `P0002`, `(carbonite)`); any other error, a lock or statement timeout
-  and a read-only server are `{:error, :unavailable}`, and a step that succeeds where it must fail
-  is `{:error, :not_secured}`. The probe needs `INSERT`, `UPDATE` and `DELETE` on
-  `elzoo_log_records`, runs on the primary, and raises `ArgumentError` inside a caller's
-  transaction. Costs and limits are in the README.
+  Carbonite's (`23503` or `P0002`, `(carbonite)`); any other error, a lock or statement timeout,
+  a read-only server and an `UPDATE` or `DELETE` that reaches no row are `{:error, :unavailable}`,
+  and a step that succeeds where it must fail is `{:error, :not_secured}`. The probe needs
+  `INSERT`, `UPDATE` and `DELETE` on `elzoo_log_records`, runs on the primary, and raises
+  `ArgumentError` inside a caller's transaction. Costs and limits are in the README.
   """
   def verify(repo, store_prefix, carbonite_prefix, opts) when is_list(opts) do
     probe = Keyword.get(opts, :probe, false)
-    # Test-only (`@doc false` option): skip the catalog rules, so that the probe alone is seen.
+    # Test-only (`@doc false` option): `catalog: false` skips the catalog rules so that the probe
+    # alone is seen. It is accepted only together with `probe: true`, never as a verdict alone.
     catalog = Keyword.get(opts, :catalog, true)
 
     with :ok <- identifier(store_prefix),
          :ok <- identifier(carbonite_prefix),
-         :ok <- if(probe in [true, false], do: :ok, else: {:error, :invalid_option}) do
+         :ok <- if(probe in [true, false], do: :ok, else: {:error, :invalid_option}),
+         :ok <-
+           if(catalog == true or (catalog == false and probe == true),
+             do: :ok,
+             else: {:error, :invalid_option}
+           ) do
       if probe and repo.in_transaction?(),
         do: raise(ArgumentError, "verify/4 with probe: true must not run in a caller's transaction")
 
@@ -316,6 +322,8 @@ defmodule Elzoo.AuditLog do
                     THEN has_sequence_privilege(current_user, c.oid, 'USAGE, SELECT, UPDATE')
                     ELSE has_table_privilege(current_user, c.oid,
                            'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+                      OR has_any_column_privilege(current_user, c.oid,
+                           'SELECT, INSERT, UPDATE, REFERENCES')
                END
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
@@ -601,9 +609,15 @@ defmodule Elzoo.AuditLog do
     end)
   end
 
-  defp must_refuse(repo, _name, sql, params) do
+  # An UPDATE or DELETE that reaches no row (row security hiding the probe's row, a BEFORE
+  # trigger that skips it) could not show the refusal: :unavailable. An INSERT that succeeds,
+  # even one a trigger skips, is not refused: :not_secured.
+  defp must_refuse(repo, name, sql, params) do
     in_savepoint(repo, fn ->
       case SQL.query(repo, sql, params, log: false) do
+        {:ok, %{num_rows: 0}} when name != "unbound_insert" ->
+          {:rollback, {:error, :unavailable}}
+
         {:ok, _} ->
           {:rollback, {:error, :not_secured}}
 
