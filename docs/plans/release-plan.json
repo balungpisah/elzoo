@@ -16838,7 +16838,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text/piece.json",
-      "manifest_sha256": "f49f7801565b8f9b7aaca5ff33de6c79ebabc9371b1ff213c74ac799c7f10156",
+      "manifest_sha256": "2045f9e6502ecd9d0101589a18d2276e964d630282298a36f0b2a2a707d0a4a4",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
