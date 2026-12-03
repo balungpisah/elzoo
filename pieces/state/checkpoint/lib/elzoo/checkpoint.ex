@@ -136,9 +136,11 @@ defmodule Elzoo.Checkpoint do
               else: n
           end)
 
+        # Pages are kept newest first and joined once: acc ++ rows per page
+        # copied the whole prefix each time (#1125).
         if length(rows) == 1_000 and last >= from and last <= head.revision,
-          do: read_tail(store, stream, last + 1, acc ++ rows),
-          else: {:ok, acc ++ rows, head}
+          do: read_tail(store, stream, last + 1, [rows | acc]),
+          else: {:ok, [rows | acc] |> Enum.reverse() |> Enum.concat(), head}
 
       {:error, reason} ->
         {:error, reason}

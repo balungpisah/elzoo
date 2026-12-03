@@ -18,8 +18,22 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
    zero-arity function returning `{:ok, key}`), the model allowlist (each model
    declared by the provider), bounds (inputs per call, default 128, at most
    2,048; bytes per input, default 32,768; canonical request bytes, default and
-   maximum 65,536), the receive timeout (default 60,000 ms) and the result sink.
-   Fixed for its lifetime; no hot reconfiguration.
+   maximum 65,536), the receive timeout (default 60,000 ms), the optional
+   `call_supervisor` and the result sink. Fixed for its lifetime; no hot
+   reconfiguration.
+
+   `call_supervisor` (optional, default `nil`): a `Task.Supervisor` that a
+   provider call must not outlive, given as a pid, a name (an atom,
+   `{:global, n}`, `{:via, mod, n}` or `{name, node}`), or `:owner` (the
+   `Task.Supervisor` at the head of the send task's `$ancestors`). On this
+   revision the value is validated and kept and has no other effect, because
+   every provider call runs inside the send task. So for a send that runs as
+   a task of a `Task.Supervisor` (as the EffectIntent owner's sends do), a
+   stop of that supervisor by `Supervisor.stop/1`, by its parent's stop or by
+   its parent's death returns only after the send task, and with it the call,
+   has ended, whatever the child shutdown. A direct kill of that supervisor
+   does not wait. For a named supervisor that the send does not run under,
+   this revision gives no guarantee.
 2. `Elzoo.AiEmbedding.admission/2` takes a `core/effect` declaration (untrusted,
    capability `integration/ai-embedding`, operation `embed`, command schema
    `elzoo/ai-embedding-request` version 1, explicit idempotency key and
@@ -168,6 +182,13 @@ dependency.
 - Type/contract check: pinned Cure compiles the outcome decision; the
   `delivery/effect-intent` Binding checks the failure table and the no-send set
   at build time. Not a proof of provider behaviour.
+- Tests (`test/elzoo/ai_embedding_call_supervisor_test.exs`): `call_supervisor`
+  accepts `nil`, `:owner`, a pid and the name forms and refuses every other
+  value; the Config keeps it; a stop of the `Task.Supervisor` that runs the send
+  (`Supervisor.stop/1`, or its parent killed) ends only after the provider call
+  has ended, for every accepted form naming that supervisor (its pid, an atom
+  name, `{:global, n}`, `{:via, Registry, n}`, `{name, node()}`), `:owner` and
+  `nil`. Finite scenarios, not proofs.
 - Tests (`test/elzoo/ai_embedding_test.exs`, scripted test provider, volatile
   Memory store): call path, the conformance kit, local refusals, the payload
   bound at exactly 65,536 and 65,537 bytes, response defects, the tolerance edge,
@@ -183,3 +204,14 @@ dependency.
   owner's Control; a deadline cannot erase a dispatched call.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
+
+## Changes
+
+- ELZ-535 (#1114, non-breaking): an optional input is added; nothing accepted
+  before is refused, and no result changes. `configure/1` takes
+  `call_supervisor` (`nil` by default, `:owner`, a pid, or a name: an atom,
+  `{:global, n}`, `{:via, mod, n}` or `{name, node}`) and keeps it in the
+  Config. On this revision it has no other effect, because every provider call
+  runs inside the send task. It is the sequencing step that lets
+  `assembly/knowledge-ingest` (ELZ-536) name its supervisor before ELZ-478
+  moves the call out of the send task. How to move: nothing to do.

@@ -19,8 +19,9 @@ defmodule Elzoo.RecipeStore do
   of any append it reads again, at most 3 tries, then `{:error, :contended}`;
   an indeterminate append is `{:error, :indeterminate}` and not tried again.
 
-  A delete commits the mark first and only then deletes the artifact versions,
-  so no artifact record is deleted while the tenant stream holds no mark.
+  A delete commits the mark first and only then deletes every artifact version
+  through `Artifact.delete_all/3` (staging versions included), so no artifact
+  record is deleted while the tenant stream holds no mark.
 
   No process, no cache, no listing across tenants. No package content appears
   in an error; this module emits no log and no telemetry event.
@@ -99,13 +100,24 @@ defmodule Elzoo.RecipeStore do
 
   # ── operations ───────────────────────────────────────────────────────
 
-  @doc "Store a neutral package; `{:ok, identity}`."
+  @doc """
+  Store a neutral package; `{:ok, identity}`.
+
+  The artifact is written first and the package recorded after it. When the
+  identity carries a delete mark (before the write, or after it, also when the
+  artifact write failed), `put/3` writes nothing more, runs
+  `Artifact.delete_all/3` for the identity and returns `{:error, :deleted}`
+  when that is complete, else `{:error, {:delete_incomplete, reason}}` with the
+  reasons and order of `delete/3`; `delete/3` of the identity, or the same
+  `put/3` again, finishes it. With no mark, or when that read fails, an
+  artifact failure is `{:error, {:artifact, reason}}`.
+  """
   def put(rs, caller, package) do
     with :ok <- store(rs),
          :ok <- check_caller(caller),
          {:ok, identity, bytes} <- package(package),
          {:ok, loaded} <- load(rs, caller.tenant) do
-      case put_step(rs, caller, loaded, identity, false) do
+      case put_step(rs, caller, loaded, identity) do
         {:append, _, _, _} ->
           # A refusal of the carry that needs no write comes before the bytes.
           with {:ok, _, _} <- carry_plan(rs, loaded),
@@ -127,20 +139,27 @@ defmodule Elzoo.RecipeStore do
 
     case Artifact.put(rs.artifact, caller, artifact_id(identity), input) do
       {:ok, _} ->
-        change(rs, caller.tenant, loaded, &put_step(rs, caller, &1, identity, true))
+        change(rs, caller.tenant, loaded, &put_step(rs, caller, &1, identity))
 
       {:error, reason} ->
-        {:error, {:artifact, reason}}
+        # The failed write may have left a version (an unknown upload): under a mark that
+        # appeared meanwhile it is erased and the erase reported.
+        case load(rs, caller.tenant) do
+          {:ok, %{state: %{versions: %{^identity => %{deleted: true}}}}} ->
+            erase_result(rs, caller, identity)
+
+          _ ->
+            {:error, {:artifact, reason}}
+        end
     end
   end
 
-  # The decision of `put/3` over a folded state. After the artifact write
-  # (`written`), a mark that appeared meanwhile removes the versions again.
-  defp put_step(rs, caller, loaded, identity, written) do
+  # The decision of `put/3` over a folded state. A marked identity is erased again (a version
+  # that this or an earlier put wrote after the delete's own erase) and the erase reported.
+  defp put_step(rs, caller, loaded, identity) do
     case Map.get(loaded.state.versions, identity) do
       %{deleted: true} ->
-        if written, do: artifact_delete(rs, caller, identity)
-        {:done, {:error, :deleted}}
+        {:done, erase_result(rs, caller, identity)}
 
       %{} ->
         {:done, {:ok, identity}}
@@ -253,9 +272,11 @@ defmodule Elzoo.RecipeStore do
 
   @doc """
   Refused while a pin record exists and while the version is published. The
-  delete mark is committed first, and only then `Artifact.delete/4` is called
-  for each version that `Artifact.versions/3` lists. A version that is already
-  marked runs the Artifact delete again.
+  delete mark is committed first, and only then `Artifact.delete_all/3` moves
+  every artifact version (staging ones included) to deleted and deletes its
+  bytes. The delete is complete when that call is `{:error, :not_found}` or
+  `complete: true`; otherwise `{:error, {:delete_incomplete, reason}}`, and a
+  second `delete/3` (the version is already marked) runs it again.
   """
   def delete(rs, caller, identity) do
     with :ok <- store(rs),
@@ -502,25 +523,44 @@ defmodule Elzoo.RecipeStore do
     end
   end
 
-  # Complete when each call gave `{:ok, _}` or `{:error, :deleted}`, or no version exists.
+  defp erase_result(rs, caller, identity) do
+    case artifact_delete(rs, caller, identity) do
+      :ok -> {:error, :deleted}
+      {:error, reason} -> {:error, {:delete_incomplete, reason}}
+    end
+  end
+
+  # Complete when Artifact.delete_all/3 finds no version or reports complete. Otherwise the
+  # reason, in this order: its error, the bare reason of its interruption, the versions its
+  # own terms refused, the versions whose upload may still land (unsettled), the versions whose
+  # object delete is still refused or unknown.
   defp artifact_delete(rs, caller, identity) do
-    aid = artifact_id(identity)
-
-    case Artifact.versions(rs.artifact, caller, aid) do
-      {:ok, versions} ->
-        Enum.reduce_while(versions, :ok, fn %{version: version}, :ok ->
-          case Artifact.delete(rs.artifact, caller, aid, version) do
-            {:ok, _} -> {:cont, :ok}
-            {:error, :deleted} -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
-
+    case Artifact.delete_all(rs.artifact, caller, artifact_id(identity)) do
       {:error, :not_found} ->
         :ok
 
       {:error, reason} ->
         {:error, reason}
+
+      {:ok, %{complete: true}} ->
+        :ok
+
+      {:ok, %{interrupted: reason}} ->
+        {:error, reason}
+
+      {:ok, %{refused: refused}} when map_size(refused) > 0 ->
+        {:error, {:refused, refused}}
+
+      {:ok, %{unsettled: [_ | _] = unsettled}} ->
+        {:error, {:uploads_unsettled, unsettled}}
+
+      {:ok, %{object: object, cleanup: cleanup}} ->
+        pending =
+          for {version, outcome} <- Map.to_list(object) ++ Map.to_list(cleanup),
+              outcome in [:refused, :unknown],
+              do: version
+
+        {:error, {:objects_pending, Enum.sort(pending)}}
     end
   end
 

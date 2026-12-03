@@ -8,9 +8,10 @@ and its four provider calls. It removes the private guard that ELZ-480 adds,
 so no private copy remains in this Piece. It depends on ELZ-480 (pull request
 #1188): both change `lib/elzoo/ai_batch.ex`, `lib/elzoo/ai_batch/adapter.ex`,
 `README.md` and `piece.json`. It also depends on the new Piece's task,
-because it calls that Piece. ELZ-480's acceptance tests must pass unchanged on
-the shared Piece, which catches any property that ELZ-480 merges and the
-shared Piece lacks. Confirm the facts after both have merged.
+because it calls that Piece. ELZ-480's acceptance tests must pass on the
+shared Piece, with only the child-vs-guard adaptations in acceptance 3 below,
+which catches any property that ELZ-480 merges and the shared Piece lacks.
+Confirm the facts after both have merged.
 
 ## Outcome and scope
 
@@ -44,8 +45,11 @@ request #1188. Confirm each when you start.
      own claim (`adapter.ex` comment at 184-187, README line 31, `piece.json`
      line 26) that a store that "blocks, raises, exits or answers otherwise is
      the same local failure as a missing body".
-- ELZ-480 adds one guard for the provider calls (`Elzoo.AiBatch.bounded/2` at
-  `8aeb23f2`; pull request #1188 is changing it to a supervised guard). It runs
+- ELZ-480 adds one guard for the provider calls (`Elzoo.AiBatch.bounded/2`).
+  By default it is started with `spawn_monitor/1`. With the Config option
+  `call_supervisor` it is a temporary child of the named `Task.Supervisor`,
+  or started with `spawn_monitor/1` when that supervisor is not found or
+  refuses it. It runs
   `submit/2`, `cancel/2`, `status/2` and `results/3` under `total_timeout_ms`,
   and maps a crash to `adapter_error` (writes) or `{:error, :provider_error}`
   (reads), and the bound to the `timeout` results. ELZ-480 leaves `fetch/4`
@@ -54,16 +58,28 @@ request #1188. Confirm each when you start.
 ## The change
 
 - `piece.json` `dependencies` adds `runtime/bounded-call`.
-- **The store fetch** calls `Elzoo.BoundedCall.run(fun, c.store_timeout_ms)`.
+- **The store fetch** calls `Elzoo.BoundedCall.run(fun, c.store_timeout_ms)`
+  by default, and with `call_supervisor` the explicit form, as for the
+  provider calls below.
   A returned `{:ok, {:ok, bytes}}` with a binary `bytes` is the body. Every
   other result (`{:error, :crashed}`, `{:error, :timeout}`, any other return)
   is today's local failure, with nothing sent and no credential read.
   `Task.async/1`, `Task.yield/2` and `Task.shutdown/2` leave `fetch/4`.
 - **The four provider calls** run through `runtime/bounded-call` with
-  `c.total_timeout_ms`, in the variant that matches the guard as ELZ-480
-  merged it: the supervised variant with the same supervisor if ELZ-480 runs
-  them under a `Task.Supervisor`, the plain variant otherwise. This replaces
-  the Piece's own guard. The results keep
+  `c.total_timeout_ms`:
+  - with `call_supervisor: nil`, the plain form;
+  - with `:owner`, `supervisor: :owner`;
+  - with a pid or a name, `supervisor:` that value, and the plain form with
+    the remaining time of `c.total_timeout_ms` (at least 0) after an
+    `{:error, :not_started}` (ELZ-507 P8b: `fun` never ran,
+    so the plain run is the only provider call).
+
+  This replaces the Piece's own guard. The adoption
+  brings the start of the work under a named supervisor inside
+  `total_timeout_ms` (ELZ-507 P6a and scenario 13: a start still pending at
+  the bound gives `{:error, :timeout}` and the late start runs nothing);
+  remove the README sentence that puts the guard start outside
+  `total_timeout_ms`. The results keep
   ELZ-480's mapping: `{:error, :crashed}` is the crash result, and
   `{:error, :timeout}` the timeout result. The private guard, with its
   `guard/4`, `stop/1` and `await_down/1` helpers in whatever form ELZ-480
@@ -87,7 +103,8 @@ Paths: `pieces/integration/ai-batch/**`, its `entries` row in
 
 ### Not in scope
 
-ELZ-480's acceptance tests stay, and must pass unchanged on the shared Piece.
+ELZ-480's acceptance tests stay, with only the adaptations listed in
+acceptance 3 below.
 
 The same linked-task shape is in `integration/oauth-client`
 (`lib/elzoo/oauth_client.ex` 735-758), `integration/webhook-out`
@@ -115,8 +132,22 @@ Put the scenarios in the test file that ELZ-480 adds
    existing scenario). The calling process is alive, the provider's `submit`
    was not called (`calls(:submit) == 0`) and the credential function was not
    called.
-3. Every existing test of the Piece passes, ELZ-480's deadline and B12
-   scenarios included, now on the shared Piece:
+3. Every existing test of the Piece passes, ELZ-480's deadline, B12,
+   default-takes-no-slot and fallback scenarios unchanged, now on the shared
+   Piece. Under `runtime/bounded-call` the callback's process (the work), not
+   the guard, is the supervisor's child and is linked to both. Adapt only
+   these in `test/elzoo/ai_batch_deadline_test.exs`, and record each in the
+   PR:
+   - child hygiene: look up the callback's process, not the guard, among the
+     children;
+   - guard shutdown: under `runtime/bounded-call` the work is the child, and
+     P9 holds whatever its child shutdown is, so keep the brutal-kill
+     supervisor case and assert only that the stop returns with the
+     callback's process dead;
+   - the explicit-form invariant: find the guard as the link that is not the
+     supervisor, and assert that when the stop returns (or the `:DOWN`
+     arrives) the callback's process is dead, also while the guard is
+     suspended; do not assert that the stop waits for the guard.
    `mix test pieces/integration/ai-batch/test` exits 0.
 3a. **`no_private_guard`**: `pieces/integration/ai-batch/lib/**` has no
    `spawn_monitor`, `spawn_link`, `Task.async`, `Task.yield` or

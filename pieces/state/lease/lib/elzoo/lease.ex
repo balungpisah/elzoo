@@ -253,6 +253,7 @@ defmodule Elzoo.Lease do
   """
   def write(lease, held, records, items \\ []) do
     with {:ok, key, owner, revision} <- fence(held),
+         :ok <- caller_records(records),
          {:ok, rows, request} <- Record.records(key, revision, records, lease.fold, lease.limits),
          {:ok, outbox} <- items(key, request, items, lease) do
       case store_write(lease, key, revision, rows, outbox, Map.delete(request, :records)) do
@@ -274,6 +275,9 @@ defmodule Elzoo.Lease do
         {:error, {:schema, detail}} ->
           {:error, {:schema, detail}}
 
+        {:error, {:invalid, :records}} ->
+          {:error, {:invalid, :records}}
+
         {:error, :unavailable} ->
           {:error, :unavailable}
       end
@@ -289,7 +293,8 @@ defmodule Elzoo.Lease do
     with {:ok, key, owner, revision} <- fence(held),
          :ok <- if(items == [], do: :ok, else: {:error, {:invalid, :items}}),
          :ok <-
-           if(is_list(records) and records != [], do: :ok, else: {:error, {:invalid, :records}}) do
+           if(is_list(records) and records != [], do: :ok, else: {:error, {:invalid, :records}}),
+         :ok <- caller_records(records) do
       lease.module.single(lease.backend, key, fn ctx ->
         if ctx.revision != revision do
           {:refuse, {:fenced, %{expected: revision, observed: ctx.revision}}}
@@ -469,6 +474,16 @@ defmodule Elzoo.Lease do
          )
 
   defp fence(_), do: {:error, {:invalid, :held}}
+
+  # Lease records come only from the lease operations: a caller record of a
+  # lease kind refuses the whole list. Total: elements other than
+  # `{kind, _, _}` and an improper tail are left to the existing validation.
+  defp caller_records(records),
+    do: if(lease_spec?(records), do: {:error, {:invalid, :records}}, else: :ok)
+
+  defp lease_spec?([{kind, _, _} | rest]), do: Record.lease_kind?(kind) or lease_spec?(rest)
+  defp lease_spec?([_ | rest]), do: lease_spec?(rest)
+  defp lease_spec?(_), do: false
 
   defp items(_key, _request, [], _lease), do: {:ok, []}
 
