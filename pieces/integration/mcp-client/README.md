@@ -109,7 +109,7 @@ schema is refused when any subschema (walked through `properties`,
 `allOf`, `anyOf`, `oneOf` and `prefixItems`, `items`, `additionalProperties`,
 `not`, `if`/`then`/`else`, `contains`, `propertyNames` and `unevaluated*`,
 and from any subschema reached that way to the target of its `$ref`, wherever
-the target lives, for example `#/default/s`; property names are not keywords)
+the target lives, for example `#/x-defs/s`; property names are not keywords)
 has `dependencies`, `additionalItems`, an
 array-valued `items`, or a `$ref` with a sibling other than `$schema`,
 `$comment`, `title`, `description`, `default`, `examples`, `deprecated`,
@@ -127,8 +127,11 @@ whose target is a name map itself (for example `#/properties`); a `$ref` or
 `$schema` inside the value of a `const` or `enum` keyword; a `$schema` key
 below the root; a schema deeper than 64 levels (its size is already bounded by
 `max_descriptor_bytes`); an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538:
-JSV would load the named module and call its `__jsv__/2`); and a check over the
-worker budget. Recursion through
+JSV would load the named module and call its `__jsv__/2`); a `$ref` whose
+target lies inside `const`, `enum`, `default` or `examples` data, and a
+draft-07 subschema with a list-valued `prefixItems` beside `items`, which JSV
+would read as 2020-12 and so skip the draft-07 `items` check (both ELZ-539);
+and a check over the worker budget. Recursion through
 `properties`, `items` and similar keywords that descend into the arguments is
 accepted. Validation follows JSV for the accepted dialects: `prefixItems` and
 `unevaluatedProperties` are enforced and `format` is not asserted, as the
@@ -313,7 +316,9 @@ code at 1.8.1, held by drift tests.
   JSON Pointer resolving to a schema, a `$ref` to a name map such as
   `#/properties`, a `$ref` or `$schema` inside `const` or `enum` data, a
   `$schema` below the root, an `x-jsv-cast` or `jsv-cast` key anywhere
-  (ELZ-538), or over 64 levels, and a check over the worker budget (a `$id` stays refused, as before; see "Snapshot schemas"). Validation semantics follow
+  (ELZ-538), a `$ref` into `const`, `enum`, `default` or `examples` data or a
+  draft-07 list-valued `prefixItems` beside `items` (ELZ-539), or over 64
+  levels, and a check over the worker budget (a `$id` stays refused, as before; see "Snapshot schemas"). Validation semantics follow
   JSV: `prefixItems` and `unevaluatedProperties` are now enforced and `format`
   is not asserted. What now works: a tool whose schema declares the 2020-12
   `$schema` (refused before, because ex_json_schema does not support that
@@ -325,7 +330,9 @@ code at 1.8.1, held by drift tests.
   on the server to keep the draft-07 reading. The refusal shape `refused{invalid_arguments}` and its
   classification are unchanged. How to move: take this revision together with
   `core/payload-schema` (and its `core/port`) at the revision of ELZ-538 or
-  later; replace the `ex_json_schema` provider with
+  later (ELZ-539 or later for the two refusals marked ELZ-539; under draft-07
+  drop `prefixItems`, which draft-07 ignores, and move a `$ref` target out of
+  annotation data under `definitions`); replace the `ex_json_schema` provider with
   `jsv`; for a server that declares an unversioned or misspelled draft-07
   `$schema`, have it declare exactly `http://json-schema.org/draft-07/schema#`;
   for a server that sends draft-04/06 schemas, check the arguments

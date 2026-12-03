@@ -605,17 +605,19 @@ defmodule Elzoo.McpClientTest do
       "properties" => %{"x" => %{"type" => "array", "items" => [%{"type" => "integer"}]}}
     }
 
-    # A `$ref` target outside the applicators (here under `default`) is walked
-    # too: draft-07 reads `#/default/sub` as `#/default/s` alone (it ignores the
+    # A `$ref` target outside the applicators (here under the vendor key
+    # `x-defs`; a target inside `default` data is refused by the checker since
+    # ELZ-539) is walked too: draft-07 reads `#/x-defs/sub` as `#/x-defs/s`
+    # alone (it ignores the
     # `required` sibling), 2020-12 applies both, so `%{"x" => %{}}` was refused
     # under draft-07 and would be admitted under 2020-12.
     ref_target = %{
       "type" => "object",
-      "default" => %{
+      "x-defs" => %{
         "s" => %{"type" => "object"},
-        "sub" => %{"$ref" => "#/default/s", "required" => ["y"]}
+        "sub" => %{"$ref" => "#/x-defs/s", "required" => ["y"]}
       },
-      "properties" => %{"x" => %{"not" => %{"$ref" => "#/default/sub"}}}
+      "properties" => %{"x" => %{"not" => %{"$ref" => "#/x-defs/sub"}}}
     }
 
     ambiguous =
@@ -776,8 +778,8 @@ defmodule Elzoo.McpClientTest do
     chain = fn far ->
       %{
         "type" => "object",
-        "properties" => %{"x" => %{"$ref" => "#/default/a~0b"}},
-        "default" => %{"a~b" => %{"$ref" => "#/x-list/1/c~1d"}},
+        "properties" => %{"x" => %{"$ref" => "#/x-defs/a~0b"}},
+        "x-defs" => %{"a~b" => %{"$ref" => "#/x-list/1/c~1d"}},
         "x-list" => [%{"type" => "string"}, %{"c/d" => %{"$ref" => "#/x-end/f"}}],
         "x-end" => %{"f" => far}
       }
@@ -787,7 +789,7 @@ defmodule Elzoo.McpClientTest do
     legacy = chain.(%{"type" => "object", "dependencies" => %{"x" => ["y"]}})
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(plain)
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(legacy)
-    # root, properties/x, default/a~b, x-list/1/c/d, x-end/f
+    # root, properties/x, x-defs/a~b, x-list/1/c/d, x-end/f
     assert {false, 5, _, _} = walk.(plain)
     assert {true, 5, _, _} = walk.(legacy)
 
@@ -868,6 +870,71 @@ defmodule Elzoo.McpClientTest do
 
     assert {:error, {:refused, :unknown_tool}} =
              McpClient.admission(s.config, declaration(payload("strict", %{"x" => "a"})), fresh)
+
+    assert requests() == []
+  end
+
+  test "T6f draft-07 prefixItems beside items and a $ref into annotation data are refused through admission; prefixItems alone under draft-07 is ignored (admission; ELZ-539)",
+       ctx do
+    s = session(ctx)
+    requests()
+    d07 = "http://json-schema.org/draft-07/schema#"
+
+    values = fn array ->
+      %{
+        "$schema" => d07,
+        "type" => "object",
+        "properties" => %{"values" => Map.put(array, "type", "array")}
+      }
+    end
+
+    snap =
+      untrusted_snapshot([
+        {"both",
+         values.(%{"items" => %{"type" => "integer"}, "prefixItems" => [%{"type" => "integer"}]})},
+        {"both_list",
+         values.(%{"items" => [%{"type" => "integer"}], "prefixItems" => [%{"type" => "integer"}]})},
+        {"prefix_only", values.(%{"prefixItems" => [%{"type" => "integer"}]})},
+        {"items_only", values.(%{"items" => %{"type" => "integer"}})},
+        {"into_default",
+         %{
+           "type" => "object",
+           "default" => %{"s" => %{"type" => "integer"}},
+           "properties" => %{"x" => %{"$ref" => "#/default/s"}}
+         }}
+      ])
+
+    # Without ELZ-539, JSV's draft-07 fallback to the 2020-12 prefixItems drops
+    # the items check and {"values": ["wrong"]} is admitted.
+    for name <- ["both", "both_list"], args <- [%{"values" => ["wrong"]}, %{"values" => [1]}] do
+      assert {:error, {:refused, :invalid_arguments}} =
+               McpClient.admission(s.config, declaration(payload(name, args)), snap)
+    end
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(s.config, declaration(payload("into_default", %{"x" => 1})), snap)
+
+    # Draft-07 ignores prefixItems alone; items alone keeps its draft-07 check.
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("prefix_only", %{"values" => ["a"]})),
+               snap
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_only", %{"values" => ["wrong"]})),
+               snap
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_only", %{"values" => [1]})),
+               snap
+             )
 
     assert requests() == []
   end

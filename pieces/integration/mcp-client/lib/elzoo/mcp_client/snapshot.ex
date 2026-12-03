@@ -61,7 +61,7 @@ defmodule Elzoo.McpClient.Snapshot do
   # levels whose every `$ref` is a local JSON Pointer that resolves to a
   # schema. Walks every subschema that validation can reach: from the root
   # through the listed applicators, and through each `$ref` to its target
-  # wherever it lives (for example `#/default/s`). One pass first gives every
+  # wherever it lives (for example `#/x-defs/s`). One pass first gives every
   # schema object an integer identifier and turns every list into a tuple; the
   # walk then reaches a list item by index in constant time and remembers
   # visited objects by identifier, so each object is visited once and no key is
