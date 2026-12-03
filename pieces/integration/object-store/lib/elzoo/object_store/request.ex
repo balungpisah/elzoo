@@ -70,14 +70,11 @@ defmodule Elzoo.ObjectStore.Request do
         {:stream, enum, length} -> {guarded(enum, length), length}
       end
 
-    sent = Base.encode64(opts.sha256)
+    {checksum_headers, verified?} = put_checksum(config.dialect, body, opts.sha256)
 
     headers =
-      [
-        {"content-type", opts.content_type},
-        {"content-length", Integer.to_string(length)},
-        {"x-amz-checksum-sha256", sent}
-      ] ++ if(opts.if_absent, do: [{"if-none-match", "*"}], else: [])
+      [{"content-type", opts.content_type}, {"content-length", Integer.to_string(length)}] ++
+        checksum_headers ++ if(opts.if_absent, do: [{"if-none-match", "*"}], else: [])
 
     resp =
       Req.request!(req,
@@ -90,7 +87,7 @@ defmodule Elzoo.ObjectStore.Request do
 
     case resp.status do
       200 ->
-        if header(resp, "x-amz-checksum-sha256") == sent do
+        if verified?.(resp) do
           Map.merge(base, %{
             status: :committed,
             etag: etag(resp),
@@ -121,7 +118,7 @@ defmodule Elzoo.ObjectStore.Request do
           Result.refused(base, :too_large, :adapter)
         else
           body = collected(resp)
-          meta = metadata(resp, byte_size(body))
+          meta = metadata(config, resp, byte_size(body))
 
           cond do
             meta.sha256 == :malformed ->
@@ -150,7 +147,7 @@ defmodule Elzoo.ObjectStore.Request do
 
     case {resp.status, header(resp, "x-minio-error-code")} do
       {200, _} ->
-        case metadata(resp, nil) do
+        case metadata(config, resp, nil) do
           %{sha256: :malformed} -> Result.unknown(base, :integrity)
           meta -> Map.merge(base, %{status: :found, metadata: meta})
         end
@@ -198,10 +195,49 @@ defmodule Elzoo.ObjectStore.Request do
         into: capped(@error_body_cap)
       )
 
-    case resp.status do
-      204 -> Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
-      status -> Result.classify_error(base, status, body_code(resp), :delete)
+    cond do
+      resp.status == 204 ->
+        Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
+
+      # GCS answers a delete of a missing key 404 NoSuchKey where S3 answers 204. As for S3, the
+      # committed row acknowledges the request, not that an object existed. Any other 404, and
+      # every :s3 response, takes classify_error/4.
+      config.dialect == :gcs and resp.status == 404 and body_code(resp) == "NoSuchKey" ->
+        Map.merge(base, %{status: :committed, etag: nil, bytes: 0, sha256: nil})
+
+      true ->
+        Result.classify_error(base, resp.status, body_code(resp), :delete)
     end
+  end
+
+  # The checksum headers of a put and the check of a 200 response. `:s3` sends the SHA-256 as
+  # `x-amz-checksum-sha256` and needs it echoed. `:gcs` sends Content-MD5 (checked by the
+  # provider on upload) and the SHA-256 as object metadata, and needs the MD5 in `x-goog-hash`.
+  # A `:gcs` stream never reaches this point: put/4 refuses it before any connection.
+  defp put_checksum(:s3, _body, sha256) do
+    sent = Base.encode64(sha256)
+    {[{"x-amz-checksum-sha256", sent}], &(header(&1, "x-amz-checksum-sha256") == sent)}
+  end
+
+  defp put_checksum(:gcs, bin, sha256) when is_binary(bin) do
+    md5 = Base.encode64(:crypto.hash(:md5, bin))
+
+    {[{"content-md5", md5}, {"x-amz-meta-elzoo-sha256", Base.encode64(sha256)}],
+     &goog_md5?(&1, md5)}
+  end
+
+  # `x-goog-hash` may come as several header values or as one comma-separated value
+  # (`crc32c=…, md5=…`). The Base64 ends in `=` padding, so only the first `md5=` is split off.
+  defp goog_md5?(resp, md5) do
+    resp
+    |> Req.Response.get_header("x-goog-hash")
+    |> Enum.flat_map(&String.split(&1, ","))
+    |> Enum.any?(fn item ->
+      case String.trim(item) do
+        "md5=" <> value -> value == md5
+        _ -> false
+      end
+    end)
   end
 
   defp listed(%{"ListBucketResult" => %{} = r}, page_size, base) do
@@ -319,7 +355,7 @@ defmodule Elzoo.ObjectStore.Request do
     end
   end
 
-  defp metadata(resp, size) do
+  defp metadata(config, resp, size) do
     size =
       size ||
         case Integer.parse(header(resp, "content-length") || "") do
@@ -328,9 +364,10 @@ defmodule Elzoo.ObjectStore.Request do
         end
 
     # An absent checksum header is nil; a present header that is not a base64 SHA-256 is
-    # :malformed and never treated as absent (the caller reports unknown{integrity}).
+    # :malformed and never treated as absent (the caller reports unknown{integrity}). Under
+    # `:gcs` the SHA-256 is the client-written metadata, never `x-amz-checksum-sha256`.
     sha256 =
-      case header(resp, "x-amz-checksum-sha256") do
+      case header(resp, sha256_header(config.dialect)) do
         nil ->
           nil
 
@@ -349,6 +386,9 @@ defmodule Elzoo.ObjectStore.Request do
       sha256: sha256
     }
   end
+
+  defp sha256_header(:s3), do: "x-amz-checksum-sha256"
+  defp sha256_header(:gcs), do: "x-amz-meta-elzoo-sha256"
 
   defp hex(raw), do: Base.encode16(raw, case: :lower)
 end

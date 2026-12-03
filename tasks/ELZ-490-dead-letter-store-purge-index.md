@@ -31,7 +31,9 @@ and sorts, on every call. The query shape is right; the index is missing.
    earlier install migration, already run, then this step, which builds the
    index) and a fresh database that replays the same history (this
    revision's `install/1` already creates the index, and the step then does
-   nothing).
+   nothing). The identity check gives the same result whatever the
+   caller's `quote_all_identifiers` setting, and leaves that setting as it
+   found it, inside an explicit transaction too.
    Same prefix rule and fixed message as `install/1`. It must run from a
    consumer migration with `@disable_ddl_transaction true` and
    `@disable_migration_lock true`, as the table owner; `put/3`, `resolve/3`
@@ -90,6 +92,13 @@ dependencies: none.
   valid index of `install/1`. An index left invalid by a failed concurrent
   build makes `add_resolved_index/1` raise instead of skipping it; after
   `DROP INDEX CONCURRENTLY`, the step builds a valid index.
+- Setting: the identity check accepts the valid index with
+  `quote_all_identifiers` on, set at session level and by `SET LOCAL`;
+  after the check (index present and absent) and after
+  `add_resolved_index/1` the setting reads what it read before, inside an explicit transaction too (the add-index step's no-op on a present index, run inside a migration's transaction), and `off` stays `off`. Negative controls, recorded and
+  reverted: without the off step the check refuses the valid index
+  (`:mismatch`); without the restore the setting reads `off` after the
+  check.
 - Negative control, recorded and reverted: `install/1` without the new index
   (the plan case fails with a sequential scan reading every row).
 - Run `mix test pieces/delivery/dead-letter-store/test` against PostgreSQL
