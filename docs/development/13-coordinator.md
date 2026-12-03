@@ -85,11 +85,16 @@
        `docs/plans/dependencies.mmd`, nothing else, each with the modes
        `100644` or `000000`; a publication or an amendment that adds or edits
        a `registry/catalogue.json` row is not one) skips the third command.
-       Confirm it on the exact green head against the pinned `main` first;
-       this must print `true`:
+       Confirm it on the exact green head against the pinned `main` first,
+       with the classifier of that `main`: run it from a clean, detached
+       checkout of `$main`, never from the publication branch (a pull
+       request that edits the classifier must not decide its own class). This
+       must print `true`:
 
-           git fetch origin main <branch>
-           python3 scripts/ci-change-class.py text-only "$main" <green head SHA>
+           git fetch origin main "<branch>"
+           git worktree add --detach /tmp/elzoo-classify "$main"
+           (cd /tmp/elzoo-classify && python3 -I -B scripts/ci-change-class.py text-only "$main" <green head SHA>)
+           git worktree remove /tmp/elzoo-classify
 
        It merges when the second command prints `0`, that check prints
        `true`, its own check on the exact head is green, its independent

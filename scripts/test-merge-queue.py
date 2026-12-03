@@ -136,6 +136,7 @@ class Fake:
         self.raw_error = False
         self.raw_output = None         # a raw string instead of the one built from raw_paths
         self.raw_paths = None          # None: the same paths as diff_paths
+        self.raw_paths_by_head = None  # ELZ-554: {head SHA: paths} for a diff of that exact head
         self.raw_paths_by_ref = None   # ELZ-554: paths for a diff that names the tracking ref instead of the head SHA
         self.raw_paths_later = None    # from the third raw diff on (the second class check), these paths
         self.raw_entries = None        # full entries (old_mode, new_mode, status, path) instead of paths
@@ -362,6 +363,8 @@ class Fake:
             if self.raw_error:
                 raise queue.QueueError("git diff failed")
             paths = self.raw_paths if self.raw_paths is not None else self.diff_paths
+            if self.raw_paths_by_head is not None and argv[-2].split("...")[-1] in self.raw_paths_by_head:
+                paths = self.raw_paths_by_head[argv[-2].split("...")[-1]]
             if self.raw_paths_by_ref is not None and "...refs/remotes/" in argv[-2]:
                 paths = self.raw_paths_by_ref     # the tree that a moved tracking ref would name
             # ELZ-554: the first raw diff is the text-only classification before the first freeze read, the second the
@@ -2787,6 +2790,21 @@ class DocsOnlyFastPath(unittest.TestCase):
         self.q.process(79)
         self.assertEqual(1, self.fake.dispatches)             # the short check is not accepted for the SHA's code
         self.assertNotIn("mode=docs-only", self.fake.messages[-1])
+
+    def test_a_text_only_head_updated_to_a_code_head_is_frozen_before_any_evidence(self):
+        # The first validated head is text-only and stale; the update gives a code head. Freeze admission is bound
+        # to each validated head, so the code head is refused before the queue adopts or dispatches a run.
+        self.text_pr()
+        self.fake.stale = True
+        self.fake.raw_paths_by_head = {B: ["scripts/tool.py"]}
+        self.fake.main_runs = self.red_main()
+        self.refuses("Main is frozen")
+        self.assertEqual(0, self.fake.dispatches)
+        self.assertEqual([["gh", "pr", "update-branch", "79", "-R", queue.REPO]],
+                         self.fake.commands(["gh", "pr", "update-branch"]))
+        # No run of either head was looked up, adopted or dispatched.
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["gh", "api"] and "/runs?" in c[-1]
+                          and "event=push" not in c[-1]])
 
     def test_a_head_that_stops_being_text_only_before_the_merge_is_frozen_again(self):
         self.text_pr()

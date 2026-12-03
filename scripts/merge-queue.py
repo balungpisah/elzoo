@@ -1012,15 +1012,16 @@ class Queue:
     def process(self, number):
         self.deadline = self.clock() + self.timeout
         workflow_id = self.api(f"actions/workflows/{WORKFLOW}")["id"]
-        freeze_read = False
+        admitted = None
         for _ in range(10):
             require(self.clock() < self.deadline, "PR deadline exceeded")
             pr = self.pr(number)
             current = self.fetch(pr)
-            if not freeze_read:
-                # Classify the fetched exact head first; a text-only change does not read the freeze (ELZ-554).
+            if pr["headRefOid"] != admitted:
+                # Freeze admission is bound to the validated head: classify each new exact head first, before any
+                # update or evidence; a text-only change does not read the freeze, any other head does (ELZ-554).
                 self.check_main_not_frozen_unless_text_only(pr)
-                freeze_read = True
+                admitted = pr["headRefOid"]
             if not current:
                 self.emit(f"Updating PR #{number} by merging main", flush=True)
                 self.text("gh", "pr", "update-branch", str(number), "-R", REPO)
