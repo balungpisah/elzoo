@@ -64,7 +64,10 @@ defmodule Elzoo.CircuitBreakerTest do
 
   test "C3 cold probation, one failure melts once, minimum cooldown and neutral/failed recovery",
        ctx do
-    owner = start(ctx)
+    # #1212 review note: the synchronous checks after the melt run under a 60 s cooldown, so neither the
+    # fuse's own reset timer nor the local cooldown can elapse before them; the recovery runs on a second
+    # owner with the 30 ms default and only waits for it, so no assertion depends on a real-time gap.
+    owner = start(ctx, cooldown_ms: 60_000)
     assert status(owner).mode == :half_open
     assert :fuse.ask(ctx.fuse, :sync) == :ok
     {:ok, probe} = C.admit(owner)
@@ -87,8 +90,15 @@ defmodule Elzoo.CircuitBreakerTest do
     assert melt_count(ctx.fuse) == Keyword.fetch!(before, :melt) + 1
     assert C.admit(owner) == {:refused, :open}
 
+    name = :"circuit_test_#{System.unique_integer([:positive])}"
+    recovery = %{ctx | name: name, fuse: {:elzoo_circuit_breaker, name}}
+    owner = closed(recovery, [])
+    {:ok, first} = C.admit(owner)
+    {:ok, old} = C.admit(owner)
+    assert C.finish(owner, first, :unhealthy) == {:ok, :applied}
+
     eventually(fn ->
-      :fuse.ask(ctx.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
+      :fuse.ask(recovery.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
     end)
 
     {:ok, probe} = C.admit(owner)
@@ -100,7 +110,7 @@ defmodule Elzoo.CircuitBreakerTest do
     assert status(owner).mode == :open
 
     eventually(fn ->
-      :fuse.ask(ctx.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
+      :fuse.ask(recovery.fuse, :sync) == :ok and status(owner).cooldown_remaining_ms == 0
     end)
 
     {:ok, probe} = C.admit(owner)
