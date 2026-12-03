@@ -1125,7 +1125,10 @@ defmodule Elzoo.AiBatchDeadlineTest do
       {:links, [guard]} = Process.info(self(), :links)
       {:links, caller_links} = Process.info(caller, :links)
       {:monitors, monitors} = Process.info(caller, :monitors)
-      send(test, {:during, op, guard in caller_links, monitors == [{:process, guard}]})
+      # ELZ-553: the caller monitors the guard and, once it has verified and
+      # authorized it, the callback's process.
+      monitored? = Enum.sort(monitors) == Enum.sort([{:process, guard}, {:process, self()}])
+      send(test, {:during, op, guard in caller_links, monitored?})
       answer(op, arg)
     end
   end
@@ -1330,5 +1333,547 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
     assert calls(:status) == 3
     flush()
+  end
+
+  # ELZ-553 (#1340): the start commits only to a guard that identified itself,
+  # the guard watches its callback through a monitor, a result behind the stop
+  # is kept, and every wait of the caller after the deadline or a result is
+  # bounded. Each test waits with its own bound, so a control that restores a
+  # wait without bound fails at that bound instead of hanging the suite.
+
+  @b [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+
+  # Runs `fun` in a process linked to the test. It reports
+  # {:ran, pid, result, elapsed ms, its messages, its monitors} at once; with
+  # `hold` it then stays alive until :release and reports its mailbox again.
+  defp reader(fun, hold \\ false) do
+    test = self()
+
+    spawn_link(fn ->
+      started = System.monotonic_time(:millisecond)
+      result = fun.()
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      send(
+        test,
+        {:ran, self(), result, elapsed, Process.info(self(), :messages),
+         Process.info(self(), :monitors)}
+      )
+
+      if hold do
+        receive do
+          :release ->
+            send(
+              test,
+              {:held, self(), Process.info(self(), :messages), Process.info(self(), :monitors)}
+            )
+        end
+      end
+    end)
+  end
+
+  # A live process that keeps every message it receives.
+  defp bystander, do: spawn_link(fn -> bystander_loop([]) end)
+
+  defp bystander_loop(got) do
+    receive do
+      {:bystander_report, from} ->
+        send(from, {:bystander, self(), Enum.reverse(got)})
+        bystander_loop(got)
+
+      msg ->
+        bystander_loop([msg | got])
+    end
+  end
+
+  defp bystander_got(pid) do
+    send(pid, {:bystander_report, self()})
+    assert_receive {:bystander, ^pid, got}, 5_000
+    got
+  end
+
+  # Claims the Task.Supervisor $initial_call and answers one start_child with
+  # `answer.(from, args)`, run in the stand-in; then stays alive.
+  defp stand_in(answer) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :stand_in_ready)
+
+        receive do
+          {:"$gen_call", from, {:start_task, args, _, _}} -> answer.(from, args)
+        end
+
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    assert_receive :stand_in_ready, 5_000
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  # A hostile stand-in: it reads the attempt's alias from the guard function's
+  # environment, identifies itself with it, replies {:ok, self()}, forwards
+  # every message it receives to the test, and on the go runs
+  # `after_go.(ref, caller)`. It starts no guard.
+  defp forger(test, after_go) do
+    stand_in(fn {caller, _} = from, args ->
+      {:env, env} = :erlang.fun_info(find_fun(args), :env)
+      ref = Enum.find(env, &is_reference/1)
+      send(ref, {ref, :ready, self()})
+      GenServer.reply(from, {:ok, self()})
+      forward(test, ref, caller, after_go)
+    end)
+  end
+
+  defp forward(test, ref, caller, after_go) do
+    receive do
+      msg ->
+        send(test, {:forger_got, self(), msg})
+        if msg == {ref, :go}, do: after_go.(ref, caller)
+        forward(test, ref, caller, after_go)
+    end
+  end
+
+  defp find_fun(f) when is_function(f), do: f
+  defp find_fun(t) when is_tuple(t), do: find_fun(Tuple.to_list(t))
+  defp find_fun(l) when is_list(l), do: Enum.find_value(l, &find_fun/1)
+  defp find_fun(_), do: nil
+
+  # A callback that unlinks itself from each of its links, then `next`.
+  defp unlinker(test, next) do
+    fn op, arg ->
+      send(test, {:unlinker, self()})
+      {:links, links} = Process.info(self(), :links)
+      Enum.each(links, &Process.unlink/1)
+      next.(op, arg)
+    end
+  end
+
+  # A callback that reports {:entered, itself, its guard} and answers on :go.
+  defp gated(ctx, test, bounds, trap \\ false) do
+    config(
+      ctx,
+      fn op, arg ->
+        if trap, do: Process.flag(:trap_exit, true)
+        {:links, [guard]} = Process.info(self(), :links)
+        send(test, {:entered, self(), guard})
+
+        receive do
+          :go -> answer(op, arg)
+        end
+      end,
+      bounds
+    )
+  end
+
+  # Polls `fun` (no sleep) until it is true or `ms` have passed.
+  defp poll(fun, ms \\ 5_000), do: poll_until(fun, System.monotonic_time(:millisecond) + ms)
+
+  defp poll_until(fun, deadline) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) > deadline ->
+        false
+
+      true ->
+        :erlang.yield()
+        poll_until(fun, deadline)
+    end
+  end
+
+  defp queued?(pid, pattern), do: Enum.any?(elem(Process.info(pid, :messages), 1), pattern)
+
+  defp idle?(pid),
+    do:
+      Process.info(pid, [:status, :message_queue_len]) in [
+        nil,
+        [status: :waiting, message_queue_len: 0]
+      ]
+
+  defp status(c), do: fn -> AiBatch.status(c, @job) end
+
+  test "B31 (ELZ-553 1) a start reply naming another live process: the fallback makes the only call, the other process gets nothing, the real guard is stopped at once",
+       ctx do
+    test = self()
+    other = bystander()
+
+    sup =
+      stand_in(fn from, args ->
+        {:ok, child} = apply(Task.Supervised, :start_link, args)
+        send(test, {:real_guard, child})
+        GenServer.reply(from, {:ok, other})
+      end)
+
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: sup])
+    r = reader(status(c), true)
+    assert_receive {:real_guard, child}, 5_000
+    child_ref = Process.monitor(child)
+    assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 2_000
+    assert result == {:ok, %{state: :ending}}
+    assert elapsed < 2_000
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert calls(:status) == 1
+    # The reader is still alive: only the caller's stop ends the real guard
+    # before its 5,000 ms go wait.
+    assert_receive {:DOWN, ^child_ref, :process, ^child, :normal}, 1_000
+    assert bystander_got(other) == []
+    assert Process.alive?(other)
+    send(r, :release)
+    assert_receive {:held, ^r, {:messages, []}, {:monitors, []}}, 5_000
+  end
+
+  test "B32 (ELZ-553 2) a start reply naming a process that never identifies itself: the fallback after total_timeout_ms, one call",
+       ctx do
+    other = bystander()
+    sup = stand_in(fn from, _args -> GenServer.reply(from, {:ok, other}) end)
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: sup])
+    r = reader(status(c))
+    assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 3_000
+    assert result == {:ok, %{state: :ending}}
+    assert elapsed >= 1_000 and elapsed < 3_000, inspect(elapsed)
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert calls(:status) == 1
+    assert bystander_got(other) == []
+  end
+
+  test "B33 (ELZ-553 3) a callback that unlinks itself and returns: the result within the bound, with and without call_supervisor; a cancel too",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = config(ctx, unlinker(test, &answer/2), @b ++ extra)
+      r = reader(status(c))
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 2_000
+      assert result == {:ok, %{state: :ending}}, inspect(extra)
+      assert elapsed < 2_000
+      assert_receive {:unlinker, cb}
+      refute Process.alive?(cb)
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+    end
+
+    _ = :sys.get_state(sup)
+    assert Task.Supervisor.children(sup) == []
+
+    for extra <- [[], [call_supervisor: :owner]] do
+      c = config(ctx, unlinker(test, &answer/2), @b ++ extra)
+
+      assert {{:outcome, _, {:cancelled, :ending}}, elapsed} =
+               write(:cancel, c, ctx, "u#{length(extra)}")
+
+      assert elapsed < 2_000
+      assert_receive {:unlinker, _}
+    end
+  end
+
+  test "B34 (ELZ-553 4) a callback that unlinks itself and then stalls: a timeout within the bound, and it is dead at the return",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    stalls =
+      unlinker(test, fn _, _ ->
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = config(ctx, stalls, @b ++ extra)
+      r = reader(status(c))
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 2_000
+      assert result == {:error, :timeout}
+      assert elapsed < 2_000
+      assert_receive {:unlinker, cb}
+      refute Process.alive?(cb)
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+    end
+  end
+
+  test "B35 (ELZ-553 5) the identification of an abandoned attempt, sent after the caller moved on, leaves nothing in its mailbox",
+       ctx do
+    test = self()
+
+    sup =
+      stand_in(fn from, args ->
+        GenServer.reply(from, {:error, :refused})
+        {:ok, child} = apply(Task.Supervised, :start_link, args)
+        settle(child)
+        send(test, {:late_guard, child})
+      end)
+
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: sup])
+    r = reader(status(c), true)
+    assert_receive {:ran, ^r, {:ok, %{state: :ending}}, _, _, _}, 2_000
+    assert_receive {:late_guard, child}, 5_000
+    child_ref = Process.monitor(child)
+    send(r, :release)
+    assert_receive {:held, ^r, {:messages, []}, {:monitors, []}}, 5_000
+    assert calls(:status) == 1
+    # It never ran the callback, and it ends with the reader.
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 5_000
+    assert calls(:status) == 0
+  end
+
+  test "B36 (ELZ-553 6) a result that the callback sent behind the stop is forwarded and taken, with and without call_supervisor; a cancel too",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    # Suspends the guard until the stop is queued, lets the callback answer
+    # behind it, then resumes the guard.
+    behind_the_stop = fn ->
+      assert_receive {:entered, cb, guard}, 5_000
+      :erlang.suspend_process(guard)
+      assert poll(fn -> queued?(guard, &match?({_, :stop}, &1)) end)
+      cb_ref = Process.monitor(cb)
+      send(cb, :go)
+      assert_receive {:DOWN, ^cb_ref, :process, ^cb, _}, 5_000
+      :erlang.resume_process(guard)
+    end
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = gated(ctx, test, @b ++ extra)
+      r = reader(status(c))
+      behind_the_stop.()
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 3_000
+      assert result == {:ok, %{state: :ending}}, inspect(extra)
+      assert elapsed < 3_000
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+    end
+
+    c = gated(ctx, test, @b)
+    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, "b36", 10_000))
+    key = a.key
+    {:ok, :dispatched} = Intent.advance(owner(c.cancel_binding, c, a, ctx), :dispatch)
+    behind_the_stop.()
+    assert_receive {AiBatch, ^key, {:outcome, _, {:cancelled, :ending}}}, 5_000
+    assert calls(:cancel) == 1
+  end
+
+  test "B37 (ELZ-553 7) an abandoned start leaves nothing: replies {:ok, nil}, {:ok, :undefined}, {:ok, caller} after the real guard identified itself, and a supervisor that dies before it replies",
+       ctx do
+    for reply <- [
+          fn _ -> {:ok, nil} end,
+          fn _ -> {:ok, :undefined} end,
+          fn caller -> {:ok, caller} end
+        ] do
+      sup =
+        stand_in(fn {caller, _} = from, args ->
+          {:ok, child} = apply(Task.Supervised, :start_link, args)
+          settle(child)
+          GenServer.reply(from, reply.(caller))
+        end)
+
+      c = config(ctx, &answer/2, @b ++ [call_supervisor: sup])
+      r = reader(status(c))
+      assert_receive {:ran, ^r, result, _, msgs, mons}, 2_000
+      assert result == {:ok, %{state: :ending}}
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+    end
+
+    fake = dying_supervisor(self())
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: fake])
+    r = reader(status(c))
+    assert_receive {:ran, ^r, result, _, msgs, mons}, 2_000
+    assert result == {:ok, %{state: :ending}}
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert calls(:status) == 1
+    assert_receive {:first_guard, _}, 5_000
+  end
+
+  test "B38 (ELZ-553 8) a forged identification: the waits stay bounded, the forger is killed, no callback runs, nothing is left",
+       ctx do
+    test = self()
+
+    # a: the forger never answers after the go.
+    f = forger(test, fn _, _ -> :ok end)
+    f_ref = Process.monitor(f)
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: f])
+    r = reader(status(c), true)
+    assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 8_500
+    assert result == {:error, :timeout}
+    assert elapsed >= 6_000 and elapsed < 8_000, inspect(elapsed)
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert_receive {:DOWN, ^f_ref, :process, ^f, :killed}, 1_000
+    assert_received {:forger_got, ^f, {ref, :go}}
+    assert_received {:forger_got, ^f, {^ref, :stop}}
+    refute_received {:forger_got, _, _}
+    assert calls(:status) == 0
+    # The alias is gone: a late message to it is not delivered.
+    send(ref, {ref, :late})
+    send(r, :release)
+    assert_receive {:held, ^r, {:messages, []}, {:monitors, []}}, 5_000
+
+    # b: the forger answers the go with a forged result and never ends.
+    f = forger(test, fn ref, _ -> send(ref, {ref, {:returned, {:ok, :ending}}}) end)
+    f_ref = Process.monitor(f)
+    c = config(ctx, &answer/2, @b ++ [call_supervisor: f])
+    r = reader(status(c))
+    assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 7_500
+    assert result == {:ok, %{state: :ending}}
+    assert elapsed >= 5_000 and elapsed < 7_000, inspect(elapsed)
+    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+    assert_receive {:DOWN, ^f_ref, :process, ^f, :killed}, 1_000
+    assert_received {:forger_got, ^f, {_, :go}}
+    refute_received {:forger_got, _, _}
+    assert calls(:status) == 0
+  end
+
+  test "B39 (ELZ-553 9) a real guard suspended for good: on the expired stop wait the caller kills the callback and the guard; both are dead at the return",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = gated(ctx, test, @b ++ extra)
+      r = reader(status(c))
+      assert_receive {:entered, cb, guard}, 5_000
+      on_exit(fn -> Process.exit(guard, :kill) end)
+      g_ref = Process.monitor(guard)
+      :erlang.suspend_process(guard)
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 8_500
+      refute Process.alive?(cb)
+      refute Process.alive?(guard)
+      assert result == {:error, :timeout}
+      assert elapsed >= 6_000 and elapsed < 8_000, inspect(elapsed)
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert_receive {:DOWN, ^g_ref, :process, ^guard, :killed}, 1_000
+      assert calls(:status) == 1
+    end
+
+    _ = :sys.get_state(sup)
+    assert Task.Supervisor.children(sup) == []
+  end
+
+  test "B40 (ELZ-553) kill order: on the expired stop wait the callback is gone before the guard is killed, so an orderly stop of the named supervisor cannot finish while the provider lives",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    c = gated(ctx, test, @b ++ [call_supervisor: sup], true)
+    r = reader(status(c))
+    assert_receive {:entered, cb, guard}, 5_000
+    on_exit(fn -> Process.exit(guard, :kill) end)
+    cb_ref = Process.monitor(cb)
+    g_ref = Process.monitor(guard)
+    :erlang.suspend_process(guard)
+    stop_async(sup, cb)
+    assert_receive {:ran, ^r, {:error, :timeout}, _, _, _}, 8_500
+    assert_receive {:stopped, false}, 5_000
+    assert_receive {:DOWN, first, :process, _, _}, 1_000
+    assert first == cb_ref
+    assert_receive {:DOWN, ^g_ref, :process, ^guard, :killed}, 1_000
+  end
+
+  test "B41 (ELZ-553) a guard killed by another process: the caller kills the callback that traps exits or unlinked itself; a crash, nothing left",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = gated(ctx, test, [receive_timeout_ms: 1_000, total_timeout_ms: 10_000] ++ extra, true)
+      r = reader(status(c))
+      assert_receive {:entered, cb, guard}, 5_000
+      Process.exit(guard, :kill)
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 2_000
+      refute Process.alive?(cb)
+      assert result == {:error, :provider_error}
+      assert elapsed < 2_000
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+    end
+  end
+
+  test "B42 (ELZ-553) the callback runs only on the caller's own authorization: while the caller is held after the go, the reported callback waits; once the caller runs, it verifies, monitors and starts it",
+       ctx do
+    test = self()
+
+    sup =
+      stand_in(fn from, args ->
+        {:ok, child} = apply(Task.Supervised, :start_link, args)
+        settle(child)
+        send(test, {:held_guard, child, self()})
+
+        receive do
+          :reply_now -> GenServer.reply(from, {:ok, child})
+        end
+      end)
+
+    c =
+      config(
+        ctx,
+        fn op, arg ->
+          [caller | _] = Process.get(:"$callers")
+          {:monitored_by, by} = Process.info(self(), :monitored_by)
+          send(test, {:started, caller in by})
+          answer(op, arg)
+        end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 10_000,
+        call_supervisor: sup
+      )
+
+    r = reader(status(c))
+    assert_receive {:held_guard, guard, si}, 5_000
+    # The go reaches a suspended guard; the caller then waits for the report.
+    :erlang.suspend_process(guard)
+    send(si, :reply_now)
+    assert poll(fn -> queued?(guard, &match?({_, :go}, &1)) end)
+    assert poll(fn -> idle?(r) end)
+    :erlang.suspend_process(r)
+    :erlang.resume_process(guard)
+    # The guard spawns the callback's process and reports it to the held
+    # caller; nothing else may start the provider.
+    assert poll(fn -> match?({:links, [_, _]}, Process.info(guard, :links)) and idle?(guard) end)
+    {:links, links} = Process.info(guard, :links)
+    [call] = links -- [si]
+    assert poll(fn -> idle?(call) end)
+    refute_received {:started, _}
+    assert calls(:status) == 0
+    :erlang.resume_process(r)
+    assert_receive {:started, true}, 5_000
+    assert_receive {:ran, ^r, {:ok, %{state: :ending}}, _, {:messages, []}, {:monitors, []}}, 5_000
+    assert calls(:status) == 1
+  end
+
+  test "B43 (ELZ-553) a forged callback report naming the caller itself or an unrelated process is a crash; the named process is never signalled",
+       ctx do
+    test = self()
+
+    for named <- [:caller, :bystander] do
+      other = bystander()
+
+      f =
+        forger(test, fn ref, caller ->
+          send(ref, {ref, :call, if(named == :caller, do: caller, else: other)})
+        end)
+
+      c = config(ctx, &answer/2, @b ++ [call_supervisor: f])
+      r = reader(status(c), true)
+      assert_receive {:ran, ^r, result, elapsed, msgs, mons}, 2_000
+      assert result == {:error, :provider_error}, inspect(named)
+      assert elapsed < 2_000
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert Process.alive?(r)
+      assert bystander_got(other) == []
+      assert Process.alive?(other)
+      assert_received {:forger_got, ^f, {ref, :go}}
+      assert_received {:forger_got, ^f, {^ref, :stop}}
+      refute_received {:forger_got, _, _}
+      assert calls(:status) == 0
+      send(r, :release)
+      assert_receive {:held, ^r, {:messages, []}, {:monitors, []}}, 5_000
+    end
   end
 end

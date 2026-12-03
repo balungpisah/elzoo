@@ -568,6 +568,27 @@ defmodule Elzoo.AiBatch do
     end
   end
 
+  # The stop wait: how long the caller waits for the guard's `:DOWN` once it
+  # has a result or has sent the stop. A real guard's cleanup is a kill and a
+  # monitor wait, which takes far less; 5,000 ms (the guard's go wait) leaves
+  # room for a loaded host while capping how long a process that is not the
+  # guard (a forged identification) or a suspended guard can hold the call.
+  @stop_wait_ms 5_000
+
+  @doc false
+  def stop_wait_ms, do: @stop_wait_ms
+
+  # Past the stop wait the caller does not return while the callback may run:
+  # it kills the verified callback first and waits for its `:DOWN`, then kills
+  # the guard, so the guard's supervisor never sees its child end while the
+  # provider still runs; both waits together take at most `@kill_wait_ms`.
+  # Only a callback on another node, or one inside a long NIF or
+  # dirty-scheduler call, can outlive the call then.
+  @kill_wait_ms 1_000
+
+  @doc false
+  def kill_wait_ms, do: @kill_wait_ms
+
   @doc false
   # One provider callback, bounded by `total_timeout_ms`, without linking to or
   # changing the calling process (the send task for submit and cancel, the
@@ -577,39 +598,112 @@ defmodule Elzoo.AiBatch do
   #   `spawn_monitor/1`; it takes no slot of any supervisor.
   # - With `call_supervisor` the guard is started as a temporary child of the
   #   named `Task.Supervisor` (`shutdown: :infinity`), after an exact check of
-  #   the target; on any failure of that start the guard is started with
-  #   `spawn_monitor/1`. A guard started under a supervisor waits for the
-  #   caller's `{ref, :go}` (sent once `start_child` returned `{:ok, guard}`)
-  #   before it starts the callback, so a start whose outcome is unknown never
-  #   runs the callback; `ref` is new for each attempt.
+  #   the target. Its first act is `{ref, :ready, self()}`; the caller commits
+  #   (monitor, then `{ref, :go}`) only when the pid of the `{:ok, pid}` reply
+  #   is the pid that so identified itself. Otherwise no go was sent to anyone
+  #   and the guard is started with `spawn_monitor/1`, with a new `ref`.
+  # - `ref` is an alias of the caller, new for each attempt; every message of
+  #   the guard to the caller goes to it. The alias is removed, and the
+  #   messages tagged with it are flushed, whenever an attempt is abandoned or
+  #   the call ends, so nothing of the call stays in the caller's mailbox.
   # - The guard traps exits, monitors the caller and runs the callback in a
-  #   process linked to the guard only. It acts only on its callback's
-  #   `:EXIT`, the caller's `:DOWN`, the caller's stop, and an `:EXIT` from its
-  #   own supervisor (the head of its `$ancestors`); other trappable exit
-  #   signals are ignored.
+  #   process linked to the guard and monitored by it; it learns the end of
+  #   that process from the monitor's `:DOWN`, which the callback cannot
+  #   remove. It acts only on that `:DOWN`, the caller's `:DOWN`, the caller's
+  #   stop, and an `:EXIT` from its own supervisor (the head of its
+  #   `$ancestors`); other trappable exit signals are ignored.
+  # - Every wait of the caller for the guard's `:DOWN` is bounded by
+  #   `@stop_wait_ms`; past it the caller kills the guard and the callback
+  #   (whose pid the guard reported before the callback ran) and waits at most
+  #   `@kill_wait_ms` for both.
   #
   # A result is `{:returned, result}`; `:crashed` and `:overrun` are the two
   # failures. The callback process gets the caller in `$callers`.
-  def bounded(%Config{total_timeout_ms: total, call_supervisor: named}, fun) do
+  def bounded(%Config{total_timeout_ms: total} = c, fun) do
     caller = self()
     callers = [caller | Process.get(:"$callers", [])]
-    {guard, monitor, ref} = start_guard(named, caller, callers, fun)
+    {guard, monitor, ref} = start_guard(c, caller, callers, fun)
     deadline = System.monotonic_time(:millisecond) + total
 
+    try do
+      await(guard, monitor, ref, deadline, nil)
+    after
+      abandon(ref)
+    end
+  end
+
+  # `call` is nil until the guard has reported its callback's process and the
+  # caller has verified, monitored and authorized it: `{pid, monitor,
+  # killable}` (a local pid linked to the guard is killable; a pid on the
+  # guard's remote node is monitored but never killed by the caller).
+  defp await(guard, monitor, ref, deadline, call) do
     receive do
+      {^ref, :call, pid} when call == nil ->
+        case authorize(guard, ref, pid) do
+          {:ok, call} ->
+            await(guard, monitor, ref, deadline, call)
+
+          :error ->
+            # A report that names no process of this guard: a crash of the
+            # attempt. The named process is never signalled.
+            send(guard, {ref, :stop})
+            Process.demonitor(monitor, [:flush])
+            :crashed
+        end
+
       {^ref, result} ->
-        await_down(monitor)
+        # The result is returned even when the guard's :DOWN does not come
+        # within the stop wait; the callback and the guard are then killed.
+        _ = await_down(guard, monitor, call)
+        release(call)
         result
 
       {:DOWN, ^monitor, :process, _, _} ->
+        # The guard ended without reporting (a kill from another process):
+        # a callback that traps exits or unlinked itself would outlive it, so
+        # the verified callback is killed too, within `@kill_wait_ms`.
+        kill_call(call, System.monotonic_time(:millisecond) + @kill_wait_ms)
+        release(call)
         :crashed
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
+      remaining(deadline) ->
         send(guard, {ref, :stop})
-        await_down(monitor)
+        # Also past the stop wait, a result already in the mailbox is taken.
+        _ = await_down(guard, monitor, call)
+        release(call)
         after_stop(ref)
     end
   end
+
+  # The guard reports its callback's process before that process runs any
+  # provider code; it runs only on the caller's own `{ref, :run}`, sent after
+  # the caller monitors it. The pid must be a local process linked to the
+  # guard, or, for a guard on another node, a process of that node.
+  defp authorize(guard, ref, pid) when is_pid(pid) do
+    cond do
+      node(pid) == node() and node(guard) == node() ->
+        case Process.info(pid, :links) do
+          {:links, links} -> if guard in links, do: run_call(ref, pid, true), else: :error
+          nil -> :error
+        end
+
+      node(pid) != node() and node(pid) == node(guard) ->
+        run_call(ref, pid, false)
+
+      true ->
+        :error
+    end
+  end
+
+  defp authorize(_guard, _ref, _pid), do: :error
+
+  defp run_call(ref, pid, killable) do
+    call_monitor = Process.monitor(pid)
+    send(pid, {ref, :run})
+    {:ok, {pid, call_monitor, killable}}
+  end
+
+  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @doc false
   # After the stop and the guard's `:DOWN`: a result or a crash report that
@@ -625,25 +719,122 @@ defmodule Elzoo.AiBatch do
     end
   end
 
+  defp await_down(guard, monitor, call) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} ->
+        :ok
+    after
+      @stop_wait_ms ->
+        deadline = System.monotonic_time(:millisecond) + @kill_wait_ms
+        kill_call(call, deadline)
+        Process.exit(guard, :kill)
+        await_killed(monitor, deadline)
+        :expired
+    end
+  end
+
+  # Kills the verified local callback and waits for its `:DOWN` until
+  # `deadline`. A callback on another node is not killed by the caller.
+  defp kill_call({pid, call_monitor, true}, deadline) do
+    Process.exit(pid, :kill)
+    await_killed(call_monitor, deadline)
+  end
+
+  defp kill_call(_call, _deadline), do: :ok
+
+  defp release(nil), do: :ok
+  defp release({_pid, call_monitor, _}), do: Process.demonitor(call_monitor, [:flush])
+
+  defp await_killed(monitor, deadline) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} -> :ok
+    after
+      remaining(deadline) -> Process.demonitor(monitor, [:flush])
+    end
+  end
+
+  # Ends an attempt: once its alias is removed no message sent to it is
+  # delivered, so a flush of the messages already delivered leaves the
+  # mailbox clean. Nothing is sent to anyone here.
+  defp abandon(ref) do
+    :erlang.unalias(ref)
+    flush(ref)
+  end
+
+  defp flush(ref) do
+    receive do
+      {^ref, _} -> flush(ref)
+      {^ref, _, _} -> flush(ref)
+    after
+      0 -> :ok
+    end
+  end
+
   # Starts the guard under the named Task.Supervisor when the target passes
-  # the check and `start_child` returns `{:ok, guard}`; then commits to it
-  # with `{ref, :go}`. Otherwise the guard is started with `spawn_monitor/1`,
-  # with a new ref, and no error of the first attempt reaches the caller.
-  defp start_guard(named, caller, callers, fun) do
-    with {:ok, target} <- target(named),
-         ref = make_ref(),
-         {:ok, guard} when is_pid(guard) and guard != caller <-
-           start_child(target, caller, ref, callers, fun) do
-      monitor = Process.monitor(guard)
-      send(guard, {ref, :go})
-      {guard, monitor, ref}
+  # the check, `start_child` returns `{:ok, pid}` of a process other than the
+  # caller, and that pid identifies itself as this attempt's guard; then
+  # commits to it with `{ref, :go}`. Otherwise the attempt is abandoned and
+  # the guard is started with `spawn_monitor/1`, with a new ref; no error of
+  # the first attempt reaches the caller.
+  defp start_guard(%Config{call_supervisor: named, total_timeout_ms: total}, caller, callers, fun) do
+    case target(named) do
+      {:ok, target} ->
+        ref = :erlang.alias()
+
+        case committed(target, caller, ref, callers, fun, total) do
+          {:ok, guard} ->
+            monitor = Process.monitor(guard)
+            send(guard, {ref, :go})
+            {guard, monitor, ref}
+
+          :error ->
+            abandon(ref)
+            plain_guard(caller, callers, fun)
+        end
+
+      :plain ->
+        plain_guard(caller, callers, fun)
+    end
+  end
+
+  defp committed(target, caller, ref, callers, fun, total) do
+    with {:ok, pid} when is_pid(pid) and pid != caller <-
+           start_child(target, caller, ref, callers, fun),
+         {:ok, guard} <- identified(pid, ref, total) do
+      {:ok, guard}
     else
-      _ -> plain_guard(caller, callers, fun)
+      _ -> :error
+    end
+  end
+
+  # The guard's first act is `{ref, :ready, self()}`. The start commits only
+  # when the pid of the reply is the pid that so identified itself, within
+  # `total` ms of the reply (a bound of the identification only; the
+  # `start_child` request itself is not bounded). A guard that identified
+  # itself while the reply named another process is told to stop (a
+  # message); the process the reply named gets nothing. This protects
+  # against a supervisor that starts the wrong process or replies with the
+  # wrong pid by mistake; it does not authenticate the guard against a
+  # hostile supervisor, which can read `ref` from the function it is given.
+  # After its reply such a target can hold the call for at most this bound,
+  # the call bound, `@stop_wait_ms` and `@kill_wait_ms`, and it never causes
+  # a second callback; it can also forge a result (the trusted-supervisor
+  # Limit).
+  defp identified(pid, ref, total) do
+    receive do
+      {^ref, :ready, ^pid} ->
+        {:ok, pid}
+
+      {^ref, :ready, other} ->
+        send(other, {ref, :stop})
+        :error
+    after
+      total -> :error
     end
   end
 
   defp plain_guard(caller, callers, fun) do
-    ref = make_ref()
+    ref = :erlang.alias()
     {guard, monitor} = spawn_monitor(fn -> guard(caller, ref, callers, fun, :plain) end)
     {guard, monitor, ref}
   end
@@ -701,12 +892,6 @@ defmodule Elzoo.AiBatch do
       {{:dictionary, :"$initial_call"}, {:supervisor, Task.Supervisor, 1}}
   end
 
-  defp await_down(monitor) do
-    receive do
-      {:DOWN, ^monitor, :process, _, _} -> :ok
-    end
-  end
-
   # @go_wait_ms bounds how long a guard started under a supervisor waits for
   # the caller's commitment before it ends without starting the callback.
   @go_wait_ms 5_000
@@ -722,9 +907,14 @@ defmodule Elzoo.AiBatch do
       end
 
     if mode == :supervised do
+      send(ref, {ref, :ready, self()})
+
       receive do
         {^ref, :go} ->
           :ok
+
+        {^ref, :stop} ->
+          exit(:normal)
 
         {:EXIT, ^supervisor, reason} ->
           exit(if reason == :killed, do: :shutdown, else: reason)
@@ -736,56 +926,81 @@ defmodule Elzoo.AiBatch do
       end
     end
 
-    run(caller, caller_monitor, supervisor, ref, callers, fun)
+    run(caller_monitor, supervisor, ref, callers, fun)
   end
 
-  defp run(caller, caller_monitor, supervisor, ref, callers, fun) do
+  # The callback's process is linked to the guard (so it ends with the guard)
+  # and monitored by it from its start: the guard waits for its `:DOWN`,
+  # which the callback cannot remove, not for its `:EXIT`, which an unlink
+  # would remove. It runs the callback only on the caller's `{ref, :run}`,
+  # which the caller sends after it has verified and monitored this pid.
+  defp run(caller_monitor, supervisor, ref, callers, fun) do
     guard = self()
 
-    call =
-      spawn_link(fn ->
-        Process.put(:"$callers", callers)
+    {call, call_monitor} =
+      Process.spawn(
+        fn ->
+          Process.put(:"$callers", callers)
 
-        result =
-          try do
-            {:returned, fun.()}
-          catch
-            _, _ -> :crashed
+          receive do
+            {^ref, :run} -> :ok
           end
 
-        send(guard, {ref, :result, result})
-      end)
+          result =
+            try do
+              {:returned, fun.()}
+            catch
+              _, _ -> :crashed
+            end
+
+          send(guard, {ref, :result, result})
+        end,
+        [:link, :monitor]
+      )
+
+    # The caller verifies and monitors this pid, then sends `{ref, :run}`
+    # itself: no provider code runs before the caller can kill it.
+    send(ref, {ref, :call, call})
 
     receive do
       {^ref, :result, result} ->
         receive do
-          {:EXIT, ^call, _} -> :ok
+          {:DOWN, ^call_monitor, :process, _, _} -> :ok
         end
 
-        send(caller, {ref, result})
+        send(ref, {ref, result})
 
-      {:EXIT, ^call, _} ->
-        send(caller, {ref, :crashed})
+      {:DOWN, ^call_monitor, :process, _, _} ->
+        send(ref, {ref, :crashed})
 
+      # A result that the callback sent before the kill ended it may sit
+      # behind the stop: it is still forwarded, ahead of the guard's :DOWN,
+      # and taken by after_stop/1.
       {^ref, :stop} ->
-        stop(call)
+        stop(call, call_monitor)
+
+        receive do
+          {^ref, :result, result} -> send(ref, {ref, result})
+        after
+          0 -> :ok
+        end
 
       {:DOWN, ^caller_monitor, :process, _, _} ->
-        stop(call)
+        stop(call, call_monitor)
 
       # Only the guard's own supervisor (nil for a plain guard, so never
       # matched): kill the callback, wait for it, end with that reason.
       {:EXIT, ^supervisor, reason} when is_pid(supervisor) ->
-        stop(call)
+        stop(call, call_monitor)
         exit(reason)
     end
   end
 
-  defp stop(call) do
+  defp stop(call, call_monitor) do
     Process.exit(call, :kill)
 
     receive do
-      {:EXIT, ^call, _} -> :ok
+      {:DOWN, ^call_monitor, :process, _, _} -> :ok
     end
   end
 

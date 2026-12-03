@@ -79,13 +79,28 @@ The mechanism, exactly:
       `GenServer.whereis/1`, and `start_child` goes to the pid that was
       resolved and checked, never to the name again; a name that resolves to
       nothing, or a lookup that raises or exits, takes the fallback.
-    - Single commit of the start: the guard waits up to 5,000 ms for
-      `{ref, :go}`, which the caller sends once `start_child` returned
-      `{:ok, guard}` and the guard is monitored (`ref` is new for each
-      attempt). An `:EXIT` from its supervisor, the caller's `:DOWN` or the
-      end of that wait ends the guard without starting the callback's process.
-      So a start whose outcome is unknown never runs the callback, and the
-      fallback guard makes the only call.
+    - Single commit of the start: the guard's first act is
+      `{ref, :ready, self()}` to the caller. The caller commits only when the
+      pid of the `{:ok, pid}` reply is the pid that so identified itself,
+      within `total_timeout_ms` of the reply; then it monitors that pid and
+      sends it `{ref, :go}`. Otherwise no go was sent to anyone and no
+      callback ran for that attempt: a guard that identified itself while the
+      reply named another process is sent `{ref, :stop}` (a message), the
+      process the reply named gets nothing, and the fallback guard, with a
+      new `ref`, makes the only call. The identification guards against a
+      supervisor that starts or names the wrong process by mistake, not
+      against a hostile one (Limits). The guard waits up to 5,000 ms for the
+      go; an `:EXIT` from its supervisor, the caller's `:DOWN`, a
+      `{ref, :stop}` or the end of that wait ends it without starting the
+      callback's process. So a start whose outcome is unknown never runs the
+      callback, and the fallback guard makes the only call.
+    - `ref` is an alias of the caller (`Process.alias/0`), new for each
+      attempt, and every message of the guard to the caller goes to it. On
+      every path that ends or abandons an attempt (a reply that is not
+      `{:ok, pid}` of another process, a `start_child` that exits or is
+      refused, a missing or foreign identification, the end of the call) the
+      caller removes the alias and drops every message tagged with that
+      `ref`, so a late message of that attempt leaves nothing in its mailbox.
     - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
       parent's stop or by its parent's death returns, and gives its `:DOWN`,
       only after the callback's process has ended. The guarantee is about the
@@ -96,45 +111,67 @@ The mechanism, exactly:
       about half.
     - Fallback: a local value (or the `:owner` head of `$ancestors`) that
       does not name a live local `Task.Supervisor`, a name that resolves to
-      nothing, and a `start_child` that is refused (`max_children`), exits or
-      returns anything but `{:ok, pid}` of a process other than the caller
+      nothing, a `start_child` that is refused (`max_children`), exits or
+      returns anything but `{:ok, pid}` of a process other than the caller,
+      and a reply whose pid did not identify itself within `total_timeout_ms`
       start the guard with `spawn_monitor/1`, as by default, and no error of the first attempt reaches the caller. A guard
       that fell back loses the guarantee: no supervisor's stop waits for its
       call.
   - Either way the caller is never linked to the guard, and its trap-exit flag
     is never read or changed.
 - The guard traps exits, monitors the caller and starts the callback's process
-  with `spawn_link/1` (linked to the guard only). The callback's process has
+  with `Process.spawn/2` and `[:link, :monitor]`: linked to the guard only, and
+  watched by the guard through that monitor's `:DOWN`, which the callback
+  cannot remove (an unlink removes only the link). The callback's process has
   the caller in `$callers`.
+- The callback's process runs no provider code until the caller allows it: the
+  guard reports `{ref, :call, pid}` to the caller, and the caller checks the
+  pid (a local process linked to the guard, or for a guard on another node a
+  process of that node), monitors it and sends it `{ref, :run}` itself. A
+  report that names any other process is a crash of the call, and that
+  process is never signalled.
 - The callback returns: the callback's process sends the result to the guard
-  and ends; the guard waits for its `:EXIT`, forwards the result and ends; the
-  caller takes the result and waits for the guard's `:DOWN`.
+  and ends; the guard waits for its monitor's `:DOWN`, forwards the result and
+  ends; the caller takes the result and waits at most 5,000 ms
+  (`@stop_wait_ms`) for the guard's `:DOWN` (past that, as below, and the
+  result is returned).
 - A raise, throw or exit inside the callback: caught in the callback's process
   and reported as a crash.
 - The callback's process ends before it sent a result (a crashed process linked
-  to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
+  to it, a kill): the guard sees its `:DOWN` and reports a crash.
 - The guard ends without reporting: the caller sees its `:DOWN` and takes a
-  crash; the callback's process, linked to the guard, ends through that link
-  unless it traps exits. A crash is `adapter_error` for submit and cancel and
+  crash, and kills the callback's process it allowed to run (one that traps
+  exits or unlinked itself would outlive the guard), waiting at most
+  1,000 ms (`@kill_wait_ms`). A crash is `adapter_error` for submit and cancel and
   `{:error, :provider_error}` for status and results.
-- The bound runs out: the caller sends the guard a stop and waits for its
-  `:DOWN`; the guard kills the callback's process and waits for its `:EXIT`. (The
+- The bound runs out: the caller sends the guard a stop and waits at most
+  `@stop_wait_ms` for its `:DOWN`; the guard kills the callback's process and
+  waits for its monitor's `:DOWN`, which a kill always produces. (The
   check after the `:DOWN` is `Elzoo.AiBatch.after_stop/1`, `@doc false`, a
   function of its own only so that a test can load the mailbox and check each
   case.) If the guard received the
   callback's result before it read the stop, it forwards that result, which
   arrives before its `:DOWN` and is taken; a crash report the guard sent
   before it read the stop is taken the same way and gives a crash, not a
-  timeout; otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
+  timeout. A result that the callback sent before the kill ended it, found
+  behind the stop in the guard's mailbox, is forwarded too, before the guard
+  ends, and taken the same way. Otherwise submit is `{:unknown, :timeout, %{orphans: []}}`, cancel
   `{:unknown, :timeout}`, status and results `{:error, :timeout}`.
+- Past the stop wait (a suspended guard, or a process that identified itself
+  falsely), the caller kills the callback's process it allowed to run and
+  waits for its `:DOWN`, then kills the guard, so the guard's supervisor never
+  sees its child end while the provider still runs; both waits together take
+  at most `@kill_wait_ms`. It then takes a result or crash report already in
+  its mailbox, or else returns the timeout (after a result, the result).
 - The caller ends (any reason): the guard sees the caller's `:DOWN`, kills the
   callback's process and ends.
 - The named supervisor stops (only for a guard started there): the guard,
   which traps exits, receives `{:EXIT, supervisor, reason}`, kills the
-  callback's process, waits for its `:EXIT` and ends with that reason. The
+  callback's process, waits for its monitor's `:DOWN` and ends with that
+  reason. The
   guard takes its supervisor's pid from the head of its own `$ancestors` and
   acts only on an `:EXIT` from that pid and on its callback's process's
-  `:EXIT`; a trappable exit signal from any other process, `:normal`
+  `:DOWN`; a trappable exit signal from any other process, `:normal`
   included, is ignored and does not end the call, and the default guard
   ignores them likewise. A `:kill` from any process kills the guard, which is
   a crash of its own call only. A guard started there is a temporary child: it is never restarted, its crash
@@ -310,12 +347,27 @@ the socket closed by the client). The kit keeps no stub server and no process.
   call after each operation and is never linked to the guard; an exit signal
   from another process does not end the call; the `total_timeout_ms`
   edges; the
-  kit's deadline check. Finite scenarios, not proofs; equality is claimed for
-  the corpus only.
+  kit's deadline check. ELZ-553 (B31-B43, each with a negative control): a
+  start reply naming another live process, or one that never identifies
+  itself, takes the fallback with one call and that process untouched; a
+  callback that unlinks itself returns, or times out, within the bound with
+  and without the option; a late identification of an abandoned attempt, the
+  replies `{:ok, nil}`, `{:ok, :undefined}` and `{:ok, caller}`, and a
+  supervisor that dies in `start_child` leave nothing in the caller's
+  mailbox; a result behind the stop is taken; a forged identification is
+  bounded and killed and runs no callback; a suspended guard and its
+  callback are dead at the return; the callback dies before the guard, so a
+  supervisor's stop cannot finish while it lives; a guard killed by another
+  process takes a trapping callback with it; the callback runs only after the
+  caller's own authorization; a forged callback report naming the caller or
+  an unrelated process is a crash with that process untouched. Finite
+  scenarios, not proofs; equality is claimed for the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `integration/ai-text`
   Contracts; Cure, Elixir 1.20.5, OTP 29.1.3 (`:crypto`). The total bound
-  relies on OTP `spawn_monitor/1`, links, trap-exit in the guard and the
+  relies on OTP `spawn_monitor/1`, links, monitors (`Process.spawn/2` with
+  `[:link, :monitor]`), process aliases (`Process.alias/0`; a message sent
+  to a removed alias is dropped), trap-exit in the guard and the
   ordering of signals between one pair of processes (a message sent before an
   exit arrives before that exit's `:EXIT` or `:DOWN`). `call_supervisor`
   relies on Elixir `Task.Supervisor.start_child/3` (it runs the child's
@@ -333,17 +385,55 @@ the socket closed by the client). The kit keeps no stub server and no process.
 - With `call_supervisor`, starting the guard is a call to that supervisor and
   is not inside `total_timeout_ms`: a supervisor that does not answer delays
   the caller, and so does a process that claims the `Task.Supervisor`
-  `$initial_call` and never answers. A remote supervisor is called unchecked,
+  `$initial_call` and never answers. A reply that names a process that does
+  not identify itself delays the call by at most `total_timeout_ms` before the
+  fallback. A remote supervisor is called unchecked,
   and the guard and the callback's process then run on its node with the
   callback's arguments (the credential included). A direct kill of the named
   supervisor does not wait for the call. A guard that fell back gives the
   default behaviour: no supervisor's stop waits for its call.
+- `call_supervisor` must name a trusted supervisor. The identification guards
+  against a supervisor's mistake, not against a hostile process that claims
+  the `Task.Supervisor` `$initial_call`: such a process receives the guard's
+  function, the credential included; it can run the function, read `ref`
+  from it, and forge an identification or a result. Against it the caller
+  only bounds its own waits and makes no second attempt after its go: once it
+  has answered `start_child`, it holds the call for at most the
+  identification wait (`total_timeout_ms` from that answer), the call's bound
+  (`total_timeout_ms`, armed at the go), `@stop_wait_ms` and `@kill_wait_ms`,
+  and the caller then kills it. How long it takes to answer `start_child` is
+  not bounded.
+- Only a callback on another node (the caller monitors it but does not kill
+  it, and the node may be unreachable), or one inside a long NIF or
+  dirty-scheduler call (until that call returns), can keep running after the
+  call returns.
 - Not supplied: poll scheduling, durable job storage, webhooks, embeddings or
   other endpoints in batch, cost computation, retention beyond the provider's
   window.
 
 ## Changes
 
+- ELZ-553 (#1340, breaking): a provider call no longer waits past its bounds
+  when a `call_supervisor` target replies with the pid of a process that is
+  not the guard, or when a callback unlinks itself from the guard. The guard
+  identifies itself before the go and watches the callback through a monitor.
+  A reply naming another process now takes the fallback, at most
+  `total_timeout_ms` later. Every wait of the caller after the deadline or a
+  result is bounded by `@stop_wait_ms` (5,000 ms). Past it, the caller kills
+  the callback and then the guard with `:kill` and waits at most
+  `@kill_wait_ms` (1,000 ms) for both. The callback runs provider code only
+  after the caller has checked, monitored and allowed it, and a guard killed
+  by another process takes its callback with it. Only a callback on another
+  node, or one inside a long NIF or dirty-scheduler call (until that call
+  returns), can keep running after the call returns. `call_supervisor` must
+  name a trusted supervisor: the identification guards against its mistakes,
+  not against a hostile process (README Limits). What breaks: a call whose
+  callback answered just as the bound ran out, before the guard's kill ended
+  it, now gives that answer (for a submit, `{:submitted, …}`) instead of the
+  timeout (`{:unknown, :timeout, %{orphans: []}}` for a submit,
+  `{:unknown, :timeout}` for a cancel, `{:error, :timeout}` for a read). How
+  to move: nothing. A host that already treats a timeout as unknown keeps
+  working, and it now gets the answer in that race.
 - ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
   results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
   default 600,000), and the new optional `call_supervisor` names where its
