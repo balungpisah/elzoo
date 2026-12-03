@@ -17286,7 +17286,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "fa3221901ba1634cab182fa4d1c252b92e51d2cd9d66def4d257ea3ea17a5a6d"
+      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
     },
     {
       "id": "state/checkpoint",
