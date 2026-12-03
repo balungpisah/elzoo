@@ -79,9 +79,13 @@ defmodule Elzoo.ObjectStoreTestHelper do
   @doc """
   Start a one-shot loopback server. `mode`:
   `{:reply, raw_response}` reads the request head (and the declared body) and answers;
-  `:silent` reads and never answers; `{:proxy, port, cut_after}` forwards the first
-  `cut_after` request bytes to `127.0.0.1:port`, then closes both sides.
-  Every accepted connection is reported to `owner` as `{:stub_connection, ref}`.
+  `:silent` reads and never answers; `{:sequence, [raw_response, ...]}` answers each accepted
+  connection with the next response of the list, in order (a connection after the last one gets
+  the last response again); `{:proxy, port, cut_after}` forwards the first `cut_after` request bytes
+  to `127.0.0.1:port`, then closes both sides.
+  Every accepted connection is reported to `owner` as `{:stub_connection, ref}`. In every mode
+  but `:proxy`, the request head that was read (request line and headers) is sent to `owner` as
+  `{:stub_request, ref, head}` before any reply is written; `request_headers/1` parses it.
   Returns `{port, ref}`.
   """
   def stub(mode, owner \\ self()) do
@@ -104,27 +108,35 @@ defmodule Elzoo.ObjectStoreTestHelper do
     case :gen_tcp.accept(listen, 30_000) do
       {:ok, socket} ->
         send(owner, {:stub_connection, ref})
-        spawn(fn -> serve(socket, mode) end) |> then(&:gen_tcp.controlling_process(socket, &1))
-        accept_loop(listen, mode, owner, ref)
+        {this, next} = next_mode(mode)
+
+        spawn(fn -> serve(socket, this, {owner, ref}) end)
+        |> then(&:gen_tcp.controlling_process(socket, &1))
+
+        accept_loop(listen, next, owner, ref)
 
       _ ->
         :gen_tcp.close(listen)
     end
   end
 
-  defp serve(socket, {:reply, response}) do
-    _ = read_request(socket)
+  defp next_mode({:sequence, [last]} = mode), do: {{:reply, last}, mode}
+  defp next_mode({:sequence, [response | rest]}), do: {{:reply, response}, {:sequence, rest}}
+  defp next_mode(mode), do: {mode, mode}
+
+  defp serve(socket, {:reply, response}, to) do
+    report(to, read_request(socket))
     :gen_tcp.send(socket, response)
     :gen_tcp.close(socket)
   end
 
-  defp serve(socket, :silent) do
-    _ = read_request(socket)
+  defp serve(socket, :silent, to) do
+    report(to, read_request(socket))
     Process.sleep(60_000)
     :gen_tcp.close(socket)
   end
 
-  defp serve(socket, {:proxy, port, cut_after}) do
+  defp serve(socket, {:proxy, port, cut_after}, _to) do
     {:ok, upstream} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
     forward(socket, upstream, cut_after)
     :gen_tcp.close(upstream)
@@ -145,6 +157,10 @@ defmodule Elzoo.ObjectStoreTestHelper do
     end
   end
 
+  defp report({owner, ref}, head), do: send(owner, {:stub_request, ref, head})
+
+  # Reads the request head and the declared body; returns the head (what was read, if the
+  # connection ends before the head is complete).
   defp read_request(socket, acc \\ "") do
     case :binary.split(acc, "\r\n\r\n") do
       [head, body] ->
@@ -155,13 +171,25 @@ defmodule Elzoo.ObjectStoreTestHelper do
           end
 
         read_body(socket, byte_size(body), length)
+        head
 
       [_] ->
         case :gen_tcp.recv(socket, 0, 10_000) do
           {:ok, data} -> read_request(socket, acc <> data)
-          _ -> :ok
+          _ -> acc
         end
     end
+  end
+
+  @doc "The request line and the headers of a request head: `{line, [{lowercase_name, value}]}`."
+  def request_headers(head) do
+    [line | fields] = String.split(head, "\r\n")
+
+    {line,
+     Enum.map(fields, fn field ->
+       [name, value] = String.split(field, ":", parts: 2)
+       {String.downcase(name), String.trim(value)}
+     end)}
   end
 
   defp read_body(_socket, have, want) when have >= want, do: :ok
