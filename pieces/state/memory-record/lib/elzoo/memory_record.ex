@@ -127,7 +127,11 @@ defmodule Elzoo.MemoryRecord do
   def recall(memory, tenant, request) do
     with :ok <- valid(memory?(memory) and text?(tenant, 128) and request?(request)),
          :ok <- outside(memory),
-         {:ok, rows} <- scoped(memory, tenant, &recall_rows(&1, &2, tenant, request)) do
+         {:ok, rows} <-
+           scoped(memory, tenant, fn repo, t ->
+             with :ok <- current_kept(repo, memory.prefix),
+                  do: recall_rows(repo, t, tenant, request)
+           end) do
       {entries, more} = within(rows, request.max_records, request.max_bytes, [])
       {:ok, %{entries: Enum.map(entries, &entry(&1, tenant, request)), more: more}}
     end
@@ -465,6 +469,19 @@ defmodule Elzoo.MemoryRecord do
   end
 
   # ── recall ──────────────────────────────────────────────────────────────
+
+  # Recall reads elzoo_memory_current, which only the trigger keeps; a missing or disabled
+  # trigger would let it answer stale rows, so recall is :unavailable then (repair:
+  # Migration.upgrade_current/1). Writes made while the trigger is enabled but does not fire
+  # for the writing session (session_replication_role = replica) cannot be seen here; the
+  # README names that Need.
+  defp current_kept(repo, prefix) do
+    case query(repo, Migration.trigger_check_sql(), [prefix]) do
+      {:ok, %{rows: [[true]]}} -> :ok
+      {:ok, _} -> {:error, :unavailable}
+      {:error, _} -> {:error, :unavailable}
+    end
+  end
 
   # One statement, so the current records and their rows come from one snapshot. For each
   # named scope and wanted kind, the newest max_records + 1 current, unexpired records through

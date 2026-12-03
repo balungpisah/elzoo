@@ -6,7 +6,7 @@ defmodule Elzoo.MemoryRecordTest do
   alias Ecto.Adapters.SQL
   alias Elzoo.MemoryRecord, as: MR
   alias Elzoo.MemoryRecord.{AdminRepo, AppRepo, Harness, Migration, RepeatableRepo}
-  alias Elzoo.MemoryRecord.{TestMigration, TestUpgrade}
+  alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade}
   alias Elzoo.TenantIsolation, as: TI
   alias Elzoo.UntrustedContent, as: UC
 
@@ -1546,14 +1546,17 @@ defmodule Elzoo.MemoryRecordTest do
     request = req([{:subject, "s1"}, {:subject, "s2"}], kinds: [:fact], max_records: 5)
     expected = ["l0020", "l0019", "l0018", "l0017", "l0016"]
 
-    check = fn bound ->
+    # `expired`: the expired rows newer than the live ones, all in the one (s1, fact) branch.
+    check = fn expired ->
       {result, nodes} = recall_plan(m, "T1", request)
       assert ids(result) == expected and result.more
 
       current = Enum.filter(nodes, &(&1.table == @cur))
       assert current != [] and Enum.all?(current, &(&1.type in ["Index Scan", "Index Only Scan"]))
-      # One index scan per (scope, kind): the rows it reads over all of its loops.
-      assert Enum.all?(current, &(&1.read <= bound * &1.loops)), inspect(current)
+      assert Enum.all?(current, &(&1.index == "#{@cur}_recall")), inspect(current)
+      # One index scan per (scope, kind): over all of its loops it reads at most max_records + 1
+      # rows per loop plus the expired rows above the live ones.
+      assert Enum.all?(current, &(&1.read <= 6 * &1.loops + expired)), inspect(current)
 
       records = Enum.filter(nodes, &(&1.table == @rec))
       assert Enum.all?(records, &(&1.index == "#{@rec}_pkey")), inspect(records)
@@ -1562,7 +1565,7 @@ defmodule Elzoo.MemoryRecordTest do
     end
 
     # The expired rows newer than the live ones are read until they are purged.
-    {current, _} = check.(6 + 1000)
+    {current, _} = check.(1000)
     assert Enum.max(Enum.map(current, & &1.read)) > 6
 
     # The base revision's statement on the same data reads every row of the scope.
@@ -1613,7 +1616,7 @@ defmodule Elzoo.MemoryRecordTest do
     end
 
     assert length(drain.(drain, [])) == 1000
-    check.(6)
+    check.(0)
   end
 
   test "ELZ-486 purge_expired/3 batches, edges, supersession and tenants", %{m: m, p: p} do
@@ -1734,17 +1737,24 @@ defmodule Elzoo.MemoryRecordTest do
 
   test "ELZ-486 upgrade_current/1 brings an earlier install to the current-record table",
        %{m: m, p: p, role: role} do
-    # The base revision's layout: no current table, trigger or expiry index, and its recall index.
-    for sql <- [
-          ~s(DROP TRIGGER elzoo_memory_current_sync ON "#{p}".#{@rec}),
-          ~s|DROP FUNCTION "#{p}".elzoo_memory_current_sync()|,
-          ~s(DROP TABLE "#{p}".#{@cur}),
-          ~s(DROP INDEX "#{p}".elzoo_memory_records_expiry),
-          ~s|CREATE INDEX elzoo_memory_records_recall ON "#{p}".#{@rec} (tenant, scope_kind, scope_id, written_at_ms DESC, memory_id)|
-        ],
-        do: Harness.query!(AdminRepo, sql)
+    # The schema rebuilt with the base revision's DDL (the BaseInstall fixture) and the base
+    # README grants: no current table, trigger or expiry index, and the old recall index.
+    Harness.query!(AdminRepo, ~s(DROP TABLE "#{p}".#{@rec}, "#{p}".#{@tomb}, "#{p}".#{@cur}))
+    Harness.query!(AdminRepo, ~s|DROP FUNCTION "#{p}".elzoo_memory_current_sync()|)
+    :persistent_term.put({TestMigration, :prefix}, p)
+    :ok = Ecto.Migrator.up(AdminRepo, 2, TestBaseMigration, prefix: p, log: false)
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT, DELETE ON "#{p}".#{@rec} TO "#{role}"))
+    Harness.query!(AdminRepo, ~s(GRANT SELECT, INSERT ON "#{p}".#{@tomb} TO "#{role}"))
 
-    # Data written by the base revision's write path (plain inserts, deletes into tombstones).
+    assert Harness.query!(
+             AdminRepo,
+             "SELECT count(*) FROM pg_indexes WHERE schemaname = '#{p}' AND indexname = 'elzoo_memory_records_recall'"
+           ).rows == [[1]]
+
+    assert {:error, :unavailable} = MR.recall(m, "T1", req([{:subject, "s1"}]))
+
+    # Data written through write/4 and forget/3, whose statements ELZ-486 does not change (the
+    # base revision's write path: plain inserts, deletes into tombstones).
     for tenant <- ["T1", "T2"] do
       w!(m, tenant, prop("a", written_at_ms: 1))
       w!(m, tenant, prop("b", supersedes: "a", written_at_ms: 2))
@@ -1758,8 +1768,12 @@ defmodule Elzoo.MemoryRecordTest do
       {:ok, :applied} = forget(m, tenant, "h")
     end
 
+    # purge_expired/3 reads and writes only records and tombstones: it works before the step.
+    w!(m, "T1", prop("x", written_at_ms: 9, expires_at_ms: 10))
+    assert {:ok, %{forgotten: ["x"], more: false}} = purge(m, "T1", 10, 10)
+
     :persistent_term.put({TestMigration, :prefix}, p)
-    :ok = Ecto.Migrator.up(AdminRepo, 2, TestUpgrade, prefix: p, log: false)
+    :ok = Ecto.Migrator.up(AdminRepo, 3, TestUpgrade, prefix: p, log: false)
     Harness.grant_current!(AdminRepo, p, role)
 
     assert current_rows(p) == oracle_current(p)
@@ -1800,5 +1814,70 @@ defmodule Elzoo.MemoryRecordTest do
     )
 
     assert ids(recall!(m, "T1", [{:tenant}])) == ["j"]
+  end
+
+  test "ELZ-486 recall refuses a missing or disabled trigger; upgrade_current/1 repairs the table",
+       %{m: m, p: p} do
+    :persistent_term.put({TestMigration, :prefix}, p)
+    trigger = ~s(elzoo_memory_current_sync ON "#{p}".#{@rec})
+    w!(m, "T1", prop("a", written_at_ms: 1))
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+
+    # Disabled, or enabled only for replica sessions: recall refuses instead of answering from a
+    # table that the trigger no longer keeps.
+    for mode <- ["DISABLE", "ENABLE REPLICA"] do
+      Harness.query!(
+        AdminRepo,
+        ~s(ALTER TABLE "#{p}".#{@rec} #{mode} TRIGGER elzoo_memory_current_sync)
+      )
+
+      assert {:error, :unavailable} = MR.recall(m, "T1", req([{:subject, "s1"}]))
+    end
+
+    # The application role cannot make its own writes skip the trigger: session_replication_role
+    # is a superuser setting, so only an owner-side path (a superuser session, a logical
+    # replication apply, a restore) writes past it; the README names that Need.
+    assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
+             SQL.query(AppRepo, "SET session_replication_role = replica", [], log: false)
+
+    # A successor written while the trigger does not fire leaves the table stale. Re-enabling
+    # alone answers from it again (the Need of the README: such writes cannot be seen);
+    # upgrade_current/1 run again rebuilds the table and the successor is the current record.
+    Harness.query!(
+      AdminRepo,
+      ~s(ALTER TABLE "#{p}".#{@rec} DISABLE TRIGGER elzoo_memory_current_sync)
+    )
+
+    w!(m, "T1", prop("b", supersedes: "a", written_at_ms: 2))
+
+    Harness.query!(
+      AdminRepo,
+      ~s(ALTER TABLE "#{p}".#{@rec} ENABLE TRIGGER elzoo_memory_current_sync)
+    )
+
+    assert current_rows(p) != oracle_current(p)
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+
+    Harness.query!(
+      AdminRepo,
+      ~s(ALTER TABLE "#{p}".#{@rec} DISABLE TRIGGER elzoo_memory_current_sync)
+    )
+
+    :ok = Ecto.Migrator.up(AdminRepo, 4, TestUpgrade, prefix: p, log: false)
+    assert current_rows(p) == oracle_current(p)
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["b"]
+
+    # A dropped trigger: recall refuses; the repair re-creates it, enabled, and later writes
+    # keep the table.
+    Harness.query!(AdminRepo, ~s(DROP TRIGGER #{trigger}))
+    assert {:error, :unavailable} = MR.recall(m, "T1", req([{:subject, "s1"}]))
+    :ok = Ecto.Migrator.up(AdminRepo, 5, TestUpgrade, prefix: p, log: false)
+    w!(m, "T1", prop("c", supersedes: "b", written_at_ms: 3))
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["c"]
+
+    assert truth(
+             p,
+             "SELECT tgenabled FROM pg_trigger WHERE tgname = 'elzoo_memory_current_sync' AND tgrelid = '\"#{p}\".#{@rec}'::regclass"
+           ) == [["O"]]
   end
 end

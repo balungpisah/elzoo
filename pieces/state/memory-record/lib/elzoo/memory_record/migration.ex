@@ -9,10 +9,12 @@ defmodule Elzoo.MemoryRecord.Migration do
   protects each with the tenant floor (`space_column: nil`), and installs the row trigger that
   keeps `elzoo_memory_current` equal to the records that no record and no tombstone supersedes.
   `upgrade_current/1` adds the current-record table, its trigger and the expiry index to an
-  install of an earlier revision. `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`;
+  install of an earlier revision, and on an install that has them rebuilds the table's rows
+  and re-creates the trigger enabled (the repair after writes made while the trigger did not
+  fire). `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`;
   anything else raises `ArgumentError` with a fixed message before any DDL is queued.
   """
-  import Ecto.Migration, only: [execute: 1]
+  import Ecto.Migration, only: [execute: 1, repo: 0]
   alias Elzoo.TenantIsolation.Migration, as: Floor
 
   @message "invalid memory record repo or prefix"
@@ -99,18 +101,43 @@ defmodule Elzoo.MemoryRecord.Migration do
   @doc """
   Add the current-record table, its trigger and the expiry index to an install of an earlier
   revision, in one transaction of a consumer migration run by the table owner. Writes of every
-  revision stay correct afterwards, because the trigger keeps the table. Same prefix rule and
-  fixed message as `install/1`; nothing here is reversible.
+  revision stay correct afterwards, because the trigger keeps the table. On an install that
+  already has the table it is the repair: it re-creates the function and the trigger, enabled,
+  and refills the table from the records and tombstones, so writes made while the trigger did
+  not fire (disabled, `session_replication_role = replica`, a logical replication apply, a
+  restore) are counted again. It reads the catalog when called: keep it in a migration of its
+  own, after the one that installed the tables. Same prefix rule and fixed message as
+  `install/1`; nothing here is reversible.
   """
   def upgrade_current(prefix) do
     p = prefix!(prefix)
 
-    # NO FORCE lets the owner read every tenant for the fill, and its lock holds every write
-    # until the commit; FORCE comes back in the same transaction.
-    for t <- ["elzoo_memory_records", "elzoo_memory_tombstones"],
-        do: execute("ALTER TABLE #{p}.#{t} NO FORCE ROW LEVEL SECURITY")
+    installed? =
+      match?(
+        %{rows: [[true]]},
+        repo().query!(
+          "SELECT to_regclass(format('%I.%I', $1::text, 'elzoo_memory_current')) IS NOT NULL",
+          [prefix],
+          log: false
+        )
+      )
 
-    current(p)
+    # NO FORCE lets the owner read and write every tenant for the fill, and its lock holds every
+    # write until the commit; FORCE comes back in the same transaction.
+    forced =
+      ["elzoo_memory_records", "elzoo_memory_tombstones"] ++
+        if installed?, do: ["elzoo_memory_current"], else: []
+
+    for t <- forced, do: execute("ALTER TABLE #{p}.#{t} NO FORCE ROW LEVEL SECURITY")
+
+    if installed? do
+      sync_function(p, "CREATE OR REPLACE FUNCTION")
+      execute("DROP TRIGGER IF EXISTS elzoo_memory_current_sync ON #{p}.elzoo_memory_records")
+      sync_trigger(p)
+      execute("DELETE FROM #{p}.elzoo_memory_current")
+    else
+      current(p)
+    end
 
     execute("""
     INSERT INTO #{p}.elzoo_memory_current
@@ -123,19 +150,33 @@ defmodule Elzoo.MemoryRecord.Migration do
                       WHERE s.tenant = r.tenant AND s.supersedes = r.memory_id)
     """)
 
-    for t <- ["elzoo_memory_records", "elzoo_memory_tombstones"],
-        do: execute("ALTER TABLE #{p}.#{t} FORCE ROW LEVEL SECURITY")
+    for t <- forced, do: execute("ALTER TABLE #{p}.#{t} FORCE ROW LEVEL SECURITY")
 
-    Floor.protect({prefix, "elzoo_memory_current"},
-      prefix: prefix,
-      tenant_column: "tenant",
-      space_column: nil
-    )
+    unless installed? do
+      Floor.protect({prefix, "elzoo_memory_current"},
+        prefix: prefix,
+        tenant_column: "tenant",
+        space_column: nil
+      )
+    end
 
-    expiry_index(p)
-    execute("DROP INDEX #{p}.elzoo_memory_records_recall")
+    expiry_index(p, "IF NOT EXISTS ")
+    execute("DROP INDEX IF EXISTS #{p}.elzoo_memory_records_recall")
     :ok
   end
+
+  @doc false
+  # The statement that tells whether the trigger that keeps elzoo_memory_current is present and
+  # fires for ordinary writes (enabled 'O' or 'A'); recall/3 answers :unavailable otherwise.
+  # $1 is the schema name.
+  def trigger_check_sql,
+    do: """
+    SELECT EXISTS (
+      SELECT 1 FROM pg_trigger g
+      JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relname = 'elzoo_memory_records'
+        AND g.tgname = 'elzoo_memory_current_sync' AND g.tgenabled IN ('O', 'A'))
+    """
 
   # The current records: one row per record that no record and no tombstone supersedes,
   # inserted and deleted only, kept by a row trigger on elzoo_memory_records (SECURITY INVOKER,
@@ -161,8 +202,13 @@ defmodule Elzoo.MemoryRecord.Migration do
       ON #{p}.elzoo_memory_current (tenant, scope_kind, scope_id, kind, written_at_ms DESC, memory_id)
     """)
 
+    sync_function(p, "CREATE FUNCTION")
+    sync_trigger(p)
+  end
+
+  defp sync_function(p, create) do
     execute("""
-    CREATE FUNCTION #{p}.elzoo_memory_current_sync() RETURNS trigger
+    #{create} #{p}.elzoo_memory_current_sync() RETURNS trigger
     LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
     BEGIN
       IF TG_OP = 'INSERT' THEN
@@ -180,7 +226,9 @@ defmodule Elzoo.MemoryRecord.Migration do
       RETURN OLD;
     END $$
     """)
+  end
 
+  defp sync_trigger(p) do
     execute("""
     CREATE TRIGGER elzoo_memory_current_sync AFTER INSERT OR DELETE
     ON #{p}.elzoo_memory_records FOR EACH ROW EXECUTE FUNCTION #{p}.elzoo_memory_current_sync()
@@ -188,9 +236,9 @@ defmodule Elzoo.MemoryRecord.Migration do
   end
 
   # purge_expired/3 walks a tenant's expired records in (expires_at_ms, memory_id) order.
-  defp expiry_index(p) do
+  defp expiry_index(p, if_not_exists \\ "") do
     execute("""
-    CREATE INDEX elzoo_memory_records_expiry
+    CREATE INDEX #{if_not_exists}elzoo_memory_records_expiry
       ON #{p}.elzoo_memory_records (tenant, expires_at_ms, memory_id) WHERE expires_at_ms IS NOT NULL
     """)
   end

@@ -18,6 +18,104 @@ defmodule Elzoo.MemoryRecord.TestMigration do
   def up, do: Elzoo.MemoryRecord.Migration.install(:persistent_term.get({__MODULE__, :prefix}))
 end
 
+# The base revision's install/1 (before ELZ-486), kept verbatim as a test fixture: the
+# upgrade case builds its schema with this DDL, not by dropping objects from a current install.
+defmodule Elzoo.MemoryRecord.BaseInstall do
+  @moduledoc false
+  import Ecto.Migration, only: [execute: 1]
+  alias Elzoo.TenantIsolation.Migration, as: Floor
+
+  def install(prefix) do
+    p = Elzoo.MemoryRecord.Migration.prefix!(prefix)
+    Floor.install(prefix)
+
+    # Texts compare by bytes (COLLATE "C"). scope_id is '' for {:tenant}; every other scope
+    # ID has 1..128 bytes. content is bytea: valid UTF-8 may hold U+0000, which text refuses.
+    execute("""
+    CREATE TABLE #{p}.elzoo_memory_records (
+      tenant text COLLATE "C" NOT NULL,
+      memory_id text COLLATE "C" NOT NULL,
+      scope_kind text COLLATE "C" NOT NULL,
+      scope_id text COLLATE "C" NOT NULL,
+      kind text NOT NULL,
+      schema_id text NOT NULL,
+      schema_version integer NOT NULL,
+      sources text[] NOT NULL,
+      trust text NOT NULL,
+      max_bytes integer NOT NULL,
+      content bytea NOT NULL,
+      provenance_kinds text[] NOT NULL,
+      provenance_ids text[] NOT NULL,
+      written_by text COLLATE "C" NOT NULL,
+      writer_kind text NOT NULL,
+      written_at_ms bigint NOT NULL,
+      expires_at_ms bigint,
+      supersedes text COLLATE "C",
+      approval_ref text COLLATE "C",
+      digest bytea NOT NULL,
+      PRIMARY KEY (tenant, memory_id)
+    )
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_records_recall
+      ON #{p}.elzoo_memory_records (tenant, scope_kind, scope_id, written_at_ms DESC, memory_id)
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_records_scope_id
+      ON #{p}.elzoo_memory_records (tenant, scope_kind, scope_id, memory_id)
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_records_supersedes
+      ON #{p}.elzoo_memory_records (tenant, supersedes) WHERE supersedes IS NOT NULL
+    """)
+
+    # A tombstone keeps no content and no provenance.
+    execute("""
+    CREATE TABLE #{p}.elzoo_memory_tombstones (
+      tenant text COLLATE "C" NOT NULL,
+      memory_id text COLLATE "C" NOT NULL,
+      scope_kind text COLLATE "C" NOT NULL,
+      scope_id text COLLATE "C" NOT NULL,
+      supersedes text COLLATE "C",
+      forgotten_at_ms bigint NOT NULL,
+      actor_ref text COLLATE "C" NOT NULL,
+      reason text NOT NULL,
+      PRIMARY KEY (tenant, memory_id)
+    )
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_tombstones_scope_id
+      ON #{p}.elzoo_memory_tombstones (tenant, scope_kind, scope_id, memory_id)
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_memory_tombstones_supersedes
+      ON #{p}.elzoo_memory_tombstones (tenant, supersedes) WHERE supersedes IS NOT NULL
+    """)
+
+    for table <- ["elzoo_memory_records", "elzoo_memory_tombstones"],
+        do:
+          Floor.protect({prefix, table}, prefix: prefix, tenant_column: "tenant", space_column: nil)
+
+    :ok
+  end
+end
+
+defmodule Elzoo.MemoryRecord.TestBaseMigration do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up,
+    do:
+      Elzoo.MemoryRecord.BaseInstall.install(
+        :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+      )
+end
+
 defmodule Elzoo.MemoryRecord.TestUpgrade do
   @moduledoc false
   use Ecto.Migration

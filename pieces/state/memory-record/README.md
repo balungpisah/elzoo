@@ -62,8 +62,21 @@ every write until the commit and lets the owner read every tenant), creates the 
 fills it with the records that no record and no tombstone supersedes, restores `FORCE ROW LEVEL
 SECURITY`, protects the new table, creates its index, the trigger and the expiry index, and
 drops the old recall index `elzoo_memory_records_recall`. A revision taken without the step
-gets `{:error, :unavailable}` from `recall/3` and `purge_expired/3`; copies of an earlier
-revision that still write after the step stay correct, because the trigger keeps the table.
+gets `{:error, :unavailable}` from `recall/3`; `purge_expired/3` reads and writes only records
+and tombstones, so it works before the step. Copies of an earlier revision that still write
+after the step stay correct, because the trigger keeps the table. Keep the step in a migration
+of its own after the one that installed the tables: it reads the catalog when called.
+
+**Repairing the current-record table.** `recall/3` first checks that the trigger
+`elzoo_memory_current_sync` exists on `elzoo_memory_records` and is enabled for ordinary
+writes, and answers `{:error, :unavailable}` otherwise, so a dropped or disabled trigger never
+gives stale answers. Writes made while the trigger is enabled but does not fire for the writing
+session (`session_replication_role = replica`, a logical replication apply, a restore that
+skips triggers) cannot be seen by that check. After such writes, or after the trigger was
+disabled, run `upgrade_current(prefix)` again as the table owner, the same way as the upgrade:
+on an install that has the table it re-creates the function and the trigger, enabled, and
+refills the table from the records and tombstones in one transaction. Re-enabling the trigger
+alone does not count the writes it missed.
 
 Every text column that the Piece compares or orders is `COLLATE "C"`, so IDs compare and sort
 by bytes. `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`; anything else raises `ArgumentError`
@@ -304,6 +317,12 @@ duplicates they decide and the approvals that name them stay equal.
 - The `state/tenant-isolation` limits apply: the table owner can turn forcing off or drop the
   policies, and a superuser or `BYPASSRLS` role ignores them.
 - READ COMMITTED is a consumer Need that the Piece checks but cannot set.
+- Writes reach `elzoo_memory_current` only through its trigger. A Need of the host: no write
+  reaches `elzoo_memory_records` while the trigger does not fire for the writing session
+  (`session_replication_role = replica`, a logical replication apply, a restore that skips
+  triggers), or `upgrade_current/1` is run after such writes (see "Repairing the
+  current-record table"). Recall refuses a missing or disabled trigger; it cannot see those
+  writes.
 - The writer kind, `written_by`, the approval reference and the request's principal are
   host-vouched; the Piece checks only that an approval names the exact digest. Recall returns
   the scopes the host names and does not decide who may read them.
@@ -348,7 +367,9 @@ The Cure laws are listed in [piece.json](piece.json). Finite scenarios, not proo
   revision, run `Migration.upgrade_current(prefix)` once as the table owner from a consumer
   migration and add `GRANT SELECT, INSERT, DELETE ON prefix.elzoo_memory_current TO app_role`;
   a revision taken without it gets `{:error, :unavailable}` from `recall/3`. Call
-  `TenantIsolation.verify/3` for the new table at startup too.
+  `TenantIsolation.verify/3` for the new table at startup too. `recall/3` also answers
+  `{:error, :unavailable}` while the trigger is missing or disabled; `upgrade_current/1` run
+  again repairs the table.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
