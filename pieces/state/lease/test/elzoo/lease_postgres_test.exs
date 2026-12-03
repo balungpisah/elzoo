@@ -1903,6 +1903,58 @@ defmodule Elzoo.LeasePostgresTest do
       owner.("DROP FUNCTION IF EXISTS #{sp}.set_config(text, text, boolean)")
     end
 
+    # A comparison operator of that schema that the reader's own filters could bind: an `=` on
+    # name that holds for every pair would widen an unqualified read to every schema. The read's
+    # operators are pg_catalog's, so nothing changes.
+    owner.(
+      "CREATE FUNCTION #{sp}.always(name, name) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'"
+    )
+
+    owner.("CREATE OPERATOR #{sp}.= (LEFTARG = name, RIGHTARG = name, FUNCTION = #{sp}.always)")
+    refused.()
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+    owner.("DROP OPERATOR #{sp}.= (name, name)")
+    owner.("DROP FUNCTION #{sp}.always(name, name)")
+
+    # A v1 CHECK bound to a comparison operator of that schema: elzoo_head_bounds re-added under
+    # a path that finds that schema's `>=` (bigint, integer) first. Under the pinned path it renders
+    # with the operator qualified and is refused; the real lookup prefix through the same session
+    # is accepted.
+    op_prefix = TestHelper.schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, op_prefix) end)
+    op = Postgres.identifier(op_prefix)
+
+    owner.(
+      "CREATE FUNCTION #{sp}.ge(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT $1 OPERATOR(pg_catalog.>=) $2'"
+    )
+
+    owner.("CREATE OPERATOR #{sp}.>= (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = #{sp}.ge)")
+    owner.("ALTER TABLE #{op}.elzoo_log_heads DROP CONSTRAINT elzoo_head_bounds")
+
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        owner.("SET LOCAL search_path TO #{sp}, pg_catalog")
+
+        owner.(
+          "ALTER TABLE #{op}.elzoo_log_heads ADD CONSTRAINT elzoo_head_bounds CHECK (revision >= 0 AND low_water >= 0 AND low_water <= revision)"
+        )
+      end)
+
+    assert {:error,
+            {:schema,
+             %{
+               heads: %{
+                 constraints: %{
+                   missing: [{"elzoo_head_bounds", "c", _}],
+                   unexpected: [{"elzoo_head_bounds", "c", bound}]
+                 }
+               }
+             }}} = TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, op_prefix))
+
+    assert bound =~ "OPERATOR(#{shadow}.>=)"
+    assert show.() == path_before
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+
     # A temporary relation named pg_constraint in the lease's own session (pg_temp is searched
     # first for relations): the read does not see it, so the real lookup prefix is still accepted
     # and the shadow-bound CHECK still refused.

@@ -132,7 +132,12 @@ stamp (clock regression) refuses every operation except `seize`.
   function, type and operator they use with `pg_catalog` (or name
   `information_schema.columns` with its schema), so a temporary relation of
   the lease's session or an object of a schema ahead of `pg_catalog` cannot
-  stand in for them. The lease's other statements resolve their names under
+  stand in for the names they resolve. This covers the reads' own name
+  resolution and the function and operator bindings of the pinned CHECKs;
+  it does not make every rendered value independent of the session: a
+  temporary type in the lease's session stays visible ahead of `pg_catalog`
+  (for example a temporary type named `text` makes a column render as
+  `pg_catalog.text`, which fails closed). The lease's other statements resolve their names under
   the session's `search_path`, as before: hostile objects ahead of
   `pg_catalog` on the lease's session path, or temporary objects in its
   session, are the owner's to keep away, as triggers are. Its rows are
@@ -201,14 +206,19 @@ review history, the ownership decision and the scenario plan.
   - a pinned v1 column altered by hand into a generated, identity or domain
     column (no migration of `integration/sql` makes one). To move: restore
     the columns of migration version 1;
-  - a CHECK (`elzoo_record_bounds`, or the lookup check) that binds a function
-    or operator outside `pg_catalog`, which the lease's session path found
-    bare. The unqualified migrations of `integration/sql` make one when they
-    run under a path with an application schema ahead of `pg_catalog` that
-    holds a same-signature `octet_length` (or a `>=`, `<=`, `>` or `=`
-    operator). To move: drop and re-add that CHECK under a path where
-    `pg_catalog` comes first (or remove the overload and re-add it), so that
-    it binds the built-in function; the DDL of the migrations is unchanged.
+  - a v1 CHECK, `elzoo_head_bounds` or `elzoo_record_bounds`, that binds a
+    function or operator outside `pg_catalog` which the lease's session path
+    found bare. The unqualified v1 migration of `integration/sql` makes one
+    when it runs under a path with an application schema ahead of
+    `pg_catalog` that holds a same-signature `octet_length` or comparison
+    operator (`>=`, `<=`, `>` or `=`). To move: drop and re-add that CHECK
+    under a path where `pg_catalog` comes first (or remove the overload and
+    re-add it), so that it binds the built-in function or operator; the DDL
+    of the migrations is unchanged. A v1 migration created with the built-in
+    bindings is unaffected.
+
+  A lookup CHECK bound the same way is refused as a look-alike; no lookup
+  prefix was accepted before this change.
 - ELZ-519 (2026-12-02): `write/4`, `complete/4`,
   `Elzoo.Lease.Memory.store_write/6` and `Elzoo.Lease.Postgres.store_write/7`
   refuse records of a lease kind (`lease_claimed`, `lease_renewed`,

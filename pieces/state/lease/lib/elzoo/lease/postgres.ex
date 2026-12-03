@@ -120,7 +120,9 @@ defmodule Elzoo.Lease.Postgres do
     # Every relation, function, type and operator below is qualified with pg_catalog (or is
     # information_schema's view, named with its schema): the statements are parsed under the
     # caller's search_path, so an unqualified name could resolve to a temporary relation of the
-    # session or to an object of a schema ahead of pg_catalog before any pin runs.
+    # session or to an object of a schema ahead of pg_catalog before any pin runs. This covers
+    # the reads' own name resolution, not every rendered value: a temporary type of the session
+    # stays visible ahead of pg_catalog when a type is rendered (which can only fail closed).
     columns =
       query(
         backend,
