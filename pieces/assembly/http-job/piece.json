@@ -111,7 +111,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms, supervisor: sup) runs fun as a child of the Task.Supervisor sup, never linked to the caller, and returns {:ok, value}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started} only after that child has ended and Task.Supervisor.terminate_child/2 has returned, so its slot is free, with no reply, DOWN or EXIT message and no monitor left in the caller; the caller's death kills it. Every Elzoo.HttpJob.Call.run/3 is one such call."
+      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms, supervisor: sup) runs fun as a child of the Task.Supervisor sup, never linked to the caller, and returns {:ok, value}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started} only after that child has ended, and after Task.Supervisor.terminate_child/2 has returned when the supervisor answers within the guard's cleanup bound, so its slot is then free, with no reply, DOWN or EXIT message and no monitor left in the caller; the caller's death ends it. At timeout_ms the supervisor is asked to end the child first and the child is killed if it has not ended 500 ms later, so it may run up to that window past timeout_ms, and an answer it produces inside the window is returned. Every Elzoo.HttpJob.Call.run/3 is one such call."
     },
     {
       "kind": "upstream",

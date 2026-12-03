@@ -29,7 +29,8 @@ Every bounded call of the Piece (the transport and the completion check on the
 transport pool, the owner calls and the observer on the caller pool) runs through
 `runtime/bounded-call` under that supervisor: it leaves no reply, `:DOWN` or
 `:EXIT` message in the caller, a killed call is `:call_failed`, the caller's
-death still stops the call, and the child's slot is free when the call returns.
+death still stops the call, and the child's slot is free when the call returns
+(once the supervisor answers within `runtime/bounded-call`'s cleanup bound).
 Configuration is trusted in-process data, not a wire API or authority token.
 
 `admission(config, declaration)` consumes `core/effect`. It requires untrusted

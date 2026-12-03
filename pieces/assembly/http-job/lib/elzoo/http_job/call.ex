@@ -2,10 +2,11 @@
 defmodule Elzoo.HttpJob.Call do
   @moduledoc false
   # A separate bounded Task.Supervisor per owner/runner. The call runs through
-  # runtime/bounded-call under the given supervisor: it leaves no reply, :DOWN or
-  # :EXIT message in the caller, a killed call is :call_failed, the caller's
-  # death stops the call, and the child's slot is free when run/3 returns
-  # (ELZ-274). A timeout cannot undo an already queued owner operation.
+  # runtime/bounded-call under the given supervisor: it leaves no reply, :DOWN
+  # or :EXIT message in the caller, a killed call is :call_failed, the caller's
+  # death stops the call, and the child's slot is free when run/3 returns (once
+  # the supervisor answers within bounded-call's cleanup bound) (ELZ-274). A
+  # timeout cannot undo an already queued owner operation.
   def run(supervisor, timeout, fun) do
     wrapped = fn ->
       try do
