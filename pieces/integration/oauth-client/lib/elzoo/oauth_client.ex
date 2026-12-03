@@ -732,20 +732,21 @@ defmodule Elzoo.OauthClient do
   defp send_bounded(b, request, latest) do
     admitted = if latest, do: :atomics.new(1, [])
 
-    task =
-      Task.async(fn ->
-        try do
-          # Task scheduling spends the same budget. A local refusal is not a provider outcome.
-          with :ok <- headroom(latest) do
-            if admitted, do: :atomics.put(admitted, 1, 1)
-            {:sent, Req.request(request)}
-          end
-        catch
-          _kind, _reason -> {:sent, :failed}
+    exchange = fn ->
+      try do
+        # Starting the call spends the same budget. A local refusal is not a provider outcome.
+        with :ok <- headroom(latest) do
+          if admitted, do: :atomics.put(admitted, 1, 1)
+          {:sent, Req.request(request)}
         end
-      end)
+      catch
+        _kind, _reason -> {:sent, :failed}
+      end
+    end
 
-    case Task.yield(task, b.exchange_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    # runtime/bounded-call: no link and no message left in the caller; a crash,
+    # a kill or the bound is a stopped exchange.
+    case Elzoo.BoundedCall.run(exchange, b.exchange_timeout_ms) do
       {:ok, {:error, :unavailable} = refused} ->
         refused
 

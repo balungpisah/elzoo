@@ -158,14 +158,16 @@ POST of `application/x-www-form-urlencoded` to the provider's endpoint:
    `client_secret` in the body, `none` as `client_id` in the body. A failure is
    `:secret_unavailable`, before any byte.
 4. The transport Need with the resolved `%{host, port, addresses}`; a failure is `:egress`.
-5. Exactly one Req request, with retries, redirects and compression off, in a task that the
-   Piece kills (`Task.shutdown/2`, `:brutal_kill`) when it has not answered within
-   `exchange_timeout_ms`. The Piece never repeats an exchange inside one call.
+5. Exactly one Req request, with retries, redirects and compression off, run through
+   `runtime/bounded-call` under `exchange_timeout_ms`. It leaves no reply, `:DOWN` or `:EXIT`
+   message in the caller, a request process that crashes or is killed is a stopped exchange
+   (as one stopped at the bound), and the caller's death stops it. The Piece never repeats an
+   exchange inside one call.
 
 Its result is one of:
 
 - **refused**: a 4xx; for a refresh, an `error` of `invalid_grant` is its own case;
-- **unknown**: a 5xx, a 3xx (not followed), a transport error, or the task stopped at the bound;
+- **unknown**: a 5xx, a 3xx (not followed), a transport error, or the exchange stopped at the bound;
 - **malformed**: a 2xx whose body is not a JSON object of at most 65,536 bytes with a non-empty
   `access_token` of at most 4,096 bytes, `token_type` `bearer` (ASCII case-insensitive), an
   integer `expires_in` of 1..31,536,000 when present, an optional `refresh_token` of 1..4,096
