@@ -165,14 +165,16 @@ def normal_text(text):
 
 
 def parse_record(comment):
-    """A review record of one comment, or None when the comment is not one (pre-review pass 3, rule A1: a comment by
-    an owner, member or collaborator whose first line begins `Reviewer:`). Raises QueueError, naming the comment, when
-    it begins so and does not parse completely: the five lines once each, a non-empty Reviewer, a Reviewed line in a
-    full or pass form with full SHAs, one of the two verdicts exactly."""
+    """A review record of one comment, or None when the comment is not one: a comment by an owner, member or
+    collaborator with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:` anywhere is a record. Raises QueueError,
+    naming the comment, when it does not parse completely: the five lines once each, a non-empty Reviewer, a Reviewed
+    line in a full or pass form with full SHAs, one of the two verdicts exactly."""
     if not isinstance(comment, dict) or comment.get("author_association") not in REVIEW_ASSOCIATIONS:
         return None
     lines = normal_text(comment.get("body")).split("\n")
-    if not lines or not lines[0].lstrip().startswith("Reviewer:"):
+    # Pre-review pass 4, coordinator's decision: any line beginning `Reviewer:`, `Reviewed:` or `Verdict:` makes the
+    # comment a record, which must then parse completely.
+    if not any(re.match(r"[ \t]*(Reviewer|Reviewed|Verdict):", line) for line in lines):
         return None
     where = comment.get("html_url") or f"comment {comment.get('id')}"
     fields = {}
@@ -198,11 +200,12 @@ def judge_reviews(comments, head, changed, made_from):
     comments in posting order. `changed(start, end)` says whether the task file differs between two commits (start None:
     the merge base of `end` with main); `made_from(sha)` is the head that the queue's own update made `sha` from, or None.
 
-    1. A record is a comment by an owner, member or collaborator whose first line begins `Reviewer:`; one that does
-       not parse completely refuses (`parse_record`).
+    1. A record is a comment by an owner, member or collaborator with a line beginning `Reviewer:`, `Reviewed:` or
+       `Verdict:`; one that does not parse completely refuses (`parse_record`).
     2. A reviewer identity is the author login together with the Reviewer line.
     3. Each identity's records form a chain in time order: a full record, then passes `<n> pass A..B` where A is the
-       end of that identity's previous record. A later full record starts a new chain, and the identity's earlier
+       end of that identity's previous record (after the queue's own merge, still the previous record's end, not the
+       merge). A later full record starts a new chain, and the identity's earlier
        records no longer count. A pass that does not continue the chain breaks it until the next full record.
        Records with the verdict `blockers open` are part of the chain.
     4. An identity covers the head when its chain is unbroken, its newest record says `no blocker open`, and that
@@ -212,7 +215,8 @@ def judge_reviews(comments, head, changed, made_from):
        blocks.
     6. A record whose range changes the task file (a full record: from the merge base to its SHA) covers the
        amendment only with the mark `(code and amended task text)`. A covering identity needs the mark on every such
-       record of its chain, and an unmarked pass over a range that changes the task file refuses the merge."""
+       record of its chain, and an unmarked pass over a range that changes the task file, in any identity's current
+       chain, broken or not, refuses the merge."""
     chains, broken = {}, set()
     for comment in comments:
         record = parse_record(comment)
@@ -232,8 +236,7 @@ def judge_reviews(comments, head, changed, made_from):
         return False, ("the newest record of " + ", ".join(f"{login} ({line})" for login, line in blocking) +
                        " reads blockers open")
     for identity, chain in chains.items():
-        if identity in broken:
-            continue
+        # Point 6 holds for every identity's current chain, broken or not (pre-review pass 4).
         for record in chain:
             if record["start"] is not None and not record["mark"] and changed(record["start"], record["end"]):
                 return False, f"an unmarked pass changes the task file: {record['where']}"
@@ -1287,7 +1290,8 @@ class Queue:
                     raise
                 # Pre-review B4: once the merge call of an amendment was issued, GitHub may have merged it; the issue
                 # body is then stale, so the run stops before the next pull request.
-                self.emit(f"ELZOO ISSUE BODY NOT UPDATED #{amendment.issue}: the merge of PR #{number} is not "
+                self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
+                          f"#{amendment.issue}: the merge of PR #{number} is not "
                           f"confirmed ({error}); if it merged, repair: gh issue edit {amendment.issue} -R {REPO} "
                           f"--body-file <(git show <merge SHA>:{amendment.path}); then run python3 "
                           "scripts/check-roadmap.py --live on main", flush=True)
@@ -1297,7 +1301,8 @@ class Queue:
             except (QueueError, KeyError, TypeError, ValueError, AttributeError, OSError) as error:
                 if amendment.kind != "amendment":
                     raise
-                self.emit(f"ELZOO ISSUE BODY NOT UPDATED #{amendment.issue}: the evidence of the merge {merge_sha} "
+                self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
+                          f"#{amendment.issue}: the evidence of the merge {merge_sha} "
                           f"could not be printed ({error}); repair: gh issue edit {amendment.issue} -R {REPO} "
                           f"--body-file <(git show {merge_sha}:{amendment.path})", flush=True)
                 raise StopRun(f"PR #{number}: merged as {merge_sha}; the run stops") from error

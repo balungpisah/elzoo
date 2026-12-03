@@ -3228,8 +3228,20 @@ class TaskAmendment(unittest.TestCase):
              [c(H1 + M)], [(None, H1)], {H2: H1}, True, "R1"),
             ("no record at all", [], [], None, False, "no reviewer's unbroken chain"),
             ("comments that are not records are ignored",
-             [c(H2 + M), {"user": {"login": "one"}, "author_association": "MEMBER", "body": "Verdict: blockers open"},
+             [c(H2 + M), {"user": {"login": "one"}, "author_association": "MEMBER", "body": "A remark on the change."},
               c("nonsense", "blockers open", association="NONE", number=3)], [(None, H2)], None, True, "R1"),
+            ("pass 4, note 1: a record that starts with a heading and parses completely counts",
+             [c(None, lines="\n".join(["## Review", "", "Reviewer: R1; model", f"Reviewed: {H2}{M}", "Findings: none",
+                                        "Tests: exit 0", "Verdict: no blocker open"]))], [(None, H2)], None, True, "R1"),
+            ("pass 4, blocker: an unmarked pass that changes the text, in a broken chain of another identity",
+             [c(H2 + M), c(f"second pass {H0}..{H2}", reviewer="R2; other", login="two", number=2)],
+             [(None, H2), (H0, H2)], None, False, "an unmarked pass changes the task file"),
+            ("pass 4, note 2: after the queue's merge Q of H1, a pass from H1 continues the chain",
+             [c(H1 + M, "blockers open"), c(f"second pass {H1}..{H2}", number=2)], [(None, H1)], {H2: self.H3},
+             True, "R1"),
+            ("pass 4, note 2: a pass that starts at the queue's merge instead breaks the chain",
+             [c(H1 + M, "blockers open"), c(f"second pass {self.H3}..{H2}", number=2)], [(None, H1)], {self.H3: H1},
+             False, "newest record .* reads blockers open|no reviewer's unbroken chain"),
         ]
         for label, comments, changes, made, accepted, reason in cases:
             with self.subTest(label=label):
@@ -3251,6 +3263,10 @@ class TaskAmendment(unittest.TestCase):
             "an empty Reviewer line": ["Reviewer:"] + five[1:],
             "two Reviewed lines": five[:2] + [five[1]] + five[2:],
             "two verdicts": five + ["Verdict: blockers open"],
+            "pass 4, note 1: a blocker that does not begin with its Reviewer line":
+                ["## Review", ""] + five[:4] + ["Verdict: blockers open (see above)"],
+            "pass 4, note 1: a Verdict line alone": ["A remark.", "Verdict: blockers open"],
+            "pass 4, note 1: a Reviewed line alone": [f"Reviewed: {H2}{M}"],
         }
         for label, lines in bodies.items():
             with self.subTest(label=label):
@@ -3701,6 +3717,15 @@ class TaskAmendment(unittest.TestCase):
             self.q.process(79)
         self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT VERIFIED #902") for m in self.fake.messages))
         self.assertEqual([], self.patch_calls())
+        # Pass 4, note 5: an unconfirmed merge on the one-PR path says NOT VERIFIED as well.
+        self.setUp()
+        text = self.one_pr_head()
+        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
+        self.fake.unconfirmed_merge = True
+        with self.assertRaises(queue.StopRun):
+            self.q.process(79)
+        self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT VERIFIED #902") for m in self.fake.messages))
+        self.assertFalse(any("NOT UPDATED" in m for m in self.fake.messages))
 
     # Pre-review pass 2: every failure after the merge call stops the run with the NOT UPDATED line.
 

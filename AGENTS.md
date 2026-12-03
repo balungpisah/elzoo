@@ -436,13 +436,15 @@ exact-head requirements, or hosted checks on a new head.
   `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
   ` (code and amended task text)` when the text changed in its range. The
   queue reads records by an owner, member or collaborator of the repository:
-  comments whose first line begins `Reviewer:`. Each must have the five lines
-  once each, full SHAs and the verdict `no blocker open` or `blockers open`
-  exactly, or it refuses the merge. A reviewer is the comment's author login
-  with its `Reviewer:` line. Its records form a chain in posting order: a full
-  record, then passes (`second pass`, `third pass`, ...) that start where its
-  previous record ends; a `blockers open` first pass is part of the chain, and
-  a later full record starts a new one. The merge needs one reviewer whose
+  every comment with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:`.
+  Each must have the five lines once each, full SHAs and the verdict
+  `no blocker open` or `blockers open` exactly, or it refuses the merge. A
+  reviewer is the comment's author login with its `Reviewer:` line. Its records
+  form a chain in posting order: a full record, then passes (`second pass`,
+  `third pass`, ...) that start where its previous record ends, also after a
+  merge of `main` (start at the previous record's SHA, not at the merge);
+  `blockers open` records are part of the chain, and a later full record
+  starts a new one. The merge needs one reviewer whose
   newest record reads `no blocker open` and ends at the exact head, with the
   mark on every record of its chain whose range changes the task file; no
   reviewer whose newest record reads `blockers open`; and no unmarked pass

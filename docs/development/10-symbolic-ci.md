@@ -540,18 +540,20 @@ the check reports an amendment, the queue also requires:
   break, one item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no
   item. Else "amended task text without an Amended: line".
 - **review records** that reach the head (`judge_reviews`, a pure function of the comments and the commits). A record
-  is a comment by an owner, member or collaborator whose first line begins `Reviewer:`; it must parse completely (the
+  is a comment by an owner, member or collaborator with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:`
+  anywhere; it must parse completely (the
   five lines of `AGENTS.md` section 6 once each, full SHAs, a `Reviewed:` line `<SHA>[ (code and amended task text)]`
   or `<second|third|...> pass <SHA>..<SHA>[ (code and amended task text)]`, and the verdict `no blocker open` or
   `blockers open` exactly), or the merge is refused and the comment named. A reviewer is the author login together with
   the `Reviewer:` line. Each reviewer's records form a chain in posting order: a full record, then passes that start
-  where its previous record ends; `blockers open` records are part of the chain; a later full record starts a new
-  chain; a gap or a reordering breaks it. A reviewer covers the head when its chain is unbroken and its newest record
+  where its previous record ends (after a merge of `main`, still at the previous record's SHA, not at the merge);
+  `blockers open` records are part of the chain; a later full record starts a new chain; a gap or a reordering breaks
+  it. A reviewer covers the head when its chain is unbroken and its newest record
   says `no blocker open` and ends at the head (or at the head that this run's own update made the head from). A record
   whose range changes the task file (a full record: from the merge base with `main` to its SHA) counts for the
   amendment only with the mark. The merge needs one covering reviewer whose chain is marked wherever the task file
   changed, no reviewer whose newest record says `blockers open`, and no unmarked pass over a range that changes the
-  task file. A reviewer whose newest record says `no blocker open` on an older head neither helps nor blocks. Else
+  task file in any reviewer's current chain, broken or not. A reviewer whose newest record says `no blocker open` on an older head neither helps nor blocks. Else
   "amended task text without a review of it", with the reason.
 - **the queue's own update.** `gh pr update-branch` returns no SHA. The queue records the head that it reads from the
   pull request right after the call, with the head it started from and the `main` SHA that it read just before the
@@ -596,6 +598,11 @@ the read-back are the one window left, and a queue that dies in it is found by t
   letters in place) changes nothing that a machine reads; the reviewer sees it as an added line of the change.
 - Review records count by `author_association`, so they stop outside authors only: the workers and the coordinator
   post under the same login. A record edited after it was posted counts as it reads now: the queue cannot tell an edit.
+  A blocker written as free prose, with no line beginning `Reviewer:`, `Reviewed:` or `Verdict:`, is not seen by the
+  queue; it is the coordinator's to act on.
+- A Dependencies look-alike whose label has fewer than eight ASCII letters in place (five or more look-alike letters)
+  reads like the Dependencies line and is not counted; it has no machine effect, and the reviewer sees it as an added
+  line of the change.
 - Any changed path other than the own task file, the plan file and the views counts as work for the text-only rule,
   `LEDGER.md` included.
 - The plan job runs the pull request's own copy of the check, the workflow step and the guard; only the queue's copy,
