@@ -160,8 +160,9 @@ ELZ-506.
    admission and `assert now_ms() < a` fails on the base and passes after the
    repair. Record both, then revert.
 4. `mix test pieces/assembly/run-host/test/elzoo/run_host_time_test.exs:<each changed test> --repeat-until-failure 30`
-   (one launch per test), run on the shared host as it is (record the load
-   average at each launch; no quiet host is needed). Negative controls, each a
+   (one launch per test) exits 0 for each changed test, run on the shared
+   host as it is (record the load average at each launch; no quiet host is
+   needed). Negative controls, each a
    temporary edit that is reverted:
    - `:revived`: a temporary `Process.sleep(2_500)` before the test's reading
      passes after the repair (the suspended host's renewal waits for the
