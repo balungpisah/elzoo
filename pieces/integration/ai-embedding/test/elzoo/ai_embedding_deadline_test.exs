@@ -1153,18 +1153,29 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) || :no_return
   end
 
-  test "D26 a start reply naming an unrelated live process: the send ends within the bound as adapter_error, call/2 never runs (#1340 case 1)",
+  test "D26 a start reply naming an unrelated live process: the start does not commit, the fallback makes the only call, the named process gets nothing (#1340 case 1)",
        _ctx do
     test = self()
     other = spawn(fn -> Process.sleep(:infinity) end)
     sup = stand_in(test, fn _guard -> {:ok, other} end)
     c = config(fn req -> answer(req) end, @short ++ [call_supervisor: sup])
-    assert {:ok, {:error, :adapter_error, :ai_embedding}} = bounded_send(req(c, "d26"), 2_000)
+
+    sender =
+      Task.async(fn ->
+        result = Adapter.send_effect(req(c, "d26"))
+        {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+      end)
+
+    assert {:ok, {result, messages, monitors}} = Task.yield(sender, 2_000)
+    assert is_map(result), inspect(result)
+    assert messages == {:messages, []}
+    assert monitors == {:monitors, []}
+    assert calls() == 1
     assert_receive {:real_guard, guard}, 5_000
+    # The real guard identified itself, got no go, and was told to stop.
+    assert_receive_down(guard, 1_000, :normal)
     assert Process.alive?(other)
-    # The real guard never got its go: it ends after its wait, without a call.
-    assert_receive_down(guard, 6_000, :normal)
-    assert calls() == 0
+    assert Process.info(other, :message_queue_len) == {:message_queue_len, 0}
     flush_all()
   end
 

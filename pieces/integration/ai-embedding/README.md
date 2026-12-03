@@ -88,19 +88,18 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          the end of that wait ends the guard without starting the call
          process. So a start whose outcome is unknown never runs `call/2`,
          and the fallback guard makes the only call.
-       - Acknowledgement: the guard answers the go with `{ref, :started}`
-         before it starts the call process; only the real guard can, because
-         `ref` reaches only the function given to `start_child`. The send
-         task waits for it within `total_timeout_ms` (the deadline is armed
-         before the go, so the wait counts against the bound). If it does not
-         come (the `{:ok, pid}` named another process, or the guard is too
-         slow), the call is a crash (`adapter_error`), not the fallback: a
-         real guard that acknowledges late has already received the go and
-         starts the call, so a fallback guard could run `call/2` a second
-         time. The send task then sends `{ref, :stop}` to the returned pid, a
-         plain message that an unrelated process ignores (never an exit
-         signal). Every `ref` is an alias of the send task, removed when the
-         call ends, so a late acknowledgement or result leaves no message.
+       - Identification: the guard's first act is `{ref, :ready, self()}`;
+         only the real guard can send it, because `ref` reaches only the
+         function given to `start_child`. The start commits, and the go is
+         sent, only when the pid of `{:ok, pid}` is the pid that so
+         identified itself, within `total_timeout_ms` (a bound of the start,
+         apart from the call's own bound). Otherwise no go was sent to
+         anyone, so no call ran for that attempt, and the fallback guard makes
+         the only call: an identified guard is told to stop (a message), and
+         a process that the reply named but that did not identify itself gets
+         no message and no signal. Every `ref` is an alias of the send task,
+         removed when the call ends, so a late message of an abandoned
+         attempt leaves nothing in its mailbox.
        - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
          parent's stop or by its parent's death returns, and gives its
          `:DOWN`, only after the call process has ended (for example
