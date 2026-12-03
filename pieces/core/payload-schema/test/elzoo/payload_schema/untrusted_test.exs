@@ -1584,11 +1584,10 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert Enum.all?(names, &atom?/1)
   end
 
-  # Every position where a schema can sit, in each dialect, for both cast
-  # keys: `{label, schema with the key at that position, JSV calls the
-  # recorder when it builds the original}`. Positions in literal data are
-  # refused too (README: reserved keys are refused anywhere), though JSV
-  # never builds them.
+  # The positions are in `CastPositions` (top of this file): every place a
+  # schema can sit, in each dialect, for both cast keys. Positions in literal
+  # data are refused too (README: reserved keys are refused anywhere); JSV
+  # builds such data when a `$ref` points into it, and then calls the recorder.
   alias Elzoo.PayloadSchema.UntrustedTest.CastPositions
 
   # One named test per cast key and position, so a failing case cannot hide
