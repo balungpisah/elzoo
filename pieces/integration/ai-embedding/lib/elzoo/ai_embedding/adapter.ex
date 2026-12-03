@@ -336,7 +336,7 @@ defmodule Elzoo.AiEmbedding.Adapter do
     guard = self()
 
     {call, call_monitor} =
-      spawn_opt(
+      Process.spawn(
         fn ->
           Process.put(:"$callers", callers)
 

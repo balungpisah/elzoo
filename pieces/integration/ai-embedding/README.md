@@ -122,7 +122,7 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
        trap-exit flag is never read or changed.
    - The guard traps exits, monitors the send task and starts the call process
      linked to the guard only and monitored by it from the start
-     (`spawn_opt/2` with `[:link, :monitor]`). The guard waits on the call
+     (`Process.spawn/2` with `[:link, :monitor]`). The guard waits on the call
      process's `:DOWN`, which `call/2` cannot remove, not on its `:EXIT`,
      which an unlink would remove. The call process has the send task in
      `$callers`.
