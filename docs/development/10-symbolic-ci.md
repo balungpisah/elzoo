@@ -280,7 +280,7 @@ than ten pages of 100) and a head branch with 100 or more pull requests (the lis
 after the merge. The two reads with the job token were not observed before ELZ-222 merged; if the first push run
 after it names a lookup status in its decision line, that is a defect with its own task.
 
-Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged, except that a text-only change (`AGENTS.md` section 7, ELZ-554) does not wait for them. A docs-only short check still requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence still requires the full main check.
+Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged, except that a text-only change (`AGENTS.md` section 7, ELZ-554) does not wait for them. For the push run after a merge, reusing a docs-only short check still requires local docs-only classification and a completed green push run on the first parent (a text-only change merges without that green run, and its push run then runs the full check); selected Piece evidence still requires the full main check.
 
 Why it is the same evidence: an identical tree is identical content, and the full check of that content passed on
 a hosted runner at the exact head, with its run and job IDs in the push log. What it does not prove: the push run
@@ -464,11 +464,13 @@ attempt number that is not a plain integer, it counts as red, so an older green 
 attempt in progress does not freeze. A classification names a run ID, not an attempt, so it also covers a later failure of a re-run of that run. No revert and no force push are involved. An API failure, an unreadable listing or a missing completed push
 run fails closed.
 
-**A text-only change is not held (ELZ-554).** When `main` is frozen (or its state cannot be read), the queue fetches
-the head, classifies it with its own classifier (`text_only_output`: files under `tasks/` and the three plan files,
-modes `100644` or `000000`; `AGENTS.md` section 7) and continues only for a text-only change, with the line `...; PR
-#<n> head=<sha> is a text-only change, which the freeze does not hold`; for every other pull request the freeze error
-stands. Its merge on a red `main` gets a full push run (see "Push run" below), which tests the same code: a red result
+**A text-only change is not held (ELZ-554).** Before each of the two freeze reads, the queue classifies the exact head
+SHA that it has just fetched and validated, against the `main` SHA read in the same fetch, with its own classifier
+(`text_only_output`: files under `tasks/` and the three plan files, in canonical status and mode pairs `100644` and
+`000000`, with a strict parser that refuses any output it does not fully read; `AGENTS.md` section 7). A text-only
+change skips the read and logs `PR #<n> head=<sha> is a text-only change: the freeze rule does not hold it, and the
+push runs of main are not read`; every other pull request reads the freeze as before. The classification uses no
+network call beyond the fetch, and never the branch ref, which a concurrent fetch could move. Its merge on a red `main` gets a full push run (see "Push run" below), which tests the same code: a red result
 is a new run ID that freezes the other merges until it is classified. When the red run before it was already
 classified, the coordinator classifies the new run at once with the same class, so that the repair path is not held.
 
@@ -634,13 +636,14 @@ and `Docs-only check` green in the plan job, the log line `ELZOO DOCS-ONLY CHECK
 echoed command) and the plan line `ELZOO PLAN: run=false ... docs_only=true` in the plan log, no
 `ELZOO CHECK PASSED` and no `ELZOO AFFECTED CHECK PASSED` line, and the aggregating job green. It still needs the plan job
 and the aggregating job on GitHub-hosted runners with green identity steps, and all other rules. Then the **queue's own classification** decides:
-`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...refs/remotes/origin/<branch>`
+`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...<head SHA>` (the exact head
+SHA that the fetch validated, never the branch ref, ELZ-554)
 with the main SHA of the canonical repository, through the queue's own copy of `scripts/ci-change-class.py`, the file next
 to `scripts/merge-queue.py`; the queue never reads a file of the pull request head for this. **It also needs a verified
 main, except for a text-only change.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
 documentation merge (the freeze rule ignores a first attempt in progress and lets the newest run decide, so the green
 skipped push run of a documentation merge would otherwise replace a red run of the main before it). The queue therefore
-accepts the short check only when the push run with the highest ID on the current `main` commit (`event=push`,
+accepts the short check of a documentation change that is not text-only only when the push run with the highest ID on the current `main` commit (`event=push`,
 `head_sha=<main SHA>`, branch `main`, this workflow) has completed with success; a logged skip is a success of the job. A
 run in progress, or not listed yet, is awaited for up to 600 seconds (`MAIN_RUN_WAIT`); a red, cancelled, timed-out,
 missing or malformed answer is no. The classification and this rule run once after the evidence and again right before the
@@ -792,7 +795,8 @@ of the classifier must say Piece-only for `git diff main...head` on the fetched 
 the evidence and once right before the merge. If not, the queue dispatches a full run, and a dispatched run never has
 the piece shape. The merge line ends with `mode=piece (small gate; the full check is the push run on main)` and
 names `check-piece`. The queue requires that `main` is not frozen (before the evidence and before the merge). It does
-not wait for the push run of the current `main`, unlike the documentation-only path.
+not wait for the push run of the current `main`, unlike the documentation-only path for a change that is not
+text-only (ELZ-554).
 
 **Outstanding window (ELZ-120).** Before accepting Piece evidence and again immediately before merging, the queue
 walks canonical `main`'s first-parent chain to the nearest commit whose latest push run of `symbolic-check.yml` on

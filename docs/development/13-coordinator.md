@@ -82,12 +82,19 @@
        Wait for a green `main`.
      - **A text-only change** (`AGENTS.md` section 7: files under `tasks/`,
        `docs/plans/release-plan.json`, `docs/plans/views.md` and
-       `docs/plans/dependencies.mmd`, nothing else; a publication or an
-       amendment that adds or edits a `registry/catalogue.json` row is not
-       one) skips the third command. It merges when the second command prints
-       `0`, its own check on the exact head is green, its independent review
-       is complete and no queue run is in progress, also on a red or frozen
-       `main` (owner decision, 2026-12-03, ELZ-554).
+       `docs/plans/dependencies.mmd`, nothing else, each with the modes
+       `100644` or `000000`; a publication or an amendment that adds or edits
+       a `registry/catalogue.json` row is not one) skips the third command.
+       Confirm it on the exact green head against the pinned `main` first;
+       this must print `true`:
+
+           git fetch origin main <branch>
+           python3 scripts/ci-change-class.py text-only "$main" <green head SHA>
+
+       It merges when the second command prints `0`, that check prints
+       `true`, its own check on the exact head is green, its independent
+       review is complete and no queue run is in progress, also on a red or
+       frozen `main` (owner decision, 2026-12-03, ELZ-554).
 
      For a publication that is not a text-only change, this is stricter than
      the freeze rule of `AGENTS.md` section 7, except for the repair
@@ -111,7 +118,7 @@
      exception remains for a repair publication that is not a text-only
      change, which the rule above would block. Ask the owner unless the wave-1 advance approval below applies. With approval, publish only the repair task, and merge its
      pull request when the second command prints `0` and its own check is
-     green. The queue does not accept a short check on a red `main`, so this
+     green. The queue does not accept a short check on a red `main` for a change that is not text-only, so this
      merge is a known exception. The repair task adds no new Piece ID. If its
      check cannot be green (for example the red is in the index files), stop, write the state on the issue and ask the owner.
   4. After the merge, wait until the push run of the merge commit is green.

@@ -34,14 +34,17 @@ the full check; the full check runs on main after the merge.
 
 ELZ-554: is a change text-only? A text-only change (AGENTS.md section 7) changes only files under `tasks/` and the plan
 files `docs/plans/release-plan.json`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`, each entry with the modes
-`100644` or `000000` (an added or deleted file). It is a strict subset of the documentation allowlist. The queue reads
-`text_only_output` and merges such a change without the verified-main rule and without the freeze; nothing else in
-this file or the workflow uses it. Any doubt means "not text-only".
+`100644` or `000000` (an added or deleted file), in canonical pairs. It is a strict subset of the documentation
+allowlist. The queue reads `text_only_output` and merges such a change without the verified-main rule and without the
+freeze; the coordinator runs `text-only` before a hand merge of one; the workflow does not use it. Its parser is
+stricter than `raw_records` and any doubt means "not text-only".
 
 Commands:
   ci-change-class.py github                 for the workflow: writes docs_only=true|false to $GITHUB_OUTPUT
   ci-change-class.py github-piece           for the workflow: writes piece_only=true|false to $GITHUB_OUTPUT
   ci-change-class.py range <base> <head>    prints true or false for `git diff base...head`
+  ci-change-class.py text-only <base> <head>
+                                            prints true or false: is `git diff base...head` a text-only change
   ci-change-class.py piece-paths <path>...  for `mix check --piece`: prints one JSON object
                                             {"piece_only": bool, "pieces": [...], "refused": path or null}
 """
@@ -69,7 +72,9 @@ INDEX_FILES = {"registry/catalogue.json", "docs/plans/release-plan.json", "LEDGE
                "docs/plans/dependencies.mmd"}
 # ELZ-554: the plan files of a text-only change, beside the files under tasks/, and the modes of its entries.
 TEXT_ONLY_FILES = {"docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd"}
-TEXT_MODES = {"100644", "000000"}
+TEXT_PAIRS = {"A": ("000000", "100644"), "M": ("100644", "100644"), "D": ("100644", "000000")}
+TEXT_HEADER = re.compile(r":(000000|100644) (000000|100644) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMD])")
+ZERO_OID = "0" * 40
 PIECE_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
 # ELZ-277: a strictly planned-only publication also changes these two files: the catalogue gains planned rows (read by
 # the Registry, checked against the plan by scripts/check-roadmap.py in the short check) and the generated ledger gains
@@ -112,25 +117,50 @@ def docs_only(entries):
 
 
 def text_only(entries):
-    """ELZ-554: entries: (old_mode, new_mode, status, path) tuples. True only when there is at least one entry and
-    every entry is an added, modified or deleted file with the modes 100644 or 000000, below `tasks/` (and on the
-    documentation allowlist) or one of TEXT_ONLY_FILES."""
+    """ELZ-554: entries: (old_mode, new_mode, status, path) tuples. True only when there is at least one entry, every
+    entry has a canonical status and mode pair (A: 000000 to 100644; M: 100644 to 100644; D: 100644 to 000000), no
+    path occurs twice, and every path is below `tasks/` (and on the documentation allowlist) or one of
+    TEXT_ONLY_FILES."""
     if not entries:
         return False
+    seen = set()
     for old_mode, new_mode, status, path in entries:
-        if status not in ("A", "M", "D") or old_mode not in TEXT_MODES or new_mode not in TEXT_MODES:
+        if TEXT_PAIRS.get(status) != (old_mode, new_mode) or path in seen:
             return False
-        if old_mode == new_mode == "000000":
-            return False
+        seen.add(path)
         if not doc_path(path) or not (path.startswith("tasks/") or path in TEXT_ONLY_FILES):
             return False
     return True
 
 
 def text_only_output(output):
-    """The text-only verdict for `git diff --raw` output, as the queue asks it. Raises Unclear on output that
-    `raw_records` does not know."""
-    return text_only(parse_raw(output))
+    """The text-only verdict for `git diff --raw -z --no-renames --no-abbrev` output, as the queue and the coordinator
+    ask it. Stricter than `raw_records`: the output is complete (it ends with the NUL after the last path), every
+    header matches exactly (no trailing character), an added file has the zero old object name and a deleted file the
+    zero new one. Anything else, including empty output, is False; it never raises."""
+    if not isinstance(output, str) or not output.endswith("\x00"):
+        return False
+    fields = output[:-1].split("\x00")
+    if len(fields) % 2:
+        return False
+    entries = []
+    for header, path in zip(fields[0::2], fields[1::2]):
+        match = TEXT_HEADER.fullmatch(header)
+        if not match:
+            return False
+        old_mode, new_mode, old_blob, new_blob, status = match.groups()
+        if (status == "A") != (old_blob == ZERO_OID) or (status == "D") != (new_blob == ZERO_OID):
+            return False
+        entries.append((old_mode, new_mode, status, path))
+    return text_only(entries)
+
+
+def classify_text_range(base, head, run=subprocess.run):
+    """ELZ-554: the text-only verdict for `git diff base...head`; any failure is False."""
+    try:
+        return text_only_output(diff_output(base, head, run))
+    except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
+        return False
 
 
 def docs_only_output(output, run=subprocess.run):
@@ -462,6 +492,9 @@ def main(argv, env=None, out=print):
         return 0
     if len(argv) == 3 and argv[0] == "range":
         out("true" if classify_range(argv[1], argv[2]) else "false")
+        return 0
+    if len(argv) == 3 and argv[0] == "text-only":
+        out("true" if classify_text_range(argv[1], argv[2]) else "false")
         return 0
     print(__doc__, file=sys.stderr)
     return 2
