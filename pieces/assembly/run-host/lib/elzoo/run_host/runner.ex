@@ -756,6 +756,9 @@ defmodule Elzoo.RunHost.Runner do
     {pending, s} = {s.pending, %{s | pending: []}}
 
     Enum.reduce(pending, s, fn
+      {:local, msg}, acc ->
+        local(acc, msg)
+
       {key, {:outcome, _, _} = delivery}, acc ->
         case acc.route[key] do
           nil -> report(acc, "an outcome with no route", key)
@@ -772,6 +775,10 @@ defmodule Elzoo.RunHost.Runner do
     {pending, s} = {s.pending, %{s | pending: []}}
 
     Enum.reduce(pending, s, fn
+      # Only a start's route fails with local outcomes held: they go with the Run.
+      {:local, _msg}, acc ->
+        acc
+
       {key, {:outcome, _, _}}, acc ->
         report(acc, "an outcome that cannot be routed (#{inspect(reason)})", key)
 
@@ -884,21 +891,13 @@ defmodule Elzoo.RunHost.Runner do
 
   def handle_info(:refresh, s), do: {:noreply, refresh(%{s | refreshing: false})}
 
-  def handle_info({:durable_unit_input, _id, _record} = msg, %{terminal: false, engine: engine} = s)
-      when is_pid(engine) do
-    case admit_lease(s) do
-      :ok ->
-        send(engine, msg)
-        {:noreply, refresh(s)}
+  # A local work outcome that comes before the Run is announced started (its route not yet
+  # verified) waits with the held AI deliveries, in their order of arrival: the host admits
+  # it only once the Run is live there (flush/1).
+  def handle_info({:durable_unit_input, _id, _record} = msg, %{verified: false} = s),
+    do: {:noreply, %{s | pending: s.pending ++ [{:local, msg}]}}
 
-      {:error, :unavailable} ->
-        Process.send_after(self(), msg, @retry_ms)
-        {:noreply, s}
-
-      _ ->
-        {:noreply, s}
-    end
-  end
+  def handle_info({:durable_unit_input, _id, _record} = msg, s), do: {:noreply, local(s, msg)}
 
   def handle_info({:wake_timer, ref}, %{timer: %{ref: ref, target: target}} = s) do
     s = %{s | timer: nil}
@@ -944,6 +943,26 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   def handle_info(_, s), do: {:noreply, s}
+
+  # One AsyncWork local work outcome, checked against the Run's lease through the host
+  # before it reaches the engine; an unreadable lease is tried again shortly, and any other
+  # refusal (a terminal or lost Run) gives no input.
+  defp local(%{terminal: false, engine: engine} = s, msg) when is_pid(engine) do
+    case admit_lease(s) do
+      :ok ->
+        send(engine, msg)
+        refresh(s)
+
+      {:error, :unavailable} ->
+        Process.send_after(self(), msg, @retry_ms)
+        s
+
+      _ ->
+        s
+    end
+  end
+
+  defp local(s, _msg), do: s
 
   defp deliver(s, key, {:outcome, _attempt, _outcome} = delivery) do
     cond do

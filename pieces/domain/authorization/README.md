@@ -143,6 +143,14 @@ carries the **trusted** proposer and effect class. The trusted effect class
 must be declared by the policy, else
 `{:unavailable_context, :undeclared_effect_class}`.
 
+`tenant` and `resource` are proposal data: this Piece does not verify
+them against the Authority context. A policy rule that matches on
+`tenant` or `resource` is only as strong as their source, so a binding
+must fill them from its own trusted mapping (for example the tool or
+route identity, as it derives `effect_class`), never from model output
+or other untrusted input. The enforced boundary is the containment of
+`writes` in `own` and `parent`.
+
 Control keys. A proposal map with an atom key `:policy`, `:authority`,
 `:bounding_authority`, `:parent_authority`, `:approval`, `:approvals`,
 `:evidence`, `:verifier` or `:decision` is **denied** as a proposal (issue:

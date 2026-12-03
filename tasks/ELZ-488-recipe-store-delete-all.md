@@ -32,7 +32,18 @@ so the bytes can stay with no error at all.
    finishes it); `{:objects_pending, versions}` (ascending versions whose `object` or
    `cleanup` outcome is `:refused` or `:unknown`). A second `delete/3`
    resumes as today (the mark is not written again) and retries every
-   pending object delete; it is the documented remedy.
+   pending object delete; it is the documented remedy. `put/3` reads the
+   tenant stream after its `Artifact.put/5` returns, also when that call
+   failed; when the identity carries the delete mark it calls
+   `delete_all/3` for the identity and returns `{:error, :deleted}` when
+   that is complete, else `{:error, {:delete_incomplete, reason}}` with the
+   reasons and order above. A `put/3` of an identity that is already
+   marked writes nothing and makes the same call with the same results. So
+   when a `delete/3` has answered `{:ok, :deleted}` before the put's version
+   existed, the put's caller is the one told that the erase is incomplete;
+   `delete/3` of the identity, or the same `put/3` again, finishes it. With
+   no mark, or when that read fails, an `Artifact.put/5` failure stays
+   `{:error, {:artifact, reason}}`.
 2. **Documents.** The moduledoc and the `delete/3` doc; README `## Interface
    and results` (the new `:delete_incomplete` reasons) and `## Boundary and
    limits` (a concurrent `put/3` of the same package or a failed artifact
@@ -40,8 +51,22 @@ so the bytes can stay with no error at all.
    every committed version and its bytes; an incomplete delete is finished
    by calling `delete/3` again; the host still never calls `delete`,
    `delete_all` or `reap` of `state/artifact` on a recipe artifact itself),
-   `piece.json` (`contract`, `limits`, `grounding`), and a `## Changes`
-   entry. It is a **breaking change**: `delete/3` now returns
+   `piece.json` (`contract`, `limits`, `grounding`), the `put/3` doc and
+   README results of `put/3` (the new `:delete_incomplete` result; the state
+   that a put stopped between its artifact write and its stream read
+   leaves, and that the next `delete/3` or `put/3` of the identity erases
+   it; and the limit that such a leftover, or an incomplete erase whose
+   caller never calls again, or a version left by a `put/3` that answered
+   `:contended`, `:indeterminate` or `{:log, _}` after its artifact write,
+   stays until
+   ELZ-537 merges), and a `## Changes`
+   entry. It is a **breaking change**: `put/3` now
+   returns `{:error, {:delete_incomplete, reason}}` where it returned
+   `{:error, :deleted}` (or `{:error, {:artifact, reason}}` under a mark)
+   with bytes of a version of a deleted identity left; to move, treat it
+   like `{:error, :deleted}` and call `delete/3` of the identity again later
+   (for `:uploads_unsettled`, after the artifact's `staging_ttl_ms`). And
+   `delete/3` now returns
    `{:error, {:delete_incomplete, {:objects_pending, versions}}}` or
    `{:error, {:delete_incomplete, {:uploads_unsettled, versions}}}` where it
    returned `{:ok, :deleted}` with bytes left in the object store, and it
@@ -97,12 +122,47 @@ dependencies: none.
   changes.
 - `put/3` after a mark that appeared during its artifact write leaves no
   version that is not `:deleted`.
+- Deterministic interleaving (a Store hook): before put A's first artifact
+  append, caller B stores the same package and `delete/3` answers `{:ok,
+  :deleted}`; A's version is then staged and committed, and A's object
+  deletes are refused (test credentials switched at A's commit append). A
+  returns `{:error, {:delete_incomplete, {:objects_pending, [1, 2]}}}`
+  (B's version 1, whose cleanup delete is refused too, and its own
+  version 2), and version 2 reads `:deleted`; its object key is present;
+  a later `delete/3` (credentials restored) returns `{:ok, :deleted}`, the
+  key is gone, and one mark is written.
+- Same interleaving, but A's upload goes through the object store that
+  answers 500: A returns `{:error, {:delete_incomplete,
+  {:uploads_unsettled, [v]}}}`, not `{:error, {:artifact, _}}`; after
+  `staging_ttl_ms` (injected clock) `delete/3` returns `{:ok, :deleted}`
+  and no recorded key is left.
+- Same interleaving with working object deletes: A returns `{:error,
+  :deleted}` and no recorded key is left.
+- A put stopped between its artifact write and its stream read, made by
+  B's `put/3` and `delete/3` (`{:ok, :deleted}`) followed by
+  `Artifact.put/5` of the package bytes (committed) and, in a second case,
+  `Artifact.stage/4` (staging, past `staging_ttl_ms` on an injected
+  clock), with no recipe call after it: the version and its key are left.
+  Then `put/3` of the package returns `{:error, :deleted}`, every version
+  reads `:deleted` and no recorded key is left. With object deletes refused,
+  that `put/3` returns `{:error, {:delete_incomplete, {:objects_pending,
+  [1, 2]}}}` (B's version and the leftover), and a later `delete/3`
+  returns `{:ok, :deleted}` with both keys gone and one mark. The same leftover is also erased by `delete/3` of the
+  identity alone.
 - `pin_and_delete_one_winner`, `reap_keeps_recipes` and the generation
   groups pass unchanged.
 - Each case runs on the Memory Store and on the PostgreSQL Store over the
   disposable S3 test server; both fail closed.
 - Negative control, recorded and reverted: treat `complete: false` as
   complete (the `:objects_pending` case fails with `{:ok, :deleted}`).
+- Negative controls, each a temporary edit that is recorded and
+  reverted: (a) `put/3` discards the `delete_all/3` result after its
+  write and answers `{:error, :deleted}`: the refused put-race case
+  fails with `{:error, :deleted}`; (b) `put/3` does not read the tenant
+  stream after a failed `Artifact.put/5`: the 500 put-race case fails
+  with `{:error, {:artifact, _}}`; (c) `put/3` of a marked identity
+  skips the erase: the stopped-put case fails, its version stays
+  `:committed`.
 - Run `mix test pieces/state/recipe-store/test` against PostgreSQL 19 and the
   S3 test server, `mix check --piece "$(git merge-base origin/main HEAD)"`
   and `git diff --check`; report the commands and exit codes (or the exact

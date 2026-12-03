@@ -3,7 +3,7 @@ defmodule Elzoo.CheckpointTest do
   use ExUnit.Case, async: false
   alias Elzoo.Checkpoint
   alias Elzoo.DurableLog, as: Log
-  alias Elzoo.DurableLog.{Codec, Memory, Record}
+  alias Elzoo.DurableLog.{Codec, Memory, Record, Writer}
   @limits %{max_record_bytes: 64, max_batch_size: 8, max_checkpoint_bytes: 10_000}
   defp fold,
     do: %{
@@ -35,6 +35,27 @@ defmodule Elzoo.CheckpointTest do
 
   defp take(store, state, version \\ 1, limits \\ @limits),
     do: Checkpoint.take({store, state, limits}, "s", version, &Integer.to_string/1)
+
+  defmodule Counting do
+    @moduledoc false
+    for {op, args} <- [
+          head: [:stream],
+          capabilities: [],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :seq],
+          latest_checkpoint: [:stream, :version],
+          read_checkpoint: [:stream, :seq, :version],
+          put_checkpoint: [:checkpoint],
+          append: [:stream, :expected, :rows, :items]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)) do
+        send(opts.parent, {:store_call, unquote(op), [unquote_splicing(variables)]})
+        apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)])
+      end
+    end
+  end
 
   setup do
     pid = start_supervised!({Memory, fold: fold(), limits: @limits})
@@ -305,5 +326,97 @@ defmodule Elzoo.CheckpointTest do
     {result, rows, calls} = fallback(Memory.store(pid, %{fold: fold()}), [4, 6], 4, [6])
     assert result == Log.replay(rows, 6, fold())
     assert probes(calls) == [["s", 5, 1], ["s", 4, 1]]
+  end
+
+  # #1125: a Writer reaches this Piece only through the functions its
+  # :checkpoint option names; the tail after a checkpoint is read page by page
+  # and joined once.
+  test "#1125 a Writer with the explicit hook checkpoints and recovers from the checkpoint" do
+    Process.flag(:trap_exit, true)
+    limits = %{@limits | max_checkpoint_bytes: 1_000_000}
+    pid = start_supervised!({Memory, fold: fold(), limits: limits}, id: :hook_store)
+    {_, opts} = s = Memory.store(pid, %{fold: fold()})
+
+    append = fn first, last ->
+      for start <- first..last//8 do
+        batch =
+          for n <- start..min(start + 7, last),
+              do: %{row(n) | nonce: <<start::128>>} |> then(&%{&1 | digest: Log.digest(&1)})
+
+        {:committed, _} = Memory.append(s, "s", start - 1, batch, [])
+      end
+    end
+
+    hook = %{
+      fold_version: 1,
+      decode: &decode/1,
+      recover: &Checkpoint.recover/5,
+      take: &Checkpoint.take/4
+    }
+
+    start = fn store, checkpoint ->
+      {:ok, writer} =
+        Writer.start_link(
+          store: store,
+          stream: "s",
+          fold: fold(),
+          limits: limits,
+          checkpoint: checkpoint
+        )
+
+      Process.unlink(writer)
+      writer
+    end
+
+    append.(1, 1_000)
+    writer = start.(s, hook)
+    assert {:committed, 1_000} = Checkpoint.take(writer, "s", 1, &Integer.to_string/1)
+    GenServer.stop(writer)
+    append.(1_001, 6_000)
+
+    counting = {Counting, Map.put(opts, :parent, self())}
+    writer = start.(counting, hook)
+    recovered = :sys.get_state(writer).replay
+    GenServer.stop(writer)
+
+    calls =
+      Stream.repeatedly(fn ->
+        receive do
+          {:store_call, op, args} -> {op, args}
+        after
+          0 -> nil
+        end
+      end)
+      |> Enum.take_while(& &1)
+
+    # The full replay of what the Store holds, read straight from Memory.
+    stored =
+      Enum.flat_map(0..5, fn page ->
+        {:ok, rows, _} = Memory.read(s, "s", page * 1_000 + 1, 1_000)
+        rows
+      end)
+
+    assert length(stored) == 6_000
+    full = Log.replay(stored, 6_000, fold())
+    assert {recovered.model, recovered.cursor} == {full.model, full.cursor}
+    assert full.model == 12_000
+
+    # Exactly one latest_checkpoint read, and exactly six reads in all: five
+    # full pages of the tail and one empty terminating read, each row once.
+    assert for({:latest_checkpoint, args} <- calls, do: args) == [["s", 1]]
+
+    assert for({:read, args} <- calls, do: args) ==
+             Enum.map([1_001, 2_001, 3_001, 4_001, 5_001, 6_001], &["s", &1, 1_000])
+
+    failing = %{hook | recover: fn _, _, _, _, _ -> {:error, :unavailable} end}
+
+    assert {:error, {:storage, :unavailable}} =
+             Writer.start_link(
+               store: s,
+               stream: "s",
+               fold: fold(),
+               limits: limits,
+               checkpoint: failing
+             )
   end
 end

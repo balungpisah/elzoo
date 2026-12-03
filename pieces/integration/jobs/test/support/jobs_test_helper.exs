@@ -39,14 +39,40 @@ defmodule Elzoo.Jobs.TestHelper do
     try do
       TestRepo.query!("select 1", [], log: false)
     rescue
-      _ ->
-        raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+      error ->
+        raise failure_message(error)
     end
 
     prefix = "elzoo_jobs_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     TestRepo.query!("create schema #{prefix}", [], log: false)
     :ok = Ecto.Migrator.up(TestRepo, 1, Elzoo.Jobs.TestMigration, prefix: prefix, log: false)
     prefix
+  end
+
+  # Mirrors the failure-message rules of integration/sql's PostgreSQL test harness
+  # (pieces/integration/sql/test/support/durable_log_postgres_test_helper.exs).
+  # integration/jobs does not depend on integration/sql, so its copied consumer
+  # does not include that harness and keeps its own copy of the same rules.
+  @doc false
+  def failure_message(%DBConnection.ConnectionError{}) do
+    "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+  end
+
+  def failure_message(%Postgrex.QueryError{} = error) do
+    message = Exception.message(error)
+
+    base =
+      "PostgreSQL test database refused the first query: #{inspect(Postgrex.QueryError)}: #{message}"
+
+    if String.contains?(message, "can not be handled by the types module") do
+      base <> "; quote_all_identifiers may be on for this role or database"
+    else
+      base
+    end
+  end
+
+  def failure_message(error) when is_exception(error) do
+    "PostgreSQL test database refused the first query: #{inspect(error.__struct__)}: #{Exception.message(error)}"
   end
 
   def drop!(prefix), do: TestRepo.query!("drop schema if exists #{prefix} cascade", [], log: false)
