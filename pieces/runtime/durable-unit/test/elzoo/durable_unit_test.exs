@@ -208,6 +208,86 @@ defmodule Elzoo.DurableUnitTest do
     assert_receive {:DOWN, ^ref, :process, ^unit, {:shutdown, :durable_unit_indeterminate}}
   end
 
+  # ELZ-501: the input append of each Unit below is held at the barrier
+  # (BarrierStore, expected revision 0) until the test sends :continue.
+  defp hold_input_appends, do: probe(%{append: %{0 => :block}})
+
+  defp held_writer(stream) do
+    assert_receive {:append, writer, 0, [%{stream: ^stream}], []}, 5_000
+    writer
+  end
+
+  test "ELZ-501 step_waits_past_default", ctx do
+    hold_input_appends()
+    input = {3, 5, false}
+
+    # (a) a 100 ms limit ends the caller's call at 100 ms
+    unit_a = start(Keyword.put(ctx.opts, :stream, "limit-a"))
+    ref_a = Process.monitor(unit_a)
+
+    assert {:timeout, {GenServer, :call, [_, _, 100]}} =
+             catch_exit(DurableUnit.step(unit_a, "A", input, 100))
+
+    held_writer("limit-a")
+
+    # The Unit's own Writer call has the same 100 ms bound: it ends
+    # indeterminate and the Unit stops, as an exit of a Writer call always did.
+    assert_receive {:DOWN, ^ref_a, :process, ^unit_a, {:shutdown, :durable_unit_indeterminate}},
+                   5_000
+
+    # (b) :infinity waits past the 5,000 ms default for the held append
+    unit_b = start(Keyword.put(ctx.opts, :stream, "limit-b"))
+    task = Task.async(fn -> DurableUnit.step(unit_b, "B", input, :infinity) end)
+    writer_b = held_writer("limit-b")
+    assert Task.yield(task, 5_100) == nil
+    send(writer_b, :continue)
+    assert Task.await(task, :infinity) == {:ok, :applied}
+    assert Process.alive?(unit_b)
+
+    # (c) step/3 under the same hold ends as today
+    unit_c = start(Keyword.put(ctx.opts, :stream, "limit-c"))
+    call_step(unit_c, "C", input)
+    writer_c = held_writer("limit-c")
+    assert_receive {:reply, reply}, 6_000
+    assert reply in [:uncertain, {:indeterminate, :storage_unknown}]
+    send(writer_c, :continue)
+  end
+
+  test "ELZ-501 snapshot_waits_past_default", ctx do
+    hold_input_appends()
+    unit = start(Keyword.put(ctx.opts, :stream, "snapshot-limit"))
+    before = DurableUnit.snapshot(unit)
+    step = Task.async(fn -> DurableUnit.step(unit, "S", {3, 5, false}, :infinity) end)
+    writer = held_writer("snapshot-limit")
+
+    assert {:timeout, {GenServer, :call, [_, :snapshot, 100]}} =
+             catch_exit(DurableUnit.snapshot(unit, 100))
+
+    snapshot = Task.async(fn -> DurableUnit.snapshot(unit, :infinity) end)
+    assert Task.yield(snapshot, 5_100) == nil
+    send(writer, :continue)
+    assert Task.await(step, :infinity) == {:ok, :applied}
+    after_step = Task.await(snapshot, :infinity)
+    assert after_step != before
+    assert after_step == DurableUnit.snapshot(unit)
+  end
+
+  test "ELZ-501 invalid_timeout", ctx do
+    unit = start(ctx.opts)
+    assert {:ok, :applied} = DurableUnit.step(unit, "I", {3, 5, false}, 1_000)
+    before = DurableUnit.snapshot(unit, 1_000)
+    rows_before = rows(ctx.store)
+
+    for limit <- [-1, 1.5, :forever, nil, "100"] do
+      assert_raise FunctionClauseError, fn -> DurableUnit.step(unit, "J", {3, 5, false}, limit) end
+      assert_raise FunctionClauseError, fn -> DurableUnit.snapshot(unit, limit) end
+    end
+
+    assert {:message_queue_len, 0} = Process.info(unit, :message_queue_len)
+    assert DurableUnit.snapshot(unit) == before
+    assert rows(ctx.store) == rows_before
+  end
+
   test "DU1 both intake forms, validation and inclusive input bound inspect committed rows", ctx do
     opts = Keyword.put(ctx.opts, :name, __MODULE__)
     unit = start(opts)

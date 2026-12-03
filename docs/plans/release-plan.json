@@ -17216,11 +17216,11 @@
     {
       "id": "runtime/durable-unit",
       "job": "ELZ-117",
-      "note": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries.",
+      "note": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls.",
       "baseline_status": "not in baseline (new row, RC-45)",
       "disposition": "ready-contract",
       "manifest": "pieces/runtime/durable-unit/piece.json",
-      "manifest_sha256": "8f4abd526672879ef633b7194fd0e5a187bac9d0ae62fecbe8ca48d2f817e7aa",
+      "manifest_sha256": "d17a352bf0af279fce6bbe2df7adeac2910686a58933279dbd3fe88d5a52b2ed",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

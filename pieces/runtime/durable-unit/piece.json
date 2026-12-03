@@ -8,7 +8,7 @@
   "providers": ["elixir", "otp"],
   "dependencies": ["core/operator", "state/event-log", "state/checkpoint", "state/outbox"],
   "applications": ["crypto"],
-  "contract": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries.",
+  "contract": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls.",
   "limits": [
     "Finite DU1–DU8 scenarios, not universal recovery or exactly-once proofs; no new Cure law for the shell.",
     "Input-identity retention does not bound log/witness memory or recovery time; no pruning or checkpoint witness truncation. Evicted IDs may apply again.",
@@ -26,7 +26,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/durable_unit_test.exs",
-      "claim": "Named DU1–DU8 scenarios: both intakes/validation, crashes before input and before/after result, unresolved restarts, offers/ack/64-item passes, checkpoint fault reconciliation/version/pruning/size, FIFO retention, both conflict stages, poison/format/storage uncertainty and transient shutdown; finite Memory scenarios, not disk durability or universal proofs. ELZ-457: the Unit's Writer holds the explicit hook recover: &Elzoo.Checkpoint.recover/5 and take: &Elzoo.Checkpoint.take/4, and the scenarios run with it and Writer.query/3 (a refusing recover hook fails all eight, recorded as a negative control); a model query that fails inside the Writer is a recovery failure at start and {:indeterminate, :storage_unknown} after an append."
+      "claim": "Named DU1–DU8 scenarios: both intakes/validation, crashes before input and before/after result, unresolved restarts, offers/ack/64-item passes, checkpoint fault reconciliation/version/pruning/size, FIFO retention, both conflict stages, poison/format/storage uncertainty and transient shutdown; finite Memory scenarios, not disk durability or universal proofs. ELZ-457: the Unit's Writer holds the explicit hook recover: &Elzoo.Checkpoint.recover/5 and take: &Elzoo.Checkpoint.take/4, and the scenarios run with it and Writer.query/3 (a refusing recover hook fails all eight, recorded as a negative control); a model query that fails inside the Writer is a recovery failure at start and {:indeterminate, :storage_unknown} after an append. ELZ-501: step_waits_past_default (a 100 ms limit exits the call at 100 ms and bounds the Unit's Writer call; :infinity waits past 5,100 ms of a held append and applies; step/3 under the same hold ends as today), snapshot_waits_past_default (:infinity waits past 5,100 ms behind a held step/4, 100 ms exits) and invalid_timeout (FunctionClauseError in the caller for a negative, non-integer or non-:infinity limit, the Unit unchanged); negative control: the default instead of the limit on Writer.append/4 makes the :infinity step end indeterminate."
     },
     {
       "kind": "upstream",
