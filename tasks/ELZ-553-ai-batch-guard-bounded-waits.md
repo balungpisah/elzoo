@@ -69,10 +69,16 @@ the rules below.
 
 1. **The guard identifies itself before the go.** A guard started under a
    supervisor sends `{ref, :ready, self()}` to the caller as its first act,
-   before it waits for the go. Only the real guard can send it: `ref`
-   reaches only the function given to `start_child`.
+   before it waits for the go. `ref` is given only to the function passed
+   to `start_child`.
+   - What the identification protects against: a supervisor that by
+     mistake starts another process, or replies with the pid of another
+     process. It does not protect against a hostile process that claims the
+     `Task.Supervisor` `$initial_call`. Such a process can read `ref` from
+     the function's environment (`:erlang.fun_info/2`) and identify itself
+     falsely. Rule 5 bounds what it can do to the call.
    - The caller commits only when the pid of the `{:ok, pid}` reply is the
-     pid that identified itself, and only within `total_timeout_ms`. This
+     pid that identified itself, and only within `total_timeout_ms` of the `{:ok, pid}` reply. This
      wait is a bound of the start, apart from the call's own bound. Then it
      monitors that pid and sends it `{ref, :go}`.
    - A reply that is not `{:ok, pid}` of a process other than the caller
@@ -89,10 +95,20 @@ the rules below.
        end of the 5,000 ms go wait, as today (B24).
    - `ref` is an alias of the caller (`Process.alias/0`), new for each
      attempt. Every message of the guard to the caller goes to that alias.
-     The caller removes the alias when it abandons the attempt and when the
-     call ends, and drops any message tagged with that `ref` already in its
-     mailbox. So a late `:ready`, result or crash report of an abandoned or
-     ended attempt leaves nothing in the caller's mailbox.
+   - The caller removes the alias, and then drops every message tagged with
+     that `ref` that is already in its mailbox, on every path that ends or
+     abandons an attempt:
+     - a reply of `{:ok, nil}`, `{:ok, :undefined}` or `{:ok, caller}`, or
+       any other reply that is not `{:ok, pid}` of another process;
+     - a `start_child` that exits, including the supervisor's death during
+       the call, or that is refused;
+     - a reply whose pid did not identify itself in time, or a foreign
+       identification;
+     - the end of the call, by a result, a crash or a timeout.
+
+     A guard may already have sent its `:ready` on each of these paths. So
+     a late `:ready`, result or crash report of an abandoned or ended
+     attempt leaves nothing in the caller's mailbox.
    - While the guard waits for the go, `{ref, :stop}` also ends it normally,
      without starting the callback's process.
    - A guard started with `spawn_monitor/1` needs no identification and no
@@ -118,9 +134,8 @@ the rules below.
    - A kill cannot be trapped, and the monitor cannot be removed by the
      callback, so this wait ends once the kill takes. It does not depend on
      anything that the callback does.
-   - The caller's wait for the guard's `:DOWN` after its stop therefore ends
-     too. The guard is the pid that identified itself, or one that
-     `spawn_monitor/1` returned.
+   - With a real guard, the caller's wait for the guard's `:DOWN` after its
+     stop therefore ends too. Rule 5 bounds it for any other process.
 4. **A result behind the stop is forwarded.** This fault is not reported in
    #1340. The review of the same guard in `integration/ai-embedding` (pull
    request #1184) found it, and the ai-batch guard has it too. Today `run/6`
@@ -141,7 +156,51 @@ the rules below.
    - The same holds when the guard is stopped by the caller's `:DOWN` or by
      its supervisor's `:EXIT`, but there no caller takes the result, so
      nothing is forwarded.
-5. **Nothing else changes.** All of these stay as ELZ-480 merged them:
+5. **Every wait of the caller after the deadline or a result is
+   bounded.** A process that identified itself falsely (rule 1) may never
+   end. So no wait of the caller may rest on its `:DOWN` alone.
+   - Two new constants bound the caller's waits for the guard's `:DOWN`:
+     - `@stop_wait_ms` (5,000 ms), the wait for that `:DOWN`;
+     - `@kill_wait_ms` (1,000 ms), the wait after the caller's own kill.
+   - The guard tells the caller the callback's pid before the callback runs: the callback's process first waits for `{ref, :run}` from the guard, and the guard sends `{ref, :call, pid}` to the alias and then `{ref, :run}` to the callback. A guard suspended before it sent the report has not let the callback run. The caller keeps the last such pid of the committed attempt.
+   - After the stop: the caller waits at most `@stop_wait_ms` for the
+     guard's `:DOWN`.
+     - If it comes, the caller goes on as today: `after_stop/1`, then
+       rule 4.
+     - If it does not come, the guard may be real but suspended, with its
+       callback still running. Then the caller:
+       1. kills the guard, and the callback's pid that the guard reported,
+          with `:kill`;
+       2. waits at most `@kill_wait_ms` for both `:DOWN`s, through its
+          monitor of the guard and a monitor of the callback;
+       3. takes a result or crash report tagged with that `ref` if one is
+          already in its mailbox, as `after_stop/1` does;
+       4. demonitors both with `:flush`, removes the alias and drops every
+          other message tagged with that `ref`;
+       5. if a result tagged with that `ref` was already in its mailbox,
+          returns it (as `after_stop/1` does); otherwise the timeout
+          outcome: `{:unknown, :timeout, %{orphans: []}}` for a submit,
+          `{:unknown, :timeout}` for a cancel and `{:error, :timeout}` for
+          a read.
+   - After a result: the caller waits at most `@stop_wait_ms` for the
+     guard's `:DOWN`. If it does not come, the caller kills, waits and
+     cleans up the same way, and then returns the result it took, not a
+     timeout. A hostile supervisor could forge a result anyway; the
+     trusted-supervisor Limit covers that.
+   - Only a callback on an unreachable remote node, or one inside a long
+     NIF or dirty-scheduler call (until that call returns), can keep running
+     after the call returns (Limits).
+   - So, once a hostile supervisor has answered `start_child`, it delays the
+     call by at most the identification wait (`total_timeout_ms` from that
+     answer, rule 1), the call's bound (`total_timeout_ms`, armed when the go
+     is sent, as `bounded/2` arms its deadline after the start today),
+     `@stop_wait_ms` and `@kill_wait_ms`. How long it takes to answer
+     `start_child` is not bounded (Limits).
+   - It never causes a second callback through the caller. Once the caller
+     has sent the go, it makes no fallback and no second attempt.
+   - With a real guard the `:DOWN` comes within the kill (rule 3), so the
+     bound costs nothing.
+6. **Nothing else changes.** All of these stay as ELZ-480 merged them:
    - the outcomes of an overrun, a crash and a result;
    - `after_stop/1`;
    - the fallback cases;
@@ -161,9 +220,16 @@ the rules below.
     `:DOWN`".
   - "starts the callback's process with `spawn_link/1`" becomes "with
     `Process.spawn/2` and `[:link, :monitor]`".
+    It adds that the callback's process waits for the guard's `{ref, :run}`,
+    which the guard sends after `{ref, :call, pid}` to the caller (rule 5).
   - The single-commit item gains rule 1.
   - The "bound runs out" item gains rule 4: a result that the callback sent
     before the kill ended it, found behind the stop, is forwarded and taken.
+  - The "bound runs out" item and the "callback returns" item gain rule 5.
+    The caller waits for the guard's `:DOWN` at most `@stop_wait_ms`. Past
+    that, it kills the guard and the callback that the guard reported, and
+    waits at most `@kill_wait_ms` for both. It then returns the timeout, or
+    after a result the result.
   - The fallback item replaces "returns anything but `{:ok, pid}` of a
     process other than the caller" with that, or a reply whose pid did not
     identify itself within `total_timeout_ms`.
@@ -173,6 +239,18 @@ the rules below.
     bounded.
   - Add: a reply that names a process that does not identify itself delays
     the call by at most `total_timeout_ms` before the fallback.
+  - Add: `call_supervisor` must name a trusted supervisor. The
+    identification guards against a supervisor's mistake, not against a
+    hostile process that claims the `Task.Supervisor` `$initial_call`.
+    - Such a process receives the guard's function, the credential
+      included. It can run the function, and it can forge an
+      identification or a result.
+    - Against it, the caller only bounds its own waits (rule 5) and makes
+      no second attempt after its go. A forged `{ref, :call, pid}` can name
+      a local process that the caller then kills on an expired stop wait.
+  - Add: only a callback on an unreachable remote node, or one inside a
+    long NIF or dirty-scheduler call (until that call returns), can keep
+    running after the call returns.
 - README `## Changes`: a new entry above ELZ-480's, marked breaking,
   because one output changes in a race:
 
@@ -181,7 +259,17 @@ the rules below.
   > that is not the guard, or when a callback unlinks itself from the guard.
   > The guard identifies itself before the go and watches the callback
   > through a monitor. A reply naming another process now takes the
-  > fallback, at most `total_timeout_ms` later. What breaks: a call whose
+  > fallback, at most `total_timeout_ms` later. Every wait of the caller
+  > after the deadline or a result is bounded by `@stop_wait_ms` (5,000 ms).
+  > Past it, the caller kills the guard and the callback with `:kill` and
+  > waits at most `@kill_wait_ms` (1,000 ms) for both. Only a callback on an
+  > unreachable remote node, or one inside a long NIF or dirty-scheduler
+  > call (until that call returns), can keep running after the call
+  > returns.
+  > `call_supervisor` must name a trusted supervisor: the identification
+  > guards against its mistakes, not against a hostile process (README
+  > Limits).
+  > What breaks: a call whose
   > callback answered just as the bound ran out, before the guard's kill
   > ended it, now gives that answer (for a submit, `{:submitted, …}`)
   > instead of the timeout (`{:unknown, :timeout, %{orphans: []}}` for a
@@ -295,10 +383,55 @@ bound itself is the thing waited for.
      no monitor left.
    - Also run one cancel write in the default form, the same way. It
      delivers its normal outcome, not `{:unknown, :timeout}`.
-7. **No regression.** The existing tests of the Piece pass unchanged, B1-B30
+7. **`abandoned_start_leaves_nothing`**.
+   - Setup: a stand-in as in 1 starts the real guard with
+     `apply(Task.Supervised, :start_link, args)`. It waits until that
+     guard has status `:waiting`, which means its `:ready` is sent. Then it
+     replies, in turn, `{:ok, nil}`, `{:ok, :undefined}` and
+     `{:ok, caller}`.
+   - A fourth case: the stand-in kills itself before it replies, as in B24.
+   - Each read runs in a process that stays alive after `status/2`
+     returns, and then reports `Process.info(self(), :messages)` and
+     `Process.info(self(), :monitors)`.
+   - In each case the read gives its normal result, the callback ran
+     exactly once, and both lists are empty.
+8. **`forged_identification`**, a hostile stand-in.
+   - Setup: the stand-in claims the `Task.Supervisor` `$initial_call`. It
+     starts no child. It reads the alias from the function's environment
+     with `:erlang.fun_info/2` and sends `{ref, :ready, self()}` itself.
+     It replies `{:ok, self()}`, receives every message it gets, records
+     them, and never ends.
+   - a: after the go, it sends nothing. `status/2` returns
+     `{:error, :timeout}` within `total_timeout_ms` + `@stop_wait_ms` +
+     `@kill_wait_ms` + 1,000 ms, and not before `total_timeout_ms` +
+     `@stop_wait_ms`.
+   - b: after the go, it sends the forged result
+     `{ref, {:returned, {:ok, :ending}}}` to the alias. `status/2` returns
+     that result within `@stop_wait_ms` + `@kill_wait_ms` + 1,000 ms of the
+     go.
+   - In both:
+     - the provider callback ran 0 times;
+     - the stand-in received the go (in a, also the stop) and no other
+       message, and the caller's kill has ended it;
+     - the reading process has no message and no monitor left.
+   - In a, a message sent to the alias after the return is not delivered.
+9. **`suspended_guard_is_killed`**, a real guard.
+   - Setup: a callback reports itself and blocks forever. Run it once
+     without `call_supervisor` and once with it naming a live
+     `Task.Supervisor`.
+   - Once the callback has reported itself (it runs only after the guard sent `{ref, :call, pid}`), the test suspends the guard
+     with `:erlang.suspend_process/1`. It never resumes it.
+   - `status/2` returns `{:error, :timeout}` within `total_timeout_ms` +
+     `@stop_wait_ms` + `@kill_wait_ms` + 1,000 ms.
+   - At the return, the callback's process and the guard are dead. Check
+     with `Process.alive?/1` at once, with no wait.
+   - The reading process has no message and no monitor left.
+   - With the option, `Task.Supervisor.children(sup) == []` once the
+     guard's `:DOWN` has reached the test.
+10. **No regression.** The existing tests of the Piece pass unchanged, B1-B30
    included: `mix test pieces/integration/ai-batch/test` exits 0, and so do
    the tests of `integration/ai-batch-anthropic`.
-8. **Negative controls.** Each control is a temporary edit of
+11. **Negative controls.** Each control is a temporary edit of
    `lib/elzoo/ai_batch.ex`, run and then reverted. Record each command, the
    failing assertion and the exit code in the pull request body.
    - **C1.** The caller takes the pid of `{:ok, pid}` as the guard without
@@ -319,7 +452,16 @@ bound itself is the thing waited for.
    - **C7.** The caller does not send `{ref, :stop}` to a guard that
      identified itself while the reply named another process. Then 1 fails:
      the real guard is still alive 1,000 ms after the return.
-9. **Evidence and review.**
+   - **C8.** The caller does not flush the ref's messages after it removes
+     the alias. Then 7 fails: a `{ref, :ready, _}` is left.
+   - **C9.** The caller waits for the `:DOWN` after the stop with no bound
+     (today's `await_down/1`). Then 8a fails at its bound.
+   - **C10.** The caller waits for the `:DOWN` after a result with no
+     bound. Then 8b fails at its bound.
+   - **C11.** On an expired stop wait, the caller returns without killing
+     the guard and the callback. Then 9 fails: the callback is alive at the
+     return.
+12. **Evidence and review.**
    - Run `mix test pieces/integration/ai-batch/test`,
      `mix test pieces/integration/ai-batch-anthropic/test` and
      `git diff --check` locally, and record each with its exit code.
@@ -344,6 +486,9 @@ bound itself is the thing waited for.
 - A result that the callback sends after the kill has ended it cannot exist.
   A result still being produced when the kill lands is lost, and the call
   is an overrun, as ELZ-480 states.
+- A hostile process named by `call_supervisor` is not contained (README
+  Limits above). The call's waits stay bounded, but that process holds the
+  function and the credential.
 - A callback that unlinks itself from the guard keeps running if it
   outlives a guard killed with `:kill`, which the guard cannot trap. Only
   the guard's own stop kills it. The guard's stop, the caller's `:DOWN` and

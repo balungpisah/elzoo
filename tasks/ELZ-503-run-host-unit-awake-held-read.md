@@ -109,10 +109,18 @@ a Contract change of two Pieces and needs its own task.
    of `idle_ms` after the last touch, and `bot:m:1` settles `"unknown"` /
    `"lost_outcome"` once. Record it, then revert it.
 3. **Negative controls**, temporary edits that are reverted:
-   a. `keep_alive/4` skips its `DynamicUnits.start` call: the test fails (no
-      touches);
+   a. `keep_alive/4` skips its `DynamicUnits.start` call: the test fails. It
+      fails at the start input (`{:error, :delivery_unknown}`), because with no
+      touch the Unit sleeps under it. This proves that a keep-alive that does not
+      touch fails the test.
    b. `keep_alive/1` passes `idle_ms` instead of `idle_ms / 4` as the interval:
-      the test fails on the interval assertion.
+      the test fails, also at the start input, because the Unit sleeps under it.
+      This proves that a keep-alive that touches too rarely fails the test. It
+      does not reach the interval assertion.
+   b'. `keep_alive/1` passes `max(div(idle_ms, 4), 1) + 1` (76 ms) as the
+      interval: the Unit stays awake, and the test fails on the interval
+      assertion. This proves that the assertion catches a wrong interval
+      that the Unit's liveness alone would not catch.
 4. `mix test pieces/assembly/run-host/test/elzoo/run_host_ai_test.exs:<line> --repeat-until-failure 50`
    (one launch) and `mix test pieces/assembly/run-host/test` exit 0 on the
    disposable PostgreSQL.
