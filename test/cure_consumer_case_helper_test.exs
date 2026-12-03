@@ -80,6 +80,48 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     refute error.message =~ "Result: 1 passed"
   end
 
+  # ELZ-463: a consumer whose copied lib/ holds `lib` (a module source), run through the harness.
+  defp lib_consumer!(lib, body \\ "") do
+    destination = consumer!(body)
+    File.mkdir!(Path.join(destination, "lib"))
+    File.write!(Path.join(destination, "lib/rare.ex"), lib)
+    destination
+  end
+
+  @uncopied_call "defmodule Rare do\n  def rare(x), do: Elzoo.NotCopied.go(x)\nend\n"
+
+  test "a lib call into a module the closure lacks fails the consumer, although no test calls it" do
+    destination = lib_consumer!(@uncopied_call)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_lib")
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  test "a test-file call into a module the closure lacks fails the consumer, although the branch never runs" do
+    destination =
+      consumer!(~S"""
+      if System.get_env("ELZOO_NEVER_SET_#{System.unique_integer([:positive])}"),
+        do: Elzoo.NotCopied.go(1)
+      """)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_test")
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  test "the same consumer without the uncopied call passes" do
+    destination = lib_consumer!("defmodule Rare do\n  def rare(x), do: x\nend\n")
+    output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=copied_only")
+    assert output =~ "Result: 1 passed"
+  end
+
   test "a normally completed consumer is accepted" do
     output = CureConsumerCase.run_consumer_suite!(consumer!(""), [], [], "", "consumer=completed")
     assert output =~ "Result: 63 passed"

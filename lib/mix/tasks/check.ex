@@ -6,8 +6,9 @@ defmodule Mix.Tasks.Check do
   tests of the full check. `--piece BASE` is the small gate of a Piece-only change: format, compile,
   ledger, the Registry, the classifier guard `scripts/test-ci-change-class.py` (ELZ-224), and the tests of the changed Pieces, their dependants, the root tests that read
   the index and the per-ID consumers of the affected ready IDs. One of the root tests plans the export
-  of every ready Piece into one destination. A ready Piece that the change adds and that has no per-ID
-  consumer runs its own tests once in a copied consumer of its own. It refuses any other change.
+  of every ready Piece into one destination. Each ready Piece that the change touches and that has no
+  per-ID consumer runs its own tests once in a copied consumer of its own (ELZ-463: also one that was ready
+  at the base; affected mode does the same for its diff). It refuses any other change.
   """
 
   use Mix.Task

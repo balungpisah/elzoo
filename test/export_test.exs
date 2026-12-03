@@ -192,8 +192,9 @@ defmodule Elzoo.ExportTest do
   # ELZ-153: one copied consumer for each ready ID that has no per-ID consumer in the inventory
   # (`Elzoo.CheckSelection.consumer_ids/0`). The closure is planned, written and compiled as for every
   # consumer; the inner run takes only the test files of the ID itself. test/test_helper.exs excludes the
-  # tag, so the full check, its five parts and affected mode never run these tests; `mix check --piece`
-  # includes the tag for the IDs that the change adds. In sequence, here: the closure of such an ID can
+  # tag, so the full check and its five parts never run these tests; `mix check --piece` and
+  # `mix check --affected` include the tag for every changed ready ID (ELZ-463: also one that was ready at
+  # the base). In sequence, here: the closure of such an ID can
   # need the PostgreSQL database.
   # The limit (owner decision on issue #328, 2026-11-13): 300 s on these tests only, the value that ELZ-062
   # set for `assembly/durable-job`. Rule of the task: the largest measured total decides; at most 80 s keeps
@@ -207,7 +208,7 @@ defmodule Elzoo.ExportTest do
       id not in Elzoo.CheckSelection.consumer_ids() do
     @tag timeout: @new_piece_consumer_timeout
     @tag new_piece_consumer: id
-    test "#{id} runs its own tests in a copied consumer of its own (small gate, added Piece)",
+    test "#{id} runs its own tests in a copied consumer of its own (small gate, changed Piece)",
          ctx do
       assert_cure_consumer(ctx, [unquote(id)], only_tests_of: unquote(id))
     end
@@ -407,7 +408,8 @@ defmodule Elzoo.ExportTest do
 
   # ELZ-153: the partition test above reads the command-line filters only. This test adds the default
   # exclusion of test/test_helper.exs, read from the configuration of this run.
-  test "only the small gate runs the consumer of an added Piece that has none (ELZ-153)", ctx do
+  test "only the small gate and affected mode run the consumer of a changed Piece that has none (ELZ-153, ELZ-463)",
+       ctx do
     own = Enum.filter(__MODULE__.__ex_unit__().tests, &Map.has_key?(&1.tags, :new_piece_consumer))
 
     without = Elzoo.CheckSelection.full(ctx.registry).without_consumer
@@ -450,22 +452,24 @@ defmodule Elzoo.ExportTest do
     [id, other | _] = without
     change = {:ok, ["pieces/#{id}/piece.json"]}
 
-    not_piece =
-      [
-        Elzoo.CheckSelection.full(ctx.registry),
-        Elzoo.CheckSelection.for_changes(ctx.registry, change)
-      ] ++
+    no_base =
+      [Elzoo.CheckSelection.full(ctx.registry)] ++
         Enum.map(Elzoo.CheckSelection.parts(), &Elzoo.CheckSelection.part/1)
 
-    for selection <- not_piece, do: assert(runs.(selection) == [], inspect(selection.mode))
+    for selection <- no_base, do: assert(runs.(selection) == [], inspect(selection.mode))
+
+    # ELZ-463: affected mode runs the consumer of each changed ready ID of its diff, also beside a shared path.
+    assert runs.(Elzoo.CheckSelection.for_changes(ctx.registry, change)) == [id]
+    shared = {:ok, ["mix.exs", "pieces/#{id}/piece.json"]}
+    assert runs.(Elzoo.CheckSelection.for_changes(ctx.registry, shared)) == [id]
 
     piece = &Elzoo.CheckSelection.piece(ctx.registry, %{pieces: &1, added: &2})
     assert runs.(piece.([id], [id])) == [id]
     assert runs.(piece.([other, id], [other, id])) == [id, other]
 
-    # A changed Piece that was ready at the base gets none.
-    assert runs.(piece.([other, id], [id])) == [id]
-    assert runs.(piece.([id], [])) == []
+    # ELZ-463: a changed Piece that was ready at the base gets one too.
+    assert runs.(piece.([other, id], [id])) == [id, other]
+    assert runs.(piece.([id], [])) == [id]
 
     # An ID of the inventory and a directory that is not a ready ID get none, and neither does a dependant.
     added = ["core/port", "family/not-a-ready-id"]

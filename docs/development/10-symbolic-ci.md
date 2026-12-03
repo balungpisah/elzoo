@@ -637,19 +637,24 @@ consumer. The report says so in its `LIMIT:` line, and the success marker is
 part and affected markers. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
 `scripts/check-roadmap.py` checks them in the plan job.
 
-**Consumer of an added Piece (ELZ-153, owner decision on issue #328).** A ready Piece that the change adds and that
-has no per-ID consumer in the inventory (`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its
-own. A Piece is added when it is a ready ID at the head and not a ready ID at `BASE`: `piece_changes` reads
-`pieces/<id>/piece.json` from the commit `BASE`, and no file there, or a status other than `ready`, means added (key
-`added` of its result). The export of the dependency closure is planned, written and compiled as for every consumer
-(`assert_cure_consumer`). The inner `mix test` gets only the test files of the added ID: the `*_test.exs` files below
-`test/` in the `files` list of its `piece.json`. The test files of its dependencies are copied and not loaded.
-`export_test.exs` holds one test with the tag `new_piece_consumer` for each ready ID outside the inventory,
-`test/test_helper.exs` excludes that tag, and only piece mode passes `--include new_piece_consumer:<ID>`, for the
-added IDs. So the full check, its five parts and affected mode never run these tests (the aggregate consumer holds
-every ready Piece). A changed Piece that was ready at `BASE` gets no such consumer, and neither does a dependant; the
-test arguments of such a change are the ones of before ELZ-153. The report names the IDs in its line
-`Added ready IDs without a per-ID consumer, ...`.
+**Consumer of a changed Piece (ELZ-153, owner decision on issue #328; ELZ-463).** Each ready Piece that the change
+touches (a ready ID at the head) and that has no per-ID consumer in the inventory
+(`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its own, whether or not it was ready at
+`BASE` (ELZ-463; before it, only an added Piece did). `piece_changes` still reports the added IDs (key `added`: no
+`pieces/<id>/piece.json` at `BASE`, or a status other than `ready` there). The export of the dependency closure is
+planned, written and compiled as for every consumer (`assert_cure_consumer`). The inner `mix test` gets only the test
+files of the changed ID: the `*_test.exs` files below `test/` in the `files` list of its `piece.json`. The test files
+of its dependencies are copied and not loaded. `export_test.exs` holds one test with the tag `new_piece_consumer` for
+each ready ID outside the inventory, `test/test_helper.exs` excludes that tag, and piece mode and affected mode pass
+`--include new_piece_consumer:<ID>` for the changed ready IDs of their diff (affected mode also when a shared path
+selects everything). The full check and its five parts have no base and never run these tests (the aggregate consumer
+holds every ready Piece). A dependant gets no such consumer. The report names the IDs in its line `Changed ready IDs
+without a per-ID consumer, ...`.
+
+**Warnings in the copied consumer (ELZ-463).** Every copied consumer compiles with
+`elixirc_options: [warnings_as_errors: true]` (`Elzoo.CureConsumerCase.project/3`) and runs `mix test
+--warnings-as-errors`, and the copied Cure compiler fails on a Cure warning under that option. So a call into a module
+that the copied closure lacks, an "is undefined" warning in the root-free consumer, fails the consumer suite.
 
 Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`. No other limit
 changed. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
@@ -713,10 +718,9 @@ check on `main`.
 
 **Limits.** The small gate is a selected check, not the full check. The aggregate consumer, the root tests that are
 not in the list (for example a root test that loads a Piece example or module directly) and the Ash spike run only
-in the full check on `main`. Two things about the export stay unseen before the merge (ELZ-153). A changed Piece
-that was ready at the base and has no per-ID consumer is not exported on its own: a test of it that fails only in a
-copied consumer is seen on `main`. In the consumer of an added Piece the tests of its dependencies do not run; their
-sources are copied and compiled. The aggregate consumer of the full check covers both.
+in the full check on `main`. One thing about the export stays unseen before the merge (ELZ-153, ELZ-463): in the
+consumer of a changed Piece the tests of its dependencies do not run; their sources are copied and compiled. The
+aggregate consumer of the full check covers it.
 Measured for ELZ-219 on 2026-11-15 at commit `25d7c8edcb36` (`origin/main`): one launch of
 `mix test test/export_test.exs --only new_piece_consumer` on a developer host that ran other Mix workers at the same
 time (a developer-host time, not a hosted time). It selected the 80 tests that the count predicts (108 ready entries,

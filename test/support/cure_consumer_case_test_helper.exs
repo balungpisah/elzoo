@@ -470,6 +470,10 @@ defmodule Elzoo.CureConsumerCase do
   end
 
   @doc """
+  ELZ-463: the consumer compiles its copied `lib/` with `elixirc_options: [warnings_as_errors: true]`
+  (`project/3`) and runs its tests with `--warnings-as-errors`, so a call into a module that the copied
+  closure lacks fails the suite instead of passing as an "is undefined" warning.
+
   ELZ-289: runs the consumer's own `mix test` in a fresh VM and returns its output. Status 0 alone does not
   show that the suite finished: the VM exits 0 on SIGTERM (`init:stop/0`), and a nested suite prints the
   same `Result: N passed` line as the consumer's own summary. So the bootstrap prints a line with a token of
@@ -483,7 +487,7 @@ defmodule Elzoo.CureConsumerCase do
     unless :code.which(Elzoo.Registry) == :non_existing and :code.which(:"Cure.Elzoo.Core") == :non_existing,
       do: raise("Elzoo leaked into the consumer code path")
     #{prelude}
-    Mix.CLI.main(#{inspect(["test", "--no-deps-check" | inner_tests], limit: :infinity)})
+    Mix.CLI.main(#{inspect(["test", "--no-deps-check", "--warnings-as-errors" | inner_tests], limit: :infinity)})
     IO.puts(#{inspect(finished)})
     """)
 
@@ -786,7 +790,7 @@ defmodule Elzoo.CureConsumerCase do
     """
     defmodule Consumer.MixProject do
       use Mix.Project
-      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
+      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], elixirc_options: [warnings_as_errors: true], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
       def application, do: [extra_applications: #{inspect(applications)}]
     end
     """

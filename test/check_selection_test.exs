@@ -33,6 +33,27 @@ defmodule Elzoo.CheckSelectionTest do
     assert_partition(selection)
   end
 
+  # ELZ-463: affected mode runs the own consumer of each changed ready ID outside the inventory, also when a
+  # shared path selects everything; an inventory ID, an unknown directory and a dependant get none.
+  test "affected mode includes the own consumer of each changed ready ID outside the inventory",
+       ctx do
+    selection =
+      select(ctx.registry, ["pieces/runtime/unit/lib/unit.ex", "pieces/core/port/lib/port.ex"])
+
+    assert selection.new_piece_consumers == ["runtime/unit"]
+    assert "--include" in Selection.test_args(selection)
+    assert "new_piece_consumer:runtime/unit" in Selection.test_args(selection)
+    assert Selection.report(selection) =~ ~s(copied consumer of its own: ["runtime/unit"])
+
+    shared = select(ctx.registry, ["mix.exs", "pieces/workflow/approval/lib/approval.ex"])
+    assert shared.aggregate
+    assert shared.new_piece_consumers == ["workflow/approval"]
+
+    assert select(ctx.registry, ["pieces/core/port/lib/port.ex"]).new_piece_consumers == []
+    assert select(ctx.registry, ["pieces/family/unknown/lib/x.ex"]).new_piece_consumers == []
+    refute "--include" in Selection.test_args(Selection.full(ctx.registry))
+  end
+
   test "manifest, README, new and deleted paths inside a known Piece select its dependants", ctx do
     for relative <- ["piece.json", "README.md", "test/new_test.exs", "lib/deleted.ex"] do
       selection = select(ctx.registry, ["pieces/runtime/host/" <> relative])
@@ -274,7 +295,7 @@ defmodule Elzoo.CheckSelectionTest do
   defp exclusion_filters(selection) do
     {opts, [], []} =
       OptionParser.parse(Selection.test_args(selection),
-        strict: [exclude: :keep, warnings_as_errors: :boolean]
+        strict: [exclude: :keep, include: :keep, warnings_as_errors: :boolean]
       )
 
     opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
@@ -514,9 +535,9 @@ defmodule Elzoo.CheckSelectionTest do
     end
 
     # ELZ-153: test/test_helper.exs excludes the tag `new_piece_consumer`; piece mode includes it for the
-    # ready IDs that the change adds (ready at the head, not ready at the base) and that have no per-ID
-    # consumer in the inventory.
-    test "an added ready ID outside the inventory gets a consumer of its own; no other changed ID does",
+    # ready IDs that the change touches and that have no per-ID consumer in the inventory (ELZ-463: also
+    # one that was ready at the base).
+    test "a changed ready ID outside the inventory gets a consumer of its own; no other ID does",
          ctx do
       registry =
         put_in(ctx.registry, [:entries, "workflow/approval", "dependencies"], ["core/port"])
@@ -538,6 +559,12 @@ defmodule Elzoo.CheckSelectionTest do
       refute "--include" in Selection.test_args(none)
 
       changed = ["workflow/approval", "runtime/unit", "core/port"]
+      # ELZ-463: whether a changed ready ID was ready at the base does not matter.
+      for added <- [changed, [], ["runtime/unit"]] do
+        assert Selection.piece(registry, %{pieces: changed, added: added}, root).new_piece_consumers ==
+                 ["runtime/unit", "workflow/approval"]
+      end
+
       selection = Selection.piece(registry, %{pieces: changed, added: changed}, root)
       assert selection.new_piece_consumers == ["runtime/unit", "workflow/approval"]
       assert selection.selected == ["assembly/ingest-json-unit", "core/port", "runtime/host"]
@@ -570,17 +597,18 @@ defmodule Elzoo.CheckSelectionTest do
       report = Selection.report(selection)
 
       assert report =~
-               "Added ready IDs without a per-ID consumer, each run in a copied consumer of its own with " <>
+               "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own with " <>
                  "its own tests only (2): [\"runtime/unit\", \"workflow/approval\"]"
 
       assert report =~ ~r/^LIMIT: a selected check, not the full check: .*runs on main/m
 
       assert report =~
-               ~r/^LIMIT: .*the consumer of an added Piece runs the tests of that Piece only/m
+               ~r/^LIMIT: .*the own consumer of a changed Piece runs the tests of that Piece only/m
     end
 
-    # Acceptance `changed_piece_gets_none`.
-    test "changed_piece_gets_none: a ready Piece of the base outside the inventory gets no consumer and the test arguments of main",
+    # ELZ-463 (it replaces ELZ-153's `changed_piece_gets_none`): a changed Piece that was ready at the base
+    # gets a consumer of its own as well.
+    test "a ready Piece of the base outside the inventory gets a consumer of its own when it changes",
          ctx do
       root = piece_tree(["workflow/approval"])
       manifest = Path.join(root, "pieces/workflow/approval/piece.json")
@@ -595,17 +623,18 @@ defmodule Elzoo.CheckSelectionTest do
 
       selection = Selection.piece(ctx.registry, changes, root)
       assert selection.affected == ["workflow/approval"]
-      assert selection.new_piece_consumers == []
+      assert selection.new_piece_consumers == ["workflow/approval"]
 
-      # The arguments of `main` before ELZ-153, written out.
       assert Selection.test_args(selection) ==
                ["--warnings-as-errors", "--exclude", "aggregate_consumer"] ++
                  Enum.flat_map(
                    Enum.sort(Selection.consumer_ids()),
                    &["--exclude", "consumer_id:#{&1}"]
-                 ) ++ ["pieces/workflow/approval/test" | Selection.piece_root_tests()]
+                 ) ++
+                 ["--include", "new_piece_consumer:workflow/approval"] ++
+                 ["pieces/workflow/approval/test" | Selection.piece_root_tests()]
 
-      assert Selection.report(selection) =~ "its own tests only (0): []"
+      assert Selection.report(selection) =~ "its own tests only (1): [\"workflow/approval\"]"
     end
 
     test "a Piece is added when the base holds no ready piece.json for it", ctx do
@@ -639,9 +668,11 @@ defmodule Elzoo.CheckSelectionTest do
 
         assert changes.added == ["core/port", "runtime/host", "runtime/unit", "state/new-one"]
 
-        # Ready at the head and outside the inventory: `runtime/unit` alone. `runtime/host` and `core/port`
-        # are in the inventory, `state/new-one` is no ready ID of the registry.
-        assert Selection.piece(ctx.registry, changes, root).new_piece_consumers == ["runtime/unit"]
+        # Ready at the head and outside the inventory: `runtime/unit` and (ELZ-463: ready at the base too)
+        # `workflow/approval`. `runtime/host` and `core/port` are in the inventory, `state/new-one` is no
+        # ready ID of the registry.
+        assert Selection.piece(ctx.registry, changes, root).new_piece_consumers ==
+                 ["runtime/unit", "workflow/approval"]
       end
     end
 
