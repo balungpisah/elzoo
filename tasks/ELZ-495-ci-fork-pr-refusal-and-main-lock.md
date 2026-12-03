@@ -1,6 +1,6 @@
 # ELZ-495 — CI: a fork pull request fails the required checks, and only the queue identity merges into main
 
-- Dependencies: ELZ-463, ELZ-469
+- Dependencies: ELZ-463, ELZ-469, ELZ-542
 
 Closes #1115.
 
@@ -10,6 +10,11 @@ that decision; it is not open.
 
 ELZ-463 and ELZ-469 also edit `AGENTS.md`, and ELZ-463 also edits
 `docs/development/10-symbolic-ci.md`, so this task merges after both.
+ELZ-542 also edits `.github/workflows/symbolic-check.yml`,
+`scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`, `scripts/merge-queue.py`,
+`scripts/test-merge-queue.py`, `docs/development/10-symbolic-ci.md` and
+`docs/development/13-coordinator.md`, so this task merges after it too.
+`scripts/check-ci-runners.py` then pins `check-aggregate` as a matrix job; the refusal step of item 1 is unaffected by it.
 
 ## Outcome and scope
 

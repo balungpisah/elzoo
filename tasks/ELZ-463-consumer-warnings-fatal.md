@@ -1,6 +1,6 @@
 # ELZ-463 — harness: compile warnings are fatal in the copied consumer, and every changed ready Piece runs in a consumer of its own
 
-- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458
+- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542
 
 Part of the fix for #1121 (closed by ELZ-469).
 
@@ -29,7 +29,7 @@ alone before its merge.
    `run_consumer_suite!/5` passes `--warnings-as-errors` to the inner
    `mix test`, so a warning in a copied `lib/` file or in a copied test file
    fails the consumer suite. Every consumer built through `project/3` (per-ID,
-   aggregate, own consumer of a ready ID, and the helper tests) gets it.
+   aggregate shards and the whole-catalogue compile of ELZ-542, own consumer of a ready ID, and the helper tests) gets it.
 2. **Cure warnings fatal when the project asks for it.**
    `Mix.Tasks.Compile.Cure` fails the compile (after all sources of the run are
    compiled, listing each warning with its source file) when a Cure source
@@ -50,7 +50,7 @@ alone before its merge.
    `test/export_test.exs`, 300 s limit), whether or not it was ready at the
    base. Affected mode (`mix check --affected BASE`) includes the same tests
    for the changed ready IDs of its diff. Full and part modes have no base and
-   do not add them; the full check keeps the per-ID and aggregate consumers,
+   do not add them; the full check keeps the per-ID consumers, the aggregate shards and the whole-catalogue test,
    and ELZ-469 checks every ready Piece's closure in every
    mode. Update the report and LIMIT lines of `Elzoo.CheckSelection`, the
    moduledoc of `lib/mix/tasks/check.ex`, the test names and comments in
@@ -89,6 +89,8 @@ Paths: `test/support/cure_consumer_case_test_helper.exs`,
 `test/export_test.exs`, `test/test_helper.exs`, `AGENTS.md`,
 `docs/development/10-symbolic-ci.md`, `docs/consuming.md`. New external
 dependencies: none.
+
+It merges after ELZ-542, which changes `test/export_test.exs`, `test/support/cure_consumer_case_test_helper.exs`, `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs` and `docs/development/10-symbolic-ci.md`; pull request #1295 merges `main` after it and applies item 1 to the shard consumers and the whole-catalogue compile.
 
 ## Acceptance
 
