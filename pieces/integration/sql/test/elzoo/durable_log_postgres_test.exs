@@ -1768,10 +1768,24 @@ defmodule Elzoo.DurableLog.PostgresTest do
              PostgresHarness.failure_message({:error, types})
 
     assert PostgresHarness.failure_message(%Postgrex.QueryError{message: "other"}) ==
-             "PostgreSQL test database refused the first query: Postgrex.QueryError"
+             "PostgreSQL test database refused the first query: a reason of kind exception"
 
     assert PostgresHarness.failure_message(%ArgumentError{message: "bad argument"}) ==
-             "PostgreSQL test database refused the first query: ArgumentError"
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    assert PostgresHarness.failure_message(%Postgrex.Error{postgres: %{pg_code: "nope"}}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    for {reason, kind} <- [
+          {%{a: 1}, "map"},
+          {[a: 1], "list"},
+          {{:a, 1}, "tuple"},
+          {"text", "binary"},
+          {1, "other"}
+        ] do
+      assert PostgresHarness.failure_message({:error, reason}) ==
+               "PostgreSQL test database refused the first query: a reason of kind " <> kind
+    end
 
     server = %Postgrex.Error{postgres: %{code: :invalid_password, pg_code: "28P01"}}
 
@@ -1827,23 +1841,25 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
-  # The module named in a message is checked without loading anything: an exception module that
-  # is not loaded is not loaded (its on-load code does not run), and a loaded module that only
-  # exports exception/1 is not named. Both are described as maps.
-  test "failure_message_names_only_a_loaded_exception_module" do
+  # No module is named or called: an exception module that is not loaded stays unloaded (its
+  # on-load code does not run), a loaded module's own __struct__/0 is not called, and a loaded
+  # module that only exports exception/1 is not named. Each is described by its kind only.
+  test "failure_message_never_names_or_calls_a_module" do
     tag = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     dir = Path.join(System.tmp_dir!(), "elz524_" <> tag)
     File.mkdir_p!(dir)
     unloaded = Module.concat(Elzoo.DurableLog, "UnloadedError" <> tag)
     plain = Module.concat(Elzoo.DurableLog, "PlainModule" <> tag)
-    key = {__MODULE__, :on_load, tag}
+    callback = Module.concat(Elzoo.DurableLog, "StructCallback" <> tag)
+    loaded_key = {__MODULE__, :on_load, tag}
+    called_key = {__MODULE__, :struct_called, tag}
 
     [{^unloaded, beam}] =
       Code.compile_string("""
       defmodule #{inspect(unloaded)} do
         defexception message: "unloaded"
         @on_load :mark
-        def mark, do: :persistent_term.put(#{inspect(key)}, true)
+        def mark, do: :persistent_term.put(#{inspect(loaded_key)}, true)
       end
       """)
 
@@ -1856,21 +1872,9 @@ defmodule Elzoo.DurableLog.PostgresTest do
     on_exit(fn ->
       :code.del_path(String.to_charlist(dir))
       File.rm_rf!(dir)
-      :persistent_term.erase(key)
+      :persistent_term.erase(loaded_key)
+      :persistent_term.erase(called_key)
     end)
-
-    :persistent_term.erase(key)
-    assert :code.is_loaded(unloaded) == false
-
-    assert PostgresHarness.failure_message(%{
-             __exception__: true,
-             __struct__: unloaded,
-             message: "x"
-           }) ==
-             "PostgreSQL test database refused the first query: a reason of kind map"
-
-    assert :code.is_loaded(unloaded) == false
-    assert :persistent_term.get(key, false) == false
 
     [{^plain, _}] =
       Code.compile_string("""
@@ -1879,19 +1883,43 @@ defmodule Elzoo.DurableLog.PostgresTest do
       end
       """)
 
-    assert {:file, _} = :code.is_loaded(plain)
+    [{^callback, _}] =
+      Code.compile_string("""
+      defmodule #{inspect(callback)} do
+        def __struct__ do
+          :persistent_term.put(#{inspect(called_key)}, true)
+          %{__struct__: __MODULE__, __exception__: true, message: "x"}
+        end
 
-    for reason <- [
-          %{__exception__: true, __struct__: plain, message: "x"},
-          {:error, %{__exception__: true, __struct__: plain, message: "x"}}
+        def exception(_), do: __struct__()
+        def message(_), do: "x"
+      end
+      """)
+
+    :persistent_term.erase(loaded_key)
+    assert :code.is_loaded(unloaded) == false
+    assert {:file, _} = :code.is_loaded(plain)
+    assert {:file, _} = :code.is_loaded(callback)
+
+    for module <- [unloaded, plain, callback],
+        reason <- [
+          %{__exception__: true, __struct__: module, message: "x"},
+          {:error, %{__exception__: true, __struct__: module, message: "x"}}
         ] do
       message = PostgresHarness.failure_message(reason)
-      assert message == "PostgreSQL test database refused the first query: a reason of kind map"
-      refute message =~ inspect(plain)
+
+      assert message ==
+               "PostgreSQL test database refused the first query: a reason of kind exception"
+
+      refute message =~ inspect(module)
     end
 
+    assert :code.is_loaded(unloaded) == false
+    assert :persistent_term.get(loaded_key, false) == false
+    assert :persistent_term.get(called_key, false) == false
+
     assert PostgresHarness.failure_message(%ArgumentError{message: "x"}) ==
-             "PostgreSQL test database refused the first query: ArgumentError"
+             "PostgreSQL test database refused the first query: a reason of kind exception"
   end
 
   defp drain_store_reads(acc) do

@@ -67,54 +67,42 @@ defmodule Elzoo.DurableLog.PostgresHarness do
 
   @doc """
   The message for a first query that failed, from its `{:error, reason}` or its exception
-  (ELZ-524). Pure, and credential-safe by construction: it never copies text or data from the
-  failure, which may carry the database URL, user or password, and builds the message only from
-  reviewed text and names that come from code or from Postgrex's fixed tables.
+  (ELZ-524). Pure and credential-safe by construction: it copies no text or data from the
+  failure, which may carry the database URL, user or password, names no module and calls no
+  function of one. Three known shapes are matched by pattern; every other failure is described
+  by its kind only.
 
-  - A `DBConnection.ConnectionError` keeps the "unreachable" text.
-  - Another exception names its module, when that module is already loaded and its struct is an
-    exception struct (the check loads nothing); otherwise the term is described as a map. A `Postgrex.QueryError` that says a type "can not be
-    handled by the types module" adds that phrase and the `quote_all_identifiers` hint; a
-    `Postgrex.Error` from the server adds its SQLSTATE condition name.
-  - Any other reason names only its kind (atom, tuple, map, list, binary or other).
+  - `%DBConnection.ConnectionError{}` keeps the "unreachable" text.
+  - `%Postgrex.QueryError{}` that says a type "can not be handled by the types module" gives a
+    fixed text with the `quote_all_identifiers` hint.
+  - `%Postgrex.Error{}` gives a fixed text with the SQLSTATE condition name that Postgrex's
+    fixed table gives for its `pg_code`.
+  - Anything else: "a reason of kind <exception|atom|tuple|map|list|binary|other>".
   """
   def failure_message({:error, reason}), do: failure_message(reason)
   def failure_message(%DBConnection.ConnectionError{}), do: @unreachable
 
-  def failure_message(%{__exception__: true, __struct__: module} = exception)
-      when is_atom(module) do
-    if exception_module?(module),
-      do: @refused <> inspect(module) <> detail(exception),
-      else: @refused <> "a reason of kind map"
+  def failure_message(%Postgrex.QueryError{message: message} = reason) when is_binary(message) do
+    if message =~ "can not be handled by the types module",
+      do:
+        @refused <>
+          "Postgrex.QueryError: a type can not be handled by the types module" <> @types_hint,
+      else: @refused <> "a reason of kind " <> kind(reason)
+  end
+
+  def failure_message(%Postgrex.Error{postgres: %{pg_code: code}} = reason) when is_binary(code) do
+    case Postgrex.ErrorCode.code_to_name(code) do
+      name when is_atom(name) and not is_nil(name) ->
+        @refused <> "Postgrex.Error (SQLSTATE condition " <> Atom.to_string(name) <> ")"
+
+      _ ->
+        @refused <> "a reason of kind " <> kind(reason)
+    end
   end
 
   def failure_message(other), do: @refused <> "a reason of kind " <> kind(other)
 
-  # Names a module only when it is already loaded (never loads one, so no on-load code runs)
-  # and its own struct is an exception struct; a module that merely exports exception/1 is not.
-  defp exception_module?(module) do
-    :code.is_loaded(module) != false and function_exported?(module, :__struct__, 0) and
-      match?(%{__exception__: true}, module.__struct__())
-  end
-
-  defp detail(%Postgrex.QueryError{message: message}) when is_binary(message) do
-    if message =~ "can not be handled by the types module",
-      do: ": a type can not be handled by the types module" <> @types_hint,
-      else: ""
-  end
-
-  defp detail(%Postgrex.Error{postgres: %{pg_code: code}}) when is_binary(code) do
-    case Postgrex.ErrorCode.code_to_name(code) do
-      name when is_atom(name) and not is_nil(name) ->
-        " (SQLSTATE condition " <> Atom.to_string(name) <> ")"
-
-      _ ->
-        ""
-    end
-  end
-
-  defp detail(_), do: ""
-
+  defp kind(%{__exception__: true}), do: "exception"
   defp kind(term) when is_atom(term), do: "atom"
   defp kind(term) when is_tuple(term), do: "tuple"
   defp kind(term) when is_map(term), do: "map"
