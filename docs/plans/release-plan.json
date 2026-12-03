@@ -15886,10 +15886,12 @@
     {
       "id": "runtime/bounded-call",
       "job": "ELZ-507",
-      "note": "Planned runtime capability: run(fun, timeout_ms) and run(fun, timeout_ms, supervisor:) run one function in another process that is never linked to the caller, returning {:ok, v}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started}, with the call process down and no message left when it returns.",
+      "note": "Run one zero-arity function in another process under a time bound, never linked to the caller: run(fun, timeout_ms) and run(fun, timeout_ms, supervisor: sup) with timeout_ms an integer in 0..4,294,967,295 (else FunctionClauseError) and supervisor: a Task.Supervisor pid or name as the only option (else ArgumentError), both before any process starts. Result {:ok, value}, {:error, :crashed} (fun raised, threw or exited, or its process ended before answering), {:error, :timeout} (no answer within timeout_ms from the call), or, supervised only, {:error, :not_started} (supervisor absent or at max_children, fun never ran); no exception text, exit reason or value is logged or returned in a failure. Properties: P1 the caller is never linked to a process of the call and its trap-exit flag is never read or changed; P2 when run returns no reply, DOWN or EXIT from the call is in the caller's mailbox and no monitor of the call remains; P3 a failure in fun, or a kill of its process, is {:error, :crashed} and the caller survives; P4 fun is stopped when timeout_ms passes, and an answer or crash the guard received before it read the stop is returned as such; P5 the caller's death kills the work's process; P6 run returns only after the work's process has ended (within timeout_ms plus the kill and, supervised, the supervisor's terminate_child answer), a start still pending in the supervisor at the bound is not waited for and runs nothing later, and a guard that ends without reporting gives {:error, :crashed} at once; P7 the work's $callers has the caller at its head; P8 supervised, the work's process is the supervisor's child while it runs and Task.Supervisor.terminate_child/2 for it has returned before run returns, so its slot is free, and a start the supervisor performs after the call returned neither runs fun nor logs anything.",
       "baseline_status": "not in baseline (new row, ELZ-507)",
-      "disposition": "planned-contract",
-      "catalogue_reference": "registry/catalogue.json"
+      "disposition": "ready-contract",
+      "catalogue_reference": "registry/catalogue.json",
+      "manifest": "pieces/runtime/bounded-call/piece.json",
+      "manifest_sha256": "200ea90b8734aca9bde70690929ba853d5da5cc55197c07d653cd8c967738c67"
     },
     {
       "id": "assembly/run-host",
