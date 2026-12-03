@@ -327,6 +327,127 @@ defmodule Elzoo.NotificationTest do
     refute :deadline in Binding.no_send()
   end
 
+  ## ELZ-510: the session through runtime/bounded-call under transport_supervisor
+
+  # Runs `call` in a spawned caller (trapping exits when asked); await_caller/1 gives the result
+  # and the messages the caller holds 100 ms after the return.
+  defp in_caller(call, trap) do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        Process.flag(:trap_exit, trap)
+        result = call.()
+        Process.sleep(100)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:caller_done, self(), result, messages})
+      end)
+
+    {caller, Process.monitor(caller)}
+  end
+
+  defp await_caller({caller, ref}) do
+    receive do
+      {:caller_done, ^caller, result, messages} ->
+        assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+        {result, messages}
+
+      {:DOWN, ^ref, :process, ^caller, reason} ->
+        flunk("the caller died: #{inspect(reason)}")
+    after
+      30_000 -> flunk("the caller did not return")
+    end
+  end
+
+  # A credential Need that reports the session process and blocks until :go.
+  defp blocking_credentials do
+    test = self()
+
+    fn ->
+      send(test, {:session, self()})
+
+      receive do
+        :go -> {:ok, {@user, @password}}
+      end
+    end
+  end
+
+  defp wait_until(check, tries \\ 30_000) do
+    cond do
+      check.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("condition not reached")
+
+      true ->
+        Process.sleep(1)
+        wait_until(check, tries - 1)
+    end
+  end
+
+  test "session_leaves_no_message", ctx do
+    cases = [
+      {loopback(:accept, ctx), :accepted},
+      {loopback(:accept, ctx, credentials: fn -> {:error, :unavailable} end),
+       {:error, :credentials_unavailable, :smtp}},
+      {loopback(:stall_after_data, ctx, send_timeout_ms: 300), {:error, :deadline, :smtp}}
+    ]
+
+    for {{config, expected}, i} <- Enum.with_index(cases) do
+      {result, messages} = await_caller(in_caller(fn -> send_one(config) end, true))
+
+      case expected do
+        :accepted -> assert is_map(result), "#{i}: #{inspect(result)}"
+        error -> assert result == error, "#{i}"
+      end
+
+      refute Enum.any?(messages, fn
+               {:EXIT, _, _} -> true
+               {:DOWN, _, _, _, _} -> true
+               {ref, _} when is_reference(ref) -> true
+               _ -> false
+             end),
+             "#{i}: #{inspect(messages)}"
+    end
+  end
+
+  test "killed_session", ctx do
+    config = loopback(:accept, ctx, credentials: blocking_credentials())
+    caller = in_caller(fn -> send_one(config) end, false)
+    assert_receive {:session, session}, 30_000
+    Process.exit(session, :kill)
+    # The {:MailCrashed, :MailMalformed, nil} row.
+    assert {{:error, :adapter_error, :smtp}, []} = await_caller(caller)
+    assert Task.Supervisor.children(ctx.tasks) == []
+  end
+
+  test "caller_death_stops_session", ctx do
+    config = loopback(:accept, ctx, credentials: blocking_credentials())
+    {caller, _ref} = in_caller(fn -> send_one(config) end, false)
+    assert_receive {:session, session}, 30_000
+    ref = Process.monitor(session)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^session, _}, 30_000
+    wait_until(fn -> Task.Supervisor.children(ctx.tasks) == [] end)
+  end
+
+  test "pool_bound_kept", ctx do
+    one = start_supervised!({Task.Supervisor, max_children: 1}, id: :one)
+    held = loopback(:accept, %{ctx | tasks: one}, credentials: blocking_credentials())
+    free = loopback(:accept, %{ctx | tasks: one})
+    first = Task.async(fn -> send_one(held) end)
+    assert_receive {:session, session}, 30_000
+    # Today's full-pool row: {:MailCrashed, :MailMalformed, nil}.
+    assert send_one(free) == {:error, :adapter_error, :smtp}
+    send(session, :go)
+    assert is_map(Task.await(first, 30_000))
+
+    for i <- 1..100 do
+      assert is_map(send_one(free)), "send #{i}"
+    end
+  end
+
   ## T9 same identity twice
 
   test "T9 the same identity is never sent twice without reconciliation: second dispatch refused, restart read-only, re-admission same key (EffectIntent owner)",

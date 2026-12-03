@@ -18,7 +18,8 @@
   "dependencies": [
     "core/effect",
     "delivery/effect-intent",
-    "integration/json"
+    "integration/json",
+    "runtime/bounded-call"
   ],
   "contract": "One email through Swoosh's SMTP adapter and gen_smtp, bound to the core/effect declaration and the delivery/effect-intent owner: accepted{provider_id} is acceptance not delivery; refused{invalid_address | rejected_recipient | too_large | throttled | authentication_failed | credentials_unavailable | connect_failed}; unknown{reason} after handover or for an unclassifiable transaction reply; no Adapter retry; injected credential and trust Needs; verified TLS for every non-loopback relay.",
   "limits": [
@@ -56,7 +57,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/notification_test.exs",
-      "claim": "Named scenarios against an in-process loopback gen_smtp_server: accepted, invalid address, rejected recipient, too large, authentication failure, throttling, dropped connection after DATA, deadline, same identity twice, redaction in logs/errors/inspect/status/telemetry, credential Need shapes, connection refused, forged completion, classification table, configuration, verified TLS and the runtime:false smoke test; finite evidence, not proof."
+      "claim": "Named scenarios against an in-process loopback gen_smtp_server: accepted, invalid address, rejected recipient, too large, authentication failure, throttling, dropped connection after DATA, deadline, same identity twice, redaction in logs/errors/inspect/status/telemetry, credential Need shapes, connection refused, forged completion, classification table, configuration, verified TLS and the runtime:false smoke test; ELZ-510: session_leaves_no_message (a trapping caller of send_effect/1 with an accepted session, a refused credential Need and a stall after DATA keeps no EXIT, DOWN or reference message 100 ms after the return), killed_session (a killed session is the MailCrashed row and a non-trapping caller survives), caller_death_stops_session (the session ends and the supervisor has no child) and pool_bound_kept (max_children 1: a second send while one is blocked gets the full-pool row, then 100 consecutive sends succeed); restoring Task.Supervisor.async with Task.yield leaves an EXIT in the accepted case and kills the non-trapping caller; finite evidence, not proof."
     },
     {
       "kind": "upstream",
@@ -80,7 +81,11 @@
       "kind": "upstream",
       "provider": "elixir",
       "reference": "https://hexdocs.pm/logger/1.20.4/Logger.html#put_process_level/2",
-      "claim": "Elixir 1.20.4 Logger process level and Task.Supervisor semantics."
+      "claim": "Elixir 1.20.4 Logger process level."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms, supervisor: sup) runs fun as a child of the Task.Supervisor sup, never linked to the caller, and returns {:ok, value}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started} only after that child has ended and Task.Supervisor.terminate_child/2 has returned, so its slot is free, with no reply, DOWN or EXIT message and no monitor left in the caller; the caller's death kills it. Each SMTP session is one such call under send_timeout_ms and transport_supervisor."
     },
     {
       "kind": "assumption",

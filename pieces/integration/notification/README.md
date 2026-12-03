@@ -98,6 +98,12 @@ end
   is checked with guards only, never logged, inspected, stored, put in an error
   term, envelope, status, evidence or telemetry. The Piece never reads
   application configuration for it. `integration/secrets` is not a dependency.
+- **Transport process.** The SMTP session runs through `runtime/bounded-call`
+  under `transport_supervisor` (a bounded `Task.Supervisor` whose
+  `max_children` is the Piece's concurrency bound): the session is its child
+  while it runs, its slot is free when `send_effect/1` returns, it leaves no
+  reply, `:DOWN` or `:EXIT` message in the caller, and a killed session is the
+  `MailCrashed` row, like a full or absent supervisor.
 - **Trust (TLS).** Verified TLS is required for every relay except `127.0.0.1`
   and `localhost`: `{:verified, :system}` uses `:public_key.cacerts_get/0`,
   `{:verified, {:cacerts, ders}}` takes 1..64 DER certificates. The Adapter
