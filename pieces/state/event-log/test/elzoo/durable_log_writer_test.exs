@@ -70,6 +70,72 @@ defmodule Elzoo.DurableLog.WriterTest do
     end
   end
 
+  # A Store that commits other writers' records at a chosen moment: on the
+  # first read after an armed :interleave message, it appends n records
+  # before it serves that read, so the head moves between a Writer's head
+  # read and its tail read (a deterministic interleaving, not a race).
+  defmodule Interleaving do
+    @moduledoc false
+    for {op, args} <- [head: [:stream], capabilities: [], read_at: [:stream, :seq]] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)),
+        do: apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)])
+    end
+
+    def append({_, opts}, stream, expected, rows, items),
+      do: Memory.append({Memory, opts}, stream, expected, rows, items)
+
+    def lookup({_, opts}, stream, key), do: Memory.lookup({Memory, opts}, stream, key)
+
+    def read({_, opts} = store, stream, from, limit) do
+      case Agent.get_and_update(opts.agent, &{&1, 0}) do
+        0 ->
+          :ok
+
+        n ->
+          {:ok, head} = Memory.head({Memory, opts}, stream)
+          nonce = :crypto.strong_rand_bytes(16)
+
+          rows =
+            for seq <- (head.revision + 1)..(head.revision + n) do
+              r = %Record{
+                stream: stream,
+                sequence: seq,
+                kind: "added",
+                schema_version: 1,
+                payload: "other",
+                nonce: nonce
+              }
+
+              %{r | digest: Log.digest(r)}
+            end
+
+          {:committed, _} = Memory.append({Memory, opts}, stream, head.revision, rows, [])
+      end
+
+      _ = store
+      Memory.read({Memory, opts}, stream, from, limit)
+    end
+  end
+
+  # Memory without lookup/3: a Store that does not keep lookup keys.
+  defmodule Keyless do
+    @moduledoc false
+    for {op, args} <- [
+          head: [:stream],
+          capabilities: [],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :seq],
+          append: [:stream, :expected, :rows, :items]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)),
+        do: apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)])
+    end
+  end
+
   defmodule Counting do
     @moduledoc false
     for {op, args} <- [
@@ -78,7 +144,8 @@ defmodule Elzoo.DurableLog.WriterTest do
           read: [:stream, :from, :limit],
           read_at: [:stream, :seq],
           repair_torn_tail: [:stream, :expected, :staged, :nonce],
-          append: [:stream, :expected, :rows, :items]
+          append: [:stream, :expected, :rows, :items],
+          lookup: [:stream, :key]
         ] do
       variables = Enum.map(args, &Macro.var(&1, nil))
 
@@ -555,5 +622,43 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert {:error, :invalid_start} = start_writer(s, start: :head, checkpoint: hook)
     assert {:error, :invalid_start} = start_writer(s, start: :tail)
     assert {:ok, _} = start_writer(s, start: :replay)
+  end
+
+  test "#1125 a keyed append to a Store without lookup/3 is refused and writes nothing", %{
+    store: {_, opts} = s
+  } do
+    {:ok, writer} = start_writer({Keyless, opts})
+
+    assert Writer.append(writer, [{"added", 1, "event", "k1"}]) ==
+             {:rejected, :lookup_unsupported}
+
+    assert {:ok, %{revision: 0}} = Memory.head(s, "writer")
+    assert {:committed, 1} = Writer.append(writer, [{"added", 1, "event"}])
+
+    {:ok, keyed} = start_writer(s, stream: "writer")
+    assert {:committed, 2} = Writer.append(keyed, [{"added", 1, "event", "k1"}])
+  end
+
+  for {n, label} <- [{1, "one record"}, {3, "three records"}] do
+    test "#1125 start: :head is consistent when #{label} commit between its head and tail reads",
+         %{store: {_, opts} = s} do
+      assert {:committed, 2} = Memory.append(s, "writer", 0, [row(1), row(2)], [])
+      {:ok, agent} = Agent.start_link(fn -> unquote(n) end)
+      store = {Interleaving, Map.put(opts, :agent, agent)}
+      {:ok, writer} = start_writer(store, start: :head)
+      assert %{cursor: {cursor, false, []}} = :sys.get_state(writer).replay
+      assert cursor == 2 + unquote(n)
+      assert {:committed, next} = Writer.append(writer, [{"added", 1, "event", "k1"}])
+      assert next == cursor + 1
+
+      # And the same interleaving on the conflict path.
+      assert {:committed, _} = Memory.append(s, "writer", next, [row(next + 1)], [])
+      Agent.update(agent, fn _ -> unquote(n) end)
+      assert {:conflict, _} = Writer.append(writer, [{"added", 1, "event"}])
+      assert Process.alive?(writer)
+      assert %{cursor: {after_conflict, false, []}} = :sys.get_state(writer).replay
+      assert after_conflict == next + 1 + unquote(n)
+      assert {:committed, _} = Writer.append(writer, [{"added", 1, "event"}])
+    end
   end
 end

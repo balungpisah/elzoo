@@ -69,8 +69,15 @@ defmodule Elzoo.DurableLog.Writer do
     request = %{stream: state.stream, expected: expected, records: records, outbox: items}
 
     case Log.preflight(request, state.fold, state.limits) do
-      :ok -> append_validated(state, expected, records, items)
-      rejected -> {:reply, rejected, state}
+      :ok ->
+        # A Store keeps lookup keys exactly when it implements lookup/3; any
+        # other Store would commit the record and drop its key.
+        if keyed?(records) and not keeps_keys?(state.store),
+          do: {:reply, {:rejected, :lookup_unsupported}, state},
+          else: append_validated(state, expected, records, items)
+
+      rejected ->
+        {:reply, rejected, state}
     end
   end
 
@@ -295,18 +302,31 @@ defmodule Elzoo.DurableLog.Writer do
   # start: :head reads no record below the head: the replay state starts at
   # the head revision with the fold's initial model. Only the row above the
   # head is read, to find a staged torn tail for repair.
-  defp from_head(state, head) do
-    with {:ok, rows, head} <- Log.read(state.store, state.stream, head.revision + 1, 2) do
-      fold = state.fold |> Map.put(:limits, state.limits)
+  # The head read and the read above it are two Store calls: when other
+  # writers commit between them, the read returns a later head and rows at or
+  # below it. Start from the later head and read above it again, until the
+  # two agree, so no committed record is replayed at or below the cursor
+  # (where it would look like damage without a witness).
+  defp from_head(state, head, tries \\ 16)
 
-      fold =
-        Map.put(fold, :resume, %{
-          model: fold.initial,
-          cursor: {head.revision, false, []},
-          seen: %{}
-        })
+  defp from_head(_state, _head, 0), do: {:error, :unavailable}
 
-      Log.replay(rows, head, fold)
+  defp from_head(state, head, tries) do
+    with {:ok, rows, read_head} <- Log.read(state.store, state.stream, head.revision + 1, 2) do
+      if read_head.revision != head.revision do
+        from_head(state, read_head, tries - 1)
+      else
+        fold = state.fold |> Map.put(:limits, state.limits)
+
+        fold =
+          Map.put(fold, :resume, %{
+            model: fold.initial,
+            cursor: {head.revision, false, []},
+            seen: %{}
+          })
+
+        Log.replay(rows, read_head, fold)
+      end
     end
   end
 
@@ -349,6 +369,11 @@ defmodule Elzoo.DurableLog.Writer do
   end
 
   defp checkpoint_option(_), do: :ok
+
+  defp keyed?(records), do: Enum.any?(records, &match?({_, _, _, _}, &1))
+
+  defp keeps_keys?({module, _}),
+    do: Code.ensure_loaded?(module) and function_exported?(module, :lookup, 3)
 
   defp start_option(%{start: :replay}), do: :ok
   defp start_option(%{start: :head, checkpoint: nil}), do: :ok
