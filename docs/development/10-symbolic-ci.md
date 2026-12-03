@@ -75,6 +75,8 @@ not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (t
 `test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
 `K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
 `["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+At ELZ-556, `shard_size` is 35 and `heavy` is `["assembly/checked-command", "assembly/run-engine"]`, giving `K = 7`,
+because shard 5 warned three times (#1358) and the measured times put shard 2 over budget on a slow runner too.
 
 **A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
 limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
