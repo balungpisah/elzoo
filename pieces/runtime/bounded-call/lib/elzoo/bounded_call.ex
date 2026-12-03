@@ -25,9 +25,12 @@ defmodule Elzoo.BoundedCall do
   """
 
   @max_timeout 4_294_967_295
-  # The caller's second bound: how long it waits for the guard after a stop, or
-  # for the guard's :DOWN after its report, before it kills the guard itself.
+  # The caller's second bound: every wait of the caller ends by the deadline
+  # plus @grace_ms, whatever the guard, the work or the supervisor does. The
+  # last @kill_ms of it are kept for killing the work and the guard and seeing
+  # them end.
   @grace_ms 5_000
+  @kill_ms 1_000
   @task_supervisor {:supervisor, Task.Supervisor, 1}
 
   @doc """
@@ -100,7 +103,11 @@ defmodule Elzoo.BoundedCall do
 
   defp call(fun, deadline, mode) do
     caller = self()
+    # `tag` is the work's (its go, its identification, its exit reason) and is
+    # in the start function a supervisor receives; `ctag` is the caller's and
+    # the guard's own, so no one else can forge a report to the caller.
     tag = make_ref()
+    ctag = make_ref()
 
     callers =
       case Process.get(:"$callers") do
@@ -109,150 +116,192 @@ defmodule Elzoo.BoundedCall do
       end
 
     {guard, monitor} =
-      spawn_monitor(fn -> guard(caller, tag, fun, mode, callers, deadline) end)
+      spawn_monitor(fn -> guard(caller, tag, ctag, fun, mode, callers, deadline) end)
 
-    starting(guard, monitor, tag, deadline)
+    result = starting(guard, monitor, ctag, deadline)
+    flush(tag)
+    result
   end
 
-  # Before the guard reports a started work process.
-  defp starting(guard, monitor, tag, deadline) do
-    receive do
-      {^tag, :started, work, owner} ->
-        running(guard, monitor, tag, {work, owner}, deadline)
+  # Before the guard reports a started work process. `last` is the caller's
+  # second bound.
+  defp starting(guard, monitor, ctag, deadline) do
+    last = deadline + @grace_ms
 
-      {^tag, :result, result} ->
-        down(guard, monitor, result)
+    receive do
+      {^ctag, :started, work, owner} ->
+        running(guard, monitor, ctag, {work, owner}, deadline, last)
+
+      {^ctag, :result, result} ->
+        down(guard, monitor, ctag, result, last)
 
       {:DOWN, ^monitor, :process, ^guard, _} ->
-        flush(tag)
-        {:error, :crashed}
+        guard_died(ctag, nil, last)
     after
-      remaining(deadline) -> at_bound(guard, monitor, tag)
+      remaining(deadline) -> at_bound(guard, monitor, ctag, nil, last)
     end
   end
 
   @doc false
   # The caller's step when its bound passes, before or after the guard reported
   # a start: it sends the guard a stop and waits for the guard's report or its
-  # :DOWN. The guard holds the deadline too and never blocks (a start call runs
-  # in its helper), so it answers: it ends a pending start, or a work it has
-  # started, and reports :timeout only once that work has ended; a report it
-  # sent before it read the stop is the result (P4). A guard that dies without
-  # reporting gives :crashed, and the caller ends the work it was told of.
-  # Public only so that this decision can be tested with a loaded mailbox.
-  def at_bound(guard, monitor, tag, work \\ nil) do
-    send(guard, {tag, :stop})
-    stopped(guard, monitor, tag, work)
+  # :DOWN. The guard holds the deadline too and never blocks on a start (a
+  # helper makes the start call), so it answers: it ends a pending start, or a
+  # work it has started, and reports only once that work has ended; a report
+  # it sent before it read the stop is the result (P4). A guard that dies
+  # without reporting gives :crashed, and the caller ends the work it was told
+  # of. Public only so that this decision can be tested with a loaded mailbox;
+  # called at the bound, its second bound is @grace_ms from now.
+  def at_bound(guard, monitor, ctag, work \\ nil) do
+    at_bound(guard, monitor, ctag, work, System.monotonic_time(:millisecond) + @grace_ms)
   end
 
-  defp stopped(guard, monitor, tag, work) do
-    receive do
-      {^tag, :started, pid, owner} ->
-        stopped(guard, monitor, tag, {pid, owner})
+  defp at_bound(guard, monitor, ctag, work, last) do
+    send(guard, {ctag, :stop})
+    stopped(guard, monitor, ctag, work, last)
+  end
 
-      {^tag, :result, result} ->
-        down(guard, monitor, result)
+  defp stopped(guard, monitor, ctag, work, last) do
+    receive do
+      {^ctag, :started, pid, owner} ->
+        stopped(guard, monitor, ctag, {pid, owner}, last)
+
+      {^ctag, :result, result} ->
+        down(guard, monitor, ctag, result, last)
 
       {:DOWN, ^monitor, :process, ^guard, _} ->
-        guard_died(tag, work)
+        guard_died(ctag, work, last)
     after
-      @grace_ms ->
+      remaining(last - @kill_ms) ->
         # The guard neither reported nor ended: kill the work it reported and
-        # wait for its end first, so that the work has ended before anything
-        # can see the guard gone; then kill the guard. No release is awaited.
+        # see it end first, so that the work has ended before anything can see
+        # the guard gone; then kill the guard. No release is awaited.
         case work do
-          {pid, _owner} -> kill_and_wait(pid)
+          {pid, _owner} -> kill_and_wait(pid, last)
           nil -> :ok
         end
 
-        kill_guard(guard, monitor)
-
-        flush(tag)
+        kill_guard(guard, monitor, last)
+        flush(ctag)
         {:error, :timeout}
     end
   end
 
-  defp kill_guard(guard, monitor) do
-    Process.exit(guard, :kill)
-    receive do: ({:DOWN, ^monitor, :process, ^guard, _} -> :ok)
-  end
-
   # After the guard reported the work process.
-  defp running(guard, monitor, tag, work, deadline) do
+  defp running(guard, monitor, ctag, work, deadline, last) do
     receive do
-      {^tag, :result, result} ->
-        down(guard, monitor, result)
+      {^ctag, :result, result} ->
+        down(guard, monitor, ctag, result, last)
 
       {:DOWN, ^monitor, :process, ^guard, _} ->
-        guard_died(tag, work)
+        guard_died(ctag, work, last)
     after
-      remaining(deadline) -> at_bound(guard, monitor, tag, work)
+      remaining(deadline) -> at_bound(guard, monitor, ctag, work, last)
     end
   end
 
   # The guard died without reporting. The caller ends the work the guard had
   # reported (a work whose fun traps exits ignores the link's signal) and frees
-  # its slot. A work never reported to the caller never had its go and ends
-  # through its own link to, or monitor of, the guard.
-  defp guard_died(tag, nil) do
-    flush(tag)
+  # its slot, within its second bound. A work never reported to the caller
+  # never had its go and ends through its own link to, or monitor of, the
+  # guard.
+  defp guard_died(ctag, nil, _last) do
+    flush(ctag)
     {:error, :crashed}
   end
 
-  defp guard_died(tag, {work, owner}) do
-    end_work(work, owner)
-    flush(tag)
+  defp guard_died(ctag, {work, owner}, last) do
+    # The supervisor ends its own child first (no supervisor report); a kill
+    # follows only for what that did not end.
+    release_within(work, owner, last - @kill_ms)
+    kill_and_wait(work, last)
+    flush(ctag)
     {:error, :crashed}
   end
 
-  # The guard ends right after its report; the second bound keeps the caller
-  # from waiting on a guard that does not.
-  defp down(guard, monitor, result) do
+  # The guard reports as soon as the work has ended, then releases the slot
+  # and ends; the caller returns after the guard's :DOWN, so the slot is free
+  # at return. Past the second bound the result is returned without the
+  # release confirmed.
+  defp down(guard, monitor, ctag, result, last) do
     receive do
-      {:DOWN, ^monitor, :process, ^guard, _} -> result
+      {:DOWN, ^monitor, :process, ^guard, _} -> :ok
     after
-      @grace_ms ->
-        kill_guard(guard, monitor)
-        result
+      remaining(last - @kill_ms) -> kill_guard(guard, monitor, last)
+    end
+
+    flush(ctag)
+    result
+  end
+
+  defp kill_guard(guard, monitor, last) do
+    Process.exit(guard, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^guard, _} -> :ok
+    after
+      remaining(last) -> Process.demonitor(monitor, [:flush])
     end
   end
 
-  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+  # Kills a work process and waits for its end up to the second bound; a work
+  # inside a long native call ends only when that call returns (a Limit).
+  defp kill_and_wait(work, last) do
+    ref = Process.monitor(work)
+    Process.exit(work, :kill)
 
+    receive do
+      {:DOWN, ^ref, :process, ^work, _} -> :ok
+    after
+      remaining(last) -> Process.demonitor(ref, [:flush])
+    end
+  end
+
+  # The caller's own release of a work, when the guard can no longer: in a
+  # process it monitors, so that a supervisor that does not answer
+  # terminate_child/2 cannot hold the caller past its second bound.
+  defp release_within(_work, :plain, _until), do: :ok
+
+  defp release_within(work, owner, until) do
+    {pid, ref} = spawn_monitor(fn -> release(work, owner) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      remaining(until) ->
+        Process.exit(pid, :kill)
+        receive do: ({:DOWN, ^ref, :process, ^pid, _} -> :ok)
+    end
+  end
+
+  # Milliseconds left until `instant`, at least 0 and at most the largest
+  # receive timeout (the second bound of the largest timeout_ms lies past it).
+  defp remaining(instant),
+    do: min(max(instant - System.monotonic_time(:millisecond), 0), @max_timeout)
+
+  # Drops every message of the attempt, of any shape, that carries its tag.
   defp flush(tag) do
     receive do
-      {^tag, _, _} -> flush(tag)
-      {^tag, _, _, _} -> flush(tag)
+      message when is_tuple(message) and tuple_size(message) > 0 and elem(message, 0) == tag ->
+        flush(tag)
     after
       0 -> :ok
     end
   end
 
-  # Ends a work process the caller learnt of, when the guard can no longer.
-  defp end_work(work, owner) do
-    kill_and_wait(work)
-    release(work, owner)
-  end
-
-  defp kill_and_wait(work) do
-    ref = Process.monitor(work)
-    Process.exit(work, :kill)
-    receive do: ({:DOWN, ^ref, :process, ^work, _} -> :ok)
-  end
-
   ## The guard
 
-  defp guard(caller, tag, fun, mode, callers, deadline) do
+  defp guard(caller, tag, ctag, fun, mode, callers, deadline) do
     Process.flag(:trap_exit, true)
     caller_ref = Process.monitor(caller)
     guard = self()
     body = fn -> work(guard, tag, fun, callers) end
 
-    case start(body, mode, tag, caller_ref, deadline) do
+    case start(body, mode, ctag, caller_ref, deadline) do
       {:ok, work, owner} ->
-        case identify(work, owner, tag, caller_ref, deadline) do
-          :identified ->
-            commit(caller, caller_ref, tag, work, owner, deadline)
+        case identify(work, owner, tag, ctag, caller_ref, deadline) do
+          {:identified, ref} ->
+            commit(caller, caller_ref, tag, ctag, {work, ref}, owner, deadline)
 
           :caller_down ->
             exit(:shutdown)
@@ -261,22 +310,24 @@ defmodule Elzoo.BoundedCall do
             # Not this call's work: never signalled. A child of this call that
             # has linked to the guard is ended, and its slot freed.
             end_uncommitted(owner)
-            send(caller, {tag, :result, {:error, :not_started}})
+            send(caller, {ctag, :result, {:error, :not_started}})
             exit(:shutdown)
         end
 
       {:not_started, owner} ->
         end_uncommitted(owner)
-        send(caller, {tag, :result, {:error, :not_started}})
+        send(caller, {ctag, :result, {:error, :not_started}})
         # Not :normal, so that a child that links during the scan also ends
         # through its link; its P8b monitor of the guard ends it as well.
         exit(:shutdown)
 
-      {:ended, result} ->
+      {:ended, result, helper} ->
         # The caller died, or the bound passed, while the start was pending.
-        # Report and end now; the exit signal ends the starting helper, and a
-        # start the supervisor performs later finds the guard gone (P8).
-        if result, do: send(caller, {tag, :result, result})
+        # Report and end now. The helper is killed, which a lookup that traps
+        # exits cannot stop; a start the supervisor performs later finds the
+        # guard gone (P8).
+        Process.exit(helper, :kill)
+        if result, do: send(caller, {ctag, :result, result})
         exit(:shutdown)
     end
   end
@@ -288,28 +339,60 @@ defmodule Elzoo.BoundedCall do
   # work processes.
   defp end_uncommitted(owner) do
     {:links, works} = Process.info(self(), :links)
-    Enum.each(works, &stop_work({&1, Process.monitor(&1)}, owner))
+    Enum.each(works, &end_uncommitted(&1, owner))
+  end
+
+  # A work that never had its go runs only this module's code and does not
+  # trap exits: a :shutdown signal ends it, which a supervisor does not report.
+  defp end_uncommitted(pid, owner) do
+    ref = Process.monitor(pid)
+
+    unless supervisor_ended?(pid, owner) do
+      Process.exit(pid, :shutdown)
+    end
+
+    receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
   end
 
   # Under a supervisor the start reply alone does not name the work: the work's
   # first act links to the guard and then sends it {tag, :work, self()}. The
   # guard takes a pid as its work only if that message names it and the pid is
-  # linked to the guard (the link reaches the guard before the message, both
-  # from the work). The message alone can be forged by a supervisor that reads
-  # the start function's environment; the link cannot be made for a process the
-  # supervisor does not control, so no such process gets the go or a signal.
+  # linked to the guard. It watches the replied pid with a monitor meanwhile,
+  # which sends nothing to it, so a work that ends before it identifies itself
+  # ends the wait at once. This protects against a reply that names another
+  # process by mistake; it does not make a hostile supervisor, which receives
+  # the start function, safe (a trusted supervisor is an Assumption).
   # A spawn_link/1 pid is the guard's own work.
-  defp identify(_work, :plain, _tag, _caller_ref, _deadline), do: :identified
+  defp identify(work, :plain, _tag, _ctag, _caller_ref, _deadline),
+    do: {:identified, Process.monitor(work)}
 
-  defp identify(work, {:supervised, _}, tag, caller_ref, deadline) do
+  defp identify(work, {:supervised, _}, tag, ctag, caller_ref, deadline) do
+    ref = Process.monitor(work)
+
     receive do
-      {^tag, :work, ^work} -> if linked?(work), do: :identified, else: :not_identified
-      {^tag, :work, _other} -> :not_identified
-      {^tag, :stop} -> :not_identified
-      {:DOWN, ^caller_ref, :process, _, _} -> :caller_down
+      {^tag, :work, ^work} ->
+        if linked?(work), do: {:identified, ref}, else: unwatch(ref)
+
+      {^tag, :work, _other} ->
+        unwatch(ref)
+
+      {:DOWN, ^ref, :process, _, _} ->
+        :not_identified
+
+      {^ctag, :stop} ->
+        unwatch(ref)
+
+      {:DOWN, ^caller_ref, :process, _, _} ->
+        Process.demonitor(ref, [:flush])
+        :caller_down
     after
-      remaining(deadline) -> :not_identified
+      remaining(deadline) -> unwatch(ref)
     end
+  end
+
+  defp unwatch(ref) do
+    Process.demonitor(ref, [:flush])
+    :not_identified
   end
 
   defp linked?(pid) do
@@ -317,45 +400,43 @@ defmodule Elzoo.BoundedCall do
     pid in links
   end
 
-  # The identified work: the guard's own watch of it, taken before the go, sees
+  # The identified work: the guard's monitor of it, taken before the go, sees
   # its end and answer as a :DOWN even if the work removes its links.
-  defp commit(caller, caller_ref, tag, work, owner, deadline) do
-    work = {work, Process.monitor(work)}
-
+  defp commit(caller, caller_ref, tag, ctag, work, owner, deadline) do
     receive do
       {:DOWN, ^caller_ref, :process, _, _} ->
         # The caller died during the start: the work never gets its go.
-        stop_work(work, owner)
+        end_work(work, owner)
 
-      {^tag, :stop} ->
+      {^ctag, :stop} ->
         # The bound passed during the start: end the work before the report.
-        _ = stop_work(work, owner)
-        send(caller, {tag, :result, {:error, :timeout}})
+        _ = end_work(work, owner)
+        send(caller, {ctag, :result, {:error, :timeout}})
     after
       0 ->
         if remaining(deadline) == 0 do
           # The bound passed during the start: no go after the deadline.
-          _ = stop_work(work, owner)
-          send(caller, {tag, :result, {:error, :timeout}})
+          _ = end_work(work, owner)
+          send(caller, {ctag, :result, {:error, :timeout}})
         else
-          send(caller, {tag, :started, elem(work, 0), owner})
+          send(caller, {ctag, :started, elem(work, 0), owner})
           send(elem(work, 0), {tag, :go})
-          supervise(caller, caller_ref, tag, work, owner)
+          supervise(caller, caller_ref, tag, ctag, work, owner, deadline)
         end
     end
   end
 
-  defp start(body, :plain, _tag, _caller_ref, _deadline), do: {:ok, spawn_link(body), :plain}
+  defp start(body, :plain, _ctag, _caller_ref, _deadline), do: {:ok, spawn_link(body), :plain}
 
   # The lookup and the start call can block (a {:via, _, _} module, a busy or
   # silent supervisor), so a helper linked to the guard makes them, and the
-  # guard stays free to see the caller's :DOWN and its own deadline.
-  defp start(body, {:supervised, sup}, tag, caller_ref, deadline) do
+  # guard stays free to see the caller's :DOWN, a stop and its own deadline.
+  defp start(body, {:supervised, sup}, ctag, caller_ref, deadline) do
     guard = self()
-    helper = spawn_link(fn -> send(guard, {tag, :start, resolve_and_start(sup, body)}) end)
+    helper = spawn_link(fn -> send(guard, {ctag, :start, resolve_and_start(sup, body)}) end)
 
     receive do
-      {^tag, :start, answer} ->
+      {^ctag, :start, answer} ->
         # The helper ends right after its answer; afterwards the guard's only
         # links are work processes (end_uncommitted/1 relies on it).
         receive do: ({:EXIT, ^helper, _} -> :ok)
@@ -366,13 +447,13 @@ defmodule Elzoo.BoundedCall do
         # child it may have started is found through its link to the guard.
         {:not_started, :plain}
 
-      {^tag, :stop} ->
-        {:ended, {:error, :timeout}}
+      {^ctag, :stop} ->
+        {:ended, {:error, :timeout}, helper}
 
       {:DOWN, ^caller_ref, :process, _, _} ->
-        {:ended, nil}
+        {:ended, nil, helper}
     after
-      remaining(deadline) -> {:ended, {:error, :timeout}}
+      remaining(deadline) -> {:ended, {:error, :timeout}, helper}
     end
   end
 
@@ -409,8 +490,11 @@ defmodule Elzoo.BoundedCall do
     _, _ -> :not_started
   end
 
+  # restart: :temporary overrides a supervisor's deprecated restart: default,
+  # and shutdown: :brutal_kill lets the supervisor end the child at once and
+  # without a report when this module asks it to.
   defp start_child(target, body) do
-    case Task.Supervisor.start_child(target, body) do
+    case Task.Supervisor.start_child(target, body, restart: :temporary, shutdown: :brutal_kill) do
       {:ok, work} when is_pid(work) -> {:ok, work}
       _ -> :not_started
     end
@@ -418,35 +502,52 @@ defmodule Elzoo.BoundedCall do
     _, _ -> :not_started
   end
 
-  # Results and stops are taken in arrival order, so an answer that reached
-  # the guard before the stop is the result.
-  defp supervise(caller, caller_ref, tag, {pid, ref} = work, owner) do
+  # Results, stops, the caller's :DOWN and the guard's own deadline are taken
+  # in arrival order. The guard reports as soon as the work has ended and then
+  # releases the slot.
+  defp supervise(caller, caller_ref, tag, ctag, {pid, ref} = work, owner, deadline) do
     receive do
       {:DOWN, ^ref, :process, _, reason} ->
+        send(caller, {ctag, :result, decode(reason, tag)})
         release(pid, owner)
-        send(caller, {tag, :result, decode(reason, tag)})
 
-      {^tag, :stop} ->
-        # An answer that reaches the guard behind the stop, because the work
-        # ended before the kill landed, is still the result.
-        send(caller, {tag, :result, stopped_outcome(stop_work(work, owner), tag)})
+      {^ctag, :stop} ->
+        stop_and_report(caller, tag, ctag, work, owner)
 
       {:DOWN, ^caller_ref, :process, _, _} ->
-        stop_work(work, owner)
+        end_work(work, owner)
+    after
+      # The guard's own deadline: a caller that cannot act on time (suspended,
+      # descheduled) does not let the work run past the bound.
+      remaining(deadline) -> stop_and_report(caller, tag, ctag, work, owner)
     end
   end
 
-  # Kills the work, waits for its :DOWN and releases its slot; returns the
-  # work's exit reason.
-  defp stop_work({pid, ref}, owner) do
-    Process.exit(pid, :kill)
-    reason = receive do: ({:DOWN, ^ref, :process, _, reason} -> reason)
-    release(pid, owner)
-    reason
+  # An answer that reaches the guard behind the stop, because the work ended
+  # before it was ended, is still the result.
+  defp stop_and_report(caller, tag, ctag, work, owner) do
+    send(caller, {ctag, :result, stopped_outcome(end_work(work, owner), tag)})
+  end
+
+  # Ends the work: under a supervisor by terminate_child/2 (the supervisor's
+  # own brutal kill, which it does not report), else, or if that did not end
+  # it, by a kill. Waits for its :DOWN and returns its exit reason; under a
+  # supervisor the slot is then free.
+  defp end_work({pid, ref}, owner) do
+    unless supervisor_ended?(pid, owner), do: Process.exit(pid, :kill)
+    receive do: ({:DOWN, ^ref, :process, _, reason} -> reason)
+  end
+
+  defp supervisor_ended?(_pid, :plain), do: false
+
+  defp supervisor_ended?(pid, {:supervised, target}) do
+    Task.Supervisor.terminate_child(target, pid) == :ok
+  catch
+    _, _ -> false
   end
 
   # The outcome of a stopped work: its own answer if it ended with one before
-  # the kill landed, a timeout otherwise.
+  # it was ended, a timeout otherwise.
   defp stopped_outcome({:shutdown, {tag, {:ok, value}}}, tag), do: {:ok, value}
   defp stopped_outcome({:shutdown, {tag, :crashed}}, tag), do: {:error, :crashed}
   defp stopped_outcome(_reason, _tag), do: {:error, :timeout}

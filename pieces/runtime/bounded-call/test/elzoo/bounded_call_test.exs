@@ -618,7 +618,8 @@ defmodule Elzoo.BoundedCallTest do
     assert_receive {:held, work, _}, @bound
 
     for head <- [[dead], [agent], [dynamic], [claims], [:a_name], :absent, [full]] do
-      {_, result, _, _, _} =
+      # Both attempts' messages are flushed: nothing is left after a fallback.
+      {_, result, mailbox, monitors, _} =
         in_caller(fn ->
           if head == :absent,
             do: Process.delete(:"$ancestors"),
@@ -635,6 +636,7 @@ defmodule Elzoo.BoundedCallTest do
         end)
 
       assert result == {:ok, :value}, inspect(head)
+      assert {mailbox, monitors} == {[], []}, inspect(head)
       assert_received {:ran, ^head}
       refute_received {:ran, ^head}
     end
@@ -1134,6 +1136,17 @@ defmodule Elzoo.BoundedCallTest do
       refute Process.alive?(work)
     end
 
+    test "every message of the attempt, of any shape, is flushed" do
+      assert {{:ok, :value}, false, []} =
+               at_bound_with(
+                 fn tag ->
+                   send(self(), {tag})
+                   send(self(), {tag, :odd, 1, 2, 3})
+                 end,
+                 &send(&1, {&2, :result, {:ok, :value}})
+               )
+    end
+
     test "a report for another tag is left alone" do
       other = make_ref()
 
@@ -1491,6 +1504,206 @@ defmodule Elzoo.BoundedCallTest do
     assert {_, {:error, :crashed}, [], [], true} = await_caller(caller)
     refute Process.alive?(work)
     assert Task.Supervisor.children(sup) == []
+  end
+
+  ## Third review round of #1314 (becad7ac), and the closed guards' cases
+
+  defmodule SaslCapture do
+    @moduledoc false
+    # A :logger handler that sends each event to the test process.
+    def log(event, %{config: %{to: pid}}), do: send(pid, {:log_event, event})
+  end
+
+  # Runs `fun` with SASL reports reaching a capturing handler, as on a host with
+  # handle_sasl_reports: true, and returns the events of the [:otp, :sasl]
+  # domain that it saw.
+  defp sasl_events(fun) do
+    %{filters: filters} = :logger.get_primary_config()
+
+    sasl_stops =
+      for {id, {_, {:stop, _, [:otp, :sasl]}}} = f <- filters, do: {id, f}
+
+    Enum.each(sasl_stops, fn {id, _} -> :logger.remove_primary_filter(id) end)
+
+    :ok =
+      :logger.add_handler(:bounded_call_sasl, SaslCapture, %{config: %{to: self()}, level: :all})
+
+    try do
+      fun.()
+      # Let the supervisor read the work's exit before the handler goes.
+      Process.sleep(200)
+    after
+      :logger.remove_handler(:bounded_call_sasl)
+      Enum.each(sasl_stops, fn {id, {_, filter}} -> :logger.add_primary_filter(id, filter) end)
+    end
+
+    collect_sasl()
+  end
+
+  defp collect_sasl do
+    receive do
+      {:log_event, %{meta: %{domain: [:otp, :sasl | _]}} = event} -> [event | collect_sasl()]
+      {:log_event, _} -> collect_sasl()
+    after
+      0 -> []
+    end
+  end
+
+  test "supervised: a timeout and a caller death leave no supervisor report" do
+    sup = start_supervised!({Task.Supervisor, []}, id: :sasl)
+    test = self()
+
+    events =
+      sasl_events(fn ->
+        fun = fn ->
+          Process.flag(:trap_exit, true)
+          send(test, :entered)
+          receive do: (:never -> :ok)
+        end
+
+        assert BoundedCall.run(fun, 100, supervisor: sup) == {:error, :timeout}
+        assert_received :entered
+
+        caller = spawn(fn -> BoundedCall.run(fun, @bound, supervisor: sup) end)
+        assert_receive :entered, @bound
+        Process.exit(caller, :kill)
+        wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+      end)
+
+    assert events == []
+  end
+
+  test "supervised: the caller's own release after a guard death has the second bound" do
+    test = self()
+    sup = start_supervised!({Task.Supervisor, []}, id: :silent_release)
+    started = System.monotonic_time(:millisecond)
+
+    caller =
+      spawn(fn -> send(test, {:result, BoundedCall.run(held(test), 1_000, supervisor: sup)}) end)
+
+    assert_receive {:held, work, guard}, @bound
+    :sys.suspend(sup)
+    Process.exit(guard, :kill)
+    assert_receive {:result, {:error, :crashed}}, 8_000
+    assert System.monotonic_time(:millisecond) - started < 8_000
+    refute Process.alive?(work)
+    :sys.resume(sup)
+    ref = Process.monitor(caller)
+    assert_receive {:DOWN, ^ref, :process, ^caller, _}, @bound
+    wait_until(fn -> Task.Supervisor.children(sup) == [] end)
+  end
+
+  test "the guard's own deadline ends the work when the caller cannot act", %{sup: sup} do
+    test = self()
+
+    for v <- variants() do
+      caller =
+        spawn(fn -> send(test, {:result, BoundedCall.run(held(test), 200, opts(v, sup))}) end)
+
+      assert_receive {:held, work, _guard}, @bound
+      ref = Process.monitor(work)
+      :erlang.suspend_process(caller)
+      # The suspended caller sends no stop; the guard's deadline ends the work.
+      assert_receive {:DOWN, ^ref, :process, ^work, _}, 5_000
+      :erlang.resume_process(caller)
+      assert_receive {:result, {:error, :timeout}}, @bound
+    end
+  end
+
+  defmodule TrappingVia do
+    @moduledoc false
+    # A whereis_name/1 that traps exits and never answers.
+    def whereis_name(test) do
+      Process.flag(:trap_exit, true)
+      send(test, {:lookup, self()})
+      receive do: (:never -> :ok)
+    end
+  end
+
+  test "a lookup that traps exits does not outlive the call" do
+    test = self()
+    result = BoundedCall.run(fn -> send(test, :ran) end, 200, supervisor: {:via, TrappingVia, test})
+    assert result == {:error, :timeout}
+    assert_received {:lookup, helper}
+    ref = Process.monitor(helper)
+    assert_receive {:DOWN, ^ref, :process, ^helper, _}, 5_000
+    refute_received :ran
+  end
+
+  test "supervised: a supervisor with a deprecated restart default still starts the work" do
+    log =
+      capture_log(fn ->
+        sup = start_supervised!({Task.Supervisor, restart: :transient}, id: :deprecated)
+        assert BoundedCall.run(fn -> :ran end, 1_000, supervisor: sup) == {:ok, :ran}
+        assert Task.Supervisor.children(sup) == []
+      end)
+
+    _ = log
+  end
+
+  # The start function a supervisor receives holds the work's tag and the
+  # caller's pid, but not the caller's own tag: a report forged from them is
+  # not taken.
+  test "supervised: reports forged to the caller are not taken" do
+    test = self()
+    victim = spawn(fn -> receive do: (:never -> :ok) end)
+
+    sup =
+      claiming(fn ->
+        receive do
+          {:"$gen_call", _from,
+           {:start_task, [_owner, _callers, {:erlang, :apply, [body, []]}], _, _}} ->
+            {:env, env} = Function.info(body, :env)
+            tag = Enum.find(env, &is_reference/1)
+            [caller | _] = Enum.find(env, &is_list/1)
+            send(caller, {tag, :result, {:ok, :forged}})
+            send(caller, {tag, :started, victim, :plain})
+            send(test, :forged)
+            receive do: (:never -> :ok)
+        end
+      end)
+
+    {_, result, mailbox, _, _} =
+      in_caller(fn -> BoundedCall.run(fn -> send(test, :ran) end, 200, supervisor: sup) end, true)
+
+    assert_received :forged
+    assert result == {:error, :timeout}
+    assert mailbox == []
+    refute_received :ran
+    assert Process.alive?(victim)
+    assert Process.info(victim, :messages) == {:messages, []}
+    Process.exit(victim, :kill)
+    Process.exit(sup, :kill)
+  end
+
+  test "supervised: a work that ends before it identifies itself ends the wait at once" do
+    test = self()
+    sup = start_kill_reply(test)
+    started = System.monotonic_time(:millisecond)
+
+    assert BoundedCall.run(fn -> send(test, :ran) end, 3_000, supervisor: sup) ==
+             {:error, :not_started}
+
+    assert System.monotonic_time(:millisecond) - started < 1_000
+    refute_received :ran
+  end
+
+  # The guard reports an answer as soon as the work has ended and releases the
+  # slot afterwards, so a release blocked past the second bound does not turn
+  # the answer into a timeout.
+  test "supervised: an answer is kept when the release after it is cut" do
+    sup = start_supervised!({Task.Supervisor, []}, id: :held_release)
+
+    fun = fn ->
+      :sys.suspend(sup)
+      :answer
+    end
+
+    started = System.monotonic_time(:millisecond)
+    assert BoundedCall.run(fun, 300, supervisor: sup) == {:ok, :answer}
+    assert System.monotonic_time(:millisecond) - started < 8_000
+    :sys.resume(sup)
+    wait_until(fn -> Task.Supervisor.children(sup) == [] end)
   end
 
   test "example: both variants from a trapping caller, mailbox empty" do

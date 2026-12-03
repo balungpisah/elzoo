@@ -58,11 +58,16 @@ The result is one of:
   start included;
 - `{:error, :not_started}`, `supervisor: sup` only: the supervisor was absent
   or at `max_children`, the value did not resolve to a live `Task.Supervisor`,
-  or the start did not commit (it exited, or answered anything but
-  `{:ok, pid}` with a pid, P8b); `fun` never ran.
+  or the start did not commit (it exited, answered anything but `{:ok, pid}`
+  with a pid, or the replied pid did not identify itself, P8c); `fun` never
+  ran.
 
 No exception text, exit reason or value is logged or returned in any failure.
-Run `mix run pieces/runtime/bounded-call/examples/elzoo/bounded_call.exs` for
+The supervisor ends its own child when this Piece ends it
+(`terminate_child/2` on a child started with `shutdown: :brutal_kill`), so a
+host with `handle_sasl_reports: true` sees no supervisor report either,
+except where the Limits say the work is killed directly. Run
+`mix run pieces/runtime/bounded-call/examples/elzoo/bounded_call.exs` for
 both variants from a caller that traps exits.
 
 ## Properties
@@ -74,38 +79,41 @@ both variants from a caller that traps exits.
    remains.
 3. **P3 A failure is a result.** A raise, throw or exit in `fun`, or a kill of
    its process, is `{:error, :crashed}`, and the caller survives it.
-4. **P4 Bound.** `fun` is stopped when `timeout_ms` passes. A result, or a
-   crash, that the guard received before it read the stop is returned as
-   `{:ok, value}` or `{:error, :crashed}`, not `{:error, :timeout}`, and so
-   is an answer that reaches the guard behind the stop: when the work ended
-   with its answer before the guard's kill landed, that answer is the result;
-   only a work still running when the kill lands gives `{:error, :timeout}`.
-   At the bound the caller sends the stop in every phase, before or after the start
-   was reported. The guard holds the deadline too: no go is sent after it, a
-   start still pending at it ends as `{:error, :timeout}`, and a work it has
-   started is ended before it reports `{:error, :timeout}`.
+4. **P4 Bound.** `fun` is stopped when `timeout_ms` passes. At the bound the
+   caller sends the guard a stop in every phase, and the guard also holds the
+   deadline itself, so a caller that cannot act on time does not let the
+   work run on. No go is sent after the deadline, a start still pending at
+   it ends as `{:error, :timeout}`, and a work the guard has started is ended
+   before it reports. A result or crash that the guard received before it
+   read the stop is returned as `{:ok, value}` or `{:error, :crashed}`, and
+   so is an answer that reaches it behind the stop because the work ended
+   with it before it was ended. A work that ended without its own answer,
+   whoever ended it, gives `{:error, :timeout}` once the stop has been read.
+   An answer the guard holds is returned even when the release that follows
+   it is cut by the second bound.
 5. **P5 The caller's death stops the work.** When the caller goes down, the
-   work's process is killed; a guard whose start is still pending ends at
+   work's process is ended; a guard whose start is still pending ends at
    once, and a start the supervisor performs later runs nothing.
 6. **P6 Down before return.** `run` returns only after the work's process has
    ended. After `run` returns, `fun` never starts later.
-   - **P6a Return time.** `run` returns within `timeout_ms` plus the time to
-     kill the work and see it end, and, in the supervised variant, plus the
-     time `sup` takes to answer `terminate_child/2`; in every case within
-     `timeout_ms` plus 5,000 ms. If the guard has neither reported nor ended
-     5,000 ms after the stop, the caller kills the work it was told of and
-     waits for its end, then kills the guard, and returns `{:error, :timeout}`
-     without waiting for the release: the slot is then freed when `sup`
-     reads the work's exit. A start still pending in `sup` at the bound is
-     not waited for: the guard ends without waiting for it, and the late
-     start runs nothing.
+   - **P6a Return time.** `run` returns within `timeout_ms` plus 5,000 ms (the
+     caller's second bound), whatever the guard, the work or the supervisor
+     does. Every wait of the caller after the deadline, and its own release
+     after a guard death, ends by then. If the guard has neither reported nor
+     ended 4,000 ms after the stop, the caller kills the work it was told of
+     and sees it end, then kills the guard, and returns `{:error, :timeout}`
+     without the release confirmed: the slot is freed when `sup` reads the
+     work's exit. A start still pending in `sup` at the bound is not waited
+     for: the guard ends without waiting for it, and the late start runs
+     nothing.
    - **P6b Guard death.** If the guard ends without reporting (a kill from
-     outside included), `run` returns `{:error, :crashed}` after it has
-     ended the work the guard reported (kill, its `:DOWN`, and under `sup`
-     `terminate_child/2`), so a `fun` that traps exits ends too. A work that
-     was never reported never had its go and ends through its link to, or
-     monitor of, the guard. A `sup` that has died before
-     `terminate_child/2` counts as having removed the child.
+     outside included), `run` returns `{:error, :crashed}` after it has ended
+     the work the guard reported: under `sup` by `terminate_child/2` in a
+     process it watches, then a kill for what that did not end, each within
+     the second bound. So a `fun` that traps exits ends too. A work that was
+     never reported never had its go and ends through its link to, or
+     monitor of, the guard. A `sup` that has died counts as having removed
+     the child.
 7. **P7 `$callers`.** The work's process has the caller at the head of
    `$callers`, as a `Task` would, so ownership-based test doubles work.
 8. **Supervised variant.** The work's process is a child of `sup` while it
@@ -113,40 +121,44 @@ both variants from a caller that traps exits.
    `Task.Supervisor.terminate_child/2` of that child has returned (an
    `{:error, :not_found}` answer means the supervisor already removed it), so
    the slot is free at return. A start that `sup` performs after the call has
-   returned neither runs `fun` nor logs anything.
+   returned neither runs `fun` nor logs anything. The start passes
+   `restart: :temporary` (so a supervisor's deprecated `restart:` default
+   does not refuse it) and `shutdown: :brutal_kill`.
 9. **P8b Single start.** The work's process monitors the guard before it waits
    for the guard's go, and runs `fun` only on that go, which the guard sends
-   only after `start_child` returned `{:ok, pid}`. On the guard's `:DOWN`
-   while it waits (whatever the reason, `:normal` included) it returns at once
-   without running `fun` and logs nothing. So a `start_child` that exits after
-   `sup` spawned the work (`sup` died before it replied, a remote disconnect)
-   gives `{:error, :not_started}` with `fun` never run. A work process already
+   only after the work has identified itself (P8c) and the guard has taken
+   its monitor of it. On the guard's `:DOWN` while it waits (whatever the
+   reason, `:normal` included) it returns at once without running `fun` and
+   logs nothing. So a `start_child` that exits after `sup` spawned the work
+   (`sup` died before it replied, a remote disconnect) gives
+   `{:error, :not_started}` with `fun` never run. A work process already
    linked to the guard is ended before the return; one that links later ends
    on the guard's exit, asynchronously.
-   - **Identification (E-1).** Under `sup` the guard sends the go to,
-     monitors, signals and waits for only a process that has identified
-     itself as this call's work: the work's first act, after its link to the
-     guard, sends the guard `{ref, :work, self()}` with the call's private
-     reference, and the guard takes a pid as the work only if that message
-     names it and the pid is linked to the guard. The message alone could be
-     forged by a supervisor that reads the start function's environment; the
-     link cannot be made for a process that the supervisor does not control.
-     So identification protects against a reply that names another process
-     by mistake, and against a forged message naming a process the
-     supervisor does not control; it does not make a hostile supervisor safe
-     (it runs the work and is trusted, an Assumption). Every wait of the
-     caller stays bounded either way. A start reply `{:ok, pid}` whose `pid` is not that process
-     (another process identifies itself, or none does before the deadline or
-     the caller's stop) is a start that did not commit:
+   - **P8c Identification (E-1).** Under `sup` the guard sends the go to,
+     signals and waits for only a process that has identified itself as this
+     call's work: the work's first act, after its link to the guard, sends
+     the guard `{ref, :work, self()}` with the call's work reference, and the
+     guard takes a pid as the work only if that message names it and that
+     pid is linked to the guard. Meanwhile the guard watches the replied pid
+     with a monitor, which sends it nothing, so a work that ends before it
+     identifies itself ends the wait at once. A start reply `{:ok, pid}`
+     whose `pid` is not that process (another process identifies itself,
+     none does, or it ends first) is a start that did not commit:
      `{:error, :not_started}`, `fun` never ran, the named process receives
-     no message and no signal, and an identified child is ended and its slot
-     freed before the return.
+     no message and no exit signal, and an identified child is ended and its
+     slot freed before the return. This protects against a reply that names
+     another process by mistake. It does not make a hostile supervisor safe:
+     a supervisor receives the start function, which holds the work's
+     reference, and it runs the work; it is trusted (an Assumption). The
+     caller's own reports from the guard carry a second reference that the
+     start function does not hold, so a report forged to the caller is not
+     taken, and every wait of the caller stays bounded either way (P6a).
    - **The guard's monitor (E-2).** In both variants the guard watches the
      work through a monitor that the work cannot remove, and takes the
      work's end and answer from that monitor's `:DOWN`. A `fun` that removes
      its links still has its answer reported and is still ended at the
-     bound; the link to the guard serves P6b, the late start and the
-     uncommitted-child scan.
+     bound. The link to the guard serves the identification (P8c), P6b, the
+     late start and the uncommitted-child scan.
 10. **P9 Orderly stop of `sup` waits for the work** (`supervisor: sup`, and
     `:owner` when it resolves to a supervisor). The work's process is `sup`'s
     child, so a stop of `sup` by `Supervisor.stop/1`, by its parent's stop or
@@ -162,12 +174,16 @@ both variants from a caller that traps exits.
 
 - The caller starts a guard with `spawn_monitor/1` and waits for its report or
   its `:DOWN`. At the bound, in every phase, it sends the guard a stop and
-  waits for the guard's report or `:DOWN`. The guard never blocks (a start
-  call runs in its helper), ends a pending start or a started work, and
-  reports `{:error, :timeout}` only once that work has ended; a report it
-  sent before it read the stop is the result (P4). The caller's waits after
-  the stop, and for the guard's `:DOWN` after its report, have a second
-  bound of 5,000 ms, so that they never rest on the guard being correct.
+  waits for the guard's report or `:DOWN`. The guard never blocks on a start
+  (a helper makes the start call), ends a pending start or a started work,
+  and reports only once that work has ended. Every wait of the caller ends by
+  its second bound, `timeout_ms` plus 5,000 ms, so that none rests on the
+  guard, the work or the supervisor being correct.
+- Two references: the work's (its go, its identification, its exit reason),
+  which the start function given to a supervisor holds, and the caller's
+  (the guard's reports and the stop), which it does not. When `run` returns,
+  every message of the attempt, of any shape, that carries either reference
+  has been dropped.
 - Internals, not part of the interface: `Elzoo.BoundedCall.at_bound/4` (the
   caller's step at the bound) and `Elzoo.BoundedCall.work/4` (the work
   process's body) are `@doc false` and public only so that tests can call
@@ -176,43 +192,38 @@ both variants from a caller that traps exits.
   sends the go.
 - The guard traps exits, monitors the caller, holds the deadline, and starts
   the work process linked to itself (with `spawn_link/1`, or under `sup`
-  with `Task.Supervisor.start_child/2`, which spawns the child inside `sup`'s
+  with `Task.Supervisor.start_child/3`, which spawns the child inside `sup`'s
   start call, before the reply). Under `sup` a helper linked to the guard
   resolves and checks `sup` and makes the start call, because a lookup or a
   silent supervisor can block; the guard waits for the helper's answer, the
-  helper's death (`:not_started`), the caller's `:DOWN` or the deadline
-  (`{:error, :timeout}`), and on either of the last two it ends at once:
-  its exit ends the helper, and a start that `sup` performs later finds the
-  guard gone. Only `{:ok, pid}` with a pid can commit the start, and under
-  `sup` only once that pid has identified itself (E-1); no go is sent once
-  the deadline has passed. The guard then monitors the identified work
-  before anything else (E-2), so it sees the work end even when the work
-  removes its links, reports the start to the caller and only then sends the
-  work its go. The guard waits only on that monitor's `:DOWN`, a
-  stop and the caller's `:DOWN`, each of which arrives.
+  helper's death (`:not_started`), a stop, the caller's `:DOWN` or its
+  deadline, and on any of the last three it kills the helper (which a lookup
+  that traps exits cannot stop) and ends at once; a start that `sup`
+  performs later finds the guard gone. The guard then identifies the work
+  (P8c), checks the caller, a stop and the deadline, reports the start to the
+  caller and only then sends the work its go.
 - The work process links to the guard as its first act, inside a `try`: a
   start that `sup` performs after the guard is gone returns at once and runs
   nothing, and nothing is logged. It then monitors the guard, identifies
-  itself to the guard with `{ref, :work, self()}`, sets
-  `$callers` and waits for the go (or the guard's `:DOWN`, on which it returns
-  without running `fun`), runs `fun` inside a `try`, and answers with its
-  exit reason
-  (`{:shutdown, {tag, result}}`, which a `Task` does not log), so the guard sees
-  the answer only once the work has ended.
-- The guard takes the work's `:DOWN` (the answer), stops and the caller's
-  `:DOWN` in arrival order. It
-  reports only after the work has ended and, under `sup`, after
-  `terminate_child/2` has returned; the caller returns only after the guard's
-  `:DOWN`.
-- A start that spawned a work process but did not return `{:ok, pid}` (the
-  call exited, or answered anything else) gives `{:error, :not_started}`:
-  before it reports, the guard kills each work process linked to it, waits for
-  its end and calls `terminate_child/2`. The guard then exits `:normal`; a
-  work process that links later finds the guard gone, or gets its `:DOWN`
-  through the P8b monitor, and returns without running `fun`.
-- The work's first-act link carries three jobs: a late start finds the guard
-  gone through it; a guard that dies after the go ends the work through it
-  (P6b); and the guard finds an uncommitted work through it.
+  itself to the guard, sets `$callers` and waits for the go (or the guard's
+  `:DOWN`, on which it returns without running `fun`), runs `fun` inside a
+  `try`, and answers with its exit reason (`{:shutdown, {ref, result}}`,
+  which a `Task` does not log), so the guard sees the answer only once the
+  work has ended.
+- The guard takes the work's `:DOWN` (the answer), a stop, the caller's
+  `:DOWN` and its own deadline in arrival order. On the answer it reports at
+  once and then releases the slot with `terminate_child/2`; on a stop, its
+  deadline or the caller's death it has the supervisor end the child
+  (`terminate_child/2`, no report), kills only what that did not end, waits
+  for the work's `:DOWN` and reports. The caller returns only after the
+  guard's `:DOWN`, so the slot is free at return.
+- A start that spawned a work process but did not commit gives
+  `{:error, :not_started}`: before it reports, the guard ends each work
+  process linked to it (by `terminate_child/2`, or a `:shutdown` signal,
+  which a supervisor does not report), waits for its end, and frees its
+  slot. The guard then exits `:shutdown`; a work process that links later
+  finds the guard gone, or gets the link's signal or its monitor's `:DOWN`,
+  and returns without running `fun`.
 
 ## Limits
 
@@ -223,12 +234,18 @@ both variants from a caller that traps exits.
 - The caller's death is seen through a monitor, so the work may run briefly
   after it.
 - A supervisor that does not answer `terminate_child/2` delays the return by
-  up to the 5,000 ms second bound; past it the caller returns without the
-  release confirmed. A start that `sup` performs after the call returned
-  holds its slot until that late child ends, which it does at once without
-  running `fun`.
-- A start whose outcome is unknown ends a work process that links to the guard
-  after the guard's scan asynchronously, on the guard's exit.
+  up to the second bound; past it the caller returns without the release
+  confirmed, and the work is then killed directly, which the supervisor
+  reports as a `:killed` child exit on a host that handles SASL reports.
+- A work inside a long native call ends only when that call returns; past
+  the second bound the caller returns without having seen it end.
+- A start that `sup` performs after the call returned holds its slot until
+  that late child ends, which it does at once without running `fun`.
+- A start whose outcome is unknown ends a work process that links to the
+  guard after the guard's scan asynchronously, on the guard's exit.
+- A `fun` that traps exits, or removes its links, while its guard is killed
+  from outside and its caller is gone too, is ended by no one: no process is
+  left that holds it.
 - A remote pid or `{name, node}` for another node is not checked; the work
   runs on that node.
 - A remote supervisor across a network partition: the guard sees the link
@@ -242,10 +259,16 @@ both variants from a caller that traps exits.
   `terminate_child/2` reach another supervisor, which answers
   `{:error, :not_found}` while the first still holds the slot. For a remote
   supervisor whose name can be rebound, pass its pid, not its name.
-- These two remote cases are not covered by a test: they need a second
-  node, and the tests run on one.
+- Sends and signals to a remote node can suspend the sender while the
+  distribution buffer is full, and a receive deadline does not run during
+  that suspension; with a remote supervisor the bounds hold only as far as
+  the distribution channel lets the guard and the caller run.
+- These remote cases are not covered by a test: they need a second node,
+  and the tests run on one.
 - A direct kill of `sup` does not wait for the work, and `:owner` that falls
   back to the plain variant gives no P9.
+- A hostile supervisor is out of scope: it receives the start function and
+  runs the work (see P8c).
 
 ## Grounding
 
