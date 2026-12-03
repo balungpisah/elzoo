@@ -222,7 +222,9 @@ defmodule Elzoo.ExportTest do
   # ELZ-542: the budget warning of a shard, without a consumer run: over the budget it prints the warning line, the
   # workflow command (a job annotation) and appends the line to $GITHUB_STEP_SUMMARY; it never fails the test.
   test "a shard over its budget warns in the log, an annotation and the run summary, and passes (ELZ-542)" do
-    summary = Path.join(System.tmp_dir!(), "elzoo-step-summary-#{System.unique_integer([:positive])}")
+    summary =
+      Path.join(System.tmp_dir!(), "elzoo-step-summary-#{System.unique_integer([:positive])}")
+
     previous = System.get_env("GITHUB_STEP_SUMMARY")
     System.put_env("GITHUB_STEP_SUMMARY", summary)
 
