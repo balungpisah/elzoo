@@ -1092,24 +1092,159 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   defp gen_schema(depth) do
     sub = fn -> gen_schema(depth - 1) end
 
-    case :rand.uniform(24) do
-      n when n <= 7 -> pick(@leaves)
-      8 -> %{"$ref" => pick(@refs)}
-      9 -> %{"$ref" => pick(@good_refs)}
-      10 -> %{"$id" => pick(@ids), "$ref" => pick(@refs)}
-      11 -> Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
-      12 -> %{"allOf" => [sub.(), sub.()]}
-      13 -> %{"anyOf" => [sub.(), sub.()]}
-      14 -> %{"oneOf" => [sub.(), sub.()]}
-      15 -> %{"not" => sub.()}
-      16 -> %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
-      17 -> %{"dependentSchemas" => %{"p" => sub.()}}
-      18 -> %{"type" => "array", "items" => sub.(), "contains" => sub.()}
-      19 -> %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
-      20 -> %{"patternProperties" => %{"^x" => sub.()}}
-      21 -> %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
-      _ -> gen_object(depth - 1)
+    case :rand.uniform(26) do
+      n when n <= 7 ->
+        pick(@leaves)
+
+      8 ->
+        %{"$ref" => pick(@refs)}
+
+      9 ->
+        %{"$ref" => pick(@good_refs)}
+
+      10 ->
+        %{"$id" => pick(@ids), "$ref" => pick(@refs)}
+
+      11 ->
+        Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
+
+      12 ->
+        %{"allOf" => [sub.(), sub.()]}
+
+      13 ->
+        %{"anyOf" => [sub.(), sub.()]}
+
+      14 ->
+        %{"oneOf" => [sub.(), sub.()]}
+
+      15 ->
+        %{"not" => sub.()}
+
+      16 ->
+        %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
+
+      17 ->
+        %{"dependentSchemas" => %{"p" => sub.()}}
+
+      18 ->
+        %{"type" => "array", "items" => sub.(), "contains" => sub.()}
+
+      19 ->
+        %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
+
+      20 ->
+        %{"patternProperties" => %{"^x" => sub.()}}
+
+      21 ->
+        %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
+
+      # Draft-07 tuple items with additionalItems, with and without a $id
+      # (ELZ-539); under 2020-12 a list-valued items is refused by JSV.
+      22 when depth == 2 ->
+        tuple_items(sub)
+
+      23 when depth == 2 ->
+        %{"examples" => [maybe_id(sub.())]}
+
+      _ ->
+        gen_object(depth - 1)
     end
+  end
+
+  # The scanner's name-map keywords: the keys of their values are names.
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies dependentRequired)
+
+  # The ELZ-539 placements a final generated schema really contains, found
+  # with the predicates of the rules (draft-07 from the root `$schema`, the
+  # scanner's name-map rule): a draft-07 list `items` beside an
+  # `additionalItems` with and without a `$id`; a `$id` inside `examples` data;
+  # a `$ref` into `examples`; a `$id` resource at the root key `""`; a `$ref`
+  # through the root member `""`.
+  defp placements(schema) do
+    draft07 = Map.get(schema, "$schema", "") =~ "draft-07"
+    found = walk_placements(schema, false, draft07, MapSet.new())
+
+    case schema do
+      %{"" => %{"$id" => _}} -> MapSet.put(found, :empty_member_id)
+      _ -> found
+    end
+  end
+
+  defp walk_placements(%{} = map, names, draft07, found) do
+    found =
+      if names do
+        found
+      else
+        tuple = draft07 and is_list(map["items"]) and is_map(map["additionalItems"])
+        ref = if is_binary(map["$ref"]), do: map["$ref"], else: ""
+
+        found
+        |> put_if(
+          tuple and is_map_key(map["additionalItems"] || %{}, "$id"),
+          :d7_additional_items_id
+        )
+        |> put_if(
+          tuple and not is_map_key(map["additionalItems"] || %{}, "$id"),
+          :d7_additional_items_plain
+        )
+        |> put_if(Map.has_key?(map, "examples") and contains_id?(map["examples"]), :examples_id)
+        |> put_if(String.starts_with?(ref, "#/examples/"), :examples_ref)
+        |> put_if(String.starts_with?(ref, "#//"), :empty_member_ref)
+        |> put_if(
+          draft07 and is_list(map["prefixItems"]) and is_map_key(map, "items"),
+          :d7_prefix_beside_items
+        )
+        |> put_if(
+          Enum.any?(@name_maps, fn k ->
+            is_map(map[k]) and (is_map_key(map[k], "$id") or is_map_key(map[k], "$ref"))
+          end),
+          :name_map_member
+        )
+      end
+
+    Enum.reduce(map, found, fn
+      {key, _}, found when key in ["const", "enum", "examples"] and not names -> found
+      {key, value}, found -> walk_placements(value, not names and key in @name_maps, draft07, found)
+    end)
+  end
+
+  defp walk_placements(list, _names, draft07, found) when is_list(list),
+    do: Enum.reduce(list, found, &walk_placements(&1, false, draft07, &2))
+
+  defp walk_placements(_, _, _, found), do: found
+
+  defp put_if(set, true, item), do: MapSet.put(set, item)
+  defp put_if(set, false, _item), do: set
+
+  defp contains_id?(%{} = map),
+    do: is_map_key(map, "$id") or Enum.any?(Map.values(map), &contains_id?/1)
+
+  defp contains_id?(list) when is_list(list), do: Enum.any?(list, &contains_id?/1)
+  defp contains_id?(_), do: false
+
+  @placements [
+    :d7_additional_items_id,
+    :d7_additional_items_plain,
+    :examples_id,
+    :examples_ref,
+    :empty_member_id,
+    :empty_member_ref,
+    :d7_prefix_beside_items,
+    :name_map_member
+  ]
+
+  defp maybe_id(%{} = schema),
+    do:
+      if(:rand.uniform(3) == 1,
+        do: Map.put(schema, "$id", pick(["https://example.invalid/v", "urn:x:v", "w"])),
+        else: schema
+      )
+
+  defp maybe_id(schema), do: schema
+
+  defp tuple_items(sub) do
+    extra = maybe_id(pick([%{"type" => "string"}, %{"type" => "integer"}, sub.()]))
+    %{"type" => "array", "items" => [sub.(), pick(@leaves)], "additionalItems" => extra}
   end
 
   defp gen_object(depth) do
@@ -1152,6 +1287,66 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             pick(["#/$defs/a", "#/definitions/value", "#/properties/p" | @refs])
           ),
         else: root
+
+    # A schema under `examples`, with or without a $id, and a $ref into it
+    # (ELZ-539), sometimes. Such a $ref is always refused, so only a third of
+    # the draws apply it (chosen by a hash, so the random stream, and with it
+    # every other generated schema, stays as it was).
+    root =
+      if :rand.uniform(10) == 1 do
+        example = maybe_id(gen_schema(1))
+        ref = %{"$ref" => "#/examples/0"}
+
+        if rem(:erlang.phash2(root), 3) == 0 do
+          root
+          |> Map.put("examples", [example])
+          |> Map.update("allOf", [ref], &[ref | &1])
+        else
+          root
+        end
+      else
+        root
+      end
+
+    # A $id resource at the root key "" with references of #, #/... and
+    # #//... (ELZ-539), sometimes.
+    root =
+      if :rand.uniform(10) == 1 do
+        inner = %{
+          "type" => pick(["integer", "array", "object"]),
+          "x" => %{"type" => "array", "items" => %{"$ref" => pick(["#", "#/x", "#/"])}}
+        }
+
+        ref = %{"$ref" => pick(["#//x", "#//x", "#/"])}
+
+        root
+        |> Map.put("", maybe_id(inner))
+        |> Map.update("allOf", [ref], &[ref | &1])
+      else
+        root
+      end
+
+    # A member named $id or $ref of a name map, and (under draft-07) a
+    # prefixItems beside items, sometimes. Chosen from a hash of the schema,
+    # not from the random stream, so the other generated schemas stay as they
+    # were.
+    h = :erlang.phash2(root)
+    at = fn list, salt -> Enum.at(list, rem(:erlang.phash2({h, salt}), length(list))) end
+
+    root =
+      case rem(h, 30) do
+        0 ->
+          map = at.(["properties", "dependentRequired", "$defs", "patternProperties"], 1)
+          member = at.([{"$id", at.(@ids, 2)}, {"$ref", "#"}], 3)
+          Map.update(root, map, Map.new([member]), &Map.new([member | Map.to_list(&1)]))
+
+        1 ->
+          items = at.([%{"type" => "integer"}, [%{"type" => "integer"}]], 4)
+          Map.merge(root, %{"items" => items, "prefixItems" => [true]})
+
+        _ ->
+          root
+      end
 
     # Duplicate an existing subschema (equal copy) under another property, sometimes.
     root =
@@ -1220,6 +1415,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
                  "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
         end
 
+        assert_refs_read_back(checked, i, schema)
         %{tally | accepted: tally.accepted + 1}
 
       {:error, _} ->
@@ -1241,16 +1437,77 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
+  # Every `$ref` in the copy JSV builds reads, in JSV's own parser, as the
+  # target the scan resolved for that `$ref`'s source path: `:top` exactly for
+  # the root, else the target's segments (indices as decimal strings). The
+  # copy is the one the checked root holds, and every `$ref` in it (found with
+  # the scanner's name-map rule: a property named `const` is a schema) has a
+  # scan target.
+  defp assert_refs_read_back({Untrusted, %JSV.Root{raw: built}}, i, schema) do
+    assert {:ok, copy, targets} = Untrusted.scan(schema)
+    assert copy == built, "case #{i}: the scanned copy is not the built copy"
+
+    assert Enum.sort(copy_ref_paths(copy, [], false)) == Enum.sort(Map.keys(targets)),
+           "case #{i}: the copy's $refs and the scan's targets differ: #{inspect(schema)}"
+
+    for {from, target} <- targets do
+      ref = path_get(copy, Enum.reverse(from))["$ref"]
+      expected = target |> Enum.reverse() |> Enum.map(&to_string/1)
+      assert {:ok, %JSV.Ref{kind: kind, arg: arg}} = JSV.Ref.parse(ref, :root)
+
+      assert (kind == :top and target == []) or (kind == :pointer and arg == expected),
+             "case #{i}: #{ref} at #{inspect(Enum.reverse(from))} is #{inspect({kind, arg})} to JSV, " <>
+               "the scan's target is #{inspect(expected)}: #{inspect(schema)}"
+    end
+  end
+
+  # Reversed paths of the `$ref`s in `data`, skipping only the value of a
+  # `const` or `enum` keyword (not a schema named `const` or `enum`).
+  defp copy_ref_paths(%{} = map, path, names) do
+    own = if not names and is_binary(map["$ref"]), do: [path], else: []
+
+    own ++
+      Enum.flat_map(map, fn
+        {key, _} when key in ["const", "enum"] and not names -> []
+        {key, value} -> copy_ref_paths(value, [key | path], not names and key in @name_maps)
+      end)
+  end
+
+  defp copy_ref_paths(list, path, _names) when is_list(list) do
+    list
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {v, i} -> copy_ref_paths(v, [i | path], false) end)
+  end
+
+  defp copy_ref_paths(_, _, _), do: []
+
+  defp path_get(data, []), do: data
+  defp path_get(%{} = map, [key | rest]), do: path_get(Map.fetch!(map, key), rest)
+  defp path_get(list, [index | rest]) when is_list(list), do: path_get(Enum.at(list, index), rest)
+
   test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
     count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
     :rand.seed(:exsss, @diff_seed)
 
     tally =
-      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}}, fn i, tally ->
-        diff_case(i, gen_root(), tally)
+      Enum.reduce(1..count, %{accepted: 0, refused: 0, over: %{}, placements: %{}}, fn i, tally ->
+        schema = gen_root()
+
+        placed =
+          Enum.reduce(placements(schema), tally.placements, fn p, acc ->
+            Map.update(acc, p, 1, &(&1 + 1))
+          end)
+
+        diff_case(i, schema, %{tally | placements: placed})
       end)
 
     if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
+
+    # Each ELZ-539 placement occurs in the final generated schemas.
+    for p <- @placements do
+      assert Map.get(tally.placements, p, 0) > 0,
+             "no generated schema contains #{p}: #{inspect(tally)}"
+    end
 
     # The generator must exercise both outcomes.
     assert tally.accepted > count / 10, inspect(tally)
@@ -1665,5 +1922,347 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     # The control: JSV, given the same schema, loads the module.
     _ = JSV.build(%{"x-jsv-cast" => name}, jsv_opts)
     assert {:file, _} = :code.is_loaded(module)
+  end
+
+  # Builds `schema` in the checker and in JSV and asserts that both accept it
+  # and agree on each value.
+  defp agrees(schema, values) do
+    assert {:ok, checked} = build(schema)
+    assert {:ok, root} = JSV.build(schema, @jsv_opts)
+
+    for value <- values do
+      assert Untrusted.check(checked, value) == :ok == jsv_valid?(root, value),
+             "#{inspect(value)} on #{inspect(schema)}"
+    end
+  end
+
+  test "a reference to the root member \"\" is refused" do
+    r = %{"$id" => "https://example.invalid/inner", "type" => "integer"}
+    items = %{"type" => "array", "items" => %{"$ref" => "#"}}
+    cycle = %{"allOf" => [%{"$ref" => "#"}]}
+
+    for {inner, top} <- [
+          {Map.put(r, "x", items), %{"$ref" => "#//x"}},
+          {Map.put(r, "x", cycle), %{"allOf" => [%{"$ref" => "#//x"}]}}
+        ] do
+      schema = Map.put(top, "", inner)
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :targets
+
+      # The same resource under the key "r" is a schema JSV reads as we do.
+      control =
+        Map.put(
+          (Map.has_key?(top, "$ref") && %{"$ref" => "#/r/x"}) ||
+            %{"allOf" => [%{"$ref" => "#/r/x"}]},
+          "r",
+          inner
+        )
+
+      agrees(control, [[1], [[]], ["s"], "not_an_int", 5])
+    end
+  end
+
+  test "draft-07 additionalItems with a $id beside list items is refused" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    extra = %{"$id" => "https://example.invalid/extra", "type" => "string"}
+
+    schema = %{
+      "$schema" => d7,
+      "type" => "array",
+      "items" => [%{"type" => "integer"}],
+      "additionalItems" => extra
+    }
+
+    assert build(schema) == {:error, :invalid_schema}
+    assert Untrusted.explain(schema) == :ids
+
+    values = [["wrong"], [1, 2], [1, "a"], [1]]
+    agrees(Map.put(schema, "additionalItems", Map.delete(extra, "$id")), values)
+    agrees(Map.put(schema, "items", %{"type" => "integer"}), values)
+  end
+
+  test "a $id inside examples data is refused" do
+    referenced = %{
+      "examples" => [%{"$id" => "https://example.invalid/inner", "type" => "integer"}],
+      "$ref" => "#/examples/0"
+    }
+
+    nested = %{
+      "type" => "object",
+      "examples" => [%{"a" => [%{"b" => %{"$id" => "https://example.invalid/deep"}}]}]
+    }
+
+    for schema <- [referenced, nested] do
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :refs
+    end
+
+    # Without the $id, JSV builds the pointer into examples data, but no
+    # pointer may target annotation or literal data: refused, class :refs.
+    no_id = %{"examples" => [%{"type" => "integer"}], "$ref" => "#/examples/0"}
+    assert {:ok, _} = JSV.build(no_id, @jsv_opts)
+    assert Untrusted.explain(no_id) == :refs
+
+    # A property named `examples` is a schema: its relative $id under an
+    # absolute root $id is an ordinary resource.
+    agrees(
+      %{
+        "$id" => "https://example.invalid/root/",
+        "type" => "object",
+        "properties" => %{
+          "examples" => %{"$id" => "ex", "type" => "integer"}
+        }
+      },
+      [%{"examples" => 1}, %{"examples" => "s"}, %{}]
+    )
+  end
+
+  test "a member named $id or $ref of a name map is refused, not read as an identity" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+
+    # A string there is no schema: JSV refuses it, and the copy must not drop
+    # it (before, the checker took a string `$id` there as an identity and the
+    # copy deleted the member).
+    for {name, value} <- [
+          {"$id", "https://example.invalid/inner"},
+          {"$ref", "#"},
+          {"$id", "urn:x:v"}
+        ],
+        {dialect, keyword} <- [
+          {nil, "properties"},
+          {nil, "patternProperties"},
+          {nil, "$defs"},
+          {nil, "definitions"},
+          {nil, "dependentSchemas"},
+          {nil, "dependencies"},
+          {d7, "dependencies"},
+          {nil, "dependentRequired"}
+        ] do
+      schema = %{"type" => "object", keyword => %{name => value, "a" => %{"type" => "integer"}}}
+      schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+    end
+
+    # JSV refuses the original where the member's value must be a schema.
+    for keyword <- ["properties", "patternProperties", "dependentSchemas"] do
+      schema = %{keyword => %{"$id" => "https://example.invalid/inner"}}
+      assert {:error, _} = JSV.build(schema, @jsv_opts), keyword
+    end
+
+    # A schema-valued member named $id or $ref is a schema JSV builds; the
+    # checker refuses it as well (README: a property named $id or $ref is
+    # refused), in the named class :refs.
+    schema = %{"properties" => %{"$id" => %{"type" => "string"}}}
+    assert {:ok, _} = JSV.build(schema, @jsv_opts)
+    assert Untrusted.explain(schema) == :refs
+  end
+
+  test "a 2020-12 list-valued items is refused by JSV's own build, as :jsv_copy" do
+    # The rules do not model the shape of every keyword: a schema that passes
+    # them and that JSV still refuses is refused as :jsv_copy, and JSV refuses
+    # the original too, so nothing is accepted that JSV would refuse.
+    for schema <- [
+          %{"type" => "array", "items" => [%{"type" => "integer"}]},
+          %{
+            "$schema" => "https://json-schema.org/draft/2020-12/schema",
+            "items" => [%{"type" => "integer"}],
+            "additionalItems" => %{"type" => "string"}
+          }
+        ] do
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :jsv_copy
+      assert {:error, _} = JSV.build(schema, @jsv_opts)
+    end
+  end
+
+  test "draft-07 prefixItems beside items is refused; prefixItems alone is ignored" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    # JSV 0.28.1 lets draft-07 fall back to the 2020-12 prefixItems, which
+    # replaces the draft-07 array check: ["wrong"] passes against items
+    # of type integer.
+    for items <- [%{"type" => "integer"}, [%{"type" => "integer"}]],
+        schema <- [
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => items,
+            "prefixItems" => [%{"type" => "integer"}]
+          },
+          %{
+            "$schema" => d7,
+            "properties" => %{
+              "a" => %{"type" => "array", "items" => items, "prefixItems" => [true]}
+            }
+          }
+        ] do
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :dialect, inspect(schema)
+    end
+
+    # The library's own reading, which the refusal keeps out.
+    {:ok, root} =
+      JSV.build(
+        %{
+          "$schema" => d7,
+          "type" => "array",
+          "items" => %{"type" => "integer"},
+          "prefixItems" => [true]
+        },
+        @jsv_opts
+      )
+
+    assert jsv_valid?(root, ["wrong"])
+
+    # Accepted: draft-07 items alone, prefixItems alone (ignored, as draft-07
+    # reads it), and 2020-12 prefixItems beside items.
+    agrees(%{"$schema" => d7, "type" => "array", "items" => %{"type" => "integer"}}, [
+      ["wrong"],
+      [1]
+    ])
+
+    agrees(%{"$schema" => d7, "type" => "array", "prefixItems" => [%{"type" => "integer"}]}, [
+      ["wrong"],
+      [1]
+    ])
+
+    # A prefixItems that is not a list registers no validator in JSV: draft-07
+    # reads items alone, and so does the copy.
+    agrees(
+      %{
+        "$schema" => d7,
+        "type" => "array",
+        "items" => %{"type" => "integer"},
+        "prefixItems" => %{"note" => "metadata"}
+      },
+      [["wrong"], [1]]
+    )
+
+    agrees(
+      %{
+        "type" => "array",
+        "prefixItems" => [%{"type" => "integer"}],
+        "items" => %{"type" => "string"}
+      },
+      [["wrong"], [1], [1, "s"], [1, 2]]
+    )
+  end
+
+  test "dependentRequired: a string $id member was dropped from the copy while JSV raises on it" do
+    schema = %{"dependentRequired" => %{"$id" => "https://example.invalid/inner"}}
+    # JSV builds the original, and its validation raises on an object with
+    # the property `$id`; the checker refuses the schema instead.
+    assert {:ok, root} = JSV.build(schema, @jsv_opts)
+    assert_raise ArgumentError, fn -> JSV.validate(%{"$id" => "marker"}, root, cast: false) end
+    assert build(schema) == {:error, :invalid_schema}
+    assert Untrusted.explain(schema) == :refs
+  end
+
+  test "the read-back covers $refs under properties named const and enum" do
+    schema = %{
+      "$defs" => %{"n" => %{"type" => "integer"}},
+      "type" => "object",
+      "properties" => %{
+        "const" => %{"$ref" => "#/$defs/n"},
+        "enum" => %{"allOf" => [%{"$ref" => "#/$defs/n"}]}
+      }
+    }
+
+    assert {:ok, checked} = build(schema)
+    assert {:ok, _copy, targets} = Untrusted.scan(schema)
+
+    assert Enum.sort(Map.keys(targets)) ==
+             Enum.sort([["const", "properties"], [0, "allOf", "enum", "properties"]])
+
+    assert_refs_read_back(checked, 0, schema)
+  end
+
+  test "no pointer may target const, enum, default or examples data" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+
+    # Data that one of this task's guards refuses where it is a schema, placed
+    # in literal data and reached by a pointer: JSV builds the target as a
+    # schema, so the pointer is refused whatever the data holds.
+    contents = [
+      {d7, %{"type" => "array", "items" => %{"type" => "integer"}, "prefixItems" => [true]}},
+      {nil, %{"properties" => %{"$id" => "https://example.invalid/inner"}}},
+      {d7, %{"items" => [true], "additionalItems" => %{"$id" => "https://example.invalid/x"}}},
+      {nil, %{"type" => "integer"}}
+    ]
+
+    for {dialect, data} <- contents,
+        {keyword, value, pointer} <- [
+          {"default", data, "#/default"},
+          {"examples", [data], "#/examples/0"},
+          {"const", data, "#/const"},
+          {"enum", [data], "#/enum/0"}
+        ] do
+      schema = %{keyword => value, "$ref" => pointer}
+      schema = if dialect, do: Map.put(schema, "$schema", dialect), else: schema
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :refs, inspect(schema)
+    end
+
+    # What the first case would admit: JSV builds it and passes ["wrong"].
+    reached = %{
+      "$schema" => d7,
+      "default" => %{"type" => "array", "items" => %{"type" => "integer"}, "prefixItems" => [true]},
+      "$ref" => "#/default"
+    }
+
+    assert {:ok, root} = JSV.build(reached, @jsv_opts)
+    assert jsv_valid?(root, ["wrong"])
+
+    # A property named default is a schema, and a pointer to it is fine.
+    agrees(
+      %{
+        "type" => "object",
+        "properties" => %{
+          "default" => %{"type" => "integer"},
+          "x" => %{"$ref" => "#/properties/default"}
+        }
+      },
+      [%{"x" => 1}, %{"x" => "s"}]
+    )
+  end
+
+  test "a guarded shape inside a value JSV ignores is refused (a deliberate over-refusal)" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    pair = %{"items" => false, "prefixItems" => [true]}
+
+    # JSV ignores both outer values and enforces items of type integer, but
+    # the rules look into every value except literal data, so the pair inside
+    # is refused as a draft-07 prefixItems beside items.
+    for schema <- [
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => %{"type" => "integer"},
+            "prefixItems" => pair
+          },
+          %{
+            "$schema" => d7,
+            "type" => "array",
+            "items" => %{"type" => "integer"},
+            "x-metadata" => pair
+          }
+        ] do
+      assert {:ok, root} = JSV.build(schema, @jsv_opts)
+      assert jsv_valid?(root, [1])
+      refute jsv_valid?(root, ["wrong"])
+      assert build(schema) == {:error, :invalid_schema}, inspect(schema)
+      assert Untrusted.explain(schema) == :dialect, inspect(schema)
+    end
+
+    # The same values without the guarded shape are accepted and agree.
+    agrees(
+      %{
+        "$schema" => d7,
+        "type" => "array",
+        "items" => %{"type" => "integer"},
+        "x-metadata" => %{"note" => "ignored"}
+      },
+      [[1], ["wrong"]]
+    )
   end
 end
