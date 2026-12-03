@@ -108,7 +108,7 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
   test "C3 a stop of the Task.Supervisor that runs the send returns only after the provider call has ended (Supervisor.stop)" do
     test = self()
 
-    for value <- [:sup, :owner, nil] do
+    for value <- [:sup, :owner] do
       {:ok, sup} = Task.Supervisor.start_link()
       Process.unlink(sup)
       call = blocked_send(sup, if(value == :sup, do: sup, else: value))
@@ -126,7 +126,7 @@ defmodule Elzoo.AiEmbeddingCallSupervisorTest do
   test "C4 when the parent of the Task.Supervisor that runs the send is killed, the provider call has ended by the supervisor's :DOWN" do
     test = self()
 
-    for value <- [:sup, :owner, nil] do
+    for value <- [:sup, :owner] do
       parent =
         spawn(fn ->
           {:ok, sup} = Task.Supervisor.start_link()

@@ -312,8 +312,17 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       refute log =~ @secret
     end
 
-    # The process that ran send_effect/1 keeps no message of the call and its
-    # trap-exit flag is restored.
+    # The process that ran send_effect/1 keeps no reply, :DOWN or :EXIT
+    # message of the call, and its trap-exit flag is unchanged.
+    {:messages, messages} = Process.info(self(), :messages)
+
+    assert Enum.filter(messages, fn
+             {:EXIT, _, _} -> true
+             {:DOWN, _, _, _, _} -> true
+             {ref, _} when is_reference(ref) -> true
+             _ -> false
+           end) == []
+
     assert Process.info(self(), :trap_exit) == {:trap_exit, false}
   end
 
@@ -411,7 +420,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       assert_receive {:done, ^sender, result, messages, trap}, 5_000
       assert is_map(result)
       assert trap == {:trap_exit, false}
-      refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+      assert messages == [], inspect(messages)
       Process.exit(sender, :shutdown)
       assert_receive {:DOWN, ^sender_ref, :process, ^sender, :shutdown}, 5_000
     end
@@ -437,7 +446,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
         {:done, ^sender, result, messages, trap} ->
           assert is_map(result)
           assert trap == {:trap_exit, false}
-          refute Enum.any?(messages, &match?({:EXIT, _, _}, &1)), inspect(messages)
+          assert messages == [], inspect(messages)
           assert_receive {:DOWN, ^sender_ref, :process, ^sender, reason}, 5_000
           # :noproc: it had already ended normally when the monitor was set.
           assert reason in [:normal, :shutdown, :noproc]
@@ -470,59 +479,124 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     end
   end
 
-  # A call that reports :entered and blocks until :go; for the supervisor tests.
-  defp blocking(test) do
-    config(fn req ->
-      send(test, {:entered, self()})
+  # ---- call_supervisor -------------------------------------------------
 
-      receive do
-        :go -> answer(req)
-      end
-    end)
+  # The invariant tests use a total bound no case reaches.
+  @held [receive_timeout_ms: 1_000, total_timeout_ms: 60_000]
+
+  # A call that reports {:entered, itself, its guard} (its only link) and
+  # blocks until :go. With `trap` it traps exits, so only a kill ends it.
+  defp held(test, extra, trap \\ false) do
+    config(
+      fn req ->
+        if trap, do: Process.flag(:trap_exit, true)
+        {:links, [guard]} = Process.info(self(), :links)
+        send(test, {:entered, self(), guard})
+
+        receive do
+          :go -> answer(req)
+        end
+      end,
+      @held ++ extra
+    )
   end
 
-  # Starts send_effect/1 as a task of `sup`, as the EffectIntent owner does, and
-  # returns {send task, call process, guard}.
-  defp send_under(sup, c, others \\ []) do
+  defp req(c, ref) do
+    {:ok, a} = AiEmbedding.admission(c, Conformance.declaration(request(), ref, 10_000))
+
+    %{
+      context: c,
+      key: a.key,
+      attempt_id: "att-1",
+      arguments: a.arguments,
+      binding: Elzoo.AiEmbedding.TestBinding.__effect_intent_binding__().digest
+    }
+  end
+
+  # Runs send_effect/1 as a task of `sup`, as the EffectIntent owner does.
+  defp run_under(sup, c, ref) do
     test = self()
-    task = Task.Supervisor.async_nolink(sup, fn -> send(test, {:sent, send_effect(c)}) end)
-    assert_receive {:entered, call}, 5_000
-    # The guard is the one process the send task monitors.
-    {:monitors, [{:process, guard}]} = Process.info(task.pid, :monitors)
-    _ = others
+    r = req(c, ref)
+    task = Task.Supervisor.async_nolink(sup, fn -> send(test, {:sent, Adapter.send_effect(r)}) end)
+    assert_receive {:entered, call, guard}, 5_000
     {task.pid, call, guard}
   end
 
-  test "D11 invariant: when the Task.Supervisor that owns the send has stopped (Supervisor.stop), the call process is dead; the stop waits for a delayed guard",
-       _ctx do
+  # Runs send_effect/1 in a process outside any supervisor.
+  defp run_outside(c, ref, ancestors \\ nil) do
     test = self()
-    {:ok, sup} = Task.Supervisor.start_link()
-    {_send, call, guard} = send_under(sup, blocking(test))
+    r = req(c, ref)
 
-    # Delay the guard's cleanup: suspended, it cannot handle the shutdown.
-    :erlang.suspend_process(guard)
-
-    stopper =
+    pid =
       spawn(fn ->
-        Process.unlink(sup)
-        :ok = Supervisor.stop(sup)
-        send(test, {:stopped, Process.alive?(call)})
+        if ancestors, do: Process.put(:"$ancestors", ancestors)
+        send(test, {:sent, Adapter.send_effect(r)})
       end)
 
-    _ = stopper
-    # The stop waits for the guard, which waits for the call.
+    assert_receive {:entered, call, guard}, 5_000
+    {pid, call, guard}
+  end
+
+  defp down(pid) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+    reason
+  end
+
+  defp stop_async(sup, call) do
+    test = self()
+
+    spawn(fn ->
+      :ok = Supervisor.stop(sup)
+      send(test, {:stopped, Process.alive?(call)})
+    end)
+  end
+
+  # A guard started under `sup` is its child; a plain guard is linked to its
+  # call process only.
+  defp supervised?(guard, sup), do: guard in Task.Supervisor.children(sup)
+  defp plain?(guard, call), do: Process.info(guard, :links) == {:links, [call]}
+
+  defp release(call) do
+    send(call, :go)
+    assert_receive {:sent, result}, 5_000
+    assert is_map(result), inspect(result)
+  end
+
+  test "D11 default: the guard takes no slot of the Task.Supervisor that runs the send",
+       _ctx do
+    test = self()
+    c = held(test, [])
+    {:ok, sup} = Task.Supervisor.start_link(max_children: 2)
+    {_task, call, guard} = run_under(sup, c, "d11")
+    refute supervised?(guard, sup)
+    assert plain?(guard, call)
+    second = Task.Supervisor.async_nolink(sup, fn -> :second end)
+    assert {:ok, :second} = Task.yield(second, 5_000)
+    release(call)
+    assert calls() == 1
+    flush_all()
+  end
+
+  test "D12 invariant, :owner: with the send a task of sup, Supervisor.stop of sup, or its parent killed, ends only after the trapping call has ended",
+       _ctx do
+    test = self()
+    c = held(test, [call_supervisor: :owner], true)
+
+    # Supervisor.stop
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+    {task, call, guard} = run_under(sup, c, "d12-stop")
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    stop_async(sup, call)
+    _ = down(task)
     refute_receive {:stopped, _}, 300
     assert Process.alive?(call)
     :erlang.resume_process(guard)
     assert_receive {:stopped, false}, 5_000
-    refute Process.alive?(call)
-    drain()
-  end
 
-  test "D12 invariant: when the Task.Supervisor that owns the send stops because its parent was killed, the call process is dead by the supervisor's :DOWN",
-       _ctx do
-    test = self()
-
+    # The parent killed
     parent =
       spawn(fn ->
         {:ok, sup} = Task.Supervisor.start_link()
@@ -534,7 +608,56 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       end)
 
     assert_receive {:sup, sup}, 5_000
-    {_send, call, guard} = send_under(sup, blocking(test))
+    {task, call, guard} = run_under(sup, c, "d12-parent")
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    sup_ref = Process.monitor(sup)
+    Process.exit(parent, :kill)
+    _ = down(task)
+    refute_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 300
+    assert Process.alive?(call)
+    :erlang.resume_process(guard)
+    assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 5_000
+    refute Process.alive?(call)
+    assert calls() == 2
+    flush_all()
+  end
+
+  test "D13 invariant, a named supervisor: with the send outside sup and call_supervisor: sup, Supervisor.stop of sup, or its parent killed, ends only after the trapping call has ended; the send gets adapter_error",
+       _ctx do
+    test = self()
+
+    # Supervisor.stop: the guard ends with :shutdown once the call is dead.
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+    c = held(test, [call_supervisor: sup], true)
+    {sender, call, guard} = run_outside(c, "d13-stop")
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    guard_ref = Process.monitor(guard)
+    stop_async(sup, call)
+    refute_receive {:stopped, _}, 300
+    assert Process.alive?(call) and Process.alive?(sender)
+    :erlang.resume_process(guard)
+    assert_receive {:stopped, false}, 5_000
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :shutdown}, 5_000
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+
+    # The parent killed
+    parent =
+      spawn(fn ->
+        {:ok, sup} = Task.Supervisor.start_link()
+        send(test, {:sup, sup})
+
+        receive do
+          :never -> :ok
+        end
+      end)
+
+    assert_receive {:sup, sup}, 5_000
+    c = held(test, [call_supervisor: sup], true)
+    {_sender, call, guard} = run_outside(c, "d13-parent")
+    assert supervised?(guard, sup)
     :erlang.suspend_process(guard)
     sup_ref = Process.monitor(sup)
     Process.exit(parent, :kill)
@@ -543,92 +666,315 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     :erlang.resume_process(guard)
     assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 5_000
     refute Process.alive?(call)
-    drain()
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+    assert calls() == 2
+    flush_all()
   end
 
-  test "D13 the guard as a child: a normal call leaves no child behind; a killed guard is a crash of this send only and takes no sibling or the supervisor down",
+  test "D14 guard shutdown: under a Task.Supervisor started with the deprecated shutdown: :brutal_kill, the stop still waits for the trapping call",
+       _ctx do
+    test = self()
+
+    {{:ok, sup}, _} =
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        Task.Supervisor.start_link(shutdown: :brutal_kill)
+      end)
+
+    Process.unlink(sup)
+    c = held(test, [call_supervisor: sup], true)
+    {_sender, call, guard} = run_outside(c, "d14")
+    assert supervised?(guard, sup)
+    :erlang.suspend_process(guard)
+    stop_async(sup, call)
+    refute_receive {:stopped, _}, 300
+    assert Process.alive?(call)
+    :erlang.resume_process(guard)
+    assert_receive {:stopped, false}, 5_000
+    assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+    flush_all()
+  end
+
+  test "D15 the guard as a child: during a call it is a child of the named supervisor; a normal call leaves no child behind; a killed guard is a crash of that send only and takes no sibling or the supervisor down",
        _ctx do
     test = self()
     {:ok, sup} = Task.Supervisor.start_link()
-    sibling = Task.Supervisor.async_nolink(sup, fn -> Process.sleep(:infinity) end)
+    c = held(test, call_supervisor: :owner)
+    {:ok, sibling} = Task.Supervisor.start_child(sup, fn -> Process.sleep(:infinity) end)
 
-    # A normal call: the result returns and only the sibling stays a child.
-    {send_task, call, guard} = send_under(sup, blocking(test), [sibling.pid])
-    send(call, :go)
-    assert_receive {:sent, envelope}, 5_000
-    assert is_map(envelope)
-    ref = Process.monitor(send_task)
-    assert_receive {:DOWN, ^ref, :process, ^send_task, _}, 5_000
-    refute Process.alive?(guard)
-    assert Task.Supervisor.children(sup) == [sibling.pid]
+    {task, call, guard} = run_under(sup, c, "d15-normal")
+    assert supervised?(guard, sup)
+    release(call)
+    _ = down(task)
+    _ = down(guard)
+    assert Task.Supervisor.children(sup) == [sibling]
 
-    # During a call the guard is a child of the supervisor that owns the send.
-    {_send, call, guard} = send_under(sup, blocking(test), [sibling.pid])
-    assert guard in Task.Supervisor.children(sup)
-    send(call, :go)
-    assert_receive {:sent, _}, 5_000
-    Process.sleep(50)
-    assert Task.Supervisor.children(sup) == [sibling.pid]
-
-    # A guard killed during the call: the send gets adapter_error; the
-    # supervisor and the sibling live on and no child is left from the send.
-    {send_task, call, guard} = send_under(sup, blocking(test), [sibling.pid])
-    call_ref = Process.monitor(call)
+    {task, call, guard} = run_under(sup, c, "d15-killed")
     Process.exit(guard, :kill)
     assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
-    assert_receive {:DOWN, ^call_ref, :process, ^call, _}, 5_000
-    ref = Process.monitor(send_task)
-    assert_receive {:DOWN, ^ref, :process, ^send_task, _}, 5_000
-    assert Process.alive?(sup) and Process.alive?(sibling.pid)
-    assert Task.Supervisor.children(sup) == [sibling.pid]
-    drain()
+    _ = down(call)
+    _ = down(task)
+    assert Task.Supervisor.children(sup) == [sibling]
+    assert Process.alive?(sup) and Process.alive?(sibling)
+    assert calls() == 2
+    flush_all()
   end
 
-  test "D14 fallback: when the head of $ancestors is not a live Task.Supervisor that accepts the child, the guard is started with spawn_monitor and the send completes",
+  test "D16 fallback: a value that does not name a live Task.Supervisor that accepts the child starts the guard with spawn_monitor; the send completes; nothing else is called",
        _ctx do
     test = self()
-
     dead = spawn(fn -> :ok end)
-    ref = Process.monitor(dead)
-    assert_receive {:DOWN, ^ref, :process, ^dead, _}
-    {:ok, agent} = Agent.start_link(fn -> :ok end)
+    _ = down(dead)
+    {:ok, agent} = Agent.start(fn -> :ok end)
     {:ok, dynamic} = DynamicSupervisor.start_link(strategy: :one_for_one)
 
-    # A Task.Supervisor that refuses the child: its only slot is the sender.
-    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
-
-    # A process that claims to be a Task.Supervisor and exits on the call.
-    fake =
+    claims =
       spawn(fn ->
         Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :claims_ready)
 
         receive do
           _ -> exit(:boom)
         end
       end)
 
-    c = config(fn req -> answer(req) end)
+    assert_receive :claims_ready, 5_000
 
-    run = fn ancestors ->
-      spawn(fn ->
-        Process.put(:"$ancestors", ancestors)
-        send(test, {:fallback, send_effect(c)})
-      end)
+    # :owner, by the head of the send task's $ancestors.
+    owner = held(test, call_supervisor: :owner)
+
+    for {ancestors, i} <-
+          Enum.with_index([[dead], [agent], [dynamic], [claims], [:a_name], []]) do
+      {_sender, call, guard} = run_outside(owner, "d16-#{i}", ancestors)
+      assert plain?(guard, call), inspect(ancestors)
+      release(call)
     end
 
-    for ancestors <- [[dead], [agent], [dynamic], [fake], [:a_name], []] do
-      _ = run.(ancestors)
-      assert_receive {:fallback, envelope}, 5_000
-      assert is_map(envelope), inspect(ancestors)
+    # A Task.Supervisor at max_children: the send task is its only child.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+    {_task, call, guard} = run_under(full, owner, "d16-full")
+    assert plain?(guard, call)
+    release(call)
+
+    # The value given directly.
+    for {v, i} <- Enum.with_index([dead, agent, dynamic, :d16_unregistered]) do
+      c = held(test, call_supervisor: v)
+      {_sender, call, guard} = run_outside(c, "d16-v#{i}")
+      assert plain?(guard, call), inspect(v)
+      release(call)
     end
 
-    # The full supervisor: the send runs as its only child, so start_child is
-    # refused ({:error, :max_children}) and the guard is started standalone.
-    task = Task.Supervisor.async_nolink(full, fn -> send_effect(c) end)
-    assert {:ok, envelope} = Task.yield(task, 5_000)
-    assert is_map(envelope)
-    assert Process.alive?(full) and Process.alive?(dynamic) and Process.alive?(agent)
+    assert Process.alive?(agent) and Process.alive?(dynamic) and Process.alive?(full)
     assert DynamicSupervisor.which_children(dynamic) == []
+    assert calls() == 11
+    flush_all()
+  end
+
+  defmodule RaisingVia do
+    def whereis_name(_), do: raise("lookup")
+  end
+
+  defmodule FlipVia do
+    # The first lookup gives the Task.Supervisor, every later one the Agent.
+    def whereis_name({counter, sup, agent}) do
+      n = :counters.get(counter, 1)
+      :counters.add(counter, 1, 1)
+      if n == 0, do: sup, else: agent
+    end
+  end
+
+  test "D17 name forms: an atom, {:global, n}, {:via, mod, n} and {name, node()} naming a Task.Supervisor make the guard its child; naming an Agent or nothing starts it with spawn_monitor",
+       _ctx do
+    test = self()
+    reg = :"d17_reg_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: reg})
+
+    forms = fn tag ->
+      atom = :"d17_#{tag}_#{System.unique_integer([:positive])}"
+      g = {:global, atom}
+      via = {:via, Registry, {reg, atom}}
+      {[atom, g, via, {atom, node()}], [name: atom], [name: g], [name: via]}
+    end
+
+    {names, a, b, d} = forms.(:sup)
+
+    sups =
+      for opts <- [a, b, d] do
+        {:ok, pid} = Task.Supervisor.start_link(opts)
+        pid
+      end
+
+    for {{name, sup}, i} <- Enum.with_index(Enum.zip(names, sups ++ [hd(sups)])) do
+      c = held(test, call_supervisor: name)
+      {_sender, call, guard} = run_outside(c, "d17-s#{i}")
+      assert supervised?(guard, sup), inspect(name)
+      release(call)
+    end
+
+    {names, a, b, d} = forms.(:agent)
+
+    agents =
+      for opts <- [a, b, d] do
+        {:ok, pid} = Agent.start(fn -> :ok end, opts)
+        pid
+      end
+
+    {nothing, _, _, _} = forms.(:none)
+
+    for {name, i} <- Enum.with_index(names ++ nothing ++ [{:via, RaisingVia, :x}]) do
+      c = held(test, call_supervisor: name)
+      {_sender, call, guard} = run_outside(c, "d17-f#{i}")
+      assert plain?(guard, call), inspect(name)
+      release(call)
+    end
+
+    assert Enum.all?(agents, &Process.alive?/1)
+    assert calls() == 13
+    flush_all()
+  end
+
+  test "D18 check, then call: start_child goes to the pid resolved and checked, never to the name again",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    {:ok, agent} = Agent.start(fn -> :ok end)
+    counter = :counters.new(1, [])
+    c = held(test, call_supervisor: {:via, FlipVia, {counter, sup, agent}})
+    {_sender, call, guard} = run_outside(c, "d18")
+    assert supervised?(guard, sup)
+    assert :counters.get(counter, 1) == 1
+    release(call)
+    assert Process.alive?(agent)
+    assert Process.info(agent, :message_queue_len) == {:message_queue_len, 0}
+    flush_all()
+  end
+
+  # Claims to be a Task.Supervisor, starts the child as a Task.Supervisor
+  # would, lets it settle, then is killed before it replies: the start's
+  # outcome is unknown to the send task.
+  defp dying_supervisor(test) do
+    fake =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :fake_ready)
+
+        receive do
+          {:"$gen_call", _from, {:start_task, args, _, _}} ->
+            {:ok, child} = apply(Task.Supervised, :start_link, args)
+            settle(child)
+            send(test, {:first_guard, child})
+            Process.exit(self(), :kill)
+        end
+      end)
+
+    assert_receive :fake_ready, 5_000
+    fake
+  end
+
+  defp settle(pid) do
+    {:links, links} = Process.info(pid, :links) || {:links, []}
+
+    if Enum.all?([pid | links -- [self()]], &settled?/1),
+      do: :ok,
+      else: settle_again(pid)
+  end
+
+  defp settle_again(pid) do
+    :erlang.yield()
+    settle(pid)
+  end
+
+  defp settled?(pid), do: Process.info(pid, :status) in [nil, {:status, :waiting}]
+
+  test "D19 single start: a start whose outcome is unknown never runs call/2; the fallback guard makes the only call",
+       _ctx do
+    test = self()
+    fake = dying_supervisor(test)
+    c = config(fn req -> answer(req) end, @held ++ [call_supervisor: fake])
+    assert is_map(Adapter.send_effect(req(c, "d19")))
+    assert_receive {:first_guard, first}, 5_000
+    assert down(first) in [:shutdown, :noproc]
+    refute Process.alive?(fake)
+    assert calls() == 1
+    flush_all()
+  end
+
+  # In the send task: one send, then its messages and monitors. During the
+  # call, the call reports whether its guard is linked to the send task and
+  # what the send task monitors.
+  defp probe(r, test) do
+    result = Adapter.send_effect(r)
+    send(test, {:after, result, Process.info(self(), :messages), Process.info(self(), :monitors)})
+  end
+
+  defp observe(test) do
+    fn req ->
+      [owner | _] = Process.get(:"$callers")
+      {:links, [guard]} = Process.info(self(), :links)
+      {:links, owner_links} = Process.info(owner, :links)
+      {:monitors, monitors} = Process.info(owner, :monitors)
+      send(test, {:during, guard in owner_links, monitors == [{:process, guard}]})
+      answer(req)
+    end
+  end
+
+  defp assert_clean(path) do
+    assert_receive {:during, linked?, monitored?}, 5_000
+    refute linked?, inspect(path)
+    assert monitored?, inspect(path)
+    assert_receive {:after, result, messages, monitors}, 5_000
+    assert is_map(result), inspect({path, result})
+    assert messages == {:messages, []}, inspect({path, messages})
+    assert monitors == {:monitors, []}, inspect({path, monitors})
+    assert calls() == 1
+  end
+
+  test "D20 caller invariants on both paths: the send task keeps no message or monitor of the call; the guard is not linked to it",
+       _ctx do
+    test = self()
+
+    # Supervised: the send a task of sup with call_supervisor: :owner.
+    {:ok, sup} = Task.Supervisor.start_link()
+    r = req(config(observe(test), @held ++ [call_supervisor: :owner]), "d20-s")
+    Task.Supervisor.start_child(sup, fn -> probe(r, test) end)
+    assert_clean(:supervised)
+
+    # Fallback: a Task.Supervisor at max_children, the send task its only child.
+    {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+    r = req(config(observe(test), @held ++ [call_supervisor: :owner]), "d20-f")
+    Task.Supervisor.start_child(full, fn -> probe(r, test) end)
+    assert_clean(:fallback)
+
+    # The default.
+    r = req(config(observe(test), @held), "d20-d")
+    spawn(fn -> probe(r, test) end)
+    assert_clean(:default)
+    flush_all()
+  end
+
+  test "D21 an exit signal (:normal or :boom) from a process other than the guard's supervisor does not end the call, with and without the option",
+       _ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for {extra, i} <- Enum.with_index([[], [call_supervisor: sup]]), reason <- [:normal, :boom] do
+      c = held(test, extra)
+      {_sender, call, guard} = run_outside(c, "d21-#{i}-#{reason}")
+      :erlang.suspend_process(guard)
+
+      other =
+        spawn(fn ->
+          Process.exit(guard, reason)
+          send(call, :go)
+        end)
+
+      _ = down(other)
+      _ = down(call)
+      :erlang.resume_process(guard)
+      assert_receive {:sent, result}, 5_000
+      assert is_map(result), inspect({extra, reason, result})
+    end
+
+    assert calls() == 4
     flush_all()
   end
 end
