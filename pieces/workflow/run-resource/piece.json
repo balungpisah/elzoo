@@ -12,7 +12,7 @@
     "No real provider, ownership transfer, Run engine, authentication or authorization engine; the trusted host supplies exact-action approval, typed name grants and binding/owner correspondence.",
     "A resource lease is revision fencing, not authentication or physical-send fencing; the host reconciles and physically fences delayed old work before confirming resource closure.",
     "Memory recovery, test-provider fencing and host consumption are finite scenarios, not production storage durability, exactly-once execution or cross-node clock guarantees.",
-    "Retained state/receipts/history grow until existing Store capacity fails closed; no pruning, checkpoint, ack, pagination, subscription or total mailbox bound.",
+    "Version-2 records hold a state patch, so record size follows the change; caller receipts, actions and history still grow with host commands until existing Store capacity fails closed; idle timers commit no state record; a closed resource stops renewing and answers every later command without a write; recovery reads every row; no checkpoint, ack, pagination, subscription or total mailbox bound.",
     "Host retains pure Budget state/generation and durably consumes resource entries with destination updates/cursor or destination deduplication before advancing cursor; it does not reset spend through Budget.Owner restart.",
     "Provider data is portable JSON-domain data; canonical intent arguments are at most 65,536 bytes, identity fields follow EffectIntent bounds, and caller timeouts or unknown dispatches are not cancellation or resend authority."
   ],
@@ -25,7 +25,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/run_resource_test.exs",
-      "claim": "Seven named acceptance groups: serial_use_and_bounded_wait; same_run_typed_name_grant; open_unknown_never_reopens; run_end_close_and_late_event; orphan_cleanup_requires_host_grant; pause_stay_close_and_deadline; paused_usage_survives_empty_budget. Controlled Binding/Adapter provider, Memory Store/Lease recovery, host activation and replay consumption, checked example, timeout, obsolete dispatch, late reconciliation and total-rounding boundary scenarios; finite tests, not a universal proof or production durability claim."
+      "claim": "Ten named acceptance groups: serial_use_and_bounded_wait; same_run_typed_name_grant; open_unknown_never_reopens; run_end_close_and_late_event; orphan_cleanup_requires_host_grant; pause_stay_close_and_deadline; paused_usage_survives_empty_budget; unsent_open_close_releases; settled_queued_use_frees_fifo; idle_timer_keeps_records_bounded. Controlled Binding/Adapter provider, Memory Store/Lease recovery, host activation and replay consumption, version-1 record reading, checked example, timeout, obsolete dispatch, late reconciliation and total-rounding boundary scenarios; finite tests, not a universal proof or production durability claim."
     },
     {
       "kind": "upstream",
@@ -43,7 +43,7 @@
       "kind": "upstream",
       "provider": "jason",
       "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
-      "claim": "Version-1 retained resource records use JSON objects, arrays, string tags and explicit base64 bytes through the existing JSON implementation."
+      "claim": "Retained resource records (Store record version 1, JSON payload version 1 with the complete state or version 2 with a state patch) use JSON objects, arrays, string tags and explicit base64 bytes through the existing JSON implementation."
     },
     {
       "kind": "assumption",

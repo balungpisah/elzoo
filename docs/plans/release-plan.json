@@ -14431,7 +14431,7 @@
       ],
       "issue": 1165,
       "url": "https://github.com/balungpisah/elzoo/issues/1165",
-      "issue_body_sha256": "533c395173c29884e3c38550f0c2744d4559d36954df630bdd5397e2567a551a"
+      "issue_body_sha256": "0917df4802a38964bc66089f4435f4a113901a1ac44ebae4942ba6d0f2920e83"
     },
     {
       "id": "ELZ-487",
@@ -17695,7 +17695,7 @@
       "baseline_status": "not in baseline (new row, RC-49)",
       "disposition": "ready-contract",
       "manifest": "pieces/workflow/run-resource/piece.json",
-      "manifest_sha256": "9a97218a45a9c00e575a963fe55e2b21fdbf0880bb5219c0b8076a86450c0e47",
+      "manifest_sha256": "bb132b65fd7a62fd023c252f4b6da35fc6783a48521af9f6e831ba5724d250ea",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
