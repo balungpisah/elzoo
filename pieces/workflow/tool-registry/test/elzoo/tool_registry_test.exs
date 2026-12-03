@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.ToolRegistryTest do
   use ExUnit.Case, async: true
-  alias Elzoo.{PayloadSchema, ToolRegistry}
+  alias Elzoo.ToolRegistry
 
   @schema %{
     "type" => "object",
@@ -197,22 +197,20 @@ defmodule Elzoo.ToolRegistryTest do
 
     assert ToolRegistry.check(held, %{"query" => "x"}) == :ok
 
-    port = %{
-      "id" => "mcp_fetch",
-      "direction" => "input",
-      "schema_id" => "elzoo.tool-registry.arguments." <> held.version,
-      "schema_version" => 1
-    }
+    assert ToolRegistry.check(held, %{"query" => 7}) ==
+             {:error, {:validator_disagreement, :schema_mismatch}}
 
-    {:ok, checked} = PayloadSchema.build(port, @schema)
-    invalid = %{"query" => 7}
-    assert {:error, {:violations, list}} = PayloadSchema.check(checked, port, invalid)
-
-    assert ToolRegistry.check(held, invalid) ==
-             {:error, {:validator_disagreement, {:violations, list}}}
-
+    # The argument bounds of PayloadSchema.check/3 stay, before the schema check.
     assert ToolRegistry.check(held, %{"query" => String.duplicate("a", 65_536)}) ==
              {:error, {:validator_disagreement, :too_large}}
+
+    deep = Enum.reduce(1..33, "x", fn _, inner -> [inner] end)
+
+    assert ToolRegistry.check(held, %{"query" => "x", "deep" => deep}) ==
+             {:error, {:validator_disagreement, :too_deep}}
+
+    assert ToolRegistry.check(held, %{"query" => {:not, :json}}) ==
+             {:error, {:validator_disagreement, :invalid_payload}}
 
     assert ToolRegistry.outcome_note({:refused, :invalid_arguments}) == :validator_disagreement
 
@@ -316,5 +314,167 @@ defmodule Elzoo.ToolRegistryTest do
     assert audit.absurd == 0
     {result, _} = Code.eval_file(Path.expand("../../examples/tool_registry.exs", __DIR__))
     assert result == %{callable: {:adapter, "issues", "search"}, changed: true}
+  end
+
+  @cycles [
+    %{"$ref" => "#"},
+    %{
+      "definitions" => %{
+        "a" => %{"$ref" => "#/definitions/b"},
+        "b" => %{"$ref" => "#/definitions/a"}
+      },
+      "$ref" => "#/definitions/a"
+    },
+    %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}
+  ]
+
+  # The descriptor schema is untrusted MCP server data (#1113).
+  test "untrusted_schemas_are_bounded" do
+    for schema <- @cycles do
+      task =
+        Task.async(fn ->
+          ToolRegistry.snapshot([
+            source("mcp", "host_listing", [tool("t", %{"input_schema" => schema})])
+          ])
+        end)
+
+      assert {:ok, {:error, :invalid_descriptor}} =
+               Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    end
+
+    # A recursive schema through a property is a tree, not a cycle.
+    tree = %{
+      "type" => "object",
+      "properties" => %{"child" => %{"$ref" => "#"}, "n" => %{"type" => "integer"}}
+    }
+
+    {:ok, snapshot} =
+      ToolRegistry.snapshot([
+        source("mcp", "host_listing", [tool("tree", %{"input_schema" => tree})])
+      ])
+
+    {:resolved, held} = ToolRegistry.resolve(snapshot, "mcp_tree")
+    assert ToolRegistry.check(held, %{"child" => %{"n" => 1}}) == :ok
+
+    assert ToolRegistry.check(held, %{"child" => %{"n" => "x"}}) ==
+             {:error, {:validator_disagreement, :schema_mismatch}}
+
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    fan = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
+
+    {:ok, snapshot} =
+      ToolRegistry.snapshot([
+        source("mcp", "host_listing", [tool("fan", %{"input_schema" => fan})])
+      ])
+
+    {:resolved, held} = ToolRegistry.resolve(snapshot, "mcp_fan")
+    # The checker stops the fan-out by work in about a second of its own CPU.
+    budget = 3_000
+    task = Task.async(fn -> :timer.tc(fn -> ToolRegistry.check(held, %{}) end) end)
+
+    assert {:ok, {micros, {:error, {:validator_disagreement, :budget_exceeded}}}} =
+             Task.yield(task, budget * 2 + 2_000) || Task.shutdown(task, :brutal_kill)
+
+    assert div(micros, 1_000) < budget * 2 + 1_000
+  end
+
+  # Records each call of its `__jsv__/2` (from any process) in a
+  # `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  test "cast_keywords_are_invalid_descriptor" do
+    rec = Atom.to_string(CastRecorder)
+    :persistent_term.erase({CastRecorder, :called})
+    schema = Map.put(@schema, "x-jsv-cast", rec)
+
+    task =
+      Task.async(fn ->
+        ToolRegistry.snapshot([
+          source("mcp", "host_listing", [tool("c", %{"input_schema" => schema})])
+        ])
+      end)
+
+    result = Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+    assert {:ok, {:error, :invalid_descriptor}} = result
+  end
+
+  test "refresh_applies_the_untrusted_rule" do
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    for schema <- @cycles do
+      task =
+        Task.async(fn ->
+          ToolRegistry.refresh(base, "mcp", [tool("t", %{"input_schema" => schema})])
+        end)
+
+      assert {:ok, {:error, :invalid_descriptor}} =
+               Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  test "a_build_over_the_budget_is_invalid_descriptor" do
+    # The bounded build exceeds the checker's heap budget, so the descriptor is
+    # refused before PayloadSchema.build/2 would build it without a bound in
+    # the caller.
+    heavy =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    schema = %{"type" => "object", "properties" => heavy}
+    assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.build(schema)
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    for call <- [
+          fn ->
+            ToolRegistry.snapshot([
+              source("mcp", "host_listing", [tool("h", %{"input_schema" => schema})])
+            ])
+          end,
+          fn -> ToolRegistry.refresh(base, "mcp", [tool("h", %{"input_schema" => schema})]) end
+        ] do
+      task = Task.async(call)
+
+      assert {:ok, {:error, :invalid_descriptor}} =
+               Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  test "payload_schema_build_still_narrows" do
+    # PayloadSchema.build/2 stays after the untrusted build, so the accepted set
+    # only narrows: draft-07 and the 2020-12 spelling with `#`, which the
+    # untrusted checker accepts, are refused; the exact 2020-12 URI is accepted.
+    for dialect <- [
+          "http://json-schema.org/draft-07/schema#",
+          "https://json-schema.org/draft-07/schema",
+          "https://json-schema.org/draft/2020-12/schema#"
+        ] do
+      schema = Map.put(@schema, "$schema", dialect)
+      assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(schema)
+
+      assert ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("d", %{"input_schema" => schema})])
+             ]) == {:error, :invalid_descriptor}
+    end
+
+    exact = Map.put(@schema, "$schema", "https://json-schema.org/draft/2020-12/schema")
+
+    assert {:ok, _} =
+             ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("d", %{"input_schema" => exact})])
+             ])
   end
 end

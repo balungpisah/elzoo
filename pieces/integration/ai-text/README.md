@@ -99,8 +99,19 @@ result, because no provider supplies a replay-safe ground.
   tool, or not matching the declared schema is returned with `malformed` set and
   `arguments: nil` (the raw text is kept), never dropped or repaired.
 - A structured output is returned `{:valid, value}` only after validation
-  against the requested schema (`jsv`, draft 2020-12, no remote references),
-  otherwise `{:invalid, reason}`.
+  against the requested schema, otherwise `{:invalid, reason}`.
+- Request schemas (`output_schema` and each tool `input_schema`) are treated as
+  untrusted, because a tool schema is often copied from an MCP server's
+  discovery: they are built and checked only by `Elzoo.PayloadSchema.Untrusted`
+  from `core/payload-schema` (JSV 0.28.1; no `$schema` or 2020-12 is checked as
+  2020-12, draft-07 as draft-07; only local JSON Pointer references; no
+  in-place reference cycle such as `{"$ref":"#"}`; no anchors or dynamic
+  references; at most 1,048,576 encoded bytes and 64 levels), in a short-lived
+  worker bounded by work, not by load (20,000,000 reductions and a
+  4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved
+  worker). A schema it refuses is `refused{invalid_request}` at
+  admission; a validation over the budget is a mismatch (`malformed:
+  :schema_mismatch`, `{:invalid, :schema_mismatch}`).
 - A 2xx without a response id or a recognized stop reason, or with an invalid
   usage value, is `unknown{malformed_response}`.
 - A usage counter the provider did not report is `:unknown`, never zero.
@@ -201,7 +212,7 @@ test-only dependency and imports no provider fixture.
   the `:image_input` conformance scenario), configuration and redaction.
   Finite scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent` and
-  `delivery/retry-timeout` Contracts; `jsv` 0.27.0; Jason; Cure, Elixir 1.20.4
+  `delivery/retry-timeout` Contracts; `jsv` 0.28.1 through `core/payload-schema`; Jason; Cure, Elixir 1.20.4
   and OTP 29.1.2 (`:crypto` HMAC).
 - Telemetry `planned` (no Elzoo event; provider libraries may emit their own).
   Config `supported` at construction only. Control `not_applicable`: dispatch,
@@ -211,3 +222,73 @@ test-only dependency and imports no provider fixture.
   document, audio and video input and image output, inline image bytes,
   provider-executed tools, routing, fallback, pricing,
   metering, conversation storage, agent loops.
+
+## Changes
+
+- **ELZ-472** (#1113): request schemas are built and checked by
+  `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` checker
+  (new dependency) instead of direct, unbounded JSV calls in the caller's
+  process; `Elzoo.AiText.Schema` keeps its functions, arities and result
+  shapes. Declared dialects: the same set is accepted (no `$schema`, 2020-12
+  and `http://` draft-07, each with or without `#`), plus the `https://`
+  draft-07 spelling, now read as draft-07; draft-04, draft-06, 2019-09 and the
+  unversioned `http(s)://json-schema.org/schema` stay refused. What breaks: a
+  request whose `output_schema` or a tool `input_schema` has any of the
+  following is now `refused{invalid_request}` at admission
+  (`integration/ai-batch` items too, since it admits each item through
+  `Elzoo.AiText.check/2`):
+  - an in-place reference cycle, for example `{"$ref":"#"}`,
+    `{"allOf":[{"$ref":"#"}]}` or a two-node `definitions` cycle (JSV alone
+    accepted these);
+  - a `$ref` other than a local, unambiguous JSON Pointer to a schema,
+    including `jsv:module:` references (which JSV's built-in resolvers would
+    resolve by calling the module), `#/` alone and a `~` not followed by `0`
+    or `1`;
+  - a `$ref` whose target is a name map itself, for example `#/properties`;
+  - an `$anchor` or dynamic-reference key, or a `$schema` key below the root;
+  - an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538; JSV would load the
+    named module and call its `__jsv__/2`);
+  - a `$ref`, `$id` or `$schema` inside the value of a `const` or `enum`
+    keyword;
+  - a `$id` that contains `#` or is not a string, an absolute `$id` not in
+    reserialised form, a relative `$id` below the root without an enclosing
+    base that has an authority, a network-path root `$id`, or a second
+    subschema registering the same resolved `$id` with different content (in
+    draft-07 also an equal copy with a sibling `$ref`); and, since ELZ-539, a
+    `$ref` that resolves to the root member named `""`, a draft-07
+    `additionalItems` that has a `$id` beside a list-valued `items`, and a
+    `$id` inside `examples` data. Other `$id` uses are accepted as before,
+    with references inside a `$id` subschema resolved against it; a relative
+    root `$id` such as `CreateIssueInput` is accepted;
+  - a member named `$id` or `$ref` of a name map (`properties`,
+    `patternProperties`, `$defs`, `definitions`, `dependentSchemas`,
+    `dependencies`, `dependentRequired`), whatever its value (ELZ-539);
+  - a draft-07 subschema with a list-valued `prefixItems` beside `items`
+    (ELZ-539: JSV would read it as 2020-12 and skip the draft-07 `items`
+    check);
+  - a `$ref` whose target lies inside `const`, `enum`, `default` or
+    `examples` data (ELZ-539: JSV would build that data as a schema);
+  - more than 1,048,576 encoded bytes (above this Piece's 65,536-byte
+    canonical request bound, so no request within that bound is refused for
+    schema size) or more than 64 levels;
+  - a build that exceeds the checker's budget.
+
+  A validation that exceeds the checker's budget is `schema_mismatch`: a tool
+  proposal is `malformed: :schema_mismatch`, a structured output
+  `{:invalid, :schema_mismatch}`. A build over budget where the Adapter or
+  `integration/ai-batch` rebuilds a schema that built at admission is also
+  reported as that mismatch. For a provider with its own cycle check,
+  `{"$ref":"#"}` is now `invalid_request` from this interface instead of the
+  provider's `unsupported_feature` (the `integration/ai-text-google` G3 case
+  accepts either, ELZ-492). How to move: fix such schemas before the request
+  (drop a `$id` from the places above, rename a root key `""`, rename a
+  property or definition named `$id` or `$ref`, under draft-07 drop
+  `prefixItems`, which draft-07 ignores, or declare 2020-12 and convert the
+  array keywords, and for a `$ref` that targets a schema inside `const`,
+  `enum`, `default` or `examples` data, copy that schema under `$defs` or
+  `definitions`, point the `$ref` at the copy, and keep the `const`, `enum`,
+  `default` or `examples` value exactly as it was, so the values it admits do
+  not change; after renaming or moving any target, update the `$ref`s that
+  point at it);
+  recopy `core/payload-schema` and `core/port` at this revision (ELZ-539 or
+  later), together with this Piece.
