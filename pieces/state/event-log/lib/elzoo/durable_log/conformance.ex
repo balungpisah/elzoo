@@ -40,6 +40,24 @@ defmodule Elzoo.DurableLog.Conformance do
     ]
   end
 
+  @doc """
+  Lookup-key scenarios (L1–L5) for a Store that implements the optional
+  `lookup/3`. Kept apart from `checks/0`, which every Store must pass.
+  """
+  def lookup_checks do
+    [
+      lookup_committed_key: fn factory -> run(factory, &lookup_committed_key/2) end,
+      lookup_duplicate_refused: fn factory -> run(factory, &lookup_duplicate_refused/2) end,
+      lookup_conflict_before_duplicate: fn factory ->
+        run(factory, &lookup_conflict_before_duplicate/2)
+      end,
+      lookup_rolled_back_invisible: fn factory -> run(factory, &lookup_rolled_back_invisible/2) end,
+      lookup_key_freed_by_retention: fn factory ->
+        run(factory, &lookup_key_freed_by_retention/2)
+      end
+    ]
+  end
+
   defp run(factory, check) do
     try do
       {store, opts} = factory.()
@@ -485,5 +503,130 @@ defmodule Elzoo.DurableLog.Conformance do
     equal(Log.confirm_retention(store, request), {:unknown, :unfenced})
     equal(hook(store, opts, :release, [token]), {:committed, 3})
     equal(Log.confirm_retention(store, request), {:committed, 3})
+  end
+
+  defp keyed(opts, sequence, nonce, key, stream \\ "conformance"),
+    do: Map.put(row(opts, sequence, nonce, stream), :lookup_key, key)
+
+  defp lookup(store, stream, key), do: Store.read(store, :lookup, [stream, key])
+
+  defp lookup_committed_key(store, opts) do
+    n = nonce()
+    rows = [keyed(opts, 1, n, "a"), row(opts, 2, n), keyed(opts, 3, n, "c")]
+    equal(append(store, rows), {:committed, 3})
+    other = keyed(opts, 1, nonce(), "a", "conformance-other")
+    equal(append(store, [other]), {:committed, 1})
+    {:ok, found} = lookup(store, "conformance", "c")
+    equal({found.sequence, found.lookup_key}, {3, "c"})
+    equal(Log.canonical_bytes(found), Log.canonical_bytes(List.last(rows)))
+    equal(found.digest, row(opts, 3, n).digest)
+    {:ok, found} = lookup(store, "conformance-other", "a")
+    equal({found.stream, found.sequence}, {"conformance-other", 1})
+    equal(lookup(store, "conformance", "b"), {:ok, :absent})
+    equal(lookup(store, "conformance-missing", "a"), {:ok, :absent})
+
+    {:ok, found} =
+      Log.lookup(store, "conformance", "a", opts.fold, Map.get(opts, :limits, %{}))
+
+    equal(found.sequence, 1)
+  end
+
+  defp lookup_duplicate_refused(store, opts) do
+    equal(append(store, [keyed(opts, 1, nonce(), "a")]), {:committed, 1})
+    before = snapshot(store, opts)
+
+    equal(
+      Store.write(store, :append, ["conformance", 1, [keyed(opts, 2, nonce(), "a")], []], %{
+        operation: :append,
+        stream: "conformance",
+        expected: 1,
+        target: 2,
+        nonce: nil,
+        digest: nil
+      }),
+      {:rejected, :duplicate_lookup_key}
+    )
+
+    n = nonce()
+
+    equal(
+      append(store, [keyed(opts, 2, n, "b"), keyed(opts, 3, n, "b")]),
+      {:rejected, :invalid_lookup_key}
+    )
+
+    equal(append(store, [keyed(opts, 2, nonce(), <<0>>)]), {:rejected, :invalid_lookup_key})
+    equal(snapshot(store, opts), before)
+    equal(append(store, [keyed(opts, 2, nonce(), "b")]), {:committed, 2})
+  end
+
+  defp lookup_conflict_before_duplicate(store, opts) do
+    equal(append(store, [keyed(opts, 1, nonce(), "a")]), {:committed, 1})
+    equal(append(store, [keyed(opts, 2, nonce(), "b")]), {:committed, 2})
+    before = snapshot(store, opts)
+    conflict(append(store, [keyed(opts, 2, nonce(), "a")]))
+    equal(snapshot(store, opts), before)
+
+    results =
+      1..8
+      |> Task.async_stream(fn _ -> append(store, [keyed(opts, 3, nonce(), "same")]) end,
+        max_concurrency: 8,
+        timeout: 30_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    equal(Enum.count(results, &match?({:committed, 3}, &1)), 1)
+    equal(lookup(store, "conformance", "same") |> elem(1) |> Map.get(:sequence), 3)
+
+    # Writers that re-read the head after each conflict all reach a current
+    # expected revision, so the key check, not the CAS, refuses the losers.
+    racers =
+      1..8
+      |> Task.async_stream(fn _ -> append_key_until_decided(store, opts, "raced", 40) end,
+        max_concurrency: 8,
+        timeout: 60_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    equal(Enum.count(racers, &match?({:committed, _}, &1)), 1)
+    equal(Enum.count(racers, &(&1 == {:rejected, :duplicate_lookup_key})), 7)
+    {:ok, %{sequence: raced}} = lookup(store, "conformance", "raced")
+    equal(Enum.find(racers, &match?({:committed, _}, &1)), {:committed, raced})
+  end
+
+  defp append_key_until_decided(_store, _opts, _key, 0), do: :undecided
+
+  defp append_key_until_decided(store, opts, key, rounds) do
+    {:ok, head} = Store.read(store, :head, ["conformance"])
+
+    case append(store, [keyed(opts, head.revision + 1, nonce(), key)]) do
+      {:conflict, _} -> append_key_until_decided(store, opts, key, rounds - 1)
+      result -> result
+    end
+  end
+
+  defp lookup_rolled_back_invisible(store, opts) do
+    equal(append(store, [keyed(opts, 1, nonce(), "a")]), {:committed, 1})
+    equal(hook(store, opts, :inject, [:append, :rollback]), :ok)
+
+    matches(
+      append(store, [keyed(opts, 2, nonce(), "b")]),
+      &(not match?({:committed, _}, &1)),
+      :rolled_back
+    )
+
+    equal(lookup(store, "conformance", "b"), {:ok, :absent})
+    equal(append(store, [keyed(opts, 2, nonce(), "b")]), {:committed, 2})
+  end
+
+  defp lookup_key_freed_by_retention(store, opts) do
+    n = nonce()
+    rows = [keyed(opts, 1, n, "a"), keyed(opts, 2, n, "b")]
+    equal(append(store, rows), {:committed, 2})
+    equal(call(store, :put_checkpoint, [checkpoint(opts, Enum.take(rows, 1))]), {:committed, 1})
+    equal(call(store, :retain, ["conformance", 0, 1, nonce()]), {:committed, 1})
+    equal(lookup(store, "conformance", "a"), {:ok, :absent})
+    {:ok, %{sequence: 2}} = lookup(store, "conformance", "b")
+    equal(append(store, [keyed(opts, 3, nonce(), "a")]), {:committed, 3})
+    {:ok, %{sequence: 3}} = lookup(store, "conformance", "a")
   end
 end
