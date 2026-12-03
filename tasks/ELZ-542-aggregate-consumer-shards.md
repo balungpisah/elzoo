@@ -178,8 +178,12 @@ with a variable aggregate:
   to the plan job's `ELZOO AGGREGATE PLAN: shards=<K>` line.
 - **The markers.** Each shard job prints exactly one marker, its own: `ELZOO AGGREGATE SHARD PASSED I/K ids=<sha256 of its sorted IDs joined by newlines>`, and no other shard's or part's marker.
 - **The rest** of the unit is as today. A missing, extra or duplicated shard, a `K` that differs between
-  plan and shards, or a missing marker is no evidence.
-- **The queue computes the shards itself.** `scripts/merge-queue.py` and `scripts/ci-skip-decision.py` run their own copy of the partition (`scripts/aggregate-shards.py` from the queue's checkout of `main`, not the run's) over the head's `registry/catalogue.json` and `test/support/aggregate_shards.json` (read with `git show <head>:<path>`). They compute `K` and, for each `I`, the digest of shard `I`'s sorted IDs. A run is no evidence unless its plan line gives that `K` and each shard job's marker gives that digest. A pull request that changes the partition rule itself is checked against `main`'s rule, so its merge needs the rule change reviewed first: the queue refuses it until `main` carries the new rule. (in the skip decision, `main`'s copy is read with `git show origin/main:scripts/aggregate-shards.py`)
+  plan and shards, or a missing marker is no evidence. A full run needs every shard job, run and successful; a
+  docs-only, Piece or spike run needs the one unexpanded matrix job, skipped, and no expanded shard job. The plan
+  line gives `K` exactly once, in every shape. The retired marker `ELZOO AGGREGATE CONSUMER PASSED` is refused with
+  the other part markers. The legacy six-job unit is evidence only for a head without
+  `test/support/aggregate_shards.json`.
+- **The queue computes the shards itself.** `scripts/merge-queue.py` and `scripts/ci-skip-decision.py` run their own copy of the partition (`scripts/aggregate-shards.py`: the merge queue reads it from its checkout of `main`, not the run's; the skip decision reads it from the push merge's first parent, `git show <first parent>:scripts/aggregate-shards.py`) over the head's `registry/catalogue.json` and `test/support/aggregate_shards.json` (read with `git show <head>:<path>`). They compute `K` and, for each `I`, the digest of shard `I`'s sorted IDs. A run is no evidence unless its plan line gives that `K` and each shard job's marker gives that digest. A pull request that changes the partition rule itself is checked against `main`'s rule, so its merge needs the rule change reviewed first: the queue refuses it until `main` carries the new rule. The first parent is `main` before the merge: in a push run `origin/main` already holds the merged pull request, whose own rule must not judge it. A first parent without that script means the full check.
 - **The skipped shape.** Record from real runs the job name GitHub gives the skipped matrix job (Piece,
   spike and docs-only runs), and accept exactly that.
 - **The guards.** `scripts/check-ci-runners.py` pins the matrix job.
@@ -215,7 +219,8 @@ Paths:
   `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs`;
 - `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`,
   `scripts/merge-queue.py`, `scripts/test-merge-queue.py`, `scripts/ci-skip-decision.py`,
-  `scripts/test-ci-skip.py`;
+  `scripts/test-ci-skip.py`, `scripts/test-ci-change-class.py` (one reviewed entry in its documentation
+  guard, for the synthetic guide that the new export tests write in their temporary source root);
 - `docs/development/10-symbolic-ci.md`, `docs/development/13-coordinator.md`.
 
 New external dependencies: none. Repository settings: none (branch protection is unchanged).
