@@ -27,6 +27,7 @@
     "Chunking, storage, similarity, int8 or binary dtypes, base64 encoding, batch-mode submission and caching are not supplied.",
     "The failure table duplicates integration/ai-text's (same tags and delivery results) so the two interfaces stay independently copyable; a shared family outcome would be a new Piece.",
     "The total bound covers the provider's call/2 only: the credential Need, translate/2, decode/2 and the response checks run outside it, so a send task can last somewhat longer than total_timeout_ms. receive_timeout_ms is the provider's inactivity bound of one wait for data, not a call bound. call/2 runs in a process linked only to a guard; the guard is started as a temporary child of the Task.Supervisor that owns the send task (the head of its $ancestors, checked by its $initial_call), so stopping that supervisor waits for the call to end, and otherwise with spawn_monitor/1; the guard traps exits and monitors the send task, the send task monitors the guard, and the send task's trap-exit flag is never changed: an early end of the call process or of the guard is the tag adapter_error, the bound is the tag timeout, the send task's end makes the guard kill the call process, and the owning supervisor's stop makes the guard kill the call and wait for it.",
+    "call_supervisor (optional, default nil): a Task.Supervisor that a provider call must not outlive, given as a pid, a name (an atom, {:global, n}, {:via, mod, n} or {name, node}), or :owner (the Task.Supervisor at the head of the send task's $ancestors). On this revision the value is validated and kept and has no other effect, because every provider call runs inside the send task. So for a send that runs as a task of a Task.Supervisor (as the EffectIntent owner's sends do), a stop of that supervisor by Supervisor.stop/1, by its parent's stop or by its parent's death returns only after the send task, and with it the call, has ended, whatever the child shutdown. A direct kill of that supervisor does not wait. For a named supervisor that the send does not run under, this revision gives no guarantee.",
     "Finite scenarios with a scripted test provider and a volatile store; no proof is claimed."
   ],
   "files": [
@@ -42,6 +43,7 @@
     "lib/elzoo/ai_embedding/request.ex",
     "lib/elzoo/ai_embedding/retry.ex",
     "lib/elzoo/ai_embedding/sink.ex",
+    "test/elzoo/ai_embedding_call_supervisor_test.exs",
     "test/elzoo/ai_embedding_deadline_test.exs",
     "test/elzoo/ai_embedding_test.exs",
     "test/support/ai_embedding_test_helper.exs"
@@ -64,6 +66,11 @@
       "kind": "test",
       "file": "test/elzoo/ai_embedding_deadline_test.exs",
       "claim": "Listed scenarios with a scripted test provider and the volatile Memory store: a call/2 that never returns and one that drips below the receive timeout both end unknown{timeout} within total_timeout_ms plus a 1,000 ms margin, with the call's process dead at delivery and one call per dispatch; a call/2 that answers within the bound completes; a raise, throw or exit inside call/2, a crashed process linked to it and a kill of it are the tag adapter_error (Contract outcome unknown{provider_error}) delivered to the sink with no credential in the logs; a send task shut down or killed during the call takes the call process with it, and a normal exit signal is ignored; the send task is never linked to the call and its trap-exit flag is not changed during it (the design control, which fails on a send task that traps exits during the call); 100 exit signals sent while the call is in progress each end the send task and the call, 100 sent after the send returned each find trap-exit false and no :EXIT message, and 500 jittered signals check the same per run (a stress, which does not by itself detect a narrow trap window); when the Task.Supervisor that owns the send stops (Supervisor.stop or its parent killed), the call process is dead by then, also with the guard's cleanup delayed (a design that does not wait fails every time); a normal call leaves no child behind, and a killed guard is a crash of that send only; when the head of $ancestors is dead, not a Task.Supervisor, a fake that exits, a name or absent, or the Task.Supervisor refuses the child, the guard is started standalone and the send completes; the total_timeout_ms edges and default; the kit's deadline scenario and check_deadline/4. Finite scenarios, not proofs."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_embedding_call_supervisor_test.exs",
+      "claim": "Listed scenarios with a scripted test provider: call_supervisor accepts nil, :owner, a live or dead pid and the name forms (an atom, {:global, n}, {:via, mod, n}, {name, node}) and refuses a string, a non-atom module or name, an integer, true, false and a list; absent is nil; the Config keeps the value and inspect shows no secret; with the send run as a task of a Task.Supervisor, Supervisor.stop of that supervisor returns with the process that ran call/2 dead, and the supervisor's :DOWN after its parent is killed finds it dead, for call_supervisor the supervisor, :owner and nil. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
@@ -95,10 +102,11 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive (inactivity) timeout, total call timeout and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
+      "contract": "Construction-time binding (provider account entering the intent key), tenant, provider and its construction term, credential Need, model allowlist (each declared by the provider), inputs per call, bytes per input, canonical request bytes (at most 65,536), receive (inactivity) timeout, total call timeout, optional call_supervisor (nil, :owner, a pid or a name of a Task.Supervisor a provider call must not outlive) and result sink; per-request deadline from the declaration; the norm tolerance is fixed by the Contract, not a setting; no hot reconfiguration.",
       "evidence": [
         "test/elzoo/ai_embedding_test.exs",
-        "test/elzoo/ai_embedding_deadline_test.exs"
+        "test/elzoo/ai_embedding_deadline_test.exs",
+        "test/elzoo/ai_embedding_call_supervisor_test.exs"
       ]
     },
     "control": {

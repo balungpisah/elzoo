@@ -242,6 +242,11 @@ no stub server and no process.
 - Type/contract check: pinned Cure compiles the outcome decision; the
   `delivery/effect-intent` Binding checks the failure table and the no-send set
   at build time. Not a proof of provider behaviour.
+- Tests (`test/elzoo/ai_embedding_call_supervisor_test.exs`): `call_supervisor`
+  accepts `nil`, `:owner`, a pid and the name forms and refuses every other
+  value; the Config keeps it; a stop of the `Task.Supervisor` that runs the send
+  (`Supervisor.stop/1`, or its parent killed) ends only after the provider call
+  has ended, for any value of the option. Finite scenarios, not proofs.
 - Tests (`test/elzoo/ai_embedding_test.exs`, scripted test provider, volatile
   Memory store): call path, the conformance kit, local refusals, the payload
   bound at exactly 65,536 and 65,537 bytes, response defects, the tolerance edge,
@@ -283,6 +288,14 @@ no stub server and no process.
 
 ## Changes
 
+- ELZ-535 (#1114, non-breaking): an optional input is added; nothing accepted
+  before is refused, and no result changes. `configure/1` takes
+  `call_supervisor` (`nil` by default, `:owner`, a pid, or a name: an atom,
+  `{:global, n}`, `{:via, mod, n}` or `{name, node}`) and keeps it in the
+  Config. On this revision it has no other effect, because every provider call
+  runs inside the send task. It is the sequencing step that lets
+  `assembly/knowledge-ingest` (ELZ-536) name its supervisor before ELZ-478
+  moves the call out of the send task. How to move: nothing to do.
 - ELZ-478 (#1114, breaking): each provider call is bounded in total by the new
   `total_timeout_ms` (1..3,600,000, default 600,000). What breaks: a provider
   call that runs longer than `total_timeout_ms` in total is now

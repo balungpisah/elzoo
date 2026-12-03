@@ -26,6 +26,7 @@ defmodule Elzoo.AiEmbedding do
     :max_request_bytes,
     :receive_timeout_ms,
     :total_timeout_ms,
+    :call_supervisor,
     :sink
   ]
 
@@ -42,9 +43,23 @@ defmodule Elzoo.AiEmbedding do
   bound), `receive_timeout_ms` (1..600,000, default 60,000: the provider's
   inactivity bound of one wait for data) and `total_timeout_ms` (1..3,600,000,
   default 600,000: the whole provider call, enforced by the Adapter, which kills
-  the call at the bound; no ordering rule against `receive_timeout_ms`). Fixed for the
-  Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
+  the call at the bound; no ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
+  below). Fixed for the Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
+
+  `call_supervisor` (optional, default `nil`): a `Task.Supervisor` that a
+  provider call must not outlive, given as a pid, a name (an atom,
+  `{:global, n}`, `{:via, mod, n}` or `{name, node}`), or `:owner` (the
+  `Task.Supervisor` at the head of the send task's `$ancestors`). On this
+  revision the value is validated and kept and has no other effect, because
+  every provider call runs inside the send task. So for a send that runs as a
+  task of a `Task.Supervisor` (as the EffectIntent owner's sends do), a stop
+  of that supervisor by `Supervisor.stop/1`, by its parent's stop or by its
+  parent's death returns only after the send task, and with it the call, has
+  ended, whatever the child shutdown. A direct kill of that supervisor does
+  not wait. For a named supervisor that the send does not run under, this
+  revision gives no guarantee. A pid or a name is not resolved here; any other
+  value is `{:error, :configuration}`.
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
@@ -68,7 +83,9 @@ defmodule Elzoo.AiEmbedding do
          timeout when is_integer(timeout) and timeout in 1..600_000 <-
            Keyword.get(opts, :receive_timeout_ms, 60_000),
          total when is_integer(total) and total in 1..3_600_000 <-
-           Keyword.get(opts, :total_timeout_ms, 600_000) do
+           Keyword.get(opts, :total_timeout_ms, 600_000),
+         call_supervisor = Keyword.get(opts, :call_supervisor),
+         true <- call_supervisor?(call_supervisor) do
       {:ok,
        %Config{
          binding: opts[:binding],
@@ -82,6 +99,7 @@ defmodule Elzoo.AiEmbedding do
          max_request_bytes: max,
          receive_timeout_ms: timeout,
          total_timeout_ms: total,
+         call_supervisor: call_supervisor,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)
        }}
@@ -93,6 +111,17 @@ defmodule Elzoo.AiEmbedding do
   end
 
   def configure(_), do: {:error, :configuration}
+
+  # The accepted shapes of `call_supervisor`: nil, :owner, a pid, or a name in
+  # a form that GenServer.whereis/1 resolves. Nothing is resolved here.
+  defp call_supervisor?(nil), do: true
+  defp call_supervisor?(:owner), do: true
+  defp call_supervisor?(pid) when is_pid(pid), do: true
+  defp call_supervisor?(name) when is_atom(name), do: name not in [true, false]
+  defp call_supervisor?({:global, _}), do: true
+  defp call_supervisor?({:via, mod, _}) when is_atom(mod), do: true
+  defp call_supervisor?({name, node}) when is_atom(name) and is_atom(node), do: true
+  defp call_supervisor?(_), do: false
 
   @doc """
   Admits a `core/effect` declaration: untrusted classification, capability
