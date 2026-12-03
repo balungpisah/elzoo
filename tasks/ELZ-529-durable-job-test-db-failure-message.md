@@ -38,7 +38,10 @@ Facts checked on `main` at `7e052aeb`. Confirm each when you start.
   `Elzoo.DurableLog.PostgresHarness.reachable!(TestRepo)`, which runs the same
   `SELECT 1` and raises the message of `failure_message/1`:
   - "unreachable" for a connection error;
-  - otherwise the exception module and message;
+  - otherwise fixed text only: no module name taken from the failure and no
+    message text (the rule of `failure_message/1` copies no text from the
+    failure; its only module names are its fixed labels "Postgrex.QueryError"
+    and "Postgrex.Error"), so no credential reaches the message;
   - the `quote_all_identifiers` hint for a type-bootstrap failure.
 
   The tests still fail closed.
