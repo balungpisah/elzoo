@@ -13492,7 +13492,7 @@
       ],
       "issue": 1131,
       "url": "https://github.com/balungpisah/elzoo/issues/1131",
-      "issue_body_sha256": "dc7941f85f543759c1918acd8e401bf434c6fcae3ced82cf46b24c16eccfab9a"
+      "issue_body_sha256": "02951e50f5099fd5ad27eeb1e69b1bfb92e225ebf2e20bb0d73218c07ddb6bbc"
     },
     {
       "id": "ELZ-454",
@@ -14056,7 +14056,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "b5f3157221ed8f2d267f4104418c96e6beb0659e80b85154963cb66757a7525b"
+      "issue_body_sha256": "3b8446624f1f41984ea074fa13cff13fae885c75bcc645abc24b9fd15ff3ce28"
     },
     {
       "id": "ELZ-474",
@@ -14180,7 +14180,9 @@
       "kind": "published",
       "release": "V2",
       "stage": "later",
-      "dependencies": [],
+      "dependencies": [
+        "ELZ-536"
+      ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
       "paths": [
@@ -14199,7 +14201,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "89588095f2e33d7310a07843753d8c2e63816f11908c309ca3266fe71f2a89f7"
+      "issue_body_sha256": "dcfbc59dddf3df7ca2b3a9e59cf1a1f111d5bc95a631e5b0c6fc103042965b4f"
     },
     {
       "id": "ELZ-479",
@@ -14255,7 +14257,7 @@
       ],
       "issue": 1159,
       "url": "https://github.com/balungpisah/elzoo/issues/1159",
-      "issue_body_sha256": "9c306263d59d1cbcacf73f48bd0abf1c2196cea399da6f91044c7b5397729a8c"
+      "issue_body_sha256": "a6961b721b49e55c740c9d46b7ab868e97ec8f78495d3556117b94d49f784a10"
     },
     {
       "id": "ELZ-481",
@@ -14756,7 +14758,7 @@
       ],
       "issue": 1222,
       "url": "https://github.com/balungpisah/elzoo/issues/1222",
-      "issue_body_sha256": "1d372bde2a807253b372c9b54e745f7891e8b964729524b566c2cea82f1f8ac0"
+      "issue_body_sha256": "d46637f36f3f55bd20fbf6fffcfe2f40e7cb72aa81c111db2416216058ba9edc"
     },
     {
       "id": "ELZ-499",
@@ -15015,7 +15017,7 @@
       ],
       "issue": 1231,
       "url": "https://github.com/balungpisah/elzoo/issues/1231",
-      "issue_body_sha256": "f73a93125f81a446a33dee985ea05a71cc98703c8bf30f0b47011a0cb41d5ef2"
+      "issue_body_sha256": "622de964ad256430be54718de8695a58a512f7ae168bdbcc3ec7cbde47c60204"
     },
     {
       "id": "ELZ-508",
@@ -15190,7 +15192,7 @@
       ],
       "issue": 1237,
       "url": "https://github.com/balungpisah/elzoo/issues/1237",
-      "issue_body_sha256": "14e94a133c18acb564fcfacc8418d3be50334a33c98706d8f062badc8ff8dacb"
+      "issue_body_sha256": "12c6830cdd0cdc1ea1b56ebf8b9f9e646e44f6f5c4ace697a9bafdbec366ad94"
     },
     {
       "id": "ELZ-514",
@@ -15220,7 +15222,7 @@
       ],
       "issue": 1238,
       "url": "https://github.com/balungpisah/elzoo/issues/1238",
-      "issue_body_sha256": "bdca179c9d877a549f625a59cebdf5c7b5be5af3f1c390bf672a73f86fe22503"
+      "issue_body_sha256": "4ae3fcf5eb280a1d1553f68dd0631b1f5ea7d242a7869c4c8eec66774a07e536"
     },
     {
       "id": "ELZ-515",
@@ -15451,7 +15453,7 @@
       ],
       "issue": 1246,
       "url": "https://github.com/balungpisah/elzoo/issues/1246",
-      "issue_body_sha256": "d20234657e0fe29a9aed8329aa81a1e7bf11ab294450b6e492ab51236195a11c"
+      "issue_body_sha256": "14425139dd4baa5c8f8fe9abf7469a665ee6954a93f39994a7194c0ddf445f3d"
     },
     {
       "id": "ELZ-523",
@@ -15687,6 +15689,197 @@
       "issue": 1260,
       "url": "https://github.com/balungpisah/elzoo/issues/1260",
       "issue_body_sha256": "58b5e0ebe3dc4e53295b9fffe6769ffded40b96944bf9dc65dc38413fe3cd19f"
+    },
+    {
+      "id": "ELZ-531",
+      "title": "ELZ-531 \u2014 state/artifact: an artifact-history checkpoint as a tree of chunks, so an operation reads the version view and the rows written since it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487",
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-528"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-531-artifact-history-checkpoint.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "An artifact-history checkpoint as a tree of chunks, so an operation reads the version view and the rows written since it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1268,
+      "url": "https://github.com/balungpisah/elzoo/issues/1268",
+      "issue_body_sha256": "eed8c5113c8669d4e0e46150c9bc718660d6ea7beb54cdb3943d965f22944dec"
+    },
+    {
+      "id": "ELZ-532",
+      "title": "ELZ-532 \u2014 state/artifact: operations that need one version read the root, its path and that version's chunk, not every record",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487",
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-528",
+        "ELZ-531"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-532-artifact-selective-checkpoint-reads.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "Operations that need one version read the root, its path and that version's chunk, not every record."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1269,
+      "url": "https://github.com/balungpisah/elzoo/issues/1269",
+      "issue_body_sha256": "a0695970d9bdabfdb5c34b5cfe3839d12c5f6f82ac02e53acdf8ae0b939958e0"
+    },
+    {
+      "id": "ELZ-533",
+      "title": "ELZ-533 \u2014 state/artifact: list pages read only their index positions, and the membership tree for the index tail",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487",
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-528",
+        "ELZ-531",
+        "ELZ-532"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-533-artifact-index-selective-pages.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "List pages read only their index positions, and the membership tree for the index tail."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1270,
+      "url": "https://github.com/balungpisah/elzoo/issues/1270",
+      "issue_body_sha256": "5a532d834967766f7166c2b6b025168ee26f6888001197839cfdb72a4e2197cf"
+    },
+    {
+      "id": "ELZ-534",
+      "title": "ELZ-534 \u2014 state/artifact: record confirmed object cleanup, so reap and delete_all act only on due, live and pending versions",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-487",
+        "ELZ-491",
+        "ELZ-520",
+        "ELZ-528",
+        "ELZ-531",
+        "ELZ-532",
+        "ELZ-533"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-534-artifact-confirmed-cleanup.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/artifact",
+          "role": "Record confirmed object cleanup, so reap and delete_all act only on due, live and pending versions."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1271,
+      "url": "https://github.com/balungpisah/elzoo/issues/1271",
+      "issue_body_sha256": "aa6577637a29a46c8c6ba6318c2179951b86e03412b02ea46aa7533fb27a4974"
+    },
+    {
+      "id": "ELZ-535",
+      "title": "ELZ-535 \u2014 integration/ai-embedding: accept `call_supervisor`, the Task.Supervisor a provider call must not outlive",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-535-ai-embedding-call-supervisor-option.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-embedding",
+          "role": "Accept `call_supervisor`, the Task.Supervisor a provider call must not outlive."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1272,
+      "url": "https://github.com/balungpisah/elzoo/issues/1272",
+      "issue_body_sha256": "7dbc14a905877937a6fbf8f034e864c78b9d7cf435d62e20dc1d5c8ae96016fb"
+    },
+    {
+      "id": "ELZ-536",
+      "title": "ELZ-536 \u2014 assembly/knowledge-ingest: name the step's Task.Supervisor as the embedding sends' `call_supervisor`",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-535",
+        "ELZ-499"
+      ],
+      "status": "published 2026-12-02",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-536-knowledge-ingest-call-supervisor.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/knowledge-ingest",
+          "role": "Name the step's Task.Supervisor as the embedding sends' `call_supervisor`."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1273,
+      "url": "https://github.com/balungpisah/elzoo/issues/1273",
+      "issue_body_sha256": "4362d3fa2e49fac0e0b26c5bf75c003dac4c49e57ba2b8edfb7306f0c17ea2d8"
     }
   ],
   "entries": [
