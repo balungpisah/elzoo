@@ -249,6 +249,29 @@ defmodule Elzoo.DurableLog.PostgresTest do
     assert {:ok, %{sequence: 1}} = Postgres.lookup(s, "pg", "a")
   end
 
+  test "#1125 the unique key index itself refuses a second row with one key in one stream", %{
+    prefix: prefix
+  } do
+    # Written straight to the table, past the append's own held-key check, so
+    # only the index can refuse the second row; another stream may reuse it.
+    raw_keyed(prefix, "uniq", 1, "same")
+
+    assert_raise Postgrex.Error, ~r/elzoo_log_records_lookup_key/, fn ->
+      raw_keyed(prefix, "uniq", 2, "same")
+    end
+
+    raw_keyed(prefix, "uniq-other", 1, "same")
+    # rows without a key are not constrained
+    for seq <- 3..4,
+        do:
+          SQL.query!(
+            TestRepo,
+            "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest) VALUES ('uniq', $1, 'added', 1, 'event', $2, $3)",
+            [seq, <<seq::128>>, :crypto.hash(:sha256, "#{seq}")],
+            log: false
+          )
+  end
+
   test "#1125 the lookup_key CHECK refuses an empty or a 513-octet key at the SQL boundary", %{
     prefix: prefix
   } do
