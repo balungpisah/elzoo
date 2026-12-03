@@ -1,6 +1,6 @@
 # ELZ-463 — harness: compile warnings are fatal in the copied consumer, and every changed ready Piece runs in a consumer of its own
 
-- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547
+- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547, ELZ-554
 
 Part of the fix for #1121 (closed by ELZ-469). Closes #1302.
 
@@ -210,6 +210,8 @@ Paths: `test/support/cure_consumer_case_test_helper.exs`,
 dependencies: none.
 
 It merges after ELZ-542, which changes `test/export_test.exs`, `test/support/cure_consumer_case_test_helper.exs`, `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs` and `docs/development/10-symbolic-ci.md`; pull request #1295 merges `main` after it and applies item 1 to the shard consumers and the whole-catalogue compile.
+
+It also merges after ELZ-554, which changes `AGENTS.md` and `docs/development/10-symbolic-ci.md`; pull request #1295 merges `main` after it.
 
 ## Acceptance
 

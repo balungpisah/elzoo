@@ -76,7 +76,13 @@ they name. If one differs, stop and ask.
 
   Pass the module to `LeaseCheck.lease_reading` explicitly, for example
   through the admission snapshot. `RunHost.lease_reading/3` keeps its arity and
-  default.
+  default (real node time). A new public form,
+  `RunHost.lease_reading(lease, key, owner, until, node_time)`, takes the module
+  explicitly: a 3-argument call cannot know a host's module without global
+  state, and a test's own reading must be on the host's clock to be admitted.
+  Taking a reading on the same clock as the host that it is handed to is the
+  caller's precondition: the host does not check which clock a reading was
+  taken on (README Limits).
 - **Out of scope for the seam:** the retry timers (1480, 1567, 1595), the
   runner's timers (`runner.ex`) and the keep-alive. They are not lease time,
   and leaving them out keeps the change small. Say so in the README's option
@@ -105,14 +111,18 @@ they name. If one differs, stop and ask.
     and the test description of the revived-reading scenario.
   - `piece.json`: the `contract` and the `config` operation list the optional
     `node_time`, and the test claim names the driven scenario.
-  - `## Changes`: none needed (a new optional option, no accepted input
-    refused). Add one entry anyway if the reviewer asks.
+  - `## Changes`: one entry, additive and not breaking: the new optional option
+    `node_time` and the new public function `Elzoo.RunHost.lease_reading/5`; no
+    accepted input refused, no stored format changed.
   - The `entries` row in `docs/plans/release-plan.json` gets the new
     `manifest_sha256` (keep its primary `job`). Regenerate the index files.
 
 Paths: `pieces/assembly/run-host/lib/elzoo/run_host.ex`,
 `pieces/assembly/run-host/lib/elzoo/run_host/lease_check.ex`,
+`pieces/assembly/run-host/lib/elzoo/run_host/runner.ex` (its lease readings only),
 `pieces/assembly/run-host/test/elzoo/run_host_time_test.exs`,
+`pieces/assembly/run-host/test/elzoo/run_host_start_test.exs`,
+`pieces/assembly/run-host/test/elzoo/run_host_profile_test.exs`,
 `pieces/assembly/run-host/test/support/run_host_test_helper.exs`,
 `pieces/assembly/run-host/README.md`, `pieces/assembly/run-host/piece.json`, the
 Piece's `entries` row in `docs/plans/release-plan.json`, and the generated
@@ -139,8 +149,13 @@ injectable. Moving other time tests to the seam.
 3. **`seam_covers_lease_time`**: on a host with the manual module and the real
    clock never advanced, a Run's lease deadline, its expiry check and its fence
    fire only when the test advances the manual time past them. A reading taken
-   by `RunHost.lease_reading/3` and by business admission carries manual `t0`
-   and `sampled_by`.
+   by `RunHost.lease_reading/5` with the manual module, by business admission,
+   by the host's own reading tasks and by the worker (its claim reading, its
+   authorization readings and `admit_lease`, the admission of an AsyncWork local
+   outcome) carries manual `t0` and `sampled_by`. While real time runs
+   normally, the expiry check and the start deadline are observed firing only
+   when the test advances the manual time to them, and a reading task's bound
+   is observed pending at its expected manual deadline.
 4. **`invalid_node_time`**: a value that is not a module with the three
    functions is `{:error, :invalid_options}` and starts no host.
 5. Negative control, a temporary edit that is reverted: route one of the lease

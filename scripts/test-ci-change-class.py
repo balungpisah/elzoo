@@ -654,6 +654,8 @@ PIECE_README = "README.md of a piece directory (pieces/**), not the root README.
 MIX_TASK = "path of a Mix task source file (lib/mix/tasks/), not a read of tasks/"
 FIXTURE = "string in a selection or export fixture, not a read"
 REVIEWED = {
+    ("test/export_test.exs", 'guide = Path.join(root, "docs/consuming.md")'):
+        "writes synthetic export input in the temporary source root; does not read the repository guide",
     ("test/source_only_provider_test.exs", 'guide = Path.join(root, "docs/consuming.md")'):
         "writes synthetic export input in the temporary source root; does not read the repository guide",
     ("test/source_only_provider_test.exs", 'Path.join([root, directory, "README.md"]),'):

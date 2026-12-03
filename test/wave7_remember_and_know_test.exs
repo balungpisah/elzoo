@@ -176,6 +176,7 @@ defmodule Elzoo.Wave7.RememberAndKnowTest do
       # memory-record
       "#{p}.elzoo_memory_records" => "DELETE,INSERT,SELECT",
       "#{p}.elzoo_memory_tombstones" => "INSERT,SELECT",
+      "#{p}.elzoo_memory_current" => "DELETE,INSERT,SELECT",
       # metering
       "#{p}.elzoo_metering_observations" => "INSERT,SELECT,UPDATE",
       "#{p}.elzoo_metering_corrections" => "INSERT,SELECT",
