@@ -17407,7 +17407,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/memory-record/piece.json",
-      "manifest_sha256": "b7c9e4ac58c12c5c9382cf8e0ce2cf0be360fa9e36894775865ca88a9f1ed7f2"
+      "manifest_sha256": "8625d4115d90aa9b58851ea04886e1c04dd0dfb71bd3015638e5d7bfd5defcce"
     },
     {
       "id": "state/artifact",
