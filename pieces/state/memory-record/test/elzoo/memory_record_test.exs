@@ -1653,6 +1653,8 @@ defmodule Elzoo.MemoryRecordTest do
 
       # Two kinds: one branch per (scope, kind), each bounded the same way; the summary branch
       # of s1 holds 1,000 records older than the live facts, the fact branch the expired ones.
+      summary = req([{:subject, "s1"}], kinds: [:summary], max_records: 5)
+      scans.(summary, ["k1000", "k0999", "k0998", "k0997", "k0996"], &(6 * &1))
       kinds = [:fact, :summary]
       s1_two = req([{:subject, "s1"}], kinds: kinds, max_records: 5)
       scans.(s1_two, expected, &(6 * &1 + expired))
@@ -2332,12 +2334,8 @@ defmodule Elzoo.MemoryRecordTest do
     send(runner, :go)
 
     assert {:raised,
-            %Postgrex.Error{
-              postgres: %{
-                code: :invalid_transaction_state,
-                message:
-                  "memory record upgrade must run in one READ COMMITTED migration transaction"
-              }
+            %ArgumentError{
+              message: "memory record upgrade must run in one READ COMMITTED migration transaction"
             }} =
              Task.await(migration, 30_000)
 
@@ -2581,12 +2579,8 @@ defmodule Elzoo.MemoryRecordTest do
   test "ELZ-486 upgrade_current/1 checks the isolation in the queue, after queued statements",
        %{m: m, p: p, role: role} do
     assert {:raised,
-            %Postgrex.Error{
-              postgres: %{
-                code: :invalid_transaction_state,
-                message:
-                  "memory record upgrade must run in one READ COMMITTED migration transaction"
-              }
+            %ArgumentError{
+              message: "memory record upgrade must run in one READ COMMITTED migration transaction"
             }} = queued_isolation_case!(m, p, role)
 
     # Nothing was done; the step at READ COMMITTED then holds both records.
@@ -2596,15 +2590,20 @@ defmodule Elzoo.MemoryRecordTest do
     assert ids(recall!(m, "T1", [{:subject, "s1"}])) |> Enum.sort() == ["early", "late"]
   end
 
-  test "ELZ-486 upgrade_current/1 whose statements run after the caller's transaction closed does nothing",
+  test "ELZ-486 upgrade_current/1 whose statements run after the caller's transaction closed refuses",
        %{m: m, p: p} do
     w!(m, "T1", prop("a"))
     :persistent_term.put({TestMigration, :prefix}, p)
     before = catalog(p)
 
-    assert_raise Postgrex.Error, ~r/LOCK TABLE can only be used in transaction blocks/, fn ->
-      Ecto.Migrator.up(AdminRepo, 5, TestUpgradeManualTransaction, prefix: p, log: false)
-    end
+    assert_raise ArgumentError,
+                 "memory record upgrade must run in one READ COMMITTED migration transaction",
+                 fn ->
+                   Ecto.Migrator.up(AdminRepo, 5, TestUpgradeManualTransaction,
+                     prefix: p,
+                     log: false
+                   )
+                 end
 
     assert catalog(p) == before
     assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]

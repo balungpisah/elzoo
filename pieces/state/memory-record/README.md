@@ -66,16 +66,16 @@ COMMITTED, the isolation that Ecto migrations run at unless the consumer changed
 `default_transaction_isolation` or sets another level in the migration. Outside a transaction
 (`@disable_ddl_transaction`) it raises `ArgumentError` with the fixed message `"memory record
 upgrade must run in one READ COMMITTED migration transaction"` before any DDL is queued. Ecto
-runs a migration's statements only after `up/0` returns, so the isolation is checked in the
-queue: the step's first statement raises SQLSTATE 25000 (`invalid_transaction_state`) with the
-same message when the transaction is REPEATABLE READ or SERIALIZABLE, whatever the caller queued
-before the step (a `SET TRANSACTION`, a read), and nothing is done. At those levels a snapshot
-fixed by an earlier statement would make the fill miss the writes committed before the step's
-locks; at READ COMMITTED every step reads after the locks, so the fill holds every write
-committed before them. If the step's statements run outside a transaction block (a transaction
-opened around the call alone, closed before Ecto runs them), `LOCK TABLE` refuses and nothing is
-done. In that one transaction it locks the records, the tombstones and then the current table
-`IN ACCESS EXCLUSIVE MODE` (the table lock order below), creates the current table, its recall
+runs a migration's statements only after `up/0` returns, so the step also queues the check as
+its first command, which runs on the migration's connection right before the locks and raises
+the same error, before any effect, unless that moment is inside a transaction at READ COMMITTED:
+a `SET TRANSACTION` or a read that the caller queued before the step, REPEATABLE READ or
+SERIALIZABLE set any other way, and a transaction opened around the call alone that closed
+before Ecto runs the queue all get that refusal. At those levels a snapshot fixed by an earlier
+statement would make the fill miss the writes committed before the step's locks; at READ
+COMMITTED every step reads after the locks, so the fill holds every write committed before them.
+In that one transaction it locks the records, the tombstones and then the current table `IN
+ACCESS EXCLUSIVE MODE` (the table lock order below), creates the current table, its recall
 index, the trigger function and the trigger where they are missing, sets `NO FORCE ROW LEVEL
 SECURITY` on the three tables so that the owner reads every tenant, fills the current table with
 the records that no record and no tombstone supersedes, restores `FORCE ROW LEVEL SECURITY`,
@@ -431,25 +431,25 @@ sessions, which recall refuses, and with a write made while it was disabled, whi
 
 ## Changes
 
-- ELZ-486 (2026-12-02): recall reads a new insert/delete-only table `elzoo_memory_current`,
-  kept by a row trigger on the records, through one index walk per scope and kind, so
-  superseded and forgotten records are no longer read (issue #1119). Expired records are still
-  read until purged: each branch reads the unpurged expired rows it passes, and the read bound
-  is the observed plan on analyzed tables, not a guarantee (README "Limits"). New
-  `purge_expired/3` forgets expired records in bounded batches. Recall's output is unchanged.
-  **Breaking:** a new table, trigger and grant are required. To move: before serving this
-  revision, run `Migration.upgrade_current(prefix)` once as the table owner from a consumer
-  migration at READ COMMITTED (the step refuses a migration without a transaction, and its first
-  statement refuses REPEATABLE READ and SERIALIZABLE) and, in the same migration after it, add
-  `GRANT SELECT, INSERT, DELETE ON prefix.elzoo_memory_current TO app_role`; after the step,
-  writes, forgets, erasures and purges all need that grant, because the trigger runs as the
-  writing role. Stop the writers of earlier copies first, or retry what fails: such a write can
-  meet the step in a deadlock (SQLSTATE 40P01). A revision taken without the step gets
-  `{:error, :unavailable}` from `recall/3`. Call `TenantIsolation.verify/3` for the new table at
-  startup too. Two new host Needs: run `purge_expired/3` regularly, which is what bounds
-  recall's reads of expired rows; and no write reaches the records while the trigger does not
-  fire for it, or `upgrade_current/1` is run again after such writes. `recall/3` answers
-  `{:error, :unavailable}` while the trigger is missing or disabled.
+- ELZ-486 (2026-12-02): recall reads a new insert/delete-only table `elzoo_memory_current`, kept
+  by a row trigger on the records, through one index walk per scope and kind, so superseded and
+  forgotten records are no longer read (issue #1119). Expired records are still read until
+  purged: each branch reads the unpurged expired rows it passes, and the read bound is the
+  observed plan on analyzed tables, not a guarantee (README "Limits"). New `purge_expired/3`
+  forgets expired records in bounded batches. Recall's output is unchanged. **Breaking:** a new
+  table, trigger and grant are required. To move: before serving this revision, run
+  `Migration.upgrade_current(prefix)` once as the table owner from a consumer migration at READ
+  COMMITTED (the step refuses, with a fixed `ArgumentError`, a migration whose queue does not
+  run inside a READ COMMITTED transaction) and, in the same migration after it, add `GRANT
+  SELECT, INSERT, DELETE ON prefix.elzoo_memory_current TO app_role`; after the step, writes,
+  forgets, erasures and purges all need that grant, because the trigger runs as the writing
+  role. Stop the writers of earlier copies first, or retry what fails: such a write can meet the
+  step in a deadlock (SQLSTATE 40P01). A revision taken without the step gets `{:error,
+  :unavailable}` from `recall/3`. Call `TenantIsolation.verify/3` for the new table at startup
+  too. Two new host Needs: run `purge_expired/3` regularly, which is what bounds recall's reads
+  of expired rows; and no write reaches the records while the trigger does not fire for it, or
+  `upgrade_current/1` is run again after such writes. `recall/3` answers `{:error,
+  :unavailable}` while the trigger is missing or disabled.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
