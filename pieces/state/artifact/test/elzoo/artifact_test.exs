@@ -949,7 +949,7 @@ defmodule Elzoo.ArtifactTest do
     probe = %{
       proto
       | artifact_id: "size",
-        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256)
+        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256, Record.stage_segment())
     }
 
     base = byte_size(Record.payload(probe))
@@ -1247,6 +1247,9 @@ defmodule Elzoo.ArtifactTest do
     {m, pid} = fake_memory()
     R.never_committed_unsettled(m, pid)
   end
+
+  test "R11 a commit before the stage's own PUT finds nothing under the stage's key",
+    do: R.commit_before_own_put(s3_memory())
 
   test "R10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim",
     do: R.sweep_keeps_claimable(s3_memory())

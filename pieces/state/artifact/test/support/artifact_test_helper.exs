@@ -1511,14 +1511,15 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
   """
   def stage_race(fx) do
     c = H.caller("t-#{id("t")}")
-    key = fn aid, bytes -> Record.object_key(c.tenant, aid, 1, Record.content_hash(1, bytes)) end
+    listed = fn aid -> listed(fx.object_store, "artifacts/#{c.tenant}/#{aid}/") end
 
-    for {other, objects} <- [{"BBBB", 1}, {"AAAA", 1}] do
+    for other <- ["BBBB", "AAAA"] do
       aid = id("art")
 
+      # When A appends its record, nothing is under the artifact's prefix: A put nothing first.
       hook =
         once("artifact_staged", fn _, _, _ ->
-          assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, key.(aid, "AAAA"))
+          assert listed.(aid) == []
           assert {:ok, %{version: 1}} = Artifact.stage(fx.art, c, aid, H.input(other))
           :pass
         end)
@@ -1526,21 +1527,17 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
       assert {:error, {:commit_failed, %{expected: 0, observed: 1}}} =
                Artifact.stage(hooked(fx.art, hook), c, aid, H.input("AAAA"))
 
-      keys = assert_recorded!(fx, c, aid)
-      assert length(keys) == objects
+      # Only B's key is there, and B's record names it.
+      assert [_] = assert_recorded!(fx, c, aid)
     end
 
     # Equal bytes, B's object removed once B has staged: A's losing stage puts nothing back.
     aid = id("art")
-    k = key.(aid, "AAAA")
 
     hook =
       once("artifact_staged", fn _, _, _ ->
-        assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
-
-        assert {:ok, %{version: 1, object_key: ^k}} =
-                 Artifact.stage(fx.art, c, aid, H.input("AAAA"))
-
+        assert listed.(aid) == []
+        assert {:ok, %{version: 1, object_key: k}} = Artifact.stage(fx.art, c, aid, H.input("AAAA"))
         assert %{status: :committed} = Elzoo.ObjectStore.delete(fx.object_store, k)
         :pass
       end)
@@ -1548,8 +1545,15 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:error, {:commit_failed, %{expected: 0, observed: 1}}} =
              Artifact.stage(hooked(fx.art, hook), c, aid, H.input("AAAA"))
 
-    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+    assert listed.(aid) == []
     assert assert_recorded!(fx, c, aid) == []
+
+    # Two stages of equal bytes at different versions have different keys: each stage's key
+    # carries its own segment, so no stage writes another's key.
+    aid = id("art")
+    assert {:ok, %{object_key: k1}} = Artifact.stage(fx.art, c, aid, H.input("AAAA"))
+    assert {:ok, %{object_key: k2}} = Artifact.stage(fx.art, c, aid, H.input("AAAA"))
+    assert k1 != k2 and String.length(Path.basename(Path.dirname(k1))) == 32
   end
 
   @doc "The same race through put/5: it commits the next version and every key is recorded."
@@ -1719,15 +1723,32 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
   def old_record_shape(fx) do
     c = H.caller("t-#{id("t")}")
     aid = id("art")
-    stream = Record.stream(c.tenant, aid)
     bytes = "old"
-    sha = Record.content_hash(1, bytes)
-    k = Record.object_key(c.tenant, aid, 1, sha)
+    k = Record.object_key(c.tenant, aid, 1, Record.content_hash(1, bytes))
     assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, bytes)
+    assert ^k = legacy_stage!(fx, c, aid, 1, bytes)
+
+    # Readers take the key from the record: the earlier layout reads back as it was written.
+    assert {:ok, [%{object_key: ^k}]} = Artifact.versions(fx.art, c, aid)
+    assert {:ok, %{state: :committed, upload: :committed}} = Artifact.commit(fx.art, c, aid, 1)
+    assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 1)
+    assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 1)
+    assert assert_recorded!(fx, c, aid) == []
+  end
+
+  @doc """
+  Append the staging record that an earlier revision writes after its upload: the earlier
+  key layout and `upload: :committed`, at the stream's head. Returns the object key.
+  """
+  def legacy_stage!(fx, c, aid, version, bytes) do
+    stream = Record.stream(c.tenant, aid)
+    sha = Record.content_hash(1, bytes)
+    k = Record.object_key(c.tenant, aid, version, sha)
+    {:ok, head} = Elzoo.DurableLog.Store.read(fx.art.store, :head, [stream])
 
     rec = %{
       artifact_id: aid,
-      version: 1,
+      version: version,
       tenant: c.tenant,
       sha256: sha,
       hash_format: 1,
@@ -1748,19 +1769,21 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     {:ok, rows, request} =
       Record.rows(
         stream,
-        0,
+        head.revision,
         [{Record.staged(), Record.version(), Record.payload(rec)}],
         H.fold(),
         H.limits()
       )
 
-    assert {:committed, 1} =
-             Elzoo.DurableLog.Store.write(fx.art.store, :append, [stream, 0, rows, []], request)
+    assert {:committed, _} =
+             Elzoo.DurableLog.Store.write(
+               fx.art.store,
+               :append,
+               [stream, head.revision, rows, []],
+               request
+             )
 
-    assert {:ok, %{state: :committed, upload: :committed}} = Artifact.commit(fx.art, c, aid, 1)
-    assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 1)
-    assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 1)
-    assert assert_recorded!(fx, c, aid) == []
+    k
   end
 
   @doc """
@@ -1890,6 +1913,53 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
         do: assert({:error, :invalid} = Artifact.sweep_unrecorded(fx.art, c, aid, opts))
   end
 
+  @doc """
+  The reviewer's case: an earlier revision's orphan of equal bytes under the earlier-layout key
+  of the version a new stage takes. Between that stage's staging append and its own PUT, another
+  caller's commit/4 finds nothing under the stage's own key (its segment is new) and is refused;
+  a sweep in that window deletes the orphan (its version is recorded now). After the PUT the
+  version commits, and delete_all reports complete at once for it, with every key gone.
+  """
+  def commit_before_own_put(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("a")
+    bytes = "same"
+    orphan = Record.object_key(c.tenant, aid, 1, Record.content_hash(fx.art.hash_format, bytes))
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, orphan, bytes)
+    {m, _} = inner = fx.art.store
+    test = self()
+
+    hook =
+      once("artifact_staged", fn stream, expected, records ->
+        reply = m.append(inner, stream, expected, records, [])
+
+        assert {:error, {:commit_failed, %{evidence: :absent}}} =
+                 Artifact.commit(fx.art, c, aid, 1)
+
+        assert {:ok, %{deleted: swept}} = Artifact.sweep_unrecorded(fx.art, c, aid)
+        send(test, {:swept, swept})
+        {:reply, reply}
+      end)
+
+    assert {:ok, %{version: 1, object_key: key}} =
+             Artifact.stage(hooked(fx.art, hook), c, aid, H.input(bytes))
+
+    assert key != orphan and Path.basename(key) == Path.basename(orphan)
+    assert Path.dirname(Path.dirname(key)) == Path.dirname(orphan)
+    assert_received {:swept, swept}
+    assert Map.keys(swept) == [orphan]
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, orphan)
+
+    assert {:ok, %{state: :committed}} = Artifact.commit(fx.art, c, aid, 1)
+    assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 1)
+
+    assert {:ok, %{deleted: [1], unsettled: [], complete: true}} =
+             Artifact.delete_all(fx.art, c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, key)
+    assert assert_recorded!(fx, c, aid) == []
+  end
+
   defp prefix_key(c, aid), do: "artifacts/#{c.tenant}/#{aid}/"
 
   @doc """
@@ -1903,22 +1973,23 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     aid = id("a")
     bytes = "report"
 
-    key = fn v, b ->
-      prefix_key(c, aid) <> "v#{v}/" <> Record.content_hash(fx.art.hash_format, b)
+    old = fn v, b ->
+      Record.object_key(c.tenant, aid, v, Record.content_hash(fx.art.hash_format, b))
     end
 
     assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
 
-    # The earlier revision's orphan of version 2 (the next version): a stage may claim it.
-    v2 = key.(2, bytes)
+    # A copy of an earlier revision has uploaded version 2 under the earlier layout and has not
+    # appended its record yet: the sweep keeps the key, which that copy may still record.
+    v2 = old.(2, bytes)
     assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, v2, bytes)
     assert {:ok, %{deleted: d, kept: 2}} = Artifact.sweep_unrecorded(fx.art, c, aid)
     assert d == %{}
     assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, v2)
 
-    # A same-bytes put forced inside the sweep's fresh load (after it sampled the head, at its
-    # second rows read): it records, uploads and commits version 2 under that key, and the sweep
-    # does not delete it.
+    # That copy appends its record inside the sweep's fresh load (after the load sampled the
+    # head, at its second rows read): the key was listed and the load does not name it, and the
+    # sweep keeps it. The version then commits and reads.
     stream = Record.stream(c.tenant, aid)
     test = self()
 
@@ -1928,10 +1999,8 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
         Process.put(:elz491_claim_reads, n)
 
         if n == 2 do
-          assert {:ok, %{version: 2, object_key: ^v2, state: :committed}} =
-                   Artifact.put(fx.art, c, aid, H.input(bytes))
-
-          send(test, :put_committed)
+          assert ^v2 = legacy_stage!(fx, c, aid, 2, bytes)
+          send(test, :recorded)
         end
       end
     end
@@ -1943,20 +2012,24 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
                aid
              )
 
-    assert_received :put_committed
+    assert_received :recorded
     assert d == %{}
+    assert {:ok, %{state: :committed}} = Artifact.commit(fx.art, c, aid, 2)
     assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 2)
 
-    # max_version is 2. Orphans of other bytes: v1 and v2 (at or below the maximum) are deleted,
-    # v3 (maximum + 1) and a very long version are kept; keys under the prefix without the stage
-    # layout (no hash, v0, a leading zero, a non-number) are deleted.
+    # max_version is 2. Earlier-layout orphans of other bytes at v1 and v2 (at or below the
+    # maximum) are deleted; at v3 (maximum + 1) and at a very long version they are kept. A key
+    # of the current layout that no record names is deleted (only its own stage writes it, after
+    # its record), and so are keys of no layout (no hash, v0, a leading zero, not a number).
     sha = Record.content_hash(fx.art.hash_format, "other")
-    taken = [key.(1, "other"), key.(2, "other")]
+    taken = [old.(1, "other"), old.(2, "other")]
 
     claimable = [
-      key.(3, "other"),
+      old.(3, "other"),
       prefix_key(c, aid) <> "v" <> String.duplicate("9", 40) <> "/" <> sha
     ]
+
+    current = [Record.object_key(c.tenant, aid, 3, sha, Record.stage_segment())]
 
     shapeless = [
       prefix_key(c, aid) <> "v1/notahash",
@@ -1965,11 +2038,11 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
       prefix_key(c, aid) <> "vx/" <> sha
     ]
 
-    for k <- taken ++ claimable ++ shapeless,
+    for k <- taken ++ claimable ++ current ++ shapeless,
         do: assert(%{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, "x"))
 
     assert {:ok, %{deleted: deleted, kept: kept}} = Artifact.sweep_unrecorded(fx.art, c, aid)
-    assert Enum.sort(Map.keys(deleted)) == Enum.sort(taken ++ shapeless)
+    assert Enum.sort(Map.keys(deleted)) == Enum.sort(taken ++ current ++ shapeless)
     # kept: the two recorded keys (v1 of "one", v2 of "report") and the two claimable orphans.
     assert kept == 4
     for k <- claimable, do: assert(%{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k))
@@ -1978,10 +2051,11 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:ok, %{complete: _}} = Artifact.delete_all(DeleteAllScenarios.later(fx.art), c, aid)
     assert {:ok, %{version: 3}} = Artifact.put(fx.art, c, aid, H.input("three"))
 
-    # A later sweep deletes the v3 orphan once the stream has passed its version (v3 now names
-    # another key); the very long version stays.
+    # A later sweep deletes the v3 orphan once the stream has passed its version; the very long
+    # version stays (an earlier-layout orphan above every version is kept until the stream
+    # passes it).
     assert {:ok, %{deleted: later}} = Artifact.sweep_unrecorded(fx.art, c, aid)
-    assert Map.keys(later) == [key.(3, "other")]
+    assert Map.keys(later) == [old.(3, "other")]
     assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, List.last(claimable))
     assert {:ok, %{bytes: "three"}} = Artifact.get(fx.art, c, aid, 3)
     assert %{status: :committed} = Elzoo.ObjectStore.delete(fx.object_store, List.last(claimable))
