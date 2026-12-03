@@ -176,8 +176,6 @@ class Fake:
         self.patches = []              # (issue, body) of each PATCH
         self.readback_body = None      # a body that the read-back shows instead of the patched one
         self.patch_error = False
-        self.parents = {}              # head -> its parent line
-        self.remerge = {}              # head -> remerge-diff output
         self.merge_oid = M             # the merge commit that GitHub reports
         self.checkout_head = None      # None: the queue's checkout is at the canonical main
         self.checkout_dirty = ""       # the porcelain status of the queue's checkout
@@ -378,10 +376,6 @@ class Fake:
             out = self.real_git_text(argv[1:])
         elif argv[:3] == ["git", "show", "--remerge-diff"] and self.real_repo is not None:
             out = self.real_git_text(argv[1:])
-        elif argv[:4] == ["git", "rev-list", "--parents", "-n1"]:
-            out = self.parents.get(argv[4], argv[4])
-        elif argv[:3] == ["git", "show", "--remerge-diff"]:
-            out = self.remerge.get(argv[-1], "")
         elif argv[:3] == ["git", "rev-list", "--first-parent"]:
             out = "\n".join(self.first_parent_chain or [self.canonical_main])
         elif argv[:2] == ["git", "rev-parse"]:
@@ -3052,7 +3046,8 @@ class TaskAmendment(unittest.TestCase):
         return head
 
     def review(self, sha=A, suffix=" (code and amended task text)", association="MEMBER", newline="\n"):
-        body = f"Reviewer: role; model{newline}Reviewed: {sha}{suffix}{newline}Verdict: no blocker open{newline}"
+        body = newline.join(["Reviewer: role; model", f"Reviewed: {sha}{suffix}", "Findings: none",
+                             "Tests: the reviewer ran the suite: exit 0", "Verdict: no blocker open", ""])
         self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": association, "body": body,
                                       "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-{len(self.fake.pr_comments) + 1}"})
 
@@ -3161,7 +3156,7 @@ class TaskAmendment(unittest.TestCase):
 
     # The review record.
 
-    def test_an_amending_pull_request_without_the_review_line_is_refused(self):
+    def test_an_amending_pull_request_without_a_review_record_is_refused(self):
         for comment in (None, (A, ""), (A, " (code only)"), (A[:12], " (code and amended task text)"),
                         ("0" * 40, " (code and amended task text)")):
             with self.subTest(comment=comment):
@@ -3171,123 +3166,152 @@ class TaskAmendment(unittest.TestCase):
                     self.review(*comment)
                 self.refuses("amended task text without a review of it")
 
-    def test_a_second_pass_range_that_ends_at_the_head_is_a_review(self):
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        first = "1" * 40
+    # Pre-review pass 3, rule A (coordinator's decision): the review judgement as a pure function, over hand-made
+    # record sets. `changed` says which ranges change the task file; `made_from` which head the queue's update made.
+
+    MARK = " (code and amended task text)"
+    H0, H1, H2, H3 = "0" * 40, "1" * 40, "2" * 40, "3" * 40
+
+    @staticmethod
+    def comment(reviewed, verdict="no blocker open", reviewer="R1; model", login="one", association="MEMBER",
+                lines=None, number=1):
+        body = lines if lines is not None else "\n".join([f"Reviewer: {reviewer}", f"Reviewed: {reviewed}",
+                                                          "Findings: none", "Tests: exit 0", f"Verdict: {verdict}"])
+        return {"user": {"login": login}, "author_association": association, "body": body,
+                "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-{number}"}
+
+    def judge(self, comments, head=None, changes=(), made=None):
+        head = head or self.H2
+        changed = lambda start, end: (start, end) in set(changes)
+        made_from = lambda sha: (made or {}).get(sha)
+        return queue.judge_reviews(comments, head, changed, made_from)
+
+    def test_the_review_judgement_table(self):
+        H0, H1, H2, M = self.H0, self.H1, self.H2, self.MARK
+        c = self.comment
+        cases = [
+            # (label, comments, changes, made, accepted, reason pattern)
+            ("the normal two-pass flow: blockers open, then a pass over a range without a text change",
+             [c(H1 + M, "blockers open"), c(f"second pass {H1}..{H2}", number=2)], [(None, H1)], None, True, "R1"),
+            ("a third pass continues the chain",
+             [c(H0 + M, "blockers open"), c(f"second pass {H0}..{H1}", "blockers open", number=2),
+              c(f"third pass {H1}..{H2}", number=3)], [(None, H0)], None, True, "R1"),
+            ("an unmarked pass over a range that changes the text again",
+             [c(H1 + M), c(f"second pass {H1}..{H2}", number=2)], [(None, H1), (H1, H2)], None, False,
+             "an unmarked pass changes the task file"),
+            ("a marked pass over a range that changes the text again",
+             [c(H1 + M), c(f"second pass {H1}..{H2}{M}", number=2)], [(None, H1), (H1, H2)], None, True, "R1"),
+            ("an unmarked full record over a range that changes the text",
+             [c(H2)], [(None, H2)], None, False, "no reviewer's unbroken chain"),
+            ("an unmarked full record over a range without a text change",
+             [c(H2)], [], None, True, "R1"),
+            ("one reviewer's open blocker on an older head is not outvoted",
+             [c(H1 + M, "blockers open"), c(H2 + M, reviewer="R2; other", login="two", number=2)], [(None, H1), (None, H2)],
+             None, False, "one \\(R1; model\\) reads blockers open"),
+            ("a clean record on an older head neither helps nor blocks",
+             [c(H1 + M), c(H2 + M, reviewer="R2; other", login="two", number=2)], [(None, H1), (None, H2)], None, True,
+             "two \\(R2; other\\)"),
+            ("only a clean record on an older head",
+             [c(H1 + M)], [(None, H1)], None, False, "no reviewer's unbroken chain"),
+            ("the same Reviewer line from two logins, one with blockers open",
+             [c(H2 + M, "blockers open", login="one"), c(H2 + M, login="two", number=2)], [(None, H2)], None, False,
+             "one \\(R1; model\\) reads blockers open"),
+            ("a gap in the chain",
+             [c(H0 + M), c(f"second pass {H1}..{H2}", number=2)], [(None, H0)], None, False,
+             "no reviewer's unbroken chain"),
+            ("a reordered chain: the pass before the full record",
+             [c(f"second pass {H1}..{H2}"), c(H1 + M, number=2)], [(None, H1)], None, False,
+             "no reviewer's unbroken chain"),
+            ("a later full record starts a new chain and drops the earlier blocker",
+             [c(H1 + M, "blockers open"), c(H2 + M, number=2)], [(None, H1), (None, H2)], None, True, "R1"),
+            ("a head that the queue's own update made from the reviewed head",
+             [c(H1 + M)], [(None, H1)], {H2: H1}, True, "R1"),
+            ("no record at all", [], [], None, False, "no reviewer's unbroken chain"),
+            ("comments that are not records are ignored",
+             [c(H2 + M), {"user": {"login": "one"}, "author_association": "MEMBER", "body": "Verdict: blockers open"},
+              c("nonsense", "blockers open", association="NONE", number=3)], [(None, H2)], None, True, "R1"),
+        ]
+        for label, comments, changes, made, accepted, reason in cases:
+            with self.subTest(label=label):
+                verdict, why = self.judge(comments, changes=changes, made=made)
+                self.assertEqual(accepted, verdict, why)
+                self.assertRegex(why, reason)
+
+    def test_a_record_that_does_not_parse_refuses_and_is_named(self):
+        H2, M = self.H2, self.MARK
+        five = ["Reviewer: R1; model", f"Reviewed: {H2}{M}", "Findings: none", "Tests: exit 0", "Verdict: no blocker open"]
+        bodies = {
+            "a short SHA in a pass": [five[0], f"Reviewed: second pass {H2[:12]}..{H2}"] + five[2:],
+            "a range that is not a pass": [five[0], f"Reviewed: diff {self.H1}..{H2}"] + five[2:],
+            "a trailing dot": [five[0], f"Reviewed: {H2}."] + five[2:],
+            "another verdict": five[:4] + ["Verdict: blockers open (two)"],
+            "no verdict": five[:4],
+            "no Findings line": five[:2] + five[3:],
+            "no Tests line": five[:3] + five[4:],
+            "an empty Reviewer line": ["Reviewer:"] + five[1:],
+            "two Reviewed lines": five[:2] + [five[1]] + five[2:],
+            "two verdicts": five + ["Verdict: blockers open"],
+        }
+        for label, lines in bodies.items():
+            with self.subTest(label=label):
+                good = self.comment(H2 + M, number=1)
+                bad = self.comment(None, lines="\n".join(lines), number=77)
+                with self.assertRaisesRegex(queue.QueueError, r"a review record does not parse: .*#issuecomment-77"):
+                    self.judge([good, bad], changes=[(None, H2)])
+
+    # Rule A end to end, on real commits.
+
+    def two_commits(self, second_text=None):
+        """H1: the amendment; H2 (the head A): a code fix, or a second rewrite of the task file."""
+        text = OWN_TEXT.replace("Close the gap.", "Close it.")
+        first = self.head(text)
+        self.write("lib/code.ex", "fixed\n")
+        rows = [dict(r) for r in self.rows]
+        rows[0]["issue_body_sha256"] = digest(second_text or text)
+        if second_text:
+            self.write(OWN, second_text)
+        self.write_plan(rows)
+        second = self.commit("the fix")
+        self.fake.sha_map = {M: self.base, "1" * 40: first, A: second, B: second, HEAD_MERGE: second}
+        return "1" * 40
+
+    def review_pass(self, start, end, suffix="", verdict="no blocker open"):
+        body = "\n".join(["Reviewer: role; model", f"Reviewed: second pass {start}..{end}{suffix}", "Findings: none",
+                          "Tests: exit 0", f"Verdict: {verdict}"])
+        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": "MEMBER", "body": body,
+                                      "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-9"})
+
+    def test_the_normal_two_pass_flow_merges(self):
+        first = self.two_commits()
         self.review(first)
-        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": "COLLABORATOR",
-                                      "body": f"Reviewer: role; model\nReviewed: second pass {first}..{A}\n"
-                                              "Verdict: no blocker open\n"})
+        self.fake.pr_comments[-1]["body"] = self.fake.pr_comments[-1]["body"].replace("no blocker open", "blockers open")
+        self.review_pass(first, A)
         self.q.process(79)
         self.assertTrue(self.fake.merged)
 
-    # Pre-review (Carbon B5): the verdict, the form of a record and an unbroken chain to the exact head.
-
-    def record(self, reviewed, verdict="no blocker open", reviewer="Reviewer: reviewer A; model", login="reviewer"):
-        number = len(self.fake.pr_comments) + 1
-        self.fake.pr_comments.append({"user": {"login": login}, "author_association": "MEMBER",
-                                      "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-{number}",
-                                      "body": f"{reviewer}\nReviewed: {reviewed}\nFindings: none\nVerdict: {verdict}\n"})
-
-    def test_review_records_need_the_verdict_and_an_unbroken_chain(self):
-        mark, first, middle = " (code and amended task text)", "1" * 40, "2" * 40
-        cases = {
-            "blockers open": ([(A + mark, "blockers open")], False),
-            "a newer record of the same reviewer with blockers open": ([(A + mark, "no blocker open"),
-                                                                        (A + mark, "blockers open")], False),
-            "a newer good record of the same reviewer": ([(A + mark, "blockers open"), (A + mark, "no blocker open")],
-                                                         True),
-            "a range that is not a second pass": ([(first + mark, "no blocker open"),
-                                                   (f"diff {first}..{A}", "no blocker open")], False),
-            "a short SHA in a second pass": ([(first + mark, "no blocker open"),
-                                              (f"second pass {first[:12]}..{A}", "no blocker open")], False),
-            "a gap in the chain": ([(first + mark, "no blocker open"),
-                                    (f"second pass {middle}..{A}", "no blocker open")], False),
-            "an unbroken chain": ([(first + mark, "no blocker open"), (f"second pass {first}..{middle}", "no blocker open"),
-                                   (f"second pass {middle}..{A}", "no blocker open")], True),
-            "no pass reviewed the text": ([(first, "no blocker open"), (f"second pass {first}..{A}", "no blocker open")],
-                                          False),
-            "a marked second pass after an unmarked first": ([(first, "no blocker open"),
-                                                             (f"second pass {first}..{A}{mark}", "no blocker open")], True),
-            "an empty verdict": ([(A + mark, "")], False),
-        }
-        for label, (records, accepted) in cases.items():
-            with self.subTest(label=label):
-                self.setUp()
-                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-                for reviewed, verdict in records:
-                    self.record(reviewed, verdict)
-                if accepted:
-                    self.q.process(79)
-                    self.assertTrue(self.fake.merged)
-                else:
-                    self.refuses("amended task text without a review of it")
+    def test_an_unmarked_pass_over_a_second_rewrite_is_refused(self):
+        rewrite = OWN_TEXT.replace("Close the gap.", "A second rewrite that no pass marked.")
+        first = self.two_commits(second_text=rewrite)
+        self.review(first)
+        self.review_pass(first, A)
+        self.refuses("an unmarked pass changes the task file")
         self.setUp()
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        self.record(A + mark)
-        self.record(A + mark, "blockers open", reviewer="Reviewer: reviewer B; model")
-        self.refuses("amended task text without a review of it")
-        self.setUp()
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        self.fake.pr_comments.append({"author_association": "MEMBER", "body": f"Reviewed: {A}{mark}\n"
-                                      "Verdict: no blocker open\nVerdict: blockers open\n"})
-        self.refuses("amended task text without a review of it")
-
-    # Pre-review pass 3: the review rule fails closed. Hand-made record sets.
-
-    def test_the_review_rule_fails_closed(self):
-        mark, older = " (code and amended task text)", "1" * 40
-        cases = {
-            "another reviewer's open blocker on an older head, nothing since": (
-                [(A + mark, "no blocker open", "Reviewer: R1; model", "one"),
-                 (older + mark, "blockers open", "Reviewer: R2; model", "two")], "does not read no blocker open"),
-            "the same Reviewer line from two logins, the first with blockers open": (
-                [(A + mark, "blockers open", "Reviewer: role; model", "one"),
-                 (A + mark, "no blocker open", "Reviewer: role; model", "two")], "does not read no blocker open"),
-            "a second reviewer whose chain does not reach the head": (
-                [(A + mark, "no blocker open", "Reviewer: R1; model", "one"),
-                 (older + mark, "no blocker open", "Reviewer: R2; model", "two")], "without a review of it$"),
-        }
-        for label, (records, message) in cases.items():
-            with self.subTest(label=label):
-                self.setUp()
-                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-                for reviewed, verdict, reviewer, login in records:
-                    self.record(reviewed, verdict, reviewer=reviewer, login=login)
-                self.refuses("amended task text without a review of it" + (": .*" if message.startswith("does") else "")
-                             + ("" if message.endswith("$") else message))
-
-    def test_a_review_record_that_does_not_parse_refuses_and_is_named(self):
-        mark = " (code and amended task text)"
-        malformed = {
-            "no Reviewer line": f"Reviewed: {A}{mark}\nVerdict: no blocker open\n",
-            "a short SHA in the range": f"Reviewer: R1; model\nReviewed: second pass {A[:12]}..{A}\nVerdict: blockers open\n",
-            "a trailing dot after the SHA": f"Reviewer: R1; model\nReviewed: {A}.\nVerdict: blockers open\n",
-            "another verdict": f"Reviewer: R1; model\nReviewed: {A}{mark}\nVerdict: blockers open (two)\n",
-            "no verdict": f"Reviewer: R1; model\nReviewed: {A}{mark}\n",
-            "two Reviewed lines": f"Reviewer: R1; model\nReviewed: {A}{mark}\nReviewed: {A}{mark}\nVerdict: no blocker open\n",
-            "a Verdict line alone": "A remark.\nVerdict: blockers open\n",
-        }
-        for label, body in malformed.items():
-            with self.subTest(label=label):
-                self.setUp()
-                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-                self.record(A + mark, login="one", reviewer="Reviewer: R1; model")
-                self.fake.pr_comments.append({"user": {"login": "one"}, "author_association": "MEMBER", "body": body,
-                                              "html_url": f"https://github.com/{queue.REPO}/pull/79#issuecomment-77"})
-                self.refuses(r"a review record does not parse: https://github.com/.*#issuecomment-77")
-
-    def test_two_good_reviewers_and_ignored_comments_merge(self):
-        mark = " (code and amended task text)"
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        self.record(A + mark, reviewer="Reviewer: R1; model", login="one")
-        self.record(A + mark, reviewer="Reviewer: R2; other model", login="two")
-        self.fake.pr_comments.append({"user": {"login": "outsider"}, "author_association": "NONE",
-                                      "body": f"Reviewed: nonsense\nVerdict: blockers open\n"})
-        self.fake.pr_comments.append({"user": {"login": "one"}, "author_association": "MEMBER",
-                                      "body": "A plain comment with no review lines.\n"})
+        first = self.two_commits(second_text=rewrite)
+        self.review(first)
+        self.review_pass(first, A, suffix=" (code and amended task text)")
         self.q.process(79)
         self.assertTrue(self.fake.merged)
+        self.assertEqual([(900, rewrite)], self.fake.patches)
+
+    def test_an_unamended_pull_request_is_not_held_to_review_records(self):
+        # Coordinator's decision (4): the queue is no stricter than before for a pull request without an amendment.
+        # Its head here is a merge of main pushed by someone other than the queue (not made by this run), with no
+        # review record at all; today's queue reads no review record for it, and neither does this one.
+        self.head()
+        self.fake.pr["headRefOid"] = B
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertFalse(any("/issues/79/comments" in c[-1] for c in self.fake.commands(["gh", "api"])))
 
     # Pre-review (Carbon B8): queue-made heads, read from real merge commits.
 
@@ -3718,6 +3742,13 @@ class TaskAmendment(unittest.TestCase):
         with self.assertRaises(queue.StopRun):
             self.q.process(79)
         self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") for m in self.fake.messages))
+
+    def test_the_lock_file_is_in_the_common_git_directory_of_the_queues_checkout(self):
+        path = queue.default_lock_path()
+        common = subprocess.run(["git", "-C", str(queue.ROADMAP.parent.parent), "rev-parse", "--path-format=absolute",
+                                 "--git-common-dir"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(Path(common) / "elzoo-merge-queue.lock", path)
+        self.assertTrue(path.parent.is_dir())
 
     def test_a_missing_lock_path_has_its_own_message(self):
         saved = queue.default_lock_path

@@ -475,33 +475,57 @@ run does not satisfy them.
 
 ## Task text amendments (ELZ-544)
 
-A task pull request may amend its own task text (`AGENTS.md` section 4). `scripts/check-task-amendment.py` limits
-what it may change, and the queue sets the issue body after the merge.
+A task pull request may amend its own task text (`AGENTS.md` section 4). `scripts/check-task-amendment.py` limits what
+it may change, and the queue checks it again, checks the review of it, and sets the issue body after the merge.
 
 **The plan job** runs two steps before the roadmap check, on every event, with no `if:`:
 `python3 scripts/check-task-amendment.py github` (step "Check the task amendment") and its guard test
 `python3 scripts/test-task-amendment.py`. `scripts/check-ci-runners.py` pins both and their place before the roadmap
-check; `scripts/test-ci-runners.py` refuses their removal or weakening. On a `pull_request` run the check reads the
-parents of the merge checkout (`HEAD^1` the base, `HEAD^2` the head) and the branch from `GITHUB_HEAD_REF`; on any other
-event it prints `ELZOO TASK AMENDMENT: none` and passes.
+check; `scripts/test-ci-runners.py` refuses their removal, weakening or move. On a `pull_request` run the check reads
+the parents of the merge checkout (`HEAD^1` the base, `HEAD^2` the head) and the branch from `GITHUB_HEAD_REF`; on any
+other event it prints `ELZOO TASK AMENDMENT: none` and passes.
 
-**The rules**, for a branch `task/ELZ-NNN` (any other branch prints `ELZOO TASK AMENDMENT: not a task branch` and
-passes: publications and other coordinator pull requests, which the queue refuses anyway). The change is read from
-the merge base of base and head to the head:
+**The branch.** The rules apply to a branch `task/ELZ-NNN` with three digits, or more without a leading zero (the queue
+takes the same pattern). A branch that starts with `task/` and does not match is refused. Any other branch prints
+`ELZOO TASK AMENDMENT: not a task branch` and passes: publications and other coordinator pull requests, which the queue
+refuses anyway.
 
-- Among `tasks/`, only the file that the base's job row of `ELZ-NNN` names in `paths` may change; in the coordinator
-  one-PR path (no row at the base) the pull request may add that file and the row. Any other added, deleted, renamed
-  or modified file under `tasks/` is refused with its path.
-- In `docs/plans/release-plan.json` every other `jobs` row keeps its parsed value and its place; `ELZ-NNN`'s row may
-  change only `issue_body_sha256`. Other fields of the plan file are not this check's subject.
-- In its own task file, line 1 (the title) and the one `- Dependencies:` line stay byte-equal to the base; the head
-  has exactly one line that matches `^\s*-\s*dependencies\s*:` in any case.
+**What may change.** The change is read from the merge base of base and head to the head.
+
+- Among `tasks/`, only the file that the base's job row of `ELZ-NNN` names in `paths` may change. Any other added,
+  deleted, renamed or modified file under `tasks/` is refused with its path.
+- In `docs/plans/release-plan.json` every other `jobs` row keeps its value and its place, compared as canonical JSON
+  (`json.dumps(sort_keys=True)`, so `901` and `901.0`, or `1` and `true`, differ); `ELZ-NNN`'s row may change only
+  `issue_body_sha256`. A plan file with a duplicate key is refused. Other fields of the plan file are not this check's
+  subject.
+- The own task file is read as UTF-8. A line break other than `\n` (every one that Python's `str.splitlines` knows:
+  CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029) and a control character other than tab are refused, with the line
+  number, so every reader sees the same lines.
+- **The Dependencies line is strict and positional.** Exactly one line matches `check-roadmap.py`'s own pattern
+  (`^- Dependencies: (.+)$`, the line that it reads; on `main` every task file has exactly one, on its line 3 to 9). It
+  reads `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN` exactly, names the row's `dependencies` in order,
+  and, with every line from the title to it, is byte-equal to the base. Only lines below it may change.
+- **A line that reads as a Dependencies line** to a person is refused as a second one. After character references are
+  decoded and HTML tags, link targets, brackets and backslashes are removed, after NFKC without format characters or
+  combining marks, and after leading markup (`# > | * _ ~`), list markers, whitespace and emphasis: the line starts
+  with a twelve-letter label that reads `dependencies` (at least eight ASCII letters equal at their places, any case,
+  every other place a non-ASCII letter) or a ten-letter label that reads `dependency` (at least seven), then optional
+  whitespace (a space separator or a tab), then a colon: `:` or one of `：` (fullwidth), `∶` (ratio), `꞉` (modifier
+  letter colon), `﹕` (small), `︓` (presentation form), `ː`, `։`. A line with no leading marker counts only when its
+  first letter is a capital or non-ASCII; a line that starts with a code span does not count. Each of the 531 task
+  files on `main` has exactly one such line, its own Dependencies line.
 - When the own file or row changed, `issue_body_sha256` is the SHA-256 of the head file's bytes, and the file has at
   most 65,536 characters.
 - A change of only the own task file, the plan file and the generated views is refused ("a text-only change of a task
   is a publication").
-- Each removed or changed line of the `## Acceptance` section, and of lines that contain "negative control", is
-  printed: `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. An added line is not.
+- **The coordinator one-PR path** (no row of `ELZ-NNN` at the base) may add only a new file `tasks/ELZ-NNN-<slug>.md`
+  that exists neither at the base nor at the merge base, whose line 1 is `# ` and the row's title, with a new row whose
+  `issue` is a positive integer that no other row has.
+- **Acceptance changes.** Each line of the `## Acceptance` section, and each line that contains "negative control",
+  that the head removes or changes is printed: `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. Lines are read as a
+  reader of the rendered issue sees them: a line inside an HTML comment or a fenced code block is not visible, so an
+  acceptance line put inside one counts as removed. An added line is not printed, except an added Acceptance line that
+  opens or closes an HTML comment or a `<details>` or `<summary>` block.
 
 It prints `ELZOO TASK AMENDMENT: none`, or `ELZOO TASK AMENDMENT: <task file>` with the acceptance lines; a refusal
 prints one `ELZOO TASK AMENDMENT REFUSED: <fault>` line per fault and exits 1, which fails the plan job. Any doubt (a
@@ -509,101 +533,84 @@ Git failure, an unreadable plan file) is a refusal.
 
 **The queue** loads its own copy of the check (next to `scripts/merge-queue.py`, as it loads the classifier; a missing
 or broken copy refuses every pull request) and runs it over the merge base and the exact head before it starts or
-reuses evidence, and again right before the merge. A fault refuses the pull request. When the check reports an
-amendment, the queue also requires:
+reuses evidence, and again right before the merge on the fresh head and body. A fault refuses the pull request. When
+the check reports an amendment, the queue also requires:
 
-- an `Amended:` line in the pull request body with at least one item (not `none`): else "amended task text without an
-  Amended: line";
-- a pull request comment whose `Reviewed:` line names the exact head (full SHA) with `(code and amended task text)`,
-  or a second-pass range that ends at it: else "amended task text without a review of it". A head that this queue run
-  made with its own `gh pr update-branch` counts as the head it started from only when its first parent is that head,
-  its second parent is the `main` commit that the queue read just before the update, and
-  `git show --remerge-diff --format= <head>` is empty; any other head (a merge pushed by anyone else, or one with a
-  conflict resolution) needs its own review record;
-- when an acceptance line was printed, an `Amended:` item that cites a comment on the task's issue
-  (`https://github.com/balungpisah/elzoo/issues/<n>#issuecomment-<id>`) whose author is the queue's login
-  (`gh api user`), read through the API: else "acceptance changed without the coordinator's comment".
+- **an `Amended:` line**: `Amended: <item>` in that strict ASCII form at the start of a line, read over every line
+  break, one item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no
+  item. Else "amended task text without an Amended: line".
+- **review records** that reach the head (`judge_reviews`, a pure function of the comments and the commits). A record
+  is a comment by an owner, member or collaborator whose first line begins `Reviewer:`; it must parse completely (the
+  five lines of `AGENTS.md` section 6 once each, full SHAs, a `Reviewed:` line `<SHA>[ (code and amended task text)]`
+  or `<second|third|...> pass <SHA>..<SHA>[ (code and amended task text)]`, and the verdict `no blocker open` or
+  `blockers open` exactly), or the merge is refused and the comment named. A reviewer is the author login together with
+  the `Reviewer:` line. Each reviewer's records form a chain in posting order: a full record, then passes that start
+  where its previous record ends; `blockers open` records are part of the chain; a later full record starts a new
+  chain; a gap or a reordering breaks it. A reviewer covers the head when its chain is unbroken and its newest record
+  says `no blocker open` and ends at the head (or at the head that this run's own update made the head from). A record
+  whose range changes the task file (a full record: from the merge base with `main` to its SHA) counts for the
+  amendment only with the mark. The merge needs one covering reviewer whose chain is marked wherever the task file
+  changed, no reviewer whose newest record says `blockers open`, and no unmarked pass over a range that changes the
+  task file. A reviewer whose newest record says `no blocker open` on an older head neither helps nor blocks. Else
+  "amended task text without a review of it", with the reason.
+- **the queue's own update.** `gh pr update-branch` returns no SHA. The queue records the head that it reads from the
+  pull request right after the call, with the head it started from and the `main` SHA that it read just before the
+  call. That head counts as the head it started from only when its first parent is that head, its second parent that
+  `main` commit, and `git show --remerge-diff --no-ext-diff --format= <head>` is empty (Git 2.36 or later). Any other
+  head (a merge of `main` pushed by anyone else, or one with a conflict resolution) needs its own review record: after
+  the last review of an amending pull request, nobody but the queue merges `main` into it. A pull request without an
+  amendment is not held to review records by the queue, as before.
+- **the coordinator's comment** when an acceptance line was printed: an `Amended:` item that cites a comment on the
+  task's issue (`https://github.com/balungpisah/elzoo/issues/<n>#issuecomment-<id>`) whose author is the queue's login
+  (`gh api user`), read through the API. Else "acceptance changed without the coordinator's comment".
+- **the one-PR issue** of a new row: an open issue, not a pull request, whose title is the row's title and whose body
+  is already the new task file (the coordinator creates it from the file first). Else "one-PR issue #<n> is not this
+  task's issue".
 
-**Before it takes any pull request** the queue runs its own copy of `python3 scripts/check-roadmap.py --live` and
-refuses to start on a failure, naming each stale row (`ELZ-NNN (#n)`).
+**The queue's start.** It runs from a clean checkout of the current `main`: it compares the checkout's `HEAD` with the
+API's `main` and refuses local changes to tracked files, because `--live` reads that checkout's plan. Run
+`git fetch origin && git checkout --detach origin/main` before each run. It holds an exclusive lock file in the common
+Git directory of its checkout, so a second run on the same repository refuses to start; the kernel releases the lock
+when the run ends, also after a crash, so the file needs no clearing, and nobody deletes it while a run may hold it.
+Then it runs its own copy of `python3 scripts/check-roadmap.py --live` and refuses to start on a failure, naming each
+stale row (`ELZ-NNN (#n)`).
 
 **After the merge** of an amendment (state `MERGED` and the merge SHA confirmed) the queue reads the task file at the
-merge commit, sets the issue body with one call (`gh api -X PATCH repos/balungpisah/elzoo/issues/<n> -f body=<text>`),
-reads it back and compares its SHA-256 with the merged row's `issue_body_sha256`: `ELZOO ISSUE BODY UPDATED #<n>
-sha256=<hash>`. A failed call or another hash prints `ELZOO ISSUE BODY NOT UPDATED #<n>`, the repair command and the
-hash, and stops the run before the next pull request (also with `--continue-on-failure`). The body changes only after
-the merge commit is on `main`; the seconds between the merge and the read-back are the one window left, and a queue
-that dies in it is found by the next run's start-up check.
+merge commit and the expected hash from the merged row of the task's own ID, sets the issue body with one call
+(`gh api -X PATCH repos/balungpisah/elzoo/issues/<n> --input <JSON file>`, not as an argument), reads it back and
+compares its SHA-256: `ELZOO ISSUE BODY UPDATED #<n> sha256=<hash>`. A new row's issue of the one-PR path is never set:
+the queue reads it back and prints `ELZOO ISSUE BODY VERIFIED #<n> sha256=<hash>`. Once the merge call of an amendment
+was issued, any failure (an error of the call, an unconfirmed merge, a failed read, a failed evidence line, a local
+error such as `OSError` or a Git timeout, another hash) prints `ELZOO ISSUE BODY NOT UPDATED #<n>` (or `NOT VERIFIED`
+on the one-PR path), the repair command and the hash, and stops the run before the next pull request, also with
+`--continue-on-failure`. The body changes only after the merge commit is on `main`; the seconds between the merge and
+the read-back are the one window left, and a queue that dies in it is found by the next run's start-up check.
 
-**One boundary for text (pre-review of ELZ-544).** The check reads its own task file as UTF-8 and refuses any line
-break other than `\n` (every one that Python's `str.splitlines` knows: CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029) and
-any control character other than tab, with the line number.
-
-**The Dependencies line is strict and positional.** Exactly one line of the task file matches `check-roadmap.py`'s own
-pattern (`^- Dependencies: (.+)$`, the line that it reads; on `main` every task file has exactly one, on its line 3 to
-9), and it reads `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN` exactly, names the row's `dependencies` in
-order, and with every line above it is byte-equal to the base. A new file of the one-PR path has line 1 `# ` and the
-row's title. A line that only looks like the Dependencies line has no machine effect. As a second line of defence for a
-human reader, a line that reads as one is refused: after character references, HTML tags, link targets, brackets and
-backslashes are removed, and after leading markup (`# > | * _ ~`), list markers and spaces, its label reads
-`dependencies:` or `dependency:` with each character the ASCII one (any case) or any non-ASCII character, after NFKC and
-without format characters or combining marks; a line with no marker counts only when it starts with a capital or
-non-ASCII letter, and a line that starts with a code span does not count.
-
-**Acceptance.** Lines inside an HTML comment or a fenced code block are not visible, so an acceptance line put inside
-one counts as removed and is printed. An added Acceptance line that opens or closes an HTML comment or a
-`<details>`/`<summary>` block is printed as well. Job rows compare as canonical JSON (`json.dumps(sort_keys=True)`), so
-`901` and `901.0`, or `1` and `true`, differ; a duplicate key in the plan file is refused.
-
-**The pull request body.** The queue reads `Amended: <item>` only in that strict ASCII form at the start of a line, one
-item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no item.
-
-**The review records fail closed.** The queue reads each comment by an owner, member or collaborator over every line
-break, NFKC, without format characters. A comment with a `Reviewer:`, `Reviewed:` or `Verdict:` line is a record and
-must parse: one non-empty `Reviewer:` line, one `Reviewed:` line in a form of `AGENTS.md` section 6 with full SHAs, and
-one `Verdict:` line that reads `no blocker open` or `blockers open`; a record that does not parse refuses the merge and
-is named by its URL. A reviewer is the comment's author login together with its `Reviewer:` line. For every reviewer
-that posted a record on the pull request, the newest record must read `no blocker open` and its own records must reach
-the exact head with the amended text reviewed, so that one reviewer's open blocker is never outweighed by another
-reviewer's clean record.
-
-**The one-PR path.** A `task/ELZ-NNN` pull request (three digits, or more without a leading zero) whose base has no
-row of `ELZ-NNN` may add only a new file `tasks/ELZ-NNN-<slug>.md` that exists neither at the base nor at the merge
-base, with a new row whose `issue` is a positive integer that no other row has. Before the merge the queue requires that
-issue to be an open issue (not a pull request) whose title is the row's title and whose body is already the new file
-(the coordinator creates it from the file first). After the merge it never sets that body: it reads it back and prints
-`ELZOO ISSUE BODY VERIFIED #<n> sha256=<hash>`; a failed read-back there prints `ELZOO ISSUE BODY NOT VERIFIED #<n>` and
-stops the run like a failed update. A branch that starts with `task/` and does not match is refused.
-
-**What the queue records of its own update.** `gh pr update-branch` returns no SHA. The queue records the head that it
-reads from the pull request right after the call, with the head it started from and the `main` SHA that it read just
-before the call; the parent and remerge-diff checks then decide. `git show --remerge-diff` needs Git 2.36 or later on
-the coordinator's host.
-
-**The queue's start.** It runs from a clean checkout of the current `main` (it compares the checkout's `HEAD` with the
-API's `main` and refuses local changes to tracked files), because `--live` reads that checkout's plan. One run at a
-time per repository: the queue holds an exclusive lock file in the common Git directory of its checkout, and a second
-run refuses to start. The kernel releases the lock when the run ends, also when it crashes: the lock file that stays
-needs no clearing, and nobody deletes it while a run may hold it. A run on another host is not covered. Once the merge call of an amending pull request was issued,
-any failure (an error of the call, an unconfirmed merge, a failed read) prints `ELZOO ISSUE BODY NOT UPDATED` and stops
-the run, as a failed update does. The body goes to the API as a JSON input file (`gh api -X PATCH ... --input <file>`),
-not as an argument.
-
-**Limits.** Paths and outputs in a task text are prose and are not machine-checked: the reviewer refuses an amendment
-that changes them. An added sentence or other markup can still neutralise an acceptance item ("item 2 no longer
-applies", a `<div hidden>`, a `<del>`) without removing a visible line: only the reviewer sees it. A line that looks like
-the Dependencies line in a way that the second rule does not catch (for example `- Depends on: ELZ-999` or
-`- Dependencies - ELZ-999`) changes nothing that a machine reads, and the reviewer sees it as an added line of the
-change. A record edited after it was posted counts as it reads now: the queue cannot tell an edit. Review records count by `author_association`, so they stop outside
-authors only: the workers and the coordinator post under the same login. Any changed path other than the own task file, the plan file and the views
-counts as work for the text-only rule, `LEDGER.md` included. The plan job runs the pull request's own copy of the check,
-the workflow step and the guard, so a pull request that changes them is judged by its own copy there; only the queue's
-copy (on the coordinator's checkout of `main`) decides the merge, and after such a merge the next queue run uses the
-changed copy. The row's `acceptance` summary is not updated by an amendment. Until merges are locked to the queue
-identity, a manual merge by an administrator bypasses the queue's copy of the check. The coordinator one-PR path lets a
-`task/ELZ-NNN` pull request add its own file and whole row; the check cannot tell the coordinator from a worker. Twelve
-old rows (ELZ-001 to 008, 014, 025, 030, 349) have hashes equal to their live bodies but not to their files; the check
-compares only the rows that a pull request changes.
+**Limits.**
+- Paths and outputs in a task text are prose and are not machine-checked: the reviewer refuses an amendment that
+  changes them.
+- An added sentence or other markup can still neutralise an acceptance item without removing a visible line ("item 2
+  no longer applies", a `<div hidden>`, a `<del>`): only the reviewer sees it.
+- A line that looks like the Dependencies line in a way that the reading rule does not catch (for example
+  `- Depends on: ELZ-999`, `- Dependencies - ELZ-999`, a lower-case plain line, or a label with fewer than eight ASCII
+  letters in place) changes nothing that a machine reads; the reviewer sees it as an added line of the change.
+- Review records count by `author_association`, so they stop outside authors only: the workers and the coordinator
+  post under the same login. A record edited after it was posted counts as it reads now: the queue cannot tell an edit.
+- Any changed path other than the own task file, the plan file and the views counts as work for the text-only rule,
+  `LEDGER.md` included.
+- The plan job runs the pull request's own copy of the check, the workflow step and the guard; only the queue's copy,
+  on the coordinator's checkout of `main`, decides the merge, and after such a merge the next queue run uses the changed
+  copy.
+- The row's `acceptance` summary is not updated by an amendment.
+- Until merges are locked to the queue identity, a manual merge by an administrator bypasses the queue's copy of the
+  check. The queue's lock covers runs on one repository on one host, not runs on other hosts.
+- The coordinator one-PR path lets a `task/ELZ-NNN` pull request add its own file and whole row; the check cannot tell
+  the coordinator from a worker.
+- A task whose Dependencies line is not in the strict form cannot be amended in its pull request: its correction is a
+  publication. On `main` 35 task files have such a line: 27 have no plan row, and the 8 published rows among them have
+  no open issue.
+- Twelve old rows (ELZ-001 to 008, 014, 025, 030, 349) have hashes equal to their live bodies but not to their files;
+  the check compares only the rows that a pull request changes.
 
 ## Documentation-only pull requests (ELZ-071)
 

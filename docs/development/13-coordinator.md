@@ -44,7 +44,17 @@
   A correction of a task that has an open pull request is not published:
   give it as a comment on that task's issue, and the worker applies it in its
   own pull request under `AGENTS.md` section 4 (the queue checks it and sets
-  the issue body after the merge).
+  the issue body after the merge). The exception is a correction that changes
+  the task's title, its Dependencies line or any line above it, its paths or
+  its outputs (`AGENTS.md` section 4): it is published as for a task without
+  an open pull request, with the body edit of step 4 after the merge (and
+  `--title` there when the title changes). The worker then merges `main` into
+  its branch and continues; its own pull request does not touch those lines.
+- **After the last review of an amending pull request**, nobody but the queue
+  merges `main` into it: the queue counts only its own update merge as the
+  reviewed head, and any other merge of `main` (by the worker or by you)
+  needs a new review record of the new head. A pull request without an
+  amendment keeps the old behaviour.
 - Publish the tasks that are ready to publish as one pull request, in this
   order. Only one publication is open at one time: two of them conflict in
   `docs/plans/release-plan.json` and in the generated views. Prefer opening
@@ -120,7 +130,7 @@
 
          git fetch origin && git checkout --detach origin/main
          git show <merge SHA>:<task file> > /tmp/body.md
-         gh issue edit <n> -R balungpisah/elzoo --body-file /tmp/body.md
+         gh issue edit <n> -R balungpisah/elzoo --body-file /tmp/body.md   # add --title "<title>" when it changed
          gh issue view <n> -R balungpisah/elzoo --json body | python3 -c \
            "import sys,json,hashlib;print(hashlib.sha256(json.load(sys.stdin)['body'].encode()).hexdigest())"
          python3 scripts/check-roadmap.py --live
@@ -244,11 +254,14 @@
         "import sys,json,hashlib;print(hashlib.sha256(json.load(sys.stdin)['body'].encode()).hexdigest())"
 
 - **When the queue prints `ELZOO ISSUE BODY NOT UPDATED #<n>`** after a merge,
-  it has stopped the run before the next pull request. Run the repair command
-  that it printed (it sets the body from the task file at the merge commit),
-  read the body back and compare its hash with the one it printed, then run
-  `python3 scripts/check-roadmap.py --live` on `main`; start the next queue
-  run only when it passes. **When the queue refuses to start** with
+  (or `NOT VERIFIED` for a new task's issue of the one-PR path), it has
+  stopped the run before the next pull request. First
+  `git fetch origin && git checkout --detach origin/main`, so that the merge
+  commit is here and the checkout is the current `main`. Then run the repair
+  command that it printed (it sets the body from the task file at the merge
+  commit), read the body back and compare its hash with the one it printed,
+  then run `python3 scripts/check-roadmap.py --live`; start the next queue run
+  only when it passes. **When the queue refuses to start** with
   "Queue not started: ... --live fails", set each named issue body to its task
   file on `main` in the same way, and start it again.
 

@@ -538,6 +538,29 @@ class AmendmentCheck(unittest.TestCase):
                 self.amend(OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line))
                 self.assertRefused(f"{OWN} must have exactly one - Dependencies: line, has 2 lines that read as one")
 
+    def test_honest_lines_are_not_counted(self):
+        # Rule B (coordinator's decision after the third pre-review): the label is followed by a colon, and a plain line
+        # without a marker counts only when it starts with a capital or non-ASCII letter.
+        for line in ("## Dependencies \u2014 scope and boundaries", "- **Dependencies** \u2014 none required",
+                     "Dependencies \u2192 outputs", "Dependencies -> outputs", "Dependencies\u2019 hashes must match",
+                     "- \u65e5\u672c\u8a9e\u306e\u30c6\u30b9\u30c8\u30b1\u30fc\u30b9\u306e\u4f8b\u3067\u3059",
+                     "| \u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd | expected |",
+                     "dependencies: none.", "dependency: none.", "- Dependencies1: x", "- `Dependencies:` x",
+                     "New external dependencies: none.", "Piece dependencies: x"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line))
+                self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+
+    def test_the_singular_label_and_whitespace_before_the_colon_are_counted(self):
+        for line in ("- Dependency: ELZ-123", "- dependency: ELZ-123", "Dependency: ELZ-123", "- Dependencies\u00a0: x",
+                     "- Dependencies\u2003: x", "- Dependencies\t: x", "- Dependencies\uff1a x", "- Dependencies\u2236 x",
+                     "- Dependencies\ufe55 x", "- Dependencies\ufe13 x", "- Dependencies\u02d0 x", "- Dependencies\u0589 x"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line))
+                self.assertRefused(f"{OWN} must have exactly one - Dependencies: line, has 2 lines that read as one")
+
     def test_the_one_pr_issue_must_be_a_positive_integer(self):
         text = "# ELZ-102 — family/new: a new task\n\n- Dependencies: none\n"
         for issue in ("902", 902.0, True, 0, -1, None):

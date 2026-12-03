@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """ELZ-544: a task pull request may amend its own task text, and nothing else of the published plan.
 
-A pull request whose branch is `task/ELZ-NNN` may change, among the published task texts, only its own task file
-(the one file that the base's job row of ELZ-NNN names in `paths`; the coordinator one-PR path of AGENTS.md
-section 1 may add that file and the row when the base has no row), and in `docs/plans/release-plan.json` only its own
-row's `issue_body_sha256` (a whole new row in the one-PR path). Every other `jobs` row keeps its parsed value and its
-place. In its own task file, line 1 (the title) and the one `- Dependencies:` line stay byte-equal to the base; the
-head has exactly one line that matches `^\\s*-\\s*dependencies\\s*:` in any case. When the own file or the own row
-changed, the row's `issue_body_sha256` is the SHA-256 of the head file's bytes, and the file is at most 65,536
-characters (GitHub's limit of an issue body). An amendment rides with work: a change of only the own task file, the
-plan file and the generated views is a publication and is refused. Removed or changed lines of the `## Acceptance`
-section, and of lines that contain "negative control", are printed for the queue, which then needs the coordinator's
-comment. Other fields of the plan file (entries, gates) are not this check's subject.
+A pull request whose branch is `task/ELZ-NNN` (three digits, or more without a leading zero) may change, among the
+published task texts, only its own task file (the one file that the base's job row of ELZ-NNN names in `paths`), and in
+`docs/plans/release-plan.json` only its own row's `issue_body_sha256`; every other `jobs` row keeps its value (canonical
+JSON) and its place. The coordinator one-PR path of AGENTS.md section 1 may add a new file `tasks/ELZ-NNN-<slug>.md`
+(absent at the base and the merge base, line 1 `# ` and the row's title) with a new row whose issue is a positive
+integer that no other row has.
 
-A pull request from any other branch is outside this check (a publication or another coordinator pull request).
+The own task file is UTF-8 with `\n` line breaks and no control character other than tab. Its Dependencies line is
+strict and positional: exactly one line matches check-roadmap.py's pattern, it reads `- Dependencies: none` or
+`- Dependencies: ELZ-NNN, ELZ-NNN`, names the row's dependencies in order, and it and every line above it are
+byte-equal to the base. A second line that reads as a Dependencies line to a person is refused (`reads_as_dependencies`).
+When the own file or row changed, `issue_body_sha256` is the SHA-256 of the head file's bytes, and the file is at most
+65,536 characters. A change of only the own task file, the plan file and the generated views is a publication and is
+refused. Each visible line of the `## Acceptance` section, and each visible line that contains "negative control", that
+the head removes or changes is printed for the queue (a line put inside an HTML comment or a code fence counts as
+removed), as is an added Acceptance line that opens or closes an HTML comment or a details block.
+
+A branch that starts with `task/` and does not match is refused; a pull request from any other branch is outside this
+check (a publication or another coordinator pull request).
 
 Commands:
   check-task-amendment.py range <base> <head> <branch>   by hand (revisions are resolved to commits): the change of
@@ -55,12 +61,17 @@ STRICT_DEPENDENCIES = re.compile(r"- Dependencies: (?:none|ELZ-[0-9]+(?:, ELZ-[0
 # that str.splitlines knows) and control characters are refused, so every reader (check-roadmap.py's read_text,
 # CommonMark, GitHub) sees the same lines.
 LINE_TERMINATORS = set("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
-# A second line of defence for a human reader (`reads_as_dependencies`): a line whose label reads "dependencies:"
-# after markup and list markers, where each letter may be the ASCII letter in any case or any non-ASCII character.
-LABELS = ("dependencies:", "dependency:")
+# A second line of defence for a human reader (`reads_as_dependencies`, the coordinator's rule B after the third
+# pre-review): a label of twelve letters that reads `dependencies` (at least eight ASCII letters equal at their places,
+# case-insensitively, every other place a non-ASCII letter), or of ten that reads `dependency` (at least seven), then
+# optional whitespace (a space separator or a tab) and a colon or a character that renders as one.
+LABELS = (("dependencies", 8), ("dependency", 7))
+COLONS = {":", "\uff1a", "\u2236", "\ua789", "\ufe55", "\ufe13", "\u02d0", "\u0589"}  # fullwidth, ratio, modifier
+# letter colon, small form, presentation form (vertical), modifier letter triangular colon, Armenian full stop
+LEAD_MARKUP = set("#>|*_~")
+EMPHASIS = set("*_~")
 TAG = re.compile(r"<[^<>]*>")
 LINK_TARGET = re.compile(r"\]\([^()]*\)")
-LEAD_MARKUP = set("#>|*_~")
 NUMBERED = re.compile(r"[0-9]+[.)]")
 # Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
 HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
@@ -165,14 +176,13 @@ def fold(line):
 
 
 def reads_as_dependencies(line):
-    """True when a line would read as a Dependencies line to a person: after leading markup (`# > | * _ ~`), list
-    markers (any character that is not a letter or digit, or a number with `.` or `)`) and spaces,
-    the label is `dependencies:` or `dependency:`, each character the ASCII one (any case) or any non-ASCII
-    character. Character references, HTML tags, link targets and brackets, and backslashes are removed first. A line with no leading marker counts only when it starts with a capital or non-ASCII letter, so that
-    wrapped prose ("New external\ndependencies: none.") does not, and a line that starts with a code span (a backtick
-    after the markers) does not."""
-    # Pre-review pass 3, note 3: what the renderer turns into plain text first: character references, HTML tags,
-    # link targets and brackets, and backslash escapes.
+    """True when a line would read as a Dependencies line to a person (rule B). First what the renderer turns into
+    plain text: character references decoded, HTML tags, link targets, brackets and backslashes removed; then NFKC,
+    without format characters (Cf) and combining marks (Mn). Then leading markup (`# > | * _ ~`), list markers (any
+    character that is not a letter or digit, or a number with `.` or `)`) and whitespace are removed, and emphasis
+    characters anywhere. A line that starts with a code span does not count. A line with no leading marker counts only
+    when its first letter is a capital or non-ASCII, so that wrapped prose ("New external\ndependencies: none.") does
+    not. The rest must start with a label of `LABELS`, then optional whitespace, then a colon of `COLONS`."""
     text = LINK_TARGET.sub("", TAG.sub("", html.unescape(line))).replace("\\", "").replace("[", "").replace("]", "")
     text = unicodedata.normalize("NFKC", text)
     text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
@@ -188,14 +198,21 @@ def reads_as_dependencies(line):
             rest = rest[1:]
         else:
             break
-    rest = "".join(c for c in rest if c not in LEAD_MARKUP and not c.isspace())
-    for want in LABELS:
-        label = rest[:len(want)]
-        if len(label) < len(want):
+    rest = "".join(c for c in rest if c not in EMPHASIS)
+    if not rest or (not marked and not (rest[0].isupper() or not rest[0].isascii())):
+        return False
+    for word, least in LABELS:
+        label = rest[:len(word)]
+        if len(label) < len(word):
             continue
-        if not marked and not (label[0] == "D" or not label[0].isascii()):
+        equal = sum(c.isascii() and c.lower() == letter for c, letter in zip(label, word))
+        if equal < least or not all(c.lower() == letter if c.isascii() else unicodedata.category(c).startswith("L")
+                                    for c, letter in zip(label, word)):
             continue
-        if all(c.lower() == letter or not c.isascii() for c, letter in zip(label, want)):
+        after = rest[len(word):]
+        while after and (after[0] == "\t" or unicodedata.category(after[0]) == "Zs"):
+            after = after[1:]
+        if after[:1] in COLONS:
             return True
     return False
 

@@ -435,15 +435,20 @@ exact-head requirements, or hosted checks on a new head.
   it accepts or refuses. A second pass reads
   `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
   ` (code and amended task text)` when the text changed in its range. The
-  queue reads records by an owner, member or collaborator of the repository.
-  A record has exactly one `Reviewer:`, one `Reviewed:` and one `Verdict:`
-  line (`no blocker open` or `blockers open`); a comment that has one of these
-  lines and does not parse refuses the merge. A reviewer is the comment's
-  author login with its `Reviewer:` line. Every reviewer that posted a record
-  needs its newest record to read `no blocker open`, and its own chain from a
-  full record to the exact head: a full record with the mark, or second
-  passes that start where its counted record ends, one of them marked when
-  the first record is not. A text change after the reviewed
+  queue reads records by an owner, member or collaborator of the repository:
+  comments whose first line begins `Reviewer:`. Each must have the five lines
+  once each, full SHAs and the verdict `no blocker open` or `blockers open`
+  exactly, or it refuses the merge. A reviewer is the comment's author login
+  with its `Reviewer:` line. Its records form a chain in posting order: a full
+  record, then passes (`second pass`, `third pass`, ...) that start where its
+  previous record ends; a `blockers open` first pass is part of the chain, and
+  a later full record starts a new one. The merge needs one reviewer whose
+  newest record reads `no blocker open` and ends at the exact head, with the
+  mark on every record of its chain whose range changes the task file; no
+  reviewer whose newest record reads `blockers open`; and no unmarked pass
+  over a range that changes the task file. After the last review, nobody but
+  the queue merges `main` into the pull request: any other merge needs a new
+  record. A text change after the reviewed
   SHA is a change of reviewed code: it gets the second pass. The automated reviewer and the
   hosted checks run on the head that carries the amendment, because the
   amendment is committed before the ready mark.
@@ -451,7 +456,7 @@ exact-head requirements, or hosted checks on a new head.
   Use these five lines:
 
       Reviewer: <role>; <model>[, same model, different session (no other model family available)]
-      Reviewed: <SHA>[ (code and amended task text)] | second pass <first reviewed SHA>..<head>
+      Reviewed: <SHA>[ (code and amended task text)] | second pass <first reviewed SHA>..<head>[ (code and amended task text)]
       Findings: <BLOCKER or NOTE, each with file and line> | none
       Tests: <commands that the reviewer ran, and exit codes> | reviewer could not run tests; worker ran <command>: exit <code>
       Verdict: <no blocker open | blockers open>

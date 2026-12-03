@@ -28,11 +28,12 @@ ELZ-544: a task pull request may amend its own task text (AGENTS.md section 4). 
 queue runs its own copy of `scripts/check-roadmap.py --live` and refuses to start on a failure, naming each stale row.
 For each pull request it runs its own copy of `scripts/check-task-amendment.py` (next to this file, never the pull
 request's) over the merge base and the exact head, before it starts or reuses evidence, and again right before the
-merge. A fault refuses the pull request. An amendment needs an `Amended:` line in the pull request body, a review
-record of the exact head (`Reviewed: <SHA> (code and amended task text)`, or a second-pass range that ends at it), and,
-when it removes or changes an acceptance or negative-control line, a cited comment on the task's issue by this login.
-After the merge it sets the issue body to the merged task file, reads it back and compares its SHA-256 with the merged
-row's `issue_body_sha256`; a failure stops the run before the next pull request.
+merge. A fault refuses the pull request. An amendment needs an `Amended:` line in the pull request body, review records
+that reach the exact head (`judge_reviews`), and, when it removes or changes an acceptance or negative-control line, a
+cited comment on the task's issue by this login; a new row of the one-PR path needs its open issue with the new file as
+its body. After the merge it sets the issue body to the merged task file (a one-PR issue is only verified), reads it
+back and compares its SHA-256 with the merged row's `issue_body_sha256`; a failure stops the run before the next pull
+request. A pull request without an amendment is not held to review records.
 """
 import argparse
 from datetime import datetime
@@ -106,11 +107,13 @@ PR_FIELDS = ("number,state,isDraft,isCrossRepository,baseRefName,headRefName,"
 # of a line, read over every line break that str.splitlines knows; anything else is not an Amended: line.
 AMENDED_LINE = re.compile(r"Amended: (.+)")
 # The review record (AGENTS.md section 6), matched on `normal_text` of a comment.
-REVIEWED_LINE = re.compile(r"(?m)^[ \t]*Reviewed:(.*)$")
-REVIEWER_LINE = re.compile(r"(?m)^[ \t]*Reviewer:(.*)$")
-VERDICT_LINE = re.compile(r"(?m)^[ \t]*Verdict:(.*)$")
+# The five lines of a record, each exactly once (AGENTS.md section 6).
+RECORD_LABELS = ("Reviewer", "Reviewed", "Findings", "Tests", "Verdict")
+RECORD_LINE = re.compile(r"^[ \t]*(Reviewer|Reviewed|Findings|Tests|Verdict):(.*)$")
+VERDICTS = ("no blocker open", "blockers open")
 FULL_RECORD = re.compile(r"([0-9a-f]{40})( \(code and amended task text\))?")
-PASS_RECORD = re.compile(r"second pass ([0-9a-f]{40})\.\.([0-9a-f]{40})( \(code and amended task text\))?")
+PASS_RECORD = re.compile(r"(second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) pass ([0-9a-f]{40})\.\.([0-9a-f]{40})"
+                         r"( \(code and amended task text\))?")
 # Pre-review note 1: a review record counts only from a person with write access to the repository.
 REVIEW_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # Pre-review note 14: the same pattern as scripts/check-task-amendment.py.
@@ -159,6 +162,91 @@ def normal_text(text):
     text = unicodedata.normalize("NFKC", text if isinstance(text, str) else "")
     text = "".join(char for char in text if unicodedata.category(char) != "Cf")
     return "\n".join(text.splitlines())
+
+
+def parse_record(comment):
+    """A review record of one comment, or None when the comment is not one (pre-review pass 3, rule A1: a comment by
+    an owner, member or collaborator whose first line begins `Reviewer:`). Raises QueueError, naming the comment, when
+    it begins so and does not parse completely: the five lines once each, a non-empty Reviewer, a Reviewed line in a
+    full or pass form with full SHAs, one of the two verdicts exactly."""
+    if not isinstance(comment, dict) or comment.get("author_association") not in REVIEW_ASSOCIATIONS:
+        return None
+    lines = normal_text(comment.get("body")).split("\n")
+    if not lines or not lines[0].lstrip().startswith("Reviewer:"):
+        return None
+    where = comment.get("html_url") or f"comment {comment.get('id')}"
+    fields = {}
+    for line in lines:
+        match = RECORD_LINE.match(line)
+        if match:
+            fields.setdefault(match.group(1), []).append(match.group(2).strip())
+    login = (comment.get("user") or {}).get("login")
+    reviewed = (fields.get("Reviewed") or [""])[0]
+    full, second = FULL_RECORD.fullmatch(reviewed), PASS_RECORD.fullmatch(reviewed)
+    require(isinstance(login, str) and login and all(len(fields.get(label, [])) == 1 for label in RECORD_LABELS)
+            and all(fields[label][0] for label in ("Reviewer", "Findings", "Tests")) and (full or second)
+            and fields["Verdict"][0] in VERDICTS,
+            f"amended task text without a review of it: a review record does not parse: {where}")
+    record = (dict(start=None, end=full.group(1), mark=bool(full.group(2))) if full else
+              dict(start=second.group(2), end=second.group(3), mark=bool(second.group(4))))
+    record.update(identity=(login, fields["Reviewer"][0]), good=fields["Verdict"][0] == "no blocker open", where=where)
+    return record
+
+
+def judge_reviews(comments, head, changed, made_from):
+    """Pre-review pass 3, rule A: (accepted, reason) for the review records of an amending pull request, from its
+    comments in posting order. `changed(start, end)` says whether the task file differs between two commits (start None:
+    the merge base of `end` with main); `made_from(sha)` is the head that the queue's own update made `sha` from, or None.
+
+    1. A record is a comment by an owner, member or collaborator whose first line begins `Reviewer:`; one that does
+       not parse completely refuses (`parse_record`).
+    2. A reviewer identity is the author login together with the Reviewer line.
+    3. Each identity's records form a chain in time order: a full record, then passes `<n> pass A..B` where A is the
+       end of that identity's previous record. A later full record starts a new chain, and the identity's earlier
+       records no longer count. A pass that does not continue the chain breaks it until the next full record.
+       Records with the verdict `blockers open` are part of the chain.
+    4. An identity covers the head when its chain is unbroken, its newest record says `no blocker open`, and that
+       record ends at the head or at a head from which the queue's own update made the head.
+    5. The merge needs at least one identity that covers the head, and no identity whose newest record says
+       `blockers open`. An identity whose newest record says `no blocker open` on an older head neither helps nor
+       blocks.
+    6. A record whose range changes the task file (a full record: from the merge base to its SHA) covers the
+       amendment only with the mark `(code and amended task text)`. A covering identity needs the mark on every such
+       record of its chain, and an unmarked pass over a range that changes the task file refuses the merge."""
+    chains, broken = {}, set()
+    for comment in comments:
+        record = parse_record(comment)
+        if record is None:
+            continue
+        identity = record["identity"]
+        if record["start"] is None:
+            chains[identity] = [record]
+            broken.discard(identity)
+        elif identity in chains and identity not in broken and chains[identity][-1]["end"] == record["start"]:
+            chains[identity].append(record)
+        else:
+            chains.setdefault(identity, []).append(record)
+            broken.add(identity)
+    blocking = [identity for identity, chain in chains.items() if not chain[-1]["good"]]
+    if blocking:
+        return False, ("the newest record of " + ", ".join(f"{login} ({line})" for login, line in blocking) +
+                       " reads blockers open")
+    for identity, chain in chains.items():
+        if identity in broken:
+            continue
+        for record in chain:
+            if record["start"] is not None and not record["mark"] and changed(record["start"], record["end"]):
+                return False, f"an unmarked pass changes the task file: {record['where']}"
+    heads, sha = [], head
+    while sha is not None and sha not in heads:
+        heads.append(sha)
+        sha = made_from(sha)
+    for identity, chain in chains.items():
+        if identity in broken or chain[-1]["end"] not in heads:
+            continue
+        if all(record["mark"] or not changed(record["start"], record["end"]) for record in chain):
+            return True, f"covered by {identity[0]} ({identity[1]})"
+    return False, "no reviewer's unbroken chain of records reaches the head with the amended text marked"
 
 
 def amended_items(body):
@@ -971,7 +1059,7 @@ class Queue:
             return result
         items = amended_items(pr.get("body"))
         require(items, "amended task text without an Amended: line")
-        require(self.reviewed(pr), "amended task text without a review of it")
+        self.reviewed(pr, result)
         if result.new_row:
             self.one_pr_issue(result)
         if result.acceptance:
@@ -979,81 +1067,30 @@ class Queue:
                     "acceptance changed without the coordinator's comment")
         return result
 
-    def reviewed(self, pr):
-        """True when the review records cover the exact head, or the head that this run's update-branch made it from
-        by a clean merge of main (see `queue_made`). Fail closed (pre-review pass 3):
-
-        - A record is a comment by an owner, member or collaborator that has a `Reviewer:`, `Reviewed:` or `Verdict:`
-          line. It must parse: one non-empty `Reviewer:` line, one `Reviewed:` line in one of two forms with full
-          40-character SHAs (`<SHA>[ (code and amended task text)]`, or
-          `second pass <SHA>..<SHA>[ (code and amended task text)]`), and one `Verdict:` line that reads
-          `no blocker open` or `blockers open`. A comment that does not parse refuses the merge, named.
-        - A reviewer is the comment's author login together with its `Reviewer:` line.
-        - For every reviewer that posted a record on the pull request, its newest record must read `no blocker open`,
-          and its own records must reach the head: a full record reviews its SHA, a second pass from a reviewed SHA
-          reviews its end, and the amended text is reviewed at a SHA that a marked full record names, or that a
-          marked second pass from a reviewed SHA ends at, or that an unmarked second pass from such a SHA ends at."""
-        reviewers = self.review_records(pr)
-        if not reviewers:
-            return False
-        newest_bad = [name for name, records in reviewers.items() if not records[-1]["good"]]
-        require(not newest_bad, "amended task text without a review of it: the newest record of " +
-                ", ".join(f"{login} ({line})" for login, line in newest_bad) + " does not read no blocker open")
-        head = pr["headRefOid"]
-        while not all(self.covered(records, head) for records in reviewers.values()):
-            head = self.queue_made(head)
-            if head is None:
-                return False
-        return True
-
-    def review_records(self, pr):
-        """The records of each reviewer, in posting order, as {(login, Reviewer line): [record, ...]}."""
+    def reviewed(self, pr, result):
+        """Rule A of `judge_reviews`, over this pull request's comments and the real commits."""
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
         require(isinstance(pages, list) and all(isinstance(page, list) for page in pages), "Invalid comment pages")
-        reviewers = {}
-        for comment in [c for page in pages for c in page if isinstance(c, dict)]:
-            if comment.get("author_association") not in REVIEW_ASSOCIATIONS:
-                continue
-            body = normal_text(comment.get("body"))
-            names = [v.strip() for v in REVIEWER_LINE.findall(body)]
-            reviewed = [v.strip() for v in REVIEWED_LINE.findall(body)]
-            verdicts = [v.strip() for v in VERDICT_LINE.findall(body)]
-            if not (names or reviewed or verdicts):
-                continue
-            where = comment.get("html_url") or f"comment {comment.get('id')}"
-            login = (comment.get("user") or {}).get("login")
-            full = second = None
-            if len(reviewed) == 1:
-                full, second = FULL_RECORD.fullmatch(reviewed[0]), PASS_RECORD.fullmatch(reviewed[0])
-            require(isinstance(login, str) and login and len(names) == 1 and names[0] and len(reviewed) == 1 and
-                    (full or second) and len(verdicts) == 1 and verdicts[0] in ("no blocker open", "blockers open"),
-                    f"amended task text without a review of it: a review record does not parse: {where}")
-            record = (dict(start=None, end=full.group(1), mark=bool(full.group(2))) if full else
-                      dict(start=second.group(1), end=second.group(2), mark=bool(second.group(3))))
-            record["good"] = verdicts[0] == "no blocker open"
-            reviewers.setdefault((login, names[0]), []).append(record)
-        return reviewers
+        main = self.api("git/ref/heads/main")["object"]["sha"]
+        require(valid_sha(main), "Invalid canonical main SHA")
 
-    @staticmethod
-    def covered(records, head):
-        """True when the good records of one reviewer reach `head` with the amended text reviewed."""
-        good = [r for r in records if r["good"]]
-        code = {r["end"] for r in good if r["start"] is None}
-        text = {r["end"] for r in good if r["start"] is None and r["mark"]}
-        changed = True
-        while changed:
-            changed = False
-            for r in good:
-                if r["start"] is None:
-                    continue
-                if r["start"] in code and r["end"] not in code:
-                    code.add(r["end"])
-                    changed = True
-                if r["start"] in code and r["end"] not in text and (r["mark"] or r["start"] in text):
-                    text.add(r["end"])
-                    changed = True
-        return head in text
+        def task_file(sha):
+            return AMENDMENT.blob(self.git, sha, result.path)
+
+        def changed(start, end):
+            # Any failure to read a commit (not fetched, no file) counts as a change: the mark is then needed.
+            try:
+                if start is None:
+                    start = self.git(["merge-base", main, end]).decode().strip()
+                return task_file(start) != task_file(end)
+            except (AMENDMENT.Refused, OSError, subprocess.TimeoutExpired, ValueError, UnicodeDecodeError):
+                return True
+
+        accepted, reason = judge_reviews([c for page in pages for c in page], pr["headRefOid"], changed,
+                                         self.queue_made)
+        require(accepted, f"amended task text without a review of it: {reason}")
+        return True
 
     def one_pr_issue(self, result):
         """The one-PR path: the new row's issue must be an open issue (not a pull request) whose title is the row's
