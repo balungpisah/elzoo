@@ -385,6 +385,57 @@ defmodule Elzoo.BoundedCallTest do
     refute_received :ran
   end
 
+  # A stand-in that passes each call on to the Task.Supervisor `real`, except
+  # the start: it starts the child on `real`, waits until the child is
+  # blocked, and then answers :ignore (`how: :answer`, staying alive) or exits
+  # :normal with no answer (`how: :exit`).
+  defp proxy(test, real, how) do
+    spawn(fn ->
+      receive do
+        {:"$gen_call", from, {:start_task, _, _, _} = start} ->
+          {:ok, child} = GenServer.call(real, start)
+          send(test, {:child, child})
+          wait_until(fn -> Process.info(child, :status) in [{:status, :waiting}, nil] end)
+
+          case how do
+            :answer -> GenServer.reply(from, :ignore)
+            :exit -> exit(:normal)
+          end
+      end
+
+      forward(real)
+    end)
+  end
+
+  defp forward(real) do
+    receive do
+      {:"$gen_call", from, call} -> GenServer.reply(from, GenServer.call(real, call))
+    end
+
+    forward(real)
+  end
+
+  test "supervised: uncommitted_start_ends_its_work" do
+    real = start_supervised!({Task.Supervisor, max_children: 1}, id: :real)
+    test = self()
+
+    for how <- [:answer, :exit] do
+      fun = fn -> send(test, :ran) end
+      assert BoundedCall.run(fun, 1_000, supervisor: proxy(test, real, how)) == {:error, :not_started}
+      assert_received {:child, child}
+      refute Process.alive?(child)
+
+      # Answered: terminate_child/2 reached `real` before the return. Exited:
+      # `real` frees the slot once it reads the child's exit.
+      if how == :answer,
+        do: assert(Task.Supervisor.children(real) == []),
+        else: wait_until(fn -> Task.Supervisor.children(real) == [] end)
+
+      assert BoundedCall.run(fn -> :next end, 1_000, supervisor: real) == {:ok, :next}
+      refute_received :ran
+    end
+  end
+
   test "example: both variants from a trapping caller, mailbox empty" do
     path = Path.expand("../../examples/elzoo/bounded_call.exs", __DIR__)
 

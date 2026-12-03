@@ -164,8 +164,21 @@ defmodule Elzoo.BoundedCall do
         end
 
       :not_started ->
+        end_uncommitted(mode)
         send(caller, {tag, :result, {:error, :not_started}})
+        # Not :normal, so that a work process that links after the scan in
+        # end_uncommitted/1 ends through its link too.
+        exit(:shutdown)
     end
+  end
+
+  # A start_child that exited, or answered with anything but {:ok, pid}, may
+  # still have started a work process. Such a process has linked to the guard
+  # and waits for a go that is never sent: end it, and free its slot, before
+  # the report. The guard's only links are work processes.
+  defp end_uncommitted(mode) do
+    {:links, works} = Process.info(self(), :links)
+    Enum.each(works, &stop_work(&1, mode))
   end
 
   defp start(body, :plain), do: {:ok, spawn_link(body)}

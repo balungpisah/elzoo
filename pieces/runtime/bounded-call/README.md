@@ -97,6 +97,11 @@ both variants from a caller that traps exits.
   reports only after the work has ended and, under `sup`, after
   `terminate_child/2` has returned; the caller returns only after the guard's
   `:DOWN`.
+- A start that spawned a work process but did not return `{:ok, pid}` (the
+  call exited, or answered anything else) gives `{:error, :not_started}`:
+  before it reports, the guard kills each work process linked to it, waits for
+  its end and calls `terminate_child/2`, then exits `:shutdown`, so a work
+  process that links later ends too.
 
 ## Limits
 
@@ -121,7 +126,8 @@ both variants from a caller that traps exits.
   1,000 calls on `max_children: 1`, return waits for the slot release,
   `:not_started`, a late start that runs and logs nothing, a start whose
   supervisor dies after spawning the child and before replying, which runs
-  nothing), plus the example.
+  nothing, and a start that spawns the child but does not return its pid,
+  whose child ends before the return), plus the example.
   Finite scenarios, not proofs.
 - Upstream: Elixir 1.20.5 `Task.Supervisor.start_child/3` and
   `terminate_child/2`, and `Task` processes that log nothing for a
