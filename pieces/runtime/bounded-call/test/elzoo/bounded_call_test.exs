@@ -1028,12 +1028,21 @@ defmodule Elzoo.BoundedCallTest do
     for {:"$gen_call", {pid, _}, {:start_task, _, _, _}} <- messages, do: pid
   end
 
-  defp trace_events(pid) do
+  # The caller's receipt of the work's :DOWN and the guard's exit, with their
+  # monotonic trace timestamps, from the trace messages in the mailbox.
+  defp caller_and_guard_events(guard, work) do
     receive do
-      {:trace, ^pid, :receive, {:DOWN, _, :process, _, _}} -> [:work_down | trace_events(pid)]
-      {:trace, ^pid, :exit, _} -> [:guard_exit | trace_events(pid)]
-      {:trace, ^pid, _, _} -> trace_events(pid)
-      {:trace, ^pid, _, _, _} -> trace_events(pid)
+      {:trace_ts, _, :receive, {:DOWN, _, :process, ^work, _}, at} ->
+        [{:work_down, at} | caller_and_guard_events(guard, work)]
+
+      {:trace_ts, ^guard, :exit, _, at} ->
+        [{:guard_exit, at} | caller_and_guard_events(guard, work)]
+
+      {:trace_ts, _, _, _, _} ->
+        caller_and_guard_events(guard, work)
+
+      {:trace_ts, _, _, _, _, _} ->
+        caller_and_guard_events(guard, work)
     after
       0 -> []
     end
@@ -1123,33 +1132,33 @@ defmodule Elzoo.BoundedCallTest do
     end
 
     test "past the second bound the work is killed before the guard" do
+      # The claim is the caller's own order: it sees the work's :DOWN before
+      # it kills the guard. Both are timestamped by one tracer (the test);
+      # the guard's exit is caused by the kill sent after that :DOWN.
+      test = self()
       work = spawn(fn -> receive do: (:never -> :ok) end)
 
-      {_, {result, events}, _, _, _} =
+      {_, {result, guard}, _, _, _} =
         in_caller(fn ->
           tag = make_ref()
 
-          # A guard that ignores the stop and watches the work.
-          {guard, monitor} =
-            spawn_monitor(fn ->
-              Process.monitor(work)
-              receive do: (:never -> :ok)
-            end)
+          # A guard that ignores the stop.
+          {guard, monitor} = spawn_monitor(fn -> receive do: (:never -> :ok) end)
 
-          wait_until(fn -> Process.info(work, :monitored_by) != {:monitored_by, []} end)
-          # The guard's received signals and its exit, in the order it took them.
-          1 = :erlang.trace(guard, true, [:receive, :procs, {:tracer, self()}])
+          1 = :erlang.trace(self(), true, [:receive, :monotonic_timestamp, {:tracer, test}])
+          1 = :erlang.trace(guard, true, [:procs, :monotonic_timestamp, {:tracer, test}])
           result = BoundedCall.at_bound(guard, monitor, tag, {work, :plain})
-          ref = :erlang.trace_delivered(guard)
-          receive do: ({:trace_delivered, ^guard, ^ref} -> :ok)
-          {result, trace_events(guard)}
+          {result, guard}
         end)
+
+      ref = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^ref}, @bound
+      events = caller_and_guard_events(guard, work)
 
       assert result == {:error, :timeout}
       refute Process.alive?(work)
-      # The work's :DOWN reached the guard before the guard's own end.
-      assert [:work_down, :guard_exit] =
-               Enum.filter(events, &(&1 in [:work_down, :guard_exit]))
+      assert [{:work_down, down_at}, {:guard_exit, exit_at}] = events
+      assert down_at < exit_at
     end
 
     test "every message of the attempt, of any shape, is flushed" do
@@ -1747,25 +1756,41 @@ defmodule Elzoo.BoundedCallTest do
     test = self()
     sup = start_supervised!({Task.Supervisor, []}, id: :suspended_stop)
 
+    trapping = fn ->
+      Process.flag(:trap_exit, true)
+      send(test, {:held, self(), guard_of(self())})
+      receive do: (:go -> :done)
+    end
+
     # At the bound: the stop goes through the suspended supervisor, which
-    # cannot end the work; the guard kills it after its short wait.
+    # cannot end the work; the guard kills it 500 ms after asking. Kill
+    # bound: the work ends within 2,500 ms of the call. Return bound: run
+    # returns within the 5,000 ms second bound (the guard's release waits on
+    # the suspended supervisor until its cleanup bound, 3,000 ms past the
+    # deadline).
+    started = System.monotonic_time(:millisecond)
+
     caller =
-      spawn(fn -> send(test, {:result, BoundedCall.run(held(test), 300, supervisor: sup)}) end)
+      spawn(fn -> send(test, {:result, BoundedCall.run(trapping, 300, supervisor: sup)}) end)
 
     assert_receive {:held, work, _guard}, @bound
     ref = Process.monitor(work)
     :sys.suspend(sup)
-    assert_receive {:DOWN, ^ref, :process, ^work, _}, 3_000
-    assert_receive {:result, {:error, :timeout}}, 8_000
+    assert_receive {:DOWN, ^ref, :process, ^work, :killed}, 2_500
+    assert System.monotonic_time(:millisecond) - started < 2_500
+    assert_receive {:result, {:error, :timeout}}, 6_000
+    assert System.monotonic_time(:millisecond) - started < 300 + 5_000 + 500
 
-    # On the caller's death, the same.
+    # On the caller's death, the same kill bound from the death.
     :sys.resume(sup)
-    caller2 = spawn(fn -> BoundedCall.run(held(test), @bound, supervisor: sup) end)
+    caller2 = spawn(fn -> BoundedCall.run(trapping, @bound, supervisor: sup) end)
     assert_receive {:held, work2, _guard2}, @bound
     ref2 = Process.monitor(work2)
     :sys.suspend(sup)
+    killed = System.monotonic_time(:millisecond)
     Process.exit(caller2, :kill)
-    assert_receive {:DOWN, ^ref2, :process, ^work2, _}, 3_000
+    assert_receive {:DOWN, ^ref2, :process, ^work2, :killed}, 2_500
+    assert System.monotonic_time(:millisecond) - killed < 2_500
     :sys.resume(sup)
     wait_until(fn -> Task.Supervisor.children(sup) == [] end)
     _ = caller

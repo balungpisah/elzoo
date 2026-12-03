@@ -54,8 +54,10 @@ The result is one of:
 - `{:ok, value}`: `fun` returned `value`;
 - `{:error, :crashed}`: `fun` raised, threw or exited, or its process ended
   before it answered (a kill included);
-- `{:error, :timeout}`: no answer within `timeout_ms`, measured from the call,
-  start included;
+- `{:error, :timeout}`: the deadline, `timeout_ms` after the call (start
+  included), passed before `fun` answered; a supervised work that answers
+  inside the 500 ms window after the deadline gives its answer instead
+  (P4);
 - `{:error, :not_started}`, `supervisor: sup` only: the supervisor was absent
   or at `max_children`, the value did not resolve to a live `Task.Supervisor`,
   or the start did not commit (it exited, answered anything but `{:ok, pid}`
@@ -82,18 +84,27 @@ both variants from a caller that traps exits.
    remains.
 3. **P3 A failure is a result.** A raise, throw or exit in `fun`, or a kill of
    its process, is `{:error, :crashed}`, and the caller survives it.
-4. **P4 Bound.** `fun` is stopped when `timeout_ms` passes. At the bound the
-   caller sends the guard a stop in every phase, and the guard also holds the
-   deadline itself, so a caller that cannot act on time does not let the
-   work run on. No go is sent after the deadline, a start still pending at
-   it ends as `{:error, :timeout}`, and a work the guard has started is ended
-   before it reports. A result or crash that the guard received before it
-   read the stop is returned as `{:ok, value}` or `{:error, :crashed}`, and
-   so is an answer that reaches it behind the stop because the work ended
-   with it before it was ended. A work that ended without its own answer,
-   whoever ended it, gives `{:error, :timeout}` once the stop has been read.
-   An answer the guard holds is returned even when the release that follows
-   it is cut by the second bound.
+4. **P4 Bound.** The deadline, `timeout_ms` after the call, starts the stop.
+   At the deadline the caller sends the guard a stop in every phase, and the
+   guard also holds the deadline itself, so a caller that cannot act on time
+   does not delay the stop. The guard sends the go only if, when it decides
+   to, the deadline has not passed and no stop has come; a start still
+   pending at the deadline ends as `{:error, :timeout}`. A plain work is
+   killed when the guard acts on the stop. A supervised work is first asked
+   to end through its supervisor and is killed directly if it has not ended
+   500 ms later, so under ordinary scheduling it may still run for up to
+   that 500 ms window after the deadline, and an answer or crash it produces
+   inside the window is returned. The guard ends the work before it
+   reports. A result or crash that the guard received before it read the
+   stop, or that reaches it behind the stop or inside the window, is
+   returned as `{:ok, value}` or `{:error, :crashed}`. A work that ended
+   without its own answer, whoever ended it, gives `{:error, :timeout}` once
+   the stop has been read. An answer the guard has already reported is
+   returned even when the release after it is cut by the second bound. On
+   the stop path the guard reports after its release, which its cleanup
+   bound ends 2,000 ms before the caller's second bound, so that answer is
+   returned unless the guard is suspended past its cleanup bound or killed
+   during its cleanup.
 5. **P5 The caller's death stops the work.** When the caller goes down, the
    work's process is ended; a guard whose start is still pending ends at
    once, and a start the supervisor performs later runs nothing.
@@ -206,7 +217,8 @@ both variants from a caller that traps exits.
   deadline, and on any of the last three it kills the helper (which a lookup
   that traps exits cannot stop), sees it end, and ends at once; a start that
   `sup` performs later finds the guard gone. The caller also learns the
-  helper's pid and kills it if the guard dies from outside meanwhile. The guard then identifies the work
+  helper's pid, once the guard has sent it, and kills the helper if the
+  guard dies from outside meanwhile. The guard then identifies the work
   (P8c), checks the caller, a stop and the deadline, reports the start to the
   caller and only then sends the work its go.
 - The work process links to the guard as its first act, inside a `try`: a
@@ -259,14 +271,25 @@ both variants from a caller that traps exits.
 - A `fun` that traps exits, or removes its links, while its guard is killed
   from outside and its caller is gone too, is ended by no one: no process is
   left that holds it.
+- When the guard and then the caller are both lost while the caller's own
+  release after the guard's death waits on a suspended supervisor, the
+  process that holds that `terminate_child/2` call stays blocked until the
+  supervisor answers or dies; the work itself has already ended. The same
+  lifetime limit applies to a start helper whose lookup traps exits: if the
+  guard is lost before it has told the caller the helper's pid, or the
+  guard and the caller are both lost, no process is left that kills it, and
+  it ends only when its lookup returns.
 - A remote pid or `{name, node}` for another node is not checked; the work
   runs on that node.
-- A remote supervisor across a network partition: the guard sees the link
-  or monitor report `:noconnection` and the result is `{:error, :crashed}`,
-  but a remote work whose `fun` traps exits can keep running there, and its
-  slot release is not confirmed (`terminate_child/2` cannot reach the
-  node). A caller should treat that slot as possibly held until the node is
-  reachable again and the supervisor has removed the child.
+- A remote supervisor across a network partition: the result depends on when
+  the guard sees `:noconnection`. Before the start committed it is
+  `{:error, :not_started}`; as the running work's `:DOWN` before a stop it is
+  `{:error, :crashed}`; as a bare `:DOWN` taken after the stop it is
+  `{:error, :timeout}`. In every case a remote work whose `fun` traps exits
+  can keep running there, and its slot release is not confirmed
+  (`terminate_child/2` cannot reach the node). A caller should treat that slot
+  as possibly held until the node is reachable again and the supervisor has
+  removed the child.
 - A remote `{name, node}` is used as given for the release too, so a name
   rebound on that node between the start and the release can make
   `terminate_child/2` reach another supervisor, which answers
