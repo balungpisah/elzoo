@@ -42,11 +42,18 @@ No script, workflow or test enforces the old rule: the scripts and the queue
 read only hosted runs, and no test pins these sentences.
 
 Published task texts are not amended one by one. Section 5 gains one sentence:
-where a task text published before ELZ-541 tells its worker to keep or to run
-the local small gate, the exact-head hosted `check-piece` run recorded as above
-satisfies that line. The open tasks with such a line at this task's
-publication are ELZ-453, ELZ-454, ELZ-455, ELZ-459, ELZ-488, ELZ-491, ELZ-520,
-ELZ-523, ELZ-533, ELZ-534 and ELZ-537.
+where a task text published before ELZ-541 asks for the local small gate or for
+`mix check --piece` against the merge base, whichever words it uses, the
+exact-head hosted `check-piece` run recorded as above satisfies that line. It
+covers every such task text. Examples of open tasks with such a line at this
+task's publication: ELZ-453, ELZ-454, ELZ-455, ELZ-459, ELZ-488, ELZ-491,
+ELZ-520, ELZ-523, ELZ-532, ELZ-533, ELZ-534 and ELZ-537 ("local small gate"),
+and ELZ-500 and ELZ-516 (`mix check --piece` against the merge base); many
+more name only the command.
+
+The weight of a Piece still decides its review depth (section 6) and the
+adversarial cases and real-service evidence that section 5's paragraph "Choose
+local evidence" asks for; that paragraph is unchanged.
 
 `docs/development/12-change-class-flow.md` already says that `AGENTS.md` wins
 where it differs; a note above its class table now says that the table's
@@ -62,8 +69,10 @@ file, its job row in
 - `AGENTS.md` no longer contains "keeps the local small gate" or "low-risk
   hosted path"; section 5 states the hosted `check-piece` run on the exact
   head as small-gate evidence for a Piece of any weight, with the condition
-  and the reason above, and the sentence for task texts published before
-  ELZ-541; the list of weights stays in section 5.
+  and the reason above, and the sentence that covers every task text
+  published before ELZ-541 that asks for the local small gate or for `mix check
+  --piece` against the merge base; the list of weights stays in section 5 and
+  points to section 6 and to the paragraph "Choose local evidence".
 - Nothing else in `AGENTS.md` changes.
 - `python3 scripts/check-roadmap.py`, `python3 scripts/check-roadmap.py
   --live`, `python3 scripts/check-claims.py` and `git diff --check` exit 0;
