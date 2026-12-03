@@ -1,6 +1,6 @@
 # ELZ-543 — CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once
 
-- Dependencies: ELZ-542, ELZ-463, ELZ-495
+- Dependencies: ELZ-542, ELZ-556, ELZ-463, ELZ-495
 
 Follows up #1303: its "Suggested fix" names `check-root` (root-a) as the second critical path of main's
 push check.
@@ -16,6 +16,10 @@ The order with the open tasks that touch the same paths:
   `scripts/test-ci-runners.py`, `scripts/merge-queue.py`, `scripts/test-merge-queue.py` and
   `docs/development/10-symbolic-ci.md`.
 - **ELZ-469** (#1148) shares no path with this task.
+- **ELZ-556** (#1358, the aggregate shard 5 constant change) also changes `test/support/aggregate_shards.json`
+  (`shard_size` 35 and `assembly/run-engine` in `heavy`) and `docs/development/10-symbolic-ci.md`. It merges
+  first. This task keeps its `shard_size` and `heavy` values and adds `root_shard_size` and `root_heavy` beside
+  them.
 
 This task merges after ELZ-542, ELZ-463 and ELZ-495, which change the same files. It only shortens main's wall time, so it does not hold back ELZ-463's warnings repair or ELZ-495's fork refusal.
 
