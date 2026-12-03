@@ -1812,34 +1812,13 @@ defmodule Elzoo.LeasePostgresTest do
 
     # search_path: a schema's own octet_length(text) ahead of pg_catalog. The CHECK below binds
     # to it and, under that path, renders exactly as the pinned text; the read pins search_path
-    # to pg_catalog, so it renders schema-qualified and is refused. A real lookup prefix read
-    # through the same session is accepted, and the session's search_path is unchanged.
+    # to pg_catalog, so it renders schema-qualified and is refused. A lease built on the prefix
+    # before the change refuses afterwards too, and neither table gains a row. A real lookup
+    # prefix read through the same session is accepted, and the session's search_path is
+    # unchanged.
     shadow = TestHelper.schema!(TestRepo)
     on_exit(fn -> TestHelper.drop!(TestRepo, shadow) end)
     sp = Postgres.identifier(shadow)
-
-    SQL.query!(
-      TestRepo,
-      "CREATE FUNCTION #{sp}.octet_length(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'",
-      [],
-      log: false
-    )
-
-    SQL.query!(TestRepo, "ALTER TABLE #{sp}.elzoo_log_records ADD COLUMN lookup_key text", [],
-      log: false
-    )
-
-    {:ok, _} =
-      TestRepo.transaction(fn ->
-        SQL.query!(TestRepo, "SET LOCAL search_path TO #{sp}, pg_catalog", [], log: false)
-
-        SQL.query!(
-          TestRepo,
-          "ALTER TABLE #{sp}.elzoo_log_records ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)",
-          [],
-          log: false
-        )
-      end)
 
     {:ok, path_repo} =
       Elzoo.Lease.PathRepo.start_link(
@@ -1859,29 +1838,77 @@ defmodule Elzoo.LeasePostgresTest do
       end
     end)
 
-    show = fn -> SQL.query!(Elzoo.Lease.PathRepo, "SHOW search_path", [], log: false).rows end
+    path = fn sql -> SQL.query!(Elzoo.Lease.PathRepo, sql, [], log: false) end
+    show = fn -> path.("SHOW search_path").rows end
+    shadow_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, shadow)
+    lookup_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, lookup_prefix)
+    assert {:ok, before_change} = TestHelper.pg_lease(shadow_store)
     path_before = show.()
     assert [[shown]] = path_before
     assert shown =~ shadow
 
-    assert {:error,
-            {:schema,
-             %{
-               records: %{
-                 columns: %{missing: [], unexpected: [{"lookup_key", "text", "YES", nil}]},
-                 constraints: %{
-                   missing: [],
-                   unexpected: [{"elzoo_record_lookup_key_bounds", "c", rendered}]
+    owner = fn sql -> SQL.query!(TestRepo, sql, [], log: false) end
+
+    owner.(
+      "CREATE FUNCTION #{sp}.octet_length(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'"
+    )
+
+    owner.("ALTER TABLE #{sp}.elzoo_log_records ADD COLUMN lookup_key text")
+
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        owner.("SET LOCAL search_path TO #{sp}, pg_catalog")
+
+        owner.(
+          "ALTER TABLE #{sp}.elzoo_log_records ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+        )
+      end)
+
+    refused = fn ->
+      assert {:error,
+              {:schema,
+               %{
+                 records: %{
+                   columns: %{missing: [], unexpected: [{"lookup_key", "text", "YES", nil}]},
+                   constraints: %{
+                     missing: [],
+                     unexpected: [{"elzoo_record_lookup_key_bounds", "c", rendered}]
+                   }
                  }
-               }
-             }}} = TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, shadow))
+               }}} = TestHelper.pg_lease(shadow_store)
 
-    assert rendered =~ "#{shadow}.octet_length" or rendered =~ ~s("#{shadow}".octet_length)
+      assert rendered =~ "#{shadow}.octet_length" or rendered =~ ~s("#{shadow}".octet_length)
+      assert {:error, {:schema, _}} = Lease.claim(before_change, "shadowed", "alice", @minute)
+      assert show.() == path_before
+
+      for table <- ["elzoo_log_heads", "elzoo_log_records"],
+          do: assert([[0]] = owner.("SELECT count(*) FROM #{sp}.#{table}").rows)
+    end
+
+    refused.()
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
     assert show.() == path_before
 
-    assert {:ok, _} =
-             TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, lookup_prefix))
+    # The reader's own names do not resolve on the caller's path. A schema ahead of pg_catalog
+    # with a same-signature pg_get_constraintdef that renders the shadow binding bare, or with a
+    # set_config that never pins: neither changes the result.
+    for hostile <- [
+          "CREATE FUNCTION #{sp}.pg_get_constraintdef(oid) RETURNS text LANGUAGE sql STABLE AS $$SELECT pg_catalog.replace(pg_catalog.pg_get_constraintdef($1), '#{shadow}.octet_length', 'octet_length')$$",
+          "CREATE FUNCTION #{sp}.set_config(text, text, boolean) RETURNS text LANGUAGE sql AS $$SELECT $2$$"
+        ] do
+      owner.(hostile)
+      refused.()
+      assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+      owner.("DROP FUNCTION IF EXISTS #{sp}.pg_get_constraintdef(oid)")
+      owner.("DROP FUNCTION IF EXISTS #{sp}.set_config(text, text, boolean)")
+    end
 
-    assert show.() == path_before
+    # A temporary relation named pg_constraint in the lease's own session (pg_temp is searched
+    # first for relations): the read does not see it, so the real lookup prefix is still accepted
+    # and the shadow-bound CHECK still refused.
+    path.("CREATE TEMP VIEW pg_constraint AS SELECT * FROM pg_catalog.pg_constraint WHERE false")
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+    refused.()
+    path.("DROP VIEW pg_temp.pg_constraint")
   end
 end

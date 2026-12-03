@@ -117,10 +117,23 @@ defmodule Elzoo.Lease.Postgres do
   # read itself (eight fields per column row); not part of the Piece's API.
   @doc false
   def catalog(backend) do
+    # Every relation, function, type and operator below is qualified with pg_catalog (or is
+    # information_schema's view, named with its schema): the statements are parsed under the
+    # caller's search_path, so an unqualified name could resolve to a temporary relation of the
+    # session or to an object of a schema ahead of pg_catalog before any pin runs.
     columns =
       query(
         backend,
-        "SELECT table_name, column_name, data_type, is_nullable, column_default, is_generated, is_identity, domain_name FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('elzoo_log_heads', 'elzoo_log_records')",
+        """
+        SELECT table_name::pg_catalog.text, column_name::pg_catalog.text,
+               data_type::pg_catalog.text, is_nullable::pg_catalog.text,
+               column_default::pg_catalog.text, is_generated::pg_catalog.text,
+               is_identity::pg_catalog.text, domain_name::pg_catalog.text
+        FROM information_schema.columns
+        WHERE table_schema::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text
+          AND table_name::pg_catalog.text OPERATOR(pg_catalog.=)
+              ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.text[])
+        """,
         [backend.prefix]
       ).rows
 
@@ -135,19 +148,23 @@ defmodule Elzoo.Lease.Postgres do
       query(
         backend,
         """
-        WITH saved AS MATERIALIZED (SELECT current_setting('search_path') AS value),
+        WITH saved AS MATERIALIZED (
+          SELECT pg_catalog.current_setting('search_path') AS value),
         pinned AS MATERIALIZED (
-          SELECT set_config('search_path', 'pg_catalog', true) AS value FROM saved),
+          SELECT pg_catalog.set_config('search_path', 'pg_catalog', true) AS value FROM saved),
         found AS MATERIALIZED (
-          SELECT cl.relname, c.conname, c.contype::text AS contype,
-                 pg_get_constraintdef(c.oid) AS definition
-          FROM pinned, pg_constraint c
-          JOIN pg_class cl ON cl.oid = c.conrelid
-          JOIN pg_namespace n ON n.oid = cl.relnamespace
-          WHERE n.nspname = $1 AND cl.relname IN ('elzoo_log_heads', 'elzoo_log_records')),
+          SELECT cl.relname::pg_catalog.text AS relname, c.conname::pg_catalog.text AS conname,
+                 c.contype::pg_catalog.text AS contype,
+                 pg_catalog.pg_get_constraintdef(c.oid) AS definition
+          FROM pinned, pg_catalog.pg_constraint c
+          JOIN pg_catalog.pg_class cl ON cl.oid OPERATOR(pg_catalog.=) c.conrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) cl.relnamespace
+          WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+            AND cl.relname OPERATOR(pg_catalog.=)
+                ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.name[])),
         restored AS MATERIALIZED (
-          SELECT set_config('search_path', saved.value, true) AS value
-          FROM saved, (SELECT count(*) FROM found) AS read)
+          SELECT pg_catalog.set_config('search_path', saved.value, true) AS value
+          FROM saved, (SELECT pg_catalog.count(*) FROM found) AS read)
         SELECT found.relname, found.conname, found.contype, found.definition
         FROM restored LEFT JOIN found ON true
         """,
@@ -156,7 +173,10 @@ defmodule Elzoo.Lease.Postgres do
       |> Enum.reject(&match?([nil | _], &1))
 
     [[server_version_num]] =
-      query(backend, "SELECT current_setting('server_version_num')::integer").rows
+      query(
+        backend,
+        "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4"
+      ).rows
 
     {columns, constraints, server_version_num}
   end
@@ -288,8 +308,8 @@ defmodule Elzoo.Lease.Postgres do
   # lookup_key would key every lease row) while showing the same four fields. Such a column keeps
   # those facts in a fifth element, so it equals no pin and is reported as unexpected (and its
   # plain pin as missing). Rows of four fields after the table name (older test fixtures) are plain.
-  # The four-field form (table, column, type, nullability, default) occurs only in the pure
-  # fixtures of LS23 and ELZ-416, written before ELZ-551: shape/1's read always returns all
+  # The four-field form (table, column, type, nullability, default) is for pure fixtures: the
+  # ELZ-416 cases and the synthetic lookup cases of ELZ-551. shape/1's read always returns all
   # eight fields (LS30 checks that), so a production row is never taken as plain for want of them.
   defp column_tuple([_, c, t, n, d]), do: {c, t, n, d}
   defp column_tuple([_, c, t, n, d, "NEVER", "NO", nil]), do: {c, t, n, d}

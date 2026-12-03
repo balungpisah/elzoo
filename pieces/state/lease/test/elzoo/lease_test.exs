@@ -918,8 +918,9 @@ defmodule Elzoo.LeaseTest do
           ["elzoo_log_records", "lookup_key", "text", "NO", nil],
           ["elzoo_log_records", "lookup_key", "text", "YES", "'zz'::text"]
         ] do
-      assert unexpected.(shape.(columns ++ [bad_column], since_18 ++ [check], 190_000)) ==
-               {[as_tuple.(bad_column)], [as_tuple.(check)]}
+      result = shape.(columns ++ [bad_column], since_18 ++ [check], 190_000)
+      assert unexpected.(result) == {[as_tuple.(bad_column)], [as_tuple.(check)]}
+      assert {:schema, %{records: %{columns: %{missing: []}, constraints: %{missing: []}}}} = result
     end
 
     # The exact CHECK added NOT VALID renders with " NOT VALID" appended: another definition.
