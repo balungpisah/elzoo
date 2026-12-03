@@ -50,7 +50,7 @@ key appends nothing.
 - A stalled Run (non-terminal, provider job terminal or gone) is reported by `status/2` (`stalled: true`), never repaired; its deadline is not recorded. Deadlines use the worker node's clock and are evaluated only when a worker runs.
 - Writer calls are bounded by `writer_timeout_ms` (default 35_000 = the PostgreSQL Store's 30_000 ms write timeout + 5_000 margin). A call that exits is a snooze in the worker and `{:indeterminate, info}` from `submit`/`cancel`; a write blocked longer than Lifeline's `rescue_after` gets the live execution rescued (one Oban attempt each), so repeated blocked writes can discard the job and stall the Run.
 - Submits per queue are serialized through one Submitter and one CAS row; submission and Run streams are not retained. Job-key uniqueness is the Store's lookup key index (ELZ-455): each requested record carries its job_key as its lookup_key, a submit, known? or status of an unstarted Run is one indexed lookup, and the Store refuses a second record with the same key; the submission Writer starts at the head (start: :head) and keeps no per-key or per-record state, so neither per-call cost nor Submitter memory nor a Submitter start grows with the number of keys (a Writer start reads the head and the row above it, re-reading a bounded number of times while other writers commit, then the guard reads the head, the last record and one lookup).
-- Lookup keys are a required Need (ELZ-455): the Store must implement Elzoo.DurableLog lookup/3 (Memory, or integration/sql after Elzoo.DurableLog.Postgres.LookupMigration). Records written before this change carry no key: run Elzoo.DurableJob.LookupBackfill (after LookupMigration) before starting the new code. At each start of the Submitter's Writer, the last record of the stream must be a version-1 requested record whose job_key the lookup finds at that record's own sequence; otherwise, and on a Store without lookup keys, submit, known? (status of an unstarted Run, cancel before the relay) return {:error, :unmigrated} and nothing is appended (a last record that is damaged, of another kind, or without a valid job_key gives {:error, :damaged}). The guard reads only the last record: an unkeyed record before a keyed last one (a partial backfill, which LookupBackfill's single statement does not leave) is not detected. A key that no request can hold (known?, status or cancel with an empty or invalid job_key) is not found, as before. The Submitter detects damage only in the records it reads: a record found by lookup that fails validation, is not a version-1 requested record, or whose payload names another job key, and the last record at a Submitter start, give {:error, :damaged}; damage elsewhere in the submission stream is not detected by submits (before, any damaged record refused every submit). Run.submission_fold/0 keeps no state (model nil).
+- Lookup keys are a required Need (ELZ-455): the Store must implement Elzoo.DurableLog lookup/3 (Memory, or integration/sql after Elzoo.DurableLog.Postgres.LookupMigration). Records written before this change carry no key: run Elzoo.DurableJob.LookupBackfill (after LookupMigration) before starting the new code. At each start of the Submitter's Writer, the last record of the stream must be a version-1 requested record whose job_key the lookup finds at that record's own sequence; the guard has three outcomes: that record found at its own sequence passes; a key absent or found at another sequence, or a Store without lookup keys, makes submit, known? (status of an unstarted Run, cancel before the relay) return {:error, :unmigrated}; a last record that fails validation, is of another kind or version, or has no valid job_key, or a lookup reply that is damaged, gives {:error, :damaged}; a Store read that fails gives {:error, :unavailable}. Nothing is appended unless it passes. The guard reads only the last record, so it certifies a stream only with intact history and a whole backfill: an unkeyed record before a keyed last one (a partial backfill, which LookupBackfill's single statement does not leave) is not detected. An empty job_key given to known? is {:ok, false} and to status or cancel of a healthy queue {:error, :not_found}, as before; other invalid keys are not promised that answer (a Run-stream read or the guard may answer first). The Submitter detects damage only in the records it reads: a record found by lookup that fails validation, is not a version-1 requested record, or whose payload names another job key, and the last record at a Submitter start, give {:error, :damaged}; damage elsewhere in the submission stream is not detected by submits (before, any damaged record refused every submit). Run.submission_fold/0 keeps no state (model nil).
 - Entry points refuse with `{:error, :caller_transaction}` before any I/O only for the **configured Repo**; Store use inside a caller transaction is ELZ-032 ([#52](https://github.com/balungpisah/elzoo/issues/52)).
 - The handler must be pure and deterministic (assumption); no external Effect is dispatched. An effectful step needs ELZ-023 `delivery/effect-intent` (not adopted).
 - After a cancel/3 start or result timeout, a late internal reply message can remain unread in the caller's mailbox (at most two per timed-out call); the caller should tolerate unmatched messages.
@@ -117,14 +117,17 @@ See [ELZ-010](../../../docs/work/ELZ-010.md) for the Contract, result tables, sc
   state (every key and a per-record index) into the Submitter, and each
   Submitter start replayed the whole `jobs/<queue>` stream (quadratic before
   the `state/event-log` replay fix), so a queue with 100,000 keys took about
-  16 ms per submit and minutes per restart. Now a submit is one indexed lookup
-  and one append, and a start reads the head, the last record and one key.
+  16 ms per submit and minutes per restart. Now an uncontended submit round is
+  one indexed lookup and one append, and a Writer start reads the head and
+  the row above it (re-read a bounded number of times while other writers
+  commit), then the head, the last record and its lookup.
   What breaks: the Store must implement `lookup/3` of `state/event-log`
   (Memory, or integration/sql with `LookupMigration`); `requested` records
   carry their job key as their lookup key; `submit/5`, `status/2` and
   `cancel/3` can return `{:error, :unmigrated}`; damage in the submission
   stream is reported only for a record that is read (looked up, or the last
-  record at a Submitter start), where before any damaged record refused every
+  record at each start of the submission Writer, also a replacement Writer
+  inside one Submitter), where before any damaged record refused every
   submit; `Run.submission_fold/0` keeps no state (its model is `nil`). How to
   move, on PostgreSQL: stop every node running the old code (mixed versions
   stay unsupported); add consumer Ecto migrations that call
@@ -136,9 +139,16 @@ See [ELZ-010](../../../docs/work/ELZ-010.md) for the Contract, result tables, sc
   the backfill runs, the Submitter refuses with `{:error, :unmigrated}`
   instead of accepting a duplicate of an old key. The backfill also fails
   whole on a `requested` record under a `jobs/` stream whose payload is not
-  JSON or has no valid job key (missing, not a string, empty, over 160 bytes
-  or holding `/`), so remove or repair such a record first; a second run
-  changes nothing. The Submitter's guard checks only the last record of a
+  valid UTF-8 JSON (a JSON string with an escaped NUL included: those fail
+  the conversion itself) or has no valid job key (missing, not a string,
+  empty, over 160 bytes or holding `/`: those get the empty key, which the
+  lookup key CHECK refuses). Repair such a stream in a way that keeps its
+  sequence, head and outbox rows consistent (deleting one record alone can
+  leave the head pointing past the last row, or fail the foreign key of an
+  outbox row), then run the migration again; a second run changes nothing.
+  The backfill reads only `requested` records and checks only their job
+  keys: records of other kinds under `jobs/`, digests and schema versions are
+  not checked by it. The Submitter's guard checks only the last record of a
   stream at each Writer start, so it cannot see an unkeyed record behind a
   keyed last one. Memory is volatile: nothing
   to move.

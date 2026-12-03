@@ -10,10 +10,13 @@ defmodule Elzoo.DurableJob.LookupBackfill do
   statement. Record digests do not cover the key, so they stay valid. The
   statement fails, and the migration changes nothing, when two records of one
   stream hold the same job key (the unique key index refuses), when a
-  targeted payload is not JSON, or when it has no valid job key (missing, not
-  a string, empty, over 160 bytes or holding `/`): such a record gets the
-  empty key, which the lookup key CHECK refuses. A second run finds no record
-  without a key and changes nothing. `down/0` changes nothing: the keys are
+  targeted payload is not valid UTF-8 JSON (the conversion itself fails, also
+  for a JSON string with an escaped NUL), or when it has no valid job key
+  (missing, not a string, empty, over 160 bytes or holding `/`): such a record
+  gets the empty key, which the lookup key CHECK refuses. A second run finds
+  no record without a key and changes nothing. Only `requested` records and
+  their job keys are checked: records of other kinds under `jobs/`, digests
+  and schema versions are not. `down/0` changes nothing: the keys are
   dropped with the column by `LookupMigration.down/0`.
   """
   use Ecto.Migration

@@ -487,6 +487,18 @@ defmodule Elzoo.DurableJob.LookupTest do
     :ok = up.(2, Elzoo.DurableJob.LookupKeyMigration)
     store = store(:postgres, prefix)
     :ok = fill(store, "jobs/good", 2, false)
+    # 160 bytes of two-byte characters: the longest valid job key.
+    wide = String.duplicate("é", 80)
+
+    {:committed, 1} =
+      Postgres.append(
+        store,
+        "jobs/wide",
+        0,
+        [raw("jobs/wide", 1, Jason.encode!(%{"job_key" => wide}))],
+        []
+      )
+
     backfill = Elzoo.DurableJob.LookupBackfill.statement(prefix)
 
     for {label, payload} <- [
@@ -496,6 +508,9 @@ defmodule Elzoo.DurableJob.LookupTest do
           empty: ~s({"job_key":""}),
           slash: ~s({"job_key":"a/b"}),
           long: Jason.encode!(%{"job_key" => String.duplicate("k", 161)}),
+          # 161 bytes in 81 characters: bytes, not characters, are counted.
+          long_wide: Jason.encode!(%{"job_key" => String.duplicate("é", 80) <> "a"}),
+          escaped_nul: ~s({"job_key":"a\\u0000b"}),
           not_json: "not json"
         ] do
       {:committed, 1} = Postgres.append(store, "jobs/bad", 0, [raw("jobs/bad", 1, payload)], [])
@@ -503,6 +518,7 @@ defmodule Elzoo.DurableJob.LookupTest do
       assert_raise Postgrex.Error, fn -> TestRepo.query!(backfill, [], log: false) end
       # Nothing changed, in this stream or another.
       assert lookup_keys(prefix, "jobs/good") == [nil, nil], inspect(label)
+      assert lookup_keys(prefix, "jobs/wide") == [nil], inspect(label)
 
       TestRepo.query!("delete from #{prefix}.elzoo_log_records where stream = 'jobs/bad'", [],
         log: false
@@ -529,11 +545,15 @@ defmodule Elzoo.DurableJob.LookupTest do
     assert_receive :updated, 30_000
     sub = submitter(store, "good")
     assert Submitter.known?(sub, "k-1") == {:error, :unmigrated}
+    # A submit of a fresh key is refused too, and appends nothing.
+    assert Submitter.submit(sub, request("fresh")) == {:error, :unmigrated}
+    assert {:ok, %{revision: 2}} = Postgres.head(store, "jobs/good")
     send(task.pid, :commit)
     assert {:ok, :ok} = Task.await(task, 30_000)
     assert Submitter.known?(sub, "k-1") == {:ok, true}
     assert {:duplicate, "k-2"} = Submitter.submit(sub, request("k-2"))
     assert lookup_keys(prefix, "jobs/good") == ["k-1", "k-2"]
+    assert lookup_keys(prefix, "jobs/wide") == [wide]
 
     # A second run finds no record without a key and changes nothing.
     assert %{num_rows: 0} = TestRepo.query!(backfill, [], log: false)
