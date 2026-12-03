@@ -17,7 +17,7 @@ Cure is a build-time compiler; the compiled replay runs without Cure.Compiler.
 - Storage guarantees are inherited from the supplied Store; no disk durability, exactly-once or universal refold-equivalence proof.
 - Readers never repair or mutate storage. A damaged snapshot cannot anchor retention; pruned recovery without an anchor fails closed.
 - Fallback after an invalid latest checkpoint probes earlier sequences one read at a time; cost grows with the gap (no indexed predecessor lookup). The probes stop below the stream's low_water read with the head (ELZ-427): a checkpoint exactly at low_water stays eligible, and on a pruned stream (low_water > 0) with none from the failed checkpoint down to low_water recovery returns the pruned result, so the probes are bounded by that distance, not by the pruned sequences; an unpruned stream still replays from sequence 1.
-- A Writer uses this Piece through the explicit hook of its :checkpoint option (ELZ-456): %{fold_version, decode, recover: &Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4}; take/4 with a Writer pid asks that Writer to call its take function on its own replay state. A Writer started without the hook still reaches this Piece by name until state/event-log removes that path; then take/4 on such a Writer is refused. recover/5 reads the tail after the seed in 1,000-row pages joined once (linear in the tail; before, each page copied the rows read so far).
+- A Writer uses this Piece through the explicit hook of its :checkpoint option (ELZ-456): %{fold_version, decode, recover: &Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4}; take/4 with a Writer pid calls Elzoo.DurableLog.Writer.checkpoint/4 (ELZ-523), which asks that Writer to call its take function on its own replay state, and returns its result. A Writer started without the hook still reaches this Piece by name until state/event-log removes that path; then take/4 on such a Writer is refused. recover/5 reads the tail after the seed in 1,000-row pages joined once (linear in the tail; before, each page copied the rows read so far).
 
 ## Evidence and operations
 
@@ -34,6 +34,11 @@ consumer assumptions are distinct; no disk durability or exactly-once claim.
 
 ## Changes
 
+- ELZ-523 (#1125): no behaviour change. `take/4` with a Writer pid now goes
+  through the documented `Elzoo.DurableLog.Writer.checkpoint/4` instead of
+  sending the Writer's message itself; its results are unchanged, including
+  `{:rejected, :checkpoint_not_configured}` for a Writer started without the
+  `:checkpoint` hook.
 - ELZ-456 (#1125): no API change. Configure a Writer for checkpoints with the
   explicit hook `checkpoint: %{fold_version: v, decode: d, recover:
   &Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4}` from now on:
