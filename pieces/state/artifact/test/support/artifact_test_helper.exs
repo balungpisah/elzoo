@@ -1040,7 +1040,8 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
              )
 
     TestClock.advance(fx.clock, 2_000)
-    assert {:ok, %{deleted: [1], complete: true}} = Artifact.delete_all(fx.art, c, aid)
+    # Past staging_ttl_ms (ELZ-491: a version this revision staged is unsettled until then).
+    assert {:ok, %{deleted: [1], complete: true}} = Artifact.delete_all(later(fx.art), c, aid)
     assert_received {:deleted, 1, :reap, :deleted}
 
     aid = id("art")
@@ -1075,7 +1076,7 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     H.fake_heal(fake)
 
     assert {:ok, %{deleted: [], cleanup: %{1 => :deleted}, complete: true}} =
-             Artifact.delete_all(fx.art, c, aid)
+             Artifact.delete_all(later(fx.art), c, aid)
 
     assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
   end
@@ -1130,13 +1131,17 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert Process.get({reads, :deletes}) == before
     assert deletes.() > before
 
-    # A version committed after an unknown PUT is settled: its object was verified present.
+    # A version committed after an unknown PUT is still unsettled within staging_ttl_ms (ELZ-491):
+    # under record-first, a commit's verification can be met by bytes that this stage did not
+    # put (an earlier revision's orphan of equal bytes), so it does not prove the stage's own
+    # PUT is over. Past the TTL point it is settled.
     aid = id("art")
     H.fake_fail_once(fake, :put, 500)
     assert {:ok, %{object_key: k2}} = Artifact.stage(fx.art, c, aid, H.input("landed"))
     assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k2, "landed")
     assert {:ok, %{state: :committed}} = Artifact.commit(fx.art, c, aid, 1)
-    assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(fx.art, c, aid)
+    assert {:ok, %{unsettled: [1], complete: false}} = Artifact.delete_all(fx.art, c, aid)
+    assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(later(fx.art), c, aid)
   end
 
   @doc """
@@ -1270,8 +1275,9 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
               )
       else
         assert %{complete: false} = result, label
-        # ELZ-491: v3, staged in this call and never committed, is unsettled as well.
-        assert result.unsettled == [1, 3], label
+        # ELZ-491: every version this revision staged is unsettled before its TTL point: v1,
+        # v2 (committed during the call) and v3 (staged in the call).
+        assert result.unsettled == [1, 2, 3], label
       end
     end
   end
@@ -1348,8 +1354,8 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     for r <- recs,
         do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, r.object_key))
 
-    # The same within staging_ttl_ms: v2, staged during the call and never committed, is
-    # unsettled (ELZ-491); v1 was committed and is settled.
+    # The same within staging_ttl_ms: v2, staged during the call, and v1, committed but staged
+    # by this revision, are both unsettled (ELZ-491).
     aid = id("art")
     assert {:ok, %{version: 1}} = Artifact.put(fx.art, c, aid, H.input("one"))
 
@@ -1360,7 +1366,7 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
         {:reply, reply}
       end)
 
-    assert {:ok, %{deleted: [1, 2], unsettled: [2], complete: false}} =
+    assert {:ok, %{deleted: [1, 2], unsettled: [1, 2], complete: false}} =
              Artifact.delete_all(hooked(fx.art, hook), c, aid)
 
     # A writer that stages after every deletion append exhausts the retries: not complete.
@@ -1434,7 +1440,7 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     end
 
     assert {:ok, %{deleted: [1, 2, 3, 4, 5, 6], complete: true}} =
-             Artifact.delete_all(hooked(fx.art, hook), c, aid)
+             Artifact.delete_all(hooked(later(fx.art), hook), c, aid)
 
     assert Process.get(batches) == [2, 4]
   end
@@ -1761,6 +1767,10 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:ok, %{bytes: ^bytes}} = Artifact.get(fx.art, c, aid, 1)
     assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 1)
     assert assert_recorded!(fx, c, aid) == []
+
+    # Its upload happened before its record (upload: committed), so delete_all settles it at once,
+    # within staging_ttl_ms: only versions staged by this revision wait for the TTL point.
+    assert {:ok, %{unsettled: [], complete: true}} = Artifact.delete_all(fx.art, c, aid)
   end
 
   @doc """
@@ -1888,6 +1898,52 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     # Only page_size and continuation: list/4's names (or any other key) are refused.
     for opts <- [[cursor: "x"], [limit: 1], [page_size: 1, cursor: "x"]],
         do: assert({:error, :invalid} = Artifact.sweep_unrecorded(fx.art, c, aid, opts))
+  end
+
+  @doc """
+  A legacy orphan of equal bytes under the key a new stage will use lets a concurrent commit/4
+  verify the version before the stage's own PUT. The version is still unsettled for delete_all
+  until staging_ttl_ms has passed, so delete_all does not report complete while that PUT can
+  still put the key back; a sweep in that window keeps the key, which the staging record names.
+  """
+  def commit_before_own_put(fx) do
+    c = H.caller("t-#{id("t")}")
+    aid = id("a")
+    bytes = "same"
+    k = Record.object_key(c.tenant, aid, 1, Record.content_hash(fx.art.hash_format, bytes))
+    assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, k, bytes)
+    {m, _} = inner = fx.art.store
+    test = self()
+
+    # After A's staging append lands and before A's PUT: another caller commits v1 (the orphan
+    # passes verification), a sweep runs, and delete_all runs.
+    hook =
+      once("artifact_staged", fn stream, expected, records ->
+        reply = m.append(inner, stream, expected, records, [])
+        assert {:ok, %{state: :committed, upload: :uncertain}} = Artifact.commit(fx.art, c, aid, 1)
+        assert {:ok, %{deleted: swept}} = Artifact.sweep_unrecorded(fx.art, c, aid)
+        send(test, {:swept, swept})
+
+        assert {:ok, %{deleted: [1], unsettled: [1], complete: false}} =
+                 Artifact.delete_all(fx.art, c, aid)
+
+        {:reply, reply}
+      end)
+
+    assert {:ok, %{version: 1}} = Artifact.stage(hooked(fx.art, hook), c, aid, H.input(bytes))
+    assert_received {:swept, swept}
+    assert swept == %{}
+
+    # A's PUT put the key back under a version recorded as deleted: not complete within the TTL,
+    # complete (and the key gone) from a call past it.
+    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k)
+    assert {:ok, %{unsettled: [1], complete: false}} = Artifact.delete_all(fx.art, c, aid)
+
+    assert {:ok, %{unsettled: [], complete: true}} =
+             Artifact.delete_all(DeleteAllScenarios.later(fx.art), c, aid)
+
+    assert %{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k)
+    assert_recorded!(fx, c, aid)
   end
 
   defp prefix_key(c, aid), do: "artifacts/#{c.tenant}/#{aid}/"
