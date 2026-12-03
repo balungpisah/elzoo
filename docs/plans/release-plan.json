@@ -15982,7 +15982,7 @@
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/knowledge-ingest/piece.json",
-      "manifest_sha256": "255cc09dad33828bb57b7eb9b6248a23966b935f4dcca27c260c66d7d3699e20",
+      "manifest_sha256": "4452943e06507edcce026f7fd883863bfd574070600a48461cd34e047a7e6eaf",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

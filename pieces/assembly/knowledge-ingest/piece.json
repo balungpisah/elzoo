@@ -60,7 +60,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/knowledge_ingest_restart_test.exs",
-      "claim": "Group 6: the whole Oban instance killed with reason :kill and a 50 ms shutdown grace while the step is held at its seam (job row left executing) during prepare, between two batches and after the index write; a new instance on the same Repo with Lifeline rescue_after 200 ms rescues the job and the ingest ends indexed with one version stored and no staged chunk; the same kill during an in-flight provider call leaves the intent Dispatched in the integration/sql Store and the ingest ends embedding_unknown with one call; a fresh VM that has loaded no dependency module decodes the stored reason, parser, outcome, usage and staged vector and the closed version 1 reason and outcome set. Finite scenarios, not proofs."
+      "claim": "Group 6: the whole Oban instance killed with reason :kill and a 50 ms shutdown grace while the step is held at its seam (job row left executing) during prepare, between two batches and after the index write; a new instance on the same Repo whose Lifeline meets the Need (Oban's default rescue_after), the orphaned job's attempted_at moved back past rescue_after, rescues the job and the ingest ends indexed with one version stored and no staged chunk; the same kill during an in-flight provider call leaves the intent Dispatched in the integration/sql Store and the ingest ends embedding_unknown with one call; a fresh VM that has loaded no dependency module decodes the stored reason, parser, outcome, usage and staged vector and the closed version 1 reason and outcome set. Finite scenarios, not proofs."
     },
     {
       "kind": "test",
