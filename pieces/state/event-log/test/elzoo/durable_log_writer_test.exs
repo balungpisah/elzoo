@@ -562,7 +562,9 @@ defmodule Elzoo.DurableLog.WriterTest do
           # the older two-key shape, which reached Elzoo.Checkpoint by name
           Map.take(good, [:fold_version, :decode]),
           [fold_version: 1],
-          :checkpoint
+          :checkpoint,
+          # one past the largest fold version a checkpoint can hold
+          %{good | fold_version: 2_147_483_648}
         ] do
       assert {:error, :invalid_checkpoint} = start_writer(s, checkpoint: option)
     end
@@ -721,12 +723,46 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert Writer.checkpoint(writer, "writer", 1, &Integer.to_string/1) ==
              {:rejected, :checkpoint_not_configured}
 
+    # Also for another stream: :invalid_stream is a configured Writer's reply.
+    assert Writer.checkpoint(writer, "other", 1, &Integer.to_string/1) ==
+             {:rejected, :checkpoint_not_configured}
+
     assert GenServer.call(writer, {:checkpoint, "writer", 1, &Integer.to_string/1}) ==
              {:rejected, :checkpoint_not_configured}
 
     assert Process.alive?(writer)
     assert {:committed, 2} = Writer.append(writer, [{"added", 1, "b"}])
     assert {:ok, :none} = Memory.latest_checkpoint(s, "writer", 1)
+  end
+
+  test "ELZ-459 the largest fold version a checkpoint can hold starts a Writer", %{store: s} do
+    hook = %{
+      fold_version: 2_147_483_647,
+      decode: &{:ok, &1},
+      recover: fn store, stream, fold, _, _ ->
+        {:ok, rows, head} = Log.read(store, stream, 1, 1_000)
+        Log.replay(rows, head, fold)
+      end,
+      take: fn _, _, _, _ -> :unused end
+    }
+
+    assert {:ok, _} = start_writer(s, checkpoint: hook)
+  end
+
+  test "ELZ-459 a raw :snapshot call is not answered with the replay state", %{store: s} do
+    {:ok, writer} = start_writer(s)
+    assert {:committed, 1} = Writer.append(writer, [{"added", 1, "a"}])
+
+    # No answer is promised for a call the Writer does not support; what must
+    # not come back is its replay state, as the removed handler replied.
+    reply =
+      try do
+        GenServer.call(writer, :snapshot, 1_000)
+      catch
+        :exit, reason -> {:exit, reason}
+      end
+
+    refute match?(%{model: _, cursor: _}, reply)
   end
 
   test "ELZ-459 the Writer has no snapshot/1 and no call into Elzoo.Checkpoint" do

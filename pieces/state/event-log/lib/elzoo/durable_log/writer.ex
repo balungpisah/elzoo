@@ -20,11 +20,12 @@ defmodule Elzoo.DurableLog.Writer do
   @doc """
   Take a checkpoint of the Writer's model for `stream` at fold `version`,
   `encode` turning the model into bytes, through the `take` function of the
-  Writer's `:checkpoint` option (GenServer's 5,000 ms default limit). Replies
-  what `take` replies; `{:rejected, :invalid_stream}` for another stream and
-  `{:rejected, :checkpoint_not_configured}` on a Writer started without
-  `:checkpoint` (the Writer keeps running). An indeterminate write stops the
-  Writer, as before.
+  Writer's `:checkpoint` option (GenServer's 5,000 ms default limit). On a
+  Writer started without `:checkpoint` (or with `checkpoint: nil`) it replies
+  `{:rejected, :checkpoint_not_configured}` for any stream, and the Writer
+  keeps running. On a configured Writer it replies
+  `{:rejected, :invalid_stream}` for another stream, and otherwise what
+  `take` replies; an indeterminate write stops the Writer, as before.
   """
   def checkpoint(writer, stream, version, encode),
     do: GenServer.call(writer, {:checkpoint, stream, version, encode})
@@ -380,9 +381,11 @@ defmodule Elzoo.DurableLog.Writer do
   defp checkpoint_option(nil), do: :ok
 
   defp checkpoint_option(%{fold_version: version, decode: decode, recover: recover, take: take})
-       when is_integer(version) and version > 0 and is_function(decode, 1) and
-              is_function(recover, 5) and is_function(take, 4),
-       do: :ok
+       when is_function(decode, 1) and
+              is_function(recover, 5) and is_function(take, 4) do
+    # The fold version a checkpoint can hold: 1..2,147,483,647.
+    if Codec.small_uint?(version), do: :ok, else: :invalid_checkpoint
+  end
 
   defp checkpoint_option(_), do: :invalid_checkpoint
 
