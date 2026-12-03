@@ -16007,6 +16007,27 @@
       "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
     },
     {
+      "id": "ELZ-541",
+      "title": "ELZ-541 \u2014 process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md"
+      ],
+      "outputs": [],
+      "acceptance": "AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and every task text published before ELZ-541 that asks for the local small gate or for mix check --piece against the merge base is satisfied by that run; weight still decides review depth and the adversarial and real-service evidence; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1305,
+      "url": "https://github.com/balungpisah/elzoo/issues/1305",
+      "issue_body_sha256": "3b41f60c6a512e61b6d3aa8711f9228fc983616dc36ff3637ea9dfb7a9436d0f"
+    },
+    {
       "id": "ELZ-542",
       "title": "ELZ-542 \u2014 CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer",
       "kind": "published",
