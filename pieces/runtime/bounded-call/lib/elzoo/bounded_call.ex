@@ -319,13 +319,13 @@ defmodule Elzoo.BoundedCall do
 
       {^tag, :stop} ->
         # The bound passed during the start: end the work before the report.
-        stop_work(work, owner)
+        _ = stop_work(work, owner)
         send(caller, {tag, :result, {:error, :timeout}})
     after
       0 ->
         if remaining(deadline) == 0 do
           # The bound passed during the start: no go after the deadline.
-          stop_work(work, owner)
+          _ = stop_work(work, owner)
           send(caller, {tag, :result, {:error, :timeout}})
         else
           send(caller, {tag, :started, elem(work, 0), owner})
@@ -417,19 +417,29 @@ defmodule Elzoo.BoundedCall do
         send(caller, {tag, :result, decode(reason, tag)})
 
       {^tag, :stop} ->
-        stop_work(work, owner)
-        send(caller, {tag, :result, {:error, :timeout}})
+        # An answer that reaches the guard behind the stop, because the work
+        # ended before the kill landed, is still the result.
+        send(caller, {tag, :result, stopped_outcome(stop_work(work, owner), tag)})
 
       {:DOWN, ^caller_ref, :process, _, _} ->
         stop_work(work, owner)
     end
   end
 
+  # Kills the work, waits for its :DOWN and releases its slot; returns the
+  # work's exit reason.
   defp stop_work({pid, ref}, owner) do
     Process.exit(pid, :kill)
-    receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    reason = receive do: ({:DOWN, ^ref, :process, _, reason} -> reason)
     release(pid, owner)
+    reason
   end
+
+  # The outcome of a stopped work: its own answer if it ended with one before
+  # the kill landed, a timeout otherwise.
+  defp stopped_outcome({:shutdown, {tag, {:ok, value}}}, tag), do: {:ok, value}
+  defp stopped_outcome({:shutdown, {tag, :crashed}}, tag), do: {:error, :crashed}
+  defp stopped_outcome(_reason, _tag), do: {:error, :timeout}
 
   # Under a supervisor the slot is free only once terminate_child/2 returned;
   # {:error, :not_found} means the supervisor already removed the child, and a

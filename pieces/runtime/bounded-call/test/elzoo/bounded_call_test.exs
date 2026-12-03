@@ -233,6 +233,36 @@ defmodule Elzoo.BoundedCallTest do
     end
   end
 
+  # The reverse order of answer_before_stop_is_taken: the stop reaches the
+  # suspended guard first and the work's answer behind it. The answer is still
+  # the result, not the bound's timeout.
+  test "answer_behind_the_stop_is_taken", %{sup: sup} do
+    for v <- variants(), {value, expected} <- [{:x, {:ok, :x}}, {:raise, {:error, :crashed}}] do
+      test = self()
+
+      fun = fn ->
+        send(test, {:held, self(), guard_of(self())})
+
+        receive do
+          :go -> if value == :raise, do: raise("late"), else: value
+        end
+      end
+
+      caller = spawn(fn -> send(test, {:result, BoundedCall.run(fun, 100, opts(v, sup))}) end)
+      assert_receive {:held, work, guard}, @bound
+      :erlang.suspend_process(guard)
+      wait_until(fn -> stop_queued?(guard) end)
+      work_ref = Process.monitor(work)
+      send(work, :go)
+      assert_receive {:DOWN, ^work_ref, :process, ^work, _}, @bound
+      :erlang.resume_process(guard)
+      assert_receive {:result, ^expected}, @bound
+      ref = Process.monitor(caller)
+      assert_receive {:DOWN, ^ref, :process, ^caller, _}, @bound
+      if v == :supervised, do: assert(Task.Supervisor.children(sup) == [])
+    end
+  end
+
   defp stop_queued?(guard) do
     {:messages, messages} = Process.info(guard, :messages)
     Enum.any?(messages, &match?({_, :stop}, &1))

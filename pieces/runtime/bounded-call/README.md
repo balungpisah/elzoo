@@ -76,8 +76,11 @@ both variants from a caller that traps exits.
    its process, is `{:error, :crashed}`, and the caller survives it.
 4. **P4 Bound.** `fun` is stopped when `timeout_ms` passes. A result, or a
    crash, that the guard received before it read the stop is returned as
-   `{:ok, value}` or `{:error, :crashed}`, not `{:error, :timeout}`. At the
-   bound the caller sends the stop in every phase, before or after the start
+   `{:ok, value}` or `{:error, :crashed}`, not `{:error, :timeout}`, and so
+   is an answer that reaches the guard behind the stop: when the work ended
+   with its answer before the guard's kill landed, that answer is the result;
+   only a work still running when the kill lands gives `{:error, :timeout}`.
+   At the bound the caller sends the stop in every phase, before or after the start
    was reported. The guard holds the deadline too: no go is sent after it, a
    start still pending at it ends as `{:error, :timeout}`, and a work it has
    started is ended before it reports `{:error, :timeout}`.
@@ -252,7 +255,16 @@ both variants from a caller that traps exits.
   stop of `sup` or a killed parent waits for the work under `:owner` and
   `sup`, each `:owner` fallback runs `fun` once, the plain form takes no slot,
   a killed `sup`, a `supervisor:` that is not a `Task.Supervisor`, and the
-  name forms with check-then-call), plus the example. Finite scenarios, not
+  name forms with check-then-call), and the cases found in review: a work
+  that ends before its first act, guard death (with a `fun` that traps exits,
+  and during the start), a reply without a pid or naming a foreign live
+  process, a malformed `$ancestors`, remote values on an unconnected node,
+  the valid timeout bounds, a caller that dies while the start is pending,
+  no go after the deadline, the helper's death, the caller's step at the
+  bound against a stand-in guard (including one that ignores the stop), a
+  timeout that returns only after the work ended, the work's wait against a
+  silent guard, a `fun` that removes its links, and `$callers` that is not a
+  list; plus the example. piece.json names each test. Finite scenarios, not
   proofs.
 - Upstream: Elixir 1.20.5 `Task.Supervisor.start_child/3` (the child is
   spawned inside the start call, before the reply) and `terminate_child/2`,
