@@ -1836,15 +1836,24 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     for k <- [longer, theirs],
         do: assert(%{status: :found} = Elzoo.ObjectStore.head(fx.object_store, k))
 
-    # A stage that records and uploads after the sweep sampled the stream's head (its load
-    # reads the rows) keeps its object: it was not in the list, which came first.
+    # Two forced stages during one sweep, each keeping its object. The sweep reads the stream's
+    # rows twice: in its load before the list and in its fresh load after the list. The first
+    # stage runs at the first read: its record lands after that load sampled the head and its
+    # object before the list, so the key is listed and only the fresh load names it (a sweep
+    # deciding from its first load would delete it). The second runs at the second read, after
+    # the list: its key is not listed.
     test = self()
+    stream = Record.stream(c.tenant, aid)
 
-    read_hook = fn _stream ->
-      if Process.get(:elz491_sweep_once) == nil do
-        Process.put(:elz491_sweep_once, true)
-        assert {:ok, rec} = Artifact.stage(fx.art, c, aid, H.input("late"))
-        send(test, {:late, rec.object_key})
+    read_hook = fn read ->
+      if read == stream do
+        n = Process.get(:elz491_sweep_reads, 0) + 1
+        Process.put(:elz491_sweep_reads, n)
+
+        if n in [1, 2] do
+          assert {:ok, rec} = Artifact.stage(fx.art, c, aid, H.input("late#{n}"))
+          send(test, {:late, n, rec.object_key})
+        end
       end
     end
 
@@ -1855,9 +1864,12 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
                aid
              )
 
-    assert_received {:late, late}
-    refute Map.has_key?(deleted, late)
-    assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, late)
+    for n <- [1, 2] do
+      assert_received {:late, ^n, late}
+      refute Map.has_key?(deleted, late)
+      assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, late)
+    end
+
     assert_recorded!(fx, c, aid)
 
     # A binding that may not list (refused credentials) is the refusal.
