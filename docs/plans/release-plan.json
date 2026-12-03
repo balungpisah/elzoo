@@ -16317,6 +16317,35 @@
       "issue": 1341,
       "url": "https://github.com/balungpisah/elzoo/issues/1341",
       "issue_body_sha256": "49a25bb9a138dcc119b1ed031fe57c60890da8a89573edabe029dc1e39c6849a"
+    },
+    {
+      "id": "ELZ-553",
+      "title": "ELZ-553 \u2014 integration/ai-batch: the provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-480"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-553-ai-batch-guard-bounded-waits.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "integration/ai-batch",
+          "role": "The provider-call guard commits only to a guard that identified itself and watches the callback through a monitor, so no call waits past its bounds, and a result behind the stop is kept."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1348,
+      "url": "https://github.com/balungpisah/elzoo/issues/1348",
+      "issue_body_sha256": "d9ba888baec672340c9c4a87505beb2236bd30a6d1a3553f8b39bc9e16622b8b"
     }
   ],
   "entries": [
