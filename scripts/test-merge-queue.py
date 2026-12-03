@@ -3621,6 +3621,22 @@ class TaskAmendment(unittest.TestCase):
                 self.assertTrue(self.fake.merged)
                 self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") for m in self.fake.messages))
 
+    def test_a_git_timeout_while_the_merged_file_is_read_stops_the_run(self):
+        # Carbon note 2: the queue's own Git (the amendment check's runner) times out after the merge.
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        real = self.fake.git
+
+        def slow(args):
+            if self.fake.merged and args[:1] == ["cat-file"]:
+                raise subprocess.TimeoutExpired(["git", *args], 120)
+            return real(args)
+
+        self.q.git = slow
+        with self.assertRaises(queue.StopRun):
+            self.q.process(79)
+        self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") for m in self.fake.messages))
+
     def test_a_missing_lock_path_has_its_own_message(self):
         saved = queue.default_lock_path
 

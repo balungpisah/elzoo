@@ -1114,7 +1114,8 @@ class Queue:
             body = self.api(f"issues/{issue}").get("body") or ""
             actual = hashlib.sha256(body.encode()).hexdigest()
             require(actual == expected, f"the body read back has sha256={actual}")
-        except (QueueError, AMENDMENT.Refused, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        except (QueueError, AMENDMENT.Refused, OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError,
+                AttributeError) as error:
             self.emit(f"ELZOO ISSUE BODY NOT UPDATED #{issue}: {error}; repair: {repair}; "
                       f"expected sha256={expected}; then run python3 scripts/check-roadmap.py --live on main",
                       flush=True)
