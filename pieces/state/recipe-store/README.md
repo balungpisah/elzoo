@@ -140,7 +140,9 @@ state is too large, not the history.
   staging artifact version; `delete/3` aborts it with the committed versions
   through `Artifact.delete_all/3`. An incomplete delete (an interrupted append,
   or an object delete that the object store refused or left unknown) is
-  finished by calling `delete/3` again.
+  finished by calling `delete/3` again; `{:uploads_unsettled, versions}` (a
+  staging version whose upload outcome is unknown) is finished by a `delete/3`
+  after the artifact's `staging_ttl_ms`.
 - A pin record is a record, not a lease: a Run that never unpins keeps the
   version. The host pins before a Run starts, unpins when it has ended (also
   after a crash) and never calls `delete`, `delete_all` or `reap` of
@@ -199,8 +201,11 @@ selected law is not a proof of the fold or of the storage.
   `Artifact.delete_all/3` (ELZ-487). It now finishes when a staging version is
   left (issue #1120), where it returned `{:error, {:delete_incomplete,
   {:invalid, :state}}}` on every retry, and it reports bytes that are still in
-  the object store. **Breaking:** `delete/3` returns `{:error,
-  {:delete_incomplete, {:objects_pending, versions}}}` where it returned
-  `{:ok, :deleted}` while a version's object delete was refused or unknown. To
-  move: treat `{:objects_pending, _}` like any `:delete_incomplete` and call
-  `delete/3` again later; nothing else.
+  the object store or may still arrive there. **Breaking:** `delete/3` returns
+  `{:error, {:delete_incomplete, {:objects_pending, versions}}}` or `{:error,
+  {:delete_incomplete, {:uploads_unsettled, versions}}}` where it returned
+  `{:ok, :deleted}` with bytes left in the object store (an object delete
+  refused or unknown, or a staging version whose upload outcome is unknown).
+  To move: treat both like any `:delete_incomplete` and call `delete/3` again
+  later (for `:uploads_unsettled`, after the artifact's `staging_ttl_ms`);
+  nothing else.

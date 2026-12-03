@@ -665,6 +665,9 @@ defmodule Elzoo.RecipeStoreTest do
                  media_type: "application/json"
                })
 
+      {:ok, recs} = artifact_versions(art, c, id)
+      assert [1, 2] = Enum.map(recs, & &1.version)
+
       assert {:error, {:delete_incomplete, {:uploads_unsettled, [2]}}} =
                RecipeStore.delete(rs, c, id)
 
@@ -676,6 +679,78 @@ defmodule Elzoo.RecipeStoreTest do
 
       Agent.update(clock, &(&1 + 1))
       assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
+      assert {:ok, [%{state: :deleted}, %{state: :deleted}]} = artifact_versions(art, c, id)
+
+      for rec <- recs,
+          do: assert(%{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key))
+
+      assert length(H.kinds(store, stream, "recipe_deleted")) == 1
+    end
+
+    dual "the reason order is refused, uploads_unsettled, objects_pending; each delete resumes",
+         %{store: store, c: c, stream: stream} do
+      clock = Agent.start_link(fn -> 1_800_000_000_000 end) |> elem(1)
+      now = fn -> Agent.get(clock, & &1) end
+      %{rs: rs, art: art} = H.build(store, clock: now, staging_ttl_ms: 60_000)
+      pkg = H.package()
+      id = put!(rs, c, pkg)
+      aid = H.artifact_id(id)
+      {:ok, [v1]} = artifact_versions(art, c, id)
+
+      # Version 2: committed under terms that deny the caller's principal (refused by
+      # delete_all/3). Version 3: staged with an unknown upload (unsettled).
+      assert {:ok, %{version: 2} = v2} =
+               Artifact.put(art, c, aid, %{
+                 bytes: H.canonical_bytes(pkg),
+                 media_type: "application/json",
+                 access: %{tenant: c.tenant, principals: ["worker-2"], scopes: :any},
+                 access_expires_at_unix_ms: :never,
+                 retain_until_unix_ms: :never
+               })
+
+      down = %{art | object_store: H.put_500_object_store!()}
+
+      assert {:ok, %{version: 3, upload: :uncertain} = v3} =
+               Artifact.stage(down, c, aid, %{
+                 bytes: H.canonical_bytes(pkg),
+                 media_type: "application/json"
+               })
+
+      # versions/3 of the caller is refused while version 2 denies it; the keys are kept here.
+      recs = [v1, v2, v3]
+
+      refusing =
+        Map.put(art.object_store, :credentials, fn ->
+          {:ok, %{access_key_id: "elzoo-refused", secret_access_key: "elzoo-refused-secret"}}
+        end)
+
+      %{rs: rs_refused} =
+        H.build(store, clock: now, staging_ttl_ms: 60_000, object_store: refusing)
+
+      # All three hold: refused comes first.
+      assert {:error, {:delete_incomplete, {:refused, %{2 => :access_denied}}}} =
+               RecipeStore.delete(rs_refused, c, id)
+
+      # The principal that the terms name deletes version 2: unsettled comes before pending.
+      c2 = H.caller(c.tenant, principal: "worker-2")
+
+      assert {:error, {:delete_incomplete, {:uploads_unsettled, [3]}}} =
+               RecipeStore.delete(rs_refused, c2, id)
+
+      # After staging_ttl_ms only the refused object deletes are left.
+      Agent.update(clock, &(&1 + 60_000))
+
+      assert {:error, {:delete_incomplete, {:objects_pending, [1, 2, 3]}}} =
+               RecipeStore.delete(rs_refused, c, id)
+
+      assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
+      assert {:ok, versions} = artifact_versions(art, c2, id)
+      assert [1, 2, 3] = Enum.map(versions, & &1.version)
+      assert Enum.all?(versions, &(&1.state == :deleted)), inspect(versions)
+
+      for rec <- recs,
+          do: assert(%{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key))
+
       assert length(H.kinds(store, stream, "recipe_deleted")) == 1
     end
 
@@ -709,28 +784,43 @@ defmodule Elzoo.RecipeStoreTest do
          %{store: store, c: c, stream: stream} do
       pkg = H.package()
       id = pkg["identity"]
-      %{rs: rs0, art: art} = H.build(store)
+      clock = Agent.start_link(fn -> 1_800_000_000_000 end) |> elem(1)
+      now = fn -> Agent.get(clock, & &1) end
+      %{rs: rs0, art: art} = H.build(store, clock: now, staging_ttl_ms: 60_000)
       flag = make_ref()
 
       # Before this put's first artifact append, another caller stores the package and deletes
-      # it: the mark appears while this put writes its artifact version.
-      hook = fn s, _, records ->
+      # it: the mark appears while this put writes its artifact version. Then the package bytes
+      # are staged and never committed (a lost commit) and staging_ttl_ms passes, so this put's
+      # own delete meets a staging version that the other delete never saw.
+      hook = fn s, _, _records ->
         if H.artifact_stream?(s) and Process.get(flag) == nil do
           Process.put(flag, true)
           assert {:ok, ^id} = RecipeStore.put(rs0, c, pkg)
           assert {:ok, :deleted} = RecipeStore.delete(rs0, c, id)
+
+          assert {:ok, %{version: 2}} =
+                   Artifact.stage(art, c, H.artifact_id(id), %{
+                     bytes: H.canonical_bytes(pkg),
+                     media_type: "application/json"
+                   })
+
+          Agent.update(clock, &(&1 + 60_000))
         end
 
-        _ = records
         :pass
       end
 
-      %{rs: rs} = H.build(store, artifact_hook: hook)
+      %{rs: rs} = H.build(store, artifact_hook: hook, clock: now, staging_ttl_ms: 60_000)
       assert {:error, :deleted} = RecipeStore.put(rs, c, pkg)
 
       {:ok, versions} = artifact_versions(art, c, id)
-      assert length(versions) >= 2
+      assert [1, 2, 3] = Enum.map(versions, & &1.version)
       assert Enum.all?(versions, &(&1.state == :deleted)), inspect(versions)
+
+      for rec <- versions,
+          do: assert(%{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key))
+
       assert length(H.kinds(store, stream, "recipe_deleted")) == 1
     end
 

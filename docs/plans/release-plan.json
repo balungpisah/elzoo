@@ -16351,7 +16351,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/recipe-store/piece.json",
-      "manifest_sha256": "a87ba1c4497fa4483fc4260eafab1f3d3449a67ee4ca1a4907a50cf80bd7002f"
+      "manifest_sha256": "10c8ce0c8b940fe43e557b09383a5956d30975a23cfea8afac7654917bebcbb7"
     },
     {
       "id": "workflow/version-pin",
