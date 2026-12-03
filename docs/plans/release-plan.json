@@ -16695,7 +16695,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "d93082245446c75f6f124a696777b60b1903814a64260b1c3c66524b4c51bd72",
+      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
@@ -16882,7 +16882,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/jobs/piece.json",
-      "manifest_sha256": "72a80e3ec12dea175dfc0e5e38f0a6c4b45fc8f94973843b527fd126d7374672"
+      "manifest_sha256": "61e06c7ac6fc180e91df265bf7be947b47e40fade8d11c6b714b4891023b87c4"
     },
     {
       "id": "integration/json",
