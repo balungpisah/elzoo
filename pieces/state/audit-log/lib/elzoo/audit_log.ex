@@ -176,8 +176,9 @@ defmodule Elzoo.AuditLog do
     row security and no policy, and their only non-internal trigger Carbonite's
     `set_transaction_id_trigger` on `transactions` (`tgtype` 7, calling `set_transaction_id()`,
     enabled, no `WHEN`, no column list);
-  - **ownership**: one role, not a superuser, owns the five functions, the audit schema and its
-    three tables, and the calling role is not a member of it;
+  - **ownership**: one role, not a superuser, owns the audit schema and every object in it (its
+    tables, sequences, views, functions, types, enums and domains, and any other owned kind), and
+    the calling role is not a member of it;
   - **the calling role's privileges**: in the audit schema only `USAGE` and `EXECUTE` on
     `elzoo_capture_on()` (no `CREATE`, no table or sequence privilege, no other `EXECUTE`); on
     `elzoo_log_records` no `TRIGGER` or `TRUNCATE`, and no membership in its owner;
@@ -331,15 +332,31 @@ defmodule Elzoo.AuditLog do
         [carbonite]
       )
 
-    owners =
-      functions
-      |> Enum.filter(fn [name, args | _] -> {name, args} in Definitions.functions() end)
-      |> Enum.map(fn row -> Enum.at(row, 5) end)
-      |> Kernel.++(Enum.map(schema, &hd/1))
-      |> Kernel.++(
-        for [name, _, owner | _] <- relations, name in ~w(transactions changes triggers), do: owner
+    # Every owned object of the audit schema, of every kind: relations (tables, sequences, views,
+    # indexes), functions, types (the enums, domains, row and array types), operators, operator
+    # classes and families, collations, conversions, text search objects and statistics.
+    object_owners =
+      rows.(
+        """
+        SELECT DISTINCT owned.o FROM pg_namespace n, LATERAL (
+          SELECT relowner FROM pg_class WHERE relnamespace = n.oid
+          UNION ALL SELECT proowner FROM pg_proc WHERE pronamespace = n.oid
+          UNION ALL SELECT typowner FROM pg_type WHERE typnamespace = n.oid
+          UNION ALL SELECT oprowner FROM pg_operator WHERE oprnamespace = n.oid
+          UNION ALL SELECT opcowner FROM pg_opclass WHERE opcnamespace = n.oid
+          UNION ALL SELECT opfowner FROM pg_opfamily WHERE opfnamespace = n.oid
+          UNION ALL SELECT collowner FROM pg_collation WHERE collnamespace = n.oid
+          UNION ALL SELECT conowner FROM pg_conversion WHERE connamespace = n.oid
+          UNION ALL SELECT dictowner FROM pg_ts_dict WHERE dictnamespace = n.oid
+          UNION ALL SELECT cfgowner FROM pg_ts_config WHERE cfgnamespace = n.oid
+          UNION ALL SELECT stxowner FROM pg_statistic_ext WHERE stxnamespace = n.oid
+        ) AS owned(o)
+        WHERE n.nspname = $1
+        """,
+        [carbonite]
       )
-      |> Enum.uniq()
+
+    owners = Enum.uniq(Enum.map(schema, &hd/1) ++ Enum.map(object_owners, &hd/1))
 
     owner_facts =
       case owners do

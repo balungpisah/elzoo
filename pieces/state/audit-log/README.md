@@ -89,8 +89,9 @@ No Cure source; nothing here needs the Cure compiler.
   - the stored body (`prosrc`) of those three and of `jsonb_redact_keys(jsonb, character
     varying[])` and `set_transaction_id()` equals, byte for byte, the body this version
     installs (Carbonite is pinned at 0.17.0, so its three bodies are fixed templates);
-  - one role, not a superuser, owns those five functions, the audit schema and its three
-    tables, and the calling role is not a member of it;
+  - one role, not a superuser, owns the audit schema and every object in it (tables,
+    sequences, views, functions, types such as Carbonite's enums, domains and any other owned
+    kind), and the calling role is not a member of it;
   - the calling role has, in the audit schema, only `USAGE` and `EXECUTE` on
     `elzoo_capture_on()`; it does not own `elzoo_log_records` and has no `TRIGGER` or
     `TRUNCATE` on it;
@@ -174,10 +175,11 @@ owner then stays read-only.
   Together with the operation/stream/digest binding this closes a stale setting for that pool.
   Other pools (`Ecto.Adapters.SQL.Sandbox`, `DBConnection.Ownership`) and dynamic repos are not
   supported; `bind/2` refuses a Repo whose pool is not `DBConnection.ConnectionPool`.
-- A **dedicated non-superuser audit owner role** owns the audit schema, its tables and the
-  functions of the migration (`elzoo_attribute()`, `capture_changes()`, `elzoo_capture_on()`,
-  `jsonb_redact_keys(jsonb, character varying[])`, `set_transaction_id()`), and runs `up/1` and
-  `secure/1`. Do not own them with a superuser or with more than one role. The application role
+- A **dedicated non-superuser audit owner role** owns the audit schema and every object in it:
+  its tables, the functions of the migration (`elzoo_attribute()`, `capture_changes()`,
+  `elzoo_capture_on()`, `jsonb_redact_keys(jsonb, character varying[])`, `set_transaction_id()`),
+  Carbonite's types (`change_op`, `trigger_mode`) and anything else created there. It runs `up/1`
+  and `secure/1`. Do not own them with a superuser or with more than one role. The application role
   (the role `verify` runs as) is not a member of it.
 - The **application role** gets `USAGE` on the Store schema and only the Store-table privileges
   the Store needs (`SELECT, INSERT, UPDATE, DELETE`), **no** `TRIGGER` or `TRUNCATE`, no

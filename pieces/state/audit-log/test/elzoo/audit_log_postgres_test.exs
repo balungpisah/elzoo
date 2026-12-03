@@ -1663,6 +1663,52 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert both(c) == @ns
   end
 
+  test "ELZ-550 5 mixed_owner_refused: a type, domain, sequence or view of the audit schema owned by the application role",
+       _c do
+    # Each case on its own fresh install: a handed-over object cannot be handed back.
+    cases = [
+      {"enum trigger_mode", nil, "ALTER TYPE ~s.trigger_mode OWNER TO ~a"},
+      {"enum change_op", nil, "ALTER TYPE ~s.change_op OWNER TO ~a"},
+      {"domain", "CREATE DOMAIN ~s.elzoo_extra AS integer",
+       "ALTER DOMAIN ~s.elzoo_extra OWNER TO ~a"},
+      {"sequence", "CREATE SEQUENCE ~s.elzoo_extra", "ALTER SEQUENCE ~s.elzoo_extra OWNER TO ~a"},
+      {"view", "CREATE VIEW ~s.elzoo_extra AS SELECT 1 AS one",
+       "ALTER VIEW ~s.elzoo_extra OWNER TO ~a"}
+    ]
+
+    accepted =
+      for {name, create, hand} <- cases do
+        install = Harness.install!(TestRepo)
+        on_exit(fn -> Harness.drop!(TestRepo, install) end)
+        Harness.grant_app!(TestRepo, install)
+
+        fill = fn sql ->
+          sql |> String.replace("~s", install.carbonite) |> String.replace("~a", ~s("#{app()}"))
+        end
+
+        assert both(install) == {:ok, :ok}, name
+        if create, do: ddl!(fill.(create))
+        ddl!(~s(GRANT CREATE ON SCHEMA #{install.carbonite} TO "#{app()}"))
+        ddl!(fill.(hand))
+        # CREATE was needed only for the handover; revoked, so the schema-privilege rule is not
+        # what refuses
+        ddl!(~s(REVOKE CREATE ON SCHEMA #{install.carbonite} FROM "#{app()}"))
+
+        # the state is real: the new owner can rename the enum's labels
+        if name == "enum change_op",
+          do:
+            ddl!(
+              "ALTER TYPE #{install.carbonite}.change_op RENAME VALUE 'delete' TO 'kept'",
+              AppRepo
+            )
+
+        {name, both(install)}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
   test "ELZ-550 5 mixed_owner_refused: a third non-superuser owner; a superuser owner", c do
     if Harness.role_capable?(TestRepo) do
       role = "elzoo_audit_third_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
