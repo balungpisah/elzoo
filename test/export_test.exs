@@ -156,7 +156,7 @@ defmodule Elzoo.ExportTest do
 
   # The hard bound of each shard test. Its budget is half of it: a shard over the budget warns and passes.
   @aggregate_shard_timeout 1_800_000
-  @aggregate_shard_budget_ms div(@aggregate_shard_timeout, 100)
+  @aggregate_shard_budget_ms div(@aggregate_shard_timeout, 2)
   def aggregate_shard_timeout, do: @aggregate_shard_timeout
   def aggregate_shard_budget_ms, do: @aggregate_shard_budget_ms
   @aggregate_whole_timeout 600_000
