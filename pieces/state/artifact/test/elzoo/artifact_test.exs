@@ -1134,6 +1134,91 @@ defmodule Elzoo.ArtifactTest do
     assert_history_refused(m, fake, c, aid, :any)
   end
 
+  # ── ELZ-520: what a list page reads ──────────────────────────────────
+
+  # The Store calls the process saw since the last drain: `{op, stream} => count` for head
+  # reads and read calls, and `stream => rows` for the rows read.
+  defp drain_store_calls(acc \\ %{calls: %{}, rows: %{}}) do
+    receive do
+      {:store, :head, stream} ->
+        drain_store_calls(%{acc | calls: Map.update(acc.calls, {:head, stream}, 1, &(&1 + 1))})
+
+      {:store, :read, stream, n} ->
+        drain_store_calls(%{
+          acc
+          | calls: Map.update(acc.calls, {:read, stream}, 1, &(&1 + 1)),
+            rows: Map.update(acc.rows, stream, n, &(&1 + n))
+        })
+    after
+      0 -> acc
+    end
+  end
+
+  test "L35 a list page reads the tenant index and each listed artifact's whole stream, as head/4 does" do
+    {m, _fake} = fake_memory()
+    c = caller("pagecost")
+    index = Record.index_stream(c.tenant)
+
+    # The long artifact first (so it is the first index id), 200 versions, padded past 1,000
+    # rows with foreign rows so that its load takes two read calls; then 20 short ones.
+    for n <- 1..200, do: assert({:ok, _} = Artifact.put(m.art, c, "long", H.input("v#{n}")))
+    for _ <- 1..601, do: H.append_foreign!(m.store, Record.stream(c.tenant, "long"))
+    short = for n <- 1..20, do: "short-#{String.pad_leading("#{n}", 2, "0")}"
+    for aid <- short, do: assert({:ok, _} = Artifact.put(m.art, c, aid, H.input(aid)))
+    ids = ["long" | short]
+
+    revision = fn aid ->
+      {:ok, head} = Elzoo.DurableLog.Store.read(m.store, :head, [Record.stream(c.tenant, aid)])
+      head.revision
+    end
+
+    {:ok, index_head} = Elzoo.DurableLog.Store.read(m.store, :head, [index])
+    assert revision.("long") == 1_001 and index_head.revision == 220
+    for aid <- short, do: assert(revision.(aid) == 2)
+
+    counting = %{m.art | store: Elzoo.Artifact.CountingStore.wrap(m.art.store, self())}
+    drain_store_calls()
+
+    # Each listed artifact: one head read and ceil(revision / 1000) read calls of its stream;
+    # the index: one head read and ceil(index rows / 1000) read calls; no other stream.
+    assert {:ok, %{entries: entries, cursor: nil}} = Artifact.list(counting, c, 21, nil)
+    assert Enum.map(entries, & &1.artifact_id) == ids
+    page = drain_store_calls()
+
+    expected =
+      Map.new(
+        [{{:head, index}, 1}, {{:read, index}, 1}] ++
+          Enum.flat_map(ids, fn aid ->
+            stream = Record.stream(c.tenant, aid)
+            [{{:head, stream}, 1}, {{:read, stream}, div(revision.(aid) + 999, 1000)}]
+          end)
+      )
+
+    assert page.calls == expected
+    assert page.rows[index] == 220
+    artifact_rows = Map.delete(page.rows, index)
+    # 1,001 rows of the long artifact (400 of its own) and 2 of each short one.
+    assert artifact_rows[Record.stream(c.tenant, "long")] == 1_001
+    assert Enum.sum(Map.values(artifact_rows)) == 1_001 + 20 * 2
+
+    # The rows a page decodes are the rows head/4 decodes for each listed artifact.
+    per_head =
+      for aid <- ids do
+        assert {:ok, _} = Artifact.head(counting, c, aid)
+        drain_store_calls().rows |> Map.values() |> Enum.sum()
+      end
+
+    assert Enum.sum(Map.values(artifact_rows)) == Enum.sum(per_head)
+
+    # A page that lists only a short artifact after the long one decodes none of its rows.
+    assert {:ok, %{entries: [%{artifact_id: "short-01"}], cursor: 2}} =
+             Artifact.list(counting, c, 1, 1)
+
+    later = drain_store_calls()
+    refute Map.has_key?(later.rows, Record.stream(c.tenant, "long"))
+    assert later.rows[Record.stream(c.tenant, "short-01")] == 2
+  end
+
   # ── ELZ-487: put/5 aborts what it abandons; delete_all/3 ────────────
 
   alias Elzoo.Artifact.DeleteAllScenarios, as: E
