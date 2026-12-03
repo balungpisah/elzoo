@@ -1752,17 +1752,17 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
   test "ELZ-550 7c audit_path_refused (P6, P7)", c do
     ddl!("""
-    CREATE FUNCTION #{c.carbonite}.swallow() RETURNS trigger LANGUAGE plpgsql AS $$
+    CREATE FUNCTION #{c.prefix}.swallow() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RETURN NULL; END $$
     """)
 
     ddl!(
-      "CREATE TRIGGER a_swallow BEFORE INSERT ON #{c.carbonite}.changes FOR EACH ROW EXECUTE FUNCTION #{c.carbonite}.swallow()"
+      "CREATE TRIGGER a_swallow BEFORE INSERT ON #{c.carbonite}.changes FOR EACH ROW EXECUTE FUNCTION #{c.prefix}.swallow()"
     )
 
     note("trigger on changes", both(c))
     ddl!("DROP TRIGGER a_swallow ON #{c.carbonite}.changes")
-    ddl!("DROP FUNCTION #{c.carbonite}.swallow()")
+    ddl!("DROP FUNCTION #{c.prefix}.swallow()")
     assert both(c) == {:ok, :ok}
 
     ddl!("CREATE RULE swallow AS ON INSERT TO #{c.carbonite}.changes DO INSTEAD NOTHING")
