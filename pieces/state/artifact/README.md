@@ -56,7 +56,7 @@ caller = %{tenant: "acme", principal: "alice", scopes: ["read", "write"]}
 # every version, staging ones included, and its bytes; complete: false means call again
 {:ok, %{deleted: vs, object: o, cleanup: cl, refused: rf, complete: done?}} =
   Elzoo.Artifact.delete_all(art, caller, "report-42")
-# once, after every copy runs ELZ-491: objects that earlier revisions left with no record
+# page by page for each ID: objects that earlier revisions left with no record (safe while they run)
 {:ok, %{deleted: removed, kept: n, continuation: next}} =
   Elzoo.Artifact.sweep_unrecorded(art, caller, "report-42", page_size: 100, continuation: nil)
 {:ok, %{record: rec, object: observation}} = Elzoo.Artifact.status(art, caller, %{artifact_id: "report-42", version: committed.version})
@@ -242,9 +242,11 @@ leaves a staging record with no object: `commit` refuses it as
 `staging_ttl_ms`. A refused object put aborts the record it just wrote
 (a `:deleted` version that uses its version number); if that abort fails, the
 version stays staging for `reap` or `delete_all`. One version number belongs to
-one record, and each stage's key carries its own segment, so no stage, of this
-revision or an earlier one, ever puts under another stage's key, and a `commit`
-of a version can verify only bytes that this version's own stage put. `put` decides the absent
+one record, and each key of the current layout carries its own stage's segment,
+so no stage puts under the current-layout key of another stage (copies of an
+earlier revision still compute one shared earlier-layout key for one version
+and hash, as before), and a `commit` of a version staged by this revision can
+verify only bytes that this version's own stage put. `put` decides the absent
 rule of ELZ-487 from the outcome its own stage observed in the call, not from
 the record field. Because every new record says `:uncertain`, a version
 staged by this revision and never committed is `unsettled` in `delete_all`
@@ -456,11 +458,16 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   `:committed`, and a refused upload now leaves a `:deleted` version that uses a
   version number where it left no version. To move: read the upload outcome
   from the `staged` event or from `status/3`, not from the record's `upload`
-  field. The object key of a newly staged version gains a last segment,
-  `.../v<version>/<stage>/<sha256>` (32 hex characters, random per stage): a
+  field. The object key of a newly staged version gains a segment,
+  `.../v<version>/<stage>/<sha256>` (`stage` 32 hex characters, random per stage): a
   consumer that builds keys itself must take them from the record instead
   (`object_key`); records of earlier revisions keep their earlier keys and
-  still read, commit and delete. Also changed: `delete_all/3` within `staging_ttl_ms` of a stage that
+  still read, commit and delete. A copy of an earlier revision does not
+  decode the new layout: it refuses (fails closed on) an artifact once a
+  record of this revision exists in its stream. Roll out readers first: run
+  this revision everywhere that reads or writes an artifact before any copy
+  stages with it, or keep copies of an earlier revision off artifacts that
+  this revision has staged. Also changed: `delete_all/3` within `staging_ttl_ms` of a stage that
   this revision recorded and that was never committed returns `complete:
   false` with that version under `unsettled`, even when its upload was
   acknowledged or refused and aborted; and after a refused first stage of a
@@ -471,9 +478,13 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   call `sweep_unrecorded/4` page by page for each artifact ID (it is safe
   while copies of an earlier revision still run), and walk again from
   `continuation: nil` if any `deleted` outcome was `:refused` or `:unknown`.
-  Only an orphan in the earlier key layout whose version is above the
-  artifact's recorded versions is kept, until the artifact's stream passes
-  that version; it is kept for ever if the stream never does (an ID that is
-  never staged again). To release such a key once no copy of an earlier
-  revision runs: stage and delete any content under that artifact ID (the
-  next sweep then deletes it), or delete the object by hand.
+  Only an orphan in the earlier key layout whose version N is above the
+  artifact's recorded versions is kept. A sweep deletes it once a record
+  holds version N (the stream's maximum is at or above N); each `stage`
+  under that artifact ID records the next version, so it takes
+  N minus the current maximum stages to get there. It is kept for ever if the
+  stream never reaches N (an ID that is never staged again, or a version far
+  above the maximum, such as a 40-digit one). To release it: once no copy of
+  an earlier revision runs, delete the object by hand; where N is only a few
+  versions above the maximum, staging and deleting content under that ID
+  until a record holds N also releases it for the next sweep.

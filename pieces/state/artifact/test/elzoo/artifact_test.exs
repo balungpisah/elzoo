@@ -1014,6 +1014,42 @@ defmodule Elzoo.ArtifactTest do
     assert byte_size(Record.payload(final)) == 4_096
   end
 
+  test "R12 the decoder refuses a current-layout key of another tenant or a malformed segment" do
+    {m, _fake} = fake_memory()
+    c = caller("keys")
+    assert {:ok, rec} = Artifact.put(m.art, c, "keyed", %{bytes: "data"})
+    spec = Map.put(H.fold(), :limits, H.limits())
+    {rows, _} = H.stream_rows(m.store, Record.stream(c.tenant, "keyed"))
+    sha = rec.sha256
+    seg = String.duplicate("a", 32)
+    dir = "artifacts/#{c.tenant}/keyed/v#{rec.version}/"
+
+    rekey = fn row, key ->
+      data = row.payload |> Jason.decode!() |> Map.put("object_key", key)
+      changed = %{row | payload: Jason.encode!(data)}
+      %{changed | digest: Elzoo.DurableLog.digest(changed)}
+    end
+
+    for row <- rows do
+      assert {:record, %{object_key: key}} = Record.event(row, spec)
+      assert key =~ ~r|\A#{Regex.escape(dir)}[0-9a-f]{32}/#{sha}\z|
+      assert {:record, _} = Record.event(rekey.(row, dir <> seg <> "/" <> sha), spec)
+
+      for bad <- [
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{seg}/#{sha}",
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{sha}",
+            dir <> String.duplicate("a", 31) <> "/" <> sha,
+            dir <> String.duplicate("a", 33) <> "/" <> sha,
+            dir <> String.duplicate("A", 32) <> "/" <> sha,
+            dir <> String.duplicate("g", 32) <> "/" <> sha,
+            dir <> String.duplicate("a", 30) <> "/-/" <> sha,
+            dir <> seg <> "/" <> sha <> "/x"
+          ] do
+        assert :unreadable = Record.event(rekey.(row, bad), spec), bad
+      end
+    end
+  end
+
   test "L31 published timestamp keys roundtrip exactly and drive expiry and retention" do
     {m, fake} = fake_memory()
     c = caller("timestamps")

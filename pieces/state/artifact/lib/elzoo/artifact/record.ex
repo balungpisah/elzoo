@@ -75,7 +75,9 @@ defmodule Elzoo.Artifact.Record do
   characters (128 random bits) drawn once per stage call. The key is written into the staging
   record before the PUT, so it exists in the object store only through that stage's own PUT: no
   other stage and no earlier revision writes it, and commit/4 can never verify bytes that this
-  stage did not put. Readers take the key from the record and never rebuild it. The segment
+  stage did not put. (Copies of an earlier revision still share one earlier-layout key for one
+  version and hash.) Readers of this revision take the key from the record and never rebuild
+  it; a reader of an earlier revision does not decode this layout. The segment
   sits before the hash, so no current key lies under an earlier-layout key
   (`.../v<version>/<sha256>`): object stores that keep keys as paths (MinIO) cannot hold an
   object both at a path and under it, and a leftover earlier-layout object would otherwise

@@ -1548,12 +1548,35 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert listed.(aid) == []
     assert assert_recorded!(fx, c, aid) == []
 
-    # Two stages of equal bytes at different versions have different keys: each stage's key
-    # carries its own segment, so no stage writes another's key.
+    # Two stages of one artifact, one version and equal bytes get different keys: A's key (read
+    # from its staging record as it appends) and B's (B wins version 1 inside A's append) differ
+    # only in their stage segments, so no stage writes another's key.
     aid = id("art")
-    assert {:ok, %{object_key: k1}} = Artifact.stage(fx.art, c, aid, H.input("AAAA"))
-    assert {:ok, %{object_key: k2}} = Artifact.stage(fx.art, c, aid, H.input("AAAA"))
-    assert k1 != k2 and String.length(Path.basename(Path.dirname(k1))) == 32
+    test = self()
+
+    hook =
+      once("artifact_staged", fn _, _, records ->
+        [%{payload: payload}] = Enum.filter(records, &(&1.kind == "artifact_staged"))
+        send(test, {:a_key, Jason.decode!(payload)["object_key"]})
+
+        assert {:ok, %{version: 1, object_key: b_key}} =
+                 Artifact.stage(fx.art, c, aid, H.input("AAAA"))
+
+        send(test, {:b_key, b_key})
+        :pass
+      end)
+
+    assert {:error, {:commit_failed, %{expected: 0, observed: 1}}} =
+             Artifact.stage(hooked(fx.art, hook), c, aid, H.input("AAAA"))
+
+    assert_received {:a_key, a_key}
+    assert_received {:b_key, b_key}
+    segment = fn key -> key |> Path.dirname() |> Path.basename() end
+    assert Path.dirname(Path.dirname(a_key)) == Path.dirname(Path.dirname(b_key))
+    assert Path.basename(a_key) == Path.basename(b_key)
+    assert segment.(a_key) != segment.(b_key)
+    assert String.length(segment.(a_key)) == 32 and String.length(segment.(b_key)) == 32
+    assert [^b_key] = assert_recorded!(fx, c, aid)
   end
 
   @doc "The same race through put/5: it commits the next version and every key is recorded."
