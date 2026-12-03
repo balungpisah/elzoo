@@ -1508,6 +1508,18 @@ defmodule Elzoo.AuditLog.PostgresTest do
   defp restore_triggers!(c),
     do: recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE")
 
+  # A refused case is noted and the test goes on, so a loosened rule names every case it lets
+  # through; `noted/0` returns the cases in order.
+  defp note(name, result), do: send(self(), {:elz550_case, name, result})
+
+  defp noted do
+    receive do
+      {:elz550_case, name, result} -> [{name, result} | noted()]
+    after
+      0 -> []
+    end
+  end
+
   defp change_count(c),
     do: hd(hd(query!(TestRepo, "SELECT count(*) FROM #{c.carbonite}.changes").rows))
 
@@ -1574,12 +1586,20 @@ defmodule Elzoo.AuditLog.PostgresTest do
     secure!(c)
     assert both(c) == {:ok, :ok}
 
-    for f <- ~w(elzoo_attribute capture_changes), sql <- [passthrough(c, f), one_char(c, f)] do
-      replace!(c, f, sql)
-      assert both(c) == @ns, "#{f}: #{sql}"
-      secure!(c)
-      assert both(c) == {:ok, :ok}
-    end
+    # one function at a time, a pass-through body and a body that differs by one character;
+    # every case is collected, so a loosened rule names each one it lets through
+    accepted =
+      for f <- ~w(elzoo_attribute capture_changes),
+          {kind, sql} <- [passthrough: passthrough(c, f), one_char: one_char(c, f)] do
+        replace!(c, f, sql)
+        result = both(c)
+        secure!(c)
+        assert both(c) == {:ok, :ok}
+        {f, kind, result}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == @ns end)
+
+    assert accepted == []
   end
 
   test "ELZ-550 3 functions_owned_by_verifying_role_refused (B): the definers handed to the application role",
@@ -1661,13 +1681,18 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
   test "ELZ-550 7 trigger_states: DISABLE, ENABLE ALWAYS, ENABLE REPLICA are disabled; ENABLE is :ok",
        c do
-    for trigger <- ["elzoo_audit_attribution", capture_trigger(c)],
-        state <- ["DISABLE", "ENABLE ALWAYS", "ENABLE REPLICA"] do
-      ddl!("ALTER TABLE #{table(c)} #{state} TRIGGER #{trigger}")
-      assert both(c) == @off, "#{trigger} #{state}"
-      ddl!("ALTER TABLE #{table(c)} ENABLE TRIGGER #{trigger}")
-      assert both(c) == {:ok, :ok}
-    end
+    accepted =
+      for trigger <- ["elzoo_audit_attribution", capture_trigger(c)],
+          state <- ["DISABLE", "ENABLE ALWAYS", "ENABLE REPLICA"] do
+        ddl!("ALTER TABLE #{table(c)} #{state} TRIGGER #{trigger}")
+        result = both(c)
+        ddl!("ALTER TABLE #{table(c)} ENABLE TRIGGER #{trigger}")
+        assert both(c) == {:ok, :ok}
+        {trigger, state, result}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == @off end)
+
+    assert accepted == []
   end
 
   test "ELZ-550 7a trigger_condition_refused (P2, P3)", c do
@@ -1735,18 +1760,19 @@ defmodule Elzoo.AuditLog.PostgresTest do
       "CREATE TRIGGER a_swallow BEFORE INSERT ON #{c.carbonite}.changes FOR EACH ROW EXECUTE FUNCTION #{c.carbonite}.swallow()"
     )
 
-    assert both(c) == @ns
+    note("trigger on changes", both(c))
     ddl!("DROP TRIGGER a_swallow ON #{c.carbonite}.changes")
     ddl!("DROP FUNCTION #{c.carbonite}.swallow()")
     assert both(c) == {:ok, :ok}
 
     ddl!("CREATE RULE swallow AS ON INSERT TO #{c.carbonite}.changes DO INSTEAD NOTHING")
-    assert both(c) == @ns
+    note("rule on changes", both(c))
     ddl!("DROP RULE swallow ON #{c.carbonite}.changes")
     assert both(c) == {:ok, :ok}
 
     replace!(c, "jsonb_redact_keys", one_char(c, "jsonb_redact_keys"))
-    assert both(c) == @ns
+    note("jsonb_redact_keys body", both(c))
+    assert Enum.reject(noted(), fn {_, r} -> r == @ns end) == []
   end
 
   test "ELZ-550 7d store_table_owned_by_verifying_role_refused", c do
@@ -1804,12 +1830,17 @@ defmodule Elzoo.AuditLog.PostgresTest do
        end}
     ]
 
-    for {name, break, repair} <- cases do
-      assert probe_alone(c) == :ok, name
-      break.()
-      assert probe_alone(c) == {:error, :not_secured}, name
-      repair.()
-    end
+    accepted =
+      for {name, break, repair} <- cases do
+        assert probe_alone(c) == :ok, name
+        break.()
+        result = probe_alone(c)
+        repair.()
+        {name, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == {:error, :not_secured} end)
+
+    assert accepted == []
 
     assert both(c) == {:ok, :ok}
   end
@@ -1884,26 +1915,31 @@ defmodule Elzoo.AuditLog.PostgresTest do
     triggers_backup!(c)
     t = "#{c.carbonite}.triggers"
 
-    for {name, sql} <- [
-          {"mode ignore", "UPDATE #{t} SET mode = 'ignore'"},
-          {"primary key", "UPDATE #{t} SET primary_key_columns = '{stream,sequence}'"},
-          {"filtered", "UPDATE #{t} SET filtered_columns = '{payload}'"},
-          {"deleted", "DELETE FROM #{t}"},
-          {"second row",
-           "INSERT INTO #{t} (table_prefix, table_name, mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at) SELECT table_prefix, 'other', mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at FROM #{t}"}
-        ] do
-      ddl!(sql)
-      assert both(c) == @ns, name
+    accepted =
+      for {name, sql} <- [
+            {"mode ignore", "UPDATE #{t} SET mode = 'ignore'"},
+            {"primary key", "UPDATE #{t} SET primary_key_columns = '{stream,sequence}'"},
+            {"filtered", "UPDATE #{t} SET filtered_columns = '{payload}'"},
+            {"deleted", "DELETE FROM #{t}"},
+            {"second row",
+             "INSERT INTO #{t} (table_prefix, table_name, mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at) SELECT table_prefix, 'other', mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at FROM #{t}"}
+          ] do
+        ddl!(sql)
+        result = both(c)
 
-      if name == "mode ignore" do
-        before = change_count(c)
-        assert {{:committed, 1}, _} = bound_append(c)
-        assert change_count(c) == before
+        if name == "mode ignore" do
+          before = change_count(c)
+          assert {{:committed, 1}, _} = bound_append(c)
+          assert change_count(c) == before
+        end
+
+        triggers_restore!(c)
+        assert both(c) == {:ok, :ok}, name
+        {name, result}
       end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
 
-      triggers_restore!(c)
-      assert both(c) == {:ok, :ok}, name
-    end
+    assert accepted == []
   end
 
   test "ELZ-550 7f capture_configuration_refused (P8): body, missing USAGE, row security", c do
@@ -1911,12 +1947,12 @@ defmodule Elzoo.AuditLog.PostgresTest do
     CREATE OR REPLACE FUNCTION #{c.carbonite}.elzoo_capture_on() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$
     """)
 
-    assert both(c) == @ns
+    note("elzoo_capture_on body", both(c))
     secure!(c)
     assert both(c) == {:ok, :ok}
 
     ddl!(~s(REVOKE USAGE ON SCHEMA #{c.carbonite} FROM "#{app()}"))
-    assert both(c) == @ns
+    note("no USAGE", both(c))
     ddl!(~s(GRANT USAGE ON SCHEMA #{c.carbonite} TO "#{app()}"))
     assert both(c) == {:ok, :ok}
 
@@ -1938,7 +1974,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     before = change_count(c)
     assert {{:committed, 1}, _} = bound_append(c)
     assert change_count(c) == before
-    assert both(c) == @ns
+    note("row-security decoy on triggers", both(c))
 
     ddl!("DROP POLICY decoy ON #{t}")
     ddl!("ALTER TABLE #{t} NO FORCE ROW LEVEL SECURITY")
@@ -1950,7 +1986,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # row security with a permissive policy on changes
     ddl!("ALTER TABLE #{c.carbonite}.changes ENABLE ROW LEVEL SECURITY")
     ddl!("CREATE POLICY open ON #{c.carbonite}.changes USING (true)")
-    assert both(c) == @ns
+    note("row security on changes", both(c))
+    assert Enum.reject(noted(), fn {_, r} -> r == @ns end) == []
   end
 
   test "ELZ-550 7g extra_trigger_refused (N1)", c do
@@ -1993,12 +2030,17 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   test "ELZ-550 7h trigger_privilege_refused (N2)", c do
-    for privilege <- ~w(TRIGGER TRUNCATE) do
-      ddl!(~s(GRANT #{privilege} ON #{table(c)} TO "#{app()}"))
-      assert both(c) == @ns, privilege
-      ddl!(~s(REVOKE #{privilege} ON #{table(c)} FROM "#{app()}"))
-      assert both(c) == {:ok, :ok}
-    end
+    accepted =
+      for privilege <- ~w(TRIGGER TRUNCATE) do
+        ddl!(~s(GRANT #{privilege} ON #{table(c)} TO "#{app()}"))
+        result = both(c)
+        ddl!(~s(REVOKE #{privilege} ON #{table(c)} FROM "#{app()}"))
+        assert both(c) == {:ok, :ok}
+        {privilege, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
   end
 
   test "ELZ-550 7i trigger_shape_refused", c do
@@ -2038,29 +2080,41 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   test "ELZ-550 7j function_settings_refused", c do
-    for f <- ~w(elzoo_attribute elzoo_capture_on) do
-      ddl!("ALTER FUNCTION #{signature(c, f)} SET work_mem = '1MB'")
-      assert both(c) == @ns, f
-      ddl!("ALTER FUNCTION #{signature(c, f)} RESET work_mem")
-      assert both(c) == {:ok, :ok}
-    end
+    accepted =
+      for f <- ~w(elzoo_attribute elzoo_capture_on) do
+        ddl!("ALTER FUNCTION #{signature(c, f)} SET work_mem = '1MB'")
+        result = both(c)
+        ddl!("ALTER FUNCTION #{signature(c, f)} RESET work_mem")
+        assert both(c) == {:ok, :ok}
+        {f, "SET work_mem", result}
+      end
 
     ddl!("ALTER FUNCTION #{signature(c, "elzoo_capture_on")} SECURITY INVOKER")
-    assert both(c) == @ns
+
+    accepted =
+      [{"elzoo_capture_on", "SECURITY INVOKER", both(c)} | accepted]
+      |> Enum.reject(fn {_, _, r} -> r == @ns end)
+
+    assert accepted == []
   end
 
   test "ELZ-550 7k audit_schema_privilege_refused", c do
-    for {grant, revoke} <- [
-          {"GRANT CREATE ON SCHEMA #{c.carbonite}", "REVOKE CREATE ON SCHEMA #{c.carbonite}"},
-          {"GRANT SELECT ON #{c.carbonite}.changes", "REVOKE SELECT ON #{c.carbonite}.changes"},
-          {"GRANT EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}",
-           "REVOKE EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}"}
-        ] do
-      ddl!(~s(#{grant} TO "#{app()}"))
-      assert both(c) == @ns, grant
-      ddl!(~s(#{revoke} FROM "#{app()}"))
-      assert both(c) == {:ok, :ok}
-    end
+    accepted =
+      for {grant, revoke} <- [
+            {"GRANT CREATE ON SCHEMA #{c.carbonite}", "REVOKE CREATE ON SCHEMA #{c.carbonite}"},
+            {"GRANT SELECT ON #{c.carbonite}.changes", "REVOKE SELECT ON #{c.carbonite}.changes"},
+            {"GRANT EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}",
+             "REVOKE EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}"}
+          ] do
+        ddl!(~s(#{grant} TO "#{app()}"))
+        result = both(c)
+        ddl!(~s(#{revoke} FROM "#{app()}"))
+        assert both(c) == {:ok, :ok}
+        {grant, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
   end
 
   test "ELZ-550 7l set_transaction_id_body_refused", c do
