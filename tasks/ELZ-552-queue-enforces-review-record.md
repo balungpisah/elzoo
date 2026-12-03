@@ -46,12 +46,14 @@ If one differs in substance, stop and ask.
   the queue's login before the queue run that merges ELZ-495. That is the settings step named below.
 - **ELZ-544 builds the review judgement** (its rule A, in the text of ELZ-544 as amended; confirm that the amendment is on `main` before you start), and the queue applies it only
   to a pull request that amends its task text:
-  - a record is a comment by an owner, member or collaborator whose first line begins `Reviewer:`, and it must parse
-    completely;
+  - a record is a comment by an owner, member or collaborator with a line beginning `Reviewer:`, `Reviewed:` or
+    `Verdict:` anywhere, and it must parse completely (the five lines of `AGENTS.md` section 6 once each, full SHAs,
+    one of the two verdicts); a comment with such a line that does not parse refuses the merge;
   - a reviewer identity is the author login together with the `Reviewer:` line;
   - each identity's records form a chain in posting order;
-  - the merge needs one identity whose newest record says `no blocker open` at the head, and no identity whose newest
-    record says `blockers open`.
+  - the merge needs one identity whose newest record says `no blocker open` at the head, with the mark
+    `(code and amended task text)` on each record of its chain whose range changes the task file, and no identity
+    whose newest record says `blockers open`.
 
   For an amending pull request, only the queue's own update merge of `main` counts as the reviewed head. A pull request
   without an amendment is not held to records.
