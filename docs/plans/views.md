@@ -7156,4 +7156,4 @@ Publication copy: [tasks/ELZ-537-recipe-store-sweep-marked-identities.md](../../
 
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
-**Secondary contribution:** state/recipe-store — Sweep_deleted/3 finishes the erase of every identity that carries a delete mark.
+**Secondary contribution:** state/recipe-store — `sweep_deleted/3` finishes the erase of every identity that carries a delete mark.

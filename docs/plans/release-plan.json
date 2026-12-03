@@ -15822,7 +15822,7 @@
       ],
       "issue": 1271,
       "url": "https://github.com/balungpisah/elzoo/issues/1271",
-      "issue_body_sha256": "aa6577637a29a46c8c6ba6318c2179951b86e03412b02ea46aa7533fb27a4974"
+      "issue_body_sha256": "2dabec0448d8f97b669dabfb33e134fd836c554ea20613f3d6c3d2fc6369f8f2"
     },
     {
       "id": "ELZ-535",
@@ -15901,7 +15901,7 @@
       "contributions": [
         {
           "id": "state/recipe-store",
-          "role": "Sweep_deleted/3 finishes the erase of every identity that carries a delete mark."
+          "role": "`sweep_deleted/3` finishes the erase of every identity that carries a delete mark."
         }
       ],
       "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
@@ -15910,7 +15910,7 @@
       ],
       "issue": 1283,
       "url": "https://github.com/balungpisah/elzoo/issues/1283",
-      "issue_body_sha256": "08e40fb78f44c96de332b403fe2b3669dca19d26d7c844998eb234ec0ab31059"
+      "issue_body_sha256": "53fffa5b2749cead259bd3288c043e5826e1952c39305369848607e707fa1715"
     }
   ],
   "entries": [

@@ -56,8 +56,8 @@ one differs, stop and ask.
 
    It returns `{:ok, %{results: results, next: next}}`:
    - `results` maps each identity of this call to `:deleted` or
-     `{:delete_incomplete, reason}`, with the reasons and order of
-     `delete/3`;
+     `{:delete_incomplete, reason}`, with the reasons and order of `delete/3`,
+     and after them the reasons of item 6;
    - `next` is the last identity of this call when more marked identities
      follow it, else `nil`.
 
@@ -148,7 +148,8 @@ before that time, so the results hold whether or not ELZ-534
 2. **Stopped put, staging.** The same, with `Artifact.stage/4` in place of
    `Artifact.put/5` (an injected artifact clock and `staging_ttl_ms`).
    Before `staging_ttl_ms` has passed, the result is `{:delete_incomplete,
-   {:uploads_unsettled, versions}}` with `v` in `versions`. From that time on it is
+   {:uploads_unsettled, versions}}` with the staged leftover version (2) in
+   `versions`. From that time on it is
    `:deleted` and no recorded key is left.
 3. **Incomplete, then finished.** A handle whose object calls are refused
    gives `{:delete_incomplete, {:objects_pending, [1, 2]}}` for the
