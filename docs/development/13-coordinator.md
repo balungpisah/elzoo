@@ -91,10 +91,20 @@
        request that edits the classifier must not decide its own class). This
        must print `true`:
 
-           git fetch origin main "<branch>"
-           git worktree add --detach /tmp/elzoo-classify "$main"
-           (cd /tmp/elzoo-classify && python3 -I -B scripts/ci-change-class.py text-only "$main" <green head SHA>)
-           git worktree remove /tmp/elzoo-classify
+           (
+             repo=$(pwd) && dir=$(mktemp -d) &&
+             trap 'git -C "$repo" worktree remove --force "$dir/main" 2>/dev/null; rm -rf "$dir"; git -C "$repo" worktree prune' EXIT &&
+             git fetch origin main "<branch>" &&
+             git worktree add --quiet --detach "$dir/main" "$main" &&
+             cd "$dir/main" &&
+             python3 -I -B scripts/ci-change-class.py text-only "$main" "<green head SHA>"
+           )
+
+       Each run uses a fresh directory, stops at the first failed step (each
+       step is chained with `&&`, which holds in any shell; `set -e` does not)
+       and
+       removes its checkout on success and on failure; anything but one line
+       `true` (an error, `false` or no output) means: not a text-only change.
 
        It merges when the second command prints `0`, that check prints
        `true`, its own check on the exact head is green, its independent
