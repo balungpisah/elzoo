@@ -17075,12 +17075,12 @@
     {
       "id": "integration/sql",
       "job": "ELZ-009",
-      "note": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helper only; no shipped Repo/config/Application.",
+      "note": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, record lookup keys with a unique per-stream index, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helpers only; no shipped Repo/config/Application.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/sql/piece.json",
-      "manifest_sha256": "4ce35e62fe56ff9496e39a12412e738abf10fe8266caa3645bc27b9ce0932b50"
+      "manifest_sha256": "a4f6c880ee49cea5adac114da78f33963712061050415ce83fbe201debbee300"
     },
     {
       "id": "integration/text-chunking",
