@@ -512,7 +512,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-461](https://github.com/balungpisah/elzoo/issues/1140) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-542](https://github.com/balungpisah/elzoo/issues/1308) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-547](https://github.com/balungpisah/elzoo/issues/1326) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -594,6 +595,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
 | [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7253,3 +7255,25 @@ Publication copy: [tasks/ELZ-545-skill-differential-test-limit.md](../../tasks/E
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** workflow/skill — The differential test declares a finite time limit in both modes.
+
+### ELZ-546
+
+ELZ-546 — roadmap check: every self-test control trips its own rule, and the plan job runs the self-test
+
+Publication copy: [tasks/ELZ-546-check-roadmap-self-test.md](../../tasks/ELZ-546-check-roadmap-self-test.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-547
+
+ELZ-547 — state/conversation: the 100,000-message PostgreSQL test declares a measured time limit
+
+Publication copy: [tasks/ELZ-547-conversation-100k-test-limit.md](../../tasks/ELZ-547-conversation-100k-test-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+**Secondary contribution:** state/conversation — The 100,000-message PostgreSQL test declares a measured time limit.

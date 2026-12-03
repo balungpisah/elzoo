@@ -45,12 +45,7 @@ keeps it in step.
    merge, order and limit to `max_records + 1`, and only then join
    `elzoo_memory_records` by primary key for the returned columns. No
    supersession anti-join remains. Output, order, `more` and the byte
-   bound are unchanged. In the same transaction, before that statement,
-   `recall/3` checks that the trigger of item 1 exists on
-   `elzoo_memory_records` and is enabled for ordinary writes (`tgenabled`
-   `O` or `A`), and answers `{:error, :unavailable}` otherwise, so recall
-   does not answer while the trigger is missing or disabled; writes made
-   while it did not fire are the host Need of item 5.
+   bound are unchanged.
 3. **`purge_expired(memory, tenant, %{now_ms, actor_ref, max_batch})`.**
    Forgets one bounded batch of the tenant's records with
    `expires_at_ms <= now_ms` (exactly those that `recall/3` at `now_ms` leaves
@@ -74,32 +69,21 @@ keeps it in step.
    creates its index, the trigger and the expiry index, and drops
    `elzoo_memory_records_recall`. Same prefix rule and fixed message as
    `install/1`. Writers of an older copy stay correct after the upgrade,
-   because the trigger maintains the table. On an install that already has
-   the current table, `upgrade_current/1` is the repair: in one transaction
-   (`NO FORCE` on all three tables) it re-creates the function and the
-   trigger, enabled, deletes the table's rows and refills them from the
-   records and tombstones, then restores `FORCE`; it reads the catalog when
-   called to tell the two cases apart.
+   because the trigger maintains the table.
 5. **Documents.** README (`## Migration` with the new table, trigger and
    indexes; `### Grants` adds `GRANT SELECT, INSERT, DELETE ON
    prefix.elzoo_memory_current`; startup `verify/3` for all three tables;
    `## Interface` and `## Rules` with `purge_expired/3`; `## Limits`: recall
    reads at most `max_records + 1` current rows per scope and kind plus the
    expired rows not yet purged that lie newer than them, so the host purges
-   expired records with `purge_expired/3`; no background sweep; and a Need of
-   the host: no write reaches `elzoo_memory_records` while the trigger does
-   not fire for the writing session (`session_replication_role = replica`, a
-   logical replication apply, a restore that skips triggers), or
-   `upgrade_current/1` is run after such writes; recall refuses a missing or
-   disabled trigger but cannot see those writes), `piece.json`
+   expired records with `purge_expired/3`; no background sweep), `piece.json`
    (`contract`, `limits`, `grounding`), and a `## Changes` entry. It is a
    **breaking change** (a new table, trigger and grant are required): the
    entry names this task and gives the step — run
    `Migration.upgrade_current/1` once as the table owner and add the grant,
    before serving this revision; a revision taken without it gets
-   `{:error, :unavailable}` from `recall/3` (`purge_expired/3` reads only
-   records and tombstones and works before the step). Output of every
-   existing call is unchanged.
+   `{:error, :unavailable}` from `recall/3`. Output of every existing call is
+   unchanged.
 
 Files changed in `state/memory-record`: `lib/elzoo/memory_record.ex`,
 `lib/elzoo/memory_record/migration.ex`, `test/elzoo/memory_record_test.exs`,
@@ -169,18 +153,6 @@ dependencies: none.
   T1; a direct insert of a T2 row into `elzoo_memory_current` fails 42501;
   writes, forgets, erasures and purges succeed with only the README grants;
   an `UPDATE` of a record still fails 42501.
-- Trigger check and repair: with the trigger disabled, and with it enabled
-  only for replica sessions, `recall/3` gives `{:error, :unavailable}`; a
-  successor written while the trigger is disabled leaves the table stale
-  (re-enabling alone answers the superseded record, as the Need says), and
-  `upgrade_current/1` run again makes the invariant hold and recall return
-  the successor; with the trigger dropped, recall refuses and the repair
-  re-creates it enabled and later writes keep the table; the application
-  role's `SET session_replication_role = replica` fails 42501. On the base
-  revision's schema, before the step, `recall/3` gives
-  `{:error, :unavailable}` and `purge_expired/3` purges. Negative control,
-  recorded and reverted: recall without the trigger check answers in the
-  disabled case.
 - Negative controls, recorded and reverted: the trigger not deleting the
   predecessor's row (case 3 and the invariant fail); the trigger not deleting
   on a record delete (the invariant fails after a forget); recall without the

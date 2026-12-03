@@ -13759,7 +13759,8 @@
         "ELZ-461",
         "ELZ-462",
         "ELZ-458",
-        "ELZ-542"
+        "ELZ-542",
+        "ELZ-547"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13773,7 +13774,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "0c0ea2888ee4caa004893f815771dd87f7b11c15dae48b7f6fe28e6b733062ed"
+      "issue_body_sha256": "2aaa18b72fdfe458fb6e4b95a8fbef8deedfd763df0d04401313a09620828dcc"
     },
     {
       "id": "ELZ-464",
@@ -13998,7 +13999,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "3cb2f5432ae112267c564c5dc526707a7b8e1ba7ce6639ff81ca0fcff7d166c3"
+      "issue_body_sha256": "ae4f3b6483db1bd60402897b8c797e492e91e535d3ea6e214dd1f8f589b831d0"
     },
     {
       "id": "ELZ-472",
@@ -14429,7 +14430,7 @@
       ],
       "issue": 1165,
       "url": "https://github.com/balungpisah/elzoo/issues/1165",
-      "issue_body_sha256": "2d6bc4f218fa0ad3d9d410b1ff0c0d0f756e04318cc13dc658997584ed116392"
+      "issue_body_sha256": "533c395173c29884e3c38550f0c2744d4559d36954df630bdd5397e2567a551a"
     },
     {
       "id": "ELZ-487",
@@ -16125,6 +16126,56 @@
       "issue": 1317,
       "url": "https://github.com/balungpisah/elzoo/issues/1317",
       "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
+    },
+    {
+      "id": "ELZ-546",
+      "title": "ELZ-546 \u2014 roadmap check: every self-test control trips its own rule, and the plan job runs the self-test",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-543"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-546-check-roadmap-self-test.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1325,
+      "url": "https://github.com/balungpisah/elzoo/issues/1325",
+      "issue_body_sha256": "be58513b41137fbd0b04807f9a09a5d727582abb3758cb8ead23c8e153cd4efa"
+    },
+    {
+      "id": "ELZ-547",
+      "title": "ELZ-547 \u2014 state/conversation: the 100,000-message PostgreSQL test declares a measured time limit",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-547-conversation-100k-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/conversation",
+          "role": "The 100,000-message PostgreSQL test declares a measured time limit."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1326,
+      "url": "https://github.com/balungpisah/elzoo/issues/1326",
+      "issue_body_sha256": "575ec9bdfd4054048d59ce208c9f745399981ef48d9b92a9a9d5a8709992b835"
     }
   ],
   "entries": [
