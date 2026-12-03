@@ -1691,6 +1691,100 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
+  # ELZ-524: the harness names what failed; the quote_all_identifiers Need of the host's Repo.
+  @unreachable "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+
+  defp quote_repo(repo, types, value) do
+    start_supervised!(
+      {repo,
+       url: @url, pool_size: 1, types: types, parameters: [quote_all_identifiers: value], log: false}
+    )
+  end
+
+  @tag capture_log: true
+  test "harness_names_the_type_bootstrap_failure" do
+    quote_repo(Elzoo.DurableLog.QuoteOnRepo, Elzoo.DurableLog.QuoteOnTypes, "on")
+
+    error =
+      assert_raise RuntimeError, fn ->
+        PostgresHarness.reachable!(Elzoo.DurableLog.QuoteOnRepo)
+      end
+
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "can not be handled"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+  end
+
+  @tag capture_log: true
+  test "harness_keeps_unreachable_for_connection_errors" do
+    password = "pw-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
+    url =
+      @url
+      |> URI.parse()
+      |> Map.merge(%{port: 1, userinfo: "elzoo_test:" <> password})
+      |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> PostgresHarness.reachable!(UnreachableRepo) end
+    assert error.message == @unreachable
+    refute error.message =~ password
+  end
+
+  test "need_option_works" do
+    quote_repo(Elzoo.DurableLog.QuoteOffRepo, Elzoo.DurableLog.QuoteOffTypes, "off")
+    repo = Elzoo.DurableLog.QuoteOffRepo
+    assert :ok = PostgresHarness.reachable!(repo)
+    assert %{rows: [[1]]} = SQL.query!(repo, "SELECT 1", [], log: false)
+    assert %{rows: [["off"]]} = SQL.query!(repo, "SHOW quote_all_identifiers", [], log: false)
+  end
+
+  test "failure_message_rules" do
+    connection = %DBConnection.ConnectionError{message: "tcp connect (localhost:1): refused"}
+    assert PostgresHarness.failure_message({:error, connection}) == @unreachable
+    assert PostgresHarness.failure_message(connection) == @unreachable
+
+    types = %Postgrex.QueryError{
+      message: "type int4 can not be handled by the types module Postgrex.DefaultTypes"
+    }
+
+    message = PostgresHarness.failure_message({:error, types})
+    assert message =~ "refused the first query: Postgrex.QueryError: type int4 can not be handled"
+    assert message =~ "Postgrex.DefaultTypes"
+    assert message =~ "quote_all_identifiers may be on for this role or database"
+    assert PostgresHarness.failure_message(types) == message
+
+    other = %Postgrex.QueryError{message: "some other query error"}
+
+    assert PostgresHarness.failure_message(other) ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: some other query error"
+
+    raised = %ArgumentError{message: "bad argument"}
+
+    assert PostgresHarness.failure_message(raised) ==
+             "PostgreSQL test database refused the first query: ArgumentError: bad argument"
+
+    for result <- [connection, types, other, raised, {:error, connection}, {:error, types}] do
+      message = PostgresHarness.failure_message(result)
+      refute message =~ @url
+      refute message =~ "postgres://"
+      refute message =~ "ecto://"
+    end
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
