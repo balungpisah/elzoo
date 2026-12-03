@@ -114,8 +114,12 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          come, the send task does not return while the call may still run:
          it kills the guard and the call process (whose pid the guard sent it
          when it spawned the call) with `:kill` and waits for both at most
-         `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). It then returns the
-         result it already holds, or `timeout` after a stop. A real guard's
+         `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). The call process runs
+         `call/2` only after the guard has reported its pid (the guard sends
+         the report, then `{ref, :run}` to the call process), so the pid is
+         known whenever the provider may be running. The send task then
+         returns the result it already holds, or after a stop a result already
+         in its mailbox, else `timeout`. A real guard's
          result is real; the send task does not wait for the guard's end to
          accept it (the task text's "waits for the guard's `:DOWN`" is that
          bounded wait). Counted from the supervisor's reply to `start_child`
@@ -413,7 +417,8 @@ no stub server and no process.
   `@kill_wait_ms`, never causes a second call, and can forge a result, which
   is returned. Past the stop wait the send task kills the guard and the call
   before it returns; only a call on a node that cannot be reached (where the
-  kill does not arrive) can outlive the send.
+  kill does not arrive), or one stuck in a long NIF or dirty call (which a
+  kill does not interrupt at once), can outlive the send.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 

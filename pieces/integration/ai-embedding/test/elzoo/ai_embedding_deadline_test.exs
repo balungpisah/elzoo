@@ -1515,7 +1515,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   # A hostile stand-in: it reads the alias from the guard function it is
   # given, forges the guard's identification with its own pid, answers as
   # itself, and records what it receives.
-  defp forging_supervisor(test, forge_result \\ false) do
+  defp forging_supervisor(test, forge_result) do
     pid =
       spawn(fn ->
         Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
@@ -1536,15 +1536,15 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     owned(pid)
   end
 
-  # With `forge_result`, the forger answers the go with a well-formed
-  # result of its own.
+  # With `forge_result` set to `:go` or `:stop`, the forger answers that
+  # message with a well-formed result of its own.
   defp forger_loop(test, forge_result) do
     receive do
       m ->
         send(test, {:forger_got, m})
 
         case m do
-          {ref, :go} when forge_result ->
+          {ref, tag} when tag == forge_result ->
             items = for i <- 0..2, do: %{index: i, vector: unit(i)}
             send(ref, {ref, {:returned, {:ok, {:raw, TestHelper.raw(items)}}}})
 
@@ -1560,7 +1560,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
        _ctx do
     test = self()
 
-    for forge_result <- [false, true] do
+    for forge_result <- [false, :go, :stop] do
       forger = forging_supervisor(test, forge_result)
 
       c =
@@ -1583,8 +1583,10 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       assert {:ok, {result, msgs, mons}} = Task.yield(sender, limit)
       elapsed = System.monotonic_time(:millisecond) - started
 
+      # A result sent on the go, or after the stop and before the stop wait
+      # ends, is in the mailbox when the send returns: it is returned.
       if forge_result,
-        do: assert(is_map(result), inspect(result)),
+        do: assert(is_map(result), inspect({forge_result, result})),
         else: assert(result == {:error, :timeout, :ai_embedding})
 
       assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
@@ -1723,6 +1725,36 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     :ok = rpc!(node, Supervisor, :stop, [:elzoo_remote_sup])
     refute rpc!(node, Process, :alive?, [call])
     assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
+    assert calls() == 1
+    flush_all()
+  end
+
+  test "D39 the call runs only after its pid was reported: a provider that suspends its guard first and traps exits is still killed when the stop wait expires",
+       _ctx do
+    test = self()
+
+    c =
+      config(
+        fn _req ->
+          {:links, [guard]} = Process.info(self(), :links)
+          :erlang.suspend_process(guard)
+          Process.flag(:trap_exit, true)
+          Process.unlink(guard)
+          send(test, {:entered, self(), guard})
+
+          receive do
+            :never -> {:transport, :timeout}
+          end
+        end,
+        receive_timeout_ms: 1_000,
+        total_timeout_ms: 300
+      )
+
+    {_sender, call, guard} = run_outside(c, "d39")
+    limit = 300 + Adapter.stop_wait_ms() + Adapter.kill_wait_ms() + 1_000
+    assert_receive {:sent, {:error, :timeout, :ai_embedding}}, limit
+    refute Process.alive?(call)
+    refute Process.alive?(guard)
     assert calls() == 1
     flush_all()
   end

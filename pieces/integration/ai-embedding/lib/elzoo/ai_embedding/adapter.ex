@@ -160,10 +160,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
       remaining(deadline) ->
         send(guard, {ref, :stop})
 
-        case await_down(guard, monitor, ref) do
-          :ok -> after_stop(ref)
-          :expired -> :overrun
-        end
+        # Also past the stop wait, a result already in the mailbox is taken.
+        _ = await_down(guard, monitor, ref)
+        after_stop(ref)
     end
   end
 
@@ -435,6 +434,12 @@ defmodule Elzoo.AiEmbedding.Adapter do
         fn ->
           Process.put(:"$callers", callers)
 
+          # The gate: the provider runs only after the guard has reported
+          # this process's pid to the send task.
+          receive do
+            {^ref, :run} -> :ok
+          end
+
           result =
             try do
               {:returned, fun.()}
@@ -448,8 +453,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
       )
 
     # The send task kills this pid too if the guard has not ended within the
-    # stop wait.
+    # stop wait; the call runs only after this report.
     send(ref, {ref, :call, call})
+    send(call, {ref, :run})
 
     receive do
       {^ref, :result, result} ->
