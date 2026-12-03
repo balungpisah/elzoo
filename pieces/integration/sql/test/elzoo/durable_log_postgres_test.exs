@@ -204,14 +204,13 @@ defmodule Elzoo.DurableLog.PostgresTest do
       SQL.query!(TestRepo, sql, params, log: false).rows |> List.flatten() |> Enum.join("\n")
     end
 
-    # The custom plan for one key, and the plan a prepared statement settles on
-    # after more than five executions on one connection (PostgreSQL's default
-    # plan cache mode may switch it to a generic plan); no planner setting is
-    # changed.
+    # The custom plan for one key (parameters bound, no planner setting
+    # changed), then the generic plan, forced for one transaction.
     assert plan.("EXPLAIN " <> statement, ["big", "k-7"]) =~ "elzoo_log_records_lookup_key"
 
-    # The generic plan, which a prepared statement may settle on: the plan
-    # cache mode only selects which plan EXPLAIN shows, not the access path.
+    # The generic plan, which a prepared statement may settle on, forced with
+    # SET LOCAL plan_cache_mode = force_generic_plan: its parameter stays the
+    # placeholder $1, and it still uses the unique key index.
     {:ok, generic} =
       TestRepo.transaction(fn ->
         SQL.query!(TestRepo, "SET LOCAL plan_cache_mode = force_generic_plan", [], log: false)
@@ -303,6 +302,21 @@ defmodule Elzoo.DurableLog.PostgresTest do
              Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "b")], [])
 
     assert {:committed, 3} = Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "c")], [])
+
+    # The ceiling is the expected revision, not the revision after the CAS: a
+    # row written past the Store at the sequence this append takes (inside
+    # the new revision, above the old one) does not hold its key either.
+    mid = fn seq, nonce, key -> Map.put(row(seq, nonce, "mid"), :lookup_key, key) end
+
+    assert {:committed, 2} =
+             Postgres.append(s, "mid", 0, [mid.(1, n, "a"), mid.(2, n, "b")], [])
+
+    raw_keyed(prefix, "mid", 3, "inside")
+
+    assert {:conflict, %{expected: 2, observed: :unknown}} =
+             Postgres.append(s, "mid", 2, [mid.(3, <<7::128>>, "inside")], [])
+
+    assert {:ok, %{revision: 2}} = Postgres.head(s, "mid")
   end
 
   test "#1125 concurrent appends of one key at one expected revision: one commits, the rest are CAS conflicts",
