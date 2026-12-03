@@ -186,7 +186,9 @@ dependency.
   accepts `nil`, `:owner`, a pid and the name forms and refuses every other
   value; the Config keeps it; a stop of the `Task.Supervisor` that runs the send
   (`Supervisor.stop/1`, or its parent killed) ends only after the provider call
-  has ended, for any value of the option. Finite scenarios, not proofs.
+  has ended, for every accepted form naming that supervisor (its pid, an atom
+  name, `{:global, n}`, `{:via, Registry, n}`, `{name, node()}`), `:owner` and
+  `nil`. Finite scenarios, not proofs.
 - Tests (`test/elzoo/ai_embedding_test.exs`, scripted test provider, volatile
   Memory store): call path, the conformance kit, local refusals, the payload
   bound at exactly 65,536 and 65,537 bytes, response defects, the tolerance edge,
