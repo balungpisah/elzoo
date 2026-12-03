@@ -88,34 +88,50 @@ defmodule Elzoo.DurableLog.WriterTest do
 
     def lookup({_, opts}, stream, key), do: Memory.lookup({Memory, opts}, stream, key)
 
-    def read({_, opts} = store, stream, from, limit) do
-      case Agent.get_and_update(opts.agent, &{&1, 0}) do
-        0 ->
-          :ok
+    # The agent holds what the next reads do: n commits n records before the
+    # next read; {:each, k} commits one record before each of the next k reads;
+    # {:pruned, n} commits n records and answers the next read as pruned
+    # (another writer committed and retained past the reader's head).
+    def read({_, opts}, stream, from, limit) do
+      case Agent.get_and_update(opts.agent, &step/1) do
+        :none ->
+          Memory.read({Memory, opts}, stream, from, limit)
 
-        n ->
-          {:ok, head} = Memory.head({Memory, opts}, stream)
-          nonce = :crypto.strong_rand_bytes(16)
+        {:commit, n} ->
+          commit(opts, stream, n)
+          Memory.read({Memory, opts}, stream, from, limit)
 
-          rows =
-            for seq <- (head.revision + 1)..(head.revision + n) do
-              r = %Record{
-                stream: stream,
-                sequence: seq,
-                kind: "added",
-                schema_version: 1,
-                payload: "other",
-                nonce: nonce
-              }
-
-              %{r | digest: Log.digest(r)}
-            end
-
-          {:committed, _} = Memory.append({Memory, opts}, stream, head.revision, rows, [])
+        {:pruned, n} ->
+          {:error, {:pruned, commit(opts, stream, n)}}
       end
+    end
 
-      _ = store
-      Memory.read({Memory, opts}, stream, from, limit)
+    defp step(0), do: {:none, 0}
+    defp step(n) when is_integer(n), do: {{:commit, n}, 0}
+    defp step({:each, 0}), do: {:none, 0}
+    defp step({:each, k}), do: {{:commit, 1}, {:each, k - 1}}
+    defp step({:pruned, n}), do: {{:pruned, n}, 0}
+
+    defp commit(opts, stream, n) do
+      {:ok, head} = Memory.head({Memory, opts}, stream)
+      nonce = :crypto.strong_rand_bytes(16)
+
+      rows =
+        for seq <- (head.revision + 1)..(head.revision + n) do
+          r = %Record{
+            stream: stream,
+            sequence: seq,
+            kind: "added",
+            schema_version: 1,
+            payload: "other",
+            nonce: nonce
+          }
+
+          %{r | digest: Log.digest(r)}
+        end
+
+      {:committed, revision} = Memory.append({Memory, opts}, stream, head.revision, rows, [])
+      revision
     end
   end
 
@@ -659,6 +675,42 @@ defmodule Elzoo.DurableLog.WriterTest do
       assert %{cursor: {after_conflict, false, []}} = :sys.get_state(writer).replay
       assert after_conflict == next + 1 + unquote(n)
       assert {:committed, _} = Writer.append(writer, [{"added", 1, "event"}])
+    end
+  end
+
+  describe "#1125 start: :head re-read cap (16 re-reads after the first read above the head)" do
+    setup %{store: {_, opts} = s} do
+      assert {:committed, 2} = Memory.append(s, "writer", 0, [row(1), row(2)], [])
+      {:ok, agent} = Agent.start_link(fn -> 0 end)
+      %{interleaving: {Interleaving, Map.put(opts, :agent, agent)}, agent: agent}
+    end
+
+    test "the last allowed re-read succeeds", ctx do
+      Agent.update(ctx.agent, fn _ -> {:each, 16} end)
+      {:ok, writer} = start_writer(ctx.interleaving, start: :head)
+      assert %{cursor: {18, false, []}} = :sys.get_state(writer).replay
+      assert {:committed, 19} = Writer.append(writer, [{"added", 1, "event"}])
+    end
+
+    test "one more moving head stops the start with {:storage, :unavailable}", ctx do
+      Agent.update(ctx.agent, fn _ -> {:each, 17} end)
+      assert {:error, {:storage, :unavailable}} = start_writer(ctx.interleaving, start: :head)
+    end
+
+    test "one more moving head after a conflict stops the Writer", %{store: s} = ctx do
+      {:ok, writer} = start_writer(ctx.interleaving, start: :head)
+      ref = Process.monitor(writer)
+      assert {:committed, 3} = Memory.append(s, "writer", 2, [row(3)], [])
+      Agent.update(ctx.agent, fn _ -> {:each, 17} end)
+      assert {:conflict, 3} = Writer.append(writer, [{"added", 1, "event"}])
+      assert_receive {:DOWN, ^ref, :process, ^writer, {:shutdown, {:storage, :unavailable}}}
+    end
+
+    test "a read pruned past the head re-reads the head within the same budget", ctx do
+      Agent.update(ctx.agent, fn _ -> {:pruned, 3} end)
+      {:ok, writer} = start_writer(ctx.interleaving, start: :head)
+      assert %{cursor: {5, false, []}} = :sys.get_state(writer).replay
+      assert {:committed, 6} = Writer.append(writer, [{"added", 1, "event"}])
     end
   end
 end

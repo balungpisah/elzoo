@@ -70,8 +70,9 @@ defmodule Elzoo.DurableLog.Writer do
 
     case Log.preflight(request, state.fold, state.limits) do
       :ok ->
-        # A Store keeps lookup keys exactly when it implements lookup/3; any
-        # other Store would commit the record and drop its key.
+        # A Store without lookup/3 cannot keep keys: it would commit the
+        # record and drop its key. A Store that exports lookup/3 but cannot
+        # store keys refuses the append itself.
         if keyed?(records) and not keeps_keys?(state.store),
           do: {:reply, {:rejected, :lookup_unsupported}, state},
           else: append_validated(state, expected, records, items)
@@ -304,18 +305,16 @@ defmodule Elzoo.DurableLog.Writer do
   # head is read, to find a staged torn tail for repair.
   # The head read and the read above it are two Store calls: when other
   # writers commit between them, the read returns a later head and rows at or
-  # below it. Start from the later head and read above it again, until the
-  # two agree, so no committed record is replayed at or below the cursor
-  # (where it would look like damage without a witness).
-  defp from_head(state, head, tries \\ 16)
+  # below it; when they also retain past the head, the read is pruned. Start
+  # from the later head and read above it again, until the two agree, so no
+  # committed record is replayed at or below the cursor (where it would look
+  # like damage without a witness). After the first read above the head it
+  # re-reads at most @head_rereads times, then stops with :unavailable.
+  @head_rereads 16
 
-  defp from_head(_state, _head, 0), do: {:error, :unavailable}
-
-  defp from_head(state, head, tries) do
-    with {:ok, rows, read_head} <- Log.read(state.store, state.stream, head.revision + 1, 2) do
-      if read_head.revision != head.revision do
-        from_head(state, read_head, tries - 1)
-      else
+  defp from_head(state, head, rereads \\ @head_rereads) do
+    case Log.read(state.store, state.stream, head.revision + 1, 2) do
+      {:ok, rows, read_head} when read_head.revision == head.revision ->
         fold = state.fold |> Map.put(:limits, state.limits)
 
         fold =
@@ -326,9 +325,21 @@ defmodule Elzoo.DurableLog.Writer do
           })
 
         Log.replay(rows, read_head, fold)
-      end
+
+      {:ok, _rows, read_head} ->
+        reread(state, {:ok, read_head}, rereads)
+
+      {:error, {:pruned, low}} when low > head.revision ->
+        reread(state, Store.read(state.store, :head, [state.stream]), rereads)
+
+      other ->
+        other
     end
   end
+
+  defp reread(_state, _head, 0), do: {:error, :unavailable}
+  defp reread(state, {:ok, head}, rereads), do: from_head(state, head, rereads - 1)
+  defp reread(_state, other, _rereads), do: other
 
   defp read_replay(state, from, acc) do
     with {:ok, rows, head} <- Log.read(state.store, state.stream, from, 1_000) do
