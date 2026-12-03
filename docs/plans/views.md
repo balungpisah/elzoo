@@ -503,7 +503,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-452](https://github.com/balungpisah/elzoo/issues/1130) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-453](https://github.com/balungpisah/elzoo/issues/1131) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-454](https://github.com/balungpisah/elzoo/issues/1132) | V2 / later | ELZ-453 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-455](https://github.com/balungpisah/elzoo/issues/1134) | V2 / later | ELZ-453, ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-551](https://github.com/balungpisah/elzoo/issues/1335) | V2 / later | ELZ-454 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-455](https://github.com/balungpisah/elzoo/issues/1134) | V2 / later | ELZ-453, ELZ-454, ELZ-551 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-456](https://github.com/balungpisah/elzoo/issues/1135) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-457](https://github.com/balungpisah/elzoo/issues/1136) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-458](https://github.com/balungpisah/elzoo/issues/1137) | V2 / later | ELZ-452 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -580,7 +581,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-522](https://github.com/balungpisah/elzoo/issues/1246) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-523](https://github.com/balungpisah/elzoo/issues/1247) | V2 / later | ELZ-459 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-524](https://github.com/balungpisah/elzoo/issues/1254) | V2 / later | ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524, ELZ-551 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-526](https://github.com/balungpisah/elzoo/issues/1256) | V2 / later | ELZ-489 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-527](https://github.com/balungpisah/elzoo/issues/1257) | V2 / later | ELZ-488, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-528](https://github.com/balungpisah/elzoo/issues/1258) | V2 / later | ELZ-491, ELZ-520, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -596,6 +597,9 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-548](https://github.com/balungpisah/elzoo/issues/1332) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-549](https://github.com/balungpisah/elzoo/issues/1333) | V2 / later | ELZ-536 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-550](https://github.com/balungpisah/elzoo/issues/1334) | V2 / later | ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7277,3 +7281,51 @@ Publication copy: [tasks/ELZ-547-conversation-100k-test-limit.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
 
 **Secondary contribution:** state/conversation — The 100,000-message PostgreSQL test declares a measured time limit.
+
+### ELZ-548
+
+ELZ-548 — runtime/os-isolation: owner-death tests do not race the observation bound, and the bound-passed branch has its own test
+
+Publication copy: [tasks/ELZ-548-os-isolation-owner-death-tests.md](../../tasks/ELZ-548-os-isolation-owner-death-tests.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** runtime/os-isolation — Owner-death tests do not race the observation bound, and the bound-passed branch has its own test.
+
+### ELZ-549
+
+ELZ-549 — assembly/knowledge-ingest: restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`
+
+Publication copy: [tasks/ELZ-549-knowledge-ingest-restart-test-wait.md](../../tasks/ELZ-549-knowledge-ingest-restart-test-wait.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** assembly/knowledge-ingest — Restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`.
+
+### ELZ-550
+
+ELZ-550 — state/audit-log: verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect
+
+Publication copy: [tasks/ELZ-550-audit-log-verify-binds-functions.md](../../tasks/ELZ-550-audit-log-verify-binds-functions.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/audit-log — Verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect.
+
+### ELZ-551
+
+ELZ-551 — state/lease: accept integration/sql's lookup columns, in exactly their known definitions
+
+Publication copy: [tasks/ELZ-551-lease-accepts-lookup-columns.md](../../tasks/ELZ-551-lease-accepts-lookup-columns.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
+
+**Secondary contribution:** state/lease — Accept integration/sql's lookup columns, in exactly their known definitions.
