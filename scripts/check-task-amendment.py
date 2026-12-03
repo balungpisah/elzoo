@@ -41,23 +41,28 @@ sys.dont_write_bytecode = True
 
 PLAN = "docs/plans/release-plan.json"
 VIEWS = {"docs/plans/views.md", "docs/plans/dependencies.mmd"}
-# The queue's pattern too (scripts/merge-queue.py, TASK_BRANCH): three or more digits.
-BRANCH = re.compile(r"task/(ELZ-[0-9]{3,})")
-# The one Dependencies line as check-roadmap.py reads it; a new task file of the one-PR path must have this form.
-CANONICAL_DEPENDENCIES = re.compile(r"^- Dependencies: \S")
-# Pre-review B2 and note 3: the text of the own task file is read at one boundary. Line terminators other than "\n"
-# (every one that str.splitlines knows) and control characters are refused, so every reader (check-roadmap.py's
-# read_text, CommonMark, GitHub) sees the same lines. A line is a Dependencies line when, after NFKC, without
-# format characters (category Cf), casefolded and with common Latin look-alikes mapped, it is a list item (a dash,
-# bullet, plus, star or number marker) whose label, bold or not, is "dependencies:".
+# The queue's pattern too (scripts/merge-queue.py, TASK_BRANCH): three digits, or more without a leading zero, so a
+# padded ID (ELZ-0101) cannot stand for another task's. A branch that starts with task/ and does not match is refused.
+BRANCH = re.compile(r"task/(ELZ-(?:[0-9]{3}|[1-9][0-9]{3,}))")
+# The machine truth of the Dependencies line (pre-review pass 2, decision of the coordinator): exactly one line of the
+# task file matches check-roadmap.py's own pattern (`dependencies()`: `^- Dependencies: (.+)$`, first match), and that
+# line has the strict ASCII form below, is byte-equal to the base's and names the row's `dependencies` in order. A line
+# that only looks like it has no machine effect.
+ROADMAP_DEPENDENCIES = re.compile(r"^- Dependencies: (.+)$")
+STRICT_DEPENDENCIES = re.compile(r"- Dependencies: (?:none|ELZ-[0-9]+(?:, ELZ-[0-9]+)*)")
+# Pre-review B2: the text of the own task file is read at one boundary. Line terminators other than "\n" (every one
+# that str.splitlines knows) and control characters are refused, so every reader (check-roadmap.py's read_text,
+# CommonMark, GitHub) sees the same lines.
 LINE_TERMINATORS = set("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
-LOOK_ALIKES = str.maketrans({"\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y",
-                             "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0501": "d", "\u0450": "e",
-                             "\u0451": "e", "\u03bf": "o", "\u03c1": "p", "\u03b5": "e", "\u03b9": "i", "\u03bd": "v"})
-DEPENDENCIES = re.compile(r"^\s*(?:[-*+\u2022\u2010-\u2015\u2212]|[0-9]+[.)])\s*(?:[*_]{1,3}\s*)?"
-                          r"dependencies\s*(?:[*_]{1,3}\s*)?:")
+# A second line of defence for a human reader (`reads_as_dependencies`): a line whose label reads "dependencies:"
+# after markup and list markers, where each letter may be the ASCII letter in any case or any non-ASCII character.
+LABEL = "dependencies:"
+LEAD_MARKUP = set("#>|*_~")
+NUMBERED = re.compile(r"[0-9]+[.)]")
 # Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
 HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
+COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+FENCE = re.compile(r"^ {0,3}(```|~~~)")
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -73,8 +78,11 @@ class Refused(Exception):
 class Result:
     """kind: "not-task-branch", "none", "amendment" or "refused"."""
 
-    def __init__(self, kind, path=None, issue=None, acceptance=(), faults=(), job=None):
+    def __init__(self, kind, path=None, issue=None, acceptance=(), faults=(), job=None, new_row=False, title=None,
+                 digest=None):
         self.kind, self.path, self.issue, self.job = kind, path, issue, job
+        # The one-PR path: the row is new; the queue then checks the live issue before the merge and never sets it.
+        self.new_row, self.title, self.digest = new_row, title, digest
         self.acceptance, self.faults = list(acceptance), list(faults)
 
     def lines(self):
@@ -129,8 +137,14 @@ def jobs_of(data, rev):
     """The `jobs` rows of a plan file, as (ordered IDs, rows by ID); a malformed file refuses."""
     if data is None:
         raise Refused(f"{PLAN} is missing at {rev[:12]}")
+    def unique_keys(pairs):
+        keys = [key for key, _value in pairs]
+        if len(set(keys)) != len(keys):
+            raise ValueError("duplicate key " + repr(sorted(k for k in keys if keys.count(k) > 1)[0]))
+        return dict(pairs)
+
     try:
-        plan = json.loads(data.decode("utf-8"))
+        plan = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
         rows = plan["jobs"]
         ids = [row["id"] for row in rows]
     except (ValueError, KeyError, TypeError) as error:
@@ -141,9 +155,40 @@ def jobs_of(data, rev):
 
 
 def fold(line):
-    """The comparison form of one line: NFKC, without format characters, casefolded, look-alikes mapped."""
+    """The comparison form of one line: NFKC, without format characters (Cf) and combining marks (Mn), casefolded."""
     text = unicodedata.normalize("NFKC", line)
-    return "".join(c for c in text if unicodedata.category(c) != "Cf").casefold().translate(LOOK_ALIKES)
+    text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
+    return text.casefold()
+
+
+def reads_as_dependencies(line):
+    """True when a line would read as a Dependencies line to a person: after leading markup (`# > | * _ ~`), list
+    markers (any character that is not a letter or digit, or a number with `.` or `)`) and spaces,
+    the next thirteen characters are `dependencies:`, each one the ASCII character (any case) or any non-ASCII
+    character. A line with no leading marker counts only when it starts with a capital or non-ASCII letter, so that
+    wrapped prose ("New external\ndependencies: none.") does not, and a line that starts with a code span (a backtick
+    after the markers) does not."""
+    text = unicodedata.normalize("NFKC", line)
+    text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) not in ("Cf", "Mn"))
+    rest, marked = text, False
+    while rest:
+        if rest[0] == "`":
+            return False                # a code span renders as code, not as a label
+        number = NUMBERED.match(rest)
+        if number:
+            rest, marked = rest[number.end():], True
+        elif not unicodedata.category(rest[0]).startswith(("L", "N")):
+            marked = marked or not rest[0].isspace()
+            rest = rest[1:]
+        else:
+            break
+    rest = "".join(c for c in rest if c not in LEAD_MARKUP and not c.isspace())
+    label = rest[:len(LABEL)]
+    if len(label) < len(LABEL):
+        return False
+    if not marked and not (label[0] == "D" or not label[0].isascii()):
+        return False
+    return all(c.lower() == want or not c.isascii() for c, want in zip(label, LABEL))
 
 
 def text_faults(path, text):
@@ -158,9 +203,14 @@ def text_faults(path, text):
 
 
 def dependency_lines(text):
-    """Counted over every line break that any reader may honour (str.splitlines), so that a refused terminator
-    cannot hide a second line from this count either."""
-    return [line for line in text.splitlines() if DEPENDENCIES.match(fold(line))]
+    """The lines that read as a Dependencies line, counted over every line break that any reader may honour
+    (str.splitlines), so that a refused terminator cannot hide a second line from this count either."""
+    return [line for line in text.splitlines() if reads_as_dependencies(line)]
+
+
+def roadmap_dependency_lines(text):
+    """(index, line) of each line that check-roadmap.py's pattern matches, over the lines of `text` split on "\\n"."""
+    return [(i, line) for i, line in enumerate(text.split("\n")) if ROADMAP_DEPENDENCIES.match(line)]
 
 
 def canonical(value):
@@ -168,10 +218,30 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def acceptance_lines(text):
-    """The lines of the `## Acceptance` section and every line that contains "negative control"; blank lines left out."""
-    found, inside = [], False
+def visible(text):
+    """The text as a reader of the rendered issue sees it: HTML comments removed, and lines inside fenced code blocks
+    replaced by blank lines, so that a commented-out or fenced acceptance line counts as removed (pre-review B7)."""
+    text = COMMENT.sub(lambda match: "\n" * match.group(0).count("\n"), text)
+    out, fence = [], None
     for line in text.split("\n"):
+        opening = FENCE.match(line)
+        if fence is None and opening:
+            fence = opening.group(1)
+            out.append("")
+        elif fence is not None:
+            if line.strip().startswith(fence):
+                fence = None
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def acceptance_lines(text):
+    """The visible lines of the `## Acceptance` section and every visible line that contains "negative control";
+    blank lines left out."""
+    found, inside = [], False
+    for line in visible(text).split("\n"):
         if ACCEPTANCE.match(line):
             inside = True
             continue
@@ -192,18 +262,35 @@ def removed_acceptance(base_text, head_text):
             left[line] -= 1
         else:
             gone.append(line)
-    before = Counter(acceptance_lines(base_text))
-    for line in acceptance_lines(head_text):
+    before = Counter(line for line in raw_section(base_text))
+    for line in raw_section(head_text):
         if before[line]:
             before[line] -= 1
-        elif HIDING.search(fold(line)):
+        elif HIDING.search(fold(line)) and line not in gone:
             gone.append(line)
     return gone
+
+
+def raw_section(text):
+    """The lines of the `## Acceptance` section as written, comments and fences included."""
+    found, inside = [], False
+    for line in text.split("\n"):
+        if ACCEPTANCE.match(line):
+            inside = True
+            continue
+        if HEADING.match(line):
+            inside = False
+        if inside and line.strip():
+            found.append(line)
+    return found
 
 
 def check(git, base, head, branch):
     """The verdict for the change of `head` since the merge base of `base` and `head`, on `branch`."""
     match = BRANCH.fullmatch(branch or "")
+    if not match and (branch or "").startswith("task/"):
+        return Result("refused", faults=[f"a branch under task/ must be task/ELZ-NNN (no leading zero beyond three "
+                                         f"digits): {branch}"])
     if not match:
         return Result("not-task-branch")
     own = match.group(1)
@@ -242,8 +329,10 @@ def check(git, base, head, branch):
             elif any(blob(git, rev, own_path) is not None for rev in dict.fromkeys((merge_base, base))):
                 one_pr_faults.append(f"the one-PR path may only add a new file: {own_path} exists at the base")
             issue = head_rows[own].get("issue")
+            if type(issue) is not int or issue <= 0:
+                one_pr_faults.append(f"{own}: the new row's issue must be a positive integer, not {issue!r}")
             taken = [key for key, r in list(base_rows.items()) + list(mb_rows.items())
-                     if canonical(r.get("issue")) == canonical(issue)]
+                     if type(r.get("issue")) is int and r.get("issue") == issue]
             if taken:
                 one_pr_faults.append(f"{own}: the new row's issue #{issue} is the issue of {taken[0]}")
             if one_pr_faults:
@@ -303,24 +392,42 @@ def check(git, base, head, branch):
         except UnicodeDecodeError:
             faults.append(f"its own task file is not UTF-8 text: {own_path}")
             return Result("refused", faults=faults)
-        # What text may change: one boundary for the text (pre-review B2, note 3), then the title and the one
-        # Dependencies line.
+        # What text may change: one boundary for the text (pre-review B2), then the strict, positional Dependencies
+        # line (pre-review pass 2), then the second line of defence for a human reader.
         faults.extend(text_faults(own_path, head_text))
-        heads = dependency_lines(head_text)
-        if len(heads) != 1:
-            faults.append(f"{own_path} must have exactly one - Dependencies: line, has {len(heads)}")
-        if base_data is not None:
-            if head_data.split(b"\n", 1)[0] != base_data.split(b"\n", 1)[0]:
-                faults.append(f"its own title line changed: {own_path}")
-            bases = dependency_lines(base_text)
-            if len(bases) != 1:
-                faults.append(f"the base's {own_path} has no single - Dependencies: line")
-            elif len(heads) == 1 and heads[0] != bases[0]:
-                faults.append(f"its own - Dependencies: line changed: {heads[0]}")
-        elif len(heads) == 1 and not CANONICAL_DEPENDENCIES.match(heads[0]):
-            faults.append(f"{own_path}: the Dependencies line must read '- Dependencies: ...': {heads[0]}")
-        # The hash matches.
         row = head_rows.get(own)
+        found = roadmap_dependency_lines(head_text)
+        if len(found) != 1:
+            faults.append(f"{own_path} must have exactly one line that check-roadmap.py reads as its Dependencies "
+                          f"line, has {len(found)}")
+        else:
+            index, line = found[0]
+            if not STRICT_DEPENDENCIES.fullmatch(line):
+                faults.append(f"{own_path}: the Dependencies line must read '- Dependencies: none' or "
+                              f"'- Dependencies: ELZ-NNN, ELZ-NNN': {line}")
+            elif row is not None and re.findall(r"ELZ-[0-9]+", line) != row.get("dependencies"):
+                faults.append(f"{own_path}: the Dependencies line does not name the row's dependencies in order: {line}")
+            if base_data is not None:
+                base_found = roadmap_dependency_lines(base_text)
+                if len(base_found) != 1:
+                    faults.append(f"the base's {own_path} has no single Dependencies line")
+                else:
+                    base_index, base_line = base_found[0]
+                    head_lines, base_lines = head_data.split(b"\n"), base_data.split(b"\n")
+                    if head_lines[0] != base_lines[0]:
+                        faults.append(f"its own title line changed: {own_path}")
+                    if line != base_line:
+                        faults.append(f"its own - Dependencies: line changed: {line}")
+                    elif head_lines[:index + 1] != base_lines[:base_index + 1]:
+                        faults.append(f"its own lines from the title to the Dependencies line changed or moved: "
+                                      f"{own_path}")
+            elif row is not None and head_text.split("\n", 1)[0] != "# " + str(row.get("title")):
+                faults.append(f"{own_path}: line 1 must be '# ' and the row's title")
+        readers = dependency_lines(head_text)
+        if len(readers) > 1:
+            faults.append(f"{own_path} must have exactly one - Dependencies: line, has {len(readers)} lines that "
+                          f"read as one: {readers[1]}")
+        # The hash matches.
         digest = hashlib.sha256(head_data).hexdigest()
         if row is None:
             faults.append(f"{own}: no job row at the head")
@@ -334,7 +441,8 @@ def check(git, base, head, branch):
         if faults:
             return Result("refused", faults=faults)
         issue = row.get("issue")
-        return Result("amendment", path=own_path, issue=issue if isinstance(issue, int) else None, job=own,
+        return Result("amendment", path=own_path, issue=issue if type(issue) is int else None, job=own,
+                      new_row=new_row, title=row.get("title"), digest=digest,
                       acceptance=removed_acceptance(base_text, head_text) if base_data is not None else [])
     except Refused as error:
         return Result("refused", faults=[str(error)])

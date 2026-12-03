@@ -173,11 +173,15 @@ agent writes in a worktree at a time.
 - **Amending your task's text (ELZ-544).** If the text is wrong or incomplete,
   stop and comment on the issue with the passage and the reason. A correction
   of your own task's text may then ride in your pull request.
-  - **What changes.** Only text below the title and outside the
-    `- Dependencies:` line, which stays the file's one and only Dependencies
-    line. Set `issue_body_sha256` in your job row of
-    `docs/plans/release-plan.json` to the SHA-256 of the new file, in the same
-    commit. Change no other field of the row and no other task's file or row.
+  - **What changes.** Only text below the `- Dependencies:` line. The lines
+    from the title to the Dependencies line stay as they are, and that line
+    stays the file's one and only Dependencies line, in the strict form
+    `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN`. Use only `\n`
+    line breaks and no control characters. Set `issue_body_sha256` in your job
+    row of `docs/plans/release-plan.json` to the SHA-256 of the new file, in
+    the same pull request (the check reads the net change of the pull
+    request). Change no other field of the row and no other task's file or
+    row.
   - **What still needs a publication.** A change of the Dependencies line, the
     title, the task's paths or outputs, or another task's text. A pull request
     that changes only the task file, the plan file and the generated views is
@@ -373,6 +377,9 @@ this body, and leave out a line that does not apply:
     Closes #<issue number>
     Contract: <unchanged | what changed>
     Amended: <each changed passage of the task file, quoted or named by its heading, and its reason (a finding, a fact of main with file and line, or the coordinator's comment)> | none
+
+  Write `Amended: ` exactly so, at the start of a line, one item per line (repeat the line for each item); the queue
+  reads no other form, and no continuation lines.
     Local gate: <each command and its exit code>
     Proof: <named Cure laws that Cure checked>
     Type check: <the checker and what it checked>
@@ -423,10 +430,16 @@ exact-head requirements, or hosted checks on a new head.
   without the coordinator's comment is a `BLOCKER`. The `Reviewed:` line then
   reads `Reviewed: <SHA> (code and amended task text)`, with the full
   40-character SHA of the exact head, and the Findings line names each passage
-  it accepts or refuses. The queue refuses an amending pull request without
-  such a record on its exact head, or without a second-pass range that ends
-  there (full SHA). A text change after the reviewed SHA is a change of
-  reviewed code: it gets the second pass. The automated reviewer and the
+  it accepts or refuses. A second pass reads
+  `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
+  ` (code and amended task text)` when the text changed in its range. The
+  queue counts only records by an owner, member or collaborator of the
+  repository whose one `Verdict:` line reads `no blocker open`. It needs a
+  chain from a full record to the exact head: a full record with the mark, or
+  second passes that start where a counted record ends, one of them marked
+  when the first record is not. The newest record of each reviewer that ends
+  at the head must say `no blocker open`. A text change after the reviewed
+  SHA is a change of reviewed code: it gets the second pass. The automated reviewer and the
   hosted checks run on the head that carries the amendment, because the
   amendment is committed before the ready mark.
 - The record is one pull request comment for each pass. Write no review file.

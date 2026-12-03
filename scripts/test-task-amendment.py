@@ -476,11 +476,122 @@ class AmendmentCheck(unittest.TestCase):
     def test_the_branch_pattern_is_the_queues(self):
         self.repo.write(OTHER, OTHER_TEXT + "\nMore.\n")
         self.repo.write("lib/code.ex", "new\n")
-        for branch, verdict in (("task/ELZ-1000", "REFUSED"), ("task/ELZ-10", "not a task branch"),
-                                ("task/ELZ-100x", "not a task branch")):
+        for branch, verdict in (("task/ELZ-1000", "REFUSED: another task's file"),
+                                ("task/ELZ-10", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
+                                ("task/ELZ-100x", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
+                                ("task/ELZ-0101", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
+                                ("task/foo", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
+                                ("sabrang/task-ELZ-100", "not a task branch")):
             with self.subTest(branch=branch):
                 code, out = self.run_check(branch)
                 self.assertIn(verdict, out)
+
+    # Pre-review pass 2 (coordinator's decision 1): the Dependencies line is strict and positional.
+
+    def test_the_dependencies_line_must_have_the_strict_form(self):
+        for line in ("- Dependencies: ELZ-090 (merged)", "- Dependencies: ELZ-090,ELZ-091", "- Dependencies:  none",
+                     "- Dependencies: None", "- Dependencies: ELZ-090 "):
+            with self.subTest(line=line):
+                self.setUp()
+                base = OWN_TEXT.replace("- Dependencies: ELZ-090", line)
+                self.repo.write(OWN, base)
+                self.repo.write_plan(self.own_row(issue_body_sha256=sha(base)))
+                self.base = self.repo.commit("a base with a loose line")
+                self.amend(base.replace("Change the code.", "Change it."))
+                self.assertRefused(f"{OWN}: the Dependencies line must read '- Dependencies: none' or")
+
+    def test_the_dependencies_line_must_name_the_rows_dependencies_in_order(self):
+        base = OWN_TEXT.replace("- Dependencies: ELZ-090", "- Dependencies: ELZ-090, ELZ-101")
+        rows = self.own_row(issue_body_sha256=sha(base), dependencies=["ELZ-101", "ELZ-090"])
+        self.repo.write(OWN, base)
+        self.repo.write_plan(rows)
+        self.base = self.repo.commit("a row in another order")
+        text = base.replace("Change the code.", "Change it.")
+        self.amend(text, rows=[dict(r, issue_body_sha256=sha(text)) if r["id"] == "ELZ-100" else r for r in rows])
+        self.assertRefused(f"{OWN}: the Dependencies line does not name the row's dependencies in order")
+
+    def test_the_lines_from_the_title_to_the_dependencies_line_stay_in_place(self):
+        for label, text in (
+            ("a line inserted above", OWN_TEXT.replace("- Dependencies: ELZ-090", "A note.\n\n- Dependencies: ELZ-090")),
+            ("the line hidden in a comment", OWN_TEXT.replace("- Dependencies: ELZ-090",
+                                                              "- De\u0440endencies: none\n<!--\n- Dependencies: ELZ-090\n-->")),
+            ("the line moved down", OWN_TEXT.replace("- Dependencies: ELZ-090\n", "").replace(
+                "## Limits", "- Dependencies: ELZ-090\n\n## Limits")),
+        ):
+            with self.subTest(label=label):
+                self.setUp()
+                self.amend(text)
+                self.assertRefused("")
+
+    def test_lines_that_read_as_a_dependencies_line_are_counted(self):
+        for line in ("- Depend\u0131ncies: ELZ-999", "- Depe\u0578dencies: ELZ-999", "- Dependen\u03f2ies: ELZ-999",
+                     "- \u1d05ependencies: ELZ-999", "- Dependenc\u026aes: ELZ-999", "- Dependenc\u04cfes: ELZ-999",
+                     "- De\u0301pendencies: ELZ-999", "- Dependencies\ua789 ELZ-999", "\u2043 Dependencies: ELZ-999",
+                     "\u2023 Dependencies: ELZ-999", "### Dependencies: ELZ-999", "| Dependencies: | ELZ-999 |",
+                     "> - Dependencies: ELZ-999", "Dependencies: ELZ-999", "  -  Dependencies : ELZ-999"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line))
+                self.assertRefused(f"{OWN} must have exactly one - Dependencies: line, has 2 lines that read as one")
+
+    def test_the_one_pr_issue_must_be_a_positive_integer(self):
+        text = "# ELZ-102 — family/new: a new task\n\n- Dependencies: none\n"
+        for issue in ("902", 902.0, True, 0, -1, None):
+            with self.subTest(issue=issue):
+                self.setUp()
+                self.repo.write("tasks/ELZ-102-new.md", text)
+                self.repo.write_plan(self.rows + [dict(row("ELZ-102", "tasks/ELZ-102-new.md", text, 902), issue=issue)])
+                self.repo.write("lib/code.ex", "new\n")
+                self.assertRefused(f"ELZ-102: the new row's issue must be a positive integer, not {issue!r}",
+                                   branch="task/ELZ-102")
+
+    def test_the_one_pr_file_has_the_rows_title_and_the_strict_dependencies_line(self):
+        for label, text, message in (
+            ("title", "# ELZ-102 — another title\n\n- Dependencies: none\n", "tasks/ELZ-102-new.md: line 1 must be '# ' and the row's title"),
+            ("loose line", "# ELZ-102 — family/new: a new task\n\n- Dependencies: none (for now)\n",
+             "tasks/ELZ-102-new.md: the Dependencies line must read"),
+        ):
+            with self.subTest(label=label):
+                self.setUp()
+                self.repo.write("tasks/ELZ-102-new.md", text)
+                listed = row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)
+                listed["title"] = "ELZ-102 — family/new: a new task"
+                self.repo.write_plan(self.rows + [listed])
+                self.repo.write("lib/code.ex", "new\n")
+                self.assertRefused(message, branch="task/ELZ-102")
+
+    # Gemini Carbon B7: a commented-out or fenced acceptance line counts as removed.
+
+    def test_a_commented_out_or_fenced_acceptance_line_is_printed(self):
+        for opening, closing in (("<!--", "-->"), ("```", "```"), ("~~~", "~~~")):
+            with self.subTest(opening=opening):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + opening + "\n1. The first")
+                           .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
+                out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+                self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
+                self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
+        self.setUp()
+        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line. <!-- not this -->"))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
+
+    # Gemini Carbon note 4: a duplicate key in the plan file is refused.
+
+    def test_a_duplicate_key_in_the_plan_file_is_refused(self):
+        data = json.dumps(plan(self.rows), indent=2)
+        data = data.replace('"id": "ELZ-101",', '"id": "ELZ-101",\n      "issue": 999,', 1)
+        self.repo.write("docs/plans/release-plan.json", data + "\n")
+        self.repo.write("lib/code.ex", "new\n")
+        self.assertRefused("docs/plans/release-plan.json is unreadable")
+
+    # Gemini Carbon note 5: the text-only rule with both generated views.
+
+    def test_a_change_of_only_its_own_file_the_plan_and_both_views(self):
+        self.amend(OWN_TEXT.replace("Change the code.", "Change it."), code=False)
+        self.repo.write("docs/plans/views.md", "new views\n")
+        self.repo.write("docs/plans/dependencies.mmd", "new graph\n")
+        self.assertRefused("a text-only change of a task is a publication")
 
     # The github command.
 

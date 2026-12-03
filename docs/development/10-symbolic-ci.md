@@ -537,18 +537,35 @@ that dies in it is found by the next run's start-up check.
 
 **One boundary for text (pre-review of ELZ-544).** The check reads its own task file as UTF-8 and refuses any line
 break other than `\n` (every one that Python's `str.splitlines` knows: CR, VT, FF, FS, GS, RS, NEL, U+2028, U+2029) and
-any control character other than tab, with the line number. It counts Dependencies lines over `str.splitlines`, after
-NFKC, without format characters (category Cf), casefolded and with common Cyrillic and Greek look-alikes of Latin
-letters mapped: a list item (dash, bullet, plus, star or number marker) whose label, bold or not, is
-`dependencies:`. Each published task file has exactly one such line. Job rows compare as canonical JSON
-(`json.dumps(sort_keys=True)`), so `901` and `901.0`, or `1` and `true`, differ. An added Acceptance line that opens or
-closes an HTML comment or a `<details>`/`<summary>` block is printed as an acceptance change. The queue reads a pull
-request body and each comment the same way before it matches `Amended:` and `Reviewed:`: every line break becomes one
-newline, NFKC, no format characters; an empty value or `none` (any case, a final dot) is no item.
+any control character other than tab, with the line number.
 
-**The one-PR path.** A `task/ELZ-NNN` pull request whose base has no row of `ELZ-NNN` may add only a new file
-`tasks/ELZ-NNN-<slug>.md` that exists neither at the base nor at the merge base, with a new row whose `issue` is no
-other row's; then the queue takes the expected hash from that row by its ID.
+**The Dependencies line is strict and positional.** Exactly one line of the task file matches `check-roadmap.py`'s own
+pattern (`^- Dependencies: (.+)$`, the line that it reads; on `main` every task file has exactly one, on its line 3 to
+9), and it reads `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN` exactly, names the row's `dependencies` in
+order, and with every line above it is byte-equal to the base. A new file of the one-PR path has line 1 `# ` and the
+row's title. A line that only looks like the Dependencies line has no machine effect. As a second line of defence for a
+human reader, a line that reads as one is refused: after leading markup (`# > | * _ ~`), list markers and spaces, its
+label reads `dependencies:` with each character the ASCII one (any case) or any non-ASCII character, after NFKC and
+without format characters or combining marks; a line with no marker counts only when it starts with a capital or
+non-ASCII letter, and a line that starts with a code span does not count.
+
+**Acceptance.** Lines inside an HTML comment or a fenced code block are not visible, so an acceptance line put inside
+one counts as removed and is printed. An added Acceptance line that opens or closes an HTML comment or a
+`<details>`/`<summary>` block is printed as well. Job rows compare as canonical JSON (`json.dumps(sort_keys=True)`), so
+`901` and `901.0`, or `1` and `true`, differ; a duplicate key in the plan file is refused.
+
+**The pull request body.** The queue reads `Amended: <item>` only in that strict ASCII form at the start of a line, one
+item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no item. It reads
+each comment over every line break, NFKC, without format characters, and counts a `Reviewed:` line only in the forms of
+`AGENTS.md` section 6 with full SHAs, from an owner, member or collaborator, with the one verdict `no blocker open`, on
+a chain to the exact head; the newest record of each reviewer that ends at the head must say `no blocker open`.
+
+**The one-PR path.** A `task/ELZ-NNN` pull request (three digits, or more without a leading zero) whose base has no
+row of `ELZ-NNN` may add only a new file `tasks/ELZ-NNN-<slug>.md` that exists neither at the base nor at the merge
+base, with a new row whose `issue` is a positive integer that no other row has. Before the merge the queue requires that
+issue to be an open issue (not a pull request) whose title is the row's title and whose body is already the new file
+(the coordinator creates it from the file first). After the merge it never sets that body: it reads it back and prints
+`ELZOO ISSUE BODY VERIFIED #<n> sha256=<hash>`. A branch that starts with `task/` and does not match is refused.
 
 **What the queue records of its own update.** `gh pr update-branch` returns no SHA. The queue records the head that it
 reads from the pull request right after the call, with the head it started from and the `main` SHA that it read just
@@ -558,14 +575,18 @@ the coordinator's host.
 **The queue's start.** It runs from a clean checkout of the current `main` (it compares the checkout's `HEAD` with the
 API's `main` and refuses local changes to tracked files), because `--live` reads that checkout's plan. One run at a
 time per repository: the queue holds an exclusive lock file in the common Git directory of its checkout, and a second
-run refuses to start. A run on another host is not covered. Once the merge call of an amending pull request was issued,
+run refuses to start. The kernel releases the lock when the run ends, also when it crashes: the lock file that stays
+needs no clearing, and nobody deletes it while a run may hold it. A run on another host is not covered. Once the merge call of an amending pull request was issued,
 any failure (an error of the call, an unconfirmed merge, a failed read) prints `ELZOO ISSUE BODY NOT UPDATED` and stops
 the run, as a failed update does. The body goes to the API as a JSON input file (`gh api -X PATCH ... --input <file>`),
 not as an argument.
 
 **Limits.** Paths and outputs in a task text are prose and are not machine-checked: the reviewer refuses an amendment
-that changes them. An added sentence can still neutralise an acceptance item ("item 2 no longer applies") without
-removing a line: only the reviewer sees it. Any changed path other than the own task file, the plan file and the views
+that changes them. An added sentence or other markup can still neutralise an acceptance item ("item 2 no longer
+applies", a `<div hidden>`, a `<del>`) without removing a visible line: only the reviewer sees it. A line that looks like
+the Dependencies line in a way that the second rule does not catch changes nothing that a machine reads, and the
+reviewer sees it as an added line of the change. Review records count by `author_association`, so they stop outside
+authors only: the workers and the coordinator post under the same login. Any changed path other than the own task file, the plan file and the views
 counts as work for the text-only rule, `LEDGER.md` included. The plan job runs the pull request's own copy of the check,
 the workflow step and the guard, so a pull request that changes them is judged by its own copy there; only the queue's
 copy (on the coordinator's checkout of `main`) decides the merge, and after such a merge the next queue run uses the

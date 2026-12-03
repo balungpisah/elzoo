@@ -1364,6 +1364,11 @@ class RunnerPolicyTest(unittest.TestCase):
         self.change("symbolic-check.yml", self.AMENDMENT_STEP, "")
         self.change("symbolic-check.yml", roadmap, roadmap + self.AMENDMENT_STEP)
         self.assertIn("must come before the roadmap check", self.check(1).stderr)
+        self.tearDown()
+        self.setUp()
+        self.change("symbolic-check.yml", self.AMENDMENT_TEST_STEP, "")
+        self.change("symbolic-check.yml", roadmap, roadmap + self.AMENDMENT_TEST_STEP)
+        self.assertIn("must come before the roadmap check", self.check(1).stderr)
 
     def test_the_classifier_tests_run_in_the_job(self):
         step = "      - run: python3 scripts/test-ci-change-class.py\n"

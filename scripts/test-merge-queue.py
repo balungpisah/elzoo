@@ -181,6 +181,8 @@ class Fake:
         self.merge_oid = M             # the merge commit that GitHub reports
         self.checkout_head = None      # None: the queue's checkout is at the canonical main
         self.checkout_dirty = ""       # the porcelain status of the queue's checkout
+        self.checkout_repo = None      # a real repository that stands for the queue's checkout
+        self.issue_objects = {}        # issue number -> the issue as the API returns it (one-PR path)
 
     def check_run(self, run_id, name, status="completed", conclusion="success", **changes):
         run = dict(id=run_id, name=name, head_sha=self.pr["headRefOid"], status=status,
@@ -361,14 +363,21 @@ class Fake:
             out = "".join(path + "\x00" for path in self.diff_paths)
         elif argv[:2] == ["git", "fetch"]:
             pass
+        elif argv[:2] == ["git", "-C"] and self.checkout_repo is not None:
+            # ELZ-544 pre-review (Carbon B8): the queue's own checkout is a real repository.
+            out = self.real_git_text(argv[3:], cwd=self.checkout_repo)
         elif argv[:2] == ["git", "-C"] and argv[3:] == ["rev-parse", "HEAD"]:
             out = self.checkout_head or self.canonical_main
         elif argv[:2] == ["git", "-C"] and argv[3:5] == ["status", "--porcelain"]:
             out = self.checkout_dirty
         elif argv[:2] == ["python3", str(queue.ROADMAP)]:
-            code = self.live_code
+            code = self.live_code if self.checkout_repo is None else self.live_of_checkout()
             if code:
                 return subprocess.CompletedProcess(argv, code, "", self.live_stderr)
+        elif argv[:4] == ["git", "rev-list", "--parents", "-n1"] and self.real_repo is not None:
+            out = self.real_git_text(argv[1:])
+        elif argv[:3] == ["git", "show", "--remerge-diff"] and self.real_repo is not None:
+            out = self.real_git_text(argv[1:])
         elif argv[:4] == ["git", "rev-list", "--parents", "-n1"]:
             out = self.parents.get(argv[4], argv[4])
         elif argv[:3] == ["git", "show", "--remerge-diff"]:
@@ -404,6 +413,9 @@ class Fake:
                 out = self.issue_comments.get(int(path.rsplit("/", 1)[1]), {})
             elif "/issues/79/comments" in path:
                 out = [self.pr_comments]
+            elif path.split("/")[-2:-1] == ["issues"] and path.rsplit("/", 1)[1].isdigit() and \
+                    int(path.rsplit("/", 1)[1]) in self.issue_objects:
+                out = self.issue_objects[int(path.rsplit("/", 1)[1])]
             elif path.split("/")[-2:-1] == ["issues"] and path.rsplit("/", 1)[1].isdigit():
                 number = int(path.rsplit("/", 1)[1])
                 body = self.readback_body if self.readback_body is not None else self.issue_bodies.get(number, "")
@@ -560,6 +572,28 @@ class Fake:
         for fake, real in self.sha_map.items():
             out = out.replace(real.encode(), fake.encode())
         return out
+
+    def real_git_text(self, args, cwd=None):
+        """Real Git in a scratch repository, with each fake SHA mapped to its scratch SHA and back."""
+        mapped = []
+        for arg in args:
+            for fake, real in self.sha_map.items():
+                arg = arg.replace(fake, real)
+            mapped.append(arg)
+        result = subprocess.run(["git", *mapped], cwd=cwd or self.real_repo, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise queue.QueueError(f"git {mapped[0]} exited {result.returncode}: {result.stderr.strip()}")
+        out = result.stdout
+        for fake, real in self.sha_map.items():
+            out = out.replace(real, fake)
+        return out
+
+    def live_of_checkout(self):
+        """check-roadmap.py --live's rule over the queue's real checkout: each published row of its working-tree plan
+        has the SHA-256 of its live issue body."""
+        rows = json.loads((Path(self.checkout_repo) / queue.PLAN).read_text())["jobs"]
+        return int(any(__import__("hashlib").sha256(self.issue_bodies.get(r["issue"], "").encode()).hexdigest()
+                       != r["issue_body_sha256"] for r in rows))
 
     def commands(self, prefix):
         return [call for call in self.calls if call[:len(prefix)] == prefix]
@@ -3018,7 +3052,7 @@ class TaskAmendment(unittest.TestCase):
         return head
 
     def review(self, sha=A, suffix=" (code and amended task text)", association="MEMBER", newline="\n"):
-        body = f"Reviewer: role; model{newline}Reviewed: {sha}{suffix}{newline}Verdict: none{newline}"
+        body = f"Reviewer: role; model{newline}Reviewed: {sha}{suffix}{newline}Verdict: no blocker open{newline}"
         self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": association, "body": body})
 
     def refuses(self, pattern):
@@ -3138,38 +3172,123 @@ class TaskAmendment(unittest.TestCase):
 
     def test_a_second_pass_range_that_ends_at_the_head_is_a_review(self):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        first = "1" * 40
+        self.review(first)
         self.fake.pr_comments.append({"author_association": "COLLABORATOR",
-                                      "body": f"Reviewed: second pass 1234567..{A}\nVerdict: no blocker open\n"})
+                                      "body": f"Reviewer: role; model\nReviewed: second pass {first}..{A}\n"
+                                              "Verdict: no blocker open\n"})
         self.q.process(79)
         self.assertTrue(self.fake.merged)
 
-    def test_the_head_that_the_queue_made_in_this_run_counts_as_the_reviewed_head(self):
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        self.review(A)
-        self.fake.stale = True                         # the queue merges main into the branch: the new head is B
-        self.fake.parents = {B: f"{B} {A} {M}"}
-        self.q.process(79)
-        self.assertTrue(self.fake.merged)
-        self.assertEqual([(900, OWN_TEXT.replace("Close the gap.", "Close it."))], self.fake.patches)
+    # Pre-review (Carbon B5): the verdict, the form of a record and an unbroken chain to the exact head.
 
-    def test_a_queue_made_head_with_a_conflict_resolution_or_other_parents_is_refused(self):
-        for parents, remerge in ((f"{B} {A} {M}", "diff --git a/lib/code.ex b/lib/code.ex\n+resolved\n"),
-                                 (f"{B} {'d' * 40} {M}", ""), (f"{B} {A} {'d' * 40}", "")):
-            with self.subTest(parents=parents, remerge=bool(remerge)):
+    def record(self, reviewed, verdict="no blocker open", reviewer="Reviewer: reviewer A; model"):
+        self.fake.pr_comments.append({"author_association": "MEMBER",
+                                      "body": f"{reviewer}\nReviewed: {reviewed}\nFindings: none\nVerdict: {verdict}\n"})
+
+    def test_review_records_need_the_verdict_and_an_unbroken_chain(self):
+        mark, first, middle = " (code and amended task text)", "1" * 40, "2" * 40
+        cases = {
+            "blockers open": ([(A + mark, "blockers open")], False),
+            "a newer record of the same reviewer with blockers open": ([(A + mark, "no blocker open"),
+                                                                        (A + mark, "blockers open")], False),
+            "a newer good record of the same reviewer": ([(A + mark, "blockers open"), (A + mark, "no blocker open")],
+                                                         True),
+            "a range that is not a second pass": ([(first + mark, "no blocker open"),
+                                                   (f"diff {first}..{A}", "no blocker open")], False),
+            "a short SHA in a second pass": ([(first + mark, "no blocker open"),
+                                              (f"second pass {first[:12]}..{A}", "no blocker open")], False),
+            "a gap in the chain": ([(first + mark, "no blocker open"),
+                                    (f"second pass {middle}..{A}", "no blocker open")], False),
+            "an unbroken chain": ([(first + mark, "no blocker open"), (f"second pass {first}..{middle}", "no blocker open"),
+                                   (f"second pass {middle}..{A}", "no blocker open")], True),
+            "no pass reviewed the text": ([(first, "no blocker open"), (f"second pass {first}..{A}", "no blocker open")],
+                                          False),
+            "a marked second pass after an unmarked first": ([(first, "no blocker open"),
+                                                             (f"second pass {first}..{A}{mark}", "no blocker open")], True),
+            "an empty verdict": ([(A + mark, "")], False),
+        }
+        for label, (records, accepted) in cases.items():
+            with self.subTest(label=label):
                 self.setUp()
                 self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                for reviewed, verdict in records:
+                    self.record(reviewed, verdict)
+                if accepted:
+                    self.q.process(79)
+                    self.assertTrue(self.fake.merged)
+                else:
+                    self.refuses("amended task text without a review of it")
+        self.setUp()
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.record(A + mark)
+        self.record(A + mark, "blockers open", reviewer="Reviewer: reviewer B; model")
+        self.refuses("amended task text without a review of it")
+        self.setUp()
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.fake.pr_comments.append({"author_association": "MEMBER", "body": f"Reviewed: {A}{mark}\n"
+                                      "Verdict: no blocker open\nVerdict: blockers open\n"})
+        self.refuses("amended task text without a review of it")
+
+    # Pre-review (Carbon B8): queue-made heads, read from real merge commits.
+
+    def merges(self, text):
+        """Real commits: the head A (the amendment), main moved to M2, and merges B of M2 into A: clean, with a
+        conflict resolution, and with another first parent; then HEAD_MERGE, the merge of B into M2."""
+        head = self.head(text)
+        self.git("checkout", "-q", "-b", "moved", self.base)
+        self.write("README.md", "main moved\n")
+        moved = self.commit("main moved")
+        made = {}
+        for label in ("clean", "resolved", "other"):
+            start = head
+            if label == "other":
+                self.git("checkout", "-q", "-B", "other-start", head)
+                self.write("lib/other.ex", "x\n")
+                start = self.commit("another first parent")
+            self.git("checkout", "-q", "-B", f"made-{label}", start)
+            self.git("merge", "-q", "--no-ff", "--no-commit", moved)
+            if label == "resolved":
+                self.write("lib/code.ex", "resolved by hand\n")
+                self.git("add", "-A")
+            self.git("commit", "-q", "-m", f"merge main ({label})")
+            made[label] = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "moved")
+        return head, moved, made
+
+    def use_merge(self, head, moved, made):
+        self.git("checkout", "-q", "-B", "merged", moved)
+        self.git("merge", "-q", "--no-ff", "-m", "merge the pull request", made)
+        merged = self.git("rev-parse", "HEAD")
+        self.fake.sha_map = {M: moved, A: head, B: made, HEAD_MERGE: merged}
+
+    def test_the_head_that_the_queue_made_in_this_run_counts_as_the_reviewed_head(self):
+        text = OWN_TEXT.replace("Close the gap.", "Close it.")
+        head, moved, made = self.merges(text)
+        self.use_merge(head, moved, made["clean"])
+        self.review(A)
+        self.fake.stale = True                         # the queue merges main into the branch: the new head is B
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual([(900, text)], self.fake.patches)
+        self.assertEqual("", self.fake.real_git_text(["show", "--remerge-diff", "--format=", B]).strip())
+
+    def test_a_queue_made_head_with_a_conflict_resolution_or_other_parents_is_refused(self):
+        for label in ("resolved", "other"):
+            with self.subTest(label=label):
+                self.setUp()
+                head, moved, made = self.merges(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.use_merge(head, moved, made[label])
                 self.review(A)
                 self.fake.stale = True
-                self.fake.parents = {B: parents}
-                self.fake.remerge = {B: remerge}
                 self.refuses("amended task text without a review of it")
 
     def test_a_merge_pushed_by_another_identity_is_refused_though_its_tree_equals_the_queues(self):
-        # The head B is the same tree as the queue's own merge would be, with the reviewed head as first parent, but
-        # no update-branch call of this run made it.
-        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        # The head B is the queue's clean merge of main, with the reviewed head as first parent, but no update-branch
+        # call of this run made it.
+        head, moved, made = self.merges(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.use_merge(head, moved, made["clean"])
         self.fake.pr["headRefOid"] = B
-        self.fake.parents = {B: f"{B} {A} {M}"}
         self.review(A)
         self.refuses("amended task text without a review of it")
 
@@ -3417,6 +3536,152 @@ class TaskAmendment(unittest.TestCase):
         self.fake.pr["headRefName"] = "task/ELZ-1000"
         self.q.process(79)
         self.assertTrue(self.fake.merged)
+
+    # Pre-review pass 2 (coordinator's decision): the Amended: line has one strict ASCII form.
+
+    def test_only_the_strict_amended_form_counts(self):
+        for line in ("amended: The change, a finding", " Amended: The change, a finding", "Amended:The change",
+                     "\uff21mended: The change", "**Amended:** The change", "- Amended: The change",
+                     "Amended:\n  - The change: a finding"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review()
+                self.fake.pr["body"] = "ELZ-100: x\n" + line + "\nTest: y\n"
+                self.refuses("amended task text without an Amended: line")
+        self.setUp()
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        self.fake.pr["body"] = "ELZ-100: x\r\nAmended: The change — a finding of the review\r\nTest: y\r\n"
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+
+    # Pre-review pass 2 (coordinator's decision): the one-PR issue is checked before the merge and never set.
+
+    def one_pr_head(self, issue=902, title="ELZ-102 — family/new: a new task"):
+        text = "# " + title + "\n\n- Dependencies: none\n\nNew work.\n"
+        self.write("tasks/ELZ-102-new.md", text)
+        self.write("lib/code.ex", "new\n")
+        self.write_plan(self.rows + [self.row("ELZ-102", "tasks/ELZ-102-new.md", text, issue)])
+        head = self.commit("one-PR path")
+        self.fake.sha_map = {M: self.base, A: head, B: head, HEAD_MERGE: head}
+        self.fake.pr["headRefName"] = "task/ELZ-102"
+        self.review()
+        return text
+
+    def test_the_one_pr_issue_must_be_this_tasks_open_issue_with_the_file_as_its_body(self):
+        cases = {
+            "a pull request": dict(pull_request={"url": "x"}),
+            "a closed issue": dict(state="closed"),
+            "another title": dict(title="ELZ-555 — something else"),
+            "another body": dict(body="an unrelated report"),
+        }
+        for label, change in cases.items():
+            with self.subTest(label=label):
+                self.setUp()
+                text = self.one_pr_head()
+                issue = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
+                issue.update(change)
+                self.fake.issue_objects[902] = issue
+                self.refuses(f"one-PR issue #902 is not this task's issue")
+        self.setUp()
+        text = self.one_pr_head()
+        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual([], self.patch_calls())
+        self.assertIn(f"ELZOO ISSUE BODY VERIFIED #902 sha256={digest(text)}", self.fake.messages)
+
+    # Pre-review pass 2: every failure after the merge call stops the run with the NOT UPDATED line.
+
+    def test_an_os_error_or_a_failed_evidence_line_after_the_merge_stops_the_run(self):
+        for label in ("temporary file", "evidence"):
+            with self.subTest(label=label):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review()
+                saved = queue.tempfile.NamedTemporaryFile
+                if label == "temporary file":
+                    def broken(*args, **kwargs):
+                        raise OSError(28, "No space left on device")
+                    queue.tempfile.NamedTemporaryFile = broken
+                else:
+                    def broken_evidence(*args, **kwargs):
+                        raise KeyError("check-root")
+                    self.q.merged_evidence = broken_evidence
+                try:
+                    with self.assertRaises(queue.StopRun):
+                        self.q.process(79)
+                finally:
+                    queue.tempfile.NamedTemporaryFile = saved
+                self.assertTrue(self.fake.merged)
+                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") for m in self.fake.messages))
+
+    def test_a_missing_lock_path_has_its_own_message(self):
+        saved = queue.default_lock_path
+
+        def missing():
+            raise OSError("cannot find the Git directory of the queue's checkout")
+
+        queue.default_lock_path = missing
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(1, queue.main(["79"]))
+            self.assertIn("cannot find the lock file of this repository", err.getvalue())
+            self.assertNotIn("another queue run holds", err.getvalue())
+        finally:
+            queue.default_lock_path = saved
+
+    # Pre-review (Carbon B2): the start-up check on a real checkout, in both cases of a run that merged an amendment.
+
+    def amended_main(self):
+        """Main moves to M1 with an amendment of ELZ-100 (its new file and hash); returns (M0, M1, the new text)."""
+        old = self.base
+        text = OWN_TEXT.replace("Close the gap.", "Close it.")
+        new = self.head(text)
+        self.git("checkout", "-q", "--detach", old)
+        self.fake.checkout_repo = self.root
+        self.fake.real_repo = self.root
+        self.q.plan_path = self.root / queue.PLAN
+        return old, new, text
+
+    def test_a_crash_between_the_merge_and_the_update_is_found_at_the_next_start(self):
+        old, new, text = self.amended_main()
+        self.fake.sha_map = {M: new}
+        self.fake.issue_bodies = {900: OWN_TEXT, 901: OTHER_TEXT}       # the update never ran
+        self.fake.issue_pages = [[{"number": 900, "body": OWN_TEXT}, {"number": 901, "body": OTHER_TEXT}]]
+        self.refuses("Queue not started: this checkout is at .*, not the current main")
+        self.git("checkout", "-q", "--detach", new)
+        self.setUp_keep_repo(new)
+        self.refuses(r"Queue not started: python3 scripts/check-roadmap.py --live fails: ELZ-100 \(#900\)")
+
+    def test_after_a_successful_update_the_next_start_asks_to_pull_and_never_to_set_the_body(self):
+        old, new, text = self.amended_main()
+        self.fake.sha_map = {M: new}
+        self.fake.issue_bodies = {900: text, 901: OTHER_TEXT}           # the update ran
+        with self.assertRaisesRegex(queue.QueueError, "not the current main") as caught:
+            self.q.process(79)
+        self.assertNotIn("Set each named issue body", str(caught.exception))
+        self.git("checkout", "-q", "--detach", new)
+        self.setUp_keep_repo(new)
+        self.fake.issue_bodies = {900: text, 901: OTHER_TEXT}
+        self.q.start()
+        self.assertTrue(self.q.started)
+
+    def setUp_keep_repo(self, main):
+        """A new fake and queue on the same scratch repository, with its checkout at `main`."""
+        bodies = self.fake.issue_bodies
+        pages = self.fake.issue_pages
+        self.fake = Fake()
+        self.fake.pr["headRefName"] = "task/ELZ-100"
+        self.fake.real_repo = self.root
+        self.fake.checkout_repo = self.root
+        self.fake.sha_map = {M: main}
+        self.fake.issue_bodies = bodies
+        self.fake.issue_pages = pages
+        self.q = self.fake.make_queue()
+        self.q.plan_path = self.root / queue.PLAN
 
     def test_the_queue_loads_the_amendment_check_next_to_itself(self):
         self.assertEqual(Path(queue.__file__).resolve().with_name("check-task-amendment.py"),

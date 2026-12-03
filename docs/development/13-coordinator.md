@@ -118,7 +118,8 @@
      the row, then run `python3 scripts/check-roadmap.py --live` on `main`; it
      must pass before any queue run:
 
-         git fetch origin && git show <merge SHA>:<task file> > /tmp/body.md
+         git fetch origin && git checkout --detach origin/main
+         git show <merge SHA>:<task file> > /tmp/body.md
          gh issue edit <n> -R balungpisah/elzoo --body-file /tmp/body.md
          gh issue view <n> -R balungpisah/elzoo --json body | python3 -c \
            "import sys,json,hashlib;print(hashlib.sha256(json.load(sys.stdin)['body'].encode()).hexdigest())"
@@ -147,7 +148,10 @@
   commits before a small-gate merge and red-`main` rules remain in force.
 - **One queue run for the ready pull requests.** When more than one pull
   request is ready, give all of them to the queue in one run, in dependency
-  order: `python3 scripts/merge-queue.py <PR> <PR> ...`. Each merge changes
+  order: `python3 scripts/merge-queue.py <PR> <PR> ...`, from a clean
+  checkout of the current `main` (ELZ-544: the queue refuses any other):
+  `git fetch origin && git checkout --detach origin/main` before each run,
+  also right after a run, because the run's merges move `main`. Each merge changes
   the index and generated files, so a pull request that waits goes stale. A
   worker merges `main` and runs step 3 of the index files immediately before
   it marks its pull request ready, and marks it ready only when GitHub shows
