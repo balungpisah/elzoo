@@ -538,7 +538,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-535](https://github.com/balungpisah/elzoo/issues/1272) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-499](https://github.com/balungpisah/elzoo/issues/1223) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-536](https://github.com/balungpisah/elzoo/issues/1273) | V2 / later | ELZ-535, ELZ-499 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-558](https://github.com/balungpisah/elzoo/issues/1386) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536, ELZ-507, ELZ-558 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-479](https://github.com/balungpisah/elzoo/issues/1158) | V2 / later | ELZ-478 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-480](https://github.com/balungpisah/elzoo/issues/1159) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-481](https://github.com/balungpisah/elzoo/issues/1160) | V2 / later | ELZ-480 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -7393,3 +7394,13 @@ Publication copy: [tasks/ELZ-557-ai-text-consumer-limit.md](../../tasks/ELZ-557-
 **Product aims:** P09.
 
 **Acceptance:** The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).
+
+### ELZ-558
+
+ELZ-558 — assembly/knowledge-ingest: the two step-deadline tests wait for the call's `:DOWN` with a bound, and the step deadline leaves room for the database work
+
+Publication copy: [tasks/ELZ-558-knowledge-ingest-call-down-wait.md](../../tasks/ELZ-558-knowledge-ingest-call-down-wait.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).
