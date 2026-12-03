@@ -163,6 +163,48 @@ defmodule Elzoo.MemoryRecord.TestUpgradeAfterRead do
   end
 end
 
+# The third review's probe at cd5e270a: the isolation change and a read are queued before the
+# step, so they run after its call and before its own statements.
+defmodule Elzoo.MemoryRecord.TestUpgradeQueuedRead do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up do
+    execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+    execute(fn ->
+      repo().query!("SELECT 1", [], log: false)
+      send(:persistent_term.get({__MODULE__, :test}), {:snapshot_taken, self()})
+
+      receive do
+        :go -> :ok
+      end
+    end)
+
+    Elzoo.MemoryRecord.Migration.upgrade_current(
+      :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+    )
+  end
+end
+
+# A migration without a transaction that wraps only the call in one: the call sees a transaction,
+# but Ecto runs the queued statements after it closed.
+defmodule Elzoo.MemoryRecord.TestUpgradeManualTransaction do
+  @moduledoc false
+  use Ecto.Migration
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+
+  def up do
+    {:ok, :ok} =
+      repo().transaction(fn ->
+        Elzoo.MemoryRecord.Migration.upgrade_current(
+          :persistent_term.get({Elzoo.MemoryRecord.TestMigration, :prefix})
+        )
+      end)
+  end
+end
+
 defmodule Elzoo.MemoryRecord.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL

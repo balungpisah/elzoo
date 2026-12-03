@@ -8,6 +8,7 @@ defmodule Elzoo.MemoryRecordTest do
   alias Elzoo.MemoryRecord.{AdminRepo, AppRepo, Harness, Migration, RepeatableRepo}
   alias Elzoo.MemoryRecord.{TestBaseMigration, TestMigration, TestUpgrade}
   alias Elzoo.MemoryRecord.{TestUpgradeAfterRead, TestUpgradeNoTransaction}
+  alias Elzoo.MemoryRecord.{TestUpgradeManualTransaction, TestUpgradeQueuedRead}
   alias Elzoo.TenantIsolation, as: TI
   alias Elzoo.UntrustedContent, as: UC
 
@@ -1649,6 +1650,14 @@ defmodule Elzoo.MemoryRecordTest do
       s2 = req([{:subject, "s2"}], kinds: [:fact], max_records: 5)
       scans.(s2, ["o1000", "o0999", "o0998", "o0997", "o0996"], &(6 * &1))
       both = scans.(request, expected, &(6 * &1 + expired))
+
+      # Two kinds: one branch per (scope, kind), each bounded the same way; the summary branch
+      # of s1 holds 1,000 records older than the live facts, the fact branch the expired ones.
+      kinds = [:fact, :summary]
+      s1_two = req([{:subject, "s1"}], kinds: kinds, max_records: 5)
+      scans.(s1_two, expected, &(6 * &1 + expired))
+      both_two = req([{:subject, "s1"}, {:subject, "s2"}], kinds: kinds, max_records: 5)
+      scans.(both_two, expected, &(6 * &1 + expired))
       {s1, both}
     end
 
@@ -2323,8 +2332,12 @@ defmodule Elzoo.MemoryRecordTest do
     send(runner, :go)
 
     assert {:raised,
-            %ArgumentError{
-              message: "memory record upgrade must run in one READ COMMITTED migration transaction"
+            %Postgrex.Error{
+              postgres: %{
+                code: :invalid_transaction_state,
+                message:
+                  "memory record upgrade must run in one READ COMMITTED migration transaction"
+              }
             }} =
              Task.await(migration, 30_000)
 
@@ -2541,5 +2554,76 @@ defmodule Elzoo.MemoryRecordTest do
 
     for batch <- [1.0, "1", nil],
         do: assert(MR.purge_expired(m, "T1", %{ok | max_batch: batch}) == {:error, :invalid})
+  end
+
+  # A migration whose statements are queued: the isolation change and a read run after the call
+  # of upgrade_current/1 and before its statements.
+  defp queued_isolation_case!(m, p, role) do
+    base_schema!(p, role)
+    w!(m, "T1", prop("early"))
+    :persistent_term.put({TestUpgradeQueuedRead, :test}, self())
+
+    migration =
+      Task.async(fn ->
+        try do
+          Ecto.Migrator.up(AdminRepo, 3, TestUpgradeQueuedRead, prefix: p, log: false)
+        rescue
+          e -> {:raised, e}
+        end
+      end)
+
+    assert_receive {:snapshot_taken, runner}, 10_000
+    w!(m, "T1", prop("late"))
+    send(runner, :go)
+    Task.await(migration, 30_000)
+  end
+
+  test "ELZ-486 upgrade_current/1 checks the isolation in the queue, after queued statements",
+       %{m: m, p: p, role: role} do
+    assert {:raised,
+            %Postgrex.Error{
+              postgres: %{
+                code: :invalid_transaction_state,
+                message:
+                  "memory record upgrade must run in one READ COMMITTED migration transaction"
+              }
+            }} = queued_isolation_case!(m, p, role)
+
+    # Nothing was done; the step at READ COMMITTED then holds both records.
+    assert Harness.query!(AdminRepo, "SELECT to_regclass($1)", ["#{p}.#{@cur}"]).rows == [[nil]]
+    :ok = Ecto.Migrator.up(AdminRepo, 4, TestUpgrade, prefix: p, log: false)
+    Harness.grant_current!(AdminRepo, p, role)
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) |> Enum.sort() == ["early", "late"]
+  end
+
+  test "ELZ-486 upgrade_current/1 whose statements run after the caller's transaction closed does nothing",
+       %{m: m, p: p} do
+    w!(m, "T1", prop("a"))
+    :persistent_term.put({TestMigration, :prefix}, p)
+    before = catalog(p)
+
+    assert_raise Postgrex.Error, ~r/LOCK TABLE can only be used in transaction blocks/, fn ->
+      Ecto.Migrator.up(AdminRepo, 5, TestUpgradeManualTransaction, prefix: p, log: false)
+    end
+
+    assert catalog(p) == before
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
+  end
+
+  test "ELZ-486 a record whose successor is already a tombstone never becomes current", %{
+    m: m,
+    p: p
+  } do
+    # The successor y of x was forgotten before x arrives (a load of tombstones, then records):
+    # the trigger leaves x out, as the oracle does.
+    direct_params(
+      "T1",
+      ~s|INSERT INTO "#{p}".#{@tomb} (tenant, memory_id, scope_kind, scope_id, supersedes, forgotten_at_ms, actor_ref, reason) VALUES ('T1', 'y', 'subject', 's1', 'x', 1, 'a', 'user_request')|,
+      []
+    )
+
+    insert_rows!(p, "T1", [{"x", nil, 1}])
+    assert ids(recall!(m, "T1", [{:subject, "s1"}])) == []
+    assert current_rows(p) == oracle_current(p)
   end
 end

@@ -111,8 +111,9 @@ defmodule Elzoo.MemoryRecord.Migration do
   Add the current-record table, its index, trigger and floor and the expiry index to an install
   of an earlier revision, in one transaction of a consumer migration run by the table owner;
   `ArgumentError` with a fixed message when the migration runs outside a transaction
-  (`@disable_ddl_transaction`) or at an isolation other than READ COMMITTED, before any DDL is
-  queued. Writes of every revision stay correct
+  (`@disable_ddl_transaction`), before any DDL is queued; its first queued statement raises
+  SQLSTATE 25000 (`invalid_transaction_state`) with the same message when the transaction's
+  isolation is not READ COMMITTED, before any effect. Writes of every revision stay correct
   afterwards, because the trigger keeps the table. Run again, it is the repair: it re-creates
   whatever of these is missing, re-creates the function and the trigger (enabled), and refills
   the table from the records and tombstones, so writes made while the trigger did not fire
@@ -121,7 +122,26 @@ defmodule Elzoo.MemoryRecord.Migration do
   """
   def upgrade_current(prefix) do
     p = prefix!(prefix)
-    unless repo().in_transaction?() and read_committed?(), do: raise(ArgumentError, @transaction)
+    unless repo().in_transaction?(), do: raise(ArgumentError, @transaction)
+
+    # The isolation check runs in the queue, as the statement right before the locks, because
+    # Ecto runs a migration's statements only after up/0 returns: a check made when this function
+    # is called could not see a SET TRANSACTION or a read that the caller queued before it. The
+    # isolation of a transaction cannot change after its first query, and nothing can be queued
+    # between these statements, so at READ COMMITTED every step below reads after the locks and
+    # the fill holds every write committed before them; at REPEATABLE READ or SERIALIZABLE a
+    # snapshot fixed by an earlier statement would miss the writes committed in between, so the
+    # step raises before any effect. If the queued statements run outside a transaction block
+    # (the caller's own transaction closed before Ecto flushed them), LOCK TABLE refuses.
+    execute("""
+    DO $$
+    BEGIN
+      IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION '#{@transaction}' USING ERRCODE = 'invalid_transaction_state';
+      END IF;
+    END
+    $$
+    """)
 
     # The lock order of every path (records, tombstones, current): the upgrade waits for the
     # calls in flight and holds every later one until its commit. The current table is created
@@ -166,17 +186,6 @@ defmodule Elzoo.MemoryRecord.Migration do
     expiry_index(p, "IF NOT EXISTS ")
     execute("DROP INDEX IF EXISTS #{p}.elzoo_memory_records_recall")
     :ok
-  end
-
-  # SHOW takes no snapshot, so it does not fix one for a REPEATABLE READ transaction; under READ
-  # COMMITTED every step below reads after the locks, so the fill sees every write that committed
-  # before them. At REPEATABLE READ a snapshot taken before the locks (by any earlier read of the
-  # migration) would miss the writes committed in between.
-  defp read_committed? do
-    match?(
-      %{rows: [["read committed"]]},
-      repo().query!("SHOW transaction_isolation", [], log: false)
-    )
   end
 
   # The current records: one row per record that no record and no tombstone supersedes,
