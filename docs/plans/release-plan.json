@@ -17410,7 +17410,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/runtime/lua-sandbox/piece.json",
-      "manifest_sha256": "b0aed8a77869bcd82b8228d463c902e0954012ac1f5ede90a4918a1c070ff15c"
+      "manifest_sha256": "98ca6431f20e28e84296510abd485398074ebb02fecf042e0d1d7b1d9f0833ad"
     },
     {
       "id": "domain/recipe-graph",
