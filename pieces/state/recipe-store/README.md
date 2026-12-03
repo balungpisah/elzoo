@@ -55,8 +55,15 @@ whole interface on the Memory Store.
 `put/3` writes the compact JSON of the package (keys in byte order) under the
 artifact ID of the 64 hex characters of its identity, with access expiry and
 retention `:never`, and then appends a `stored` record. The same package again
-writes nothing; a package whose identity is marked deleted is
-`{:error, :deleted}`. `get/3` returns the stored map after its identity was
+writes nothing. When the identity carries a delete mark, before the artifact
+write or after it (also when that write failed), `put/3` writes nothing more and
+runs `Artifact.delete_all/3` for the identity, as `delete/3` does: it returns
+`{:error, :deleted}` when that is complete, else `{:error, {:delete_incomplete,
+reason}}` with the reasons below. So when a `delete/3` has answered `{:ok,
+:deleted}` before a racing put's version existed, the put's caller is the one
+told; `delete/3` of the identity, or the same `put/3` again, finishes it. With
+no mark, or when that read fails, an artifact failure is `{:error, {:artifact,
+reason}}`. `get/3` returns the stored map after its identity was
 computed again from the bytes. `check/4` returns the result of
 `RecipeCheck.check/2` unchanged; only `{:ok, verdict}` is recorded (identity and
 upper cost). `publish/3` needs a stored, checked, live version; go-back is a
@@ -143,6 +150,16 @@ state is too large, not the history.
   finished by calling `delete/3` again; `{:uploads_unsettled, versions}` (a
   staging version whose upload outcome is unknown) is finished by a `delete/3`
   after the artifact's `staging_ttl_ms`.
+- A `put/3` stopped between its artifact write and its read of the tenant
+  stream, after a `delete/3` of the same identity has answered `{:ok,
+  :deleted}`, leaves its artifact version (committed, or staging if it stopped
+  before its commit) and its bytes at that record's `object_key`, under the
+  identity's mark; no caller has been told. The next `delete/3` or `put/3` of
+  that identity erases it and reports the result. Such a leftover, an
+  incomplete erase whose caller never calls again, or a version left by a
+  `put/3` that answered `:contended`, `:indeterminate` or `{:log, _}` after its
+  artifact write, stays until ELZ-537 (a sweep of the marked identities)
+  merges.
 - A pin record is a record, not a lease: a Run that never unpins keeps the
   version. The host pins before a Run starts, unpins when it has ended (also
   after a crash) and never calls `delete`, `delete_all` or `reap` of
@@ -207,5 +224,11 @@ selected law is not a proof of the fold or of the storage.
   `{:ok, :deleted}` with bytes left in the object store (an object delete
   refused or unknown, or a staging version whose upload outcome is unknown).
   To move: treat both like any `:delete_incomplete` and call `delete/3` again
-  later (for `:uploads_unsettled`, after the artifact's `staging_ttl_ms`);
-  nothing else.
+  later (for `:uploads_unsettled`, after the artifact's `staging_ttl_ms`).
+  **Breaking:** `put/3` returns `{:error, {:delete_incomplete, reason}}` where
+  it returned `{:error, :deleted}` (or `{:error, {:artifact, reason}}` under a
+  delete mark) with bytes of a version of a deleted identity left; it now runs
+  the erase for an identity that carries the mark, also when the mark was
+  there before the call. To move: treat it like `{:error, :deleted}` and call
+  `delete/3` of the identity again later (for `:uploads_unsettled`, after the
+  artifact's `staging_ttl_ms`); nothing else.
