@@ -219,6 +219,43 @@ defmodule Elzoo.ExportTest do
     :ok
   end
 
+  # ELZ-542: the budget warning of a shard, without a consumer run: over the budget it prints the warning line, the
+  # workflow command (a job annotation) and appends the line to $GITHUB_STEP_SUMMARY; it never fails the test.
+  test "a shard over its budget warns in the log, an annotation and the run summary, and passes (ELZ-542)" do
+    summary = Path.join(System.tmp_dir!(), "elzoo-step-summary-#{System.unique_integer([:positive])}")
+    previous = System.get_env("GITHUB_STEP_SUMMARY")
+    System.put_env("GITHUB_STEP_SUMMARY", summary)
+
+    try do
+      over =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a", "b/b"], 901.5, "Top 1 slowest (900.0s)")
+        end)
+
+      line = "ELZOO AGGREGATE SHARD OVER BUDGET 2/5: 901.5 s > 900 s"
+      assert over =~ ~r/^#{Regex.escape(line)}$/m
+      assert over =~ ~r/^::warning title=Aggregate shard over budget::#{Regex.escape(line)}$/m
+      assert over =~ "Shard 2 IDs (2): a/a, b/b"
+      assert over =~ "Top 1 slowest (900.0s)"
+      assert over =~ "raise shard_size or add the ID to heavy"
+      assert File.read!(summary) == line <> "\n"
+
+      under =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a"], 900.0, "")
+        end)
+
+      assert under == ""
+      assert File.read!(summary) == line <> "\n"
+    after
+      File.rm(summary)
+
+      if previous,
+        do: System.put_env("GITHUB_STEP_SUMMARY", previous),
+        else: System.delete_env("GITHUB_STEP_SUMMARY")
+    end
+  end
+
   # ELZ-542: what only one consumer of every ready Piece shows: the copies of every ready Piece compile together
   # outside Elzoo with only upstream code paths (warnings are errors), the merged install configuration applies,
   # and the consumer application with every Piece's applications starts without the compiler and without Elzoo.
