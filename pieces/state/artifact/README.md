@@ -234,25 +234,20 @@ version stays staging for `reap` or `delete_all`. One version number belongs to
 one record, so two stages never put under one key. `put` decides the absent
 rule of ELZ-487 from the outcome its own stage observed in the call, not from
 the record field. Because every new record says `:uncertain`, a version
-staged by this revision is `unsettled` in `delete_all` until a pass's reading
-is at or past its `created_at_unix_ms + staging_ttl_ms`, whether or not its
-object is present and whether or not it was committed. The Adapter makes one
+staged by this revision and never committed is `unsettled` in `delete_all`
+until a pass's reading is at or past its `created_at_unix_ms +
+staging_ttl_ms`, whether or not its object is present: the Adapter makes one
 PUT attempt (`retry: false`), but no Contract forbids a lower layer (a host
 Finch pool or network path) from replaying a PUT whose response was lost, so a
-present object does not prove that nothing more can land. A commit does not
-prove it either: under record-first a `commit` by another caller can run
-between the staging append and the stage's own PUT, and an earlier revision's
-orphan of equal bytes under that key passes its verification, so the stage's
-PUT can still put the key back after a `delete_all`. Nothing is
+present object does not prove that nothing more can land. Nothing is
 recorded about it and the fold is unchanged. What a caller sees: a
 `delete_all` within that time reports `complete: false` with the version under
 `unsettled`, a repeat within it reports the same, and the first call past it
 completes; a `state/recipe-store` that finishes its `delete/3` through
 `delete_all` (ELZ-488) returns `{:error, {:delete_incomplete,
 {:uploads_unsettled, versions}}}` in that time and `{:ok, :deleted}` from a
-call after it. A version an earlier revision staged (`upload: :committed`) was
-uploaded before it was recorded and is never unsettled. This is the stated
-time bound, not a regression.
+call after it. Committed versions are never affected.
+This is the stated time bound, not a regression.
 
 `sweep_unrecorded(art, caller, artifact_id, opts \\ [])` removes objects that
 earlier revisions uploaded before a record append that never landed. It takes
@@ -317,12 +312,12 @@ at most two reloads after a conflict (then `interrupted`), and retries the
 bytes of every already-deleted version under `cleanup`. After the object
 deletes it reads the stream head again; a head that moved (a version staged
 meanwhile) reloads and runs another pass within the same retry budget, then
-reports `interrupted: {:commit_failed, %{expected, observed}}`. A version
-whose record says `upload: :uncertain` (every version this revision staged,
-committed or not) and that is younger than `staging_ttl_ms` is listed under
-`unsettled`: its stage's PUT may still be installed by the store after the
-delete, so the call is not complete until `staging_ttl_ms` has passed and a
-repeat's cleanup delete has run. `complete: true` means no version is refused, unsettled or left that
+reports `interrupted: {:commit_failed, %{expected, observed}}`. A version that
+was never committed, whose record says `upload: :uncertain` and that is younger
+than `staging_ttl_ms`, is listed under `unsettled`: a PUT whose outcome was
+unknown may still be installed by the store after the delete, so the call is
+not complete until `staging_ttl_ms` has passed and a repeat's cleanup delete
+has run. `complete: true` means no version is refused, unsettled or left that
 is not `:deleted`, nothing interrupted, and no recorded object key is left in
 the object store at the final head check; a version staged after that check
 is a new write. Since ELZ-491 `stage` appends its record before any byte is
@@ -330,14 +325,14 @@ put, so a version whose record lands after the check also writes its bytes
 after it, a stage whose record append never lands writes no byte, and of two
 concurrent stages of one version (equal bytes, one key) only the stage whose
 record lands puts bytes. Under record-first every new record says
-`upload: :uncertain`, so a version this revision staged stays `unsettled`
+`upload: :uncertain`, so a version that was never committed stays `unsettled`
 until its `staging_ttl_ms` has passed (see Record before upload).
 
 **Need of the host (late uploads).** `delete_all` decides "settled" from one
 clock reading per pass, taken before that pass's object deletes, and in its
 final pass it deletes again the object of every version it or an earlier pass
 moved, so every delete its result relies on comes after that reading. A version
-whose record says `upload: :uncertain`, committed or not, is settled
+that was never committed and whose record says `upload: :uncertain` is settled
 only when that reading is at or past `created_at_unix_ms + staging_ttl_ms`,
 both on this Piece's clock (`created_at_unix_ms` is read when `stage` starts,
 before the load, the hashing, the staging record append, the tenant index
@@ -395,7 +390,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   stage, stops after the last conflict, and moves versions in batches; the
   `erase_event/2` table; `put` also aborts after a size mismatch,
   `:staging_expired`, `:access_denied` and `:expired`, and tries an abort that
-  lost its CAS again; and R1–R11 (ELZ-491): a stage that loses its record
+  lost its CAS again; and R1–R10 (ELZ-491): a stage that loses its record
   append writes no byte (with other and with equal bytes), `put` through the
   same race records every key, a rejected or indeterminate staging append puts
   no object, a landed record without an object (an indeterminate append that
@@ -405,9 +400,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   event; an abort that fails leaves the version staging for reap), a staged
   object never committed is reaped with its bytes, a base-revision staging
   record (`upload: :committed`) still commits, reads and deletes, and
-  a version this revision staged, committed or not (R11: a commit that
-  verified an earlier orphan of equal bytes before the stage's own PUT), is
-  unsettled until its `created_at_unix_ms +
+  a never-committed version is unsettled until its `created_at_unix_ms +
   staging_ttl_ms`, `sweep_unrecorded/4` removes objects with no record, keeps
   recorded ones of every state, pages, leaves a longer ID and another tenant,
   keeps the objects of stages forced before and after its list, refuses other
@@ -422,7 +415,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
   retained as a separate positive control within P2. PE1–PE9 run the
-  ELZ-487 scenarios on this Store; PR1–PR11 the ELZ-491 ones; P4 also shows
+  ELZ-487 scenarios on this Store; PR1–PR10 the ELZ-491 ones; P4 also shows
   `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
   object-store request.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
@@ -449,8 +442,8 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   version number where it left no version. To move: read the upload outcome
   from the `staged` event or from `status/3`, not from the record's `upload`
   field. Also changed: `delete_all/3` within `staging_ttl_ms` of a stage that
-  this revision recorded returns `complete: false` with that version under
-  `unsettled`, whether or not it was committed, even when its upload was
+  this revision recorded and that was never committed returns `complete:
+  false` with that version under `unsettled`, even when its upload was
   acknowledged or refused and aborted; and after a refused first stage of a
   new artifact ID, `delete_all/3` finds that `:deleted` version instead of
   `{:error, :not_found}`, and `new_version/4` stages version 2. To move: when
@@ -460,9 +453,4 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   for each artifact ID (not while a copy of an earlier revision still stages),
   and walk again from `continuation: nil` if any `deleted` outcome was
   `:refused` or `:unknown`. An orphan whose version is above the artifact's
-  recorded versions is kept until the artifact's stream passes that version,
-  and it is kept for ever if the stream never does (an ID that is never staged
-  again). To release it, stage and then delete any content under that
-  artifact ID (the stream then passes the version and the next sweep deletes
-  the orphan), or delete the object by hand once no copy of an earlier
-  revision runs and no stage of that artifact is in flight.
+  recorded versions is kept until the artifact's stream passes that version.

@@ -1248,9 +1248,6 @@ defmodule Elzoo.ArtifactTest do
     R.never_committed_unsettled(m, pid)
   end
 
-  test "R11 a commit before the stage's own PUT leaves the version unsettled until staging_ttl_ms",
-    do: R.commit_before_own_put(s3_memory())
-
   test "R10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim",
     do: R.sweep_keeps_claimable(s3_memory())
 

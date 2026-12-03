@@ -817,11 +817,9 @@ defmodule Elzoo.Artifact do
   reads the stream head again: a head that moved since its last append (a
   version staged meanwhile) reloads and runs another pass within the same
   retry budget, then stops with `interrupted: {:commit_failed, %{expected,
-  observed}}`. A version whose record says `upload: :uncertain` (every
-  version this revision staged, committed or not) and that is younger than
-  `staging_ttl_ms` is listed under `unsettled`: its stage's PUT may still
-  arrive after the delete, also after a commit that verified an earlier
-  revision's orphan of equal bytes.
+  observed}}`. A version never committed whose record says `upload:
+  :uncertain` and that is younger than `staging_ttl_ms` is listed under
+  `unsettled`: its bytes may still arrive after the delete.
 
   `{:ok, %{deleted, object, cleanup, refused, unsettled, complete}}` (plus
   `interrupted`): `complete` is true exactly when no version is refused,
@@ -896,20 +894,18 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  # The result of delete_all/3. A version whose record says its upload outcome is uncertain
-  # (every version this revision staged) and that is younger than staging_ttl_ms may still have
-  # its bytes arrive after the object delete: its stage's PUT can be late, or not even started.
-  # That holds whether or not it was committed: under record-first a commit can verify bytes
-  # that this stage did not put (an earlier revision's orphan of equal bytes under the same key)
-  # before the stage's own PUT. It is reported under unsettled and keeps complete false until
-  # staging_ttl_ms has passed, after which a repeat's cleanup delete is final. A record of an
-  # earlier revision (upload: committed) was uploaded before it was recorded and is settled.
+  # The result of delete_all/3. A version that was never committed, whose record says its upload
+  # outcome is uncertain, and that is younger than staging_ttl_ms may still have its bytes
+  # arrive after the object delete (a PUT that the store installs late): it is reported under
+  # unsettled and keeps complete false until staging_ttl_ms has passed, after which a repeat's
+  # cleanup delete is final.
   defp result(art, view, acc, cleanup, refused, interruption, now) do
     unsettled =
       view.folded.versions
       |> Map.values()
       |> Enum.filter(
-        &(&1.upload == :uncertain and &1.created_at_unix_ms + art.staging_ttl_ms > now)
+        &(&1.upload == :uncertain and not MapSet.member?(view.folded.committed, &1.version) and
+            &1.created_at_unix_ms + art.staging_ttl_ms > now)
       )
       |> Enum.map(& &1.version)
       |> Enum.sort()

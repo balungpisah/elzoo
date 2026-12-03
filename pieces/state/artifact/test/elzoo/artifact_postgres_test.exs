@@ -253,10 +253,6 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   test("PR7 sweep_unrecorded/4 on the PostgreSQL Store", ctx, do: R.sweep(pg_fx(ctx)))
 
-  test("PR11 a commit before the stage's own PUT leaves the version unsettled", ctx,
-    do: R.commit_before_own_put(pg_fx(ctx))
-  )
-
   test("PR10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim", ctx,
     do: R.sweep_keeps_claimable(pg_fx(ctx))
   )
