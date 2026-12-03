@@ -6,7 +6,7 @@ Follows up #1303: its "Suggested fix" names `check-root` (root-a) as the second 
 push check.
 
 The order with the open tasks that touch the same paths:
-- **The aggregate-consumer-shards task** comes first. It adds the variable-count matrix for one part
+- **ELZ-542** (#1308) comes first. It adds the variable-count matrix for one part
   (`check-aggregate`), the plan job's shard output, the readers in the queue and the skip decision, and
   the guard pins. This task adds the second sharded part. It turns that one-part reading into a reading
   of sharded parts by name, now that there are two real uses.
@@ -17,7 +17,7 @@ The order with the open tasks that touch the same paths:
   `docs/development/10-symbolic-ci.md`.
 - **ELZ-469** (#1148) shares no path with this task.
 
-This task merges after the aggregate-consumer-shards task, ELZ-463 and ELZ-495, which change the same files. It only shortens main's wall time, so it does not hold back ELZ-463's warnings repair or ELZ-495's fork refusal.
+This task merges after ELZ-542, ELZ-463 and ELZ-495, which change the same files. It only shortens main's wall time, so it does not hold back ELZ-463's warnings repair or ELZ-495's fork refusal.
 
 ## Outcome and scope
 
@@ -26,7 +26,7 @@ A change of shared paths: CI workflow, merge queue, skip decision, workflow guar
 the full/affected local gate of `AGENTS.md` sections 1 and 5 for CI, workflow and queue changes. No
 Piece, index row or Piece Contract changes.
 
-Facts checked on `main` at `4341dfbe`, before the aggregate-consumer-shards task, ELZ-463 and ELZ-495.
+Facts checked on `main` at `4341dfbe`, before ELZ-542, ELZ-463 and ELZ-495.
 Confirm each when you start, after all three have merged; their line numbers will have moved. If one
 differs in substance, stop and ask.
 
@@ -43,8 +43,8 @@ differs in substance, stop and ask.
   (`:876-950`) needs it and tests `$ROOT`.
 - **What pins it.**
   - `scripts/check-ci-runners.py:39-40,164,288,300-346` (the job, its part, its cache-save steps);
-  - `scripts/merge-queue.py:59-71,437,952` and `scripts/ci-skip-decision.py:56-62`, as the
-    aggregate-consumer-shards task leaves them;
+  - `scripts/merge-queue.py:59-71,437,952` and `scripts/ci-skip-decision.py:56-62`, as
+    ELZ-542 leaves them;
   - their tests;
   - the ELZ-129 partition test in `test/export_test.exs`;
   - `test/check_selection_test.exs:327-379`;
@@ -73,7 +73,7 @@ differs in substance, stop and ask.
 ## The change
 
 **1. Partition.**
-- **One rule, generalised.** The aggregate-consumer-shards task's rule (a `heavy` list with a shard each,
+- **One rule, generalised.** ELZ-542's rule (a `heavy` list with a shard each,
   then the rest dealt round-robin over `ceil(count / shard_size)` shards of the sorted IDs) becomes one
   function for both parts: `Elzoo.CheckSelection.piece_shards(ids, shard_size, heavy)`, with the same
   rule in `scripts/aggregate-shards.py`.
@@ -114,7 +114,7 @@ differs in substance, stop and ask.
 
   `scripts/merge-queue.py` copies every `ELZOO ROOT A SHARD OVER BUDGET` line of the evidence run into
   its own output, and never refuses on one.
-- **What turns the warning into action.** The coordinator's rule of the aggregate-consumer-shards task,
+- **What turns the warning into action.** The coordinator's rule of ELZ-542,
   in the coordinator guide, now covers both parts:
   - a comment on #1303 for each warning, with the run, the shard and the runner class;
   - a follow-up issue, `CI: root-a shard <I> over budget`, with a constant-change task
@@ -164,7 +164,7 @@ one VM. That is not a Contract claim, and root-b already runs its files apart.
 
   Each shard job prints exactly one marker, its own: `ELZOO ROOT A SHARD PASSED I/K dirs=<sha256 of its sorted Piece directories joined by newlines>`, and no other shard's or part's marker. The aggregate shards keep their `ids=` digest.
 
-  The skipped matrix job keeps the name recorded by the aggregate-consumer-shards task.
+  The skipped matrix job keeps the name recorded by ELZ-542.
 - **The queue computes the shards itself, for both parts.** `scripts/merge-queue.py` and
   `scripts/ci-skip-decision.py` run their own copy of the partition (`scripts/aggregate-shards.py` from
   the queue's checkout of `main`, not the run's; in the skip decision, `main`'s copy is read with `git show origin/main:scripts/aggregate-shards.py`). For root-a, its root-a part runs over the head's Piece
@@ -210,7 +210,7 @@ one VM. That is not a Contract claim, and root-b already runs its files apart.
 Paths:
 - `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs`,
   `test/export_test.exs`;
-- the aggregate-consumer-shards task's data file and `scripts/aggregate-shards.py`,
+- ELZ-542's data file (`test/support/aggregate_shards.json`) and `scripts/aggregate-shards.py`,
   `scripts/test-aggregate-shards.py`;
 - `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`,
   `scripts/merge-queue.py`, `scripts/test-merge-queue.py`, `scripts/ci-skip-decision.py`,
@@ -284,7 +284,7 @@ Limits (write them in the pull request):
 - Async tests in different root-a shards no longer run at the same time in one VM.
 - The partition balances by count and the `root_heavy` list, not by measured time. The budget warning and
   the printed slowest modules show a new imbalance.
-- After this task and the aggregate-consumer-shards task, no single VM runs every Piece's tests: the aggregate shards run each Piece's tests in its shard's closure, and the root-a shards run them in the root project, split across VMs. Interference between Pieces' tests through the merged install configuration or shared application state is no longer checked. The whole-catalogue test still compiles and starts every ready Piece together, without tests.
+- After this task and ELZ-542, no single VM runs every Piece's tests: the aggregate shards run each Piece's tests in its shard's closure, and the root-a shards run them in the root project, split across VMs. Interference between Pieces' tests through the merged install configuration or shared application state is no longer checked. The whole-catalogue test still compiles and starts every ready Piece together, without tests.
 - Two full runs at once can wait for runners on the free plan's 20-job limit.
 
 ## One pull request or two
@@ -296,10 +296,10 @@ that: a task is one branch and one pull request, and the rule against folding ap
 defect, not to the same mechanism.
 
 They stay two tasks, with ELZ-463, ELZ-469 and ELZ-495 between them, for two reasons:
-- **Main is red now.** The aggregate task is the repair of #1303's red runs, a hard limit that fails on
+- **Main is red now.** ELZ-542 is the repair of #1303's red runs, a hard limit that fails on
   slow runners. Root-a has no limit near; it costs wall time only. Folding root-a in would make the
   repair larger, and its review and hosted evidence longer, while main keeps failing.
-- **No hook without a use.** The aggregate task alone has one sharded part. Making its readers generic
+- **No hook without a use.** ELZ-542 alone has one sharded part. Making its readers generic
   for a second part that does not exist yet would be a hook for a planned entry, which `AGENTS.md`
   section 4 forbids. This task does that generalisation, now that it has its second use.
 

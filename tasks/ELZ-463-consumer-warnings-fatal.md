@@ -29,7 +29,7 @@ alone before its merge.
    `run_consumer_suite!/5` passes `--warnings-as-errors` to the inner
    `mix test`, so a warning in a copied `lib/` file or in a copied test file
    fails the consumer suite. Every consumer built through `project/3` (per-ID,
-   aggregate, own consumer of a ready ID, and the helper tests) gets it.
+   aggregate shards and the whole-catalogue compile of ELZ-542, own consumer of a ready ID, and the helper tests) gets it.
 2. **Cure warnings fatal when the project asks for it.**
    `Mix.Tasks.Compile.Cure` fails the compile (after all sources of the run are
    compiled, listing each warning with its source file) when a Cure source
