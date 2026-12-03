@@ -147,35 +147,250 @@ defmodule Elzoo.ExportTest do
     assert output =~ "1 passed"
   end
 
-  # The aggregate consumer runs every ready bundle's own tests plus copy/compile.
-  # It grows with each ready Piece: 125.2 s locally on 2026-11-06; 493.6 s locally
-  # on 2026-11-07 (PR #59 head 4fdc8ad), where 360 s timed out twice on machine A CI.
-  # ELZ-253 / #571: the complete outer budget includes export, child compilation/tests and
-  # post-child checks. Local child work reached ~1,265 s; hosted child work took ~946 s.
-  # ELZ-343 / #814: 2,700 s. Hosted fast runners took 964 s at 114 ready Pieces (2026-11-20) and
-  # 1,079-1,085 s at 137 (2026-11-22): ~5 s per Piece, ~19 s per Piece from 133 to 137. Slow hosted
-  # runners took up to 1.32x (1,291 s at 126, 1,374 s at 136) and a local 4-CPU orb 1.29-1.36x
-  # (1,391 and 1,471 s at 137). 20 more Pieces at 20 s each, at 1.36x: ~2,020 s, ~680 s below this limit; a measured
-  # margin, not a worst-case guarantee. The inner run is ~75% sync (137 of 195 copied modules are
-  # `async: false`) and uses about one core; running them at once would split this consumer, a
-  # separate decision.
-  # ELZ-073: the aggregate consumer's inner limit, named so that the part test below can assert it.
+  # ELZ-542: the aggregate consumer runs as shards of the ready Pieces, one test per shard, and one
+  # whole-catalogue test compiles and starts every ready Piece together. The rule, the constants, the budget
+  # warning and the measured times are in the CI guide, section "Aggregate shards".
+  # ELZ-073: the inner limit of each inner test, named so that the part test below can assert it.
   @aggregate_inner_timeout 300_000
   def aggregate_inner_timeout, do: @aggregate_inner_timeout
 
-  @tag timeout: 2_700_000
-  @tag :aggregate_consumer
-  test "all selected sources compile and run outside Elzoo with only upstream code paths", ctx do
-    ids =
-      ctx.registry.entries
-      |> Map.values()
-      |> Enum.filter(&(&1["status"] == "ready"))
-      |> Enum.map(& &1["id"])
+  # The hard bound of each shard test. Its budget is half of it: a shard over the budget warns and passes.
+  @aggregate_shard_timeout 1_800_000
+  @aggregate_shard_budget_ms div(@aggregate_shard_timeout, 2)
+  def aggregate_shard_timeout, do: @aggregate_shard_timeout
+  def aggregate_shard_budget_ms, do: @aggregate_shard_budget_ms
+  @aggregate_whole_timeout 600_000
+  def aggregate_whole_timeout, do: @aggregate_whole_timeout
 
-    # Inner tests share one consumer with every ready Piece, so Cure reads every
-    # copied source root: one inner test hit the default 60 s on machine A CI
-    # (PR #59 run 42327909118). 5x default for this consumer only (ELZ-037).
-    assert_cure_consumer(ctx, ids, inner_timeout: @aggregate_inner_timeout)
+  @aggregate_shards Elzoo.CheckSelection.aggregate_shards(Elzoo.Registry.load!())
+  @aggregate_count length(@aggregate_shards)
+
+  for {ids, shard} <- Enum.with_index(@aggregate_shards, 1) do
+    @tag timeout: @aggregate_shard_timeout
+    @tag aggregate_shard: shard
+    test "aggregate shard #{shard} of #{@aggregate_count} compiles and runs outside Elzoo with only upstream code paths",
+         ctx do
+      ids = unquote(ids)
+      shard = unquote(shard)
+      started = System.monotonic_time(:millisecond)
+
+      summary =
+        assert_cure_consumer(ctx, ids,
+          only_tests_of: ids,
+          inner_timeout: @aggregate_inner_timeout,
+          slowest_modules: 20
+        )
+
+      seconds = (System.monotonic_time(:millisecond) - started) / 1000
+      Elzoo.ExportTest.shard_budget!(shard, @aggregate_count, ids, seconds, summary)
+    end
+  end
+
+  @doc """
+  ELZ-542: the budget warning of a shard. Over half of its limit, it prints the warning line with the shard's IDs,
+  its slowest modules and the two cures, the same line as a GitHub workflow command (a job annotation), and appends
+  the line to `$GITHUB_STEP_SUMMARY` when that is set. It never fails the test: the test's limit is the hard bound.
+  A summary file that cannot be written costs only the summary line; the log lines and the annotation stay.
+  """
+  def shard_budget!(shard, count, ids, seconds, summary, budget_ms \\ @aggregate_shard_budget_ms) do
+    budget = budget_ms / 1000
+
+    if seconds > budget do
+      line =
+        "ELZOO AGGREGATE SHARD OVER BUDGET #{shard}/#{count}: " <>
+          "#{:erlang.float_to_binary(seconds, decimals: 1)} s > #{trunc(budget)} s"
+
+      IO.puts(line)
+      IO.puts("Shard #{shard} IDs (#{length(ids)}): #{Enum.join(ids, ", ")}")
+      IO.puts("Slowest modules of shard #{shard}:\n#{summary}")
+
+      IO.puts(
+        "Cures: raise shard_size or add the ID to heavy in test/support/aggregate_shards.json " <>
+          "(the CI guide, section \"Aggregate shards\"); never raise the limit."
+      )
+
+      IO.puts("::warning title=Aggregate shard over budget::#{line}")
+
+      case System.get_env("GITHUB_STEP_SUMMARY") do
+        path when is_binary(path) and path != "" ->
+          case File.write(path, line <> "\n", [:append]) do
+            :ok -> :ok
+            {:error, reason} -> IO.puts("The run summary was not written: #{inspect(reason)}")
+          end
+
+        _ ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  # ELZ-542: the budget warning of a shard, without a consumer run: over the budget it prints the warning line, the
+  # workflow command (a job annotation) and appends the line to $GITHUB_STEP_SUMMARY; it never fails the test.
+  test "a shard over its budget warns in the log, an annotation and the run summary, and passes (ELZ-542)" do
+    summary =
+      Path.join(System.tmp_dir!(), "elzoo-step-summary-#{System.unique_integer([:positive])}")
+
+    previous = System.get_env("GITHUB_STEP_SUMMARY")
+    System.put_env("GITHUB_STEP_SUMMARY", summary)
+
+    try do
+      over =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a", "b/b"], 901.5, "Top 1 slowest (900.0s)")
+        end)
+
+      line = "ELZOO AGGREGATE SHARD OVER BUDGET 2/5: 901.5 s > 900 s"
+      assert over =~ ~r/^#{Regex.escape(line)}$/m
+      assert over =~ ~r/^::warning title=Aggregate shard over budget::#{Regex.escape(line)}$/m
+      assert over =~ "Shard 2 IDs (2): a/a, b/b"
+      assert over =~ "Top 1 slowest (900.0s)"
+      assert over =~ "raise shard_size or add the ID to heavy"
+      assert File.read!(summary) == line <> "\n"
+
+      under =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a"], 900.0, "")
+        end)
+
+      assert under == ""
+      assert File.read!(summary) == line <> "\n"
+
+      # A summary target that cannot be written (here a directory) keeps the warning advisory.
+      File.rm!(summary)
+      File.mkdir!(summary)
+
+      unwritable =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert :ok == shard_budget!(2, 5, ["a/a"], 901.5, "")
+        end)
+
+      assert unwritable =~ ~r/^#{Regex.escape(line)}$/m
+      assert unwritable =~ ~r/^::warning title=Aggregate shard over budget::#{Regex.escape(line)}$/m
+      assert unwritable =~ "The run summary was not written: :eisdir"
+    after
+      File.rm_rf(summary)
+
+      if previous,
+        do: System.put_env("GITHUB_STEP_SUMMARY", previous),
+        else: System.delete_env("GITHUB_STEP_SUMMARY")
+    end
+  end
+
+  # ELZ-542: a synthetic catalogue for the harness's test selection: owners `fixture/owner-a` (a module and a test
+  # that records its run) and `fixture/owner-b` (a test that records its run), and `fixture/poisoned`, a dependency of
+  # owner A whose copied test raises when it is loaded. The root lives under the destination, with the root files that
+  # an export reads and a synthetic guide; each fixture Piece starts from a copy of `integration/json`'s directory
+  # without its sources.
+  defp selection_registry!(ctx) do
+    root = Path.join(ctx.destination, "source")
+
+    for file <- ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json) do
+      File.mkdir_p!(Path.dirname(Path.join(root, file)))
+      File.cp!(file, Path.join(root, file))
+    end
+
+    guide = Path.join(root, "docs/consuming.md")
+    File.mkdir_p!(Path.dirname(guide))
+    File.write!(guide, "# Synthetic consumer guide\n")
+    template = ctx.registry.entries["integration/json"]
+
+    pieces = [
+      {"fixture/poisoned", [],
+       [{"test/elz542_poisoned_test.exs", "raise \"a copied dependency test was loaded\"\n"}]},
+      {"fixture/owner-a", ["fixture/poisoned"],
+       [
+         {"lib/elzoo/elz542_owner_a.ex",
+          "defmodule Elzoo.Elz542OwnerA do\n  def ok, do: :ok\nend\n"},
+         {"test/elz542_owner_a_test.exs", ran_test("Elz542OwnerATest", "elz542_owner_a_ran")}
+       ]},
+      {"fixture/owner-b", [],
+       [{"test/elz542_owner_b_test.exs", ran_test("Elz542OwnerBTest", "elz542_owner_b_ran")}]}
+    ]
+
+    entries =
+      for {id, dependencies, files} <- pieces do
+        directory = "pieces/" <> id
+        File.mkdir_p!(Path.dirname(Path.join(root, directory)))
+        File.cp_r!(template["directory"], Path.join(root, directory))
+        for role <- ~w(lib cure test examples), do: File.rm_rf!(Path.join([root, directory, role]))
+
+        for {file, source} <- files do
+          File.mkdir_p!(Path.dirname(Path.join([root, directory, file])))
+          File.write!(Path.join([root, directory, file]), source)
+        end
+
+        tests = for {file, _} <- files, String.starts_with?(file, "test/"), do: file
+
+        piece =
+          template
+          |> Map.drop(~w(directory summary disposition phase manifest))
+          |> Map.merge(%{
+            "id" => id,
+            "dependencies" => dependencies,
+            "providers" => [],
+            "files" => Enum.map(files, &elem(&1, 0)),
+            "contract" => "Synthetic test-selection fixture.",
+            "grounding" =>
+              for(
+                f <- tests,
+                do: %{"kind" => "test", "file" => f, "claim" => "Selection sentinel."}
+              )
+          })
+
+        File.write!(Path.join([root, directory, "piece.json"]), Jason.encode!(piece))
+        %{"id" => id, "status" => "ready", "manifest" => directory <> "/piece.json"}
+      end
+
+    File.write!(
+      Path.join(root, "registry/catalogue.json"),
+      Jason.encode!(%{"schema_version" => 1, "entries" => entries})
+    )
+
+    Elzoo.Registry.load!(root)
+  end
+
+  defp ran_test(module, sentinel) do
+    """
+    defmodule #{module} do
+      use ExUnit.Case
+      test "records its run", do: File.write!(#{inspect(sentinel)}, "")
+    end
+    """
+  end
+
+  # ELZ-542: a shard's inner run loads the test files of each listed owner and no other copied test file.
+  test "a shard loads the tests of each of its owners and no copied dependency test (ELZ-542)",
+       ctx do
+    registry = selection_registry!(ctx)
+    owners = ["fixture/owner-a", "fixture/owner-b"]
+    assert_cure_consumer(%{ctx | registry: registry}, owners, only_tests_of: owners)
+    assert File.regular?(Path.join(ctx.destination, "test/elz542_poisoned_test.exs"))
+    assert File.regular?(Path.join(ctx.destination, "elz542_owner_a_ran"))
+    assert File.regular?(Path.join(ctx.destination, "elz542_owner_b_ran"))
+  end
+
+  # ELZ-542: the whole-catalogue consumer compiles every copy and loads no copied test file.
+  test "the compile-only consumer loads no copied test (ELZ-542)", ctx do
+    registry = selection_registry!(ctx)
+    owners = ["fixture/owner-a", "fixture/owner-b"]
+    assert_cure_consumer(%{ctx | registry: registry}, owners, compile_only: true)
+    assert File.regular?(Path.join(ctx.destination, "test/elz542_poisoned_test.exs"))
+    refute File.exists?(Path.join(ctx.destination, "elz542_owner_a_ran"))
+    refute File.exists?(Path.join(ctx.destination, "elz542_owner_b_ran"))
+  end
+
+  # ELZ-542: what only one consumer of every ready Piece shows: the copies of every ready Piece compile together
+  # outside Elzoo with only upstream code paths (warnings are errors), the merged install configuration applies,
+  # and the consumer application with every Piece's applications starts without the compiler and without Elzoo.
+  # No inner test file runs; each Piece's tests run in its shard.
+  @tag timeout: @aggregate_whole_timeout
+  @tag :aggregate_whole
+  test "every ready Piece compiles and starts together in one consumer outside Elzoo (whole catalogue)",
+       ctx do
+    ids = for {id, %{"status" => "ready"}} <- ctx.registry.entries, do: id
+    assert_cure_consumer(ctx, Enum.sort(ids), compile_only: true)
   end
 
   # ELZ-152: the first step of the aggregate consumer above, alone: the plan of every ready Piece into one
@@ -262,9 +477,16 @@ defmodule Elzoo.ExportTest do
       Enum.flat_map(Elzoo.CureConsumerCase.consumer_test_modules(), & &1.__ex_unit__().tests)
 
     per_id = Enum.filter(tests, &Map.has_key?(&1.tags, :consumer_id))
-    aggregate = Enum.filter(tests, &Map.has_key?(&1.tags, :aggregate_consumer))
+
+    aggregate =
+      Enum.filter(
+        tests,
+        &(Map.has_key?(&1.tags, :aggregate_shard) or Map.has_key?(&1.tags, :aggregate_whole))
+      )
+
     assert length(per_id) == 28
-    assert length(aggregate) == 1
+    # ELZ-542: one test per shard and the whole-catalogue test.
+    assert length(aggregate) == length(Elzoo.CheckSelection.aggregate_shards(ctx.registry)) + 1
 
     # The per-test limits are part of the measured layout: 240 s for the concurrent groups, 120 s for the
     # sequential PostgreSQL consumers except `assembly/durable-job` with 300 s (ELZ-062).
@@ -309,7 +531,7 @@ defmodule Elzoo.ExportTest do
 
     filters = opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
     remaining = Enum.filter(tests, &(ExUnit.Filters.eval([], filters, &1.tags, tests) == :ok))
-    assert length(remaining) == length(tests) - 27
+    assert length(remaining) == length(tests) - 26 - length(aggregate)
 
     assert Enum.any?(remaining, fn test ->
              test.name == :"test an OTP-only piece runs in a normal independent Mix project"
@@ -371,10 +593,17 @@ defmodule Elzoo.ExportTest do
     for test <- tests do
       expected =
         cond do
-          Map.has_key?(test.tags, :aggregate_consumer) -> [["aggregate"]]
-          test.tags[:consumer_id] in postgres -> [["consumers-db"]]
-          Map.has_key?(test.tags, :consumer_id) -> [["consumers"]]
-          true -> [["root-a"], ["root-b"]]
+          Map.has_key?(test.tags, :aggregate_shard) or Map.has_key?(test.tags, :aggregate_whole) ->
+            [["aggregate"]]
+
+          test.tags[:consumer_id] in postgres ->
+            [["consumers-db"]]
+
+          Map.has_key?(test.tags, :consumer_id) ->
+            [["consumers"]]
+
+          true ->
+            [["root-a"], ["root-b"]]
         end
 
       actual = Enum.filter(Elzoo.CheckSelection.parts(), &selects?.(&1, test))
@@ -384,7 +613,8 @@ defmodule Elzoo.ExportTest do
     end
 
     per_part = fn part -> Enum.filter(tests, &selects?.(part, &1)) end
-    assert length(per_part.("aggregate")) == 1
+    shards = Elzoo.CheckSelection.aggregate_shards(Elzoo.Registry.load!())
+    assert length(per_part.("aggregate")) == length(shards) + 1
     assert length(per_part.("consumers-db")) == length(postgres)
     assert length(per_part.("consumers-db")) == 5
     assert length(per_part.("consumers")) == 23
@@ -396,12 +626,45 @@ defmodule Elzoo.ExportTest do
     assert per_part.("root-b") != []
 
     assert length(per_part.("root-a")) + length(per_part.("root-b")) ==
-             length(tests) - 1 - length(Elzoo.CheckSelection.consumer_ids())
+             length(tests) - length(shards) - 1 - length(Elzoo.CheckSelection.consumer_ids())
 
-    # Limits that the split must not lose: the aggregate consumer (the selection test above counts it but
+    # ELZ-542: `mix check --part aggregate --shard I/K` selects shard I's test, and shard 1 also the
+    # whole-catalogue test; together the shards select the aggregate part.
+    by_shard =
+      for shard <- 1..length(shards) do
+        {:ok, selection} =
+          Elzoo.CheckSelection.aggregate_part(Elzoo.Registry.load!(), "#{shard}/#{length(shards)}")
+
+        {opts, [], []} =
+          OptionParser.parse(Elzoo.CheckSelection.test_args(selection),
+            strict: [only: :keep, warnings_as_errors: :boolean]
+          )
+
+        include = opts |> Keyword.get_values(:only) |> ExUnit.Filters.parse()
+
+        selected =
+          Enum.filter(tests, fn test ->
+            tags = Map.put(test.tags, :test, test.name)
+            ExUnit.Filters.eval(include, [:test], tags, [test]) == :ok
+          end)
+
+        assert Enum.map(selected, & &1.tags[:aggregate_shard]) |> Enum.reject(&is_nil/1) == [shard]
+        assert Enum.any?(selected, &Map.has_key?(&1.tags, :aggregate_whole)) == (shard == 1)
+        selected
+      end
+
+    assert Enum.sort(List.flatten(by_shard)) == Enum.sort(per_part.("aggregate"))
+
+    # Limits that the split must not lose: the aggregate shards (the selection test above counts them but
     # does not assert its limits) and the per-ID limits are asserted by the test above.
-    [aggregate] = Enum.filter(tests, &Map.has_key?(&1.tags, :aggregate_consumer))
-    assert aggregate.tags.timeout == 2_700_000
+    for test <- Enum.filter(tests, &Map.has_key?(&1.tags, :aggregate_shard)) do
+      assert test.tags.timeout == Elzoo.ExportTest.aggregate_shard_timeout()
+    end
+
+    [whole] = Enum.filter(tests, &Map.has_key?(&1.tags, :aggregate_whole))
+    assert whole.tags.timeout == Elzoo.ExportTest.aggregate_whole_timeout()
+    assert Elzoo.ExportTest.aggregate_shard_timeout() == 1_800_000
+    assert Elzoo.ExportTest.aggregate_shard_budget_ms() == 900_000
     assert Elzoo.ExportTest.aggregate_inner_timeout() == 300_000
   end
 
@@ -416,7 +679,7 @@ defmodule Elzoo.ExportTest do
 
     # No tag of a part of the full check. The limit of ELZ-153 is on these tests and on no other test.
     for test <- own do
-      for tag <- [:consumer_id, :aggregate_consumer] do
+      for tag <- [:consumer_id, :aggregate_shard, :aggregate_whole] do
         refute Map.has_key?(test.tags, tag), "#{test.tags.new_piece_consumer} has the tag #{tag}"
       end
 
