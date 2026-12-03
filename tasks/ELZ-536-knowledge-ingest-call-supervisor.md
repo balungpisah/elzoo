@@ -143,5 +143,4 @@ New external dependencies: none.
    - Run `git diff --check`.
 
    Report each command and its exit code. Require a green exact-head
-   `check-piece` and one light review: a passed option and a refused host
-   key, with no change to timing or storage.
+   `check-piece` and the review of `AGENTS.md` section 6.
