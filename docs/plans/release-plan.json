@@ -13759,8 +13759,7 @@
         "ELZ-461",
         "ELZ-462",
         "ELZ-458",
-        "ELZ-542",
-        "ELZ-544"
+        "ELZ-542"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13774,7 +13773,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "b9edc1ed711cc7b1c2d2ff1801d495bca74c9c66241f199b32564b3ec24ff438"
+      "issue_body_sha256": "0c0ea2888ee4caa004893f815771dd87f7b11c15dae48b7f6fe28e6b733062ed"
     },
     {
       "id": "ELZ-464",
@@ -16081,7 +16080,8 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-542"
+        "ELZ-542",
+        "ELZ-463"
       ],
       "status": "published 2026-12-03",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -16095,7 +16095,7 @@
       ],
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
-      "issue_body_sha256": "31d8ec3865ef540c2c1a806327a3f578c24e894367aeabafd28456a9ee85f7ba"
+      "issue_body_sha256": "ae33578c582c1240c6c7ad8b538d53cad37678323155d1f9444383741ffa9481"
     }
   ],
   "entries": [

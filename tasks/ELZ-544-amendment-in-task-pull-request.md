@@ -1,6 +1,6 @@
 # ELZ-544 — flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge
 
-- Dependencies: ELZ-542
+- Dependencies: ELZ-542, ELZ-463
 
 Closes #1307.
 
@@ -19,11 +19,8 @@ The order with the open tasks that touch the same paths:
   `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`,
   `scripts/merge-queue.py`, `scripts/test-merge-queue.py`, `docs/development/10-symbolic-ci.md` and
   `docs/development/13-coordinator.md`.
-- **This task merges before ELZ-463**, which also changes `AGENTS.md` and
-  `docs/development/10-symbolic-ci.md`. The amendment of ELZ-463 that adds this task to its
-  `- Dependencies:` line, and tells pull request #1295 to merge `main` after it, is published together
-  with this task.
-- **ELZ-469, ELZ-495 and ELZ-543** (the root-a shards) depend on ELZ-463, so they follow this task through it. They
+- This task merges after ELZ-463, which also changes `AGENTS.md` and `docs/development/10-symbolic-ci.md`.
+- **ELZ-469, ELZ-495 and ELZ-543** (the root-a shards) depend on ELZ-463 and are not ordered against this task; whichever merges later takes a merge of `main`. They
   also change `AGENTS.md`, the workflow, the runner guard, the queue and the CI and coordinator guides.
 
 ## Outcome and scope
@@ -80,7 +77,7 @@ Facts checked on `main` at `af202635`. Confirm each when you start, after ELZ-54
 The rules apply to a pull request whose branch is `task/ELZ-NNN`. A pull request from any other branch
 is outside this check: it prints `ELZOO TASK AMENDMENT: not a task branch` and exits 0. Such pull requests
 are publications and other coordinator pull requests, merged by the coordinator under the publication
-rules of the coordinator guide. The queue already refuses a branch that is not `task/ELZ-###`.
+rules of the coordinator guide. The queue already refuses a branch that is not `task/ELZ-NNN`.
 - **Only its own task file.** Among `tasks/`, only the file that `main`'s job row of `ELZ-NNN` names in
   `paths` may change. The coordinator one-PR path of `AGENTS.md` section 1 may also add that file when
   the base has no row for `ELZ-NNN`. Any other added, deleted, renamed or modified file under `tasks/` is
