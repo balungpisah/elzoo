@@ -316,21 +316,21 @@ defmodule Elzoo.ToolRegistryTest do
     assert result == %{callable: {:adapter, "issues", "search"}, changed: true}
   end
 
+  @cycles [
+    %{"$ref" => "#"},
+    %{
+      "definitions" => %{
+        "a" => %{"$ref" => "#/definitions/b"},
+        "b" => %{"$ref" => "#/definitions/a"}
+      },
+      "$ref" => "#/definitions/a"
+    },
+    %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}
+  ]
+
   # The descriptor schema is untrusted MCP server data (#1113).
   test "untrusted_schemas_are_bounded" do
-    cycles = [
-      %{"$ref" => "#"},
-      %{
-        "definitions" => %{
-          "a" => %{"$ref" => "#/definitions/b"},
-          "b" => %{"$ref" => "#/definitions/a"}
-        },
-        "$ref" => "#/definitions/a"
-      },
-      %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}
-    ]
-
-    for schema <- cycles do
+    for schema <- @cycles do
       task =
         Task.async(fn ->
           ToolRegistry.snapshot([
@@ -383,5 +383,72 @@ defmodule Elzoo.ToolRegistryTest do
              Task.yield(task, budget * 2 + 2_000) || Task.shutdown(task, :brutal_kill)
 
     assert div(micros, 1_000) < budget * 2 + 1_000
+  end
+
+  test "refresh_applies_the_untrusted_rule" do
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    for schema <- @cycles do
+      task =
+        Task.async(fn ->
+          ToolRegistry.refresh(base, "mcp", [tool("t", %{"input_schema" => schema})])
+        end)
+
+      assert {:ok, {:error, :invalid_descriptor}} =
+               Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  test "a_build_over_the_budget_is_invalid_descriptor" do
+    # The bounded build exceeds the checker's heap budget, so the descriptor is
+    # refused before PayloadSchema.build/2 would build it without a bound in
+    # the caller.
+    heavy =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    schema = %{"type" => "object", "properties" => heavy}
+    assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.build(schema)
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    for call <- [
+          fn ->
+            ToolRegistry.snapshot([
+              source("mcp", "host_listing", [tool("h", %{"input_schema" => schema})])
+            ])
+          end,
+          fn -> ToolRegistry.refresh(base, "mcp", [tool("h", %{"input_schema" => schema})]) end
+        ] do
+      task = Task.async(call)
+
+      assert {:ok, {:error, :invalid_descriptor}} =
+               Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  test "payload_schema_build_still_narrows" do
+    # PayloadSchema.build/2 stays after the untrusted build, so the accepted set
+    # only narrows: draft-07 and the 2020-12 spelling with `#`, which the
+    # untrusted checker accepts, are refused; the exact 2020-12 URI is accepted.
+    for dialect <- [
+          "http://json-schema.org/draft-07/schema#",
+          "https://json-schema.org/draft-07/schema",
+          "https://json-schema.org/draft/2020-12/schema#"
+        ] do
+      schema = Map.put(@schema, "$schema", dialect)
+      assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(schema)
+
+      assert ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("d", %{"input_schema" => schema})])
+             ]) == {:error, :invalid_descriptor}
+    end
+
+    exact = Map.put(@schema, "$schema", "https://json-schema.org/draft/2020-12/schema")
+
+    assert {:ok, _} =
+             ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("d", %{"input_schema" => exact})])
+             ])
   end
 end

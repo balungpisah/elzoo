@@ -25,7 +25,10 @@ exactly `"trust"` (must be `"untrusted"`), `"name"` (1 to 128 bytes of
 both `Elzoo.PayloadSchema.Untrusted.build/1` and `Elzoo.PayloadSchema.build/2`
 accept for the argument Port; the bounded untrusted build runs first, so a
 cyclic or over-budget schema is refused `invalid_descriptor` before JSV builds
-it in the caller). Description and
+it in the caller). Because `build/2` stays, the accepted dialect is draft
+2020-12 only: no `$schema`, or exactly
+`https://json-schema.org/draft/2020-12/schema`; a draft-07 schema, which the
+untrusted checker alone would accept, is `invalid_descriptor`. Description and
 annotations are carried, never interpreted. The trust stamp says that descriptor
 text is data; it is not the source kind and gives no authority.
 
@@ -107,10 +110,13 @@ outside the Contract.
   They cover the decision only, not lookup or validation.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/tool-registry/test` runs eight named groups:
+- Test: `mix test pieces/workflow/tool-registry/test` runs eleven named groups:
   `unknown_and_source_kind`, `same_name_two_sources`, `alias_grammar_and_bound`,
   `fresh_listing`, `one_validation_result`, `descriptor_rules`,
-  `laws_and_example`, `untrusted_schemas_are_bounded`. Lookup, alias, digest, description rule and map validation
+  `laws_and_example`, `untrusted_schemas_are_bounded`,
+  `refresh_applies_the_untrusted_rule`,
+  `a_build_over_the_budget_is_invalid_descriptor`,
+  `payload_schema_build_still_narrows`. Lookup, alias, digest, description rule and map validation
   are Elixir with tests only. Finite scenarios, not a universal proof.
 - Upstream: JSV 0.28.1 through `core/payload-schema`; the canonical encoding of
   `integration/ai-text`; Jason 1.4.5; SHA-256 of OTP `:crypto`.
@@ -136,8 +142,10 @@ whole call. Schema build and validation are bounded by the untrusted checker's
 budget; no bound on snapshot bytes. The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
 mark, tool-result handling or instruction loading. Telemetry, Config and Control
-are not applicable: pure functions over intrinsic operands (`check/2` and the
-descriptor check start short-lived, unlinked checker workers and nothing else).
+are not applicable: pure functions over intrinsic operands. Each bounded build
+or check (in `check/2` and the descriptor check) starts a short-lived, unlinked
+guard with a worker linked to it, both ended before the call returns, and arms a
+wall-clock backstop timer; nothing else.
 
 Modules are application-owned under `Elzoo.ToolRegistry` and
 `Cure.Elzoo.ToolRegistry`; redistributors rename them and the `:ToolRegistry`
@@ -153,11 +161,15 @@ tag. Apache-2.0; no new dependency or pin.
   (`:invalid_payload`, `:too_deep`, `:too_large`) stay. What breaks: a value
   that fails the schema now gives the inner reason `:schema_mismatch` instead
   of `{:violations, list}`, and `:invalid_schema` or `:budget_exceeded` are new
-  inner reasons; a descriptor whose schema has an in-place reference cycle
-  (for example `{"$ref":"#"}`), an anchor or dynamic reference, a non-local
-  `$ref`, or that exceeds the checker's budget is now refused
-  `invalid_descriptor` (before it
-  was accepted, and `integration/ai-text` would then refuse every request
-  carrying it). How to move: match only `{:validator_disagreement, _}`, as
+  inner reasons. A descriptor whose schema the untrusted checker refuses is now
+  refused `invalid_descriptor` wherever `build/2` alone accepted it: an in-place
+  reference cycle (for example `{"$ref":"#"}`), an anchor or dynamic
+  reference, a `$schema` below the root, a `$ref`, `$id` or `$schema` inside
+  `const` or `enum` data, a `$ref` of `#/` alone, with an ambiguous
+  percent-encoded `~` or `/`, or targeting a name map such as `#/properties`,
+  a `$id` that the untrusted checker refuses (`core/payload-schema` README,
+  "Untrusted schemas"), a schema over 1,048,576 encoded bytes
+  or 64 levels, or a build over the checker's budget. A non-local `$ref` was
+  already refused by `build/2` and stays refused. How to move: match only `{:validator_disagreement, _}`, as
   the ready callers do (`workflow/agent-loop`); take this revision with `core/payload-schema` at the
   revision that adds `Elzoo.PayloadSchema.Untrusted`.
