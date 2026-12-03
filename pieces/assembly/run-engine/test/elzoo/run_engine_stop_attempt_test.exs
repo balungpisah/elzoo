@@ -1,6 +1,64 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/run_engine_test_helper.exs", __DIR__)
 
+defmodule Elzoo.RunEngineStopAttemptTest.AppendGateStore do
+  # ELZ-496: the Unit's Store with one gate. Every call is forwarded; once armed, the next
+  # append (made by the Unit's Writer) reports itself to the test and waits for :go before
+  # it is forwarded, so a test can observe what happens before that record commits.
+  @behaviour Elzoo.DurableLog.Store
+
+  def new({_, opts} = store) do
+    control = ExUnit.Callbacks.start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    {__MODULE__, Map.merge(%{store: store, control: control}, Map.take(opts, [:fold]))}
+  end
+
+  def arm({__MODULE__, %{control: control}}, test), do: Agent.update(control, fn _ -> test end)
+
+  def append(adapter, stream, expected, records, items) do
+    {__MODULE__, %{control: control}} = adapter
+
+    case Agent.get_and_update(control, &{&1, nil}) do
+      nil ->
+        :ok
+
+      test ->
+        send(test, {:append_held, self()})
+        receive do: (:go -> :ok)
+    end
+
+    delegate(adapter, :append, [stream, expected, records, items])
+  end
+
+  def capabilities(adapter), do: delegate(adapter, :capabilities, [])
+  def head(adapter, stream), do: delegate(adapter, :head, [stream])
+  def read(adapter, stream, from, limit), do: delegate(adapter, :read, [stream, from, limit])
+  def read_at(adapter, stream, sequence), do: delegate(adapter, :read_at, [stream, sequence])
+  def pending(adapter, stream, limit), do: delegate(adapter, :pending, [stream, limit])
+  def read_ack(adapter, id), do: delegate(adapter, :read_ack, [id])
+
+  def latest_checkpoint(adapter, stream, version),
+    do: delegate(adapter, :latest_checkpoint, [stream, version])
+
+  def read_checkpoint(adapter, stream, sequence, version),
+    do: delegate(adapter, :read_checkpoint, [stream, sequence, version])
+
+  def read_maintenance(adapter, stream, operation),
+    do: delegate(adapter, :read_maintenance, [stream, operation])
+
+  def put_checkpoint(adapter, checkpoint), do: delegate(adapter, :put_checkpoint, [checkpoint])
+
+  def retain(adapter, stream, expected, through, nonce),
+    do: delegate(adapter, :retain, [stream, expected, through, nonce])
+
+  def ack(adapter, id, nonce), do: delegate(adapter, :ack, [id, nonce])
+
+  def repair_torn_tail(adapter, stream, expected, staged, nonce),
+    do: delegate(adapter, :repair_torn_tail, [stream, expected, staged, nonce])
+
+  defp delegate({__MODULE__, %{store: {module, _} = store}}, operation, args),
+    do: apply(module, operation, [store | args])
+end
+
 defmodule Elzoo.RunEngineStopAttemptTest.CompleteForwarder do
   # A seam between the engine and its Run owner: every call goes to the owner, except
   # what `mode` decides. `:kill` kills the engine at its `:complete` command, before the
@@ -175,7 +233,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   alias Elzoo.{DurableLog, DurableUnit, DynamicUnits, RunEngine}
   alias Elzoo.RunApprovalRelease, as: Run
   alias Elzoo.RunEngine.TestPattern
-  alias Elzoo.RunEngineStopAttemptTest.{CompleteForwarder, EvidenceFaultStore}
+  alias Elzoo.RunEngineStopAttemptTest.{AppendGateStore, CompleteForwarder, EvidenceFaultStore}
 
   setup do
     Process.flag(:trap_exit, true)
@@ -493,13 +551,23 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       c = fixture_for(:cancelled, 1)
       engine = start(c)
       assert {:ok, :applied} = start_run(c, engine)
-      assert_receive {:local_started, _}, 5_000
+      assert_receive {:local_started, task}, 5_000
+      monitor = Process.monitor(task)
       assert :ok = DynamicUnits.stop(c.directory, c.prefix)
       begin_attempt(c, "second")
       assert {:ok, :applied} = second_wake(c, engine)
       assert {_, %{phase: :settled}} = slot_of(view(engine), "slow")
       assert [_] = for(%{kind: :run_view, view: %{current_attempt: "second"}} <- records(c), do: 1)
-      refute Enum.any?(records(c), &match?(%{kind: :protocol, correlation: %{loss: _}}, &1))
+
+      # No local_restart loss (loss :unavailable) is recorded: the change of Attempt closed
+      # the work first. ELZ-496: that closure cancels the held task, whose one late offer
+      # (loss :killed) is committed classified late and changes nothing.
+      assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+
+      refute Enum.any?(
+               records(c),
+               &match?(%{kind: :protocol, correlation: %{loss: :unavailable}}, &1)
+             )
     end
   end
 
@@ -696,20 +764,355 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       send(task, :finish)
       wait_for(engine, &match?({_, %{phase: :settled, outcome: "completed"}}, slot_of(&1, "slow")))
     end
+  end
 
-    test "an input whose context holds cancel_work: true, past a running slot's deadline, cancels no task" do
-      c = fixture_for(:cancelled, 1)
-      engine = start(c)
-      assert {:ok, :applied} = start_run(c, engine)
-      assert_receive {:local_started, task}, 5_000
-      assert {_, %{phase: :running, deadline_ms: deadline}} = slot_of(unit_state(c), "slow")
-      assert deadline < 60_000
-      Agent.update(c.clock, fn _ -> deadline end)
-      monitor = Process.monitor(task)
-      context = verified(%{cancel_work: true})
-      assert {:ok, :applied} = RunEngine.input(engine, "late-wake", input(c, "wake"), context)
-      assert {_, %{phase: :settled}} = slot_of(view(engine), "slow")
-      refute_receive {:DOWN, ^monitor, :process, ^task, _}, 500
+  # ELZ-496: after each committed record, the held task of every local work that the record
+  # closed is cancelled at once (a change of Attempt, the end of the Run, the expiry pass,
+  # a cancel control); a slot that a request-cap stop retains, or that nothing closes, keeps
+  # its task. AsyncWork runs with max_concurrency 1, as under assembly/run-host.
+  describe "cancel_closed_local_work" do
+    test "attempt_change_cancels: the new Attempt's Run view closes the older Attempt's running local work and cancels its task; the new Attempt's local work dispatches" do
+      for version <- [1, 2], replaced <- [false, true] do
+        label = "v#{version} replaced: #{replaced}"
+        c = run_fixture(&two_local/1, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # With `replaced`, the Unit is replaced first, and the replacement's recovery takes
+        # the new Attempt's Run view (the engine still holds the task, ELZ-482).
+        if replaced, do: assert(:ok = DynamicUnits.stop(c.directory, c.prefix))
+        flush_pattern_inputs()
+        begin_attempt(c, "second")
+        assert {:ok, :applied} = second_wake(c, engine)
+
+        # The closure is the Run view's own settlement of the slot: `failed` (the fold's
+        # refusal with reason local_closed, which the closed callable never receives).
+        {:ok, %{entries: entries}} = transcript(engine)
+
+        assert [%{outcome: "failed", by: :run_view}] =
+                 for(%{type: :settlement, action_id: "slow"} = e <- entries, do: e),
+               label
+
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        # The capacity is free at once: the new Attempt's local work dispatches and completes.
+        assert {_, %{phase: :settled, outcome: "completed"}} =
+                 slot_of(
+                   wait_for(engine, &match?({_, %{phase: :settled}}, slot_of(&1, "next"))),
+                   "next"
+                 ),
+               label
+
+        # The only record of the closed work's own is its one late offer, classified late.
+        assert [{"failed", :killed, "local_lost"}] = local_outcomes(c, "slow"), label
+        refute Enum.any?(local_outcomes(c, "next"), &match?({_, _, "local_unavailable"}, &1))
+        GenServer.stop(engine)
+      end
+    end
+
+    test "run_end_cancels: the Run's end closes its running local work and cancels the task only after the terminal Run view commits" do
+      for version <- [1, 2] do
+        label = "v#{version}"
+        gate = AppendGateStore.new(memory_unit_store(version))
+        c = run_fixture(&two_local/1, version, max_concurrency: 1, unit_store: gate)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        {:ok, run} = Run.status(c.run, "run")
+
+        assert {:ok, _, _} =
+                 Run.command(c.run, %{
+                   kind: :complete,
+                   run_id: "run",
+                   attempt_id: "attempt",
+                   expected_revision: run.revision,
+                   outcome: :failed,
+                   reason: "named_ending",
+                   evidence_ref: nil
+                 })
+
+        # The next append is the terminal Run view's. While it is held, before it commits,
+        # the task is alive; it is killed only once that record has committed.
+        AppendGateStore.arm(gate, self())
+
+        call =
+          Task.async(fn -> RunEngine.input(engine, "observe-end", input(c, "wake"), verified()) end)
+
+        assert_receive {:append_held, writer}, 5_000
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 300, label
+        send(writer, :go)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        Task.await(call, 10_000)
+
+        assert %{outcome: :failed} = wait_for(engine, &(&1.outcome != nil))
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
+
+        assert [%{kind: :run_view, view: %{outcome: :failed}} | _] =
+                 Enum.drop_while(
+                   records(c),
+                   &(not match?(%{kind: :run_view, view: %{outcome: :failed}}, &1))
+                 )
+
+        GenServer.stop(engine)
+      end
+    end
+
+    test "expiry_cancels: the expiry pass that settles running local work cancels its task, with and without cancel_work in the caller's context" do
+      for version <- [1, 2], context <- [verified(), verified(%{cancel_work: true})] do
+        c = fixture_for(:cancelled, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+        assert {_, %{phase: :running, deadline_ms: deadline}} = slot_of(unit_state(c), "slow")
+        Agent.update(c.clock, fn _ -> deadline end)
+
+        assert {:ok, :applied} = RunEngine.input(engine, "late-wake", input(c, "wake"), context)
+        assert {_, %{phase: :settled}} = slot_of(view(engine), "slow")
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        GenServer.stop(engine)
+      end
+    end
+
+    test "context_never_cancels: an input whose context holds cancel_work: true and that settles nothing leaves the running task alive" do
+      for version <- [1, 2] do
+        c = fixture_for(:cancelled, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+        context = verified(%{cancel_work: true})
+        assert {:ok, :applied} = RunEngine.input(engine, "early-wake", input(c, "wake"), context)
+        assert {_, %{phase: :running}} = slot_of(view(engine), "slow")
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 500, "v#{version}"
+        send(task, :finish)
+
+        wait_for(
+          engine,
+          &match?({_, %{phase: :settled, outcome: "completed"}}, slot_of(&1, "slow"))
+        )
+
+        GenServer.stop(engine)
+      end
+    end
+
+    test "cancel_call_exit_does_not_halt: a cancel call that exits after the closing record committed neither halts nor fails the engine; the task runs on" do
+      for version <- [1, 2] do
+        c = run_fixture(&two_local/1, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # AsyncWork is gone (killed, so it does not stop its tasks): the engine's cancel
+        # call exits at once. The closing record has committed; the engine neither halts nor
+        # fails, and the task, which no live controller tracks, runs on.
+        Process.exit(c.async, :kill)
+        cancel = %{kind: :cancel, attempt_id: "attempt"}
+        assert {:ok, :applied} = RunEngine.control(engine, "cancel", cancel, verified())
+        assert Process.alive?(engine)
+        assert view(engine).reconciliation == nil, "v#{version}"
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow")
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 300
+        send(task, :finish)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+        GenServer.stop(engine)
+      end
+    end
+
+    test "late_offer_time_expires_other_waits: a current-Attempt late offer does not settle its own slot again; its expiry pass expires another wait its time has reached" do
+      for version <- [1, 2] do
+        label = "v#{version}"
+        script = fn frame -> [frame.([action("slow"), action("ask", "ask_person")])] end
+        c = run_fixture(script, version, max_concurrency: 1)
+
+        # The ask's deadline (45,000) is later than the local work's (40,000).
+        bindings =
+          Map.update!(c.opts[:bindings], "ask_person", fn b ->
+            Map.put(b, :facts, fn a -> %{b.facts.(a) | deadline_ms: 45_000} end)
+          end)
+
+        engine = start(c, bindings: bindings)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # A wake at 40,000 expires the local work; AsyncWork does not answer, so the cancel
+        # call exits at its call limit and stays queued there. The ask stays waiting.
+        :sys.suspend(c.async)
+        Agent.update(c.clock, fn _ -> 40_000 end)
+        assert {:ok, :applied} = RunEngine.input(engine, "wake-40000", input(c, "wake"), verified())
+        assert {_, %{phase: :settled, outcome: "expired"}} = slot_of(view(engine), "slow"), label
+        assert {_, %{phase: :waiting}} = slot_of(view(engine), "ask"), label
+        {slow_key, _} = slot_of(view(engine), "slow")
+        slow = unit_state(c).slots[slow_key]
+
+        # AsyncWork answers at 45,000: the queued cancel kills the task, and its late offer
+        # carries 45,000. Its own slot stays as the closure left it; its expiry pass expires
+        # the ask, whose deadline 45,000 has reached.
+        Agent.update(c.clock, fn _ -> 45_000 end)
+        :sys.resume(c.async)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        wait_late(c, "slow")
+        assert [{"failed", :killed, "local_lost"}] = local_outcomes(c, "slow"), label
+        assert unit_state(c).slots[slow_key] == slow, label
+
+        assert {_, %{phase: :settled, outcome: "expired"}} =
+                 slot_of(
+                   wait_for(engine, &match?({_, %{phase: :settled}}, slot_of(&1, "ask"))),
+                   "ask"
+                 ),
+               label
+
+        GenServer.stop(engine)
+      end
+    end
+
+    test "late_offer_of_closed_attempt_expires_nothing: a stale-Attempt late offer expires no wait its time has reached; the next current-Attempt input does" do
+      for version <- [1, 2] do
+        label = "v#{version}"
+        script = fn frame -> [frame.([action("slow")]), frame.([action("ask", "ask_person")])] end
+        c = run_fixture(script, version, max_concurrency: 1)
+
+        bindings =
+          Map.update!(c.opts[:bindings], "ask_person", fn b ->
+            Map.put(b, :facts, fn a -> %{b.facts.(a) | deadline_ms: 45_000} end)
+          end)
+
+        engine = start(c, bindings: bindings)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+
+        # AsyncWork does not answer: the cancel that the new Attempt's Run view sends stays
+        # queued there. The new Attempt's root asks, with a deadline of 45,000.
+        :sys.suspend(c.async)
+        flush_pattern_inputs()
+        begin_attempt(c, "second")
+        assert {:ok, :applied} = second_wake(c, engine)
+        assert {_, %{phase: :settled, outcome: "failed"}} = slot_of(view(engine), "slow"), label
+
+        assert {_, %{phase: :waiting}} =
+                 slot_of(wait_for(engine, &match?({_, _}, slot_of(&1, "ask"))), "ask"),
+               label
+
+        # AsyncWork answers at 45,000: the queued cancel kills the task, and its late offer
+        # carries 45,000 and the closed Attempt. It is classified late before any expiry
+        # pass, so the ask stays waiting although its deadline has been reached.
+        Agent.update(c.clock, fn _ -> 45_000 end)
+        :sys.resume(c.async)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        wait_late(c, "slow")
+        assert [{"failed", :killed, "local_lost"}] = local_outcomes(c, "slow"), label
+        assert unit_state(c).control.classification == :late, label
+        assert {_, %{phase: :waiting}} = slot_of(view(engine), "ask"), label
+
+        # The next input of the current Attempt at that time expires the ask.
+        current = verified(%{attempt_id: "second"})
+        assert {:ok, :applied} = RunEngine.input(engine, "wake-45000", input(c, "wake"), current)
+        assert {_, %{phase: :settled, outcome: "expired"}} = slot_of(view(engine), "ask"), label
+        GenServer.stop(engine)
+      end
+    end
+
+    test "late_offer_refused: the one late offer of a cancelled task, in either order, is committed classified late and changes nothing" do
+      for order <- [:cancel_first, :completion_first], version <- [1, 2] do
+        label = "#{order} v#{version}"
+        c = run_fixture(&two_local/1, version, max_concurrency: 1)
+        engine = start(c)
+        assert {:ok, :applied} = start_run(c, engine)
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+        flush_pattern_inputs()
+        # A closed local work keeps its Budget entry: the budgets do not move from here on.
+        budgets = unit_state(c).control.budgets
+        cancel = %{kind: :cancel, attempt_id: "attempt"}
+
+        case order do
+          :cancel_first ->
+            assert {:ok, :applied} = RunEngine.control(engine, "cancel", cancel, verified())
+            assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+
+          # The cancel control is queued at the suspended engine before the task completes,
+          # so the completion's offer comes after the closure: `cancel/2` finds the work
+          # settled ({:error, :late}) and only the completion is offered.
+          :completion_first ->
+            :sys.suspend(engine)
+            control = Task.async(fn -> RunEngine.control(engine, "cancel", cancel, verified()) end)
+            eventually(fn -> message_queue(engine) >= 1 end)
+            send(task, :finish)
+            assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+            :sys.resume(engine)
+            assert {:ok, :applied} = Task.await(control)
+        end
+
+        wait_late(c, "slow")
+        # The late offer is the last record, and the fold classified it late.
+        assert unit_state(c).control.classification == :late, label
+        slot = unit_state(c).slots[elem(slot_of(view(engine), "slow"), 0)]
+        assert %{phase: :settled, outcome: "failed"} = slot, label
+
+        late =
+          case order do
+            :cancel_first -> {"failed", :killed, "local_lost"}
+            :completion_first -> {"completed", nil, nil}
+          end
+
+        assert [^late] = local_outcomes(c, "slow"), label
+        assert unit_state(c).control.budgets == budgets, label
+
+        # The pattern gets at most the closure's outcome, once, never the late one.
+        slow_inputs = collect_slow_inputs([])
+        assert length(slow_inputs) <= 1, label
+        refute Enum.any?(slow_inputs, &(&1["outcome"] == "completed")), label
+
+        # A closure that reaches the pattern carries the reason local_closed.
+        for input <- slow_inputs,
+            do: assert(%{"outcome" => "failed", "payload" => %{"reason" => "local_closed"}} = input)
+
+        GenServer.stop(engine)
+      end
+    end
+  end
+
+  # `slow` blocks; once its outcome comes (or a new Attempt's root starts), `next` runs.
+  defp two_local(frame), do: [frame.([action("slow")]), frame.([action("next")])]
+
+  # The local-work outcome records of `action_id`: {outcome, loss, reason}.
+  defp local_outcomes(c, action_id) do
+    for %{kind: :protocol, input: %{"kind" => "action_outcome", "action_id" => ^action_id} = i} = r <-
+          records(c),
+        do: {i["outcome"], r.correlation[:loss], get_in(i, ["payload", "reason"])}
+  end
+
+  defp wait_late(c, action_id, left \\ 500) do
+    cond do
+      local_outcomes(c, action_id) != [] -> :ok
+      left == 0 -> flunk("no late record for #{action_id}")
+      true -> Process.sleep(10) && wait_late(c, action_id, left - 1)
+    end
+  end
+
+  defp message_queue(pid), do: elem(Process.info(pid, :message_queue_len), 1)
+
+  defp collect_slow_inputs(acc) do
+    receive do
+      {:pattern_input, "root", %{"kind" => "action_outcome", "action_id" => "slow"} = input} ->
+        collect_slow_inputs([input | acc])
+    after
+      300 -> Enum.reverse(acc)
+    end
+  end
+
+  defp eventually(fun, left \\ 500) do
+    cond do
+      fun.() -> :ok
+      left == 0 -> flunk("condition not reached")
+      true -> Process.sleep(10) && eventually(fun, left - 1)
     end
   end
 

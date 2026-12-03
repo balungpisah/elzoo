@@ -229,9 +229,16 @@ defmodule Elzoo.Lease.Postgres do
       unexpected: MapSet.difference(actual, expected) |> Enum.sort()
     }
 
-  @doc "The holder's non-terminal write on PostgreSQL: the OD-1a shape check, then the ready Store's append."
+  @doc """
+  The holder's non-terminal write on PostgreSQL: rows of a lease kind are
+  refused with `{:error, {:invalid, :records}}` before any Store call, then the
+  OD-1a shape check, then the ready Store's append.
+  """
   def store_write(backend, store, key, revision, rows, outbox, request) do
     cond do
+      lease_row?(rows) ->
+        {:error, {:invalid, :records}}
+
       caller_transaction?(backend) ->
         {:rejected, :caller_transaction}
 
@@ -242,6 +249,11 @@ defmodule Elzoo.Lease.Postgres do
         end
     end
   end
+
+  # Total: rows that are not maps with a kind are left to the Store.
+  defp lease_row?([%{kind: kind} | rest]), do: Record.lease_kind?(kind) or lease_row?(rest)
+  defp lease_row?([_ | rest]), do: lease_row?(rest)
+  defp lease_row?(_), do: false
 
   @doc "Confirm by nonce only after the caller and OD-1a schema fences pass."
   def confirm(backend, store, key, expected, nonce, rows) do
@@ -257,12 +269,12 @@ defmodule Elzoo.Lease.Postgres do
     end
   end
 
-  @doc """
-  One single-key lease transaction. `fun.(ctx)` receives
-  `%{key, revision, low_water, latest, now}` (latest is the latest lease
-  `%Record{}` or nil) and returns `{:write, rows, request, result}` or
-  `{:refuse, result}`.
-  """
+  # One single-key lease transaction. `fun.(ctx)` receives
+  # `%{key, revision, low_water, latest, now}` (latest is the latest lease
+  # `%Record{}` or nil) and returns `{:write, rows, request, result}` or
+  # `{:refuse, result}`. An internal step of this Piece: like a direct Store
+  # call, it is outside the supported Contract.
+  @doc false
   def single(backend, key, fun) do
     if caller_transaction?(backend),
       do: {:error, :caller_transaction},
@@ -326,14 +338,15 @@ defmodule Elzoo.Lease.Postgres do
     end
   end
 
-  @doc """
-  One sweep transaction over sorted candidate keys (`claim_expired`). Per key:
-  `FOR UPDATE SKIP LOCKED`; when no row, `SAVEPOINT` + `FOR UPDATE NOWAIT`
-  decides existence and lock state at one instant (row → evaluate it; none →
-  free; `lock_not_available` → `skipped_locked`). Never inserts a head.
-  `fun.(ctx)` returns `{:write, rows, request, held}` or `{:refuse, refusal}`;
-  `free_fun.(key)` yields the refusal for a key without a committed head.
-  """
+  # One sweep transaction over sorted candidate keys (`claim_expired`). Per key:
+  # `FOR UPDATE SKIP LOCKED`; when no row, `SAVEPOINT` + `FOR UPDATE NOWAIT`
+  # decides existence and lock state at one instant (row → evaluate it; none →
+  # free; `lock_not_available` → `skipped_locked`). Never inserts a head.
+  # `fun.(ctx)` returns `{:write, rows, request, held}` or `{:refuse, refusal}`;
+  # `free_fun.(key)` yields the refusal for a key without a committed head.
+  # An internal step of this Piece: like a direct Store call, it is outside
+  # the supported Contract.
+  @doc false
   def sweep(backend, keys, limit, fun, free_fun) do
     if caller_transaction?(backend),
       do: {:error, :caller_transaction},
