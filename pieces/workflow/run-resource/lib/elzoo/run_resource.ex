@@ -83,7 +83,7 @@ defmodule Elzoo.RunResource do
 
   defp initialize(s, _) do
     if s.model["phase"] in ["opening", "open", "closing"] do
-      internal(s, "recovery", now(s), fn m -> m |> observed_statuses() |> lose(now(s)) end)
+      internal(s, "recovery", now(s), fn m -> m |> observed_statuses(s.entries) |> lose(now(s)) end)
     else
       {:ok, s}
     end
@@ -361,12 +361,14 @@ defmodule Elzoo.RunResource do
     _ -> {:error, :incompatible_recovery}
   end
 
-  defp rows(_, _, from, head, acc) when from > head, do: {:ok, acc}
+  # Pages are collected in reverse and joined once, so reading is linear in the rows.
+  defp rows(_, _, from, head, acc) when from > head,
+    do: {:ok, acc |> Enum.reverse() |> Enum.concat()}
 
   defp rows(store, key, from, head, acc) do
     case DurableLog.read(store, key, from, min(1000, head - from + 1)) do
       {:ok, [_ | _] = batch, _} ->
-        rows(store, key, List.last(batch).sequence + 1, head, acc ++ batch)
+        rows(store, key, List.last(batch).sequence + 1, head, [batch | acc])
 
       _ ->
         {:error, :unavailable}
@@ -467,6 +469,9 @@ defmodule Elzoo.RunResource do
 
     for {id, action} <- Map.get(changed, "actions", %{}) do
       true = text?(id) and Enum.sort(Map.keys(action)) == ~w(intent kind outcome request)
+      # The link back: an action's intent names that action (a changed intent is checked from
+      # its side above), so a patch cannot cross-link two actions and their intents.
+      true = action["intent"] == nil or m["intents"][action["intent"]]["action"] == id
       {:ok, checked} = PatternStep.decode(action["request"])
       [a] = PatternStep.encode(checked)["actions"]
       true = a["id"] == id and a["kind"] == action["kind"]
@@ -496,6 +501,8 @@ defmodule Elzoo.RunResource do
     for id <- m["waiting"], do: true = m["actions"][id]["outcome"] == nil
     true = m["waiting"] == [] or m["phase"] == "open"
     true = m["phase"] != "closed" or active == nil
+    # slots/1 starts the head of the FIFO whenever an unpaused open resource has a free slot.
+    true = not (m["phase"] == "open" and not m["paused"] and active == nil and m["waiting"] != [])
 
     true =
       m["phase"] != "closed" or Enum.all?(m["intents"], fn {_, r} -> r["status"] != "ready" end)
@@ -974,16 +981,50 @@ defmodule Elzoo.RunResource do
   end
 
   # Recovery applies observed/3 to every applied observation receipt. Code before the patch
-  # format did not record that fact in the status, so a version-1 state gets it here; a
-  # version-2 state already holds it, so nothing changes. The result does not depend on the
-  # order: resolved is final, and reserved is reached only from ready.
-  defp observed_statuses(m) do
+  # format did not record that fact in the status (never for the cleanup), so a version-1
+  # state gets it here; a version-2 state already holds it, so nothing changes. Raising (ready
+  # to reserved) is monotone, so its order does not matter. Resolving is ordered by stream
+  # sequence: a not-dispatched report resolves an intent only if no dispatch of that intent
+  # was reserved after it. A dispatch reserves at its first record (the reservation is
+  # committed before the provider call); one that ended late or read-only reserved nothing.
+  # Version-1 code could dispatch a cleanup after an applied not-dispatched report; that
+  # later reservation stays.
+  defp observed_statuses(m, entries) do
+    first =
+      Enum.reduce(entries, %{}, fn e, acc ->
+        case e["command_id"] do
+          ["dispatch", _] = id -> Map.put_new(acc, Jason.encode!(id), e["seq"])
+          _ -> acc
+        end
+      end)
+
+    reserved =
+      Enum.reduce(first, %{}, fn {id, seq}, acc ->
+        with %{"command" => [_, ["dispatch", identity]], "receipt" => receipt} <-
+               m["receipts"][id],
+             true <- match?(["unknown", _], receipt) or match?(["ok", _, "accepted"], receipt) do
+          Map.update(acc, Jason.encode!(identity), seq, &max(&1, seq))
+        else
+          _ -> acc
+        end
+      end)
+
     Enum.reduce(m["receipts"], m, fn
       {_,
-       %{"command" => [_, ["observed", identity, observation]], "receipt" => ["ok", _, "applied"]}},
+       %{"command" => [_, ["observed", identity, observation]], "receipt" => ["ok", seq, "applied"]}},
       m ->
         key = Jason.encode!(identity)
-        if Map.has_key?(m["intents"], key), do: observed(m, key, observation), else: m
+
+        cond do
+          not Map.has_key?(m["intents"], key) ->
+            m
+
+          match?(["failed", "not_dispatched", _], observation) and Map.get(reserved, key, 0) > seq ->
+            m
+
+          true ->
+            observed(m, key, observation)
+        end
 
       _, m ->
         m

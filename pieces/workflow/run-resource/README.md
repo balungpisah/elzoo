@@ -129,13 +129,14 @@ obsolete and emits release. Authoritative not-dispatched evidence for the open
 while it is opening or closing releases the same way and makes an emitted
 cleanup obsolete. Continue cannot resurrect closed/lost resources.
 
-Version-2 Jason JSON records contain a state patch, normalized command,
-receipt and delivery entry in one fenced Lease write before acknowledgement.
+Version-2 Jason JSON records contain a state patch and the delivery entry
+(sequence, tagged command ID, receipt, effects, inputs, budget command) in one
+fenced Lease write before acknowledgement. A caller's normalized command and
+its receipt are a member of the patch's receipts; an internal record
+(initialize, recovery, expiry) carries its entry only, with no stored command.
 The first patch is the complete state; each later patch holds the changed
 top-level fields and only the changed members of actions, intents and
-receipts, so record size follows the change, not the history. Only a caller's
-command keeps a receipt; internal commands (initialize, recovery, expiry)
-appear in entries only. Version-1 records (complete state) stay readable in
+receipts, so record size follows the change, not the history. Version-1 records (complete state) stay readable in
 any mix with version 2; their internal and timer receipts are dropped on
 recovery.
 Objects have string keys, tags are strings, tuple fields are arrays, argument
@@ -145,18 +146,23 @@ PatternStep trackers through decode/open/accept. Admitted open resources
 report lost once and retain original cleanup, never replay open/use. Unknown
 writes stop the temporary owner for Store/Lease confirmation and deliberate recovery.
 Recovery folds the patches in order and validates each record's changed
-members and the whole-state rules; a version-2 state whose FIFO holds a
-settled use, or whose active slot holds a resolved use, is refused. The
+members and the whole-state rules. A version-2 state is refused when its FIFO
+holds a settled use, its active slot holds a resolved use, an unpaused open
+resource has a free slot and a queued use, or an action and its intent do not
+name each other. The
 recovery record of an opening, open or closing resource first applies the
 possibly-sent rule to every applied observation receipt, the same function
 that an observation runs, and persists the result; a version-1 state, whose
 code did not record that fact in the status, gets it there, and for a
-version-2 state (or one with no receipts) nothing changes.
+version-2 state (or one with no receipts) nothing changes. A not-dispatched
+report resolves an intent only when no dispatch of it was reserved later in
+the stream; an unknown or failed report only raises a ready intent.
 No checkpoint, retention, subscription or ownership-transfer API. Caller
 receipts, actions and history grow with host commands until existing Store
 capacity refuses them, fail closed. Until closure, renewal adds one small
 Lease record per half TTL; after closure the stream does not grow. Recovery
-reads every row, so its work is linear in the stream.
+reads every row once; it validates a version-2 record by what it changed and
+a version-1 record by its complete state.
 
 Provisional usage includes pause and empty-budget time. Confirmed close freezes
 the authenticated physical lifetime, excluding observation lag. Round total

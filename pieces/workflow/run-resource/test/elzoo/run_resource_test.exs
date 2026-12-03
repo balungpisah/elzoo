@@ -1248,6 +1248,83 @@ defmodule Elzoo.RunResourceTest do
     assert status_of.(mixed, a_key) == "reserved"
     assert status_of.(mixed, b_key) == "ready"
     assert status_of.(mixed, open_key) == "resolved"
+
+    # Order: version 1 left the cleanup ready after an applied not-dispatched report, so it
+    # could be dispatched afterwards. A not-dispatched report older than the cleanup's last
+    # reservation never lowers it; a newer one resolves it. Unknown reports only raise.
+    for {offsets, expected} <- [
+          {[{-1, ["failed", "not_dispatched", nil]}], "reserved"},
+          {[{-2, ["unknown", nil]}, {-1, ["failed", "not_dispatched", nil]}], "reserved"},
+          {[{1, ["failed", "not_dispatched", nil]}], "resolved"},
+          {[{-1, ["failed", "not_dispatched", nil]}, {1, ["failed", "not_dispatched", nil]}],
+           "resolved"}
+        ] do
+      g = fixture() |> open()
+      assert {:ok, _} = RunResource.command(g.owner, action(g, "close", "resource_close"))
+      cleanup = g.options.resource.close_intent
+      granted = effect(g, cleanup)
+      assert {:ok, %{disposition: :accepted}} = dispatch(g, "send-close", cleanup, granted)
+      assert_receive {:provider_call, _, _}
+      state = :sys.get_state(g.owner)
+      c_key = Jason.encode!(cleanup.identity)
+      assert state.model["intents"][c_key]["status"] == "reserved"
+
+      [reserved_at | _] =
+        for e <- state.entries, e["command_id"] == ["dispatch", "send-close"], do: e["seq"]
+
+      model =
+        offsets
+        |> Enum.with_index()
+        |> Enum.reduce(state.model, fn {{offset, report}, n}, model ->
+          receipt = %{
+            "command" => [0, ["observed", cleanup.identity, report]],
+            "receipt" => ["ok", reserved_at + offset, "applied"]
+          }
+
+          put_in(model, ["receipts", Jason.encode!(["observation", "report-#{n}"])], receipt)
+        end)
+
+      g = legacy(g, model, [])
+      assert snapshot(g).state.phase == :closing
+      assert status_of.(g, c_key) == expected
+    end
+
+    # A purely version-2 state with such receipts: the recovery record changes no status.
+    # Use A reported unknown before its dispatch (reserved), the cleanup sent then reported
+    # unknown (reserved), and use B reported not dispatched and then dispatched again (late,
+    # so nothing was reserved after the report; B stays resolved).
+    v2 = fixture() |> open()
+    use = &intent(&1, "resource_use")
+
+    for id <- ~w(A B),
+        do: assert({:ok, _} = RunResource.command(v2.owner, action(v2, id, "resource_use")))
+
+    assert {:ok, _} = observed(v2, "A-unknown", use.("A"), {:unknown, nil})
+    assert {:ok, _} = observed(v2, "B-not-sent", use.("B"), {:failed, :not_dispatched, nil})
+
+    assert {:ok, %{disposition: :late}} =
+             dispatch(v2, "send-B", use.("B"), effect(v2, use.("B")))
+
+    assert {:ok, _} = RunResource.command(v2.owner, action(v2, "close", "resource_close"))
+    cleanup = v2.options.resource.close_intent
+    assert {:ok, _} = dispatch(v2, "send-close", cleanup, effect(v2, cleanup))
+    assert_receive {:provider_call, _, _}
+    assert {:ok, _} = observed(v2, "close-unknown", cleanup, {:unknown, nil})
+    before = :sys.get_state(v2.owner).model["intents"]
+    assert Enum.all?(state_records(v2), &(Jason.decode!(&1)["version"] == 2))
+    statuses = fn intents -> Map.new(intents, fn {k, r} -> {k, r["status"]} end) end
+
+    assert statuses.(before)[Jason.encode!(use.("A").identity)] == "reserved"
+    assert statuses.(before)[Jason.encode!(use.("B").identity)] == "resolved"
+    assert statuses.(before)[Jason.encode!(cleanup.identity)] == "reserved"
+
+    Enum.reduce(1..2, v2, fn _, v2 ->
+      v2 = restart(v2)
+      assert statuses.(:sys.get_state(v2.owner).model["intents"]) == statuses.(before)
+      patch = List.last(state_records(v2)) |> Jason.decode!() |> Map.fetch!("patch")
+      refute Map.has_key?(patch, "intents")
+      v2
+    end)
   end
 
   test "settled_queued_use_frees_fifo" do
@@ -1342,6 +1419,7 @@ defmodule Elzoo.RunResourceTest do
     corrupt = fn setup, change ->
       g = fixture(%{max_waiting: 2}) |> open()
       setup.(g)
+      change = if is_function(change), do: change.(:sys.get_state(g.owner).model), else: change
       GenServer.stop(g.owner)
       key = g.options.held.live.key
       record = log_rows(g.store, key) |> List.last() |> Map.fetch!(:payload) |> Jason.decode!()
@@ -1383,7 +1461,21 @@ defmodule Elzoo.RunResourceTest do
           # closed with an active use
           {sent_a, %{"phase" => "closed", "active" => "A"}},
           # closed with an intent still ready
-          {admit.(["A"]), %{"phase" => "closed", "active" => nil}}
+          {admit.(["A"]), %{"phase" => "closed", "active" => nil}},
+          # an empty slot while an unpaused open resource has an unsettled queued use
+          {admit.(["A", "B"]), %{"active" => nil}},
+          # action A linked to B's intent (B's intent still names B)
+          {admit.(["A", "B"]),
+           fn model ->
+             b_key = Jason.encode!(use.("B").identity)
+             %{"actions" => %{"A" => %{model["actions"]["A"] | "intent" => b_key}}}
+           end},
+          # intent of A linked to action B (B's action still names its own intent)
+          {admit.(["A", "B"]),
+           fn model ->
+             a_key = Jason.encode!(use.("A").identity)
+             %{"intents" => %{a_key => %{model["intents"][a_key] | "action" => "B"}}}
+           end}
         ] do
       assert {:error, :incompatible_recovery} = corrupt.(setup, change)
     end
