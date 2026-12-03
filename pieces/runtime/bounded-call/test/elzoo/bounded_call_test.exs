@@ -1518,12 +1518,12 @@ defmodule Elzoo.BoundedCallTest do
   # handle_sasl_reports: true, and returns the events of the [:otp, :sasl]
   # domain that it saw.
   defp sasl_events(fun) do
+    # Elixir's Logger drops SASL reports in its :logger_translator primary
+    # filter unless handle_sasl_reports is true; let them through meanwhile.
     %{filters: filters} = :logger.get_primary_config()
-
-    sasl_stops =
-      for {id, {_, {:stop, _, [:otp, :sasl]}}} = f <- filters, do: {id, f}
-
-    Enum.each(sasl_stops, fn {id, _} -> :logger.remove_primary_filter(id) end)
+    {_, {filter_fun, config}} = List.keyfind(filters, :logger_translator, 0)
+    :ok = :logger.remove_primary_filter(:logger_translator)
+    :ok = :logger.add_primary_filter(:logger_translator, {filter_fun, %{config | sasl: true}})
 
     :ok =
       :logger.add_handler(:bounded_call_sasl, SaslCapture, %{config: %{to: self()}, level: :all})
@@ -1534,7 +1534,8 @@ defmodule Elzoo.BoundedCallTest do
       Process.sleep(200)
     after
       :logger.remove_handler(:bounded_call_sasl)
-      Enum.each(sasl_stops, fn {id, {_, filter}} -> :logger.add_primary_filter(id, filter) end)
+      :logger.remove_primary_filter(:logger_translator)
+      :logger.add_primary_filter(:logger_translator, {filter_fun, config})
     end
 
     collect_sasl()
