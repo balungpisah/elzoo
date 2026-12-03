@@ -621,7 +621,7 @@ defmodule Elzoo.AiBatch do
   # with `{ref, :go}`. Otherwise the guard is started with `spawn_monitor/1`,
   # with a new ref, and no error of the first attempt reaches the caller.
   defp start_guard(named, caller, callers, fun) do
-    with {:ok, target} <- target(named, caller),
+    with {:ok, target} <- target(named),
          ref = make_ref(),
          {:ok, guard} <- start_child(target, caller, ref, callers, fun) do
       monitor = Process.monitor(guard)
@@ -655,18 +655,18 @@ defmodule Elzoo.AiBatch do
   # without calling it); a remote pid or a remote `{name, node}` is used as
   # given. `start_child` is then sent to that resolved target, never to a
   # local name again.
-  defp target(nil, _caller), do: :plain
+  defp target(nil), do: :plain
 
-  defp target(:owner, _caller) do
+  defp target(:owner) do
     case Process.get(:"$ancestors") do
       [head | _] when is_pid(head) -> checked(head)
       _ -> :plain
     end
   end
 
-  defp target(pid, _caller) when is_pid(pid), do: checked(pid)
+  defp target(pid) when is_pid(pid), do: checked(pid)
 
-  defp target(name, _caller) do
+  defp target(name) do
     case GenServer.whereis(name) do
       pid when is_pid(pid) -> checked(pid)
       {n, node} = remote when is_atom(n) and is_atom(node) and node != node() -> {:ok, remote}
