@@ -1266,7 +1266,9 @@ defmodule Elzoo.AiBatchDeadlineTest do
         Process.exit(guard, :kill)
         assert_receive {:ran, {:error, :provider_error}}, 5_000
 
-        # A provider failure whose meta carries the credential.
+        # A provider failure whose meta carries the credential (the two reads
+        # above each called the provider once).
+        assert calls(:status) == 2
         f = config(ctx, fn _, _ -> {:failure, :provider_error, %{body: @secret}} end)
         assert {{:error, :provider_error}, _} = read(:status, f)
       end)
