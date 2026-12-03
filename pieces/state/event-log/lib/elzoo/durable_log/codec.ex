@@ -27,6 +27,9 @@ defmodule Elzoo.DurableLog.Codec do
   def stream?(s), do: text?(s) and byte_size(s) in 1..200
   def destination?(s), do: text?(s) and byte_size(s) > 0
 
+  @doc "A record lookup key: UTF-8 text of 1..512 bytes without NUL. Not part of the digest."
+  def lookup_key?(k), do: text?(k) and byte_size(k) in 1..512
+
   def canonical_bytes(row) do
     <<1::8, byte_size(row.stream)::32, row.stream::binary, row.sequence::64,
       byte_size(row.kind)::32, row.kind::binary, row.schema_version::32, byte_size(row.nonce)::32,

@@ -217,7 +217,26 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   # Exactly one provider submission. Every exception after the credential was
   # read is adapter_error (unknown): bytes may have reached transport.
   defp exchange(c, wire, secret) do
-    case c.provider.submit(wire, Elzoo.AiBatch.call_opts(c, secret)) do
+    case Elzoo.AiBatch.bounded(c, fn ->
+           c.provider.submit(wire, Elzoo.AiBatch.call_opts(c, secret))
+         end) do
+      :overrun ->
+        {:failure, :timeout, %{orphans: []}}
+
+      {:returned, result} ->
+        submitted(result)
+
+      :crashed ->
+        {:failure, :adapter_error, %{}}
+    end
+  rescue
+    _ -> {:failure, :adapter_error, %{}}
+  catch
+    _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  defp submitted(result) do
+    case result do
       {:ok, %{provider_job_id: id, orphans: orphans}} ->
         if orphans?(orphans) and Elzoo.AiModel.text?(id, 256),
           do: {:ok, id, orphans},
@@ -345,7 +364,21 @@ defmodule Elzoo.AiBatch.CancelAdapter do
   defp local_failure(_), do: Adapter.failure(:adapter_error)
 
   defp exchange(c, id, secret) do
-    case c.provider.cancel(id, Elzoo.AiBatch.call_opts(c, secret)) do
+    case Elzoo.AiBatch.bounded(c, fn ->
+           c.provider.cancel(id, Elzoo.AiBatch.call_opts(c, secret))
+         end) do
+      :overrun -> {:failure, :timeout, %{}}
+      {:returned, result} -> cancelled(result)
+      :crashed -> {:failure, :adapter_error, %{}}
+    end
+  rescue
+    _ -> {:failure, :adapter_error, %{}}
+  catch
+    _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  defp cancelled(result) do
+    case result do
       {:ok, state} ->
         case Elzoo.AiModel.Job.validate_state(state) do
           {:ok, state} -> {:ok, state}

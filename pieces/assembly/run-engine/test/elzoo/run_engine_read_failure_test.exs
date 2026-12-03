@@ -197,6 +197,52 @@ defmodule Elzoo.RunEngineReadFailureTest do
     end
   end
 
+  describe "cancel_after_commit" do
+    # ELZ-496: a cancel control that is refused before its step (its ID lookup cannot read
+    # the journal) commits nothing and cancels nothing; the same cancel, committed once the
+    # fault clears, cancels the task once.
+    test "a cancel whose lookup read fails leaves the task running; committed later, it cancels the task once" do
+      for version <- [1, 2], fault <- @faults do
+        frame = if version == 2, do: request_v2([action("slow")]), else: request([action("slow")])
+
+        c =
+          fixture(
+            protocol_version: version,
+            pattern: {TestPattern, :step, %{requests: [frame]}}
+          )
+
+        parent = self()
+
+        bindings =
+          Map.update!(
+            c.opts[:bindings],
+            "local_work",
+            &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+          )
+
+        {engine, store} = start_faulty(c, bindings: bindings)
+        start = if version == 2, do: start_input_v2(), else: start_input()
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start, verified())
+        assert_receive {:local_started, task}, 5_000
+        monitor = Process.monitor(task)
+        cancel = %{kind: :cancel, attempt_id: "attempt"}
+
+        ReadFaultStore.fail_next_scan(store, fault)
+        assert {:error, :unavailable} = RunEngine.control(engine, "cancel", cancel, verified())
+        refute ReadFaultStore.armed?(store)
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 300
+        assert view(engine).slots[{1, 0}].phase == :running
+        assert view(engine).reconciliation == nil
+
+        assert {:ok, :applied} = RunEngine.control(engine, "cancel", cancel, verified())
+        assert view(engine).slots[{1, 0}].phase == :settled
+        assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
+        refute_receive {:DOWN, ^monitor, :process, ^task, _}, 100
+        GenServer.stop(engine)
+      end
+    end
+  end
+
   describe "cancel_halts_after_commit" do
     test "a cancel that commits and then halts on a failed winner read gives cancel_unknown" do
       for fault <- @faults do

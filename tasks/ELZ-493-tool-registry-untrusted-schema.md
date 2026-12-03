@@ -1,12 +1,14 @@
 # ELZ-493 — workflow/tool-registry: check untrusted MCP descriptor schemas with the bounded checker
 
-- Dependencies: ELZ-470
+- Dependencies: ELZ-470, ELZ-538, ELZ-539
 
 ## Outcome and scope
 
 Reporting issue: #1113 (structural part for this Piece). The implementation
 PR must include `Closes #<this task's issue>`; `#1113` is closed by the
 `integration/mcp-client` task, ELZ-471.
+
+This task merges after ELZ-538 (#1285) and ELZ-539 (#1286, #1287, #1288), because it passes MCP tool schemas, `$id` included, to the untrusted checker, which until then lets a schema's `x-jsv-cast` or `jsv-cast` key load a module and call its `__jsv__/2`, and reads three `$id` placements differently from JSV 0.28.1.
 
 On `main`, `Elzoo.ToolRegistry` (`pieces/workflow/tool-registry/lib/elzoo/tool_registry.ex`)
 accepts only descriptors with `"trust" == "untrusted"` (line 103), in the
@@ -63,12 +65,14 @@ Under the existing Piece ID `workflow/tool-registry`:
   `:too_large`) stay, and what breaks: a value that fails the schema now
   gives the inner reason `:schema_mismatch` instead of `{:violations, list}`,
   and `:invalid_schema` and `:budget_exceeded` are new inner reasons; a descriptor whose schema has an in-place reference cycle, an
-  anchor or dynamic reference, a non-local `$ref`, or exceeds the checker's
+  anchor or dynamic reference, a non-local `$ref`, an `x-jsv-cast` or
+  `jsv-cast` key, one of the three `$id` placements that
+  ELZ-539 refuses, or exceeds the checker's
   budget is now `invalid_descriptor`. How to move: match only
   `{:validator_disagreement, _}`, as the ready callers do
   (`workflow/agent-loop` lines 174 and 438); take this revision with
-  `core/payload-schema` at the revision that adds
-  `Elzoo.PayloadSchema.Untrusted`. Then the index files
+  `core/payload-schema` at the revision of
+  ELZ-539 or later. Then the index files
   (`docs/plans/release-plan.json` `manifest_sha256` and `note` equal to
   `contract`, plus generated views).
 
@@ -82,7 +86,12 @@ external dependencies: none.
 - Cycles: a source whose descriptor `input_schema` is `{"$ref":"#"}`, the
   two-node `definitions` cycle of #1113, or an `allOf` self-reference makes
   `snapshot/1` return `{:error, :invalid_descriptor}`, each under a 3,000 ms
-  deadline.
+  deadline. So does a descriptor whose `input_schema` has
+  `"x-jsv-cast" => "Elixir.<Recorder>"`, and the test's recorder module (its
+  `__jsv__/2` writes to `:persistent_term`) was never called.
+  Its control (recorded and reverted): in the worktree, remove the two cast
+  keys from `core/payload-schema`'s refused set; the case then fails (the
+  recorder module is called).
 - No over-refusal: a recursive schema through a property
   (`{"type":"object","properties":{"child":{"$ref":"#"},"n":{"type":"integer"}}}`)
   is accepted; `check/2` returns `:ok` for a matching value and

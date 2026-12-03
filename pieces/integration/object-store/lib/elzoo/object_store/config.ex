@@ -7,6 +7,10 @@ defmodule Elzoo.ObjectStore.Config do
   zero-arity function) resolved at each call; the struct never holds the credential
   values, and `inspect/1` shows only the store, the endpoint host, the bucket and the region.
   A change of any setting is a new struct value; there is no hot update.
+
+  `dialect` names the provider's wire behaviour: `:s3` (the default, the pinned MinIO) or
+  `:gcs` (Google Cloud Storage's XML API with an HMAC key). It is read inside the Piece only and
+  never appears in a result.
   """
 
   @five_gib 5 * 1024 * 1024 * 1024
@@ -26,7 +30,8 @@ defmodule Elzoo.ObjectStore.Config do
     default_page_size: 100,
     presign_default_s: 900,
     presign_max_s: 3600,
-    default_deadline_ms: 30_000
+    default_deadline_ms: 30_000,
+    dialect: :s3
   ]
 
   @type t :: %__MODULE__{}
@@ -43,7 +48,8 @@ defmodule Elzoo.ObjectStore.Config do
     :default_page_size,
     :presign_default_s,
     :presign_max_s,
-    :default_deadline_ms
+    :default_deadline_ms,
+    :dialect
   ]
 
   @doc "Validate construction options; `{:ok, config}` or `{:error, {:invalid_config, setting}}`."
@@ -86,7 +92,8 @@ defmodule Elzoo.ObjectStore.Config do
       default_page_size: int_in?(c.default_page_size, 1, c.max_page_size),
       presign_max_s: int_in?(c.presign_max_s, 1, @presign_limit),
       presign_default_s: int_in?(c.presign_default_s, 1, c.presign_max_s),
-      default_deadline_ms: int_in?(c.default_deadline_ms, 1, @timer_max)
+      default_deadline_ms: int_in?(c.default_deadline_ms, 1, @timer_max),
+      dialect: c.dialect in [:s3, :gcs]
     ]
 
     case Enum.find(checks, fn {_k, ok} -> ok != true end) do
