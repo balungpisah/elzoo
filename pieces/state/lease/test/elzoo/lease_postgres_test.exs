@@ -16,6 +16,11 @@ Code.require_file("../support/lease_test_helper.exs", __DIR__)
   path -> Code.require_file(path)
 end
 
+# ELZ-551: a Repo whose sessions start with a search_path that names a prefix ahead of pg_catalog.
+defmodule Elzoo.Lease.PathRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.Lease.LS28Repo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -1601,5 +1606,371 @@ defmodule Elzoo.LeasePostgresTest do
     end
 
     assert {:committed, 2} = direct.([{"added", 1, "x"}])
+  end
+
+  # ELZ-551: integration/sql's lookup migration (ELZ-454) on the lease's prefix.
+  test "LS30 a prefix with the lookup migration is accepted; a look-alike or another extra column is refused",
+       %{store: store, prefix: prefix} do
+    lookup_prefix = TestHelper.lookup_schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, lookup_prefix) end)
+    keyed_store = TestHelper.pg_store(TestRepo, lookup_prefix)
+    lookup_records = "#{Postgres.identifier(lookup_prefix)}.elzoo_log_records"
+
+    # Accepted: every lease operation behaves as on migration v1, and lease rows carry no key.
+    assert {:ok, lease} = TestHelper.pg_lease(keyed_store)
+    assert {:held, h} = Lease.claim(lease, "k", "alice", @minute)
+    assert {:held, _} = Lease.write(lease, h, [{"added", 1, "x"}])
+    assert {:renewed, _} = Lease.renew(lease, "alice", ["k"], @minute)
+    assert {:held, _} = Lease.claim(lease, "k2", "bob", @minute)
+    assert {:free, _} = Lease.release(lease, "k2", "bob")
+    assert {:held, _} = Lease.claim(lease, "short", "erin", 1)
+    Process.sleep(5)
+
+    assert {:claimed, %{held: [%{owner: "sweeper"}]}} =
+             Lease.claim_expired(lease, "sweeper", @minute, 1, ["short"])
+
+    assert {:held, %{owner: "op"}} = Lease.seize(lease, "k", "op", @minute, :clock_regression)
+    assert {:ok, %{status: :active}} = Lease.status(lease, "k")
+    assert {:held, s} = Lease.hold(lease, "k", "op")
+    assert {:completed, _} = Lease.complete(lease, s, [{"done", 1, "r"}])
+
+    # confirm/2 of a claim whose reply was lost after its commit.
+    {:ok, hooked} =
+      TestHelper.pg_lease(keyed_store,
+        hook: fn phase, %{key: key} ->
+          if phase == :after_commit and key == "lost",
+            do: raise(DBConnection.ConnectionError, "injected failure"),
+            else: :ok
+        end
+      )
+
+    assert {:indeterminate, info} = Lease.claim(hooked, "lost", "alice", @minute)
+    assert {:committed, 1} = Lease.confirm(lease, info)
+
+    # A keyed record that the event log's Writer appends on another stream of the prefix: the
+    # lease still works beside it.
+    {:ok, writer} =
+      Elzoo.DurableLog.Writer.start_link(
+        store: keyed_store,
+        stream: "keyed",
+        fold: TestHelper.fold(),
+        limits: TestHelper.limits()
+      )
+
+    assert {:committed, 1} = Elzoo.DurableLog.Writer.append(writer, [{"added", 1, "y", "job-1"}])
+
+    assert {:ok, %{sequence: 1, lookup_key: "job-1"}} =
+             Postgres.lookup(keyed_store, "keyed", "job-1")
+
+    assert {:held, _} = Lease.claim(lease, "k3", "carol", @minute)
+    assert {:ok, %{through: 0, as_of: 1}} = Lease.retention_bound(lease, "k3")
+
+    # The production read returns all eight fields of every column row (so no row is taken as
+    # plain for want of the three plainness facts).
+    {catalog_columns, _, _} = Elzoo.Lease.Postgres.catalog(lease.backend)
+    assert catalog_columns != [] and Enum.all?(catalog_columns, &(length(&1) == 8))
+
+    assert [[0]] =
+             SQL.query!(
+               TestRepo,
+               "SELECT count(*) FROM #{lookup_records} WHERE stream <> 'keyed' AND lookup_key IS NOT NULL",
+               [],
+               log: false
+             ).rows
+
+    # Another extra column on the lookup prefix is still refused, with nothing written.
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} ADD COLUMN extra integer", [], log: false)
+
+    assert {:error,
+            {:schema, %{records: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    assert {:error, {:schema, _}} = Lease.claim(lease, "k4", "dave", @minute)
+    assert [] = TestHelper.rows(keyed_store, "k4")
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} DROP COLUMN extra", [], log: false)
+
+    # So are an extra column on the heads table and an extra constraint of another name.
+    lookup_heads = "#{Postgres.identifier(lookup_prefix)}.elzoo_log_heads"
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_heads} ADD COLUMN extra integer", [], log: false)
+
+    assert {:error,
+            {:schema, %{heads: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_heads} DROP COLUMN extra", [], log: false)
+
+    SQL.query!(
+      TestRepo,
+      "ALTER TABLE #{lookup_records} ADD CONSTRAINT elzoo_record_other CHECK (sequence < 1000000)",
+      [],
+      log: false
+    )
+
+    assert {:error,
+            {:schema, %{records: %{constraints: %{unexpected: [{"elzoo_record_other", "c", _}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} DROP CONSTRAINT elzoo_record_other", [],
+      log: false
+    )
+
+    assert {:ok, _} = TestHelper.pg_lease(keyed_store)
+
+    # Look-alikes on a migration v1 prefix: each refused by new/1 and by an operation of a
+    # lease built before the DDL, with nothing written.
+    {:ok, lease} = TestHelper.pg_lease(store)
+    records = "#{Postgres.identifier(prefix)}.elzoo_log_records"
+
+    for {label, ddl} <- [
+          bytea: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key bytea",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          not_null: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text NOT NULL",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          default: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text DEFAULT 'zz'",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          other_bound: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 1024)"
+          ],
+          no_check: ["ALTER TABLE #{records} ADD COLUMN lookup_key text"],
+          not_valid: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512) NOT VALID"
+          ],
+          check_only: [
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (kind IS NULL OR octet_length(kind) BETWEEN 1 AND 512)"
+          ],
+          generated_stored: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text GENERATED ALWAYS AS (kind) STORED",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          generated_virtual: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text GENERATED ALWAYS AS (kind) VIRTUAL",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          domain: [
+            "CREATE DOMAIN #{Postgres.identifier(prefix)}.lk AS text DEFAULT 'zz'",
+            "ALTER TABLE #{records} ADD COLUMN lookup_key #{Postgres.identifier(prefix)}.lk",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ]
+        ] do
+      for sql <- ddl, do: SQL.query!(TestRepo, sql, [], log: false)
+      key = "look-#{label}"
+
+      assert {:error, {:schema, %{records: %{columns: c, constraints: k}}}} =
+               TestHelper.pg_lease(store),
+             inspect(label)
+
+      # Each present member of the group is reported under unexpected, and nothing else.
+      expected =
+        %{
+          bytea: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          not_null:
+            {["lookup_key"],
+             ["elzoo_log_records_lookup_key_not_null", "elzoo_record_lookup_key_bounds"]},
+          default: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          other_bound: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          no_check: {["lookup_key"], []},
+          not_valid: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          check_only: {[], ["elzoo_record_lookup_key_bounds"]},
+          generated_stored: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          generated_virtual: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          domain: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]}
+        }[label]
+
+      assert {Enum.map(c.unexpected, &elem(&1, 0)), Enum.map(k.unexpected, &elem(&1, 0))} ==
+               expected,
+             inspect({label, c, k})
+
+      assert c.missing == [] and k.missing == [], inspect(label)
+      assert {:error, {:schema, _}} = Lease.claim(lease, key, "alice", @minute), inspect(label)
+      assert [] = TestHelper.rows(store, key)
+
+      SQL.query!(
+        TestRepo,
+        "ALTER TABLE #{records} DROP CONSTRAINT IF EXISTS elzoo_record_lookup_key_bounds",
+        [],
+        log: false
+      )
+
+      SQL.query!(TestRepo, "ALTER TABLE #{records} DROP COLUMN IF EXISTS lookup_key", [],
+        log: false
+      )
+
+      SQL.query!(TestRepo, "DROP DOMAIN IF EXISTS #{Postgres.identifier(prefix)}.lk", [],
+        log: false
+      )
+
+      assert {:ok, _} = TestHelper.pg_lease(store)
+    end
+
+    # search_path: a schema's own octet_length(text) ahead of pg_catalog. The CHECK below binds
+    # to it and, under that path, renders exactly as the pinned text; the read pins search_path
+    # to pg_catalog, so it renders schema-qualified and is refused. A lease built on the prefix
+    # before the change refuses afterwards too, and neither table gains a row. A real lookup
+    # prefix read through the same session is accepted, and the session's search_path is
+    # unchanged.
+    shadow = TestHelper.schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, shadow) end)
+    sp = Postgres.identifier(shadow)
+
+    {:ok, path_repo} =
+      Elzoo.Lease.PathRepo.start_link(
+        url: TestHelper.url!(),
+        pool_size: 1,
+        log: false,
+        parameters: [search_path: "#{sp}, pg_catalog"]
+      )
+
+    Process.unlink(path_repo)
+
+    on_exit(fn ->
+      try do
+        Supervisor.stop(path_repo)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    path = fn sql -> SQL.query!(Elzoo.Lease.PathRepo, sql, [], log: false) end
+    show = fn -> path.("SHOW search_path").rows end
+    shadow_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, shadow)
+    lookup_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, lookup_prefix)
+    assert {:ok, before_change} = TestHelper.pg_lease(shadow_store)
+    path_before = show.()
+    assert [[shown]] = path_before
+    assert shown =~ shadow
+
+    owner = fn sql -> SQL.query!(TestRepo, sql, [], log: false) end
+
+    owner.(
+      "CREATE FUNCTION #{sp}.octet_length(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'"
+    )
+
+    owner.("ALTER TABLE #{sp}.elzoo_log_records ADD COLUMN lookup_key text")
+
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        owner.("SET LOCAL search_path TO #{sp}, pg_catalog")
+
+        owner.(
+          "ALTER TABLE #{sp}.elzoo_log_records ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+        )
+      end)
+
+    refused = fn ->
+      assert {:error,
+              {:schema,
+               %{
+                 records: %{
+                   columns: %{missing: [], unexpected: [{"lookup_key", "text", "YES", nil}]},
+                   constraints: %{
+                     missing: [],
+                     unexpected: [{"elzoo_record_lookup_key_bounds", "c", rendered}]
+                   }
+                 }
+               }}} = TestHelper.pg_lease(shadow_store)
+
+      assert rendered =~ "#{shadow}.octet_length" or rendered =~ ~s("#{shadow}".octet_length)
+      assert {:error, {:schema, _}} = Lease.claim(before_change, "shadowed", "alice", @minute)
+      assert show.() == path_before
+
+      for table <- ["elzoo_log_heads", "elzoo_log_records"],
+          do: assert([[0]] = owner.("SELECT count(*) FROM #{sp}.#{table}").rows)
+    end
+
+    refused.()
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+    assert show.() == path_before
+
+    # The reader's own names do not resolve on the caller's path. A schema ahead of pg_catalog
+    # with a same-signature pg_get_constraintdef that renders the shadow binding bare, or with a
+    # set_config that never pins: neither changes the result.
+    for hostile <- [
+          "CREATE FUNCTION #{sp}.pg_get_constraintdef(oid) RETURNS text LANGUAGE sql STABLE AS $$SELECT pg_catalog.replace(pg_catalog.pg_get_constraintdef($1), '#{shadow}.octet_length', 'octet_length')$$",
+          "CREATE FUNCTION #{sp}.set_config(text, text, boolean) RETURNS text LANGUAGE sql AS $$SELECT $2$$"
+        ] do
+      owner.(hostile)
+      refused.()
+      assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+      owner.("DROP FUNCTION IF EXISTS #{sp}.pg_get_constraintdef(oid)")
+      owner.("DROP FUNCTION IF EXISTS #{sp}.set_config(text, text, boolean)")
+    end
+
+    # A comparison operator of that schema that the reader's own filters could bind: an `=` on
+    # name that holds for every pair would widen an unqualified read to every schema. The read's
+    # operators are pg_catalog's, so nothing changes.
+    owner.(
+      "CREATE FUNCTION #{sp}.always(name, name) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'"
+    )
+
+    owner.("CREATE OPERATOR #{sp}.= (LEFTARG = name, RIGHTARG = name, FUNCTION = #{sp}.always)")
+    refused.()
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+    owner.("DROP OPERATOR #{sp}.= (name, name)")
+    owner.("DROP FUNCTION #{sp}.always(name, name)")
+
+    # A v1 CHECK bound to a comparison operator of that schema: elzoo_head_bounds re-added under
+    # a path that finds that schema's `>=` (bigint, integer) first. Under the pinned path it renders
+    # with the operator qualified and is refused; the real lookup prefix through the same session
+    # is accepted.
+    op_prefix = TestHelper.schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, op_prefix) end)
+    op = Postgres.identifier(op_prefix)
+
+    # A lease built on that prefix before the change (and before the operator exists).
+    op_store = TestHelper.pg_store(Elzoo.Lease.PathRepo, op_prefix)
+    assert {:ok, op_before} = TestHelper.pg_lease(op_store)
+
+    owner.(
+      "CREATE FUNCTION #{sp}.ge(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT $1 OPERATOR(pg_catalog.>=) $2'"
+    )
+
+    owner.("CREATE OPERATOR #{sp}.>= (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = #{sp}.ge)")
+    owner.("ALTER TABLE #{op}.elzoo_log_heads DROP CONSTRAINT elzoo_head_bounds")
+
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        owner.("SET LOCAL search_path TO #{sp}, pg_catalog")
+
+        owner.(
+          "ALTER TABLE #{op}.elzoo_log_heads ADD CONSTRAINT elzoo_head_bounds CHECK (revision >= 0 AND low_water >= 0 AND low_water <= revision)"
+        )
+      end)
+
+    assert {:error,
+            {:schema,
+             %{
+               heads: %{
+                 constraints: %{
+                   missing: [{"elzoo_head_bounds", "c", _}],
+                   unexpected: [{"elzoo_head_bounds", "c", bound}]
+                 }
+               }
+             }}} = TestHelper.pg_lease(op_store)
+
+    assert bound =~ "OPERATOR(#{shadow}.>=)"
+    # A lease built on that prefix before the change is refused too, and nothing is written.
+    assert {:error, {:schema, _}} = Lease.claim(op_before, "op-bound", "alice", @minute)
+
+    for table <- ["elzoo_log_heads", "elzoo_log_records"],
+        do: assert([[0]] = owner.("SELECT count(*) FROM #{op}.#{table}").rows)
+
+    assert show.() == path_before
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+
+    # A temporary relation named pg_constraint in the lease's own session (pg_temp is searched
+    # first for relations): the read does not see it, so the real lookup prefix is still accepted
+    # and the shadow-bound CHECK still refused.
+    path.("CREATE TEMP VIEW pg_constraint AS SELECT * FROM pg_catalog.pg_constraint WHERE false")
+    assert {:ok, _} = TestHelper.pg_lease(lookup_store)
+    refused.()
+    path.("DROP VIEW pg_temp.pg_constraint")
   end
 end

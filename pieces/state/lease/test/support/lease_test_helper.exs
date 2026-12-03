@@ -9,6 +9,12 @@ defmodule Elzoo.Lease.TestMigration do
   def down, do: Elzoo.DurableLog.Postgres.Migration.down()
 end
 
+# integration/sql's optional lookup migration (ELZ-454), run after TestMigration.
+defmodule Elzoo.Lease.TestLookupMigration do
+  use Ecto.Migration
+  def up, do: Elzoo.DurableLog.Postgres.LookupMigration.up()
+end
+
 defmodule Elzoo.Lease.TestHelper do
   @moduledoc """
   Shared fixtures for the `state/lease` tests: the consumer fold with the lease
@@ -103,6 +109,13 @@ defmodule Elzoo.Lease.TestHelper do
     prefix = "elzoo_lease_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     SQL.query!(repo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
     :ok = Ecto.Migrator.up(repo, 1, Elzoo.Lease.TestMigration, prefix: prefix, log: false)
+    prefix
+  end
+
+  @doc "A fresh schema with migration v1 and then the lookup migration; returns the unquoted prefix."
+  def lookup_schema!(repo) do
+    prefix = schema!(repo)
+    :ok = Ecto.Migrator.up(repo, 2, Elzoo.Lease.TestLookupMigration, prefix: prefix, log: false)
     prefix
   end
 

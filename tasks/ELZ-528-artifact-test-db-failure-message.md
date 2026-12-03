@@ -41,7 +41,11 @@ differs, stop and ask.
   `Elzoo.DurableLog.PostgresHarness.failure_message/1` of the error or the
   exception. So:
   - a connection error still reads "unreachable";
-  - a refused query names its exception module and message;
+  - a refused query is described by fixed text only: no module name taken
+    from the failure and no message text (the rule of `failure_message/1`
+    copies no text from the failure; its only module names are its fixed
+    labels "Postgrex.QueryError" and "Postgrex.Error"), so no credential
+    reaches the message;
   - a type-bootstrap failure adds the `quote_all_identifiers` hint.
 
   The guard's own `RuntimeError`s pass through unchanged, and the tests still

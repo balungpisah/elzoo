@@ -62,8 +62,44 @@ defmodule Elzoo.Artifact.Record do
   def stream(tenant, artifact_id), do: "artifact/" <> tenant <> "/" <> artifact_id
   def index_stream(tenant), do: "artifact-index/" <> tenant
 
+  @doc """
+  The object key layout of earlier revisions, `artifacts/<tenant>/<id>/v<version>/<sha256>`:
+  records of those revisions carry it. The current layout shares only its directory,
+  `artifacts/<tenant>/<id>/v<version>/`, and puts a stage segment before the hash.
+  """
   def object_key(tenant, artifact_id, version, sha256_hex),
     do: "artifacts/#{tenant}/#{artifact_id}/v#{version}/#{sha256_hex}"
+
+  @doc """
+  The object key of a version staged by this revision (ELZ-491):
+  `artifacts/<tenant>/<id>/v<version>/<stage>/<sha256>`, where `stage` is 32 lowercase hex
+  characters (128 random bits) drawn once per stage call. The key is written into the staging
+  record before the PUT, so it exists in the object store only through that stage's own PUT: no
+  other stage and no earlier revision writes it, and commit/4 can never verify bytes that this
+  stage did not put. (Copies of an earlier revision still share one earlier-layout key for one
+  version and hash.) Readers of this revision take the key from the record and never rebuild
+  it; a reader of an earlier revision does not decode this layout. The segment
+  sits before the hash, so no current key lies under an earlier-layout key
+  (`.../v<version>/<sha256>`): object stores that keep keys as paths (MinIO) cannot hold an
+  object both at a path and under it, and a leftover earlier-layout object would otherwise
+  refuse the new stage's PUT.
+  """
+  def object_key(tenant, artifact_id, version, sha256_hex, stage)
+      when is_binary(stage) and byte_size(stage) == 32,
+      do: "artifacts/#{tenant}/#{artifact_id}/v#{version}/#{stage}/#{sha256_hex}"
+
+  @doc "A fresh stage segment: 128 bits from :crypto.strong_rand_bytes/1, lowercase hex."
+  def stage_segment, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  # A record's key is valid in either layout for its own tenant, id, version and hash.
+  defp key_for?(key, tenant, id, ver, sha) do
+    dir = "artifacts/#{tenant}/#{id}/v#{ver}/"
+
+    key == object_key(tenant, id, ver, sha) or
+      (String.starts_with?(key, dir) and String.ends_with?(key, "/" <> sha) and
+         byte_size(key) == byte_size(dir) + 33 + byte_size(sha) and
+         binary_part(key, byte_size(dir), 32) =~ ~r/\A[0-9a-f]{32}\z/)
+  end
 
   def stamp?(n), do: is_integer(n) and n >= 0 and n <= @max_stamp
   def media?(m), do: Codec.text?(m) and byte_size(m) in 1..@max_media
@@ -304,7 +340,7 @@ defmodule Elzoo.Artifact.Record do
              stamp?(at) and stamp?(sat) and upload in ["committed", "uncertain"] and
              state == Map.fetch!(@kind_state, kind) and
              expiry?(expires) and expiry?(retain) and
-             key == object_key(tenant, id, ver, sha),
+             key_for?(key, tenant, id, ver, sha),
          {:ok, access_terms} <- decode_access(access, tenant) do
       {:record,
        %{

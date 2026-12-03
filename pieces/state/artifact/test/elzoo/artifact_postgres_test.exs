@@ -133,6 +133,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     TestRepo.transaction(fn ->
       assert {:error, :caller_transaction} = Artifact.stage(art, c, aid, H.input("data"))
       assert {:error, :caller_transaction} = Artifact.head(art, c, aid)
+      assert {:error, :caller_transaction} = Artifact.delete_all(art, c, aid)
+    end)
+
+    # sweep_unrecorded/4 refuses before its list: with an object store that answers every
+    # request 500, a list that ran first would give object_store_unknown instead.
+    {port, _} = H.stub({:reply, H.response(500, [])})
+    stub = %{art | object_store: H.stub_config(port)}
+
+    TestRepo.transaction(fn ->
+      assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid)
+      assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid, page_size: 1)
     end)
   end
 
@@ -209,4 +220,48 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   test("PE8 delete_all/3 reloads after a conflict", ctx, do: E.delete_all_conflicts(pg_fx(ctx)))
   test("PE9 delete_all/3 moves versions in batches", ctx, do: E.delete_all_batches(pg_fx(ctx)))
+
+  # ── ELZ-491 on the PostgreSQL Store ──────────────────────────────────
+
+  alias Elzoo.Artifact.RecordFirstScenarios, as: R
+
+  test("PR1 a stage that loses its record append writes no byte", ctx, do: R.stage_race(pg_fx(ctx)))
+  test("PR2 put/5 through the same race records every key", ctx, do: R.put_race(pg_fx(ctx)))
+
+  test "PR3 no object put without a staging record", ctx do
+    {fx, pid} = pg_fake(ctx)
+    R.no_put_without_record(fx, pid)
+  end
+
+  test "PR4 refused, acknowledged and unknown object puts after the record", ctx do
+    {fx, pid} = pg_fake(ctx)
+    R.upload_outcomes(fx, pid)
+  end
+
+  test("PR5 a staged object never committed is reaped with its bytes", ctx,
+    do: R.staged_never_committed(pg_fx(ctx))
+  )
+
+  test("PR6 a staging record of the base revision still commits", ctx,
+    do: R.old_record_shape(pg_fx(ctx))
+  )
+
+  test "PR8 a never-committed version is unsettled until staging_ttl_ms", ctx do
+    {fx, pid} = pg_fake(ctx)
+    R.never_committed_unsettled(fx, pid)
+  end
+
+  test("PR7 sweep_unrecorded/4 on the PostgreSQL Store", ctx, do: R.sweep(pg_fx(ctx)))
+
+  test("PR11 a commit before the stage's own PUT finds nothing under the stage's key", ctx,
+    do: R.commit_before_own_put(pg_fx(ctx))
+  )
+
+  test("PR10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim", ctx,
+    do: R.sweep_keeps_claimable(pg_fx(ctx))
+  )
+
+  test("PR9 sweep_unrecorded/4 fails closed before it deletes anything", ctx,
+    do: R.sweep_fails_closed(pg_fx(ctx))
+  )
 end
