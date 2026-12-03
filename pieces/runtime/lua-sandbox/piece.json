@@ -23,7 +23,8 @@
     "The C host assumes a Linux host: it is compiled with -DLUA_USE_LINUX and uses poll, setitimer and /dev/null. The build is not run per evaluation; the consumer owns the production build and install of the executable, and the copied-consumer test compiles into a disposable directory only.",
     "The helpers do no Unicode normalization and no case mapping beyond the ASCII rules of string.lower and string.upper (they need Unicode data tables), and no helper reads a clock, a time zone or a locale: a time is an integer of milliseconds that the caller puts in the input, in 1970-01-01 to 9999-12-31 UTC, proleptic Gregorian.",
     "Bindings take names only: the caller records results truthfully and the sandbox cannot tell a true result from a false one; there is no state between runs.",
-    "No caller callback, module manifest, schema check of arguments, cost, permission, recipe engine, in-VM execution or pooling."
+    "No caller callback, module manifest, schema check of arguments, cost, permission, recipe engine, in-VM execution or pooling.",
+    "steps does not bound the C work inside a standard-library call: the call instruction counts once, table.concat, insert, move, remove, sort and unpack first charge n + 1 steps for the table they work on, of length n (table.move also for a destination given as argument 5), and the rest of the call (such as a backtracking string.find or string.gsub pattern) is not counted; only wall_ms bounds that time, ending the run with the wall_time host outcome."
   ],
   "files": [
     "examples/elzoo/lua_sandbox.exs",

@@ -197,8 +197,8 @@ defmodule Elzoo.KnowledgeIngest do
   defp intent?(_), do: false
 
   defp probe(embedding) do
-    if Keyword.keyword?(embedding) and not Keyword.has_key?(embedding, :tenant) and
-         not Keyword.has_key?(embedding, :sink),
+    if Keyword.keyword?(embedding) and
+         not Enum.any?([:tenant, :sink, :call_supervisor], &Keyword.has_key?(embedding, &1)),
        do: AiEmbedding.configure(embedding ++ [tenant: "probe", sink: fn _, _ -> :ok end]),
        else: :error
   end

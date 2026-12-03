@@ -19,7 +19,8 @@
     "Authority is exact writes, one value per (target, field); the host builds exact-value authority per action. No wildcard or range authority.",
     "One requirement per ASK; several distinct requirements fail closed. Multi-approver is a later change of this Piece under the same ID, with a README `## Changes` entry if a copy would notice it.",
     "The host supplies the policy SHA-256; the Piece compares it and does not authenticate its origin. External decoders must reject duplicate keys.",
-    "Every gated effect must be at least one typed write; an empty write set is rejected."
+    "Every gated effect must be at least one typed write; an empty write set is rejected.",
+    "tenant and resource are proposal data and are not verified against the trusted context; a binding fills them from its own trusted mapping; the enforced boundary is the containment of writes in own and parent."
   ],
   "files": [
     "cure/elzoo/authorization.cure",
