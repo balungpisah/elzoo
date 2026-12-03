@@ -34,7 +34,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     "https://json-schema.org/draft-07/schema",
     "https://json-schema.org/draft-07/schema#"
   ]
-  @reserved ~w($anchor $dynamicAnchor $dynamicRef $recursiveRef $recursiveAnchor)
+  # Refused anywhere in the document, literal data and names included: anchor
+  # and dynamic-reference keys, and JSV's cast keywords, which make
+  # `JSV.build/2` load the module they name and call its `__jsv__/2`.
+  @reserved ~w($anchor $dynamicAnchor $dynamicRef $recursiveRef $recursiveAnchor x-jsv-cast jsv-cast)
   @in_place_lists ~w(allOf anyOf oneOf)
   @in_place_single ~w(not if then else)
   @in_place_maps ~w(dependentSchemas dependencies)

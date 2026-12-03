@@ -47,15 +47,37 @@ def merge_line(run, base, head=None, merge=None):
     return f"ELZOO MERGE EVIDENCE pr=79 run={run} jobs={jobs_text(base)} head={head or A} merge={merge or M}"
 
 
+# ELZ-542: the head's catalogue and shard constants as the fake Git shows them: five ready IDs, one heavy, shard size 2,
+# so the queue's own partition is [["c/c"], ["a/a", "d/d"], ["b/b", "e/e"]] (K = 3).
+SHARD_CATALOGUE = {"entries": [{"id": i, "status": "ready", "manifest": f"pieces/{i}/piece.json"}
+                               for i in ("a/a", "b/b", "c/c", "d/d", "e/e")] + [{"id": "z/z", "status": "planned"}]}
+SHARD_CONSTANTS = {"shard_size": 2, "heavy": ["c/c"]}
+SHARDS = [["c/c"], ["a/a", "d/d"], ["b/b", "e/e"]]
+SHARD_NAMES = tuple(f"check-aggregate ({i}/3)" for i in range(1, 4))
+
+
+def shard_marker(i, ids=None):
+    return f"ELZOO AGGREGATE SHARD PASSED {i}/3 ids={queue.SHARDS.digest(ids or SHARDS[i - 1])}"
+
+
 class Fake:
     def __init__(self, split=False):
+        self.split = split
         if split:
             self.PART_MARKERS = {"check-root": "ELZOO ROOT A SUITE PASSED", "check-root-b": "ELZOO ROOT B SUITE PASSED",
-                                 "check-aggregate": "ELZOO AGGREGATE CONSUMER PASSED",
                                  "check-consumers-db": "ELZOO CONSUMERS DB PASSED",
                                  "check-consumers": "ELZOO CONSUMERS PASSED"}
-            self.NAMES = ("check-plan",) + tuple(self.PART_MARKERS) + ("check-hosted",)
-            self.ALL = self.NAMES + ("check-piece", "check-spike")
+            self.PART_MARKERS.update({name: shard_marker(i) for i, name in enumerate(SHARD_NAMES, 1)})
+            # ELZ-542: the evidence unit of a full run: the fixed jobs, then the shard jobs.
+            self.NAMES = ("check-plan", "check-root", "check-root-b", "check-consumers-db", "check-consumers",
+                          "check-hosted") + SHARD_NAMES
+            self.ALL = self.NAMES + ("check-piece", "check-spike", queue.AGGREGATE_SKIPPED_NAME)
+        # A legacy head (before ELZ-542) carries no shard constants; a split head does.
+        self.shard_files = ({queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE),
+                             queue.SHARDS.CONSTANTS: json.dumps(SHARD_CONSTANTS)} if split
+                            else {queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE)})
+        self.shard_count_line = 3      # the K of the plan line
+        self.expanded_when_skipped = False  # a skipped shape that lists the expanded shard jobs, all skipped
         self.calls = []
         self.now = 0
         self.messages = []
@@ -242,7 +264,7 @@ class Fake:
         return 400 if read_run in self.docs_runs else 200 + self.dispatches
 
     def job_id(self, base, name):
-        return base * 10 + self.ALL.index(name)
+        return base * (100 if self.split else 10) + self.ALL.index(name)
 
     def backend_jobs(self, read_run):
         piece = read_run in self.piece_runs
@@ -262,7 +284,14 @@ class Fake:
         for name in self.ALL:
             if name in self.drop_jobs:
                 continue
-            skipped = ((docs and name in self.PART_MARKERS) or (name == "check-piece" and not piece)
+            # ELZ-542: GitHub expands the aggregate matrix only when the work jobs run; otherwise it lists the one
+            # unexpanded job, skipped.
+            if name in SHARD_NAMES and docs and not self.expanded_when_skipped:
+                continue
+            if name == queue.AGGREGATE_SKIPPED_NAME and (not docs or self.expanded_when_skipped):
+                continue
+            skipped = ((docs and name in self.PART_MARKERS) or name == queue.AGGREGATE_SKIPPED_NAME
+                       or (name == "check-piece" and not piece)
                        or (name == "check-spike" and not spike))
             steps = ([] if skipped else
                      [gate] + (plan_steps if name == "check-plan" else
@@ -285,25 +314,27 @@ class Fake:
         return jobs
 
     def job_log(self, job_id):
-        base, position = divmod(job_id, 10)
+        base, position = divmod(job_id, 100 if self.split else 10)
         name = self.ALL[position]
         if name in self.logs_by_job:
             return self.logs_by_job[name]
         if self.log is not None:
             return self.log
         stamp = "2026-11-07T13:00:00.0000000Z "
+        # ELZ-542: the plan job of a split run prints the count of aggregate shards in every shape.
+        count = stamp + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""
         if base == 600:
             return {"check-plan": step_script_log("Plan the work jobs") + stamp + "ELZOO PLAN: run=false skip=false docs_only=false\n"
-                    + stamp + "ELZOO SPIKE PLAN: spike=true spike_only=true\n",
+                    + stamp + "ELZOO SPIKE PLAN: spike=true spike_only=true\n" + count,
                     "check-spike": step_script_log("Record the spike check") + stamp + queue.SPIKE_MARKER + "\n",
                     "check-hosted": step_script_log("Require every job")}.get(name, "")
         if base == 500:   # a small gate run
-            return {"check-plan": self.piece_plan_log, "check-piece": self.piece_log}.get(name, "")
+            return {"check-plan": self.piece_plan_log + count, "check-piece": self.piece_log}.get(name, "")
         if base == 400:   # a docs-only run
-            return (self.docs_log + stamp + "ELZOO PLAN: run=false skip=false docs_only=true\n"
+            return (self.docs_log + stamp + "ELZOO PLAN: run=false skip=false docs_only=true\n" + count
                     if name == "check-plan" else "")
         if name == "check-plan":
-            return stamp + "ELZOO PLAN: run=true skip=false docs_only=false\n"
+            return stamp + "ELZOO PLAN: run=true skip=false docs_only=false\n" + count
         if name == "check-hosted":
             return stamp + "ELZOO CHECK PASSED\n"
         return stamp + self.PART_MARKERS[name] + "\n"
@@ -342,6 +373,13 @@ class Fake:
             out = "".join(path + "\x00" for path in self.diff_paths)
         elif argv[:2] == ["git", "fetch"]:
             pass
+        elif argv[:2] == ["git", "ls-tree"]:
+            out = argv[-1] if argv[-1] in self.shard_files and argv[3] == self.pr["headRefOid"] else ""
+        elif argv[:2] == ["git", "show"]:
+            head, path = argv[2].split(":", 1)
+            if head != self.pr["headRefOid"] or path not in self.shard_files:
+                raise queue.QueueError(f"git show {argv[2]} failed")
+            out = self.shard_files[path]
         elif argv[:3] == ["git", "rev-list", "--first-parent"]:
             out = "\n".join(self.first_parent_chain or [self.canonical_main])
         elif argv[:2] == ["git", "rev-parse"]:
@@ -821,20 +859,22 @@ class HostedLaneEvidence(unittest.TestCase):
                         self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
                 self.q.process(79)
                 self.assertTrue(self.fake.merged)
-                names = self.fake.NAMES + (("check-piece",) if mode == "piece" else ())
+                fixed = tuple(n for n in self.fake.NAMES if n not in SHARD_NAMES)
+                names = fixed + (("check-piece",) if mode == "piece" else ()) + (SHARD_NAMES if mode == "full" else ())
                 base = 500 if mode == "piece" else 400 if mode == "docs" else 201
-                ids = ",".join(f"{name}:{base * 10 + position}" for position, name in enumerate(names))
+                ids = ",".join(f"{name}:{self.fake.job_id(base, name)}" for name in names)
                 self.assertIn(f"jobs={ids} head=", self.fake.messages[-1])
 
     def test_only_complete_legacy_or_split_units_are_evidence(self):
         for split in (False, True):
             for missing in Fake(split=split).ALL:
-                if missing == "check-spike":
-                    continue  # The complete legacy split unit remains accepted.
+                if missing in ("check-spike", queue.AGGREGATE_SKIPPED_NAME):
+                    continue  # The complete split unit without check-spike remains accepted; a full run has no skipped matrix job.
                 with self.subTest(split=split, missing=missing):
                     self.setUp(split=split)
                     self.fake.drop_jobs = {missing}
-                    self.refuses("Expected exactly")
+                    # ELZ-542: a missing shard job is refused by the queue's own count of shards.
+                    self.refuses("aggregate shard jobs" if missing in SHARD_NAMES else "Expected exactly")
             for extra in ("check-any", "check-root-b" if not split else "check-root"):
                 with self.subTest(split=split, extra=extra):
                     self.setUp(split=split)
@@ -2619,7 +2659,11 @@ class DocsOnlyFastPath(unittest.TestCase):
         self.q.process(79)
         joined = [" ".join(call) for call in self.fake.calls]
         self.assertFalse([c for c in joined if "ci-change-class" in c])
-        self.assertFalse([c for c in joined if c.startswith(("git show", "git cat-file", "git ls-tree", "git checkout"))])
+        # ELZ-542: the queue reads two data files of the head (the catalogue and the shard constants) to count the
+        # shards and to bind the legacy shape; it never reads a script of the head, and never checks one out.
+        reads = [c for c in joined if c.startswith(("git show", "git cat-file", "git ls-tree", "git checkout"))]
+        self.assertFalse([c for c in reads if "scripts/" in c or c.startswith(("git checkout", "git cat-file"))])
+        self.assertTrue(all(c.endswith(("registry/catalogue.json", "test/support/aggregate_shards.json")) for c in reads))
 
     def test_the_queue_loads_the_classifier_next_to_itself(self):
         self.assertIsNotNone(queue.CLASSIFIER)
@@ -2753,6 +2797,208 @@ class ReviewControls(unittest.TestCase):
     def test_gleam_concurrency_keeps_main_and_dispatch_runs(self):
         source = (ROOT / ".github/workflows/symbolic-gleam.yml").read_text()
         self.assertIn("\nconcurrency:\n  group: gleam-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", source)
+
+
+class AggregateShards(unittest.TestCase):
+    """ELZ-542: the aggregate part is a matrix of shard jobs. The queue counts the shards and computes each shard's
+    digest itself, with its own copy of scripts/aggregate-shards.py over the head's catalogue and constants."""
+
+    def setUp(self):
+        self.fake = Fake(split=True)
+        self.q = self.fake.make_queue()
+
+    def refuses(self, pattern):
+        with self.assertRaisesRegex(queue.QueueError, pattern):
+            self.q.process(79)
+        self.assertFalse(self.fake.merged)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    def test_the_complete_unit_merges_and_names_every_shard_job(self):
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        for name in SHARD_NAMES:
+            self.assertIn(f"{name}:{self.fake.job_id(201, name)}", self.fake.messages[-1])
+        shows = [c for c in self.fake.calls if c[:2] == ["git", "show"]]
+        self.assertIn(["git", "show", f"{A}:registry/catalogue.json"], shows)
+        self.assertIn(["git", "show", f"{A}:test/support/aggregate_shards.json"], shows)
+
+    def test_a_missing_extra_duplicate_or_recounted_shard_job_is_refused(self):
+        cases = (
+            ("missing", lambda f: f.drop_jobs.add(SHARD_NAMES[1])),
+            ("extra", lambda f: setattr(f, "other_job_changes", {"name": "check-aggregate (4/3)"})),
+            ("recount", lambda f: f.jobs_changes.update({SHARD_NAMES[2]: {"name": "check-aggregate (3/4)"}})),
+            ("zero", lambda f: f.jobs_changes.update({SHARD_NAMES[0]: {"name": "check-aggregate (0/3)"}})),
+            ("plain name", lambda f: f.jobs_changes.update({SHARD_NAMES[0]: {"name": "check-aggregate"}})),
+        )
+        for label, change in cases:
+            with self.subTest(case=label):
+                self.setUp()
+                change(self.fake)
+                self.refuses("aggregate shard jobs|Expected exactly|A job name appears twice")
+        # Two jobs of one shard.
+        self.setUp()
+        self.fake.jobs_changes = {SHARD_NAMES[2]: {"name": SHARD_NAMES[1]}}
+        self.refuses("A job name appears twice|aggregate shard jobs")
+
+    def test_a_run_with_its_own_partition_is_refused_when_the_queue_counts_otherwise(self):
+        # The run's plan, names and markers agree with each other (K = 2), but the queue's partition has K = 3.
+        self.fake.drop_jobs.add(SHARD_NAMES[2])
+        self.fake.shard_count_line = 2
+        for i, name in enumerate(SHARD_NAMES[:2], 1):
+            self.fake.jobs_changes[name] = {"name": f"check-aggregate ({i}/2)"}
+        self.refuses("aggregate shard jobs are not check-aggregate \\(I/3\\)")
+
+    def test_the_plan_line_must_give_the_queues_count(self):
+        for count in (2, 4):
+            with self.subTest(count=count):
+                self.setUp()
+                self.fake.shard_count_line = count
+                self.refuses("plan line does not give the queue's count")
+
+    def test_a_shard_whose_ids_differ_from_the_queues_partition_is_refused(self):
+        # One ID dealt to no shard, K unchanged: the run's own rule agrees with itself, the queue's does not.
+        self.fake.logs_by_job = {SHARD_NAMES[1]: shard_marker(2, ["a/a"]) + "\n"}
+        self.refuses("aggregate shard 2 differs from the queue's partition")
+        # One ID moved between two shards, K unchanged.
+        self.setUp()
+        self.fake.logs_by_job = {SHARD_NAMES[1]: shard_marker(2, ["a/a", "b/b", "d/d"]) + "\n",
+                                 SHARD_NAMES[2]: shard_marker(3, ["e/e"]) + "\n"}
+        self.refuses("aggregate shard 2 differs from the queue's partition")
+
+    def test_a_shard_marker_must_be_its_own_and_only_one(self):
+        for log in ("", shard_marker(2) + "\n" + shard_marker(2) + "\n", shard_marker(3) + "\n",
+                    shard_marker(2) + "\n" + shard_marker(3) + "\n",
+                    shard_marker(2).replace("2/3", "2/4") + "\n"):
+            with self.subTest(log=log[:60]):
+                self.setUp()
+                self.fake.logs_by_job = {SHARD_NAMES[1]: log}
+                self.refuses("aggregate shard 2 differs")
+        for other in ("ELZOO ROOT A SUITE PASSED", "ELZOO CONSUMERS PASSED", queue.FULL_MARKER):
+            with self.subTest(other=other):
+                self.setUp()
+                self.fake.logs_by_job = {SHARD_NAMES[1]: shard_marker(2) + "\n" + other + "\n"}
+                self.refuses("marker")
+
+    def test_a_shard_marker_outside_its_shard_job_is_refused(self):
+        for job in ("check-root", "check-hosted"):
+            with self.subTest(job=job):
+                self.setUp()
+                self.fake.logs_by_job = {job: self.fake.job_log(self.fake.job_id(201, job)) + shard_marker(1) + "\n"}
+                self.refuses("marker")
+
+    def test_the_head_constants_decide_and_a_bad_constant_is_refused(self):
+        # The head's own constants are data: with shard_size 5 and no heavy ID the queue counts one shard.
+        self.fake.shard_files[queue.SHARDS.CONSTANTS] = json.dumps({"shard_size": 5, "heavy": []})
+        self.refuses("aggregate shard jobs are not check-aggregate \\(I/1\\)")
+        for constants in ({"shard_size": 2, "heavy": ["c/c", "c/c"]}, {"shard_size": 0, "heavy": []},
+                          {"shard_size": 2, "heavy": ["z/z"]}):
+            with self.subTest(constants=constants):
+                self.setUp()
+                self.fake.shard_files[queue.SHARDS.CONSTANTS] = json.dumps(constants)
+                self.refuses("partition refuses")
+
+    def test_without_its_own_partition_script_no_sharded_run_is_evidence(self):
+        saved = queue.SHARDS
+        try:
+            queue.SHARDS = None
+            self.refuses("own scripts/aggregate-shards.py is missing or broken")
+        finally:
+            queue.SHARDS = saved
+
+    def test_a_budget_warning_is_copied_before_the_merge_line_and_never_refuses(self):
+        warning = "ELZOO AGGREGATE SHARD OVER BUDGET 1/3: 1001.2 s > 900 s"
+        stamp = "2026-11-07T13:00:00.0000000Z "
+        self.fake.logs_by_job = {SHARD_NAMES[0]: stamp + shard_marker(1) + "\n" + stamp + warning + "\n"
+                                 + stamp + "::warning title=Aggregate shard over budget::" + warning + "\n"}
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertIn(warning, self.fake.messages)
+        self.assertLess(self.fake.messages.index(warning),
+                        max(i for i, m in enumerate(self.fake.messages) if m.startswith("ELZOO MERGE EVIDENCE")))
+
+    def test_a_full_run_with_the_unexpanded_skipped_aggregate_is_refused(self):
+        # The fixed work jobs ran and passed, but the aggregate matrix was not expanded: no shard ran.
+        self.fake.drop_jobs = set(SHARD_NAMES)
+        self.fake.other_job_changes = {"name": queue.AGGREGATE_SKIPPED_NAME, "conclusion": "skipped", "steps": []}
+        self.refuses("A full run needs every aggregate shard job, run")
+
+    def test_a_skipped_shape_with_expanded_shard_jobs_is_refused(self):
+        for mode in ("docs", "piece"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.fake.expanded_when_skipped = True
+                with self.assertRaisesRegex(queue.QueueError, "needs the one unexpanded aggregate matrix job"):
+                    self.q.evidence(700, self.fake.pr, 10)
+
+    def test_the_plan_count_is_one_well_formed_k_in_every_shape(self):
+        stamp = "2026-11-07T13:00:00.0000000Z "
+        # A second, contradictory count beside the right one.
+        self.fake.logs_by_job = {"check-plan": self.fake.job_log(self.fake.job_id(201, "check-plan"))
+                                 + stamp + "ELZOO AGGREGATE PLAN: shards=4\n"}
+        self.refuses("count of aggregate shards \\(3\\) exactly once")
+        # A wrong count in the docs-only and small-gate shapes.
+        for mode in ("docs", "piece"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.fake.shard_count_line = 2
+                with self.assertRaisesRegex(queue.QueueError, "count of aggregate shards"):
+                    self.q.evidence(700, self.fake.pr, 10)
+
+    def test_the_retired_aggregate_marker_is_refused_in_a_shard_job(self):
+        self.fake.logs_by_job = {SHARD_NAMES[1]: shard_marker(2) + "\nELZOO AGGREGATE CONSUMER PASSED\n"}
+        self.refuses("marker")
+
+    def test_a_legacy_unit_is_no_evidence_for_a_head_with_shard_constants(self):
+        fake = Fake()                      # the legacy six-job unit
+        fake.shard_files[queue.SHARDS.CONSTANTS] = json.dumps(SHARD_CONSTANTS)
+        q = fake.make_queue()
+        with self.assertRaisesRegex(queue.QueueError, "only the sharded unit is evidence"):
+            q.process(79)
+        self.assertFalse(fake.merged)
+        # Without the constants (a head before ELZ-542) the legacy unit stays evidence.
+        fake = Fake()
+        fake.make_queue().process(79)
+        self.assertTrue(fake.merged)
+
+    def test_skipped_shapes_list_the_unexpanded_matrix_job_once(self):
+        for mode in ("docs", "piece"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+                self.setUp()
+                self.fake.pr_runs = [self.fake.pr_run(700)]
+                if mode == "docs":
+                    self.fake.docs_runs = {700}
+                    self.fake.diff_paths = ["docs/a.md"]
+                else:
+                    self.fake.piece_runs = {700}
+                    self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                self.fake.jobs_changes = {queue.AGGREGATE_SKIPPED_NAME: {"conclusion": "success", "steps": [
+                    {"name": "Verify the GitHub-hosted runner", "conclusion": "success"}]}}
+                with self.assertRaises(queue.QueueError):
+                    self.q.process(79)
 
 
 class SpikeFastPath(unittest.TestCase):

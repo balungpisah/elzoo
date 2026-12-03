@@ -56,13 +56,16 @@ caller = %{tenant: "acme", principal: "alice", scopes: ["read", "write"]}
 # every version, staging ones included, and its bytes; complete: false means call again
 {:ok, %{deleted: vs, object: o, cleanup: cl, refused: rf, complete: done?}} =
   Elzoo.Artifact.delete_all(art, caller, "report-42")
+# page by page for each ID: objects that earlier revisions left with no record (safe while they run)
+{:ok, %{deleted: removed, kept: n, continuation: next}} =
+  Elzoo.Artifact.sweep_unrecorded(art, caller, "report-42", page_size: 100, continuation: nil)
 {:ok, %{record: rec, object: observation}} = Elzoo.Artifact.status(art, caller, %{artifact_id: "report-42", version: committed.version})
 ```
 
 **Contract-arity note:** the issue lists operations as `stage/3`,
 `commit/3`, `abort/2`, `put/4`, `new_version/4`, `head/3`, `get/3`,
-`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`, and ELZ-487 adds
-`delete_all/2`. The consistent
+`list/3`, `versions/2`, `delete/3`, `reap/2`, `status/2`, ELZ-487 adds
+`delete_all/2` and ELZ-491 adds `sweep_unrecorded/3`. The consistent
 reading used here counts the Piece handle plus subject arguments and treats
 `caller` as the uniform presented argument (every operation presents a
 caller): `stage(art, caller, artifact_id, input)`, `commit(art, caller,
@@ -73,7 +76,8 @@ opts \\ [])`, `get(art, caller, artifact_id, version)` (`:head` or an
 integer), `list(art, caller, limit, cursor)`, `versions(art, caller,
 artifact_id)`, `delete(art, caller, artifact_id, version)`, `reap(art,
 caller, artifact_id)`, `status(art, caller, %{artifact_id, version})`,
-`delete_all(art, caller, artifact_id)`.
+`delete_all(art, caller, artifact_id)`, `sweep_unrecorded(art, caller,
+artifact_id, opts \\ [])`.
 
 ## Records and layout
 
@@ -95,9 +99,14 @@ size_bytes, media_type, object_key, access, created_at_unix_ms, state_at,
 access_expires_at_unix_ms | :never, retain_until_unix_ms | :never,
 metadata, upload, state}` with `state ∈ {:staging, :committed, :deleted}`;
 the artifact's head is its highest `committed` non-`deleted` version.
-`upload ∈ {:committed, :uncertain}` records whether the staging `put` was
-observed committed or reported `unknown` (resolved by verification, never
-blind re-put). `access` is `%{tenant, principals: [..] | :any, scopes:
+`upload ∈ {:committed, :uncertain}`. Since ELZ-491 `stage` appends the staging
+record before it puts the object, so every record of a version staged by this
+revision (staging, committed and deleted: a transition copies `upload`) says
+`:uncertain`: the record does not know the upload outcome, and `commit` and
+`status` verification resolve it, never a blind re-put. `:committed` appears
+only on records of versions that earlier revisions staged, which still load,
+commit, read and delete. The observed outcome of the put is the `upload` of
+the `staged` event. `access` is `%{tenant, principals: [..] | :any, scopes:
 [..] | :any}` with `tenant == record.tenant`. `object_sha256` is the
 transport checksum (hex SHA-256 of the raw bytes) used to verify object
 evidence on `commit`; it is disclosed record data, not part of the
@@ -121,8 +130,19 @@ and old records verify under theirs, never silent reinterpretation.
 `:crypto.hash(:sha256, _)` per the ready `integration/crypto` recipe (OTP
 directly; no wrapper, no new dependency).
 
-Object keys are content-addressed and tenant-scoped:
-`artifacts/<tenant>/<artifact_id>/v<version>/<sha256>`. `tenant` and
+Object keys are tenant-scoped and carry the content hash and a stage segment:
+`artifacts/<tenant>/<artifact_id>/v<version>/<stage>/<sha256>`, where `stage` is
+32 lowercase hex characters (128 bits from `:crypto.strong_rand_bytes/1`)
+drawn once per `stage` call and written into the staging record before the
+PUT, so a key exists only through its own stage's PUT (ELZ-491). The segment
+comes before the hash so that no new key lies under an earlier-layout key: an
+object store that keeps keys as paths (MinIO) cannot hold an object at a path
+and another under it. Records of
+earlier revisions carry the earlier layout
+`artifacts/<tenant>/<artifact_id>/v<version>/<sha256>` and still decode, read,
+commit and delete: every operation takes the key from the record and never
+rebuilds it, and a record's key is checked to be one of these two layouts for
+its own tenant, ID, version and hash. `tenant` and
 `artifact_id` are validated to a safe segment charset (alphanumerics plus
 `-_.`, no `/`, never `.`/`..`, 1..64 bytes) **before** key or stream
 construction.
@@ -213,9 +233,77 @@ bounded opaque tag (UTF-8, no NUL, ≤ 256 bytes, default
   returned only by successful `get`, never in errors, record inspect values or events; metadata (ids,
   hashes, sizes, terms) may appear.
 
+**Record before upload (ELZ-491).** `stage` appends the staging record under
+the head-revision CAS before it writes any byte, so every object key this
+Piece writes is named by a record first. A lost CAS, a rejected append or an
+indeterminate append writes no byte. An indeterminate append that did land
+leaves a staging record with no object: `commit` refuses it as
+`{:commit_failed, %{evidence: :absent}}` and `reap` removes it after
+`staging_ttl_ms`. A refused object put aborts the record it just wrote
+(a `:deleted` version that uses its version number); if that abort fails, the
+version stays staging for `reap` or `delete_all`. One version number belongs to
+one record, and each key of the current layout carries its own stage's segment,
+so no stage puts under the current-layout key of another stage (copies of an
+earlier revision still compute one shared earlier-layout key for one version
+and hash, as before), and a `commit` of a version staged by this revision can
+verify only bytes that this version's own stage put. `put` decides the absent
+rule of ELZ-487 from the outcome its own stage observed in the call, not from
+the record field. Because every new record says `:uncertain`, a version
+staged by this revision and never committed is `unsettled` in `delete_all`
+until a pass's reading is at or past its `created_at_unix_ms +
+staging_ttl_ms`, whether or not its object is present: the Adapter makes one
+PUT attempt (`retry: false`), but no Contract forbids a lower layer (a host
+Finch pool or network path) from replaying a PUT whose response was lost, so a
+present object does not prove that nothing more can land. Nothing is
+recorded about it and the fold is unchanged. What a caller sees: a
+`delete_all` within that time reports `complete: false` with the version under
+`unsettled`, a repeat within it reports the same, and the first call past it
+completes; a `state/recipe-store` that finishes its `delete/3` through
+`delete_all` (ELZ-488) returns `{:error, {:delete_incomplete,
+{:uploads_unsettled, versions}}}` in that time and `{:ok, :deleted}` from a
+call after it. Committed versions are never affected.
+This is the stated time bound, not a regression.
+
+`sweep_unrecorded(art, caller, artifact_id, opts \\ [])` removes objects that
+earlier revisions uploaded before a record append that never landed. It takes
+only `page_size` and `continuation` (any other option is `{:error,
+:invalid}`) and the caller's tenant rule of `reap/3` (the caller's own tenant;
+recorded principals and scopes are not consulted). It first loads the stream as
+`reap` does, so a caller transaction, an unavailable Store and a damaged or
+retained stream fail before any object-store request; then one bounded page of
+`Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`; a page
+holding any key that is not a valid key under that prefix (a store, proxy or
+gateway that ignored the prefix) is `{:error, {:object_store_unknown,
+:unexpected}}` and nothing is deleted; then a fresh load of the stream, then a
+best-effort delete of each listed key that no record names (the keys of
+staging, committed and deleted versions are all kept; reap's cleanup owns a
+deleted version's key) and that no stage can still claim: `{:ok, %{deleted:
+%{key => outcome}, kept, continuation}}`. A key of the current layout
+(`v<version>/<stage>/<sha256>`) is written only by its own stage, after that
+stage's record, so an unrecorded one is deleted. A key of the earlier layout
+(`v<version>/<sha256>`) whose version is above the fresh load's `max_version`
+is kept and counted in `kept`: a copy of an earlier revision uploads such a key
+before it appends its record of that version, and that append can still land
+while no record holds the version. The maximum never goes down: records are
+only appended (`delete`, `reap` and `delete_all` append `:deleted` records),
+and a retained prefix or a missing row fails every load closed. So once a load
+has seen `max_version` at or above a key's version, a record holds that
+version, the earlier copy's append can no longer land, and a later sweep
+deletes the key. This holds while copies of an earlier revision still run. A
+key under the prefix in any other shape (no hash, `v0`, a leading zero, not a
+number) is one that no stage writes, and it is deleted. The list comes before the fresh load, so under this revision a
+key present at list time is named by that load; a load that fails after the
+list deletes nothing. An outcome other than `:deleted` or `:absent` leaves that
+key: once the store is healed, walk again from `continuation: nil`. It needs
+the object-store binding to allow `list` (only this function does); a refused or
+unknown list is `{:object_store_refused, _}` or `{:object_store_unknown, _}`. Run it page by page for each artifact ID; it is
+safe while copies of an earlier revision still run (their keys above the
+recorded versions are kept, as above).
+
 Limits: no atomic object+record commit (impossible across the two
-boundaries — staging/orphan states are the honest answer and `status`
-exposes them); no presigned-URL lifecycle management, malware scanning,
+boundaries): the record comes first, and an object that never arrived or a
+record that never committed is a staging version that `status` exposes and
+`reap`/`delete_all` remove; no presigned-URL lifecycle management, malware scanning,
 streaming upload (single-shot `put`), cross-store replication or
 cross-tenant sharing; the tenant index is best-effort; Store prefix
 retention is unsupported and fails closed as `{:store_damaged, :incomplete_prefix}`;
@@ -249,16 +337,13 @@ not complete until `staging_ttl_ms` has passed and a repeat's cleanup delete
 has run. `complete: true` means no version is refused, unsettled or left that
 is not `:deleted`, nothing interrupted, and no recorded object key is left in
 the object store at the final head check; a version staged after that check
-is a new write. With this revision `stage` still puts the object before its
-record, so a stage whose PUT lands before the check and whose record lands after
-it leaves bytes that only that record names, and a stage whose record append
-never lands (a lost CAS, a rejection, an indeterminate append that did not
-commit) leaves bytes that no record names, which no operation of this revision
-finds; and two concurrent stages of one version with equal bytes (for example
-a client retrying `put/5` concurrently with the same input) share one key, so
-the loser's PUT can put back bytes under a key that the winner's record names
-after `delete_all` reported `complete: true`, even when the Need below holds.
-ELZ-491 closes all three by appending the record before any byte is put.
+is a new write. Since ELZ-491 `stage` appends its record before any byte is
+put, and its key carries a segment of its own, so a version whose record lands
+after the check also writes its bytes after it, a stage whose record append
+never lands writes no byte, and no stage puts bytes under another stage's
+key. Under record-first every new record says
+`upload: :uncertain`, so a version that was never committed stays `unsettled`
+until its `staging_ttl_ms` has passed (see Record before upload).
 
 **Need of the host (late uploads).** `delete_all` decides "settled" from one
 clock reading per pass, taken before that pass's object deletes, and in its
@@ -267,19 +352,21 @@ moved, so every delete its result relies on comes after that reading. A version
 that was never committed and whose record says `upload: :uncertain` is settled
 only when that reading is at or past `created_at_unix_ms + staging_ttl_ms`,
 both on this Piece's clock (`created_at_unix_ms` is read when `stage` starts,
-before the load, the hashing and the object PUT). The Need: `staging_ttl_ms`
-exceeds the longest time from that `created_at_unix_ms` reading to the last
-moment the object store can still install the upload: the load and hashing of
-`stage`, the object-store request deadline (`deadline_ms` in `object_opts` or
+before the load, the hashing, the staging record append, the tenant index
+write and the object PUT). The Need: `staging_ttl_ms` exceeds the longest time
+from that `created_at_unix_ms` reading to the last moment the object store can
+still install the upload: the load and hashing of `stage`, the Store's staging
+record append and best-effort index write (head and append) that come before
+the PUT, the object-store request deadline (`deadline_ms` in `object_opts` or
 the binding's default), and the time the store or a proxy may still apply a
 request it has accepted, which is the host's own estimate, not a bound the
 store states. This Piece uses no presigned uploads. If the Need does not hold,
 `delete_all` can report `complete: true` while a PUT is still installed
 afterwards; it then promises only that every recorded version was `:deleted`
-and every recorded key absent at its final check. On this revision the equal-bytes, same-version stages above can put bytes back
-even when the Need holds (ELZ-491 closes it). An S3 store answers a DELETE of an absent key with
-204, so its outcome is `:deleted` there as well (`:absent` appears only where
-the provider answers 404); `complete` counts both as removed. `list` propagates any storage or
+and every recorded key absent at its final check. An S3 store answers a DELETE of an absent key
+with 204, and the object-store binding classifies `:absent` only for reads, so the outcome of
+a delete is `:deleted` whether or not the key was there; `complete` counts `:deleted` and
+`:absent` as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract; `list` pages re-read the
@@ -320,14 +407,34 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   stage, stops after the last conflict, and moves versions in batches; the
   `erase_event/2` table; `put` also aborts after a size mismatch,
   `:staging_expired`, `:access_denied` and `:expired`, and tries an abort that
-  lost its CAS again.
+  lost its CAS again; and R1–R11 (ELZ-491): a stage that loses its record
+  append writes no byte (with other and with equal bytes), `put` through the
+  same race records every key, a rejected or indeterminate staging append puts
+  no object, a landed record without an object (an indeterminate append that
+  landed, and a staging process killed after its append and before its put)
+  is refused by `commit` and reaped, refused, acknowledged and unknown puts
+  after the record (a refused put's abort, its deleted event and no staged
+  event; an abort that fails leaves the version staging for reap), a staged
+  object never committed is reaped with its bytes, a base-revision staging
+  record (`upload: :committed`) still commits, reads and deletes, and
+  a never-committed version is unsettled until its `created_at_unix_ms +
+  staging_ttl_ms`, `sweep_unrecorded/4` removes objects with no record, keeps
+  recorded ones of every state, pages, leaves a longer ID and another tenant,
+  keeps the objects of stages forced before and after its list, refuses other
+  options, and is refused without a listing binding, and it fails closed
+  before deleting anything: an unavailable or retained stream fails before the
+  list, a load failing after the list deletes nothing, an unknown list is the
+  unknown error, and a page with a key outside the caller's prefix deletes
+  nothing.
 - `test/elzoo/artifact_postgres_test.exs`: P1–P4 on the ready PostgreSQL
   Store (`ELZOO_TEST_DATABASE_URL`, fail closed) — durable lifecycle, CAS
   conflict mapping with unchanged staging after a deterministic competing
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
   retained as a separate positive control within P2. PE1–PE9 run the
-  ELZ-487 scenarios on this Store.
+  ELZ-487 scenarios on this Store; PR1–PR11 the ELZ-491 ones; P4 also shows
+  `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
+  object-store request.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
@@ -342,3 +449,46 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   `AGENTS.md` section 4, because that output changes. To move: a caller
   that committed such a leftover version itself stages and commits with
   `stage/4` and `commit/4` instead of `put/5`.
+- ELZ-491 (2026-12-02): `stage` appends the staging record before it puts the
+  object (issue #1133), so every object key is named by a record first and
+  reap's obligations cover every byte; new `sweep_unrecorded/4` removes objects
+  that earlier revisions left with no record. **Breaking** by the list in
+  `AGENTS.md` section 4 (an output changes): every record of a newly staged
+  version says `upload: :uncertain` where a successful upload used to record
+  `:committed`, and a refused upload now leaves a `:deleted` version that uses a
+  version number where it left no version. To move: read the upload outcome
+  from the `staged` event or from `status/3`, not from the record's `upload`
+  field. The object key of a newly staged version gains a segment,
+  `.../v<version>/<stage>/<sha256>` (`stage` 32 hex characters, random per stage): a
+  consumer that builds keys itself must take them from the record instead
+  (`object_key`); records of earlier revisions keep their earlier keys and
+  still read, commit and delete. A copy of an earlier revision does not
+  decode the new layout: it refuses (fails closed on) an artifact once a
+  record of this revision exists in its stream. Roll out readers first: run
+  this revision everywhere that reads or writes an artifact before any copy
+  stages with it, or keep copies of an earlier revision off artifacts that
+  this revision has staged. Also changed: `delete_all/3` within `staging_ttl_ms` of a stage that
+  this revision recorded and that was never committed returns `complete:
+  false` with that version under `unsettled`, even when its upload was
+  acknowledged or refused and aborted; and after a refused first stage of a
+  new artifact ID, `delete_all/3` finds that `:deleted` version instead of
+  `{:error, :not_found}`, and `new_version/4` stages version 2. To move: when
+  `unsettled` is not empty, call `delete_all/3` again after `staging_ttl_ms`;
+  treat a `:deleted` first version like any deleted version. Migration step:
+  call `sweep_unrecorded/4` page by page for each artifact ID (it is safe
+  while copies of an earlier revision still run), and walk again from
+  `continuation: nil` if any `deleted` outcome was `:refused` or `:unknown`.
+  Only an orphan in the earlier key layout whose version N is above the
+  artifact's recorded versions is kept. It is deleted by the first sweep,
+  after a record holds version N (the stream's maximum is at or above N),
+  whose listing page holds the still-unrecorded orphan and whose delete of
+  it succeeds; each `stage`
+  under that artifact ID records the next version, so it takes
+  N minus the current maximum stages to get there. It is kept for ever if the
+  stream never reaches N (an ID that is never staged again, or a version far
+  above the maximum, such as a 40-digit one). To release it by hand: once no
+  copy of an earlier revision runs and every staging write those copies
+  started has drained (no PUT or record append of one can still land),
+  delete the object; where N is only a few
+  versions above the maximum, staging and deleting content under that ID
+  until a record holds N also releases it for the next sweep.

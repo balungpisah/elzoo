@@ -1,8 +1,8 @@
 # ELZ-463 — harness: compile warnings are fatal in the copied consumer, and every changed ready Piece runs in a consumer of its own
 
-- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542
+- Dependencies: ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-547
 
-Part of the fix for #1121 (closed by ELZ-469).
+Part of the fix for #1121 (closed by ELZ-469). Closes #1302.
 
 ## Outcome and scope
 
@@ -58,6 +58,125 @@ alone before its merge.
    `test/check_selection_test.exs` (a changed ID ready at the base and outside
    the inventory is included; an inventory ID, a non-ready directory and an
    unchanged ID are not). The tag name `new_piece_consumer` may stay.
+
+   **The limit of an own consumer (#1302).** First measurements, taken on
+   unchanged `main` (76520267) on the shared 8-core developer host. Each run
+   was alone and without the outer limit (`mix test test/export_test.exs
+   --trace --include new_piece_consumer:<ID> --only new_piece_consumer:<ID>`),
+   at a one-minute load of 11 to 27, which is above the core count:
+
+   | ID | Own-consumer total | Load | Longest test limit it declares |
+   | --- | --- | --- | --- |
+   | `assembly/checked-command` | 644.7, 717.9 and 998.5 s | 14 to 17 | 1,800,000 ms (`@tag`) |
+   | `assembly/run-engine` | 1,602.4 s | 27 | 240,000 ms (`@tag`) |
+   | `assembly/run-host` | 392.9 s | 12 | 180,000 ms (`@tag`) |
+   | `delivery/room` | 613.5 s | 14 to 17 | 600,000 ms (`@moduletag`) |
+   | `integration/text-chunking` | 15.8 s | 13 to 15 | 600,000 ms (`@tag`) |
+   | `state/conversation` | failed at 635.9 s: its PostgreSQL test of 100,000 messages ran past its own 600,000 ms limit | 12 to 15 | 600,000 ms (`@tag`) |
+   | `state/recipe-store` | 285.6 s | 12 to 14 | 900,000 ms (`@tag`) |
+   | `workflow/skill` | 96.6 s | 14 | `:infinity` (`@tag`, `skill_differential_test.exs:264`) |
+
+   Where the time goes, for `assembly/checked-command`: its compile takes
+   22 s. With `--slowest 15` the inner suite takes 972.6 s, and 15 capacity
+   tests take 97.6 % of that: the 10,000-operation runs (PostgreSQL 337.7 s,
+   Memory 105.1 s) and the 65,535-pending-ASK runs (156.3 and 156.0 s).
+   Those tests declare limits of 600 and 1,800 s, and the copied suite runs
+   them in one outer test of 300 s. On the hosted runner, the whole Piece
+   suite of `assembly/checked-command`, with the root tests of the small
+   gate, took 294.6 s, and the whole `check-piece` job took 7 min 8 s
+   (ELZ-439, run 46264697002). ELZ-153 measured `assembly/run-engine` at 90
+   to 141 s on a quieter host. These first totals were taken under load.
+   They show which IDs need an own limit. The values come from the
+   measurements below.
+
+   The repair:
+   - The default limit stays 300 s. One table of per-ID entries is added to
+     `Elzoo.CheckSelection` (`lib/elzoo/check_selection.ex`, next to the
+     per-ID inventory), so that `mix check --piece` and `test/export_test.exs`
+     read the same values. The per-ID limit that ELZ-062 keeps in
+     `test/export_test.exs` for `assembly/durable-job` stays there. Each entry
+     holds the ID, its measured own-consumer total and its limit, both in
+     milliseconds. Each own-consumer test takes its ID's limit from the
+     entry, and the default otherwise.
+   - Measurement: each entry's total is the largest of three runs of the
+     ID's own consumer, alone and one at a time, while the host's one-minute
+     load stays below its core count. Record the load and the core count, as
+     ELZ-153 did. Where a hosted `check-piece` run prints the ID's
+     own-consumer total, that total is a fourth point. If the load does not
+     fall below the core count during this task, record the three runs at the
+     lowest load seen, and say so in the comment and in the pull request
+     body. If under that fallback an ID's limit would exceed the cap, stop
+     and ask the coordinator: a total measured above the core count does not
+     decide that a suite must shrink. The comment next to the table names,
+     for each entry, the commit, the host (cores and load) and the three
+     totals. An entry needs three passing runs. An ID whose own consumer
+     fails because one of its own tests runs past that test's declared limit
+     is not a timeout of the harness: run it once more alone, at the lowest
+     load available. If it passes, measure it as above. If it fails again,
+     it takes the Piece-failure path of the acceptance (stop, comment on the
+     issue, and a repair task of that Piece, which this task then depends
+     on), and it has no entry until that task has merged. For
+     `state/conversation` that repair task is ELZ-547
+     (issue #1322); after it merges, measure `state/conversation` with its
+     new test limit.
+   - The rule: an ID's limit is the largest of 300 s, the longest limit that
+     one test of the Piece declares, and twice the entry's measured total,
+     rounded up to whole 5 minutes. No limit may exceed 3,600 s, half of the
+     hosted `check-piece` job's `timeout-minutes: 120` in
+     `.github/workflows/symbolic-check.yml`. Own consumers run only in
+     `check-piece`, because `test/test_helper.exs` excludes their tag
+     everywhere else. A Piece whose limit would exceed the cap must shrink
+     its suite. Its limit is not raised past the cap.
+   - Declared limits: the guard reads `@tag timeout:` and
+     `@moduletag timeout:` in each test file that the Piece's `piece.json`
+     lists. It accepts a literal integer, or a module attribute of the same
+     file that holds one. A test limit chosen by an environment variable
+     (`workflow/skill`'s differential test, issue #1315) counts with its
+     default-mode value, the mode in which an own consumer runs it. The test
+     file names that value in a `@default_limit_ms` attribute, and the guard
+     reads it. A limit the guard cannot read, and `:infinity`, count as no
+     bound declared. For such a test the entry rests on the measured total
+     alone: the test gives no bound of its own, so only the own-consumer
+     limit cuts off a hang in it. If the task for #1315 merges before this
+     one, `workflow/skill` gets a table entry only when the rule requires one
+     (its declared default-mode limit, or twice its measured own-consumer
+     total, above 300 s).
+   - The guard test in `test/export_test.exs` checks, for every ready ID
+     outside the inventory:
+     - an ID outside the table declares no test limit above the default and
+       no test without a bound;
+     - a table entry's limit is not shorter than the ID's longest declared
+       limit;
+     - the limit is the one the rule gives from the entry's measured total
+       (the guard recomputes it and fails when it differs);
+     - the limit does not exceed the cap;
+     - the table names only ready IDs outside the inventory.
+   - Each failure message names the ID, the test file, and the evidence a
+     new entry needs: the measured total, with the command it came from, the
+     commit and the host's load. So nobody can satisfy the guard by adding a
+     number without a measurement. The table is in `lib/elzoo/check_selection.ex`, a
+     shared path. Only a task that lists that path may change an entry, and
+     its pull request body records the runs.
+   - A small gate runs the own consumers of the changed IDs one after
+     another. When their limits add up to more than 3,600 s,
+     `mix check --piece` prints, before it runs any test,
+     `ELZOO OWN CONSUMERS OVER BUDGET: <s> s > 3600 s ids=<IDs>` (in a hosted
+     run as a `::warning` line), and then runs them. It does not refuse: the
+     limits are ceilings well above the hosted totals, and a change that must
+     touch two slow Pieces together has no other check. If such a run
+     reaches the job's 120 minutes, the job fails, and the line has named
+     the IDs.
+   - Why not the sum of the declared limits: inside the copied consumer the
+     inner ExUnit already stops each test at its own declared limit, so a
+     hang inside a test fails the inner suite and is reported. The outer
+     limit only bounds the whole run. The sum (for `assembly/checked-command`
+     about 10,200 s) is longer than the hosted job, so the outer limit could
+     not report a hang outside a test before the job is killed.
+   - No test is excluded from an own-consumer run. A consumer that runs past
+     its limit still fails with `ExUnit.TimeoutError` and is reported.
+   - Update the comment above `@new_piece_consumer_timeout`, and the limit
+     paragraph of `docs/development/10-symbolic-ci.md` ("Each of these tests
+     has a limit of 300 s"), to say the same.
 4. **Documents.** `AGENTS.md` section 5, the paragraph that starts "A Piece
    task changes only files": a ready Piece that the change touches and that
    has no per-ID consumer runs once in a copied consumer of its own, and
@@ -111,13 +230,41 @@ It merges after ELZ-542, which changes `test/export_test.exs`, `test/support/cur
   (recorded and reverted), and say so in `Limits:`.
 - `test/check_selection_test.exs`: the cases of part 3 pass.
 - Every ready ID outside the per-ID inventory runs once in its own consumer
-  with the new settings: `mix test test/export_test.exs --only
+  with the new settings and the repaired limits: `mix test test/export_test.exs --only
   new_piece_consumer` (with the disposable database; a long run, one consumer
-  for each of the ready IDs outside the inventory), exit code recorded. If
-  any of them fails because of a Piece (a warning, or a test that needs a
-  Piece outside the closure), stop and comment on the issue with each ID and
-  its first error; the coordinator publishes a repair task for each, and this
-  task depends on them. The three Pieces of the dependencies pass here.
+  for each of the ready IDs outside the inventory). It may run in parts (by
+  family, one part at a time, each holding the one database-server slot).
+  Record each ID's command, exit code and total in the pull request body.
+  An ID that fails only while the host load is high (a timeout, or a test
+  that passes alone) is run once more alone before it counts. Record both
+  runs, and report a test that fails only under load to the coordinator by
+  name and output. This task repairs a timeout of the harness limit (the
+  limit table above). If an ID fails because of a Piece (a warning, or a
+  test that needs a Piece outside the closure, or a test that fails again
+  alone, including a test that runs past its own declared limit), stop and comment on the issue with each ID and its first error;
+  the coordinator publishes a repair task for each, and this task depends
+  on them. The three Pieces of the dependencies pass here.
+- The measurements of the limit table are recorded as the repair says, with
+  the commit, the host's cores and load, and the three totals of each entry.
+- The guard test of the limit table passes. Negative controls, each a
+  temporary edit that is reverted and never committed. Record each output.
+  - (a) Remove `assembly/checked-command` from the table: the guard fails
+    and names it, its test file with the 1,800,000 ms limit, and the
+    evidence a new entry needs.
+  - (b) Change one entry's measured total, so that the rule gives another
+    limit, without changing the entry's limit: the guard fails, because the
+    recomputed limit differs.
+  - (c) Add, to a test file of a small ready ID outside the table (for
+    example `core/effect`), a test with `@tag timeout: :infinity` that
+    calls `Process.sleep(:infinity)`. The guard fails and names that ID.
+    Run that ID's own consumer alone: it fails with `ExUnit.TimeoutError`
+    after the default limit of 300 s. So a consumer that really hangs is
+    still cut off and reported.
+- The over-budget line of `mix check --piece`: in `test/check_selection_test.exs`, a
+  Piece-only change of two table IDs whose limits add up to more than
+  3,600 s selects both own consumers and prints the line naming both IDs. A
+  change of one of them prints no line. Negative control: with the check
+  removed, the first case prints no line and fails.
 - Negative control, recorded and reverted: in a temporary edit, add
   `def rare(x), do: Elzoo.Checkpoint.take(x)` to a `lib/` file of a ready
   Piece outside the inventory whose closure lacks `state/checkpoint`, and run
