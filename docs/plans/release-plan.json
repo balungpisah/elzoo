@@ -16959,7 +16959,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch-anthropic/piece.json",
-      "manifest_sha256": "de53bfc2d50244407b0bb0489c1a7449ddd565c0d5842bf715b0caa7e6d11134",
+      "manifest_sha256": "58c46435785783cd96dcf7d40a71a3a96b05edcc843ffe25157ee859175d847a",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
