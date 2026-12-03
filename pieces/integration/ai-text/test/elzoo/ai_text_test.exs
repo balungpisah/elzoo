@@ -494,6 +494,11 @@ defmodule Elzoo.AiTextTest do
       %{"type" => "object", "allOf" => [%{"$ref" => "#"}]}
     ]
 
+    # The refusals below come before translate/2: a valid request reaches it
+    # (the provider reports {:translate, _}), a refused one does not.
+    assert {:ok, _} = admit(c, request(%{"output_schema" => %{"type" => "object"}}))
+    assert_received {:translate, _}
+
     for schema <- cycles do
       task =
         Task.async(fn ->
@@ -511,6 +516,7 @@ defmodule Elzoo.AiTextTest do
                admit(c, request(%{"output_schema" => %{"$schema" => dialect, "type" => "object"}}))
     end
 
+    refute_received {:translate, _}
     refute_received {:call, _, _}
 
     tree = %{
@@ -545,15 +551,22 @@ defmodule Elzoo.AiTextTest do
 
     schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
     assert {:ok, checked} = Elzoo.AiText.Schema.build(schema)
-    # The checker stops the fan-out by work in about a second of its own CPU.
-    budget = 3_000
 
-    task = Task.async(fn -> :timer.tc(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end) end)
+    # What bounds the validation is the checker's work bound, not the clock:
+    # with the wall-clock backstop raised to 600,000 ms the same check still
+    # ends budget_exceeded, well before the 30,000 ms default backstop.
+    task =
+      Task.async(fn ->
+        Elzoo.PayloadSchema.Untrusted.check(checked, %{}, backstop_ms: 600_000)
+      end)
 
-    assert {:ok, {micros, {:error, :schema_mismatch}}} =
-             Task.yield(task, budget + 2_000) || Task.shutdown(task, :brutal_kill)
+    assert {:ok, {:error, :budget_exceeded}} =
+             Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
 
-    assert div(micros, 1_000) < budget + 1_000
+    task = Task.async(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end)
+
+    assert {:ok, {:error, :schema_mismatch}} =
+             Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
 
     tools = [%{"name" => "fan", "description" => "Fan out.", "input_schema" => schema}]
     calls = [%{id: "f1", name: "fan", arguments_json: ~s({})}]
@@ -569,6 +582,19 @@ defmodule Elzoo.AiTextTest do
       dispatch(c, request(%{"tools" => tools}), ctx, "fan-1")
 
     assert [%{id: "f1", arguments: nil, malformed: :schema_mismatch}] = body.tool_proposals
+  end
+
+  test "a schema whose bounded build exceeds the checker's budget is schema_mismatch from Schema.build/1 (Schema)" do
+    # About 1.6 MB of schema: the bounded build passes the heap budget.
+    heavy =
+      Map.new(1..20_000, fn i ->
+        {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
+      end)
+
+    schema = %{"type" => "object", "properties" => heavy}
+    assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.build(schema)
+    # A rebuild over budget at dispatch is reported as the mismatch it is.
+    assert Elzoo.AiText.Schema.build(schema) == {:error, :schema_mismatch}
   end
 
   ## Request codec

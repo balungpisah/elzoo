@@ -267,7 +267,6 @@ test-only dependency and imports no provider fixture.
   reported as that mismatch. For a provider with its own cycle check,
   `{"$ref":"#"}` is now `invalid_request` from this interface instead of the
   provider's `unsupported_feature` (the `integration/ai-text-google` G3 case
-  accepts either, ELZ-492). How to move: fix such schemas before the request
-  (a tool schema that `integration/mcp-client` admits is accepted here too);
-  recopy `core/payload-schema` and `core/port` with this revision, at the
-  revision that adds `Elzoo.PayloadSchema.Untrusted`.
+  accepts either, ELZ-492). How to move: fix such schemas before the request;
+  recopy `core/payload-schema` and `core/port` at this revision, together with
+  this Piece.
