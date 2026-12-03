@@ -600,6 +600,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-548](https://github.com/balungpisah/elzoo/issues/1332) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-549](https://github.com/balungpisah/elzoo/issues/1333) | V2 / later | ELZ-536 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-550](https://github.com/balungpisah/elzoo/issues/1334) | V2 / later | ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7329,3 +7330,13 @@ Publication copy: [tasks/ELZ-551-lease-accepts-lookup-columns.md](../../tasks/EL
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** state/lease — Accept integration/sql's lookup columns, in exactly their known definitions.
+
+### ELZ-552
+
+ELZ-552 — merge queue: every task pull request needs a covering review record and a finished automated review before the merge
+
+Publication copy: [tasks/ELZ-552-queue-enforces-review-record.md](../../tasks/ELZ-552-queue-enforces-review-record.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Every task pull request needs a covering review record and a finished automated review before the queue merges it; guard and fake-API tests, negative controls; affected gate, independent review, full hosted check (closes #1329).
