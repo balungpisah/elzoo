@@ -579,6 +579,11 @@ defmodule Elzoo.AiTextTest do
     schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
     assert {:ok, checked} = Elzoo.AiText.Schema.build(schema)
 
+    task = Task.async(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end)
+
+    assert {:ok, {:error, :schema_mismatch}} =
+             Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
+
     # What bounds the validation is the checker's work bound, not the clock:
     # with the wall-clock backstop raised to 600,000 ms the same check still
     # ends budget_exceeded, well before the 30,000 ms default backstop.
@@ -588,11 +593,6 @@ defmodule Elzoo.AiTextTest do
       end)
 
     assert {:ok, {:error, :budget_exceeded}} =
-             Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
-
-    task = Task.async(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end)
-
-    assert {:ok, {:error, :schema_mismatch}} =
              Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
 
     tools = [%{"name" => "fan", "description" => "Fan out.", "input_schema" => schema}]

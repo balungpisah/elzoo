@@ -284,7 +284,11 @@ test-only dependency and imports no provider fixture.
   (drop a `$id` from the places above, rename a root key `""`, rename a
   property or definition named `$id` or `$ref`, under draft-07 drop
   `prefixItems`, which draft-07 ignores, or declare 2020-12 and convert the
-  array keywords, and move a schema that a `$ref` targets inside `const`,
-  `enum`, `default` or `examples` data under `$defs` or `definitions`);
+  array keywords, and for a `$ref` that targets a schema inside `const`,
+  `enum`, `default` or `examples` data, copy that schema under `$defs` or
+  `definitions`, point the `$ref` at the copy, and keep the `const`, `enum`,
+  `default` or `examples` value exactly as it was, so the values it admits do
+  not change; after renaming or moving any target, update the `$ref`s that
+  point at it);
   recopy `core/payload-schema` and `core/port` at this revision (ELZ-539 or
   later), together with this Piece.
