@@ -68,6 +68,8 @@ follows the order it receives. It changes no command or check.
 
 ## The orders per class
 
+The local gates in this table are superseded by `AGENTS.md` sections 1 and 5 (ELZ-541).
+
 | Class | Local gate before a push | CI shape | Review depth | Combine or split | Queue evidence | Observed cost today |
 | --- | --- | --- | --- | --- | --- | --- |
 | D documentation | plain checkers (`check-roadmap.py`, `check-claims.py`, `git diff --check`) | short check, about 1 min (ELZ-071) | none independent; automated review dispositioned | combine small docs changes of one task into one PR; a task copy may travel with its implementation PR | `mode=docs-only` adoption | PR #139: 57 s |
