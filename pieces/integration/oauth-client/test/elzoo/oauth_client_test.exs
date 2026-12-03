@@ -402,8 +402,9 @@ defmodule Elzoo.OauthClientTest do
 
   # ------------------------------------------------------------ ELZ-508: runtime/bounded-call
 
-  # Runs `call` in a spawned caller (trapping exits when asked) and returns its result and the
-  # messages it holds 100 ms after the return; `nil` result when the caller died first.
+  # Runs `call` in a spawned caller (trapping exits when asked); `await_caller/1` returns its
+  # result and the messages it holds 100 ms after the return, and fails the test if the caller
+  # died first.
   defp in_caller(call, trap) do
     test = self()
 
@@ -433,7 +434,8 @@ defmodule Elzoo.OauthClientTest do
   end
 
   test "exchange_leaves_no_message", ctx do
-    b = binding!(ctx, exchange_timeout_ms: 300)
+    # 2,000 ms, so that the :never case reaches the provider's hold before its deadline.
+    b = binding!(ctx, exchange_timeout_ms: 2_000)
 
     cases = [
       {{200, body()}, :active},
@@ -452,6 +454,9 @@ defmodule Elzoo.OauthClientTest do
         error -> assert result == error, "#{i}"
       end
 
+      # The timed-out exchange was held by the provider, not stopped before it was sent.
+      if reply == :never, do: assert_received({:holding, _}, "#{i}")
+
       refute Enum.any?(messages, fn
                {:EXIT, _, _} -> true
                {:DOWN, _, _, _, _} -> true
@@ -463,25 +468,36 @@ defmodule Elzoo.OauthClientTest do
   end
 
   test "killed_exchange", ctx do
-    q = begin!(ctx.b, "killed")
+    # The deadline (30,000 ms) cannot pass first: the kill, not a timeout, ends the exchange.
+    b = binding!(ctx, exchange_timeout_ms: 30_000)
+    q = begin!(b, "killed")
     respond(ctx, {:hold, {200, body()}})
-    caller = in_caller(fn -> complete(ctx.b, q["state"]) end, false)
-    assert_receive {:holding, request}, 30_000
+    {caller_pid, _} = caller = in_caller(fn -> complete(b, q["state"]) end, false)
+    assert_receive {:holding, request}, 10_000
+    # The hold is this live exchange's: its request is alive and the caller has not returned.
+    assert Process.alive?(request)
+    refute_received {:caller_done, ^caller_pid, _, _}
     Process.exit(request, :kill)
     # As scenario 3 "an exchange stopped at exchange_timeout_ms is unknown" leaves it.
     assert {{:error, :exchange_unknown}, []} = await_caller(caller)
-    assert {:ok, %{state: :pending, revision: 1}} = get(ctx.b, "killed")
-    assert complete(ctx.b, q["state"]) == {:error, :invalid_state}
+    assert {:ok, %{state: :pending, revision: 1}} = get(b, "killed")
+    assert complete(b, q["state"]) == {:error, :invalid_state}
   end
 
   test "caller_death_stops_exchange", ctx do
-    q = begin!(ctx.b, "orphan")
+    # The deadline (30,000 ms) lies past the 5,000 ms window below, so only the caller's death
+    # can end the held request within it.
+    b = binding!(ctx, exchange_timeout_ms: 30_000)
+    q = begin!(b, "orphan")
     respond(ctx, {:hold, {200, body()}})
-    {caller, _ref} = in_caller(fn -> complete(ctx.b, q["state"]) end, false)
-    assert_receive {:holding, request}, 30_000
+    {caller, caller_ref} = in_caller(fn -> complete(b, q["state"]) end, false)
+    assert_receive {:holding, request}, 10_000
     ref = Process.monitor(request)
+    killed_at = System.monotonic_time(:millisecond)
     Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^request, _}, 30_000
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^request, _}, 5_000
+    assert System.monotonic_time(:millisecond) - killed_at < 5_000
   end
 
   # ------------------------------------------------------------ 4
