@@ -1190,4 +1190,88 @@ defmodule Elzoo.AiBatchDeadlineTest do
     assert calls(:status) == 4
     flush()
   end
+
+  # A pid of another node, made without distribution (NEW_PID_EXT).
+  defp remote_pid do
+    node = "elzoo_remote@nohost"
+    :erlang.binary_to_term(<<131, 88, 119, byte_size(node), node::binary, 1::32, 0::32, 1::32>>)
+  end
+
+  test "B27 :owner with the head of $ancestors on another node takes the fallback without calling it; a remote pid given directly is called as given",
+       ctx do
+    test = self()
+    remote = remote_pid()
+    refute node(remote) == node()
+    :erlang.trace_pattern({Task.Supervisor, :start_child, 3}, true, [:local])
+
+    try do
+      for {value, ancestors, called?} <- [{:owner, [remote], false}, {remote, nil, true}] do
+        c = config(ctx, fn op, arg -> answer(op, arg) end, @held ++ [call_supervisor: value])
+
+        reader =
+          spawn(fn ->
+            if ancestors, do: Process.put(:"$ancestors", ancestors)
+
+            receive do
+              :go -> send(test, {:ran, AiBatch.status(c, @job)})
+            end
+          end)
+
+        :erlang.trace(reader, true, [:call])
+        send(reader, :go)
+        assert_receive {:ran, {:ok, %{state: :ending}}}, 5_000
+
+        called =
+          receive do
+            {:trace, ^reader, :call, {Task.Supervisor, :start_child, [^remote | _]}} -> true
+          after
+            100 -> false
+          end
+
+        assert called == called?, inspect(value)
+      end
+    after
+      :erlang.trace_pattern({Task.Supervisor, :start_child, 3}, false, [:local])
+    end
+
+    assert calls(:status) == 2
+    flush()
+  end
+
+  test "B28 no credential in the logs on the paths that can log: each overrun, a refused supervisor start, a killed supervised guard, a provider failure carrying the credential",
+       ctx do
+    test = self()
+
+    log =
+      capture_log([level: :debug], fn ->
+        # Each of the four operations overruns.
+        c = config(ctx, stall(test))
+
+        assert {{:outcome, _, {:unknown, :timeout, _}}, _} = write(:submit, c, ctx, "b28-s")
+        assert {{:outcome, _, {:unknown, :timeout}}, _} = write(:cancel, c, ctx, "b28-c")
+
+        assert {{:error, :timeout}, _} = read(:status, c)
+        assert {{:error, :timeout}, _} = read(:results, c)
+
+        # A Task.Supervisor at max_children refuses the guard: the fallback.
+        {:ok, full} = Task.Supervisor.start_link(max_children: 1)
+        r = config(ctx, fn op, arg -> answer(op, arg) end, @held ++ [call_supervisor: :owner])
+        task = Task.Supervisor.async_nolink(full, fn -> AiBatch.status(r, @job) end)
+        assert {:ok, {:ok, %{state: :ending}}} = Task.yield(task, 5_000)
+
+        # A supervised guard killed mid-call.
+        {:ok, sup} = Task.Supervisor.start_link()
+        k = held(ctx, test, call_supervisor: sup)
+        {_reader, _callback, guard} = run_outside(fn -> AiBatch.status(k, @job) end)
+        Process.exit(guard, :kill)
+        assert_receive {:ran, {:error, :provider_error}}, 5_000
+
+        # A provider failure whose meta carries the credential.
+        f = config(ctx, fn _, _ -> {:failure, :provider_error, %{body: @secret}} end)
+        assert {{:error, :provider_error}, _} = read(:status, f)
+      end)
+
+    refute log =~ @secret
+    flush()
+  end
 end

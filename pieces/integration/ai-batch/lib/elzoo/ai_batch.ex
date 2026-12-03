@@ -657,9 +657,11 @@ defmodule Elzoo.AiBatch do
   # local name again.
   defp target(nil), do: :plain
 
+  # `:owner` needs a live local `Task.Supervisor` at the head: a head on
+  # another node takes the fallback without any call to it.
   defp target(:owner) do
     case Process.get(:"$ancestors") do
-      [head | _] when is_pid(head) -> checked(head)
+      [head | _] when is_pid(head) and node(head) == node() -> checked(head)
       _ -> :plain
     end
   end
