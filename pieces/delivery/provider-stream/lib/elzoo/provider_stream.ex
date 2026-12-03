@@ -63,18 +63,86 @@ defmodule Elzoo.ProviderStream do
 
   # The exchange runs as one runtime/bounded-call function, never linked to the
   # caller. The bound is a backstop only: the loop's own deadline ends every
-  # path first. The loop traps exits; the HTTP worker stays linked to it, so a
-  # caller's death (which kills the loop) also kills the worker and its socket.
+  # path first. The loop traps exits; the HTTP worker stays linked to it and
+  # also watches it, so a caller's death (which kills the loop) ends the worker
+  # and its socket. Each sink call process is registered with `sinks` before
+  # the sink runs; `sinks` ends every one still alive, and sees it end, before
+  # run/3 returns, or when the caller dies, so no sink outlives the exchange.
   defp bounded(body, model, sink, c, deadline, seam) do
+    caller = self()
+    sinks = spawn(fn -> sinks(Process.monitor(caller), []) end)
+
     exchange = fn ->
       Process.flag(:trap_exit, true)
-      exchange(body, model, sink, c, deadline, seam)
+      exchange(body, model, sink, c, deadline, seam, sinks)
     end
 
-    case Elzoo.BoundedCall.run(exchange, c.total_timeout_ms + c.ack_timeout_ms + 5_000) do
-      {:ok, result} -> result
-      {:error, :crashed} -> {:incomplete, :adapter_error}
-      {:error, :timeout} -> {:incomplete, :timeout}
+    result =
+      case Elzoo.BoundedCall.run(exchange, c.total_timeout_ms + c.ack_timeout_ms + 5_000) do
+        {:ok, result} -> result
+        {:error, :crashed} -> {:incomplete, :adapter_error}
+        {:error, :timeout} -> {:incomplete, :timeout}
+      end
+
+    end_sinks(sinks)
+    result
+  end
+
+  # Asks `sinks` to end every sink call process it holds and waits for its end.
+  defp end_sinks(sinks) do
+    ref = Process.monitor(sinks)
+    send(sinks, :end)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      5_000 ->
+        Process.exit(sinks, :kill)
+        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    end
+  end
+
+  defp sinks(caller, held) do
+    receive do
+      {:sink, pid, ref} ->
+        send(pid, {ref, :registered})
+        sinks(caller, [{pid, Process.monitor(pid)} | held])
+
+      {:DOWN, ^caller, :process, _, _} ->
+        end_held(held)
+
+      {:DOWN, ref, :process, _, _} ->
+        sinks(caller, List.keydelete(held, ref, 1))
+
+      :end ->
+        end_held(held)
+    end
+  end
+
+  defp end_held(held) do
+    Enum.each(held, fn {pid, _} -> Process.exit(pid, :kill) end)
+
+    Enum.each(held, fn {_, ref} ->
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      end
+    end)
+  end
+
+  # Runs in the sink call's own process: it is registered with `sinks` before
+  # the sink runs, and does not run the sink once `sinks` has ended.
+  defp registered(sinks, run) do
+    monitor = Process.monitor(sinks)
+    ref = make_ref()
+    send(sinks, {:sink, self(), ref})
+
+    receive do
+      {^ref, :registered} ->
+        Process.demonitor(monitor, [:flush])
+        run.()
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        :sink_failed
     end
   end
 
@@ -102,7 +170,7 @@ defmodule Elzoo.ProviderStream do
 
   defp integer?(n, max), do: is_integer(n) and n >= 1 and n <= max
 
-  defp exchange(body, model, sink, c, deadline, seam) do
+  defp exchange(body, model, sink, c, deadline, seam, sinks) do
     parent = self()
     tag = make_ref()
     http = spawn_link(fn -> http(parent, tag, body, c, seam) end)
@@ -112,6 +180,7 @@ defmodule Elzoo.ProviderStream do
       http: http,
       monitor: Process.monitor(http),
       sink: sink,
+      sinks: sinks,
       callback_ref: make_ref(),
       seq: 0,
       ack_timeout_ms: c.ack_timeout_ms,
@@ -189,9 +258,10 @@ defmodule Elzoo.ProviderStream do
     }
 
     s = %{s | seq: s.seq + 1}
-    sink = s.sink
+    {sink, sinks} = {s.sink, s.sinks}
+    run = fn -> registered(sinks, fn -> call(sink, frame) end) end
 
-    case Elzoo.BoundedCall.run(fn -> call(sink, frame) end, min(s.ack_timeout_ms, remaining(s))) do
+    case Elzoo.BoundedCall.run(run, min(s.ack_timeout_ms, remaining(s))) do
       {:ok, {:ack, ref, seq}} when ref == frame.callback_ref and seq == frame.seq ->
         reply(s, :ok)
 
@@ -227,12 +297,21 @@ defmodule Elzoo.ProviderStream do
     result
   end
 
+  # Kills first, then unlinks: the worker is never unlinked while alive, so a
+  # kill of this process at any point also ends it through the link.
   defp kill(pid, monitor) do
-    Process.unlink(pid)
     Process.exit(pid, :kill)
 
     receive do
       {:DOWN, ^monitor, :process, _, _} -> :ok
+    end
+
+    Process.unlink(pid)
+
+    receive do
+      {:EXIT, ^pid, _} -> :ok
+    after
+      0 -> :ok
     end
   end
 
@@ -249,11 +328,17 @@ defmodule Elzoo.ProviderStream do
   ## HTTP worker
 
   defp http(parent, tag, body, c, seam) do
+    watch = Process.monitor(parent)
+
     outcome =
       try do
         case key(c.credentials) do
-          {:ok, key} -> exchange_http(parent, tag, body, key, c, seam)
-          :error -> :credentials_unavailable
+          {:ok, key} ->
+            gone_with(parent, watch)
+            exchange_http(parent, tag, body, key, c, watch, seam)
+
+          :error ->
+            :credentials_unavailable
         end
       rescue
         _ -> :adapter_error
@@ -264,12 +349,27 @@ defmodule Elzoo.ProviderStream do
     send(parent, {tag, self(), {:done, outcome}})
   end
 
-  defp exchange_http(parent, tag, body, key, c, seam) do
+  # The credentials callback runs in this worker and may have set trap_exit:
+  # it is cleared, so the link to the exchange ends this worker again, and a
+  # parent that already died meanwhile ends it now.
+  defp gone_with(parent, watch) do
+    Process.flag(:trap_exit, false)
+
+    receive do
+      {:EXIT, ^parent, _} -> Process.exit(self(), :kill)
+      {:DOWN, ^watch, :process, _, _} -> Process.exit(self(), :kill)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp exchange_http(parent, tag, body, key, c, watch, seam) do
     ask = fn message ->
       send(parent, {tag, self(), message})
 
       receive do
         {^tag, answer} -> answer
+        {:DOWN, ^watch, :process, _, _} -> Process.exit(self(), :kill)
       end
     end
 

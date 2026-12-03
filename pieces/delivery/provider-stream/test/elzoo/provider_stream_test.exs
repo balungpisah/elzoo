@@ -667,21 +667,18 @@ defmodule Elzoo.ProviderStreamTest do
       test = self()
       payload = Fixture.read("text.ai-text.json")
 
-      caller =
-        spawn(fn ->
-          Process.flag(:trap_exit, trap)
-          started = System.monotonic_time(:millisecond)
+      spawn_monitor(fn ->
+        Process.flag(:trap_exit, trap)
+        started = System.monotonic_time(:millisecond)
 
-          result =
-            Elzoo.ProviderStream.run(payload, sink, settings, {:loopback, origin, nil})
+        result =
+          Elzoo.ProviderStream.run(payload, sink, settings, {:loopback, origin, nil})
 
-          elapsed = System.monotonic_time(:millisecond) - started
-          Process.sleep(100)
-          {:messages, messages} = Process.info(self(), :messages)
-          send(test, {:caller_done, self(), result, elapsed, messages})
-        end)
-
-      {caller, Process.monitor(caller)}
+        elapsed = System.monotonic_time(:millisecond) - started
+        Process.sleep(100)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:caller_done, self(), result, elapsed, messages})
+      end)
     end
 
     defp await_caller({caller, ref}) do
@@ -728,21 +725,72 @@ defmodule Elzoo.ProviderStreamTest do
       end
     end
 
-    test "caller_death_closes_request" do
-      test = self()
-
-      sink = fn frame ->
-        send(test, {:held, frame.seq})
+    # A sink that reports its process and holds its first frame.
+    defp holding_sink(test) do
+      fn frame ->
+        send(test, {:held, frame.seq, self()})
         Process.sleep(:infinity)
       end
+    end
 
+    # The ack bound (10,000 ms, the largest) lies past the 5,000 ms window
+    # below, so only the caller's death can close the request within it.
+    defp caller_death_closes(settings) do
+      test = self()
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      {caller, caller_ref} = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+      refute_received {:peer_close, _, _}
+      sink_ref = Process.monitor(sink)
+      killed_at = System.monotonic_time(:millisecond)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+      assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
+      assert_receive {:DOWN, ^sink_ref, :process, ^sink, _}, 5_000
+      assert System.monotonic_time(:millisecond) - killed_at < 5_000
+    end
+
+    test "caller_death_closes_request" do
+      caller_death_closes(Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000))
+    end
+
+    test "caller_death_closes_request with credentials that leave the worker trapping exits" do
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        {:ok, "test-key"}
+      end
+
+      caller_death_closes(
+        Fixture.settings(
+          ack_timeout_ms: 10_000,
+          total_timeout_ms: 300_000,
+          credentials: trapping
+        )
+      )
+    end
+
+    test "no_sink_outlives_a_killed_exchange" do
+      test = self()
       settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
       origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
-      {caller, _ref} = in_caller(sink, settings, origin, false)
-      assert_receive {:held, 0}, 30_000
-      refute_received {:peer_close, _, _}
-      Process.exit(caller, :kill)
-      assert_receive {:peer_close, ^origin, {:error, :closed}}, 30_000
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+
+      # The sink call's process: its $callers head is the exchange, and its
+      # only link is its bounded-call guard, which is suspended so that it
+      # cannot end the sink itself.
+      [exchange | _] =
+        :erlang.process_info(sink, :dictionary) |> elem(1) |> Keyword.get(:"$callers")
+
+      {:links, [guard]} = Process.info(sink, :links)
+      :erlang.suspend_process(guard)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(sink)
+      assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
+      :erlang.resume_process(guard)
     end
   end
 
