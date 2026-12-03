@@ -203,11 +203,11 @@ dependencies: none.
   walks three calls to `continuation: nil`; another artifact whose ID
   extends this one (`a` and `ab`) is untouched; another tenant is
   untouched; a binding that does not allow `list` gives the refusal; a
-  stage that records and uploads after the sweep's load before the list
-  has read the stream's head and before the list, so that only the fresh
-  load after the list names its key, and a stage that records and uploads
-  between the list and that fresh load (both forced) each keep their
-  object.
+  stage that records and uploads after the sweep's first load (the one
+  before the list) has read the stream's head and before the list, so that
+  only the fresh load after the list names its key, and a stage that records
+  and uploads between the list and that fresh load (both forced) each keep
+  their object.
 - Each case runs on the Memory Store and on the PostgreSQL Store over the
   disposable S3 test server; both fail closed.
 - Negative controls, recorded and reverted: upload before the staging
