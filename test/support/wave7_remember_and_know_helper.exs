@@ -538,7 +538,7 @@ defmodule Elzoo.Wave7.Helper do
     for {_, b} <- search, do: :ok = SearchData.verify(b)
 
     for t <-
-          ~w(elzoo_memory_records elzoo_memory_tombstones elzoo_metering_observations elzoo_metering_corrections),
+          ~w(elzoo_memory_records elzoo_memory_tombstones elzoo_memory_current elzoo_metering_observations elzoo_metering_corrections),
         do:
           :ok =
             TenantIsolation.verify(AppRepo, {p, t},
@@ -571,6 +571,7 @@ defmodule Elzoo.Wave7.Helper do
           # memory-record README
           "GRANT SELECT, INSERT, DELETE ON #{p}.elzoo_memory_records TO #{role}",
           "GRANT SELECT, INSERT ON #{p}.elzoo_memory_tombstones TO #{role}",
+          "GRANT SELECT, INSERT, DELETE ON #{p}.elzoo_memory_current TO #{role}",
           # domain/metering README
           "GRANT SELECT, INSERT ON #{p}.elzoo_metering_corrections TO #{role}",
           "GRANT SELECT, INSERT, UPDATE ON #{p}.elzoo_metering_observations TO #{role}",

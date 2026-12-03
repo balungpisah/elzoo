@@ -8,7 +8,8 @@ files = [
   "pieces/state/event-log/lib/elzoo/durable_log/confirmation.ex",
   "pieces/state/event-log/lib/elzoo/durable_log/conformance.ex",
   "pieces/integration/sql/lib/elzoo/durable_log/postgres.ex",
-  "pieces/integration/sql/lib/elzoo/durable_log/postgres/migration.ex"
+  "pieces/integration/sql/lib/elzoo/durable_log/postgres/migration.ex",
+  "pieces/integration/sql/lib/elzoo/durable_log/postgres/lookup_migration.ex"
 ]
 
 {:ok, _, _} =
