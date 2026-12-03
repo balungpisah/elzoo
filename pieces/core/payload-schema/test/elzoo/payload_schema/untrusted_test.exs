@@ -1092,24 +1092,83 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   defp gen_schema(depth) do
     sub = fn -> gen_schema(depth - 1) end
 
-    case :rand.uniform(24) do
-      n when n <= 7 -> pick(@leaves)
-      8 -> %{"$ref" => pick(@refs)}
-      9 -> %{"$ref" => pick(@good_refs)}
-      10 -> %{"$id" => pick(@ids), "$ref" => pick(@refs)}
-      11 -> Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
-      12 -> %{"allOf" => [sub.(), sub.()]}
-      13 -> %{"anyOf" => [sub.(), sub.()]}
-      14 -> %{"oneOf" => [sub.(), sub.()]}
-      15 -> %{"not" => sub.()}
-      16 -> %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
-      17 -> %{"dependentSchemas" => %{"p" => sub.()}}
-      18 -> %{"type" => "array", "items" => sub.(), "contains" => sub.()}
-      19 -> %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
-      20 -> %{"patternProperties" => %{"^x" => sub.()}}
-      21 -> %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
-      _ -> gen_object(depth - 1)
+    case :rand.uniform(26) do
+      n when n <= 7 ->
+        pick(@leaves)
+
+      8 ->
+        %{"$ref" => pick(@refs)}
+
+      9 ->
+        %{"$ref" => pick(@good_refs)}
+
+      10 ->
+        %{"$id" => pick(@ids), "$ref" => pick(@refs)}
+
+      11 ->
+        Map.merge(%{"$id" => pick(@ids)}, gen_object(depth - 1))
+
+      12 ->
+        %{"allOf" => [sub.(), sub.()]}
+
+      13 ->
+        %{"anyOf" => [sub.(), sub.()]}
+
+      14 ->
+        %{"oneOf" => [sub.(), sub.()]}
+
+      15 ->
+        %{"not" => sub.()}
+
+      16 ->
+        %{"if" => sub.(), "then" => sub.(), "else" => sub.()}
+
+      17 ->
+        %{"dependentSchemas" => %{"p" => sub.()}}
+
+      18 ->
+        %{"type" => "array", "items" => sub.(), "contains" => sub.()}
+
+      19 ->
+        %{"type" => "object", "additionalProperties" => sub.(), "propertyNames" => sub.()}
+
+      20 ->
+        %{"patternProperties" => %{"^x" => sub.()}}
+
+      21 ->
+        %{"const" => pick([%{"$ref" => "#"}, %{"a" => 1}, [1], %{"$id" => "urn:x:c"}])}
+
+      # Draft-07 tuple items with additionalItems, with and without a $id
+      # (ELZ-539); under 2020-12 a list-valued items is refused by JSV.
+      22 when depth == 2 ->
+        shape(:tuple_items, tuple_items(sub))
+
+      23 when depth == 2 ->
+        shape(:examples, %{"examples" => [maybe_id(sub.())]})
+
+      _ ->
+        gen_object(depth - 1)
     end
+  end
+
+  # Counts each new shape of ELZ-539 that the generator makes (for the tally).
+  defp shape(name, schema) do
+    Process.put({:shape, name}, Process.get({:shape, name}, 0) + 1)
+    schema
+  end
+
+  defp maybe_id(%{} = schema),
+    do:
+      if(:rand.uniform(3) == 1,
+        do: Map.put(schema, "$id", pick(["https://example.invalid/v", "urn:x:v", "w"])),
+        else: schema
+      )
+
+  defp maybe_id(schema), do: schema
+
+  defp tuple_items(sub) do
+    extra = maybe_id(pick([%{"type" => "string"}, %{"type" => "integer"}, sub.()]))
+    %{"type" => "array", "items" => [sub.(), pick(@leaves)], "additionalItems" => extra}
   end
 
   defp gen_object(depth) do
@@ -1152,6 +1211,38 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             pick(["#/$defs/a", "#/definitions/value", "#/properties/p" | @refs])
           ),
         else: root
+
+    # A schema under `examples`, with or without a $id, and a $ref into it
+    # (ELZ-539), sometimes.
+    root =
+      if :rand.uniform(10) == 1 do
+        example = maybe_id(gen_schema(1))
+        ref = %{"$ref" => "#/examples/0"}
+
+        shape(:examples_ref, root)
+        |> Map.put("examples", [example])
+        |> Map.update("allOf", [ref], &[ref | &1])
+      else
+        root
+      end
+
+    # A $id resource at the root key "" with references of #, #/... and
+    # #//... (ELZ-539), sometimes.
+    root =
+      if :rand.uniform(10) == 1 do
+        inner = %{
+          "type" => pick(["integer", "array", "object"]),
+          "x" => %{"type" => "array", "items" => %{"$ref" => pick(["#", "#/x", "#/"])}}
+        }
+
+        ref = %{"$ref" => pick(["#//x", "#//x", "#/"])}
+
+        shape(:empty_member, root)
+        |> Map.put("", maybe_id(inner))
+        |> Map.update("allOf", [ref], &[ref | &1])
+      else
+        root
+      end
 
     # Duplicate an existing subschema (equal copy) under another property, sometimes.
     root =
@@ -1220,6 +1311,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
                  "case #{i}: #{inspect(value)} is #{ours} here, #{inspect(theirs)} in JSV: #{inspect(schema)}"
         end
 
+        assert_refs_read_back(checked, i, schema)
         %{tally | accepted: tally.accepted + 1}
 
       {:error, _} ->
@@ -1241,6 +1333,44 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
+  # Every `$ref` in the copy JSV builds reads, in JSV's own parser, as the
+  # pointer the checker means (its RFC 6901 fragment reading): `:top` exactly
+  # for the root, else the same segments (indices as decimal strings).
+  defp assert_refs_read_back({Untrusted, %JSV.Root{raw: copy}}, i, schema) do
+    for ref <- copy_refs(copy) do
+      "#" <> fragment = ref
+
+      ours =
+        case URI.decode(fragment) do
+          "" ->
+            []
+
+          "/" <> rest ->
+            rest
+            |> String.split("/")
+            |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
+        end
+
+      assert {:ok, %JSV.Ref{kind: kind, arg: arg}} = JSV.Ref.parse(ref, :root)
+
+      assert (kind == :top and ours == []) or (kind == :pointer and arg == ours),
+             "case #{i}: #{ref} is #{inspect({kind, arg})} to JSV, #{inspect(ours)} here: #{inspect(schema)}"
+    end
+  end
+
+  defp copy_refs(%{} = map) do
+    own = if is_binary(map["$ref"]), do: [map["$ref"]], else: []
+
+    own ++
+      Enum.flat_map(map, fn
+        {key, _} when key in ["const", "enum"] -> []
+        {_, value} -> copy_refs(value)
+      end)
+  end
+
+  defp copy_refs(list) when is_list(list), do: Enum.flat_map(list, &copy_refs/1)
+  defp copy_refs(_), do: []
+
   test "differential: the checker and JSV agree on every accepted schema; every over-refusal is a named class" do
     count = String.to_integer(System.get_env("ELZOO_UNTRUSTED_DIFF_COUNT", "1000"))
     :rand.seed(:exsss, @diff_seed)
@@ -1250,7 +1380,13 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         diff_case(i, gen_root(), tally)
       end)
 
-    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY"), do: IO.puts("DIFF TALLY #{inspect(tally)}")
+    if System.get_env("ELZOO_UNTRUSTED_DIFF_TALLY") do
+      shapes =
+        for name <- [:tuple_items, :examples, :examples_ref, :empty_member],
+            do: {name, Process.get({:shape, name}, 0)}
+
+      IO.puts("DIFF TALLY #{inspect(tally)} SHAPES #{inspect(shapes)}")
+    end
 
     # The generator must exercise both outcomes.
     assert tally.accepted > count / 10, inspect(tally)
@@ -1665,5 +1801,94 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     # The control: JSV, given the same schema, loads the module.
     _ = JSV.build(%{"x-jsv-cast" => name}, jsv_opts)
     assert {:file, _} = :code.is_loaded(module)
+  end
+
+  # Builds `schema` in the checker and in JSV and asserts that both accept it
+  # and agree on each value.
+  defp agrees(schema, values) do
+    assert {:ok, checked} = build(schema)
+    assert {:ok, root} = JSV.build(schema, @jsv_opts)
+
+    for value <- values do
+      assert Untrusted.check(checked, value) == :ok == jsv_valid?(root, value),
+             "#{inspect(value)} on #{inspect(schema)}"
+    end
+  end
+
+  test "a reference to the root member \"\" is refused" do
+    r = %{"$id" => "https://example.invalid/inner", "type" => "integer"}
+    items = %{"type" => "array", "items" => %{"$ref" => "#"}}
+    cycle = %{"allOf" => [%{"$ref" => "#"}]}
+
+    for {inner, top} <- [
+          {Map.put(r, "x", items), %{"$ref" => "#//x"}},
+          {Map.put(r, "x", cycle), %{"allOf" => [%{"$ref" => "#//x"}]}}
+        ] do
+      schema = Map.put(top, "", inner)
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :targets
+
+      # The same resource under the key "r" is a schema JSV reads as we do.
+      control =
+        Map.put(
+          (Map.has_key?(top, "$ref") && %{"$ref" => "#/r/x"}) ||
+            %{"allOf" => [%{"$ref" => "#/r/x"}]},
+          "r",
+          inner
+        )
+
+      agrees(control, [[1], [[]], ["s"], "not_an_int", 5])
+    end
+  end
+
+  test "draft-07 additionalItems with a $id beside list items is refused" do
+    d7 = "http://json-schema.org/draft-07/schema#"
+    extra = %{"$id" => "https://example.invalid/extra", "type" => "string"}
+
+    schema = %{
+      "$schema" => d7,
+      "type" => "array",
+      "items" => [%{"type" => "integer"}],
+      "additionalItems" => extra
+    }
+
+    assert build(schema) == {:error, :invalid_schema}
+    assert Untrusted.explain(schema) == :ids
+
+    values = [["wrong"], [1, 2], [1, "a"], [1]]
+    agrees(Map.put(schema, "additionalItems", Map.delete(extra, "$id")), values)
+    agrees(Map.put(schema, "items", %{"type" => "integer"}), values)
+  end
+
+  test "a $id inside examples data is refused" do
+    referenced = %{
+      "examples" => [%{"$id" => "https://example.invalid/inner", "type" => "integer"}],
+      "$ref" => "#/examples/0"
+    }
+
+    nested = %{
+      "type" => "object",
+      "examples" => [%{"a" => [%{"b" => %{"$id" => "https://example.invalid/deep"}}]}]
+    }
+
+    for schema <- [referenced, nested] do
+      assert build(schema) == {:error, :invalid_schema}
+      assert Untrusted.explain(schema) == :refs
+    end
+
+    agrees(%{"examples" => [%{"type" => "integer"}], "$ref" => "#/examples/0"}, [1, "s"])
+
+    # A property named `examples` is a schema: its relative $id under an
+    # absolute root $id is an ordinary resource.
+    agrees(
+      %{
+        "$id" => "https://example.invalid/root/",
+        "type" => "object",
+        "properties" => %{
+          "examples" => %{"$id" => "ex", "type" => "integer"}
+        }
+      },
+      [%{"examples" => 1}, %{"examples" => "s"}, %{}]
+    )
   end
 end

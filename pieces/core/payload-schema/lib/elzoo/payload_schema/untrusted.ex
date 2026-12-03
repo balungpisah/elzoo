@@ -390,6 +390,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         {key, value}, {:ok, acc} when key in ["const", "enum"] and not names ->
           if literal?(value), do: {:cont, {:ok, acc}}, else: {:halt, :error}
 
+        # JSV 0.28.1 does not register a `$id` inside `examples` data, but a
+        # pointer into that data takes its namespace from the `$id`, so
+        # `JSV.build/2` refuses such a schema: a `$id` there is refused.
+        {"examples", value}, {:ok, acc} when not names ->
+          if has_id?(value) do
+            {:halt, :error}
+          else
+            case refs(value, ["examples" | path], inner, {draft07, false}, acc) do
+              {:ok, acc} -> {:cont, {:ok, acc}}
+              :error -> {:halt, :error}
+            end
+          end
+
         {"$ref", "#" <> fragment}, {:ok, acc} ->
           case pointer(fragment) do
             {:ok, target} -> {:cont, {:ok, [{path, ref_base, target} | acc]}}
@@ -461,19 +474,20 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           {base, state}
       end
 
-    if base == :error do
-      :error
-    else
-      Enum.reduce_while(map, {:ok, state}, fn
-        {key, _}, acc when key in ["const", "enum"] and not names ->
-          {:cont, acc}
+    cond do
+      base == :error ->
+        :error
 
-        {key, value}, {:ok, state} ->
-          case ids(value, base, not names and key in @name_maps, state) do
-            {:ok, state} -> {:cont, {:ok, state}}
-            :error -> {:halt, :error}
-          end
-      end)
+      # Draft-07 in JSV 0.28.1: beside a list-valued `items`, an
+      # `additionalItems` with a `$id` is built as an alias, and JSV then
+      # validates no element of the array (`JSV.Vocabulary.V7.Applicator`).
+      state.draft07 and not names and is_list(Map.get(map, "items")) and
+        is_map(Map.get(map, "additionalItems")) and
+          is_map_key(Map.get(map, "additionalItems"), "$id") ->
+        :error
+
+      true ->
+        ids_children(map, base, names, state)
     end
   end
 
@@ -487,6 +501,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   defp ids(_, _, _, state), do: {:ok, state}
+
+  defp ids_children(map, base, names, state) do
+    Enum.reduce_while(map, {:ok, state}, fn
+      {key, _}, acc when key in ["const", "enum"] and not names ->
+        {:cont, acc}
+
+      {key, value}, {:ok, state} ->
+        case ids(value, base, not names and key in @name_maps, state) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          :error -> {:halt, :error}
+        end
+    end)
+  end
 
   # A relative root `$id` (for example `CreateIssueInput`) is an opaque key, as
   # JSV 0.28.1 builds it. A relative `$id` below the root needs an enclosing
@@ -509,6 +536,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   rescue
     _ -> :error
   end
+
+  defp has_id?(%{} = map), do: is_map_key(map, "$id") or Enum.any?(Map.values(map), &has_id?/1)
+  defp has_id?(list) when is_list(list), do: Enum.any?(list, &has_id?/1)
+  defp has_id?(_), do: false
 
   # Literal data with no key that the rewritten copy would change.
   defp literal?(%{} = map),
@@ -593,7 +624,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp resolve_all(schema, refs) do
     Enum.reduce_while(refs, {:ok, %{}}, fn {from, base, segments}, {:ok, acc} ->
       with {:ok, target} <- locate(get_in_path(schema, Enum.reverse(base)), segments, base),
-           false <- name_map?(target) do
+           false <- name_map?(target),
+           # The root member named "": its only pointer, `#/`, is the root to
+           # JSV 0.28.1 (`JSV.Ref`), so no canonical copy can name it.
+           false <- target == [""] do
         {:cont, {:ok, Map.put(acc, from, target)}}
       else
         _ -> {:halt, :error}

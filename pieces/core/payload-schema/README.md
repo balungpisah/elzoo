@@ -115,6 +115,17 @@ reachable through them. `checked` is opaque and caller-owned, as for
   `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or
   draft-07 `dependencies`) is a schema like any other, and its `$ref` is
   resolved and followed;
+- a `$id` anywhere inside the value of the `examples` keyword (only the
+  keyword counts, as for `const` and `enum`: a property named `examples` is a
+  schema). JSV 0.28.1 does not register a `$id` inside `examples` data, but a
+  pointer into that data takes its namespace from the `$id`, so `JSV.build/2`
+  refuses such a schema when a `$ref` points into it; the checker refuses the
+  `$id` there whether or not a `$ref` does;
+- in draft-07, a subschema whose `items` is a list and whose `additionalItems`
+  holds a `$id`: JSV 0.28.1 builds that `additionalItems` as an alias, and its
+  array check then validates no element at all, not even the `items` prefix,
+  while the canonical copy (no `$id`) validates them. A map-valued `items` is
+  not affected (JSV ignores `additionalItems` then, and the copy does too);
 - a `$id` that JSV would not register as written: an absolute `$id` that is
   not already in its parsed and reserialised form (for example
   `HTTPS://example.invalid/v`, which JSV registers raw but resolves through
@@ -133,16 +144,21 @@ reachable through them. `checked` is opaque and caller-owned, as for
   equal copy that has a sibling `$ref` is refused as well: JSV keeps one
   cached copy, whose `$ref` resolves against only one of the enclosing
   resources. The same relative `$id` under two different resources resolves
-  to two URIs and is fine. The walk can refuse an unusual schema that JSV accepts: it counts
-  every `$id` outside `const` and `enum` data, literal data such as `examples`
-  included, and below an absolute base `URI.merge/2` normalises dot segments,
-  so `x/../b` and `b` are one URI to the walk while JSV keeps them apart;
+  to two URIs and is fine. The walk can refuse an unusual schema that JSV
+  accepts: it counts every `$id` outside `const`, `enum` and `examples` data
+  (a `$id` inside `examples` is refused, above), and below an absolute base
+  `URI.merge/2` normalises dot segments, so `x/../b` and `b` are one URI to
+  the walk while JSV keeps them apart;
 - a `$ref` whose resolved target is a name map itself rather than one of its
   schemas, for example `#/properties` or `#/$defs` (the value of one of the
   name-map keywords above at a keyword position): the validator would read its
   names, such as a property named `const`, as keywords. A target one level
   further down (`#/properties/x`, or a property literally named `properties`)
   is a schema and is fine;
+- a `$ref` whose resolved target is the member named `""` of the root (a `#`
+  reference inside a `$id` resource that sits at the root key `""`): the only
+  pointer to it, `#/`, is the root to JSV 0.28.1, so no canonical copy can
+  name it;
 - a `$ref` (at a schema position or inside other literal data such as
   `default` or `examples`) whose pointer does not resolve to a map or boolean
   in its resource: a subschema with a `$id` starts a new resource, and a `#...`
@@ -234,11 +250,13 @@ of the schema and value into the worker.
 name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
 data, or too deep), `:size`, `:dialect`, `:refs` (reserved, anchor or
 dynamic keys, and the cast keys `x-jsv-cast` and `jsv-cast`; a nested
-`$schema`; keys inside `const` or `enum` data; a `$id` value that is not a
-string without `#`; a `$ref` that is not a local, unambiguous JSON
-Pointer), `:ids` (an `$id` that JSV would not register as written, a relative
-`$id` without a base, a conflicting duplicate), `:targets`
-(an unresolved pointer or a name-map target), `:cycle`, and `:budget`. The
+`$schema`; keys inside `const` or `enum` data; a `$id` inside `examples`
+data; a `$id` value that is not a string without `#`; a `$ref` that is not a
+local, unambiguous JSON Pointer), `:ids` (an `$id` that JSV would not
+register as written, a relative `$id` without a base, a conflicting
+duplicate, a draft-07 `additionalItems` with a `$id` beside a list-valued
+`items`), `:targets` (an unresolved pointer, a name-map target or the root
+member `""`), `:cycle`, and `:budget`. The
 differential test asserts that every schema the checker refuses while JSV
 builds the original falls into one of these classes. Known over-refusals of
 this kind are rare: for example an `$id` with an explicit default port
@@ -362,3 +380,10 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   caller-owned schemas), not `Elzoo.PayloadSchema.Untrusted`. There the build
   accepts the keys, but `check/3` validates with `cast: false`, so the cast
   never runs.
+- ELZ-539 (#1286, #1287, #1288): Untrusted.build/1,2 newly refuses
+  ({:error, :invalid_schema}) a $ref that resolves to the root member named
+  "", a draft-07 additionalItems that has a $id beside a list-valued items,
+  and a $id inside examples data. Before, the first two were accepted and
+  validated differently from JSV 0.28.1, and the third was accepted although
+  JSV refuses it. How to move: drop the $id from those places, or rename a
+  root key "".
