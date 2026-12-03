@@ -23,8 +23,8 @@ which meets the `{:ok, bearer_token}` rule of [`integration/mcp-client`](../mcp-
 
 Select `integration/oauth-client` with `mix elzoo.take`; the copy is owned by the consuming
 application. See [consuming](../../../docs/consuming.md). Piece dependencies:
-`state/tenant-isolation`, `integration/secrets`, `integration/egress-policy` and
-`integration/encryption`. Providers: `req` 0.7.5, `jason` 1.4.5, `ecto_sql` 3.14.0, `postgrex`
+`state/tenant-isolation`, `integration/secrets`, `integration/egress-policy`,
+`integration/encryption` and `runtime/bounded-call`. Providers: `req` 0.7.5, `jason` 1.4.5, `ecto_sql` 3.14.0, `postgrex`
 0.23.0, `elixir` and OTP `crypto`; the tests also use `plug` (the local authorization server is
 a Req function plug) and `telemetry`. Exact versions and claim-level grounding are in
 [piece.json](piece.json).
