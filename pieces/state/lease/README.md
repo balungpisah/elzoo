@@ -43,7 +43,12 @@ lease record, classify/decide/gate with the pure `Cure.Elzoo.Lease` tables,
 insert the lease record(s) and advance the revision, commit. The Memory double
 runs one serialized owner section (`Elzoo.Lease.Memory`) with the manual clock.
 The holder's non-terminal `write/4` goes through the ready Store's `append` at
-the fence revision.
+the fence revision. `write/4` and `complete/4` refuse caller records of a
+lease kind (`lease_claimed`, `lease_renewed`, `lease_seized`,
+`lease_released`) with `{:error, {:invalid, :records}}`, so lease records come
+only from the lease operations. `single/3` and `sweep/5` of
+`Elzoo.Lease.Memory` and `Elzoo.Lease.Postgres` are internal steps of this
+Piece: like a direct Store call, they are outside the supported Contract.
 
 ## Records and statuses
 
@@ -70,8 +75,8 @@ stamp (clock regression) refuses every operation except `seize`.
 | `release/3` | `{:free, %{revision, as_of}}` (idempotent on free, no write); refusals and errors as above |
 | `hold/3`, `status/2` | read-only, `as_of` a revision, information not authority; `status` adds `reason`; `{:error, :contended}` when the head moved during the unlocked read three times |
 | `claim_expired/5` | PostgreSQL: `{:claimed, %{held, refused, skipped_locked, skipped}}` or `{:error, …}` (nothing committed) or `{:indeterminate, info}`; Memory: the same or `{:partial, %{committed, refused, failed, not_evaluated}}` (no rollback of earlier per-key commits) |
-| `write/4` | `{:held, held'}` (fence advanced); `{:fenced, %{expected, observed}}`; `{:rejected, reason}`; `{:error, :caller_transaction}`; `{:error, :unavailable}`; `{:indeterminate, info}` |
-| `complete/4` | `{:completed, %{key, owner, revision}}` (a receipt without a fence; `write/4`/`complete/4` refuse it with `{:error, {:invalid, :held}}`); `{:fenced, …}`; `{:lease_refused, %{reason: :regression}}`; `{:rejected, reason}`; `{:error, {:invalid, :items}}`; `{:error, :caller_transaction}`; `{:error, :contended}`; `{:indeterminate, info}` |
+| `write/4` | `{:held, held'}` (fence advanced); `{:fenced, %{expected, observed}}`; `{:error, {:invalid, :records}}` (a record of a lease kind; nothing written); `{:rejected, reason}`; `{:error, :caller_transaction}`; `{:error, :unavailable}`; `{:indeterminate, info}` |
+| `complete/4` | `{:completed, %{key, owner, revision}}` (a receipt without a fence; `write/4`/`complete/4` refuse it with `{:error, {:invalid, :held}}`); `{:fenced, …}`; `{:lease_refused, %{reason: :regression}}`; `{:rejected, reason}`; `{:error, {:invalid, :items}}`; `{:error, {:invalid, :records}}` (no records, or a caller record of a lease kind; nothing written); `{:error, :caller_transaction}`; `{:error, :contended}`; `{:indeterminate, info}` |
 | `confirm/2` | `{:committed, target}`; `:superseded`; `{:unknown, reason}` (the ready Store's `confirm/5` by nonce); `{:error, :caller_transaction \| :contended \| :unavailable \| {:schema, detail}}`; on Memory it is a bounded read queued through the owner |
 | `retention_bound/2` | `{:ok, %{through, as_of}}`: the highest `retain/5` `through` that keeps the latest lease record |
 
@@ -88,7 +93,10 @@ stamp (clock regression) refuses every operation except `seize`.
   lease is refused once any record moved the head; the revision cannot
   authenticate how a current fence was obtained (`held` maps are
   transferable, `hold/3` has no authentication, owner strings are
-  attribution), and expiry alone is not detected by the revision.
+  attribution), and expiry alone is not detected by the revision. Code that
+  owns the Store term can still append any record, a lease kind included,
+  through the Store's own `append`; this Piece does not and cannot fence that
+  path.
 - **`claim_expired`** never grants one key to two concurrently live owners;
   overlapping invocations may both list a key whose grant ceased to be live,
   with different fence revisions. PostgreSQL: one transaction, per-key
@@ -143,7 +151,10 @@ stamp (clock regression) refuses every operation except `seize`.
   over synthetic catalog rows of PostgreSQL 17 and of 18 and later (ELZ-416);
   `test/elzoo/lease_postgres_test.exs`: PostgreSQL scenarios incl. LS22
   (guard), LS23 (OD-1a, including post-mutation `confirm/2`), LS24 (OD-1b
-  conformance K1–K11 over lease records on both harnesses), LS26, LS28.
+  conformance K1–K11 over lease records on both harnesses), LS26, LS28;
+  both files: the ELZ-519 refusal of lease kinds by `write/4`, `complete/4`
+  and the adapters' `store_write`, with no adapter call counted for a refused
+  `write/4`.
 - telemetry: **planned** — no events; decisions are return values and records.
 - config: **supported** — construction-time Store, fold, limits, clock
   binding, timeout; per-call bounds; no hot reconfiguration.
@@ -154,6 +165,18 @@ See [ELZ-028](../../../docs/work/ELZ-028.md) for the Contract reading, the
 review history, the ownership decision and the scenario plan.
 
 ## Changes
+
+- ELZ-519 (2026-12-02): `write/4`, `complete/4`,
+  `Elzoo.Lease.Memory.store_write/6` and `Elzoo.Lease.Postgres.store_write/7`
+  refuse records of a lease kind (`lease_claimed`, `lease_renewed`,
+  `lease_seized`, `lease_released`) with `{:error, {:invalid, :records}}`,
+  before any Store call; one lease kind refuses the whole list and nothing is
+  written. Before, they appended them and changed the lease state without the
+  gate (an expired holder could renew itself, a holder could free the key).
+  To move: change lease state only with `claim/4`, `renew/4`, `release/3` or
+  `seize/5`. No shipped caller passes a lease kind and none changes; no stored
+  format changes. `single/3` and `sweep/5` of both adapters are now
+  `@doc false` internal steps, outside the supported Contract.
 
 - ELZ-428 (2026-11-26): a malformed head or clock reply inside the write
   transaction of `Elzoo.Lease.Postgres` or inside its sweep transaction no
