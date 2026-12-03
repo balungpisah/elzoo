@@ -169,8 +169,20 @@ tag. Apache-2.0; no new dependency or pin.
   `const` or `enum` data, a `$ref` of `#/` alone, with an ambiguous
   percent-encoded `~` or `/`, or targeting a name map such as `#/properties`,
   a `$id` that the untrusted checker refuses (`core/payload-schema` README,
-  "Untrusted schemas"), a schema over 1,048,576 encoded bytes
-  or 64 levels, or a build over the checker's budget. A non-local `$ref` was
-  already refused by `build/2` and stays refused. How to move: match only `{:validator_disagreement, _}`, as
-  the ready callers do (`workflow/agent-loop`); take this revision with `core/payload-schema` at the
-  revision that adds `Elzoo.PayloadSchema.Untrusted`.
+  "Untrusted schemas"), including since ELZ-539 a `$ref` that resolves to the
+  root member named `""` and a `$id` inside `examples` data, a member named
+  `$id` or `$ref` of a name map (`properties`, `patternProperties`, `$defs`,
+  `definitions`, `dependentSchemas`, `dependencies`, `dependentRequired`)
+  whatever its value (ELZ-539), a `$ref` whose target lies inside `const`,
+  `enum`, `default` or `examples` data (ELZ-539), a schema over 1,048,576
+  encoded bytes or 64 levels, or a build over the checker's budget. The
+  draft-07 refusals of ELZ-539 (a list-valued `prefixItems` beside `items`, a
+  `$id` on `additionalItems` beside a list-valued `items`) cannot reach this
+  Piece, because `build/2` refuses every draft-07 schema. A non-local `$ref`
+  was already refused by `build/2` and stays refused. How to move: match only
+  `{:validator_disagreement, _}`, as the ready callers do
+  (`workflow/agent-loop`); drop a `$id` from the places above, rename a root
+  key `""` and a property or definition named `$id` or `$ref`, and move a
+  schema that a `$ref` targets inside `const`, `enum`, `default` or
+  `examples` data under `$defs` or `definitions`; take this revision with
+  `core/payload-schema` at the revision of ELZ-539 or later.
