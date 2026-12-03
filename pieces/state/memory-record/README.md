@@ -69,10 +69,11 @@ of its own after the one that installed the tables: it reads the catalog when ca
 
 **Repairing the current-record table.** `recall/3` first checks that the trigger
 `elzoo_memory_current_sync` exists on `elzoo_memory_records` and is enabled for ordinary
-writes, and answers `{:error, :unavailable}` otherwise, so a dropped or disabled trigger never
-gives stale answers. Writes made while the trigger is enabled but does not fire for the writing
-session (`session_replication_role = replica`, a logical replication apply, a restore that
-skips triggers) cannot be seen by that check. After such writes, or after the trigger was
+writes, and answers `{:error, :unavailable}` otherwise, so recall does not answer while the
+trigger is missing or disabled. The check and the recall statement are two statements, so a
+trigger disabled between them is not seen. Writes made while the trigger did not fire (while it
+was disabled, or for a session where it does not fire: `session_replication_role = replica`, a
+logical replication apply, a restore that skips triggers) cannot be seen by that check. After such writes, or after the trigger was
 disabled, run `upgrade_current(prefix)` again as the table owner, the same way as the upgrade:
 on an install that has the table it re-creates the function and the trigger, enabled, and
 refills the table from the records and tombstones in one transaction. Re-enabling the trigger
