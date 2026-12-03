@@ -13531,7 +13531,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-453",
-        "ELZ-454"
+        "ELZ-454",
+        "ELZ-551"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13551,7 +13552,7 @@
       ],
       "issue": 1134,
       "url": "https://github.com/balungpisah/elzoo/issues/1134",
-      "issue_body_sha256": "a045ed38532b1ec2cdcc5668403888137b14ad28dcf008db964385d337409609"
+      "issue_body_sha256": "b2849806c7a3826e987883666e9a976a199c7409aefe78fe60c116c74e6d5680"
     },
     {
       "id": "ELZ-456",
@@ -14824,7 +14825,7 @@
       ],
       "issue": 1224,
       "url": "https://github.com/balungpisah/elzoo/issues/1224",
-      "issue_body_sha256": "320ba6098b6b289777fa1a1cec64076c3618507cfee7406dc4fa580a99e86eed"
+      "issue_body_sha256": "e948cc57406b35067461109b622b90523d906b2e8840e0f41255519ef3d23dfb"
     },
     {
       "id": "ELZ-501",
@@ -15531,7 +15532,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-519",
-        "ELZ-524"
+        "ELZ-524",
+        "ELZ-551"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -15551,7 +15553,7 @@
       ],
       "issue": 1255,
       "url": "https://github.com/balungpisah/elzoo/issues/1255",
-      "issue_body_sha256": "db3725a8eae1debc0c3430d3f63dd82eeaa8bd5b7bde5c4fd8fac4bc657d0557"
+      "issue_body_sha256": "20fb436edc8ff6455edf7aab552720ecb491fd1c63fac2550847e4d6906a724e"
     },
     {
       "id": "ELZ-526",
@@ -16007,7 +16009,7 @@
       ],
       "issue": 1299,
       "url": "https://github.com/balungpisah/elzoo/issues/1299",
-      "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+      "issue_body_sha256": "66ee88abbe6d00b413d87dd67b0be1e287b0f42fccfb0129bda0e310c0018451"
     },
     {
       "id": "ELZ-541",
@@ -16049,7 +16051,7 @@
       ],
       "issue": 1308,
       "url": "https://github.com/balungpisah/elzoo/issues/1308",
-      "issue_body_sha256": "b5db4a69acbeb0fca4179b99636a5f2944db5c8663ec6177348ba62199328510"
+      "issue_body_sha256": "c0de595932b02fd7e40e86c586e14a195d40f23e5df740b4af345c969ab3a00c"
     },
     {
       "id": "ELZ-543",
@@ -16098,7 +16100,7 @@
       ],
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
-      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
+      "issue_body_sha256": "fbc66f0ddae9f847ea49297ee566b94b41dd621f44c89aaa197b32d346880791"
     },
     {
       "id": "ELZ-545",
@@ -16175,7 +16177,146 @@
       ],
       "issue": 1326,
       "url": "https://github.com/balungpisah/elzoo/issues/1326",
-      "issue_body_sha256": "575ec9bdfd4054048d59ce208c9f745399981ef48d9b92a9a9d5a8709992b835"
+      "issue_body_sha256": "485cecfba07a5933ad471520ec4545ab35048095b52c2a1032189127a3b00596"
+    },
+    {
+      "id": "ELZ-548",
+      "title": "ELZ-548 \u2014 runtime/os-isolation: owner-death tests do not race the observation bound, and the bound-passed branch has its own test",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-548-os-isolation-owner-death-tests.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "runtime/os-isolation",
+          "role": "Owner-death tests do not race the observation bound, and the bound-passed branch has its own test."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1332,
+      "url": "https://github.com/balungpisah/elzoo/issues/1332",
+      "issue_body_sha256": "0b2459381d0633ce571b4c0dc04151677b0afe03e01102557c3052ad00ab1ebc"
+    },
+    {
+      "id": "ELZ-549",
+      "title": "ELZ-549 \u2014 assembly/knowledge-ingest: restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-536"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-549-knowledge-ingest-restart-test-wait.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "assembly/knowledge-ingest",
+          "role": "Restart test 6 waits for the rescued job's completed row instead of reading it once at `indexed`."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1333,
+      "url": "https://github.com/balungpisah/elzoo/issues/1333",
+      "issue_body_sha256": "fcc30bb1ff26523fbc06512599781dfeba6f84aab391b47850f439c07861712c"
+    },
+    {
+      "id": "ELZ-550",
+      "title": "ELZ-550 \u2014 state/audit-log: verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-526"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-550-audit-log-verify-binds-functions.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/audit-log",
+          "role": "Verify/3 binds the write path and the capture configuration to this version and to one audit owner; verify/4 can also prove the refusal by effect."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1334,
+      "url": "https://github.com/balungpisah/elzoo/issues/1334",
+      "issue_body_sha256": "1b622447ddd2a5abdfcea5385960868fd8b7575bca861e78d644880a7132d70d"
+    },
+    {
+      "id": "ELZ-551",
+      "title": "ELZ-551 \u2014 state/lease: accept integration/sql's lookup columns, in exactly their known definitions",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-454"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-551-lease-accepts-lookup-columns.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/lease",
+          "role": "Accept integration/sql's lookup columns, in exactly their known definitions."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1335,
+      "url": "https://github.com/balungpisah/elzoo/issues/1335",
+      "issue_body_sha256": "200a32e550e6720c9229d8c6422ef52164a7ced8af9af18b00a16133b3662e48"
+    },
+    {
+      "id": "ELZ-552",
+      "title": "ELZ-552 \u2014 merge queue: every task pull request needs a covering review record and a finished automated review before the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-543",
+        "ELZ-544",
+        "ELZ-546"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-552-queue-enforces-review-record.md"
+      ],
+      "outputs": [],
+      "acceptance": "Every task pull request needs a covering review record and a finished automated review before the queue merges it; guard and fake-API tests, negative controls; affected gate, independent review, full hosted check (closes #1329).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1341,
+      "url": "https://github.com/balungpisah/elzoo/issues/1341",
+      "issue_body_sha256": "49a25bb9a138dcc119b1ed031fe57c60890da8a89573edabe029dc1e39c6849a"
     }
   ],
   "entries": [
