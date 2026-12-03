@@ -589,6 +589,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-534](https://github.com/balungpisah/elzoo/issues/1271) | V2 / later | ELZ-487, ELZ-491, ELZ-520, ELZ-528, ELZ-531, ELZ-532, ELZ-533 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-537](https://github.com/balungpisah/elzoo/issues/1283) | V2 / later | ELZ-488, ELZ-491, ELZ-527 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7196,3 +7197,13 @@ Publication copy: [tasks/ELZ-540-payload-schema-worker-lifecycle.md](../../tasks
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
 
 **Secondary contribution:** core/payload-schema — The untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it.
+
+### ELZ-541
+
+ELZ-541 — process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight
+
+Publication copy: [tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md](../../tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md).
+
+**Product aims:** P09.
+
+**Acceptance:** AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.
