@@ -246,6 +246,8 @@ test-only dependency and imports no provider fixture.
     or `1`;
   - a `$ref` whose target is a name map itself, for example `#/properties`;
   - an `$anchor` or dynamic-reference key, or a `$schema` key below the root;
+  - an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538; JSV would load the
+    named module and call its `__jsv__/2`);
   - a `$ref`, `$id` or `$schema` inside the value of a `const` or `enum`
     keyword;
   - a `$id` that contains `#` or is not a string, an absolute `$id` not in

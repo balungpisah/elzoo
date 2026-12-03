@@ -539,6 +539,33 @@ defmodule Elzoo.AiTextTest do
     end
   end
 
+  # Records each call of its `__jsv__/2` (from any process) in a
+  # `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  test "a tool schema with a cast keyword is refused invalid_request before any send, and the named module is never called (Schema; admission; ELZ-538)" do
+    c = config()
+    rec = Atom.to_string(CastRecorder)
+    :persistent_term.erase({CastRecorder, :called})
+
+    tool = %{
+      "name" => "lookup",
+      "description" => "Look up a term.",
+      "input_schema" => %{"type" => "object", "x-jsv-cast" => rec}
+    }
+
+    result = admit(c, request(%{"tools" => [tool]}))
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+    assert {:error, {:refused, :invalid_request}} = result
+    refute_received {:translate, _}
+    refute_received {:call, _, _}
+  end
+
   test "a tool proposal whose declared schema has exponential in-place fan-out is schema_mismatch within the checker budget; the adapter survives (Schema; Adapter)",
        ctx do
     levels = 30
