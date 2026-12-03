@@ -15821,7 +15821,7 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "421fb2a1f4a1255aa1c9abc75ec49448ecf4d0bc382abc2789947b6d53fc4998"
+      "manifest_sha256": "abf4cb2f537174c619f1b1da1a5a24d657ebc13136dd93aa0e04f0e37ec6d0be"
     },
     {
       "id": "state/audit-log",
