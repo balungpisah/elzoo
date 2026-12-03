@@ -51,7 +51,19 @@ Optional: `start_timeout_ms` (1..86,400,000, default 60,000: the start deadline 
 Run, Runs), `fencing_proof` (`fn run_ref -> :fenced \| :unproven end`, Recovery),
 `on_terminal` (`fn run_ref, outcome -> _ end` or `fn run_ref, outcome, incarnation -> _ end`),
 `on_lost` (`fn run_ref, reason -> _ end`), `allow_volatile` (`true` passes EffectIntent's
-explicit `allow_volatile: true` for a Memory namespace) and `name`. Anything else, a list
+explicit `allow_volatile: true` for a Memory namespace), `name`, and `node_time`, a test
+seam (as `Elzoo.Lease`'s `test_hook` is): a loaded module with `now/0` (milliseconds),
+`send_after(pid, message, delay_ms)` returning a reference, and `cancel(reference)`. Every
+read of node time by the host and every lease timer of the host goes through it (the
+Run's lease deadline, the eligibility of readings, the expiry check, the fence, the
+renewal and its retry, the pending renewal's reading, a reading task's bound and the
+start deadline), and so do the `t0` and `sampled_by` of every lease reading: the host's
+reading tasks, the worker's claim and authorization readings, and business admission's.
+The retry timers of a teardown or a release, the worker's own timers and the keep-alive
+are not lease time and stay on the node's clock. The default wraps
+`System.monotonic_time(:millisecond)`, `Process.send_after/3` and a synchronous
+`Process.cancel_timer/1`. `Elzoo.RunHost.lease_reading/5` takes a reading on a given
+`node_time` module (`lease_reading/3` uses the default). Anything else, a list
 that is not a keyword list, or a missing or out-of-range option is
 `{:error, :invalid_options}`. Callback delivery is not durable.
 
@@ -1031,11 +1043,13 @@ clock measurement.
   and the newer record still this owner's and active, and the same with its `on_lost`
   callback held while a public reap joins the teardown: no release, the newer record still
   this owner's (a re-claim that the host does not recognize while the claim is pending is
-  not tested; Runs says what is not guaranteed for it); a pending renewal whose real
-  reading message (its timer fired while the host was suspended, observed queued) found
-  the deadline past, a reading taken 250 to 340 ms after the claim's (bounded by the test)
-  and queued behind it before the deadline moving the deadline on when the host resumes
-  150 ms after it, so no ordinary check is armed for the moved deadline; the next reading
+  not tested; Runs says what is not guaranteed for it); on a manual `node_time` that only
+  the test advances (no sleep to a node time and no assertion on real time), a pending
+  renewal whose reading message (its timer fired by the test while the host was
+  suspended, observed queued) found the deadline past, a reading taken 250 ms after the
+  claim's on that time and queued behind it before the deadline moving the deadline on
+  when the host resumes at 100 ms before the moved deadline, so no ordinary check is armed
+  for it; the next reading
   of that renewal is received by the host after that reading (traced) and is the only
   reading task whose result reaches the host (every other reader held in the suspended
   backend is suspended), and it confirms the renewal; a renewal message that the host takes
@@ -1214,6 +1228,12 @@ Cure outcome table and the engine's results.
 
 ## Changes
 
+- ELZ-506 (2026-12-03): additive, non-breaking. A new optional host option `node_time`,
+  a test seam for the host's node time and lease timers (Start), and a new public
+  function `Elzoo.RunHost.lease_reading/5`, which takes a reading on a given `node_time`
+  module; `lease_reading/3` is unchanged. No accepted input is refused and no stored
+  format changes. The default cancels a lease timer synchronously (it was asynchronous),
+  which no caller can observe. How to move: nothing.
 - ELZ-483 (2026-12-02): breaking. A start or wake is bounded: the new optional
   `start_timeout_ms` (1..86,400,000, default 60,000) ends a Run that has not been
   announced started by then as a failed start, `{:error, :start_timeout}`, releasing

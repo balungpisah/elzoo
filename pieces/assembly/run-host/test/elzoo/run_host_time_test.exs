@@ -11,7 +11,7 @@ defmodule Elzoo.RunHostTimeTest do
   alias Elzoo.DurableLog.Memory
   alias Elzoo.RunApprovalRelease, as: Owner
   alias Elzoo.EffectIntent.Model
-  alias Elzoo.RunHost.Ai
+  alias Elzoo.RunHost.{Ai, ManualTime}
 
   # Margins of the timing assertions, in ms, each against a cutoff that the test measures
   # itself: the host's deadline can be earlier than a cutoff by the delay between the node
@@ -29,6 +29,95 @@ defmodule Elzoo.RunHostTimeTest do
   setup do
     Process.flag(:trap_exit, true)
     :ok
+  end
+
+  describe "node_time" do
+    test "seam_covers_lease_time: on a manual node time a Run's lease deadline, its expiry check and its fence fire only when the test advances that time" do
+      env = memory()
+      start_supervised!({ManualTime, 1_000_000})
+      {host, _} = host(env, timed() ++ [lease_ttl_ms: 200, node_time: ManualTime])
+      assert :ok = RunHost.start_run(host, :seam, spec("seam", stub([])))
+
+      # The deadline is the claim's reading on the manual time plus the TTL (the lease clock
+      # stands still), and its expiry check and fence are timers on that time.
+      %{token: token, lease: %{deadline: a}} = run(host, :seam)
+      assert a == 1_000_000 + 200
+      pending = ManualTime.pending(host)
+      assert {a - 50, {:expiry, :seam, token, a}} in pending
+      assert {a, {:fence, :seam, token, a}} in pending
+
+      # The real clock passes the TTL three times over: nothing of the lease fires.
+      Process.sleep(600)
+      refute_received {:lost, :seam, _, _}
+      assert %{phase: :live, lease: %{deadline: ^a}} = run(host, :seam)
+
+      # No lease reading succeeds from here on, so neither the renewal nor the expiry check
+      # moves the deadline: only advancing the manual time to it fences the Run.
+      Lease.Clock.fail(env.clock, true)
+      ManualTime.advance(199)
+      refute_receive {:lost, :seam, _, _}, 100
+      ManualTime.advance(1)
+      assert_receive {:lost, :seam, :expired, _}, 5_000
+    end
+
+    test "seam_covers_lease_time: the readings of the worker, of business admission and of lease_reading/5 carry the manual node time" do
+      env = memory()
+      start_supervised!({ManualTime, 1_000_000})
+      {host, _} = host(env, notify() ++ [lease_ttl_ms: 4_000, node_time: ManualTime])
+      spec = spec("seam-read", stub([answer("read")]))
+      :erlang.trace(host, true, [:receive, {:tracer, self()}])
+      assert :ok = RunHost.start_run(host, :seam_read, spec)
+      ManualTime.advance(25)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :seam_read, "start", start_input(), verified(spec))
+
+      assert_receive {:terminal, :seam_read, :completed}, 5_000
+      key = run(host, :seam_read).stream
+      ManualTime.advance(25)
+
+      assert {1_000_050, {:ok, %{sampled_by: 1_000_050}}} =
+               RunHost.lease_reading(env.lease, key, "node-a", nil, ManualTime)
+
+      :erlang.trace(host, false, [:receive])
+      delivered = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^delivered}, 1_000
+      received = for {:trace, ^host, :receive, m} <- drain_traces([]), do: m
+
+      # The worker's reading after its claim, at the manual start.
+      assert [{1_000_000, 1_000_000}] =
+               for(
+                 {:"$gen_call", _, {:runner, :seam_read, _, {:claim_read, t0, {:ok, r}}}} <-
+                   received,
+                 do: {t0, r.sampled_by}
+               )
+
+      # Business admission's reading, after the first advance.
+      assert [{1_000_025, 1_000_025}] =
+               for(
+                 {:"$gen_call", _, {:reading, :seam_read, _, t0, {:ok, r}}} <- received,
+                 do: {t0, r.sampled_by}
+               )
+
+      # Every reading that the worker's authorizer took is on the manual time too.
+      for {:"$gen_call", _, {:authorize, :seam_read, _, t0, read}} <- received do
+        assert t0 in [1_000_000, 1_000_025]
+        with {:ok, r} <- read, do: assert(r.sampled_by == t0)
+      end
+
+      assert :ok = RunHost.reap(host, :seam_read)
+    end
+
+    test "invalid_node_time: a node_time that is not a loaded module with now/0, send_after/3 and cancel/1 starts no host" do
+      env = memory()
+      # A refused start exits the linked host process with the reason.
+      Process.flag(:trap_exit, true)
+
+      for node_time <- [String, :no_such_module, "ManualTime", nil, fn -> 0 end] do
+        {opts, _} = host_options(env, node_time: node_time)
+        assert {:error, :invalid_options} = RunHost.start_link(opts), inspect(node_time)
+      end
+    end
   end
 
   describe "deadlines" do
@@ -2543,28 +2632,30 @@ defmodule Elzoo.RunHostTimeTest do
       key = "run/revived"
       {cell, hook} = hold_after_commit(key, test)
       env = memory(lease: [test_hook: hook])
-      {host, _} = host(env, timed() ++ [lease_ttl_ms: 4_000])
+
+      # The host runs on a manual node time (the `node_time` test seam): no lease timer of
+      # the host fires, and no node time passes for it, until the test advances that time.
+      start_supervised!({ManualTime, 1_000_000})
+      {host, _} = host(env, timed() ++ [lease_ttl_ms: 4_000, node_time: ManualTime])
       spec = spec("revived", stub([]))
       assert :ok = RunHost.start_run(host, :revived, spec)
 
-      %{token: token, pids: %{owner: owner}, lease: %{generation: first, deadline: a}} =
+      %{token: token, pids: %{owner: owner}, lease: %{generation: first, deadline: a, due: due}} =
         run(host, :revived)
 
-      # A reading of the claim's record taken by the test at least 250 ms later, on the lease
-      # clock that stands still: applied, it moves the deadline as far as its own node time
-      # moved past the claim's reading, at least 250 ms. The host, which sends the renewal,
-      # is suspended until the reading is taken: its renewal waits in its queue, so the
-      # reading precedes the renewal's commit by event.
-      :sys.suspend(host)
-      Process.sleep(250)
-      {t0, later} = RunHost.lease_reading(env.lease, key, "node-a")
+      # A reading of the claim's record taken by the test 250 ms later on the node time, on
+      # the lease clock that stands still: applied, it moves the deadline as far as its own
+      # node time moved past the claim's reading. The renewal is due only later, so the
+      # reading precedes the renewal's commit by construction.
+      ManualTime.advance(250)
+      {t0, later} = RunHost.lease_reading(env.lease, key, "node-a", nil, ManualTime)
       moved = t0 + 4_000
       assert moved >= a + 250
 
       # The renewal commits, its reply held; then no reading succeeds and the owner replies:
-      # the renewal is pending and its reading again fails every time (every 100 ms).
+      # the renewal is pending and its reading is owed (a timer on the node time).
       Agent.update(cell, fn _ -> owner end)
-      :sys.resume(host)
+      ManualTime.advance_to(due)
       held!(owner)
       replied!(owner)
       Lease.Clock.fail(env.clock, true)
@@ -2572,25 +2663,28 @@ defmodule Elzoo.RunHostTimeTest do
       eventually(fn -> match?(%{pending: %{}, chase: {:timer, _}}, run(host, :revived).lease) end)
       %{lease: %{pending: %{record: record}}} = run(host, :revived)
 
-      # As soon as its obligation is a timer, seconds before the deadline, the host is
-      # suspended (its received messages traced from then on); that real timer fires into
-      # its queue, and the held reading is delivered behind it, all by events, well before
-      # the deadline. The deadline passes (its expiry check and fence queue behind them);
-      # the lease can be read again; the host resumes when the moved deadline is less than
-      # the expiry check's 200 ms ahead (190 ms before it), so no ordinary check is armed for
-      # it. That last step is a real-time window of the host's own: ELZ-506 removes it.
-      timer = suspend_on_chase_timer!(host, :revived)
+      # The host is suspended while its obligation is a timer (its received messages traced
+      # from then on). The test fires that timer into its queue, then the held reading is
+      # delivered behind it, before the deadline. Then the node time moves past the
+      # deadline, to 100 ms before the moved deadline, which is less than the expiry check's
+      # 200 ms ahead of it: the old deadline's expiry check and fence queue behind them, and
+      # no ordinary check can be armed for the moved deadline. The lease can be read again,
+      # and only then does the host resume.
+      :sys.suspend(host)
       :erlang.trace(host, true, [:receive, {:tracer, self()}])
-      eventually(fn -> Process.read_timer(timer) == false end)
-      assert queued?(host, &(&1 == {:expiry, :revived, token, {:pending, record}}))
+      chase = {:expiry, :revived, token, {:pending, record}}
+      assert [{chase_at, ^chase}] = for({at, ^chase} <- ManualTime.pending(host), do: {at, chase})
+      ManualTime.advance_to(chase_at)
+      assert queued?(host, &(&1 == chase))
       revive = admit(host, {:reading, :revived, token, t0, later})
 
       eventually(fn ->
         queued?(host, &match?({:"$gen_call", _, {:reading, :revived, _, _, _}}, &1))
       end)
 
-      assert now_ms() < a
-      Process.sleep(max(moved - 190 - now_ms(), 0))
+      assert ManualTime.now() < a
+      ManualTime.advance_to(moved - 100)
+      assert queued?(host, &match?({:fence, :revived, ^token, ^a}, &1))
       Lease.Clock.fail(env.clock, false)
       backend = Lease.Memory.owner(env.lease.backend)
       :sys.suspend(backend)
@@ -2604,6 +2698,9 @@ defmodule Elzoo.RunHostTimeTest do
       # before the backend goes on, so it gives no result: the pending renewal's own reading
       # is the only one that reaches the host, and it confirms the renewal.
       assert :ok = Task.await(revive)
+
+      # The pending renewal's next reading is owed at once: a timer due now on the node time.
+      ManualTime.advance(0)
 
       eventually(fn ->
         Enum.any?(Map.values(state(host).jobs), &match?({:expiry, _, _, %{key: {:pending, _}}}, &1))
@@ -3546,23 +3643,6 @@ defmodule Elzoo.RunHostTimeTest do
   defp queued_messages(pid) do
     {:messages, messages} = Process.info(pid, :messages)
     messages
-  end
-
-  # Suspends the host while its pending renewal's reading is a timer (not a running job):
-  # when it is a job, the host goes on a moment and is suspended again, a bounded number
-  # of times. Returns that timer.
-  defp suspend_on_chase_timer!(host, ref, tries \\ 50) do
-    :sys.suspend(host)
-
-    case state(host).runs[ref].lease.chase do
-      {:timer, timer} ->
-        timer
-
-      _ when tries > 0 ->
-        :sys.resume(host)
-        Process.sleep(5)
-        suspend_on_chase_timer!(host, ref, tries - 1)
-    end
   end
 
   defp queued?(pid, match) do

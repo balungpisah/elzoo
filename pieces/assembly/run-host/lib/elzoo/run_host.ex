@@ -32,7 +32,15 @@ defmodule Elzoo.RunHost do
     :lease_ttl_ms,
     :spec
   ]
-  @optional [:fencing_proof, :on_terminal, :on_lost, :allow_volatile, :name, :start_timeout_ms]
+  @optional [
+    :fencing_proof,
+    :on_terminal,
+    :on_lost,
+    :allow_volatile,
+    :name,
+    :start_timeout_ms,
+    :node_time
+  ]
   @stores [:unit_store, :run_store, :evidence_store, :intent_store, :activation_store]
   @unit_state %{version: 1, control: nil, slots: %{}, requests: %{}}
   @lost [:lease_lost, :fenced, :indeterminate, :unknown]
@@ -159,7 +167,7 @@ defmodule Elzoo.RunHost do
   # lease that is not live is reported with the snapshot's renewal generation; an
   # unreadable lease, or a reading that the host does not accept, admits nothing.
   defp live(host, run_ref, %{lease: lease, key: key, owner: owner, until: until} = snapshot) do
-    {t0, read} = lease_reading(lease, key, owner, until)
+    {t0, read} = lease_reading(lease, key, owner, until, snapshot.node_time)
 
     case lease_state(read, owner, until) do
       :live ->
@@ -176,8 +184,12 @@ defmodule Elzoo.RunHost do
   @doc false
   defdelegate lease_state(read, owner, until), to: LeaseCheck
 
-  @doc false
-  defdelegate lease_reading(lease, key, owner, until \\ nil, tries \\ 5, last \\ nil),
+  @doc """
+  Takes a reading of `owner`'s lease on `key`: `{t0, reading}`, `t0` the node time before
+  its status read. With a `node_time` module (the host's `node_time` option), `t0` and the
+  reading's `sampled_by` are that module's time, as the host's own readings are.
+  """
+  defdelegate lease_reading(lease, key, owner, until \\ nil, node_time \\ LeaseCheck),
     to: LeaseCheck
 
   @doc false
@@ -272,19 +284,27 @@ defmodule Elzoo.RunHost do
          true <- Map.get(c, :allow_volatile, false) in [true, false],
          true <- is_atom(Map.get(c, :name)),
          timeout = Map.get(c, :start_timeout_ms, 60_000),
-         true <- is_integer(timeout) and timeout in 1..86_400_000 do
+         true <- is_integer(timeout) and timeout in 1..86_400_000,
+         true <- node_time?(Map.get(c, :node_time, LeaseCheck)) do
       defaults = %{
         fencing_proof: nil,
         on_terminal: nil,
         on_lost: nil,
         allow_volatile: false,
-        start_timeout_ms: 60_000
+        start_timeout_ms: 60_000,
+        node_time: LeaseCheck
       }
 
       {:ok, Map.merge(Map.put(defaults, :name, nil), c)}
     else
       _ -> :error
     end
+  end
+
+  # The `node_time` option: a loaded module with now/0, send_after/3 and cancel/1.
+  defp node_time?(module) do
+    is_atom(module) and Code.ensure_loaded?(module) and function_exported?(module, :now, 0) and
+      function_exported?(module, :send_after, 3) and function_exported?(module, :cancel, 1)
   end
 
   # Every view is a Store tuple of one adapter: PostgreSQL views share the Repo and
@@ -370,6 +390,7 @@ defmodule Elzoo.RunHost do
              key: run.stream,
              owner: s.c.owner_id,
              until: run.lease.until,
+             node_time: s.c.node_time,
              token: run.token,
              generation: run.lease.generation
            }}
@@ -602,11 +623,12 @@ defmodule Elzoo.RunHost do
       floor: nil,
       chase: nil,
       timers: %{},
+      node_time: s.c.node_time,
       pending: %{until: held.live.until, record: held.live.revision, replied: claimed, claim: true}
     }
 
     ttl = s.c.lease_ttl_ms
-    run = arm(%{run | held: held, obligation: nil, lease: lease}, run_ref, now() + ttl, ttl)
+    run = arm(%{run | held: held, obligation: nil, lease: lease}, run_ref, now(s) + ttl, ttl)
     {:ok, run, put_in(s.runs[run_ref], run)}
   end
 
@@ -641,7 +663,7 @@ defmodule Elzoo.RunHost do
     case s.runs[run_ref] do
       %{token: ^token, phase: :starting, admission: nil} = run ->
         # Cancelled before the start's caller is answered (a synchronous cancel).
-        Process.cancel_timer(run.start_timer)
+        s.c.node_time.cancel(run.start_timer)
         s = %{s | receipts: Map.delete(s.receipts, run_ref)}
         s = put_in(s.runs[run_ref], %{run | phase: :live, admission: :open, waiters: []})
         {:noreply, Enum.reduce(run.waiters, s, &answer(&2, &1, :started))}
@@ -720,7 +742,7 @@ defmodule Elzoo.RunHost do
         # fence is due, whatever order the two messages came in. A renewal that is not
         # started is no longer due: a reading that moves the deadline on schedules it again
         # (schedule/3).
-        if deadline > now() do
+        if deadline > now(s) do
           ttl = s.c.lease_ttl_ms
           job = Task.Supervisor.async_nolink(s.tasks, fn -> renewal(owner, ttl) end)
           s = put_in(s.jobs[job.ref], {:renew, run_ref, token, generation})
@@ -734,7 +756,7 @@ defmodule Elzoo.RunHost do
       %{token: ^token, phase: :starting, lease: %{generation: ^generation, due: ^due}, pids: pids}
       when not is_map_key(pids, :owner) ->
         # The Run owner is not started yet: the renewal waits for it.
-        Process.send_after(self(), {:renew, run_ref, token, generation, due}, 10)
+        s.c.node_time.send_after(self(), {:renew, run_ref, token, generation, due}, 10)
         {:noreply, s}
 
       _ ->
@@ -763,7 +785,7 @@ defmodule Elzoo.RunHost do
 
           match?({:pending, _}, key) and l.pending != nil and key == {:pending, l.pending.record} and
               match?({:timer, _}, l.chase) ->
-            if l.deadline > now() do
+            if l.deadline > now(l) do
               s = put_in(s.runs[run_ref].lease.chase, {:job, l.pending.record})
               {:noreply, read_job(s, run_ref, run, key)}
             else
@@ -851,7 +873,7 @@ defmodule Elzoo.RunHost do
 
     case entry do
       {:expiry, run_ref, token, r} ->
-        cancel(r.timer)
+        cancel(s, r.timer)
         s = if r.done, do: s, else: read_done(s, run_ref, token, r.key, :no_reading)
         {:noreply, proceed(s, run_ref, token)}
 
@@ -987,7 +1009,8 @@ defmodule Elzoo.RunHost do
       released: nil
     }
 
-    deadline = Process.send_after(self(), {:start_deadline, run_ref, token}, s.c.start_timeout_ms)
+    message = {:start_deadline, run_ref, token}
+    deadline = s.c.node_time.send_after(self(), message, s.c.start_timeout_ms)
     run = Map.put(run, :start_timer, deadline)
     s = put_in(s.workers[worker], {run_ref, token})
     s = %{s | lost: Map.delete(s.lost, run_ref)}
@@ -1128,7 +1151,7 @@ defmodule Elzoo.RunHost do
         %{pending: %{replied: replied} = p, post: %{mark: mark, record: record}} = l
         when mark > replied and
                ((p.claim and record == p.record) or (not p.claim and record >= p.record)) ->
-          with {:timer, timer} <- l.chase, do: cancel(timer)
+          with {:timer, timer} <- l.chase, do: cancel(l, timer)
 
           %{l | until: p.until, record: p.record, pending: nil, due: nil, floor: nil}
           |> Map.merge(%{generation: make_ref(), chase: nil})
@@ -1147,14 +1170,14 @@ defmodule Elzoo.RunHost do
   # reading whose status read returned before that deadline (`sampled_by`, the node time
   # after its lease clock sample) counts; one that may have sampled the clock at or after
   # the deadline moves nothing and grants nothing.
-  defp eligible?(%{deadline: deadline}, {:ok, %{sampled_by: sampled_by}}),
-    do: deadline == nil or deadline > now() or sampled_by < deadline
+  defp eligible?(%{deadline: deadline} = l, {:ok, %{sampled_by: sampled_by}}),
+    do: deadline == nil or deadline > now(l) or sampled_by < deadline
 
   # Whether a grant may be given on the state that a kept reading left: the Run's tenure is
   # still admitted and its deadline ahead (a passed one is due to be fenced).
-  defp ahead?(%{token: token, admission: admission, lease: %{deadline: deadline}}, token)
+  defp ahead?(%{token: token, admission: admission, lease: %{deadline: deadline} = l}, token)
        when admission != :lease_lost,
-       do: deadline != nil and deadline > now()
+       do: deadline != nil and deadline > now(l)
 
   defp ahead?(_, _), do: false
 
@@ -1184,17 +1207,18 @@ defmodule Elzoo.RunHost do
     if deadline == run.lease.deadline do
       run
     else
-      %{expiry: expiry, fence: fence} = Map.merge(%{expiry: nil, fence: nil}, run.lease.timers)
-      cancel(expiry)
-      cancel(fence)
-      check = deadline - min(200, div(ttl, 4)) - now()
+      l = run.lease
+      %{expiry: expiry, fence: fence} = Map.merge(%{expiry: nil, fence: nil}, l.timers)
+      cancel(l, expiry)
+      cancel(l, fence)
+      check = deadline - min(200, div(ttl, 4)) - now(l)
 
       expiry =
         if check > 0,
-          do: Process.send_after(self(), {:expiry, run_ref, run.token, deadline}, check)
+          do: l.node_time.send_after(self(), {:expiry, run_ref, run.token, deadline}, check)
 
-      fence =
-        Process.send_after(self(), {:fence, run_ref, run.token, deadline}, max(deadline - now(), 0))
+      message = {:fence, run_ref, run.token, deadline}
+      fence = l.node_time.send_after(self(), message, max(deadline - now(l), 0))
 
       timers = Map.merge(run.lease.timers, %{expiry: expiry, fence: fence})
       %{run | lease: %{run.lease | deadline: deadline, timers: timers}}
@@ -1227,14 +1251,20 @@ defmodule Elzoo.RunHost do
   end
 
   defp renew_at(run, run_ref, at) do
-    cancel(run.lease.timers[:renew])
-    message = {:renew, run_ref, run.token, run.lease.generation, at}
-    timer = Process.send_after(self(), message, max(at - now(), 0))
+    l = run.lease
+    cancel(l, l.timers[:renew])
+    message = {:renew, run_ref, run.token, l.generation, at}
+    timer = l.node_time.send_after(self(), message, max(at - now(l), 0))
     %{run | lease: %{run.lease | due: at, timers: Map.put(run.lease.timers, :renew, timer)}}
   end
 
-  defp cancel(nil), do: :ok
-  defp cancel(timer), do: Process.cancel_timer(timer, async: true, info: false)
+  # The host's node time (the `node_time` option): of the host state or of a Run's lease.
+  defp now(%{c: %{node_time: node_time}}), do: node_time.now()
+  defp now(%{node_time: node_time}), do: node_time.now()
+
+  defp cancel(_, nil), do: :ok
+  defp cancel(%{c: %{node_time: node_time}}, timer), do: node_time.cancel(timer)
+  defp cancel(%{node_time: node_time}, timer), do: node_time.cancel(timer)
 
   # The reading that a pending renewal obliges the host to take: one at a time (`chase`: a
   # timer, then its job), `delay` ms from now, only while the Run's deadline is ahead; taken
@@ -1251,11 +1281,11 @@ defmodule Elzoo.RunHost do
          delay
        )
        when phase in [:starting, :live] and admission != :lease_lost do
-    wait = deadline - now()
+    wait = deadline - now(run.lease)
 
     if wait > 0 do
       message = {:expiry, run_ref, run.token, {:pending, record}}
-      timer = Process.send_after(self(), message, min(delay, wait))
+      timer = run.lease.node_time.send_after(self(), message, min(delay, wait))
       put_in(run.lease.chase, {:timer, timer})
     else
       run
@@ -1270,10 +1300,10 @@ defmodule Elzoo.RunHost do
     case s.runs[run_ref] do
       %{token: token, phase: phase, admission: admission, lease: %{deadline: deadline}}
       when phase in [:starting, :live] and admission != :lease_lost ->
-        wait = deadline - now()
+        wait = deadline - now(s)
 
         if wait > 0,
-          do: Process.send_after(self(), {:expiry, run_ref, token, deadline}, min(100, wait))
+          do: s.c.node_time.send_after(self(), {:expiry, run_ref, token, deadline}, min(100, wait))
 
         s
 
@@ -1302,17 +1332,19 @@ defmodule Elzoo.RunHost do
   @doc false
   # A reading job: one reading of the lease, in the job's own process, judged for loss
   # against `until` before any record read (lease_reading/4).
-  def expiry(lease, key, owner, until) do
-    {t0, read} = lease_reading(lease, key, owner, until)
+  def expiry(lease, key, owner, until, node_time \\ LeaseCheck) do
+    {t0, read} = lease_reading(lease, key, owner, until, node_time)
     {:read, t0, read}
   end
 
   # A reading job of the Run under `key`, bounded by the Run's current deadline (:read_bound).
   defp read_job(s, run_ref, run, key) do
-    %{lease: lease, owner_id: owner} = s.c
+    %{lease: lease, owner_id: owner, node_time: node_time} = s.c
     {stream, until} = {run.stream, run.lease.until}
-    job = Task.Supervisor.async_nolink(s.tasks, fn -> expiry(lease, stream, owner, until) end)
-    timer = Process.send_after(self(), {:read_bound, job.ref}, max(run.lease.deadline - now(), 0))
+    reader = fn -> expiry(lease, stream, owner, until, node_time) end
+    job = Task.Supervisor.async_nolink(s.tasks, reader)
+    bound = max(run.lease.deadline - now(s), 0)
+    timer = node_time.send_after(self(), {:read_bound, job.ref}, bound)
     entry = %{pid: job.pid, timer: timer, key: key, open: true, done: false}
     put_in(s.jobs[job.ref], {:expiry, run_ref, run.token, entry})
   end
@@ -1328,7 +1360,7 @@ defmodule Elzoo.RunHost do
         {t0, read} =
           case result do
             {:read, t0, read} -> {t0, read}
-            _ -> {now(), {:error, :no_reading}}
+            _ -> {now(s), {:error, :no_reading}}
           end
 
         s = observed(s, run_ref, t0, read)
@@ -1402,7 +1434,7 @@ defmodule Elzoo.RunHost do
   # first, the fence does and no retry is tried.
   defp renewed(s, run_ref, run, generation, {:error, _}) do
     if current?(run, generation) do
-      floor = now() + max(div(s.c.lease_ttl_ms, 12), 1)
+      floor = now(s) + max(div(s.c.lease_ttl_ms, 12), 1)
       run = %{run | lease: %{run.lease | renewing: false, floor: floor}}
       put_in(s.runs[run_ref], renew_at(run, run_ref, floor))
     else
@@ -1500,12 +1532,12 @@ defmodule Elzoo.RunHost do
   # renewal's reading) are cancelled: nothing of the lease is due any more.
   defp teardown(s, run_ref, run) do
     token = run.token
-    Process.cancel_timer(run.start_timer)
+    s.c.node_time.cancel(run.start_timer)
     for {_, {:expiry, ^run_ref, ^token, r}} <- s.jobs, do: Process.exit(r.pid, :kill)
 
-    with %{timers: timers, chase: chase} <- run.lease do
-      Enum.each(Map.values(timers), &cancel/1)
-      with {:timer, timer} <- chase, do: cancel(timer)
+    with %{timers: timers, chase: chase} = l <- run.lease do
+      Enum.each(Map.values(timers), &cancel(l, &1))
+      with {:timer, timer} <- chase, do: cancel(l, timer)
     end
 
     fence(s, run_ref, %{run | phase: :tearing_down, granted: false})
@@ -1794,8 +1826,6 @@ defmodule Elzoo.RunHost do
     s = put_in(s.monitors[ref], {run_ref, run.token, :callback})
     {s, %{run | callbacks: Map.put(run.callbacks, ref, pid)}}
   end
-
-  defp now, do: System.monotonic_time(:millisecond)
 
   defp text?(s, max),
     do:
