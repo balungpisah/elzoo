@@ -72,7 +72,8 @@ defmodule Elzoo.DurableLog.PostgresHarness do
   reviewed text and names that come from code or from Postgrex's fixed tables.
 
   - A `DBConnection.ConnectionError` keeps the "unreachable" text.
-  - Another exception names its module. A `Postgrex.QueryError` that says a type "can not be
+  - Another exception names its module, when that module is already loaded and its struct is an
+    exception struct (the check loads nothing); otherwise the term is described as a map. A `Postgrex.QueryError` that says a type "can not be
     handled by the types module" adds that phrase and the `quote_all_identifiers` hint; a
     `Postgrex.Error` from the server adds its SQLSTATE condition name.
   - Any other reason names only its kind (atom, tuple, map, list, binary or other).
@@ -89,8 +90,12 @@ defmodule Elzoo.DurableLog.PostgresHarness do
 
   def failure_message(other), do: @refused <> "a reason of kind " <> kind(other)
 
-  defp exception_module?(module),
-    do: Code.ensure_loaded?(module) and function_exported?(module, :exception, 1)
+  # Names a module only when it is already loaded (never loads one, so no on-load code runs)
+  # and its own struct is an exception struct; a module that merely exports exception/1 is not.
+  defp exception_module?(module) do
+    :code.is_loaded(module) != false and function_exported?(module, :__struct__, 0) and
+      match?(%{__exception__: true}, module.__struct__())
+  end
 
   defp detail(%Postgrex.QueryError{message: message}) when is_binary(message) do
     if message =~ "can not be handled by the types module",
