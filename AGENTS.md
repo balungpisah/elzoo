@@ -45,7 +45,7 @@ Separate publication PRs keep the coordinator merge path (section 9).
 | Change | Publication and claim | Local gate → hosted check |
 | --- | --- | --- |
 | New or changed Piece Contract | New capability or split: coordinator publishes the new Piece ID first; then claim (sections 2–4, 9). Changed Contract of a ready Piece: a published task on the same ID (section 4) | Piece gate below; full ID rule in section 4: a breaking change keeps the ID and adds an entry to the `## Changes` section of the Piece README; a consumer's copy changes only when it takes again, and its receipt names the revision that `## Changes` is read from |
-| Piece-only implementation | Published task, claim, implementation PR (sections 2–3); a test-only Piece repair may use the coordinator one-PR path below | Small gate (section 5) → `check-piece`; full check on main covers omitted tests |
+| Piece-only implementation | Published task, claim, implementation PR (sections 2–3); a test-only Piece repair may use the coordinator one-PR path below | Small gate (section 5; the exact-head hosted `check-piece` run may be its evidence) → `check-piece`; full check on main covers omitted tests |
 | Documents only | Published task or coordinator one-PR path below; claim | Roadmap/claims checks and diff check → docs-only check; no executable inputs changed |
 | Spike only, including dependencies or pins confined to the spike's own files (`mix.exs`, `mix.lock`, etc.) | Own task; published or coordinator one-PR path; claim | Changed spike's own checks and roadmap/diff checks → `check-spike` and Gleam when applicable; root tests do not consume spike contents, full check on main |
 | Non-Piece root/shared dependency, advisory or harness repair | Own task; published or coordinator one-PR path; claim | Full/affected gate as section 5 requires → full hosted check; no selected-gate shortcut |
@@ -230,14 +230,20 @@ and merge requirements still apply. For a Piece task, the local gate is the smal
     mix check --piece "$(git merge-base origin/main HEAD)"
     git diff --check
 
-A low-risk Piece (no untrusted input, authentication, authorization, identity,
-secrets, cryptography, durable state, concurrency, unknown outcomes,
-external-effect boundaries or native code) may open its draft pull request and
-use the hosted `check-piece` run on the exact head as its small-gate evidence
-instead of the local run, because that job runs the same `mix check --piece`
-on the merge checkout against current `main`; record `Local gate: hosted
-check-piece <run ID>` with the Piece tests and `git diff --check` run locally.
-A Piece with any of that weight keeps the local small gate.
+A Piece task of any weight may open its draft pull request and use the hosted
+`check-piece` run on the exact head as its small-gate evidence instead of the
+local run, because that job runs the same `mix check --piece` on the merge
+checkout against current `main` on a clean runner; a second run on a loaded
+development host adds hours and timeouts, not evidence. Record `Local gate:
+hosted check-piece <run ID>` with the Piece's own tests and `git diff --check`
+run locally. Where a task text published before ELZ-541 asks for the local
+small gate or for `mix check --piece` against the merge base, whichever words
+it uses, the exact-head hosted `check-piece` run recorded as above satisfies
+that line. The weight of a Piece (untrusted input, authentication,
+authorization, identity, secrets, cryptography, durable state, concurrency,
+unknown outcomes, external-effect boundaries or native code) still decides its
+review depth in section 6 and the adversarial cases and real-service evidence
+that the paragraph "Choose local evidence" below asks for.
 
 A Piece task changes only files in Piece directories, the index and generated
 files of section 3, and documents. `scripts/ci-change-class.py` decides this.
@@ -354,8 +360,8 @@ passes" or "listed scenarios pass", not "verified".
 Every change that sets or changes a Contract (including task text), a security
 decision, executable code, tests or index rows that mark a Piece ready gets one
 independent review. A documentation or plan change that sets no Contract and no
-security decision needs none; when unsure, review. Match the depth to the risk: a Piece with any weight listed for the
-low-risk hosted path in section 5 gets the full review of "Reviewer by risk" in the coordinator guide; a
+security decision needs none; when unsure, review. Match the depth to the risk: a Piece with any weight listed in
+section 5 gets the full review of "Reviewer by risk" in the coordinator guide; a
 small low-risk Piece gets one light review. Do not repeat a review of
 unchanged code.
 

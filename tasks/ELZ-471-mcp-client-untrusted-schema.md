@@ -1,12 +1,14 @@
 # ELZ-471 — integration/mcp-client: check server tool schemas with the bounded untrusted checker
 
-- Dependencies: ELZ-447, ELZ-470
+- Dependencies: ELZ-447, ELZ-470, ELZ-538
 
 ## Outcome and scope
 
 Reporting issue: #1113 (tactical part, and the structural part for this Piece).
 The implementation PR must include `Closes #1113` as well as
 `Closes #<this task's issue>`.
+
+This task must not merge before ELZ-538 (#1285), because until then `Untrusted.build/1` lets a schema's `x-jsv-cast` or `jsv-cast` key load a module and call its `__jsv__/2`, and this task hands that path to every MCP server through `admission/3`. It does not wait for ELZ-539: each of that task's three cases needs a `$id`, which this Piece keeps refusing.
 
 On `main`, `Elzoo.McpClient.admission/3`
 (`pieces/integration/mcp-client/lib/elzoo/mcp_client.ex`) calls
@@ -94,7 +96,8 @@ Under the existing Piece ID `integration/mcp-client`:
   example `#/properties`), a `$ref` or `$schema` inside the value of a
   `const` or `enum` keyword, a `$schema` key below the root, a schema
   deeper than 64 levels (its size is already bounded by
-  `max_descriptor_bytes`), and a check over the worker budget. A `$id` stays
+  `max_descriptor_bytes`), an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538),
+  and a check over the worker budget. A `$id` stays
   refused, as before. Validation now follows JSV for the accepted dialects
   (`prefixItems` and `unevaluatedProperties` are enforced; `format` is not
   asserted), as recorded in the `core/payload-schema` README fit table.
@@ -104,7 +107,7 @@ Under the existing Piece ID `integration/mcp-client`:
   draft-07 keywords above; the new refusals; the JSV semantics), what now
   works (2020-12 schemas), that the refusal shape and classification are
   unchanged, and how to move (take this revision with `core/payload-schema`
-  and `core/port` at the revision that adds `Elzoo.PayloadSchema.Untrusted`,
+  and `core/port` at the revision of ELZ-538 or later,
   replace the `ex_json_schema` provider with `jsv`; have a server declare
   exactly `http://json-schema.org/draft-07/schema#` to keep a draft-07
   reading; for a server that sends draft-04/06 schemas, check the arguments
@@ -148,6 +151,15 @@ external dependencies: none.
   a schema with a *property named* `dependencies`, are admitted.
 - `integration/mcp-runtime` and `integration/mcp-multi` tests pass unchanged
   (they run as dependents in the small gate).
+- Cast keywords: through `admission/3`, a tool whose schema has
+  `"x-jsv-cast" => "Elixir.<Recorder>"` at the root or in a property schema, or
+  `"jsv-cast" => ["Elixir.<Recorder>", "t"]` at the root, is refused
+  `invalid_arguments` with no request recorded by the loopback server, and the
+  test's recorder module, whose `__jsv__/2` writes to `:persistent_term`, was
+  never called.
+  Its control (recorded and reverted): in the worktree, remove the two cast
+  keys from `core/payload-schema`'s refused set; the case then fails (the
+  recorder module is called).
 - Negative control (recorded and reverted): restore the ex_json_schema
   `validate/2` and the `{"$ref":"#"}` regression test fails by its deadline.
 - Run `mix test pieces/integration/mcp-client/test`, `mix check --piece

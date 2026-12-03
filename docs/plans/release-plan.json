@@ -13758,7 +13758,8 @@
         "ELZ-460",
         "ELZ-461",
         "ELZ-462",
-        "ELZ-458"
+        "ELZ-458",
+        "ELZ-542"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13772,7 +13773,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
+      "issue_body_sha256": "0c0ea2888ee4caa004893f815771dd87f7b11c15dae48b7f6fe28e6b733062ed"
     },
     {
       "id": "ELZ-464",
@@ -13922,7 +13923,8 @@
         "ELZ-465",
         "ELZ-466",
         "ELZ-467",
-        "ELZ-468"
+        "ELZ-468",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13936,7 +13938,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+      "issue_body_sha256": "1f48c7ec84ff370638182e2ef3cf238f588665e873dbb36a639533d66e515f2c"
     },
     {
       "id": "ELZ-470",
@@ -13975,7 +13977,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-447",
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13995,7 +13998,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "ab26baa3285a44a32925dfd1474d65271d51b888a7fb54888736ed973723f3d8"
+      "issue_body_sha256": "3cb2f5432ae112267c564c5dc526707a7b8e1ba7ce6639ff81ca0fcff7d166c3"
     },
     {
       "id": "ELZ-472",
@@ -14006,7 +14009,9 @@
       "dependencies": [
         "ELZ-442",
         "ELZ-470",
-        "ELZ-492"
+        "ELZ-492",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14026,7 +14031,7 @@
       ],
       "issue": 1151,
       "url": "https://github.com/balungpisah/elzoo/issues/1151",
-      "issue_body_sha256": "f9176ba3bd86f40ff2475c2555b28b6da24722ad6a9e5ec39e583936e3935e7c"
+      "issue_body_sha256": "8b06a749babe0524802fa5b5bf18b5c53f1b15fa129ad94af1352c3067d5929b"
     },
     {
       "id": "ELZ-473",
@@ -14480,7 +14485,7 @@
       ],
       "issue": 1167,
       "url": "https://github.com/balungpisah/elzoo/issues/1167",
-      "issue_body_sha256": "ab31a2170bbb62f3bda6988bf32282042396c69f232c616663ba1d886478df01"
+      "issue_body_sha256": "065f8c084f3ed8d366998c01a7ca889ad25fbcaeb97b4be3972bd09ba29f80f2"
     },
     {
       "id": "ELZ-489",
@@ -14601,7 +14606,9 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-470"
+        "ELZ-470",
+        "ELZ-538",
+        "ELZ-539"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14621,7 +14628,7 @@
       ],
       "issue": 1173,
       "url": "https://github.com/balungpisah/elzoo/issues/1173",
-      "issue_body_sha256": "5484813e3feb9ac22f035bd0f656ecf5cb280f7499087a469480afd0b5426eaf"
+      "issue_body_sha256": "106e146b39fd13f339edef9875b1a1749978fd6dd5ffcad8d7fd9c6e710d29af"
     },
     {
       "id": "ELZ-494",
@@ -14660,7 +14667,9 @@
       "stage": "later",
       "dependencies": [
         "ELZ-463",
-        "ELZ-469"
+        "ELZ-469",
+        "ELZ-542",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14674,7 +14683,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "74d28b46cfb4117d8e8c32b9fcf6cb56ce3abf1ad8cfccb6fa335d6b1a1b3fd8"
+      "issue_body_sha256": "fc76e2a212f7c1f6a17e1ceef0ae79b195da9f1ed7c5df4562bd79839a8f84e4"
     },
     {
       "id": "ELZ-496",
@@ -14814,7 +14823,7 @@
       ],
       "issue": 1224,
       "url": "https://github.com/balungpisah/elzoo/issues/1224",
-      "issue_body_sha256": "6a7d7e3a31ad65fa45a032217cb9b24cf104c085159018419b34ee32a837885f"
+      "issue_body_sha256": "320ba6098b6b289777fa1a1cec64076c3618507cfee7406dc4fa580a99e86eed"
     },
     {
       "id": "ELZ-501",
@@ -15822,7 +15831,7 @@
       ],
       "issue": 1271,
       "url": "https://github.com/balungpisah/elzoo/issues/1271",
-      "issue_body_sha256": "aa6577637a29a46c8c6ba6318c2179951b86e03412b02ea46aa7533fb27a4974"
+      "issue_body_sha256": "ab970bf0ccd1159622c86f6fcfb428ad5fd8d266f1154a229572c4b66c9db125"
     },
     {
       "id": "ELZ-535",
@@ -15880,6 +15889,215 @@
       "issue": 1273,
       "url": "https://github.com/balungpisah/elzoo/issues/1273",
       "issue_body_sha256": "4362d3fa2e49fac0e0b26c5bf75c003dac4c49e57ba2b8edfb7306f0c17ea2d8"
+    },
+    {
+      "id": "ELZ-537",
+      "title": "ELZ-537 \u2014 state/recipe-store: sweep_deleted/3 finishes the erase of every identity that carries a delete mark",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-488",
+        "ELZ-491",
+        "ELZ-527"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-537-recipe-store-sweep-marked-identities.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/recipe-store",
+          "role": "`sweep_deleted/3` finishes the erase of every identity that carries a delete mark."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1283,
+      "url": "https://github.com/balungpisah/elzoo/issues/1283",
+      "issue_body_sha256": "aac9808fc627f341b3c70de68ea5095e9cde510c6e931eff2fa2cb6ad1c4ad03"
+    },
+    {
+      "id": "ELZ-538",
+      "title": "ELZ-538 \u2014 core/payload-schema: the untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-470"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-538-payload-schema-cast-keywords.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses JSV's cast keywords, so no schema makes the build call into a module."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1297,
+      "url": "https://github.com/balungpisah/elzoo/issues/1297",
+      "issue_body_sha256": "0c8e44be75b9d7229fcc1fb8b60e78ddedba720084f5e3ec7eaf071eff5cddfd"
+    },
+    {
+      "id": "ELZ-539",
+      "title": "ELZ-539 \u2014 core/payload-schema: the untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-538"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-539-payload-schema-jsv-agreement.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted checker refuses the three `$id` placements where its canonical copy and JSV 0.28.1 disagree."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1298,
+      "url": "https://github.com/balungpisah/elzoo/issues/1298",
+      "issue_body_sha256": "553fcd17bef7c0a9512fa2b4e8b49c644fdaefa58e962f622c975bae11f53f6b"
+    },
+    {
+      "id": "ELZ-540",
+      "title": "ELZ-540 \u2014 core/payload-schema: the untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-539"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-540-payload-schema-worker-lifecycle.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "core/payload-schema",
+          "role": "The untrusted worker's heap cap covers its input, the guard holds no copy of the input and owns the backstop, an externally killed guard still leaves no worker, and each lifecycle step has a test that fails without it."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1299,
+      "url": "https://github.com/balungpisah/elzoo/issues/1299",
+      "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+    },
+    {
+      "id": "ELZ-541",
+      "title": "ELZ-541 \u2014 process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md"
+      ],
+      "outputs": [],
+      "acceptance": "AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and every task text published before ELZ-541 that asks for the local small gate or for mix check --piece against the merge base is satisfied by that run; weight still decides review depth and the adversarial and real-service evidence; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1305,
+      "url": "https://github.com/balungpisah/elzoo/issues/1305",
+      "issue_body_sha256": "3b41f60c6a512e61b6d3aa8711f9228fc983616dc36ff3637ea9dfb7a9436d0f"
+    },
+    {
+      "id": "ELZ-542",
+      "title": "ELZ-542 \u2014 CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-542-aggregate-consumer-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The aggregate consumer runs as shards of the ready Pieces in parallel jobs with a budget warning at half each limit, the whole catalogue still compiles in one consumer; named scenarios, guard and selection tests, negative controls; affected gate, independent review, full hosted check (closes #1303).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1308,
+      "url": "https://github.com/balungpisah/elzoo/issues/1308",
+      "issue_body_sha256": "b5db4a69acbeb0fca4179b99636a5f2944db5c8663ec6177348ba62199328510"
+    },
+    {
+      "id": "ELZ-543",
+      "title": "ELZ-543 \u2014 CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463",
+        "ELZ-495"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-543-root-a-piece-test-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1309,
+      "url": "https://github.com/balungpisah/elzoo/issues/1309",
+      "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+    },
+    {
+      "id": "ELZ-544",
+      "title": "ELZ-544 \u2014 flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-544-amendment-in-task-pull-request.md"
+      ],
+      "outputs": [],
+      "acceptance": "A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1312,
+      "url": "https://github.com/balungpisah/elzoo/issues/1312",
+      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
     }
   ],
   "entries": [
@@ -16371,7 +16589,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/domain/authorization/piece.json",
-      "manifest_sha256": "b804b727f2b4f75e42f3f9d5544257438aef8e08feab88c28e462519e36dda9f"
+      "manifest_sha256": "982eb4f9ecf2ae791c06b10ebe68d6223bf3de258dd507578c81a97e045c691a"
     },
     {
       "id": "domain/entitlement",
@@ -16572,7 +16790,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "d93082245446c75f6f124a696777b60b1903814a64260b1c3c66524b4c51bd72",
+      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
@@ -16759,7 +16977,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/jobs/piece.json",
-      "manifest_sha256": "72a80e3ec12dea175dfc0e5e38f0a6c4b45fc8f94973843b527fd126d7374672"
+      "manifest_sha256": "61e06c7ac6fc180e91df265bf7be947b47e40fade8d11c6b714b4891023b87c4"
     },
     {
       "id": "integration/json",
@@ -17033,12 +17251,12 @@
     {
       "id": "state/lease",
       "job": "ELZ-028",
-      "note": "Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity.",
+      "note": "Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, which refuse lease record kinds, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity.",
       "baseline_status": "deferred",
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/lease/piece.json",
-      "manifest_sha256": "d539def703c8f85a5354257be6784a60370ccdc4a8ee25e420d321b2a49f16bd"
+      "manifest_sha256": "00c816d5d1a4276f56274ec6fb55694c4926f8ab2b185896e7938bf7ef839eb5"
     },
     {
       "id": "state/outbox",
