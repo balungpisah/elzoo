@@ -13759,7 +13759,8 @@
         "ELZ-461",
         "ELZ-462",
         "ELZ-458",
-        "ELZ-542"
+        "ELZ-542",
+        "ELZ-547"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13773,7 +13774,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "0c0ea2888ee4caa004893f815771dd87f7b11c15dae48b7f6fe28e6b733062ed"
+      "issue_body_sha256": "2aaa18b72fdfe458fb6e4b95a8fbef8deedfd763df0d04401313a09620828dcc"
     },
     {
       "id": "ELZ-464",
@@ -13923,7 +13924,8 @@
         "ELZ-465",
         "ELZ-466",
         "ELZ-467",
-        "ELZ-468"
+        "ELZ-468",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13937,7 +13939,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+      "issue_body_sha256": "1f48c7ec84ff370638182e2ef3cf238f588665e873dbb36a639533d66e515f2c"
     },
     {
       "id": "ELZ-470",
@@ -13997,7 +13999,7 @@
       ],
       "issue": 1150,
       "url": "https://github.com/balungpisah/elzoo/issues/1150",
-      "issue_body_sha256": "3cb2f5432ae112267c564c5dc526707a7b8e1ba7ce6639ff81ca0fcff7d166c3"
+      "issue_body_sha256": "ae4f3b6483db1bd60402897b8c797e492e91e535d3ea6e214dd1f8f589b831d0"
     },
     {
       "id": "ELZ-472",
@@ -14374,7 +14376,7 @@
       ],
       "issue": 1163,
       "url": "https://github.com/balungpisah/elzoo/issues/1163",
-      "issue_body_sha256": "f7d92b584bfb75119495b8e0f3cc8d9562bab95eae17728006ace445c0fb7dda"
+      "issue_body_sha256": "9880d5df3ad32152289554cda0aadfbb1c8aa9bb7fb93b3760a7514d9d1c2c25"
     },
     {
       "id": "ELZ-485",
@@ -14567,7 +14569,7 @@
       ],
       "issue": 1170,
       "url": "https://github.com/balungpisah/elzoo/issues/1170",
-      "issue_body_sha256": "0451abab95f3cef4d9fe67cec649f24376ba492512f9dd2157395aa8d2ae8479"
+      "issue_body_sha256": "e97a3135d0833bfde2187620413d5e3c637e6a08d927cea158b73443b00a4610"
     },
     {
       "id": "ELZ-492",
@@ -14667,7 +14669,8 @@
       "dependencies": [
         "ELZ-463",
         "ELZ-469",
-        "ELZ-542"
+        "ELZ-542",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14681,7 +14684,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "072824fe23ac9becf8a92e92546d819aa0a98b8f32e4432f53e4b0347709e60f"
+      "issue_body_sha256": "fc76e2a212f7c1f6a17e1ceef0ae79b195da9f1ed7c5df4562bd79839a8f84e4"
     },
     {
       "id": "ELZ-496",
@@ -16072,6 +16075,107 @@
       "issue": 1309,
       "url": "https://github.com/balungpisah/elzoo/issues/1309",
       "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+    },
+    {
+      "id": "ELZ-544",
+      "title": "ELZ-544 \u2014 flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-544-amendment-in-task-pull-request.md"
+      ],
+      "outputs": [],
+      "acceptance": "A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1312,
+      "url": "https://github.com/balungpisah/elzoo/issues/1312",
+      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
+    },
+    {
+      "id": "ELZ-545",
+      "title": "ELZ-545 \u2014 workflow/skill: the differential test declares a finite time limit in both modes",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-545-skill-differential-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "workflow/skill",
+          "role": "The differential test declares a finite time limit in both modes."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1317,
+      "url": "https://github.com/balungpisah/elzoo/issues/1317",
+      "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
+    },
+    {
+      "id": "ELZ-546",
+      "title": "ELZ-546 \u2014 roadmap check: every self-test control trips its own rule, and the plan job runs the self-test",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-543"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-546-check-roadmap-self-test.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1325,
+      "url": "https://github.com/balungpisah/elzoo/issues/1325",
+      "issue_body_sha256": "be58513b41137fbd0b04807f9a09a5d727582abb3758cb8ead23c8e153cd4efa"
+    },
+    {
+      "id": "ELZ-547",
+      "title": "ELZ-547 \u2014 state/conversation: the 100,000-message PostgreSQL test declares a measured time limit",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-547-conversation-100k-test-limit.md"
+      ],
+      "outputs": [],
+      "contributions": [
+        {
+          "id": "state/conversation",
+          "role": "The 100,000-message PostgreSQL test declares a measured time limit."
+        }
+      ],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1326,
+      "url": "https://github.com/balungpisah/elzoo/issues/1326",
+      "issue_body_sha256": "575ec9bdfd4054048d59ce208c9f745399981ef48d9b92a9a9d5a8709992b835"
     }
   ],
   "entries": [
@@ -17182,7 +17286,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "fa3221901ba1634cab182fa4d1c252b92e51d2cd9d66def4d257ea3ea17a5a6d"
+      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
     },
     {
       "id": "state/checkpoint",
@@ -17215,12 +17319,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query and an explicit checkpoint hook, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "67f70bf080aec5cca8a38719280d1a2052dce77998256ff98fb08dc5023bf867"
+      "manifest_sha256": "79dabe1fa621383d504940deb572edee8dba4028f8e6458cbd7f4f1f1a5accc4"
     },
     {
       "id": "state/lease",
@@ -17602,7 +17706,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/runtime/lua-sandbox/piece.json",
-      "manifest_sha256": "31281120413e9ea111d60a84e4b88d7ad7a4cdbee63a5abf15a908e0e644448c"
+      "manifest_sha256": "98ca6431f20e28e84296510abd485398074ebb02fecf042e0d1d7b1d9f0833ad"
     },
     {
       "id": "domain/recipe-graph",
