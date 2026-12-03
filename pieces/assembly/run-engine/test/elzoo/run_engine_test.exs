@@ -8691,9 +8691,10 @@ defmodule Elzoo.RunEngineTest do
   end
 
   describe "retained_slot_closes_after_its_deadline" do
-    test "a running local action is closed as failed at the first wake from its deadline on, and its late result changes nothing" do
+    test "a running local action is closed as failed at the first wake from its deadline on, its task is cancelled, and its late result changes nothing" do
       {c, _bindings, _gate, engine} = capped_local()
       assert_receive {:local_started, task}, 5_000
+      monitor = Process.monitor(task)
       before = view(engine)
       key = key_of(before, "slow")
       assert slot_by(before, "slow").phase == :running
@@ -8708,12 +8709,16 @@ defmodule Elzoo.RunEngineTest do
       assert slot_by(view(engine), "slow").outcome == "failed"
       slot = unit_state(c).slots[key]
       assert slot[:actual] == nil
-      assert outcome_records(c, "slow") == []
       held = budgets(c)
 
-      # The late result is committed as a protocol input classified late; it changes nothing.
-      send(task, :finish)
+      # ELZ-496: the closure cancels the task, and its one late offer, `{:lost, :killed}`, is
+      # committed as a protocol input classified late; it changes nothing.
+      assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 5_000
       wait_record(c, "slow", 1_000)
+
+      assert [%{"outcome" => "failed", "payload" => %{"reason" => "local_lost"}}] =
+               outcome_records(c, "slow")
+
       assert unit_state(c).slots[key] == slot
       assert budgets(c) == held
       wake_as(engine, "wake-after")

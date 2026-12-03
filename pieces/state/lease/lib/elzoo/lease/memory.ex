@@ -47,8 +47,13 @@ defmodule Elzoo.Lease.Memory do
 
   def owner(%__MODULE__{owner: pid}), do: pid
 
+  # Internal steps of this Piece: they take code, not records, and write the
+  # lease records of every lease operation. Like a direct Store call, they are
+  # outside the supported Contract.
+  @doc false
   def single(backend, key, fun), do: call(backend, {:single, key, fun})
 
+  @doc false
   def sweep(backend, keys, limit, fun, free_fun),
     do: call(backend, {:sweep, keys, limit, fun, free_fun})
 
@@ -66,18 +71,28 @@ defmodule Elzoo.Lease.Memory do
   The holder's Store append (write/4), serialized through the owner like every
   other Store call. An owner failure or exit during the call is an unknown
   outcome: `{:indeterminate, info}` with the request and its records for
-  `Elzoo.Lease.confirm/2`, never a definite error.
+  `Elzoo.Lease.confirm/2`, never a definite error. Rows of a lease kind are
+  refused with `{:error, {:invalid, :records}}` before the owner call.
   """
   def store_write(backend, key, revision, rows, outbox, request) do
-    case call(backend, {:store_write, key, revision, rows, outbox, request}) do
-      {:error, _} ->
-        {:indeterminate, info} = Store.unknown(request, :unavailable)
-        {:indeterminate, Map.put(info, :records, rows)}
+    if lease_row?(rows) do
+      {:error, {:invalid, :records}}
+    else
+      case call(backend, {:store_write, key, revision, rows, outbox, request}) do
+        {:error, _} ->
+          {:indeterminate, info} = Store.unknown(request, :unavailable)
+          {:indeterminate, Map.put(info, :records, rows)}
 
-      result ->
-        result
+        result ->
+          result
+      end
     end
   end
+
+  # Total: rows that are not maps with a kind are left to the Store.
+  defp lease_row?([%{kind: kind} | rest]), do: Record.lease_kind?(kind) or lease_row?(rest)
+  defp lease_row?([_ | rest]), do: lease_row?(rest)
+  defp lease_row?(_), do: false
 
   # A modifying call waits for the owner without a timeout: a GenServer call
   # timeout would not cancel the queued request, so a definite failure could
