@@ -25,7 +25,35 @@ defmodule Elzoo.ConversationStoreTest do
     hundred_thousand(:memory, H.memory())
   end
 
-  @tag timeout: 600_000
+  # The time limit of the PostgreSQL 100,000-message test, from six runs taken on
+  # 2026-12-03, as recorded in the task text. For the hosted runs the measure is
+  # the printed append ms plus owner-start ms; the page, tail and final appends
+  # add well under a second at hosted speed.
+  #
+  # Hosted runner (ubuntu-24.04), date 2026-12-03:
+  #   commit 747fe9d8: 65,852 ms
+  #   commit dedf4313: 167,127 ms
+  #   commit 435c7e94: 140,476 ms
+  #
+  # Shared developer host (8 cores), date 2026-12-03, commit 7916f702, each run
+  # alone through the host's CPU-slot rule, `--slowest 1` ExUnit test time, and
+  # the one-minute load before and after the run:
+  #   run 1: 585,839.0 ms; load 7.83, 14.17
+  #   run 2: 987,063.0 ms; load 16.01, 11.90; started above the core count
+  #   run 3: 691,168.4 ms; load 14.50, 10.40; started above the core count
+  #
+  # The limit is the largest of three terms, rounded up to whole 5 minutes
+  # (300,000 ms):
+  #   3x the slowest hosted run:                        3 * 167,127 =   501,381
+  #   2x the slowest developer-host run that started
+  #      at or below the core count (run 1):            2 * 585,839 = 1,171,678
+  #   1.5x the slowest developer-host run at any load
+  #      (run 2):                                  1.5 * 987,063 = 1,480,595
+  # The largest is 1,480,595 ms, which rounds up to 1,500,000 ms, below the
+  # 1,800,000 ms ceiling of the task.
+  @postgres_100k_timeout_ms 1_500_000
+
+  @tag timeout: @postgres_100k_timeout_ms
   test "100,000 messages on PostgreSQL: no refusal, a deep page, a tail window and a measured owner start" do
     hundred_thousand(:postgres, H.postgres())
   end
