@@ -316,10 +316,11 @@ defmodule Elzoo.DurableJob do
     end
   end
 
-  # Writer.snapshot/1 has no timeout parameter; it is answered from the
-  # Writer's memory and only this process calls the Writer, so it never waits
-  # on the Store. Its exits are caught in with_writer/3.
-  defp model(writer), do: Writer.snapshot(writer).model
+  # Writer.query/3 runs in the Writer and copies only the Run model back; it
+  # is answered from the Writer's memory and only this process calls the
+  # Writer, so it never waits on the Store (default call timeout, as
+  # before). Its exits are caught in with_writer/3.
+  defp model(writer), do: Writer.query(writer, & &1)
 
   defp append(cfg, writer, kind, data),
     do: Writer.append(writer, [{kind, Run.version(), Run.encode(data)}], [], cfg.writer_timeout)
