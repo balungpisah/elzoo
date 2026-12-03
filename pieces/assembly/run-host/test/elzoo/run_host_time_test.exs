@@ -791,14 +791,20 @@ defmodule Elzoo.RunHostTimeTest do
     test "a renewal that commits and whose lease is then seized before its reading: that reading shows the other holder, so the Run is lost at once, with no input" do
       test = self()
 
-      # Armed from the start, by event: the first renewal waits before its lock until the
-      # test has read the claim's until, and is then held in the Run owner right after its
-      # transaction committed.
-      hook =
-        first_renewal_hook("run/overtaken", test, fn ->
-          send(test, {:committed, self()})
-          receive do: (:go -> :ok)
-        end)
+      # Armed from the start, by event: the key's first commit is the claim, its second the
+      # first renewal, which is held in the Run owner right after its transaction committed.
+      {:ok, commits} = Agent.start_link(fn -> 0 end)
+
+      hook = fn
+        :after_commit, %{key: "run/overtaken"} ->
+          if Agent.get_and_update(commits, &{&1 + 1, &1 + 1}) == 2 do
+            send(test, {:committed, self()})
+            receive do: (:go -> :ok)
+          end
+
+        _, _ ->
+          :ok
+      end
 
       # `lost_at` in native units, on the same node clock as the trace below.
       on_lost = fn ref, reason -> send(test, {:lost, ref, reason, System.monotonic_time()}) end
@@ -806,8 +812,6 @@ defmodule Elzoo.RunHostTimeTest do
       {host, _} = host(env, Keyword.put(timed(), :on_lost, on_lost) ++ [lease_ttl_ms: 4_000])
       spec = spec("overtaken", stub([]))
       assert :ok = RunHost.start_run(host, :overtaken, spec)
-      assert_receive {:renewal_before_lock, renewal}, 5_000
-      send(renewal, :go)
       assert_receive {:committed, owner}, 5_000
 
       # The host's receives are traced from before the other holder's write, which opens
@@ -3696,9 +3700,6 @@ defmodule Elzoo.RunHostTimeTest do
   defp shape(term, _) when is_pid(term), do: :pid
   defp shape(_, _), do: :other
 
-  # When the until of a lease's holder passes on a store clock that runs in real time, by a
-  # reading of the test's own: its sample comes between the node times taken around it, so
-  # the cutoff is between `from` and `by`.
   # A Lease test hook for `key`, armed from the start: the key's first commit is the
   # claim; the first renewal (its second transaction) reports `{:renewal_before_lock, pid}`
   # to `test` before it locks anything and waits for `:go`, and runs `after_commit` right
@@ -3727,6 +3728,9 @@ defmodule Elzoo.RunHostTimeTest do
     end
   end
 
+  # When the until of a lease's holder passes on a store clock that runs in real time, by a
+  # reading of the test's own: its sample comes between the node times taken around it, so
+  # the cutoff is between `from` and `by`.
   defp passes(lease, key) do
     before = now_ms()
     {:ok, %{now: lease_now, holder: %{until: until}}} = Lease.status(lease, key)
