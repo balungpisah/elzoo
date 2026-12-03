@@ -14190,7 +14190,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-536",
-        "ELZ-507"
+        "ELZ-507",
+        "ELZ-558"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14210,7 +14211,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "2845ea20c91aaec01face5433e940875be6657d8157ed125075efdf3b5955cfa"
+      "issue_body_sha256": "b1cd5ac27e684b37c73f755debe6103879d01a1eb6efeaf95dc411640ad3a4c4"
     },
     {
       "id": "ELZ-479",
@@ -16427,6 +16428,27 @@
       "issue": 1383,
       "url": "https://github.com/balungpisah/elzoo/issues/1383",
       "issue_body_sha256": "5067bb12aa45f77ab5570dcbe689a6ac7c0699edbeacfbe31d91b043aa80582f"
+    },
+    {
+      "id": "ELZ-558",
+      "title": "ELZ-558 \u2014 assembly/knowledge-ingest: the two step-deadline tests wait for the call's `:DOWN` with a bound, and the step deadline leaves room for the database work",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-558-knowledge-ingest-call-down-wait.md"
+      ],
+      "outputs": [],
+      "acceptance": "The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1386,
+      "url": "https://github.com/balungpisah/elzoo/issues/1386",
+      "issue_body_sha256": "3e60b88d4e5d3d29f0b683d301b510d5b6d0904e982dc6b0d5961757663b9a0e"
     }
   ],
   "entries": [

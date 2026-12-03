@@ -1,6 +1,6 @@
 # ELZ-478 — integration/ai-embedding: bound each provider call by a total deadline
 
-- Dependencies: ELZ-536, ELZ-507
+- Dependencies: ELZ-536, ELZ-507, ELZ-558
 
 Order. ELZ-535 (`integration/ai-embedding` accepts `call_supervisor`) and
 ELZ-536 (`assembly/knowledge-ingest` passes it for its sends) merge first.
