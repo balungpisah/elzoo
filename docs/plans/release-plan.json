@@ -13758,7 +13758,8 @@
         "ELZ-460",
         "ELZ-461",
         "ELZ-462",
-        "ELZ-458"
+        "ELZ-458",
+        "ELZ-542"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13772,7 +13773,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
+      "issue_body_sha256": "0c0ea2888ee4caa004893f815771dd87f7b11c15dae48b7f6fe28e6b733062ed"
     },
     {
       "id": "ELZ-464",
@@ -13922,7 +13923,8 @@
         "ELZ-465",
         "ELZ-466",
         "ELZ-467",
-        "ELZ-468"
+        "ELZ-468",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13936,7 +13938,7 @@
       ],
       "issue": 1148,
       "url": "https://github.com/balungpisah/elzoo/issues/1148",
-      "issue_body_sha256": "e44c4640b40f52d8a05b546a0bf3c06cba0faee78fe16f4c96ff2e9b9ccac4f7"
+      "issue_body_sha256": "1f48c7ec84ff370638182e2ef3cf238f588665e873dbb36a639533d66e515f2c"
     },
     {
       "id": "ELZ-470",
@@ -14665,7 +14667,9 @@
       "stage": "later",
       "dependencies": [
         "ELZ-463",
-        "ELZ-469"
+        "ELZ-469",
+        "ELZ-542",
+        "ELZ-544"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14679,7 +14683,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "74d28b46cfb4117d8e8c32b9fcf6cb56ce3abf1ad8cfccb6fa335d6b1a1b3fd8"
+      "issue_body_sha256": "fc76e2a212f7c1f6a17e1ceef0ae79b195da9f1ed7c5df4562bd79839a8f84e4"
     },
     {
       "id": "ELZ-496",
@@ -16003,6 +16007,97 @@
       "issue": 1299,
       "url": "https://github.com/balungpisah/elzoo/issues/1299",
       "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+    },
+    {
+      "id": "ELZ-541",
+      "title": "ELZ-541 \u2014 process: the exact-head hosted `check-piece` run is the small-gate evidence for a Piece of any weight",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md"
+      ],
+      "outputs": [],
+      "acceptance": "AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and every task text published before ELZ-541 that asks for the local small gate or for mix check --piece against the merge base is satisfied by that run; weight still decides review depth and the adversarial and real-service evidence; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1305,
+      "url": "https://github.com/balungpisah/elzoo/issues/1305",
+      "issue_body_sha256": "3b41f60c6a512e61b6d3aa8711f9228fc983616dc36ff3637ea9dfb7a9436d0f"
+    },
+    {
+      "id": "ELZ-542",
+      "title": "ELZ-542 \u2014 CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-542-aggregate-consumer-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The aggregate consumer runs as shards of the ready Pieces in parallel jobs with a budget warning at half each limit, the whole catalogue still compiles in one consumer; named scenarios, guard and selection tests, negative controls; affected gate, independent review, full hosted check (closes #1303).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1308,
+      "url": "https://github.com/balungpisah/elzoo/issues/1308",
+      "issue_body_sha256": "b5db4a69acbeb0fca4179b99636a5f2944db5c8663ec6177348ba62199328510"
+    },
+    {
+      "id": "ELZ-543",
+      "title": "ELZ-543 \u2014 CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463",
+        "ELZ-495"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-543-root-a-piece-test-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1309,
+      "url": "https://github.com/balungpisah/elzoo/issues/1309",
+      "issue_body_sha256": "4a375833e78ca25aed21a995adb630909de62ea2ce8368e40ad3ca315346e216"
+    },
+    {
+      "id": "ELZ-544",
+      "title": "ELZ-544 \u2014 flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-544-amendment-in-task-pull-request.md"
+      ],
+      "outputs": [],
+      "acceptance": "A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1312,
+      "url": "https://github.com/balungpisah/elzoo/issues/1312",
+      "issue_body_sha256": "7fee7a83b855824693df9aff93413933710685ae18bc8ce3588e601a576c506b"
     }
   ],
   "entries": [
@@ -17533,7 +17628,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/runtime/lua-sandbox/piece.json",
-      "manifest_sha256": "31281120413e9ea111d60a84e4b88d7ad7a4cdbee63a5abf15a908e0e644448c"
+      "manifest_sha256": "98ca6431f20e28e84296510abd485398074ebb02fecf042e0d1d7b1d9f0833ad"
     },
     {
       "id": "domain/recipe-graph",
