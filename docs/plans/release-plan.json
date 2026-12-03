@@ -13758,7 +13758,8 @@
         "ELZ-460",
         "ELZ-461",
         "ELZ-462",
-        "ELZ-458"
+        "ELZ-458",
+        "ELZ-542"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -13772,7 +13773,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "c9b4c8d156a4875c73ff01d85fb4e71a57a6e3c9547008a0849d2ab337116953"
+      "issue_body_sha256": "de4e14e19ba4aafb871f9b95f219e9e24bf890d237b92749c4549cec485b61d9"
     },
     {
       "id": "ELZ-464",
@@ -14665,7 +14666,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-463",
-        "ELZ-469"
+        "ELZ-469",
+        "ELZ-542"
       ],
       "status": "published 2026-12-02",
       "owner_role": "coordinator-owned settings step plus one claimed task worker; coordinator owns independent review and merge queue",
@@ -14679,7 +14681,7 @@
       ],
       "issue": 1175,
       "url": "https://github.com/balungpisah/elzoo/issues/1175",
-      "issue_body_sha256": "74d28b46cfb4117d8e8c32b9fcf6cb56ce3abf1ad8cfccb6fa335d6b1a1b3fd8"
+      "issue_body_sha256": "072824fe23ac9becf8a92e92546d819aa0a98b8f32e4432f53e4b0347709e60f"
     },
     {
       "id": "ELZ-496",
@@ -16003,6 +16005,52 @@
       "issue": 1299,
       "url": "https://github.com/balungpisah/elzoo/issues/1299",
       "issue_body_sha256": "f826405bcd6daaae971d9f2258121b073cf0d431aa852622b88c761cc9b94b0c"
+    },
+    {
+      "id": "ELZ-542",
+      "title": "ELZ-542 \u2014 CI: the aggregate consumer runs as shards of the ready Pieces in parallel jobs, each with a budget warning at half its limit, and the whole catalogue still compiles in one consumer",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-542-aggregate-consumer-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The aggregate consumer runs as shards of the ready Pieces in parallel jobs with a budget warning at half each limit, the whole catalogue still compiles in one consumer; named scenarios, guard and selection tests, negative controls; affected gate, independent review, full hosted check (closes #1303).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1308,
+      "url": "https://github.com/balungpisah/elzoo/issues/1308",
+      "issue_body_sha256": "b5db4a69acbeb0fca4179b99636a5f2944db5c8663ec6177348ba62199328510"
+    },
+    {
+      "id": "ELZ-543",
+      "title": "ELZ-543 \u2014 CI: the root-a part runs as shards of the Piece test directories in parallel jobs, each with a budget warning at half its job limit, and every root test still runs exactly once",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-542",
+        "ELZ-463",
+        "ELZ-495"
+      ],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-543-root-a-piece-test-shards.md"
+      ],
+      "outputs": [],
+      "acceptance": "The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1309,
+      "url": "https://github.com/balungpisah/elzoo/issues/1309",
+      "issue_body_sha256": "569d4c3fe96ea01facad29fe5cbb3c3439d9117a316d4d71055ba83ea61f724f"
     }
   ],
   "entries": [
