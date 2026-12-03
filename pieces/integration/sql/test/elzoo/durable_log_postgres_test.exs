@@ -210,19 +210,19 @@ defmodule Elzoo.DurableLog.PostgresTest do
     # changed.
     assert plan.("EXPLAIN " <> statement, ["big", "k-7"]) =~ "elzoo_log_records_lookup_key"
 
-    prepared =
-      TestRepo.checkout(fn ->
+    # The generic plan, which a prepared statement may settle on: the plan
+    # cache mode only selects which plan EXPLAIN shows, not the access path.
+    {:ok, generic} =
+      TestRepo.transaction(fn ->
+        SQL.query!(TestRepo, "SET LOCAL plan_cache_mode = force_generic_plan", [], log: false)
         SQL.query!(TestRepo, "PREPARE elzoo_lookup(text, text) AS " <> statement, [], log: false)
-
-        for i <- 1..6,
-            do: SQL.query!(TestRepo, "EXECUTE elzoo_lookup('big', 'k-#{i}')", [], log: false)
-
         result = plan.("EXPLAIN EXECUTE elzoo_lookup('big', 'k-9')", [])
         SQL.query!(TestRepo, "DEALLOCATE elzoo_lookup", [], log: false)
         result
       end)
 
-    assert prepared =~ "elzoo_log_records_lookup_key"
+    assert generic =~ "$1"
+    assert generic =~ "elzoo_log_records_lookup_key"
 
     assert {:ok, %{sequence: 7, lookup_key: "k-7"}} =
              Postgres.lookup({Postgres, opts}, "big", "k-7")
@@ -272,6 +272,61 @@ defmodule Elzoo.DurableLog.PostgresTest do
           )
   end
 
+  test "#1125 a key held only by a row outside the committed window is not a duplicate", %{
+    store: s,
+    prefix: prefix
+  } do
+    n = <<5::128>>
+    rows = [keyed(1, n, "a"), keyed(2, n, "b")]
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, rows, [])
+    assert {:committed, 1} = Postgres.put_checkpoint(s, checkpoint(Enum.take(rows, 1)))
+    assert {:committed, 1} = Postgres.retain(s, "pg", 0, 1, <<6::128>>)
+
+    # Rows written past the Store: one below the new low_water, one above the
+    # head. Neither is committed state, so neither holds its key (as in
+    # Memory, whose key index holds only committed, unpruned appends) ...
+    raw_keyed(prefix, "pg", 1, "below")
+    raw_keyed(prefix, "pg", 9, "above")
+
+    for key <- ["below", "above"] do
+      assert Postgres.lookup(s, "pg", key) == {:ok, :absent}
+      # ... so a keyed append is not refused as a duplicate; the unique index
+      # still refuses the physical collision, and nothing is written.
+      assert {:conflict, %{expected: 2, observed: :unknown}} =
+               Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, key)], [])
+
+      assert {:ok, %{revision: 2}} = Postgres.head(s, "pg")
+    end
+
+    # A key held by a committed record in the window is a duplicate.
+    assert {:rejected, :duplicate_lookup_key} =
+             Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "b")], [])
+
+    assert {:committed, 3} = Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "c")], [])
+  end
+
+  test "#1125 concurrent appends of one key at one expected revision: one commits, the rest are CAS conflicts",
+       %{store: s} do
+    n = <<5::128>>
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, [keyed(1, n, "a"), keyed(2, n, "b")], [])
+
+    results =
+      1..8
+      |> Task.async_stream(
+        fn i -> Postgres.append(s, "pg", 2, [keyed(3, <<100 + i::128>>, "same")], []) end,
+        max_concurrency: 8,
+        timeout: 30_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    # Decided by the head compare-and-set: each loser observes revision 3,
+    # never the unique-index fallback (observed :unknown).
+    assert Enum.count(results, &(&1 == {:committed, 3})) == 1
+    losers = Enum.reject(results, &(&1 == {:committed, 3}))
+    assert length(losers) == 7
+    assert Enum.all?(losers, &match?({:conflict, %{expected: 2, observed: 3}}, &1)), inspect(losers)
+  end
+
   test "#1125 the lookup_key CHECK refuses an empty or a 513-octet key at the SQL boundary", %{
     prefix: prefix
   } do
@@ -282,6 +337,14 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
 
     raw_keyed(prefix, "check", 1, String.duplicate("k", 512))
+
+    # Octets, not characters: 257 two-byte characters (514 octets) are refused,
+    # 256 of them (512 octets) are accepted.
+    assert_raise Postgrex.Error, ~r/elzoo_record_lookup_key_bounds/, fn ->
+      raw_keyed(prefix, "check", 2, String.duplicate("é", 257))
+    end
+
+    raw_keyed(prefix, "check", 2, String.duplicate("é", 256))
   end
 
   test "#1125 Memory and PostgreSQL answer an invalid stream or key the same way", %{store: s} do
@@ -293,10 +356,14 @@ defmodule Elzoo.DurableLog.PostgresTest do
           {"pg", <<0>>},
           {"pg", <<255>>},
           {"pg", String.duplicate("k", 513)},
+          {"pg", String.duplicate("é", 257)},
           {"", "k"},
-          {<<0>>, "k"}
+          {<<0>>, "k"},
+          {String.duplicate("s", 201), "k"}
         ] do
-      assert {stream, key, Postgres.lookup(s, stream, key)} == {stream, key, {:ok, :absent}}
+      # Refused by the static check: the answer, and no statement at all.
+      {result, events} = queries(fn -> Postgres.lookup(s, stream, key) end)
+      assert {stream, key, result, events} == {stream, key, {:ok, :absent}, []}
       assert {stream, key, Memory.lookup(memory, stream, key)} == {stream, key, {:ok, :absent}}
     end
   end

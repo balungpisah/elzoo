@@ -111,7 +111,7 @@ defmodule Elzoo.DurableLog.Postgres do
                 )
 
             barrier(opts, :append, :after_head_cas)
-            refuse_held_keys(opts, stream, records)
+            refuse_held_keys(opts, stream, expected, records)
             Enum.each(records, &insert_record(opts, &1))
             Enum.each(items, &insert_item(opts, &1))
             {:committed, info.target}
@@ -693,7 +693,13 @@ defmodule Elzoo.DurableLog.Postgres do
 
   # After the head CAS (the head row is locked), so no other append of the
   # stream can commit a key between this check and the insert.
-  defp refuse_held_keys(opts, stream, records) do
+  # Only a committed, unpruned record holds a key: a row above low_water and at
+  # or below the revision before this append's CAS (`expected`), as Memory's
+  # key index. A row outside that window (written past the Store) does not
+  # make the append a duplicate; if it has the same key, the unique index
+  # refuses the insert as a physical collision (a conflict), and nothing is
+  # written.
+  defp refuse_held_keys(opts, stream, expected, records) do
     case for %{lookup_key: key} when key != nil <- records, do: key do
       [] ->
         :ok
@@ -703,8 +709,11 @@ defmodule Elzoo.DurableLog.Postgres do
           key_statement(fn ->
             query(
               opts,
-              "SELECT 1 FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND lookup_key = ANY($2) LIMIT 1",
-              [stream, keys]
+              "SELECT 1 FROM #{table(opts, "elzoo_log_records")} r " <>
+                "JOIN #{table(opts, "elzoo_log_heads")} h ON h.stream = r.stream " <>
+                "WHERE r.stream = $1 AND r.lookup_key = ANY($2) " <>
+                "AND r.sequence > h.low_water AND r.sequence <= $3 LIMIT 1",
+              [stream, keys, expected]
             ).rows
           end)
 
