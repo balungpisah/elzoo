@@ -1331,6 +1331,40 @@ class RunnerPolicyTest(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
 
+    # ELZ-544: the amendment check and its guard test are pinned in the plan job, before the roadmap check.
+    AMENDMENT_STEP = ("      - name: Check the task amendment\n"
+                      "        run: python3 scripts/check-task-amendment.py github\n")
+    AMENDMENT_TEST_STEP = "      - run: python3 scripts/test-task-amendment.py\n"
+
+    def test_the_amendment_check_and_its_test_are_pinned_in_the_plan_job(self):
+        self.assertEqual(1, self.source().count(self.AMENDMENT_STEP))
+        self.assertEqual(1, self.source().count(self.AMENDMENT_TEST_STEP))
+        a = self.AMENDMENT_STEP
+        for old, new in (
+            (a, ""),                                                                        # removed
+            (a, a.replace("check-task-amendment.py github", "check-task-amendment.py github || true")),
+            (a, a.replace("check-task-amendment.py github", "check-task-amendment.py range a b c")),
+            (a, a + "        continue-on-error: true\n"),
+            (a, a.replace("      - name: Check the task amendment\n",
+                          "      - name: Check the task amendment\n        if: ${{ false }}\n")),
+            (a, a.replace("        run: python3 scripts/check-task-amendment.py github\n", "        run: true\n")),
+            (self.AMENDMENT_TEST_STEP, ""),                                                  # test removed
+            (self.AMENDMENT_TEST_STEP, "      - run: python3 scripts/test-task-amendment.py || true\n"),
+        ):
+            with self.subTest(old=old.strip()[:40], new=new.strip()[:60]):
+                self.change("symbolic-check.yml", old, new)
+                self.assertTrue(self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_the_amendment_check_must_come_before_the_roadmap_check(self):
+        roadmap = ("      - name: Check the roadmap views\n"
+                   "        if: ${{ steps.skip.outputs.skip != 'true' && steps.class.outputs.docs_only != 'true' }}\n"
+                   "        run: python3 scripts/check-roadmap.py\n")
+        self.change("symbolic-check.yml", self.AMENDMENT_STEP, "")
+        self.change("symbolic-check.yml", roadmap, roadmap + self.AMENDMENT_STEP)
+        self.assertIn("must come before the roadmap check", self.check(1).stderr)
+
     def test_the_classifier_tests_run_in_the_job(self):
         step = "      - run: python3 scripts/test-ci-change-class.py\n"
         self.assertEqual(1, self.source().count(step))

@@ -2,7 +2,8 @@
 """Serial coordinator queue: full, exact-head CI before a merge (own gh login).
 
 Run from this repository. This is not branch protection or an independent review.
-No branch deletion, issue closure, or acceptance posting is performed.
+No branch deletion, issue closure, or acceptance posting is performed. The one issue write is ELZ-544's: after it merges
+a pull request that amended its own task text, the queue sets the body of that task's issue to the merged task file.
 
 ELZ-059: the full pull_request run of the exact head is the merge evidence; the queue adopts it (it never
 cancels it) and dispatches a run only when GitHub started none within a bounded wait. The queue refuses to
@@ -22,9 +23,20 @@ classifies the change as Piece-only, the run is on the exact head and on a hoste
 marker and no other marker. Otherwise the queue dispatches a full run. The small gate is a selected check: the full
 check of the merged content is the push run on main after the merge. The queue requires that main is not frozen, but
 it does not wait for the push run of the current main (see `piece_only_change`).
+
+ELZ-544: a task pull request may amend its own task text (AGENTS.md section 4). Before it takes any pull request the
+queue runs its own copy of `scripts/check-roadmap.py --live` and refuses to start on a failure, naming each stale row.
+For each pull request it runs its own copy of `scripts/check-task-amendment.py` (next to this file, never the pull
+request's) over the merge base and the exact head, before it starts or reuses evidence, and again right before the
+merge. A fault refuses the pull request. An amendment needs an `Amended:` line in the pull request body, a review
+record of the exact head (`Reviewed: <SHA> (code and amended task text)`, or a second-pass range that ends at it), and,
+when it removes or changes an acceptance or negative-control line, a cited comment on the task's issue by this login.
+After the merge it sets the issue body to the merged task file, reads it back and compares its SHA-256 with the merged
+row's `issue_body_sha256`; a failure stops the run before the next pull request.
 """
 import argparse
 from datetime import datetime
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -84,28 +96,47 @@ HOSTED_GATE_STEP = "Verify the GitHub-hosted runner"
 SHA = re.compile(r"[0-9a-f]{40}")
 BASE_CHANGES = ("base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed")
 PR_FIELDS = ("number,state,isDraft,isCrossRepository,baseRefName,headRefName,"
-             "headRefOid,headRepository,mergeable,mergeCommit")
+             "headRefOid,headRepository,mergeable,mergeCommit,body")
+# ELZ-544: the pull request body line that names an amendment of the task text, and the review record of it.
+AMENDED_LINE = re.compile(r"(?m)^Amended:[ \t]*(.*?)[ \t]*$")
+REVIEWED_LINE = re.compile(r"(?m)^Reviewed:[ \t]*(.*)$")
+REVIEWED_HEAD = re.compile(r"(?<![0-9a-f])([0-9a-f]{40}) \(code and amended task text\)")
+REVIEWED_RANGE = re.compile(r"(?<![0-9a-f])[0-9a-f]{7,40}\.\.([0-9a-f]{40})(?![0-9a-f])")
+COMMENT_URL = re.compile(r"https://github\.com/" + re.escape(REPO) + r"/issues/([0-9]+)#issuecomment-([0-9]+)")
+PLAN = "docs/plans/release-plan.json"
 
 
 class QueueError(Exception):
     """A refusal or unavailable evidence; never a reason to merge anyway."""
 
 
-def load_classifier():
-    """This queue's own copy of the documentation-only allowlist: the file next to this script, never the file of
-    the pull request (the queue does not read any file from the pull request head). A missing or broken file
-    means that no change is documentation only, so every pull request needs the full run."""
+class StopRun(QueueError):
+    """ELZ-544: the queue merged a pull request but could not set its task's issue body; no further pull request."""
+
+
+def load_script(filename, name):
+    """This queue's own copy of a script next to this file, never the file of the pull request (the queue does not
+    read any file from the pull request head). None when it is missing or broken."""
     try:
-        path = Path(__file__).resolve().with_name("ci-change-class.py")
-        spec = importlib.util.spec_from_file_location("ci_change_class", path)
+        path = Path(__file__).resolve().with_name(filename)
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
-    except Exception:  # noqa: BLE001 - any failure to load the classifier means "full run"
+    except Exception:  # noqa: BLE001 - any failure to load means the fallback of the caller
         return None
 
 
+def load_classifier():
+    """The documentation-only allowlist. A missing or broken file means that no change is documentation only, so
+    every pull request needs the full run."""
+    return load_script("ci-change-class.py", "ci_change_class")
+
+
 CLASSIFIER = load_classifier()
+# ELZ-544: a missing or broken amendment check refuses every pull request (it is never skipped).
+AMENDMENT = load_script("check-task-amendment.py", "check_task_amendment")
+ROADMAP = Path(__file__).resolve().with_name("check-roadmap.py")
 
 
 def hosted_runner(job):
@@ -203,8 +234,14 @@ def valid_sha(value):
 
 class Queue:
     def __init__(self, run=command, sleep=time.sleep, clock=time.monotonic,
-                 timeout=10800, poll=15, emit=print, pr_run_wait=PR_RUN_WAIT, main_run_wait=MAIN_RUN_WAIT):
+                 timeout=10800, poll=15, emit=print, pr_run_wait=PR_RUN_WAIT, main_run_wait=MAIN_RUN_WAIT,
+                 git=None):
         self.pr_run_wait = pr_run_wait
+        # ELZ-544: Git as bytes for the amendment check and the merged task file (no newline translation).
+        self.git = git or (AMENDMENT.subprocess_git if AMENDMENT is not None else None)
+        self.started = False
+        self.plan_path = ROADMAP.parent.parent / PLAN   # the plan that this queue's check-roadmap.py reads
+        self.updates = {}      # head made by this run's update-branch -> (the head it started from, the main it merged)
         self.main_run_wait = main_run_wait
         self.sleep, self.clock = sleep, clock
         self.timeout, self.poll, self.emit = timeout, poll, emit
@@ -844,8 +881,130 @@ class Queue:
                 "PR head changed during check; refusing stale evidence")
         return fresh
 
+    def login(self):
+        login = self.text("gh", "api", "user", "--jq", ".login")
+        require(re.fullmatch(r"[A-Za-z0-9-]{1,39}", login or ""), "Invalid authenticated login; refusing")
+        return login
+
+    def start(self):
+        """ELZ-544: before any pull request, this queue's own copy of `check-roadmap.py --live` must pass: a body that
+        a queue run left stale (it died between its merge and its issue update) is found before the next merge."""
+        if self.started:
+            return
+        result = self.run(["python3", str(ROADMAP), "--live"], allowed=(0, 1))
+        if result.returncode != 0:
+            rows = self.stale_rows()
+            detail = "; ".join(rows) if rows else (result.stderr.strip() or result.stdout.strip())[:500]
+            raise QueueError(f"Queue not started: python3 scripts/check-roadmap.py --live fails: {detail}. "
+                             "Set each named issue body to its task file on main (docs/development/13-coordinator.md)")
+        self.started = True
+
+    def stale_rows(self):
+        """Each published row of this checkout's plan whose live issue body has another SHA-256, as `ELZ-NNN (#n)`."""
+        try:
+            plan = json.loads(self.plan_path.read_text())
+            pages = self.data("gh", "api", "--paginate", "--slurp", f"repos/{REPO}/issues?state=all&per_page=100")
+            bodies = {item["number"]: item.get("body") or "" for page in pages for item in page
+                      if isinstance(item, dict) and "pull_request" not in item}
+            return [f"{job['id']} (#{job['issue']})" for job in plan["jobs"] if job.get("kind") == "published"
+                    and hashlib.sha256(bodies.get(job.get("issue"), "").encode()).hexdigest() != job.get("issue_body_sha256")]
+        except (QueueError, OSError, ValueError, KeyError, TypeError):
+            return []
+
+    def amendment(self, pr):
+        """ELZ-544: this queue's own amendment check over the merge base and the exact head, then the pull request's
+        own requirements of an amendment. Returns the check's result; a fault refuses."""
+        require(AMENDMENT is not None and self.git is not None,
+                "The queue's copy of scripts/check-task-amendment.py is missing or broken; refusing")
+        main = self.api("git/ref/heads/main")["object"]["sha"]
+        require(valid_sha(main), "Invalid canonical main SHA")
+        result = AMENDMENT.check(self.git, main, pr["headRefOid"], pr["headRefName"])
+        for line in result.lines():
+            self.emit(line, flush=True)
+        require(result.kind != "refused", "Task amendment refused: " + "; ".join(result.faults))
+        if result.kind != "amendment":
+            return result
+        amended = AMENDED_LINE.findall(pr.get("body") or "")
+        items = [value for value in amended if value and value.lower() != "none"]
+        require(items, "amended task text without an Amended: line")
+        require(self.reviewed(pr), "amended task text without a review of it")
+        if result.acceptance:
+            require(isinstance(result.issue, int) and self.coordinator_comment(items, result.issue),
+                    "acceptance changed without the coordinator's comment")
+        return result
+
+    def reviewed(self, pr):
+        """True when a pull request comment's `Reviewed:` line names the exact head with `(code and amended task text)`,
+        or a second-pass range that ends at it; or when the head is one that this run's update-branch made from such a
+        head by a clean merge of main (see `queue_made`)."""
+        pages = self.data("gh", "api", "--paginate", "--slurp",
+                          f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
+        require(isinstance(pages, list) and all(isinstance(page, list) for page in pages), "Invalid comment pages")
+        heads = set()
+        for comment in [c for page in pages for c in page if isinstance(c, dict)]:
+            for value in REVIEWED_LINE.findall(comment.get("body") or ""):
+                heads.update(REVIEWED_HEAD.findall(value))
+                heads.update(REVIEWED_RANGE.findall(value))
+        head = pr["headRefOid"]
+        while head not in heads:
+            head = self.queue_made(head)
+            if head is None:
+                return False
+        return True
+
+    def queue_made(self, head):
+        """The head that this run's own update-branch call started from, when `head` is the head that call made: its
+        first parent is that head, its second parent the main commit that it merged, and it holds no conflict
+        resolution (`git show --remerge-diff` is empty). None for any other head."""
+        if head not in self.updates:
+            return None
+        started, merged_main = self.updates[head]
+        parents = self.text("git", "rev-list", "--parents", "-n1", head).split()
+        if parents != [head, started, merged_main]:
+            return None
+        if self.run(["git", "show", "--remerge-diff", "--format=", head]).stdout.strip():
+            return None
+        return started
+
+    def coordinator_comment(self, items, issue):
+        """True when an `Amended:` item cites a comment on the task's issue whose author is this login."""
+        login = self.login()
+        for value in items:
+            for number, comment_id in COMMENT_URL.findall(value):
+                if int(number) != issue:
+                    continue
+                comment = self.api(f"issues/comments/{comment_id}")
+                if (isinstance(comment, dict) and (comment.get("user") or {}).get("login") == login and
+                        comment.get("issue_url") == f"https://api.github.com/repos/{REPO}/issues/{issue}"):
+                    return True
+        return False
+
+    def update_issue_body(self, result, merge_sha):
+        """ELZ-544: after a confirmed merge of an amendment, set the task's issue body to the task file at the merge
+        commit, read it back and compare its SHA-256 with the merged row. Any failure stops the run."""
+        issue, path = result.issue, result.path
+        repair = f"gh issue edit {issue} -R {REPO} --body-file <(git show {merge_sha}:{path})"
+        expected = "unknown"
+        try:
+            self.text("git", "fetch", "origin", "refs/heads/main:refs/remotes/origin/main")
+            data = AMENDMENT.blob(self.git, merge_sha, path)
+            _ids, rows = AMENDMENT.jobs_of(AMENDMENT.blob(self.git, merge_sha, PLAN), merge_sha)
+            expected = next(row["issue_body_sha256"] for row in rows.values() if row.get("issue") == issue)
+            require(isinstance(issue, int) and data is not None, "no task file or issue at the merge commit")
+            self.text("gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/{issue}", "-f", "body=" + data.decode("utf-8"))
+            body = self.api(f"issues/{issue}").get("body") or ""
+            actual = hashlib.sha256(body.encode()).hexdigest()
+            require(actual == expected, f"the body read back has sha256={actual}")
+        except (QueueError, AMENDMENT.Refused, StopIteration, KeyError, TypeError, ValueError, AttributeError) as error:
+            self.emit(f"ELZOO ISSUE BODY NOT UPDATED #{issue}: {error}; repair: {repair}; "
+                      f"expected sha256={expected}; then run python3 scripts/check-roadmap.py --live on main",
+                      flush=True)
+            raise StopRun(f"Issue #{issue} body not updated after merge {merge_sha}; the run stops") from error
+        self.emit(f"ELZOO ISSUE BODY UPDATED #{issue} sha256={expected}", flush=True)
+
     def process(self, number):
         self.deadline = self.clock() + self.timeout
+        self.start()
         workflow_id = self.api(f"actions/workflows/{WORKFLOW}")["id"]
         self.check_main_not_frozen()
         for _ in range(10):
@@ -853,13 +1012,18 @@ class Queue:
             pr = self.pr(number)
             if not self.fetch(pr):
                 self.emit(f"Updating PR #{number} by merging main", flush=True)
+                merged_main = self.api("git/ref/heads/main")["object"]["sha"]
                 self.text("gh", "pr", "update-branch", str(number), "-R", REPO)
                 end = self.clock() + 60
                 updated = self.pr(number, ready=False)
                 while updated["headRefOid"] == pr["headRefOid"]:
                     self.pause("updated PR head", end)
                     updated = self.pr(number, ready=False)
+                # ELZ-544: the head that this run's own update made; a review of the head it started from covers it
+                # only after the checks of `queue_made`.
+                self.updates[updated["headRefOid"]] = (pr["headRefOid"], merged_main)
                 continue
+            self.amendment(pr)
             run_id = self.adopt_pr_run(pr, workflow_id)
             adopted = run_id is not None
             if run_id is None:
@@ -936,6 +1100,9 @@ class Queue:
             self.check_main_not_frozen()
             if mode in ("piece", "spike"):
                 self.check_piece_window()
+            # ELZ-544: the amendment check and its requirements once more, on the fresh head and body (read after the
+            # evidence) and the comments as they are now.
+            amendment = self.amendment(fresh)
             self.text("gh", "pr", "merge", str(number), "-R", REPO,
                       "--merge", "--match-head-commit", pr["headRefOid"])
             merged = self.data("gh", "pr", "view", str(number), "-R", REPO,
@@ -959,6 +1126,8 @@ class Queue:
                       + (" mode=docs-only" if mode == "docs-only" else "")
                       + (" mode=piece (small gate; the full check is the push run on main)" if mode == "piece" else ""),
                       flush=True)
+            if amendment.kind == "amendment":
+                self.update_issue_body(amendment, merge_sha)
             return
         raise QueueError("Main/head did not stabilize after 10 passes; inspect before retrying")
 
@@ -985,7 +1154,7 @@ def main(argv=None, queue=None):
         except (QueueError, KeyError, TypeError, ValueError, AttributeError) as error:
             print(f"PR #{number} STOPPED: {error}", file=sys.stderr, flush=True)
             failed = True
-            if not args.continue_on_failure:
+            if isinstance(error, StopRun) or not args.continue_on_failure:
                 break
     return int(failed)
 

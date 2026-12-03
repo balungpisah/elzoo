@@ -39,6 +39,12 @@
     when one reason suppresses another; "exactly one version" over a store
     whose put always adds a version; a failure that the reused Piece reports
     inside a success result; a size case that an earlier check refuses.
+- **What a publication carries (ELZ-544).** A publication pull request
+  carries new tasks, and amendments of tasks that have no open pull request.
+  A correction of a task that has an open pull request is not published:
+  give it as a comment on that task's issue, and the worker applies it in its
+  own pull request under `AGENTS.md` section 4 (the queue checks it and sets
+  the issue body after the merge).
 - Publish the tasks that are ready to publish as one pull request, in this
   order. Only one publication is open at one time: two of them conflict in
   `docs/plans/release-plan.json` and in the generated views. Prefer opening
@@ -64,7 +70,11 @@
      `disposition`, `catalogue_reference`). Then run step 3 of the index files.
      Use a branch that is not named `task/...`. The queue does not take it.
      Merge one such pull request at a time, and not while a queue run is
-     active. Before the merge, run these three commands:
+     active. Before the merge, run `python3 scripts/check-roadmap.py` (without
+     `--live`) on the branch as its gate. When the publication amends tasks,
+     `python3 scripts/check-roadmap.py --live` on the branch fails exactly for
+     the amended rows (their new hashes against the old issue bodies), by
+     design, and must pass for every other row. Then run these three commands:
 
          main=$(gh api repos/balungpisah/elzoo/git/ref/heads/main --jq .object.sha)
          gh api "repos/balungpisah/elzoo/compare/$main...<green head SHA>" --jq .behind_by
@@ -101,7 +111,21 @@
      green. The queue does not accept a short check on a red `main`, so this
      merge is a known exception. The repair task adds no new Piece ID. If its
      check cannot be green (for example the red is in the index files), stop, write the state on the issue and ask the owner.
-  4. After the merge, wait until the push run of the merge commit is green.
+  4. First, when the publication amended tasks, immediately after the merge
+     and before you wait for its push run: for each amended task, set the
+     issue body to the merged file, read it back and compare its hash with
+     the row, then run `python3 scripts/check-roadmap.py --live` on `main`; it
+     must pass before any queue run:
+
+         git fetch origin && git show <merge SHA>:<task file> > /tmp/body.md
+         gh issue edit <n> -R balungpisah/elzoo --body-file /tmp/body.md
+         gh issue view <n> -R balungpisah/elzoo --json body | python3 -c \
+           "import sys,json,hashlib;print(hashlib.sha256(json.load(sys.stdin)['body'].encode()).hexdigest())"
+         python3 scripts/check-roadmap.py --live
+
+     Never edit an amended body before the merge: the queue's start-up check
+     would then refuse every run until the publication merged.
+     Then wait until the push run of the merge commit is green.
      Then add the label `task` to the issues. Workers then start
      from a `main` that holds their task and their rows. If that run is red,
      classify it as the CI guide says and add no label until `main` is green.
@@ -193,12 +217,35 @@
      `main`, not a revert and not a history rewrite. Publish the repair task as
      the exception in step 3 above says.
   5. **Wave-1 advance approval (2026-11-12).** For one red push run classified as `defect` or `conflict`, the owner approves publication and merge of the one repair task through the exception above, for at most two repair attempts. Repair forward only: no revert, history rewrite or new Piece ID. Record each attempted fix and its check result on the issue. After a second failed attempt, or when red index files prevent a green check, stop and write the state on the issue for the owner. Keep unrelated merges frozen until the current `main` push run is green. This approval changes no other Git or branch-protection rule.
-- `python3 scripts/check-roadmap.py --live` compares each issue body with
-  `issue_body_sha256`. After you edit an issue body, update the task file and
-  the hash in one commit. This prints the hash:
+- `python3 scripts/check-roadmap.py --live` compares each issue body on GitHub
+  with `issue_body_sha256` of the rows on `main`. Two cases (ELZ-544):
+  - **A new task's issue** is created from its file before its publication
+    pull request, as in step 2 above. `--live` reads only rows on `main`, so
+    the new row is not compared until it merges.
+  - **An amended body** is edited only after the pull request that carries
+    the new file and hash has merged: by the queue, for an amending task pull
+    request; by the coordinator, for an amendment publication, immediately
+    after the merge and before waiting for its push run (step 4 above). For
+    each amended task: set the issue body to the merged file, read it back,
+    and compare its hash with the row. Then run
+    `python3 scripts/check-roadmap.py --live` on `main`; it must pass before
+    any queue run.
+  - **A forgotten edit** is found by the queue: its start-up `--live` check
+    refuses and names the row. Edit the body then; nothing else is needed.
+
+  This prints the hash of a live body:
 
       gh issue view 123 -R balungpisah/elzoo --json body | python3 -c \
         "import sys,json,hashlib;print(hashlib.sha256(json.load(sys.stdin)['body'].encode()).hexdigest())"
+
+- **When the queue prints `ELZOO ISSUE BODY NOT UPDATED #<n>`** after a merge,
+  it has stopped the run before the next pull request. Run the repair command
+  that it printed (it sets the body from the task file at the merge commit),
+  read the body back and compare its hash with the one it printed, then run
+  `python3 scripts/check-roadmap.py --live` on `main`; start the next queue
+  run only when it passes. **When the queue refuses to start** with
+  "Queue not started: ... --live fails", set each named issue body to its task
+  file on `main` in the same way, and start it again.
 
 - Change `AGENTS.md`, this page, CI or the queue only when the owner asks. Collect the
   `Friction:` lines from pull requests and bring them to the owner.

@@ -14,7 +14,9 @@ One task is one branch, one worktree, one worker and one pull request.
 
 1. This file.
 2. [CONTEXT.md](CONTEXT.md): the vocabulary.
-3. Your task: the GitHub issue body. It is the Contract of the task.
+3. Your task: the GitHub issue body. It is the Contract of the task. If your
+   pull request amends your task's text (section 4), the task file at your
+   head is the text under review.
 4. `piece.json` and `README.md` of each Piece that the task names.
 
 Open one of these only when the task touches its subject:
@@ -102,7 +104,8 @@ a pull request is open.
 ## 3. Lanes: how many workers stay safe
 
 **Your lane.** `pieces/<family>/<name>/**` of your Piece, and each path that
-the task body lists.
+the task body lists; and your own task file and your job row's
+`issue_body_sha256`, only for an amendment under section 4.
 
 **Shared paths.** `mix.exs`, `mix.lock`, `config/`, `lib/`, the root `test/`,
 `pieces/test_helper.exs`, `scripts/`, `.github/`, the directory of another
@@ -165,9 +168,33 @@ agent writes in a worktree at a time.
 
 ## 4. Build
 
-- The issue body decides scope and acceptance. If it is wrong or incomplete,
-  stop and comment on the issue. Do not weaken a Contract or a test to get a
-  green result.
+- The issue body decides scope and acceptance. Do not weaken a Contract or a
+  test to get a green result.
+- **Amending your task's text (ELZ-544).** If the text is wrong or incomplete,
+  stop and comment on the issue with the passage and the reason. A correction
+  of your own task's text may then ride in your pull request.
+  - **What changes.** Only text below the title and outside the
+    `- Dependencies:` line, which stays the file's one and only Dependencies
+    line. Set `issue_body_sha256` in your job row of
+    `docs/plans/release-plan.json` to the SHA-256 of the new file, in the same
+    commit. Change no other field of the row and no other task's file or row.
+  - **What still needs a publication.** A change of the Dependencies line, the
+    title, the task's paths or outputs, or another task's text. A pull request
+    that changes only the task file, the plan file and the generated views is
+    a publication too, and is refused.
+  - **Narrowing needs the coordinator.** An amendment that removes or narrows
+    an acceptance item, a negative control or a Contract rule needs the
+    coordinator's decision as a comment on the issue, and the `Amended:` line
+    (section 5) cites it by its URL. The queue requires that citation whenever
+    an acceptance line or a negative-control line is removed or changed.
+  - **When.** Commit the amendment before the ready mark. A later text change
+    needs the coordinator to give the branch back, and a second review pass.
+  - **No self-weakening.** Never amend a text to make a failing test or a
+    missing case pass. That is still "do not weaken a Contract or a test to
+    get a green result".
+
+  `scripts/check-task-amendment.py` checks the first two points in the plan
+  job, and the queue runs its own copy of it before the merge.
 - Cure owns new pure decisions when it fits. Elixir/OTP and maintained
   libraries own runtime and integration work. A pure Operator does no I/O.
   Effects go through Adapters with declared Needs.
@@ -340,6 +367,7 @@ this body, and leave out a line that does not apply:
     ELZ-###: <outcome in one sentence>
     Closes #<issue number>
     Contract: <unchanged | what changed>
+    Amended: <each changed passage of the task file, quoted or named by its heading, and its reason (a finding, a fact of main with file and line, or the coordinator's comment)> | none
     Local gate: <each command and its exit code>
     Proof: <named Cure laws that Cure checked>
     Type check: <the checker and what it checked>
@@ -384,11 +412,23 @@ exact-head requirements, or hosted checks on a new head.
   names, and you record each command and its exit code in the review comment.
 - For a `NOTE`: correct it if that is quick. If not, open a follow-up issue or
   decline it in one line.
+- **An amended task text (section 4).** When the pull request amends its task
+  text, the reviewer also judges every changed passage against its stated
+  reason, and against the original text. A passage that weakens acceptance
+  without the coordinator's comment is a `BLOCKER`. The `Reviewed:` line then
+  reads `Reviewed: <SHA> (code and amended task text)`, with the full
+  40-character SHA of the exact head, and the Findings line names each passage
+  it accepts or refuses. The queue refuses an amending pull request without
+  such a record on its exact head, or without a second-pass range that ends
+  there (full SHA). A text change after the reviewed SHA is a change of
+  reviewed code: it gets the second pass. The automated reviewer and the
+  hosted checks run on the head that carries the amendment, because the
+  amendment is committed before the ready mark.
 - The record is one pull request comment for each pass. Write no review file.
   Use these five lines:
 
       Reviewer: <role>; <model>[, same model, different session (no other model family available)]
-      Reviewed: <SHA> | second pass <first reviewed SHA>..<head>
+      Reviewed: <SHA>[ (code and amended task text)] | second pass <first reviewed SHA>..<head>
       Findings: <BLOCKER or NOTE, each with file and line> | none
       Tests: <commands that the reviewer ran, and exit codes> | reviewer could not run tests; worker ran <command>: exit <code>
       Verdict: <no blocker open | blockers open>
@@ -483,7 +523,9 @@ worker with no coordinator takes the coordinator role for its own pull request.
 
 The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
-hosted check on the exact head and then merges with a merge commit. The
+hosted check on the exact head and then merges with a merge commit. After it
+merges a pull request that amended its task text, the queue sets the issue
+body to the merged task file. The
 required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except the classified repair path in the coordinator guide.
 
 - Reuse qualifying push-check evidence, including for non-task plan-only and publication merges; branch name does not decide reuse. Require the exact head and tree, the current base for PR evidence, the latest successful complete attempt and GitHub-hosted identity. A docs-only short check also requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence never skips the full main check. Keep the coordinator's main-green guards and merge paths unchanged (see [CI guide](docs/development/10-symbolic-ci.md)).
