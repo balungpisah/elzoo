@@ -22,7 +22,8 @@
     "integration/json",
     "integration/sql",
     "delivery/retry-timeout",
-    "runtime/telemetry"
+    "runtime/telemetry",
+    "runtime/bounded-call"
   ],
   "contract": "Bounded immutable JSON publication at a fixed HTTP origin through EffectIntent and Jobs; no provider replay/no-effect grounds, explicit read-only recovery and job-control-only cancellation.",
   "limits": [
@@ -42,6 +43,7 @@
     "lib/elzoo/http_job/config.ex",
     "lib/elzoo/http_job/policy.ex",
     "lib/elzoo/http_job/wire.ex",
+    "test/elzoo/http_job_call_test.exs",
     "test/elzoo/http_job_telemetry_test.exs",
     "test/elzoo/http_job_test.exs",
     "test/support/http_job_test_helper.exs"
@@ -56,6 +58,11 @@
       "kind": "test",
       "file": "test/elzoo/http_job_test.exs",
       "claim": "Named executable boundary, ABI, malformed-input and failure scenarios; finite evidence, not quantified proof."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/http_job_call_test.exs",
+      "claim": "ELZ-511 Call scenarios on a test Task.Supervisor: call_leaves_no_message (a trapping caller after 500 replying, 10 raising and 10 timed-out calls holds no EXIT, DOWN or reference message), killed_call (a killed child is call_failed; a non-trapping caller survives and a trapping one keeps no message), caller_death_stops_call (the child ends and the supervisor has no child) and slot_free_on_return (200 calls on max_children 1). Negative control by temporary edit: restoring Task.Supervisor.async, Task.yield and release/2 leaves EXIT messages and kills the non-trapping caller. Finite scenarios, not proofs."
     },
     {
       "kind": "test",
@@ -101,6 +108,10 @@
     {
       "kind": "assumption",
       "claim": "Host keeps capability declarations, identities and external observations truthful and supplies declared runtime/durability Needs."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Reused Contract of runtime/bounded-call (ELZ-507), as it states it: run(fun, timeout_ms, supervisor: sup) runs fun as a child of the Task.Supervisor sup, never linked to the caller, and returns {:ok, value}, {:error, :crashed}, {:error, :timeout} or {:error, :not_started} only after that child has ended and Task.Supervisor.terminate_child/2 has returned, so its slot is free, with no reply, DOWN or EXIT message and no monitor left in the caller; the caller's death kills it. Every Elzoo.HttpJob.Call.run/3 is one such call."
     },
     {
       "kind": "upstream",
