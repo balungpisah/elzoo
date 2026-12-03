@@ -512,7 +512,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-461](https://github.com/balungpisah/elzoo/issues/1140) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-462](https://github.com/balungpisah/elzoo/issues/1141) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-542](https://github.com/balungpisah/elzoo/issues/1308) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-544](https://github.com/balungpisah/elzoo/issues/1312) | V2 / later | ELZ-542 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-463](https://github.com/balungpisah/elzoo/issues/1142) | V2 / later | ELZ-460, ELZ-461, ELZ-462, ELZ-458, ELZ-542, ELZ-544 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-464](https://github.com/balungpisah/elzoo/issues/1143) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-465](https://github.com/balungpisah/elzoo/issues/1144) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -7229,3 +7230,13 @@ Publication copy: [tasks/ELZ-543-root-a-piece-test-shards.md](../../tasks/ELZ-54
 **Product aims:** P09.
 
 **Acceptance:** The root-a part runs as shards of the Piece test directories in parallel jobs with a budget warning at half each job limit, every root test runs exactly once; named scenarios, guard tests, negative controls; affected gate, independent review, full hosted check.
+
+### ELZ-544
+
+ELZ-544 — flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge
+
+Publication copy: [tasks/ELZ-544-amendment-in-task-pull-request.md](../../tasks/ELZ-544-amendment-in-task-pull-request.md).
+
+**Product aims:** P09.
+
+**Acceptance:** A task pull request may amend its own task text under a check that limits it to that text and its hash, and the queue updates the issue body at the merge; guard tests, plan-job and queue steps, negative controls; affected gate, independent review, full hosted check (closes #1307).
