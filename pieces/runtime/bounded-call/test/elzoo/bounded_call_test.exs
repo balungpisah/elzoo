@@ -185,7 +185,8 @@ defmodule Elzoo.BoundedCallTest do
         spawn(fn ->
           Process.flag(:trap_exit, true)
           result = BoundedCall.run(held(test), 50, opts(v, sup))
-          send(test, {:result, result, Process.info(self(), :monitors)})
+          children = Task.Supervisor.children(sup)
+          send(test, {:result, result, Process.info(self(), :monitors), children})
 
           receive do
             :check -> send(test, {:mailbox, Process.info(self(), :messages)})
@@ -194,7 +195,7 @@ defmodule Elzoo.BoundedCallTest do
 
       assert_receive {:held, work, _guard}, @bound
       ref = Process.monitor(work)
-      assert_receive {:result, {:error, :timeout}, {:monitors, []}}, @bound
+      assert_receive {:result, {:error, :timeout}, {:monitors, []}, []}, @bound
       # At return the work's process had ended: its DOWN is already here.
       assert_receive {:DOWN, ^ref, :process, ^work, _}, 0
       # Releasing it later sends nothing to the trapping caller.
@@ -760,7 +761,7 @@ defmodule Elzoo.BoundedCallTest do
     fun = fn -> send(test, :ran) end
 
     assert bounded_result(fn -> BoundedCall.run(fun, 200, supervisor: sup) end, 5_000) ==
-             {:error, :crashed}
+             {:error, :not_started}
 
     assert_received {:child, _}
     refute_received :ran
@@ -793,6 +794,7 @@ defmodule Elzoo.BoundedCallTest do
         # come after the go; what is asserted is that run returns.
         assert bounded_result(fn -> BoundedCall.run(fun, 200, supervisor: real) end, 5_000) in [
                  {:error, :crashed},
+                 {:error, :not_started},
                  {:error, :timeout},
                  {:ok, :ran}
                ]
@@ -1171,6 +1173,75 @@ defmodule Elzoo.BoundedCallTest do
       end)
 
     assert result == {:ok, [caller]}
+  end
+
+  # E-1: a start reply that names another live process is not this call's work.
+  test "supervised: a reply naming a foreign live process" do
+    test = self()
+    other = spawn(fn -> receive do: (:never -> :ok) end)
+
+    sup =
+      claiming(fn ->
+        receive do
+          {:"$gen_call", from, {:start_task, args, _, _}} ->
+            Process.flag(:trap_exit, true)
+            {:ok, child} = apply(Task.Supervised, :start_link, args)
+            send(test, {:child, child})
+            GenServer.reply(from, {:ok, other})
+        end
+
+        answer_not_found()
+      end)
+
+    started = System.monotonic_time(:millisecond)
+
+    {_, result, mailbox, monitors, true} =
+      in_caller(
+        fn -> BoundedCall.run(fn -> send(test, :ran) end, @bound, supervisor: sup) end,
+        true
+      )
+
+    assert result == {:error, :not_started}
+    assert System.monotonic_time(:millisecond) - started < 5_000
+    assert {mailbox, monitors} == {[], []}
+    assert_received {:child, child}
+    refute Process.alive?(child)
+    refute_received :ran
+    assert Process.alive?(other)
+    assert Process.info(other, :messages) == {:messages, []}
+    Process.exit(other, :kill)
+  end
+
+  # E-2: the guard watches the work through a monitor the work cannot remove.
+  test "a fun that removes its links still reports and ends", %{sup: sup} do
+    for v <- variants() do
+      {_, {result, elapsed, alive}, _, _, _} =
+        in_caller(fn ->
+          caller = self()
+          started = System.monotonic_time(:millisecond)
+
+          result =
+            BoundedCall.run(
+              fn ->
+                send(caller, {:work, self()})
+                {:links, links} = Process.info(self(), :links)
+                Enum.each(links, &Process.unlink/1)
+                :ending
+              end,
+              10_000,
+              opts(v, sup)
+            )
+
+          elapsed = System.monotonic_time(:millisecond) - started
+          work = receive do: ({:work, work} -> work)
+          {result, elapsed, Process.alive?(work)}
+        end)
+
+      assert result == {:ok, :ending}, inspect(v)
+      assert elapsed < 2_000, "#{v}: #{elapsed} ms"
+      refute alive
+      if v == :supervised, do: assert(Task.Supervisor.children(sup) == [])
+    end
   end
 
   test "example: both variants from a trapping caller, mailbox empty" do

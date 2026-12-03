@@ -120,6 +120,22 @@ both variants from a caller that traps exits.
    gives `{:error, :not_started}` with `fun` never run. A work process already
    linked to the guard is ended before the return; one that links later ends
    on the guard's exit, asynchronously.
+   - **Identification (E-1).** Under `sup` the guard sends the go to,
+     monitors, signals and waits for only a process that has identified
+     itself as this call's work: the work's first act, after its link to the
+     guard, sends the guard `{ref, :work, self()}` with the call's private
+     reference. A start reply `{:ok, pid}` whose `pid` is not that process
+     (another process identifies itself, or none does before the deadline or
+     the caller's stop) is a start that did not commit:
+     `{:error, :not_started}`, `fun` never ran, the named process receives
+     no message and no signal, and an identified child is ended and its slot
+     freed before the return.
+   - **The guard's monitor (E-2).** In both variants the guard watches the
+     work through a monitor that the work cannot remove, and takes the
+     work's end and answer from that monitor's `:DOWN`. A `fun` that removes
+     its links still has its answer reported and is still ended at the
+     bound; the link to the guard serves P6b, the late start and the
+     uncommitted-child scan.
 10. **P9 Orderly stop of `sup` waits for the work** (`supervisor: sup`, and
     `:owner` when it resolves to a supervisor). The work's process is `sup`'s
     child, so a stop of `sup` by `Supervisor.stop/1`, by its parent's stop or
@@ -156,15 +172,17 @@ both variants from a caller that traps exits.
   helper's death (`:not_started`), the caller's `:DOWN` or the deadline
   (`{:error, :timeout}`), and on either of the last two it ends at once:
   its exit ends the helper, and a start that `sup` performs later finds the
-  guard gone. Only `{:ok, pid}` with a pid commits the start, and no go is
-  sent once the deadline has passed. The guard then monitors the work before anything else, so it
-  sees the work end even when the work ends before its own first act (a
-  `:DOWN` with `:noproc`), reports the start to the caller and only then
-  sends the work its go. The guard waits only on that monitor's `:DOWN`, a
+  guard gone. Only `{:ok, pid}` with a pid can commit the start, and under
+  `sup` only once that pid has identified itself (E-1); no go is sent once
+  the deadline has passed. The guard then monitors the identified work
+  before anything else (E-2), so it sees the work end even when the work
+  removes its links, reports the start to the caller and only then sends the
+  work its go. The guard waits only on that monitor's `:DOWN`, a
   stop and the caller's `:DOWN`, each of which arrives.
 - The work process links to the guard as its first act, inside a `try`: a
   start that `sup` performs after the guard is gone returns at once and runs
-  nothing, and nothing is logged. It then monitors the guard, sets
+  nothing, and nothing is logged. It then monitors the guard, identifies
+  itself to the guard with `{ref, :work, self()}`, sets
   `$callers` and waits for the go (or the guard's `:DOWN`, on which it returns
   without running `fun`), runs `fun` inside a `try`, and answers with its
   exit reason

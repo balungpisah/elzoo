@@ -249,31 +249,19 @@ defmodule Elzoo.BoundedCall do
 
     case start(body, mode, tag, caller_ref, deadline) do
       {:ok, work, owner} ->
-        # The guard's own watch of the work, taken before the go: it sees the
-        # work end even when the work ends before its first act (its own link),
-        # as a :DOWN with the exit reason, or :noproc when it is already gone.
-        work = {work, Process.monitor(work)}
+        case identify(work, owner, tag, caller_ref, deadline) do
+          :identified ->
+            commit(caller, caller_ref, tag, work, owner, deadline)
 
-        receive do
-          {:DOWN, ^caller_ref, :process, _, _} ->
-            # The caller died during the start: the work never gets its go.
-            stop_work(work, owner)
+          :caller_down ->
+            exit(:shutdown)
 
-          {^tag, :stop} ->
-            # The bound passed during the start: end the work before the report.
-            stop_work(work, owner)
-            send(caller, {tag, :result, {:error, :timeout}})
-        after
-          0 ->
-            if remaining(deadline) == 0 do
-              # The bound passed during the start: no go after the deadline.
-              stop_work(work, owner)
-              send(caller, {tag, :result, {:error, :timeout}})
-            else
-              send(caller, {tag, :started, elem(work, 0), owner})
-              send(elem(work, 0), {tag, :go})
-              supervise(caller, caller_ref, tag, work, owner)
-            end
+          :not_identified ->
+            # Not this call's work: never signalled. A child of this call that
+            # has linked to the guard is ended, and its slot freed.
+            end_uncommitted(owner)
+            send(caller, {tag, :result, {:error, :not_started}})
+            exit(:shutdown)
         end
 
       {:not_started, owner} ->
@@ -300,6 +288,51 @@ defmodule Elzoo.BoundedCall do
   defp end_uncommitted(owner) do
     {:links, works} = Process.info(self(), :links)
     Enum.each(works, &stop_work({&1, Process.monitor(&1)}, owner))
+  end
+
+  # Under a supervisor the start reply alone does not name the work: the work's
+  # first act sends the guard {tag, :work, self()}, which only this call's work
+  # can send. The guard signals, monitors and sends the go to no other process.
+  # A spawn_link/1 pid is the guard's own work.
+  defp identify(_work, :plain, _tag, _caller_ref, _deadline), do: :identified
+
+  defp identify(work, {:supervised, _}, tag, caller_ref, deadline) do
+    receive do
+      {^tag, :work, ^work} -> :identified
+      {^tag, :work, _other} -> :not_identified
+      {^tag, :stop} -> :not_identified
+      {:DOWN, ^caller_ref, :process, _, _} -> :caller_down
+    after
+      remaining(deadline) -> :not_identified
+    end
+  end
+
+  # The identified work: the guard's own watch of it, taken before the go, sees
+  # its end and answer as a :DOWN even if the work removes its links.
+  defp commit(caller, caller_ref, tag, work, owner, deadline) do
+    work = {work, Process.monitor(work)}
+
+    receive do
+      {:DOWN, ^caller_ref, :process, _, _} ->
+        # The caller died during the start: the work never gets its go.
+        stop_work(work, owner)
+
+      {^tag, :stop} ->
+        # The bound passed during the start: end the work before the report.
+        stop_work(work, owner)
+        send(caller, {tag, :result, {:error, :timeout}})
+    after
+      0 ->
+        if remaining(deadline) == 0 do
+          # The bound passed during the start: no go after the deadline.
+          stop_work(work, owner)
+          send(caller, {tag, :result, {:error, :timeout}})
+        else
+          send(caller, {tag, :started, elem(work, 0), owner})
+          send(elem(work, 0), {tag, :go})
+          supervise(caller, caller_ref, tag, work, owner)
+        end
+    end
   end
 
   defp start(body, :plain, _tag, _caller_ref, _deadline), do: {:ok, spawn_link(body), :plain}
@@ -428,6 +461,8 @@ defmodule Elzoo.BoundedCall do
         # start_child returned {:ok, pid}. The guard's :DOWN, whatever its
         # reason, ends a work process whose start was never committed.
         guard_ref = Process.monitor(guard)
+        # Identify this process as the call's work (E-1); the tag is private.
+        send(guard, {tag, :work, self()})
         Process.put(:"$callers", callers)
 
         receive do
