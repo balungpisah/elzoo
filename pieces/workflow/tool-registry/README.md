@@ -138,8 +138,10 @@ Limits: no claim about the current tool set of a source. A change or removal
 after the last listing is not detected: the tool still resolves and the
 dispatched call's outcome stands. `:removed` covers the latest listing of a
 source only; an older removal is `:unknown`. One refused descriptor refuses the
-whole call. Schema build and validation are bounded by the untrusted checker's
-budget; no bound on snapshot bytes. The
+whole call. The untrusted build of a descriptor schema and the untrusted check
+of arguments are bounded by the checker's budget; only after that bounded
+build accepts a schema does the retained `PayloadSchema.build/2` build the
+original in the caller, without that budget. No bound on snapshot bytes. The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
 mark, tool-result handling or instruction loading. Telemetry, Config and Control
 are not applicable: pure functions over intrinsic operands. Each bounded build
@@ -182,7 +184,10 @@ tag. Apache-2.0; no new dependency or pin.
   was already refused by `build/2` and stays refused. How to move: match only
   `{:validator_disagreement, _}`, as the ready callers do
   (`workflow/agent-loop`); drop a `$id` from the places above, rename a root
-  key `""` and a property or definition named `$id` or `$ref`, and move a
-  schema that a `$ref` targets inside `const`, `enum`, `default` or
-  `examples` data under `$defs` or `definitions`; take this revision with
+  key `""` and a property or definition named `$id` or `$ref`, and for a
+  `$ref` that targets a schema inside `const`, `enum`, `default` or
+  `examples` data, copy that schema under `$defs` or `definitions` and keep
+  the literal data exactly as it was; after renaming or moving any target,
+  update the `$ref`s that point at it (moving the target alone leaves the
+  refusal in place); take this revision with
   `core/payload-schema` at the revision of ELZ-539 or later.
