@@ -690,7 +690,8 @@ defmodule Elzoo.WebhookOutTest do
 
   describe "ELZ-509: the POST through runtime/bounded-call" do
     test "post_leaves_no_message", %{ctx: ctx} do
-      {:ok, b} = hooks(ctx, send_timeout_ms: 300)
+      # 2,000 ms, so that the held case reaches the receiver's hold before its deadline.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 2_000)
       assert {:ok, :applied} = register(b, endpoint("plain"))
 
       cases = [
@@ -719,31 +720,41 @@ defmodule Elzoo.WebhookOutTest do
                "#{i}: #{inspect(messages)}"
 
         if observed, do: assert(observed in Enum.map(observations(ctx), &Enum.at(&1, 2)))
+        # The timed-out POST was held by the receiver, not stopped before it was sent.
+        if i == 2, do: assert_received({:holding, _})
       end
     end
 
-    test "killed_post", %{ctx: ctx, b: b} do
+    test "killed_post", %{ctx: ctx} do
+      # The deadline (60,000 ms) cannot pass first: the kill, not a timeout, ends the POST.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 60_000)
       assert {:ok, :applied} = register(b, endpoint("plain"))
       hold(ctx, 200)
       t = claimed!(b, "evt-killed")
       req = effect_request(b, t)
       caller = in_caller(fn -> Adapter.send_effect(req) end, false)
-      assert_receive {:holding, post}, 30_000
+      assert_receive {:holding, post}, 10_000
       Process.exit(post, :kill)
       assert {{:error, :transport, :webhook_out}, []} = await_caller(caller)
       assert [[1, 1, "unknown:transport", false]] = observations(ctx)
     end
 
-    test "caller_death_stops_post", %{ctx: ctx, b: b} do
+    test "caller_death_stops_post", %{ctx: ctx} do
+      # The deadline (60,000 ms) lies past the 5,000 ms window below, so only the caller's
+      # death can end the held POST within it.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 60_000)
       assert {:ok, :applied} = register(b, endpoint("plain"))
       hold(ctx, 200)
       t = claimed!(b, "evt-orphan")
       req = effect_request(b, t)
-      {caller, _ref} = in_caller(fn -> Adapter.send_effect(req) end, false)
-      assert_receive {:holding, post}, 30_000
+      {caller, caller_ref} = in_caller(fn -> Adapter.send_effect(req) end, false)
+      assert_receive {:holding, post}, 10_000
       ref = Process.monitor(post)
+      killed_at = System.monotonic_time(:millisecond)
       Process.exit(caller, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^post, _}, 30_000
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^post, _}, 5_000
+      assert System.monotonic_time(:millisecond) - killed_at < 5_000
     end
   end
 

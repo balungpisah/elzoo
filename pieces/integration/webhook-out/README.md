@@ -115,10 +115,16 @@ The transport Need's options go into `Req.new/1`, and then the Piece merges `ret
 response body. The Piece never sets `connect_options`: `Req.merge/2` would replace the host's
 `connect_options` as a whole, and Req refuses `connect_options` beside a host `finch` pool, so
 the host's pinning stays as given. The host connects only to the given `addresses`, with SNI and
-the `Host` header set to `host`. The POST runs through `runtime/bounded-call`, which stops it
-at `send_timeout_ms`; that stop is a timeout (`timed_out`) and also bounds the connect. The
-POST leaves no reply, `:DOWN` or `:EXIT` message in the caller, and a POST process that ends
-without a reply before the bound, a kill included, is `transport`.
+the `Host` header set to `host`. The POST runs through `runtime/bounded-call`, whose deadline
+`send_timeout_ms` starts the stop; a stop without a reply is a timeout (`timed_out`), and the
+deadline also bounds the connect. The POST process is killed when bounded-call's guard acts on
+the stop, so the call normally returns just after the deadline, and at the latest
+`send_timeout_ms` plus 5,000 ms (bounded-call's second bound, reached when its guard is
+suspended). A reply that reaches the guard before it has ended the POST is still the result,
+even behind the stop. The call returns only after the POST process has ended, except for one
+inside a long native call, which can outlast that bound (bounded-call's Limits). The POST
+leaves no reply, `:DOWN` or `:EXIT` message in the caller, and a POST process that ends
+without a reply before the deadline, a kill included, is `transport`.
 
 ## Interface
 
@@ -338,7 +344,10 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
   POST process that ends without a reply before `send_timeout_ms` is recorded
   `{:unknown, :transport}` (`unknown / unknown`) instead of `{:unknown, :timed_out}`
   (`timed_out / unknown`). How to move: treat both as unknown delivery; a host that keys a
-  policy on `timed_out` applies it to `transport` too.
+  policy on `timed_out` applies it to `transport` too. `send_timeout_ms` now starts the
+  stop: the call returns just after it, and at the latest 5,000 ms later (bounded-call's second
+  bound, when its guard is suspended), and a reply that reaches bounded-call's guard before it
+  has ended the POST is still the result.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19. A host on an older server upgrades to
   PostgreSQL 19 before taking this revision. No code or API change: only the
