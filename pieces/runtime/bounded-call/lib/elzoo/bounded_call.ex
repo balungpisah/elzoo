@@ -100,15 +100,17 @@ defmodule Elzoo.BoundedCall do
     tag = make_ref()
     callers = [caller | Process.get(:"$callers", [])]
 
-    {guard, monitor} = spawn_monitor(fn -> guard(caller, tag, fun, mode, callers) end)
+    {guard, monitor} =
+      spawn_monitor(fn -> guard(caller, tag, fun, mode, callers, deadline) end)
+
     starting(guard, monitor, tag, deadline)
   end
 
   # Before the guard reports a started work process.
   defp starting(guard, monitor, tag, deadline) do
     receive do
-      {^tag, :started, work, _owner} ->
-        running(guard, monitor, tag, work, deadline)
+      {^tag, :started, work, owner} ->
+        running(guard, monitor, tag, {work, owner}, deadline)
 
       {^tag, :result, result} ->
         down(guard, monitor, result)
@@ -156,14 +158,13 @@ defmodule Elzoo.BoundedCall do
   end
 
   # After the guard reported the work process.
-  defp running(guard, monitor, tag, _work, deadline) do
+  defp running(guard, monitor, tag, work, deadline) do
     receive do
       {^tag, :result, result} ->
         down(guard, monitor, result)
 
       {:DOWN, ^monitor, :process, ^guard, _} ->
-        flush(tag)
-        {:error, :crashed}
+        guard_died(tag, work)
     after
       remaining(deadline) ->
         send(guard, {tag, :stop})
@@ -173,10 +174,19 @@ defmodule Elzoo.BoundedCall do
             down(guard, monitor, result)
 
           {:DOWN, ^monitor, :process, ^guard, _} ->
-            flush(tag)
-            {:error, :crashed}
+            guard_died(tag, work)
         end
     end
+  end
+
+  # The guard died without reporting after it had reported the work: the
+  # caller ends that work itself (a work whose fun traps exits ignores the
+  # link's signal) and frees its slot. A work never reported to the caller
+  # never had its go and ends through its own monitor of the guard.
+  defp guard_died(tag, {work, owner}) do
+    end_work(work, owner)
+    flush(tag)
+    {:error, :crashed}
   end
 
   defp down(guard, monitor, result) do
@@ -194,8 +204,7 @@ defmodule Elzoo.BoundedCall do
     end
   end
 
-  # Ends a work process whose start the caller learnt of only after it killed
-  # the guard; the guard's :DOWN is already ending it.
+  # Ends a work process the caller learnt of, when the guard can no longer.
   defp end_work(work, owner) do
     ref = Process.monitor(work)
     Process.exit(work, :kill)
@@ -205,13 +214,13 @@ defmodule Elzoo.BoundedCall do
 
   ## The guard
 
-  defp guard(caller, tag, fun, mode, callers) do
+  defp guard(caller, tag, fun, mode, callers, deadline) do
     Process.flag(:trap_exit, true)
     caller_ref = Process.monitor(caller)
     guard = self()
     body = fn -> work(guard, tag, fun, callers) end
 
-    case start(body, mode) do
+    case start(body, mode, tag, caller_ref, deadline) do
       {:ok, work, owner} ->
         # The guard's own watch of the work, taken before the go: it sees the
         # work end even when the work ends before its first act (its own link),
@@ -224,14 +233,27 @@ defmodule Elzoo.BoundedCall do
             stop_work(work, owner)
         after
           0 ->
-            send(caller, {tag, :started, elem(work, 0), owner})
-            send(elem(work, 0), {tag, :go})
-            supervise(caller, caller_ref, tag, work, owner)
+            if remaining(deadline) == 0 do
+              # The bound passed during the start: no go after the deadline.
+              stop_work(work, owner)
+              send(caller, {tag, :result, {:error, :timeout}})
+            else
+              send(caller, {tag, :started, elem(work, 0), owner})
+              send(elem(work, 0), {tag, :go})
+              supervise(caller, caller_ref, tag, work, owner)
+            end
         end
 
       {:not_started, owner} ->
         end_uncommitted(owner)
         send(caller, {tag, :result, {:error, :not_started}})
+
+      {:ended, result} ->
+        # The caller died, or the bound passed, while the start was pending.
+        # Report and end now; the exit signal ends the starting helper, and a
+        # start the supervisor performs later finds the guard gone (P8).
+        if result, do: send(caller, {tag, :result, result})
+        exit(:shutdown)
     end
   end
 
@@ -245,9 +267,35 @@ defmodule Elzoo.BoundedCall do
     Enum.each(works, &stop_work({&1, Process.monitor(&1)}, owner))
   end
 
-  defp start(body, :plain), do: {:ok, spawn_link(body), :plain}
+  defp start(body, :plain, _tag, _caller_ref, _deadline), do: {:ok, spawn_link(body), :plain}
 
-  defp start(body, {:supervised, sup}) do
+  # The lookup and the start call can block (a {:via, _, _} module, a busy or
+  # silent supervisor), so a helper linked to the guard makes them, and the
+  # guard stays free to see the caller's :DOWN and its own deadline.
+  defp start(body, {:supervised, sup}, tag, caller_ref, deadline) do
+    guard = self()
+    helper = spawn_link(fn -> send(guard, {tag, :start, resolve_and_start(sup, body)}) end)
+
+    receive do
+      {^tag, :start, answer} ->
+        # The helper ends right after its answer; afterwards the guard's only
+        # links are work processes (end_uncommitted/1 relies on it).
+        receive do: ({:EXIT, ^helper, _} -> :ok)
+        answer
+
+      {:EXIT, ^helper, _} ->
+        # The helper died without an answer: the start did not commit. A
+        # child it may have started is found through its link to the guard.
+        {:not_started, :plain}
+
+      {:DOWN, ^caller_ref, :process, _, _} ->
+        {:ended, nil}
+    after
+      remaining(deadline) -> {:ended, {:error, :timeout}}
+    end
+  end
+
+  defp resolve_and_start(sup, body) do
     case resolve(sup) do
       {:ok, target} ->
         owner = {:supervised, target}

@@ -76,9 +76,13 @@ both variants from a caller that traps exits.
    its process, is `{:error, :crashed}`, and the caller survives it.
 4. **P4 Bound.** `fun` is stopped when `timeout_ms` passes. A result, or a
    crash, that the guard received before it read the stop is returned as
-   `{:ok, value}` or `{:error, :crashed}`, not `{:error, :timeout}`.
+   `{:ok, value}` or `{:error, :crashed}`, not `{:error, :timeout}`, and so is
+   a report the guard sent before the caller's kill at the bound. The guard
+   holds the deadline too: no go is sent after it, and a start still pending
+   at it ends as `{:error, :timeout}`.
 5. **P5 The caller's death stops the work.** When the caller goes down, the
-   work's process is killed.
+   work's process is killed; a guard whose start is still pending ends at
+   once, and a start the supervisor performs later runs nothing.
 6. **P6 Down before return.** `run` returns only after the work's process has
    ended. After `run` returns, `fun` never starts later.
    - **P6a Return time.** `run` returns within `timeout_ms` plus the time to
@@ -87,8 +91,11 @@ both variants from a caller that traps exits.
      `sup` at the bound is not waited for: the caller stops the guard without
      waiting for the start, and the late start runs nothing.
    - **P6b Guard death.** If the guard ends without reporting (a kill from
-     outside included), `run` returns `{:error, :crashed}` at once; the work
-     ends through its link to the guard. A `sup` that has died before
+     outside included), `run` returns `{:error, :crashed}` after it has
+     ended the work the guard reported (kill, its `:DOWN`, and under `sup`
+     `terminate_child/2`), so a `fun` that traps exits ends too. A work that
+     was never reported never had its go and ends through its link to, or
+     monitor of, the guard. A `sup` that has died before
      `terminate_child/2` counts as having removed the child.
 7. **P7 `$callers`.** The work's process has the caller at the head of
    `$callers`, as a `Task` would, so ownership-based test doubles work.
@@ -130,11 +137,17 @@ both variants from a caller that traps exits.
   interface). It is public only so that a test can call it from a process
   whose mailbox it has loaded with a report, because no outside test can force
   a report into the window between the bound and the kill.
-- The guard traps exits, monitors the caller, resolves and checks `sup`, and
-  starts the work process linked to itself (with `spawn_link/1`, or under
-  `sup` with `Task.Supervisor.start_child/2`, which spawns the child inside
-  `sup`'s start call, before the reply). Only `{:ok, pid}` with a pid commits
-  the start. The guard then monitors the work before anything else, so it
+- The guard traps exits, monitors the caller, holds the deadline, and starts
+  the work process linked to itself (with `spawn_link/1`, or under `sup`
+  with `Task.Supervisor.start_child/2`, which spawns the child inside `sup`'s
+  start call, before the reply). Under `sup` a helper linked to the guard
+  resolves and checks `sup` and makes the start call, because a lookup or a
+  silent supervisor can block; the guard waits for the helper's answer, the
+  helper's death (`:not_started`), the caller's `:DOWN` or the deadline
+  (`{:error, :timeout}`), and on either of the last two it ends at once:
+  its exit ends the helper, and a start that `sup` performs later finds the
+  guard gone. Only `{:ok, pid}` with a pid commits the start, and no go is
+  sent once the deadline has passed. The guard then monitors the work before anything else, so it
   sees the work end even when the work ends before its own first act (a
   `:DOWN` with `:noproc`), reports the start to the caller and only then
   sends the work its go. The guard waits only on that monitor's `:DOWN`, a
@@ -181,6 +194,19 @@ both variants from a caller that traps exits.
   after the return, through the work's monitor of the guard.
 - A remote pid or `{name, node}` for another node is not checked; the work
   runs on that node.
+- A remote supervisor across a network partition: the guard sees the link
+  or monitor report `:noconnection` and the result is `{:error, :crashed}`,
+  but a remote work whose `fun` traps exits can keep running there, and its
+  slot release is not confirmed (`terminate_child/2` cannot reach the
+  node). A caller should treat that slot as possibly held until the node is
+  reachable again and the supervisor has removed the child.
+- A remote `{name, node}` is used as given for the release too, so a name
+  rebound on that node between the start and the release can make
+  `terminate_child/2` reach another supervisor, which answers
+  `{:error, :not_found}` while the first still holds the slot. For a remote
+  supervisor whose name can be rebound, pass its pid, not its name.
+- These two remote cases are not covered by a test: they need a second
+  node, and the tests run on one.
 - A direct kill of `sup` does not wait for the work, and `:owner` that falls
   back to the plain variant gives no P9.
 
