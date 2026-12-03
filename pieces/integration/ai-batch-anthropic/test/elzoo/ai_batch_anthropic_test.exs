@@ -740,12 +740,16 @@ defmodule Elzoo.AiBatch.AnthropicTest do
   defp stall_run(:results_stall, c, _ctx),
     do: timed(fn -> AiBatch.results(c, @job, 0, join(c)) end)
 
-  test "B15 the kit's deadline scenarios: each stalled call ends at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-480)",
-       ctx do
+  test "B15 the kit's deadline scenarios are the four this file runs" do
     assert Conformance.deadline_scenarios() ==
              [:submit_stall, :cancel_stall, :status_stall, :results_stall]
+  end
 
-    for id <- Conformance.deadline_scenarios() do
+  # One test per deadline scenario, so each fails by name.
+  for id <- [:submit_stall, :cancel_stall, :status_stall, :results_stall] do
+    test "B15 #{id}: the stalled call ends at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-480)",
+         ctx do
+      id = unquote(id)
       {agent, plug} = AnthropicStub.start(stall(self()))
       c = deadline_config(ctx, plug)
       {observed, elapsed} = stall_run(id, c, ctx)
