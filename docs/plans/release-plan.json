@@ -16406,6 +16406,27 @@
       "issue": 1366,
       "url": "https://github.com/balungpisah/elzoo/issues/1366",
       "issue_body_sha256": "c7eb2f18aa6a98b5dd2ca630d16faf5ca2068a89fba788da1a7ae1592efe7c5a"
+    },
+    {
+      "id": "ELZ-557",
+      "title": "ELZ-557 \u2014 harness: the per-ID consumer of `integration/ai-text` gets its own 300 s limit, sized from hosted runs",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-557-ai-text-consumer-limit.md"
+      ],
+      "outputs": [],
+      "acceptance": "The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1383,
+      "url": "https://github.com/balungpisah/elzoo/issues/1383",
+      "issue_body_sha256": "5067bb12aa45f77ab5570dcbe689a6ac7c0699edbeacfbe31d91b043aa80582f"
     }
   ],
   "entries": [

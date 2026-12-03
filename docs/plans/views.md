@@ -605,6 +605,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | withdrawn 2026-12-03: superseded for integration/ai-batch by published ELZ-513 (owner decision: #1340 is fixed through runtime/bounded-call, ELZ-507); issue #1348 closed as not planned; pull request #1357 closed unmerged, branch kept; no remaining output; not to be claimed | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-555](https://github.com/balungpisah/elzoo/issues/1363) | V2 / later | none | published 2026-12-03 | repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge |
+| [ELZ-557](https://github.com/balungpisah/elzoo/issues/1383) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7382,3 +7383,13 @@ Publication copy: [tasks/ELZ-556-ci-aggregate-shard5-constant.md](../../tasks/EL
 **Product aims:** P09.
 
 **Acceptance:** assembly/run-engine gets an aggregate shard of its own and shard_size goes to 35, so no shard prints the budget warning on a slow runner; partition and guard tests; full hosted check; independent review (closes #1358).
+
+### ELZ-557
+
+ELZ-557 — harness: the per-ID consumer of `integration/ai-text` gets its own 300 s limit, sized from hosted runs
+
+Publication copy: [tasks/ELZ-557-ai-text-consumer-limit.md](../../tasks/ELZ-557-ai-text-consumer-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).
