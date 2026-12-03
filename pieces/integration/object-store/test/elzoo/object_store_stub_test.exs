@@ -530,6 +530,17 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
       assert %{status: :refused, reason: :invalid_request, origin: :local} = checked(r)
     end
 
+    # Every existing local check of put/4 comes first: its own reason wins over the :gcs refusal.
+    stream = {:stream, ["ab", "c"], 3}
+    assert %{reason: :invalid_key} = OS.put(c, "a//b", stream, content_sha256: H.sha("abc"))
+    assert %{reason: :invalid_key} = OS.put(c, "a//b", "v", if_absent: true)
+
+    assert %{reason: :too_large} =
+             OS.put(c, "k", {:stream, ["x"], 17}, content_sha256: H.sha("x"))
+
+    assert %{reason: :checksum_mismatch} =
+             OS.put(c, "k", "v", content_sha256: H.sha("w"), if_absent: true)
+
     refute_received :need_resolved
     refute_received {:stub_connection, ^ref}
 
@@ -760,6 +771,34 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
     {{:ok, pre}, log2} = with_log([level: :debug], fn -> OS.presign(c, "k") end)
     assert H.free_of?(inspect(pre), [@sk, @ak, pre.url])
     refute String.contains?(log2, pre.url)
+  end
+
+  test "G16 a :gcs Binding put whose body function returns a stream is a no-send invalid_request" do
+    alias Elzoo.ObjectStore.Binding
+
+    data = "streamed"
+
+    req = %{
+      arguments: Binding.arguments(:put, key: "k", sha256: H.sha(data), bytes: byte_size(data)),
+      key: "m",
+      attempt_id: "a",
+      context: nil
+    }
+
+    body = fn _ -> {:stream, [data], byte_size(data)} end
+
+    {c, ref} = gcs(:silent)
+    req = %{req | context: Binding.context(c, body: body)}
+    assert {:error, :invalid_request, :local} = Binding.Put.send_effect(req)
+    assert :invalid_request in Binding.no_send_attestations()
+    refute_received {:stub_connection, ^ref}
+
+    # The same body function is sent under :s3.
+    {s3c, s3ref} = s3(reply(200, [{"x-amz-checksum-sha256", Base.encode64(H.sha(data))}]))
+    req = %{req | context: Binding.context(s3c, body: body)}
+    assert %{"outcome" => "completed"} = Binding.Put.send_effect(req)
+    {line, _} = request!(s3ref)
+    assert line == "PUT /stub-bucket/k HTTP/1.1"
   end
 
   test "G15 stub harness: :silent reports the request head; a sequence repeats its last reply" do

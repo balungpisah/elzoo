@@ -41,7 +41,7 @@ operations or `prefix` for `list`.
 
 | Result | Meaning |
 | --- | --- |
-| `committed{etag, bytes, sha256}` | put: HTTP 200 **and** the provider echoed the SHA-256 checksum that was sent (under `:gcs`: `x-goog-hash` carries the MD5 that was sent, and `sha256` is the SHA-256 sent as metadata, see [GCS dialect](#gcs-dialect)); delete: 204 (`:gcs` also 404 `NoSuchKey`), which acknowledges the request, not that an object existed or that absence persists |
+| `committed{etag, bytes, sha256}` | put: HTTP 200 **and**, under `:s3`, the provider echoed the SHA-256 checksum that was sent (under `:gcs`: `x-goog-hash` carries the MD5 that was sent, and `sha256` is the SHA-256 sent as metadata, see [GCS dialect](#gcs-dialect)); delete: 204 (`:gcs` also 404 `NoSuchKey`), which acknowledges the request, not that an object existed or that absence persists |
 | `found{metadata, body}` / `found{metadata}` | get (body ≤ `max_object_bytes`, SHA-256 compared when stored) / head |
 | `absent` | get/head: `NoSuchKey` only |
 | `listed{keys, truncated, continuation}` | one bounded page; `continuation` is the next token when `truncated` |
@@ -175,10 +175,17 @@ The `:gcs` dialect:
   to the object can store metadata that does not match its bytes.
 - MD5 detects corruption in transfer, not a deliberate substitution.
 - The provider's answer to the `:gcs` put request (a correct `Content-MD5` and the metadata header:
-  200 with the sent MD5 in the `md5=` item of `x-goog-hash`) was observed with raw requests
-  (observation 7 of ELZ-497), not through the Piece; the Piece's own `:gcs` requests against a real
-  bucket rest on that observation and the stub rows until a run of `examples/gcs_monitor.exs` is
-  recorded.
+  200 with the sent MD5 in the `md5=` item of `x-goog-hash`) was first observed with raw requests
+  (observation 7 of ELZ-497). On 2026-12-03 one run of `examples/gcs_monitor.exs` sent the Piece's
+  own `:gcs` requests to one GCS bucket in one region with an HMAC key: the put was `committed`,
+  head and get were `found` with the put's SHA-256, list held the key, a presigned GET answered 200
+  with the body, `reconcile_put/4` answered `:match`, and the delete of that key and of a missing
+  key were `committed`. That is one finite observation, not a proof. Not observed through the
+  Piece: a `BadDigest` refusal, an `unverified` 200, `refused{denied}` or `no_such_bucket`, a
+  missing-key head, an empty or a large body, other regions or buckets, and every local refusal
+  (they open no connection). The monitor prints one line per call: the operation with its
+  `status` and `reason`, for `reconcile_put/4` its `observation`, and for the presigned GET the
+  HTTP status of the fetch; never a URL, bucket, key ID or secret.
 - GCS accepted the signed `x-amz-content-sha256` on every request of observation 7; whether it
   checks that value was not observed, and no claim rests on it.
 - The bucket rule is unchanged: a GCS bucket name with `_` or over 63 bytes is

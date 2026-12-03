@@ -7,8 +7,9 @@
 #
 #     mix run pieces/integration/object-store/examples/gcs_monitor.exs
 #
-# It prints one line per call, the operation with its status and reason only (never a URL, bucket,
-# key ID or secret), and exits non-zero when a variable is missing or a call does not answer as
+# It prints one line per call: the operation with its status and reason, for reconcile_put its
+# observation, and for the presigned GET the HTTP status of the fetch (never a URL, bucket, key ID
+# or secret). It exits non-zero when a variable is missing or a call does not answer as
 # expected.
 {:ok, _} = Application.ensure_all_started(:req)
 
