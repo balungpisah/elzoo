@@ -1691,6 +1691,237 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
+  # ELZ-524: the harness names what failed; the quote_all_identifiers Need of the host's Repo.
+  @unreachable "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+
+  defp quote_repo(repo, types, value) do
+    start_supervised!(
+      {repo,
+       url: @url, pool_size: 1, types: types, parameters: [quote_all_identifiers: value], log: false}
+    )
+  end
+
+  @tag capture_log: true
+  test "harness_names_the_type_bootstrap_failure" do
+    quote_repo(Elzoo.DurableLog.QuoteOnRepo, Elzoo.DurableLog.QuoteOnTypes, "on")
+
+    error =
+      assert_raise RuntimeError, fn ->
+        PostgresHarness.reachable!(Elzoo.DurableLog.QuoteOnRepo)
+      end
+
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "can not be handled"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+  end
+
+  @tag capture_log: true
+  test "harness_keeps_unreachable_for_connection_errors" do
+    password = "pw-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
+    url =
+      @url
+      |> URI.parse()
+      |> Map.merge(%{port: 1, userinfo: "elzoo_test:" <> password})
+      |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> PostgresHarness.reachable!(UnreachableRepo) end
+    assert error.message == @unreachable
+    refute error.message =~ password
+  end
+
+  test "need_option_works" do
+    quote_repo(Elzoo.DurableLog.QuoteOffRepo, Elzoo.DurableLog.QuoteOffTypes, "off")
+    repo = Elzoo.DurableLog.QuoteOffRepo
+    assert :ok = PostgresHarness.reachable!(repo)
+    assert %{rows: [[1]]} = SQL.query!(repo, "SELECT 1", [], log: false)
+    assert %{rows: [["off"]]} = SQL.query!(repo, "SHOW quote_all_identifiers", [], log: false)
+  end
+
+  test "failure_message_rules" do
+    connection = %DBConnection.ConnectionError{message: "tcp connect (localhost:1): refused"}
+    assert PostgresHarness.failure_message({:error, connection}) == @unreachable
+    assert PostgresHarness.failure_message(connection) == @unreachable
+
+    types = %Postgrex.QueryError{
+      message: "type int4 can not be handled by the types module Postgrex.DefaultTypes"
+    }
+
+    assert PostgresHarness.failure_message({:error, types}) ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: a type can not be handled by the types module; quote_all_identifiers may be on for this role or database; see the integration/sql README"
+
+    assert PostgresHarness.failure_message(types) ==
+             PostgresHarness.failure_message({:error, types})
+
+    assert PostgresHarness.failure_message(%Postgrex.QueryError{message: "other"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    assert PostgresHarness.failure_message(%ArgumentError{message: "bad argument"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    assert PostgresHarness.failure_message(%Postgrex.Error{postgres: %{pg_code: "nope"}}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    for {reason, kind} <- [
+          {%{a: 1}, "map"},
+          {[a: 1], "list"},
+          {{:a, 1}, "tuple"},
+          {"text", "binary"},
+          {1, "other"}
+        ] do
+      assert PostgresHarness.failure_message({:error, reason}) ==
+               "PostgreSQL test database refused the first query: a reason of kind " <> kind
+    end
+
+    server = %Postgrex.Error{postgres: %{code: :invalid_password, pg_code: "28P01"}}
+
+    assert PostgresHarness.failure_message({:error, server}) ==
+             "PostgreSQL test database refused the first query: Postgrex.Error (SQLSTATE condition invalid_password)"
+
+    assert PostgresHarness.failure_message({:error, :timeout}) ==
+             "PostgreSQL test database refused the first query: a reason of kind atom"
+  end
+
+  # Every path of failure_message/1, fed a failure that carries a synthetic database URL, user and
+  # password: none of them reaches the message.
+  test "failure_message_never_copies_a_credential" do
+    user = "u" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    password = "p" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    url = "ecto://#{user}:#{password}@db.internal:5432/app"
+    secrets = [url, user, password, "db.internal"]
+
+    cases = [
+      %RuntimeError{message: "could not start: " <> url},
+      %ArgumentError{message: "password " <> password},
+      %Postgrex.QueryError{
+        message: "type #{password} can not be handled by the types module #{user}.Types (#{url})"
+      },
+      %Postgrex.QueryError{message: "relation #{user} does not exist " <> password},
+      %Postgrex.Error{
+        message: url,
+        postgres: %{
+          code: :invalid_password,
+          pg_code: "28P01",
+          message: ~s(password authentication failed for user "#{user}"),
+          user: user
+        }
+      },
+      %Postgrex.Error{postgres: %{pg_code: password, message: password}},
+      %DBConnection.ConnectionError{message: url},
+      %{__exception__: true, __struct__: String.to_atom(password), message: url},
+      %{url: url, password: password},
+      [username: user, password: password, url: url],
+      {:bad_config, url, password},
+      url,
+      String.to_atom(password),
+      fn -> password end
+    ]
+
+    for reason <- cases, input <- [reason, {:error, reason}] do
+      message = PostgresHarness.failure_message(input)
+      assert message =~ "PostgreSQL test database" or message == @unreachable
+
+      for secret <- secrets do
+        refute message =~ secret, "#{inspect(input)} leaked a secret into #{inspect(message)}"
+      end
+    end
+  end
+
+  # No module is named or called: an exception module that is not loaded stays unloaded (its
+  # on-load code does not run), a loaded module's own __struct__/0 is not called, and a loaded
+  # module that only exports exception/1 is not named. Each is described by its kind only.
+  test "failure_message_never_names_or_calls_a_module" do
+    tag = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    dir = Path.join(System.tmp_dir!(), "elz524_" <> tag)
+    File.mkdir_p!(dir)
+    unloaded = Module.concat(Elzoo.DurableLog, "UnloadedError" <> tag)
+    plain = Module.concat(Elzoo.DurableLog, "PlainModule" <> tag)
+    callback = Module.concat(Elzoo.DurableLog, "StructCallback" <> tag)
+    loaded_key = {__MODULE__, :on_load, tag}
+    called_key = {__MODULE__, :struct_called, tag}
+
+    [{^unloaded, beam}] =
+      Code.compile_string("""
+      defmodule #{inspect(unloaded)} do
+        defexception message: "unloaded"
+        @on_load :mark
+        def mark, do: :persistent_term.put(#{inspect(loaded_key)}, true)
+      end
+      """)
+
+    File.write!(Path.join(dir, Atom.to_string(unloaded) <> ".beam"), beam)
+    :code.purge(unloaded)
+    :code.delete(unloaded)
+    :code.purge(unloaded)
+    true = :code.add_patha(String.to_charlist(dir))
+
+    on_exit(fn ->
+      :code.del_path(String.to_charlist(dir))
+      File.rm_rf!(dir)
+      :persistent_term.erase(loaded_key)
+      :persistent_term.erase(called_key)
+    end)
+
+    [{^plain, _}] =
+      Code.compile_string("""
+      defmodule #{inspect(plain)} do
+        def exception(_), do: :not_an_exception
+      end
+      """)
+
+    [{^callback, _}] =
+      Code.compile_string("""
+      defmodule #{inspect(callback)} do
+        def __struct__ do
+          :persistent_term.put(#{inspect(called_key)}, true)
+          %{__struct__: __MODULE__, __exception__: true, message: "x"}
+        end
+
+        def exception(_), do: __struct__()
+        def message(_), do: "x"
+      end
+      """)
+
+    :persistent_term.erase(loaded_key)
+    assert :code.is_loaded(unloaded) == false
+    assert {:file, _} = :code.is_loaded(plain)
+    assert {:file, _} = :code.is_loaded(callback)
+
+    for module <- [unloaded, plain, callback],
+        reason <- [
+          %{__exception__: true, __struct__: module, message: "x"},
+          {:error, %{__exception__: true, __struct__: module, message: "x"}}
+        ] do
+      message = PostgresHarness.failure_message(reason)
+
+      assert message ==
+               "PostgreSQL test database refused the first query: a reason of kind exception"
+
+      refute message =~ inspect(module)
+    end
+
+    assert :code.is_loaded(unloaded) == false
+    assert :persistent_term.get(loaded_key, false) == false
+    assert :persistent_term.get(called_key, false) == false
+
+    assert PostgresHarness.failure_message(%ArgumentError{message: "x"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
