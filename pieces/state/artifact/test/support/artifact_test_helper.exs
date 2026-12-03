@@ -219,16 +219,17 @@ defmodule Elzoo.Artifact.TestHelper do
     }
 
     c = Map.put(c, :digest, Elzoo.DurableLog.Codec.hash(Elzoo.DurableLog.Codec.checkpoint_bytes(c)))
-    {:committed, _} = Elzoo.DurableLog.Memory.put_checkpoint(store, c)
+    # The Store's own module (Memory or PostgreSQL): both take the store and the checkpoint.
+    {:committed, _} = elem(store, 0).put_checkpoint(store, c)
     {c, replay}
   end
 
-  @doc "Retain the stream's prefix through `through` (checkpoint anchor required)."
+  @doc "Retain the stream's prefix through `through` (checkpoint anchor required; Memory or PostgreSQL)."
   def retain!(store, stream, through) do
     {:ok, head} = Elzoo.DurableLog.Store.read(store, :head, [stream])
 
     {:committed, ^through} =
-      Elzoo.DurableLog.Memory.retain(
+      elem(store, 0).retain(
         store,
         stream,
         head.low_water,
@@ -1890,7 +1891,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
   end
 
   @doc """
-  sweep_unrecorded/4 fails closed before it deletes anything (Memory Store): a retained or
+  sweep_unrecorded/4 fails closed before it deletes anything (Memory and PostgreSQL Store): a retained or
   unavailable stream fails before the list, a load that fails after the list deletes nothing,
   a list answered unknown is the unknown error, and a page holding a key outside the caller's
   own prefix (a store or proxy that ignored the prefix) deletes nothing.
@@ -1940,7 +1941,9 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     for foreign <- [
           "artifacts/victim/secret/v1/deadbeef",
           "artifacts/#{c.tenant}/#{aid}b/v1/k",
-          prefix
+          prefix,
+          prefix <> "v1/../../other/v1/k",
+          prefix <> "v1//k"
         ] do
       body =
         ~s(<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">) <>

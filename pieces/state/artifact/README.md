@@ -405,7 +405,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   PostgreSQL append between load and commit, ordinary Store rows and
   caller-transaction refusal. The pre-load foreign-row success case is
   retained as a separate positive control within P2. PE1–PE9 run the
-  ELZ-487 scenarios on this Store; PR1–PR8 the ELZ-491 ones; P4 also shows
+  ELZ-487 scenarios on this Store; PR1–PR9 the ELZ-491 ones; P4 also shows
   `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
   object-store request.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;

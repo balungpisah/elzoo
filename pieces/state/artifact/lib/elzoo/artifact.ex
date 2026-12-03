@@ -1061,10 +1061,9 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  # key?/1 refuses an empty segment, so the bare prefix (it ends in a slash) is refused too.
   defp under?(key, prefix),
-    do:
-      String.starts_with?(key, prefix) and byte_size(key) > byte_size(prefix) and
-        Elzoo.ObjectStore.key?(key)
+    do: String.starts_with?(key, prefix) and Elzoo.ObjectStore.key?(key)
 
   defp cause(:EvAbort), do: :abort
   defp cause(:EvReap), do: :reap
