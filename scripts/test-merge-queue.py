@@ -3010,9 +3010,9 @@ class TaskAmendment(unittest.TestCase):
         self.fake.sha_map = {M: self.base, A: head, B: head, HEAD_MERGE: head}
         return head
 
-    def review(self, sha=A, suffix=" (code and amended task text)"):
-        self.fake.pr_comments.append({"user": {"login": "reviewer"},
-                                      "body": f"Reviewer: role; model\nReviewed: {sha}{suffix}\nVerdict: none\n"})
+    def review(self, sha=A, suffix=" (code and amended task text)", association="MEMBER", newline="\n"):
+        body = f"Reviewer: role; model{newline}Reviewed: {sha}{suffix}{newline}Verdict: none{newline}"
+        self.fake.pr_comments.append({"user": {"login": "reviewer"}, "author_association": association, "body": body})
 
     def refuses(self, pattern):
         with self.assertRaisesRegex(queue.QueueError, pattern):
@@ -3131,7 +3131,8 @@ class TaskAmendment(unittest.TestCase):
 
     def test_a_second_pass_range_that_ends_at_the_head_is_a_review(self):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
-        self.fake.pr_comments.append({"body": f"Reviewed: second pass 1234567..{A}\nVerdict: no blocker open\n"})
+        self.fake.pr_comments.append({"author_association": "COLLABORATOR",
+                                      "body": f"Reviewed: second pass 1234567..{A}\nVerdict: no blocker open\n"})
         self.q.process(79)
         self.assertTrue(self.fake.merged)
 
@@ -3234,6 +3235,182 @@ class TaskAmendment(unittest.TestCase):
             self.refuses("check-task-amendment.py is missing or broken")
         finally:
             queue.AMENDMENT = saved
+
+    # ELZ-544 pre-review, blocker 3: the pull request body and the comments are read at one boundary: every line
+    # terminator that Python's splitlines knows, Unicode compatibility forms, format characters and case.
+
+    TERMINATORS = ("\r\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+    def test_an_empty_or_none_amended_line_is_refused_with_every_line_terminator(self):
+        for newline in self.TERMINATORS:
+            for value in ("", " ", "none", "None", " NONE ", "\u200bnone", "\uff4e\uff4f\uff4e\uff45", "none."):
+                with self.subTest(newline=repr(newline), value=value):
+                    self.setUp()
+                    self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                    self.review()
+                    self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended:" + value, "Local gate: none", ""])
+                    self.refuses("amended task text without an Amended: line")
+
+    def test_an_amended_line_with_an_item_counts_with_every_line_terminator(self):
+        for newline in self.TERMINATORS:
+            with self.subTest(newline=repr(newline)):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review(newline=newline)
+                self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended: The change, a finding", "Test: y"])
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+
+    # Blocker 4: once the merge call of an amending pull request was issued, every failure stops the run.
+
+    def test_a_merge_that_is_not_confirmed_stops_the_run_with_the_repair(self):
+        for failure in ("unconfirmed", "merge call", "view call"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review()
+                original = self.fake.execute
+
+                def execute(argv, allowed=(0,), failure=failure, original=original):
+                    if failure == "merge call" and argv[:3] == ["gh", "pr", "merge"]:
+                        original(argv, allowed)
+                        raise queue.QueueError("gh pr merge exited 1: timed out after the server merged")
+                    if failure == "view call" and argv[:3] == ["gh", "pr", "view"] and self.fake.merged:
+                        raise queue.QueueError("gh pr view exited 1: HTTP 401")
+                    return original(argv, allowed)
+
+                self.fake.unconfirmed_merge = failure == "unconfirmed"
+                self.q = queue.Queue(run=execute, sleep=self.fake.sleep, clock=lambda: self.fake.now, timeout=30,
+                                     poll=15, emit=lambda text, **_: self.fake.messages.append(text), pr_run_wait=0,
+                                     git=self.fake.git)
+                with self.assertRaises(queue.StopRun):
+                    self.q.process(79)
+                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "repair:" in m
+                                    for m in self.fake.messages), self.fake.messages)
+
+    def test_an_unconfirmed_merge_stops_the_cli_also_with_continue_on_failure(self):
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        self.fake.unconfirmed_merge = True
+        processed = []
+        real = self.q
+
+        class Two:
+            def process(inner, number):
+                processed.append(number)
+                return real.process(79)
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(1, queue.main(["79", "80", "--continue-on-failure"], queue=Two()))
+        self.assertEqual([79], processed)
+
+    def test_an_unconfirmed_merge_without_an_amendment_stays_an_ordinary_refusal(self):
+        self.head()
+        self.fake.unconfirmed_merge = True
+        with self.assertRaisesRegex(queue.QueueError, "Merge not confirmed") as caught:
+            self.q.process(79)
+        self.assertNotIsInstance(caught.exception, queue.StopRun)
+
+    # Blocker 1, in the queue: the expected hash is the merged row of the task's own ID.
+
+    def test_the_expected_hash_is_read_from_the_own_rows_id(self):
+        text = OWN_TEXT.replace("Close the gap.", "Close it.")
+        self.head(text)
+        self.review()
+        self.q.process(79)
+        self.assertIn(f"ELZOO ISSUE BODY UPDATED #900 sha256={digest(text)}", self.fake.messages)
+        self.assertEqual("ELZ-100", self.fake.last_amendment_job)
+
+    # Note 1: a review record counts only from an owner, member or collaborator of the repository.
+
+    def test_a_review_record_from_an_outside_author_is_refused(self):
+        for association in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None):
+            with self.subTest(association=association):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review(association=association)
+                self.refuses("amended task text without a review of it")
+
+    # Note 4: the start-up check runs on a clean checkout of the current main.
+
+    def test_the_queue_refuses_to_start_from_a_checkout_that_is_not_the_current_main(self):
+        self.head()
+        self.fake.checkout_head = "d" * 40
+        self.refuses("Queue not started: this checkout is at d{7}, not the current main")
+        self.setUp()
+        self.head()
+        self.fake.checkout_dirty = " M scripts/check-roadmap.py\n"
+        self.refuses("Queue not started: this checkout has local changes")
+
+    # Note 5: the body goes to the API as a JSON file, not as an argument.
+
+    def test_the_body_is_sent_as_a_json_input_file(self):
+        text = OWN_TEXT.replace("Close the gap.", "Close it. " + "\u00e9" * 50000)
+        self.head(text)
+        self.review()
+        self.q.process(79)
+        patch = self.patch_calls()[0]
+        self.assertEqual(["gh", "api", "-X", "PATCH", f"repos/{queue.REPO}/issues/900", "--input"], patch[:6])
+        self.assertTrue(all(len(arg) < 1000 for arg in patch))
+        self.assertEqual([(900, text)], self.fake.patches)
+
+    # Note 6: the cited comment must be on the task's issue, and the second check reads the fresh body.
+
+    def test_a_cited_comment_whose_issue_url_is_another_issue_is_refused(self):
+        self.head(OWN_TEXT.replace("1. The first acceptance line.\n", ""))
+        self.review()
+        self.coordinator_comment()
+        self.fake.issue_comments[4242]["issue_url"] = f"https://api.github.com/repos/{queue.REPO}/issues/901"
+        self.refuses("acceptance changed without the coordinator's comment")
+
+    def test_the_check_right_before_the_merge_reads_the_fresh_body(self):
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        original = self.fake.execute
+        views = []
+
+        def execute(argv, allowed=(0,)):
+            if argv[:3] == ["gh", "pr", "view"] and not self.fake.merged:
+                views.append(argv)
+                if len(views) >= 3:      # the reads after the evidence: the Amended: line was removed meanwhile
+                    self.fake.pr["body"] = "ELZ-100: x\nTest: y\n"
+            return original(argv, allowed)
+
+        self.q = queue.Queue(run=execute, sleep=self.fake.sleep, clock=lambda: self.fake.now, timeout=30, poll=15,
+                             emit=lambda text, **_: self.fake.messages.append(text), pr_run_wait=0, git=self.fake.git)
+        self.refuses("amended task text without an Amended: line")
+
+    # Note 13: one queue run at a time on one checkout.
+
+    def test_a_second_queue_run_on_the_same_checkout_refuses_to_start(self):
+        lock = self.root / "queue.lock"
+        holder = open(lock, "a")
+        __import__("fcntl").flock(holder, __import__("fcntl").LOCK_EX | __import__("fcntl").LOCK_NB)
+        processed = []
+
+        class Recorder:
+            def process(inner, number):
+                processed.append(number)
+
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(1, queue.main(["79"], queue=Recorder(), lock_path=lock))
+            self.assertIn("another queue run holds", err.getvalue())
+            self.assertEqual([], processed)
+        finally:
+            holder.close()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(0, queue.main(["79"], queue=Recorder(), lock_path=lock))
+        self.assertEqual([79], processed)
+
+    # Note 14: the queue takes the same branch names as the check.
+
+    def test_the_queue_takes_task_branches_of_three_or_more_digits(self):
+        self.head()
+        self.fake.pr["headRefName"] = "task/ELZ-1000"
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
 
     def test_the_queue_loads_the_amendment_check_next_to_itself(self):
         self.assertEqual(Path(queue.__file__).resolve().with_name("check-task-amendment.py"),

@@ -334,6 +334,154 @@ class AmendmentCheck(unittest.TestCase):
                 self.assertEqual(code, result.returncode, result.stdout + result.stderr)
                 self.assertIn(text, result.stdout)
 
+    # ELZ-544 pre-review, blocker 1: the one-PR path adds only its own new file, under its own ID.
+
+    def one_pr_row(self, path, text, issue=902):
+        return self.rows + [row("ELZ-102", path, text, issue)]
+
+    def test_the_one_pr_path_cannot_name_another_tasks_file(self):
+        text = OTHER_TEXT.replace("Its acceptance line.", "Nothing is required.")
+        self.repo.write(OTHER, text)
+        self.repo.write_plan(self.one_pr_row(OTHER, text, issue=903))
+        self.repo.write("lib/code.ex", "new\n")
+        out = self.assertRefused(f"the one-PR path may only add tasks/ELZ-102-<slug>.md, not {OTHER}", branch="task/ELZ-102")
+        self.assertIn("another task's file modified: " + OTHER, out)
+
+    def test_the_one_pr_path_cannot_name_a_file_outside_tasks(self):
+        self.repo.write("docs/plans/evil.md", "# ELZ-102 — x\n\n- Dependencies: none\n")
+        self.repo.write_plan(self.one_pr_row("docs/plans/evil.md", "# ELZ-102 — x\n\n- Dependencies: none\n"))
+        self.repo.write("lib/code.ex", "new\n")
+        self.assertRefused("the one-PR path may only add tasks/ELZ-102-<slug>.md, not docs/plans/evil.md",
+                           branch="task/ELZ-102")
+
+    def test_the_one_pr_path_cannot_take_another_rows_issue(self):
+        text = "# ELZ-102 — family/new: a new task\n\n- Dependencies: none\n"
+        self.repo.write("tasks/ELZ-102-new.md", text)
+        self.repo.write_plan(self.one_pr_row("tasks/ELZ-102-new.md", text, issue=901))
+        self.repo.write("lib/code.ex", "new\n")
+        self.assertRefused("ELZ-102: the new row's issue #901 is the issue of ELZ-101", branch="task/ELZ-102")
+
+    def test_the_one_pr_path_cannot_modify_a_file_that_exists_at_the_base(self):
+        text = "# ELZ-102 — family/new: a new task\n\n- Dependencies: none\n"
+        self.repo.write("tasks/ELZ-102-new.md", "an old file\n")
+        self.base = self.repo.commit("a stray file without a row")
+        self.repo.write("tasks/ELZ-102-new.md", text)
+        self.repo.write_plan(self.one_pr_row("tasks/ELZ-102-new.md", text))
+        self.repo.write("lib/code.ex", "new\n")
+        self.assertRefused("the one-PR path may only add a new file: tasks/ELZ-102-new.md exists at the base",
+                           branch="task/ELZ-102")
+
+    # ELZ-544 pre-review, blocker 2 and note 3: one boundary for the task file's text.
+
+    TERMINATORS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+    def test_every_line_terminator_other_than_newline_is_refused(self):
+        self.assertEqual(set("a" + t + "b" for t in self.TERMINATORS),
+                         {line for line in ("a" + t + "b" for t in self.TERMINATORS) if len(line.splitlines()) == 2})
+        for terminator in self.TERMINATORS + ("\r\n",):
+            with self.subTest(terminator=repr(terminator)):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Closes #900.", "Closes #900." + terminator + "- Dependencies: ELZ-999"))
+                out = self.assertRefused(f"{OWN} line 5: character U+{ord(terminator[0]):04X} is not allowed")
+                self.assertIn("must have exactly one - Dependencies: line", out)
+
+    def test_control_characters_are_refused(self):
+        for char in ("\x00", "\x07", "\x1b", "\x7f", "\x9b"):
+            with self.subTest(char=repr(char)):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Change the code.", "Change" + char + " the code."))
+                self.assertRefused(f"{OWN} line 7: character U+{ord(char):04X} is not allowed")
+
+    def test_look_alike_dependencies_lines_are_counted(self):
+        for line in ("* Dependencies: ELZ-999", "+ Dependencies: ELZ-999", "-\u00a0Dependencies: ELZ-999",
+                     "- Dep\u0435ndencies: ELZ-999", "- **Dependencies:** ELZ-999", "1. Dependencies: ELZ-999",
+                     "\uff0d Dependencies: ELZ-999", "- De\u200bpendencies: ELZ-999", "\u2022 DEPENDENCIES: ELZ-999"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("Closes #900.", "Closes #900.\n" + line))
+                self.assertRefused(f"{OWN} must have exactly one - Dependencies: line, has 2")
+
+    def test_prose_that_names_the_dependencies_line_is_not_one(self):
+        self.amend(OWN_TEXT.replace("Change the code.", "Change the code; the\n`- Dependencies:` line stays, and its\ndependencies: none."))
+        self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+
+    def test_every_published_task_file_has_exactly_one_dependencies_line_under_the_rule(self):
+        check = __import__("importlib.util").util
+        spec = check.spec_from_file_location("check_task_amendment", SCRIPT)
+        module = check.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        files = sorted((ROOT / "tasks").glob("*.md"))
+        self.assertGreater(len(files), 500)
+        for path in files:
+            data = path.read_bytes()
+            self.assertEqual(1, len(module.dependency_lines(data.decode("utf-8"))), path.name)
+            self.assertEqual([], module.text_faults(path.name, data.decode("utf-8")), path.name)
+
+    # Note 2: hidden acceptance text is an acceptance change.
+
+    def test_an_added_html_comment_or_details_block_in_acceptance_is_printed(self):
+        for opening, closing in (("<!--", "-->"), ("<details>", "</details>")):
+            with self.subTest(opening=opening):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("2. The second", opening + "\n2. The second")
+                           .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
+                out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+                self.assertIn("CHANGES ACCEPTANCE: " + opening, out)
+                self.assertIn("CHANGES ACCEPTANCE: " + closing, out)
+
+    # Note 6: rules that had no test.
+
+    def test_its_own_file_added_although_the_base_has_its_row(self):
+        self.repo.remove(OWN)
+        self.base = self.repo.commit("the file is gone, the row stays")
+        self.amend(OWN_TEXT)
+        self.assertRefused("its own task file added although the base has its row: " + OWN)
+
+    def test_its_own_row_moved(self):
+        text = OWN_TEXT.replace("Change the code.", "Change it.")
+        rows = self.own_row(issue_body_sha256=sha(text))
+        self.amend(text, rows=[rows[1], rows[0], rows[2]])
+        self.assertRefused("its own job row moved: ELZ-100")
+
+    def test_its_own_task_file_as_a_symlink_is_refused(self):
+        (self.repo.root / OWN).unlink()
+        os.symlink("ELZ-101-other-task.md", self.repo.root / OWN)
+        self.repo.write_plan(self.own_row(issue_body_sha256=sha(OTHER_TEXT)))
+        self.repo.write("lib/code.ex", "new\n")
+        out = self.assertRefused("")
+        self.assertTrue("is not a regular file" in out, out)
+
+    # Note 12: rows compare as canonical JSON.
+
+    def test_a_number_that_parses_equal_but_is_another_value_is_a_change(self):
+        for value in (901.0, True):
+            with self.subTest(value=value):
+                self.setUp()
+                rows = [dict(r) for r in self.rows]
+                rows[2]["issue"] = value if value is not True else True
+                if value is True:
+                    rows[2]["kind"] = "published"
+                    rows[2]["issue"] = 901
+                    rows[2]["flag"] = True
+                    base_rows = [dict(r) for r in self.rows]
+                    base_rows[2]["flag"] = 1
+                    self.repo.write_plan(base_rows)
+                    self.base = self.repo.commit("a flag of 1")
+                self.repo.write_plan(rows)
+                self.repo.write("lib/code.ex", "new\n")
+                self.assertRefused("another task's job row changed: ELZ-101")
+
+    # Note 14: the branch pattern is the queue's.
+
+    def test_the_branch_pattern_is_the_queues(self):
+        self.repo.write(OTHER, OTHER_TEXT + "\nMore.\n")
+        self.repo.write("lib/code.ex", "new\n")
+        for branch, verdict in (("task/ELZ-1000", "REFUSED"), ("task/ELZ-10", "not a task branch"),
+                                ("task/ELZ-100x", "not a task branch")):
+            with self.subTest(branch=branch):
+                code, out = self.run_check(branch)
+                self.assertIn(verdict, out)
+
     # The github command.
 
     def test_github_passes_on_other_events_and_reads_the_merge_parents(self):
