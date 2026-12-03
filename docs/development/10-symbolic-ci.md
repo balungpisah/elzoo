@@ -37,10 +37,12 @@ names. No file-path argument narrows loading. The existing partition test parses
 every loaded test identity belongs to exactly one part, preserves the consumer-module and PostgreSQL inventory checks,
 and keeps the aggregate and per-ID timeouts. Unsplit full, affected and Piece selection semantics are unchanged.
 
-The workflow guard pins all nine jobs and their own steps. Full execution requires all five work jobs successful and
-Piece and spike skipped. Piece execution requires all five and spike skipped and Piece successful. Spike execution
-requires all five and Piece skipped and spike successful. Docs-only or a qualified push skip requires
-all five, Piece and spike skipped. Only `check-hosted` emits the full marker, after checking every required result.
+The workflow guard pins the nine job definitions (`check-aggregate` is one definition, a matrix) and their own steps.
+Full execution requires every work job successful (`check-root`, `check-root-b`, each shard job, `check-consumers-db`,
+`check-consumers`) and Piece and spike skipped. Piece execution requires the work jobs and spike skipped and Piece
+successful. Spike execution requires the work jobs and Piece skipped and spike successful. Docs-only or a qualified
+push skip requires the work jobs, Piece and spike skipped; in each skipped shape GitHub lists the aggregate matrix as
+its one unexpanded job. Only `check-hosted` emits the full marker, after checking every required result.
 
 Since ELZ-542 the queue and the push-skip validator accept two shapes, each complete, with matching per-shape steps and
 markers: the legacy six-job unit (one `check-root`, no `check-root-b`, no aggregate job), only for a head without
@@ -222,7 +224,7 @@ in the other direction: the pull request run is the exact-head run (see "Coordin
 
 **Push run skip.** The `check-plan` job on a push to `main` runs
 `scripts/ci-skip-decision.py` after the guard tests (since ELZ-073 the plan job turns the answer into `run=true` or
-`run=false` for the three work jobs: see "Parallel jobs (ELZ-073)"). It prints `skip=true` only when all of these hold:
+`run=false` for the work jobs: see "Parallel jobs (ELZ-073)"). It prints `skip=true` only when all of these hold:
 the event is a push to `refs/heads/main`; the pushed commit is a two-parent merge commit; its tree equals
 the tree of its second parent (the pull request head that the queue merged with `--match-head-commit`);
 the latest run of `symbolic-check.yml` on that second parent (any branch, including non-task plan-only and publication branches, found by `head_sha`; since ELZ-059 the
@@ -236,16 +238,17 @@ with a higher ID than its evidence run exists. A newer `workflow_dispatch` run i
 and this script accepts it only as a completed success with the full marker, else the full check runs. Only a
 `pull_request` run that is created after that listing, and that is green before the decision step of the push job
 (about 20 minutes of check time), could still decide)
-is a completed success whose exact attempt has exactly the five jobs of the evidence unit (ELZ-073) and the skipped
-`check-piece` job of the small gate, each once:
+is a completed success whose exact attempt has exactly the jobs of the evidence unit, each once (the five jobs of
+ELZ-073 and the skipped `check-piece` job of the small gate when this was written; since ELZ-542 the shapes of
+"Current five-part full check" and "Aggregate shards" above):
 every executed job is successful on the exact head and run, on a GitHub-hosted runner (group `GitHub Actions`, label
 `ubuntu-24.04`, runner name `GitHub Actions <number>`), has a successful runner identity step and started in this attempt;
-the plan job printed `ELZOO PLAN: run=true`; each of the three work jobs has a successful `Run mix check` step and its
+the plan job printed `ELZOO PLAN: run=true`; each work job has a successful `Run mix check` step and its
 part marker; the aggregating job `check-hosted` printed the full `ELZOO CHECK PASSED` log line; and no job log holds an
 `ELZOO AFFECTED CHECK PASSED` marker (or, for a documentation-only merge, the short check of ELZ-071: see
 "Documentation-only pull requests (ELZ-071)");
 and that run is unchanged when read again. The same evidence rules as the queue apply (`scripts/merge-queue.py`).
-Then the plan job reports `run=false`, the three work jobs are skipped, and the aggregating job ends green. The log
+Then the plan job reports `run=false`, the work jobs are skipped, and the aggregating job ends green. The log
 of the plan job shows `ELZOO PUSH CHECK SKIPPED (identical tree; exact-head full run passed): second_parent=...
 tree=... run=<id> jobs=check-plan:<id>,check-root:<id>,check-consumers-db:<id>,check-consumers:<id>,check-hosted:<id>`. That line is not `ELZOO CHECK PASSED`, which stays reserved for a run that
 executed `mix check`. In every other case, including a fast-forward, squash or octopus push, a moved main (the
@@ -432,9 +435,10 @@ head=<sha> within 300 s; dispatching ...`), records the existing run IDs before 
 merely latest green run, and refuses an ambiguous match. A dispatch run is valid merge evidence but not a pull request
 status. A run for another head, another branch, another workflow, a dispatch, push or fork run is never adopted.
 
-The completed run must succeed. Its exact attempt must have exactly the five jobs `check-plan`, `check-root`,
-`check-consumers-db`, `check-consumers` and `check-hosted`, each once (ELZ-073: one evidence unit), and the sixth job
-`check-piece` once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job
+The completed run must succeed. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
+ELZ-073 these were the five jobs `check-plan`, `check-root`, `check-consumers-db`, `check-consumers` and `check-hosted`;
+since ELZ-542 they are the shapes of "Current five-part full check" and "Aggregate shards" above. The job
+`check-piece` is listed once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job
 must be successful on the same head and run, on a GitHub-hosted runner (group `GitHub Actions`, label `ubuntu-24.04`,
 runner name `GitHub Actions <number>`), with a successful runner identity step, and it must have started at or after the
 start of the run (a partial re-run copies the green jobs of the earlier attempt with their old start time: that is no
@@ -605,18 +609,18 @@ adds such a read is the second line.
 **Workflow** (`check-plan`): the step `Classify the change` runs `python3 scripts/ci-change-class.py github` right after
 the checkout. On a `pull_request` run the checkout is the merge of the head into the base, so `HEAD^1...HEAD^2` is the
 change of the head; any other event, or a `HEAD` that is not a two-parent merge, is not documentation only. When
-`docs_only` is `true`, the step `Plan the work jobs` writes `run=false`: the three work jobs (libraries, database, S3
+`docs_only` is `true`, the step `Plan the work jobs` writes `run=false`: the work jobs (libraries, database, S3
 binary restore and start and save, `setup-beam`, BEAM report, dependency cache, hex, rebar, `mix setup`, `mix check`)
 are skipped, the roadmap step of the plan job is skipped, and the step `Docs-only check`
 runs `check-claims.py` and `check-roadmap.py` (links and generated views included) and prints `ELZOO DOCS-ONLY CHECK
 PASSED`. The claims check, the guard and the tests of the guard, the queue, the S3 test server, the classifier and the skip
 decision, which run before, keep running in the plan job. The aggregating job `check-hosted` succeeds only when the
-plan job succeeded and the three work jobs were skipped. Since ELZ-073 a documentation-only run starts no Postgres service
+plan job succeeded and the work jobs were skipped. Since ELZ-073 a documentation-only run starts no Postgres service
 container. The guard
 (`scripts/check-ci-runners.py`) pins the classify step, the classifier test step, the docs-only step, the plan step and every
 step-level condition, and allows the marker on one line of the workflow only.
 
-**Queue.** A run whose three work jobs were skipped is accepted only as the docs-only shape: `Classify the change`
+**Queue.** A run whose work jobs were skipped is accepted only as the docs-only shape: `Classify the change`
 and `Docs-only check` green in the plan job, the log line `ELZOO DOCS-ONLY CHECK PASSED` as a line of its own (not an
 echoed command) and the plan line `ELZOO PLAN: run=false ... docs_only=true` in the plan log, no
 `ELZOO CHECK PASSED` and no `ELZOO AFFECTED CHECK PASSED` line, and the aggregating job green. It still needs the plan job
@@ -757,19 +761,20 @@ The largest total is 90.7 s: above 80 s and below 200 s, so the limit is 300 s. 
 **Workflow.** The plan job runs the step `Classify a Piece change` (`ci-change-class.py github-piece`, output
 `piece_only`) after `Classify the change`. The step `Plan the work jobs` writes `piece=true` and `run=false` only
 when the full check would run, the change is Piece-only and the event is `pull_request`. A push to `main` and a
-`workflow_dispatch` run never get the small gate. With `piece=true` the three work jobs are skipped and the job
+`workflow_dispatch` run never get the small gate. With `piece=true` the work jobs are skipped and the job
 `check-piece` runs `sh scripts/run-ci-check.sh --piece HEAD^1` (the first parent of the merge checkout is the base).
 It has the header, the PostgreSQL service, the runtime libraries, the S3 test server, `setup-beam`, the dependency
 cache restore and the hosted-runner identity step of a work job; it saves no cache. `check-hosted` keeps its name
-and accepts three shapes: full (three work jobs green, `check-piece` skipped, prints `ELZOO CHECK PASSED`), small
-gate (`check-piece` green, three work jobs skipped, no full marker) and skipped (docs-only or a logged push skip).
+and accepts three shapes: full (every work job green, `check-piece` skipped, prints `ELZOO CHECK PASSED`), small
+gate (`check-piece` green, every work job skipped, no full marker) and skipped (docs-only or a logged push skip).
 The plan log has the line `ELZOO PIECE PLAN: piece=<true|false> piece_only=<...>`. The guard
 (`scripts/check-ci-runners.py`) pins the new job, its step, the classification step, the plan output and the
 aggregating text, and it rejects the piece marker on a workflow line.
 
-**Queue.** `scripts/merge-queue.py` reads six jobs per run. It accepts the small gate (mode `piece`) only for a
+**Queue.** `scripts/merge-queue.py` reads the whole job unit of a run (six jobs when the small gate came; since
+ELZ-542 the fixed jobs and the aggregate shard jobs, see "Aggregate shards"). It accepts the small gate (mode `piece`) only for a
 `pull_request` run on the exact head in which `check-piece` ran on a hosted runner in this attempt with its step
-`Run the small gate` green and the piece marker as a line of its own; the three work jobs were skipped; the plan job
+`Run the small gate` green and the piece marker as a line of its own; the work jobs were skipped; the plan job
 passed both classification steps and printed `ELZOO PLAN: run=false ... docs_only=false` and `ELZOO PIECE PLAN:
 piece=true piece_only=true`; and no full, part, docs-only or affected marker is present. Then the queue's own copy
 of the classifier must say Piece-only for `git diff main...head` on the fetched refs (`piece_only_change`), once after
@@ -1049,9 +1054,9 @@ runners; both happened on that day (see "Flip record"). ELZ-066 added the hosted
 chosen by a repository variable; ELZ-069 removed the self-hosted jobs, the runner roles, the `tier` input of the manual
 run and the variable. There is one lane.
 
-**Jobs.** `symbolic-check.yml` has five jobs since ELZ-073 (`check-plan`, `check-root`, `check-consumers-db`,
-`check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a sixth, `check-piece`,
-for the small gate; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
+**Jobs.** At ELZ-069 `symbolic-check.yml` had five jobs (since ELZ-073: `check-plan`, `check-root`,
+`check-consumers-db`, `check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a
+sixth, `check-piece`, for the small gate; the current jobs are in "Current five-part full check"; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
 on the one label `ubuntu-24.04`, without a job container, and run for a push to `main`, a manual run
 (`workflow_dispatch`, no inputs) and a pull request from the same repository (a fork pull request skips them).
 `scripts/check-ci-runners.py` pins their `if:` lines and their header lines exactly: token permissions, time limit,
@@ -1066,7 +1071,8 @@ first step of each job checks `RUNNER_ENVIRONMENT`, `RUNNER_OS`, `RUNNER_ARCH` a
 cache key has no runner name: `elzoo-hosted-v1-<OS>-<ImageOS>-<OTP>-<Elixir>-<lock files hash>`.
 
 **Evidence.** The merge queue (`scripts/merge-queue.py`) and the push skip decision (`scripts/ci-skip-decision.py`)
-accept a run when its job list holds exactly the five jobs of the evidence unit and `check-piece`, each once, and every executed job has
+accept a run when its job list holds exactly the jobs of one evidence unit, each once (at ELZ-069 the five jobs and
+`check-piece`; since ELZ-542 see "Aggregate shards"), and every executed job has
 `runner_group_name` = `GitHub Actions`, `labels` = `["ubuntu-24.04"]`, a `runner_name` of the form `GitHub Actions
 <number>` and a green identity step (the other rules: "Coordinator merge queue"). The Gleam gate accepts exactly one
 `gleam-hosted` job under the same rule. A run of a former shape (a job named `check-fast`, `check-any` or `gleam`, the single
@@ -1163,7 +1169,8 @@ to a public repository.
 
 ## Parallel jobs (ELZ-073)
 
-One run of `symbolic-check.yml` has five jobs on the same tree. The three work jobs run at the same time; the root suite no
+This section describes the shape of ELZ-073; "Current five-part full check" above has today's jobs. One run of
+`symbolic-check.yml` had five jobs on the same tree. The three work jobs ran at the same time; the root suite no
 longer holds the copied consumers. Decision rule, set before the measurement (coordinator and owner, 2026-11-09): adopt the
 shape only if the median warm wall time falls by 25 percent or more and the runner time rises by less than 60 percent. The
 measurement passed the rule (tables below).
@@ -1175,7 +1182,7 @@ measurement passed the rule (tables below).
 | `check-consumers-db` | `mix check --part consumers-db`: the aggregate consumer and the three PostgreSQL consumers (`integration/sql`, `integration/jobs`, `assembly/durable-job`) | `ELZOO CONSUMERS DB PASSED` |
 | `check-consumers` | `mix check --part consumers`: the 23 database-free per-ID consumers | `ELZOO CONSUMERS PASSED` |
 | `check-piece` | small gate only: `mix check --piece HEAD^1` (see "Small gate for Piece-only pull requests") | `ELZOO PIECE CHECK PASSED (...)` |
-| `check-hosted` | the aggregating job (`needs` all five, `if: always()`); step `Require every job` | `ELZOO CHECK PASSED` |
+| `check-hosted` | the aggregating job (`needs` every other job, `if: always()`); step `Require every job` | `ELZOO CHECK PASSED` |
 
 **The plan job.** A job-level `if:` can read only `needs`, so the one decision for three jobs is a job output: the step
 `Plan the work jobs` writes `run=false` when the skip decision says `skip=true` or the change is documentation only, and
@@ -1183,9 +1190,9 @@ measurement passed the rule (tables below).
 work job costs no runner time and starts no service container.
 
 **The aggregating job keeps the name `check-hosted`** (shape A), so branch protection (`check-hosted` and `gleam-hosted`)
-needs no change. It runs with `if: always()` and fails when the plan job is not `success`; with `run=true` it fails unless all
-three work jobs are `success`, and only then prints `ELZOO CHECK PASSED`; with `run=false` it fails unless all three are
-`skipped`. A failed, cancelled or skipped work job therefore shows `check-hosted` as failed, not skipped (observed: in AFTER
+needs no change. It runs with `if: always()` and fails when the plan job is not `success`; with `run=true` it fails unless every
+work job is `success` (three at ELZ-073), and only then prints `ELZOO CHECK PASSED`; with `run=false` it fails unless every
+work job is `skipped`. A failed, cancelled or skipped work job therefore shows `check-hosted` as failed, not skipped (observed: in AFTER
 run 1 `check-root` failed and `check-hosted` failed). The guard pins its `if`, its `needs`, its `contents: read` permission and the
 step text, and allows `ELZOO CHECK PASSED` on that step only. `mix check --part` prints the part marker
 (`Elzoo.CheckSelection.success_marker/1`) after the part passed; the guard rejects a part marker written in full on any
@@ -1208,14 +1215,14 @@ needs a cache deletion); the limit is stated here and the partly cold runs of th
 the only cold-side data.
 
 **Evidence unit.** The queue (`scripts/merge-queue.py`) and the skip decision (`scripts/ci-skip-decision.py`) read one
-attempt as one unit: exactly the five jobs once each; every executed job successful on the exact head and run, on a hosted
+attempt as one unit: exactly the jobs of the unit once each (at ELZ-073 the five jobs); every executed job successful on the exact head and run, on a hosted
 runner, with a green identity step, started in this attempt; the part and plan markers; and the aggregating marker (details
-in "Coordinator merge queue"). Two shapes are valid: the full shape (all five executed) and, for a documentation change, the
+in "Coordinator merge queue"). At ELZ-073 two shapes were valid: the full shape (all five executed) and, for a documentation change, the
 short shape (plan and aggregating job executed, the three work jobs skipped, see "Documentation-only pull requests"). A mixed
 shape, such as one skipped work job, is no evidence.
 
 **Partial re-run (open question 1, answered by a measurement).** Run 42590080625 was re-run for its failed job only (attempt
-2). `actions/runs/<id>/attempts/2/jobs` lists all five jobs, as the green jobs of attempt 1 are copied into attempt 2: the copies get new
+2). `actions/runs/<id>/attempts/2/jobs` listed all five jobs of that shape, as the green jobs of attempt 1 are copied into attempt 2: the copies get new
 job IDs and the new `run_attempt`, but they keep the old `started_at`. The unit rule is therefore: every executed job has
 `started_at` at or after the run's `run_started_at` (the time stamp of the attempt). A copied job fails it ("did not run in this
 attempt"), so a partial re-run is no evidence and the queue says to re-run all jobs. The tests drive this with a job that
@@ -1296,7 +1303,7 @@ Limit: the step duration on a hosted runner is not measured yet.
 
 ## PostgreSQL service with the pgvector extension (ELZ-084)
 
-The three work jobs (`check-root`, `check-consumers-db`, `check-consumers`) run one service image, pinned in the
+The work jobs (`check-root`, `check-root-b`, each `check-aggregate (I/K)`, `check-consumers-db`, `check-consumers`) run one service image, pinned in the
 guard header by its index digest:
 `pgvector/pgvector:0.8.7-pg19-trixie@sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08`
 (linux/amd64 manifest `sha256:454ef8175fbb888961034dd4fa3a5334a138b277176052d32ab081ddc4d9f722`). It is the
