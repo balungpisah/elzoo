@@ -127,7 +127,15 @@ both variants from a caller that traps exits.
      monitors, signals and waits for only a process that has identified
      itself as this call's work: the work's first act, after its link to the
      guard, sends the guard `{ref, :work, self()}` with the call's private
-     reference. A start reply `{:ok, pid}` whose `pid` is not that process
+     reference, and the guard takes a pid as the work only if that message
+     names it and the pid is linked to the guard. The message alone could be
+     forged by a supervisor that reads the start function's environment; the
+     link cannot be made for a process that the supervisor does not control.
+     So identification protects against a reply that names another process
+     by mistake, and against a forged message naming a process the
+     supervisor does not control; it does not make a hostile supervisor safe
+     (it runs the work and is trusted, an Assumption). Every wait of the
+     caller stays bounded either way. A start reply `{:ok, pid}` whose `pid` is not that process
      (another process identifies itself, or none does before the deadline or
      the caller's stop) is a start that did not commit:
      `{:error, :not_started}`, `fun` never ran, the named process receives

@@ -1242,6 +1242,43 @@ defmodule Elzoo.BoundedCallTest do
     Process.exit(other, :kill)
   end
 
+  # A supervisor that reads the start function's environment can forge the
+  # identification message for a process it does not control; the guard also
+  # requires the work's link, so that process is never taken as the work, and
+  # every wait stays bounded.
+  test "supervised: a forged identification is not taken" do
+    test = self()
+    victim = spawn(fn -> receive do: (:never -> :ok) end)
+
+    sup =
+      claiming(fn ->
+        receive do
+          {:"$gen_call", from,
+           {:start_task, [_owner, _callers, {:erlang, :apply, [body, []]}], _, _}} ->
+            {:env, env} = Function.info(body, :env)
+            guard = Enum.find(env, &is_pid/1)
+            tag = Enum.find(env, &is_reference/1)
+            send(guard, {tag, :work, victim})
+            GenServer.reply(from, {:ok, victim})
+        end
+
+        answer_not_found()
+      end)
+
+    started = System.monotonic_time(:millisecond)
+
+    {_, result, mailbox, monitors, true} =
+      in_caller(fn -> BoundedCall.run(fn -> send(test, :ran) end, 200, supervisor: sup) end, true)
+
+    assert result == {:error, :not_started}
+    assert System.monotonic_time(:millisecond) - started < 5_000
+    assert {mailbox, monitors} == {[], []}
+    refute_received :ran
+    assert Process.alive?(victim)
+    assert Process.info(victim, :messages) == {:messages, []}
+    Process.exit(victim, :kill)
+  end
+
   # E-2: the guard watches the work through a monitor the work cannot remove.
   test "a fun that removes its links still reports and ends", %{sup: sup} do
     for v <- variants() do

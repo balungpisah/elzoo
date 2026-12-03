@@ -291,20 +291,29 @@ defmodule Elzoo.BoundedCall do
   end
 
   # Under a supervisor the start reply alone does not name the work: the work's
-  # first act sends the guard {tag, :work, self()}, which only this call's work
-  # can send. The guard signals, monitors and sends the go to no other process.
+  # first act links to the guard and then sends it {tag, :work, self()}. The
+  # guard takes a pid as its work only if that message names it and the pid is
+  # linked to the guard (the link reaches the guard before the message, both
+  # from the work). The message alone can be forged by a supervisor that reads
+  # the start function's environment; the link cannot be made for a process the
+  # supervisor does not control, so no such process gets the go or a signal.
   # A spawn_link/1 pid is the guard's own work.
   defp identify(_work, :plain, _tag, _caller_ref, _deadline), do: :identified
 
   defp identify(work, {:supervised, _}, tag, caller_ref, deadline) do
     receive do
-      {^tag, :work, ^work} -> :identified
+      {^tag, :work, ^work} -> if linked?(work), do: :identified, else: :not_identified
       {^tag, :work, _other} -> :not_identified
       {^tag, :stop} -> :not_identified
       {:DOWN, ^caller_ref, :process, _, _} -> :caller_down
     after
       remaining(deadline) -> :not_identified
     end
+  end
+
+  defp linked?(pid) do
+    {:links, links} = Process.info(self(), :links)
+    pid in links
   end
 
   # The identified work: the guard's own watch of it, taken before the go, sees
