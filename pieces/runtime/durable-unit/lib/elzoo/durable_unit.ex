@@ -2,6 +2,8 @@
 defmodule Elzoo.DurableUnit do
   @moduledoc "Input-before-transition Unit with retained identities and committed outbox offers."
   use GenServer, restart: :transient
+  # The bound of every Writer call that no caller limits: GenServer's default.
+  @writer_timeout 5_000
   alias Elzoo.{Checkpoint, Outbox}
   alias Elzoo.DurableLog.{Codec, Writer}
 
@@ -9,7 +11,24 @@ defmodule Elzoo.DurableUnit do
     do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   def step(server, input_id, input), do: GenServer.call(server, {:step, input_id, input})
+
+  @doc """
+  Like `step/3`, with a call limit: `timeout` (milliseconds or `:infinity`)
+  bounds this call and also each of the Unit's own Writer calls for this
+  step. Only the bound moves: an exit of a Writer call is still
+  `{:indeterminate, :storage_unknown}`, and an exit of this call is uncertain.
+  """
+  def step(server, input_id, input, timeout)
+      when timeout == :infinity or (is_integer(timeout) and timeout >= 0),
+      do: GenServer.call(server, {:step, input_id, input, timeout}, timeout)
+
   def snapshot(server), do: GenServer.call(server, :snapshot)
+
+  @doc "Like `snapshot/1`, with a call limit (milliseconds or `:infinity`)."
+  def snapshot(server, timeout)
+      when timeout == :infinity or (is_integer(timeout) and timeout >= 0),
+      do: GenServer.call(server, :snapshot, timeout)
+
   def checkpoint(server), do: GenServer.call(server, :checkpoint)
   def offer_pending(server), do: GenServer.call(server, :offer_pending)
 
@@ -103,8 +122,11 @@ defmodule Elzoo.DurableUnit do
     end
   end
 
-  def handle_call({:step, id, input}, _, state) do
-    case intake(state, id, input) do
+  def handle_call({:step, id, input}, from, state),
+    do: handle_call({:step, id, input, @writer_timeout}, from, state)
+
+  def handle_call({:step, id, input, timeout}, _, state) do
+    case intake(state, id, input, timeout) do
       {:ok, reply, state} -> {:reply, reply, state}
       {:stop, reason, reply, state} -> {:stop, {:shutdown, reason}, reply, state}
     end
@@ -112,7 +134,7 @@ defmodule Elzoo.DurableUnit do
 
   @impl true
   def handle_info({:durable_unit_input, id, input}, state) do
-    case intake(state, id, input) do
+    case intake(state, id, input, @writer_timeout) do
       {:ok, _, state} -> {:noreply, state}
       {:stop, reason, _, state} -> {:stop, {:shutdown, reason}, state}
     end
@@ -126,7 +148,7 @@ defmodule Elzoo.DurableUnit do
   @impl true
   def terminate(_, state), do: stop_writer(state)
 
-  defp intake(state, id, input) do
+  defp intake(state, id, input, timeout) do
     bytes = encode({id, input})
 
     cond do
@@ -147,9 +169,9 @@ defmodule Elzoo.DurableUnit do
             {:ok, reply, state}
 
           nil ->
-            case append(state, "input", bytes, []) do
+            case append(state, "input", bytes, [], timeout) do
               {:ok, state} ->
-                case finish_pending(state) do
+                case finish_pending(state, timeout) do
                   {:ok, state} ->
                     offer_pass(state)
                     {:ok, {:ok, :applied}, state}
@@ -168,11 +190,12 @@ defmodule Elzoo.DurableUnit do
     end
   end
 
-  defp finish_pending(%{model: %{pending: nil}} = state), do: {:ok, state}
+  defp finish_pending(state, timeout \\ @writer_timeout)
+  defp finish_pending(%{model: %{pending: nil}} = state, _timeout), do: {:ok, state}
 
-  defp finish_pending(state) do
+  defp finish_pending(state, timeout) do
     case transition(state) do
-      {:ok, result, items} -> append(state, "result", result, items)
+      {:ok, result, items} -> append(state, "result", result, items, timeout)
       :error -> failure(state, :durable_unit_transition_failed)
     end
   end
@@ -197,10 +220,11 @@ defmodule Elzoo.DurableUnit do
     _, _ -> :error
   end
 
-  defp append(state, kind, bytes, items) do
+  defp append(state, kind, bytes, items, timeout) do
     case writer_call(fn ->
-           with {:committed, _} <- Writer.append(state.writer, [{kind, 1, bytes}], items) do
-             {:ok, model(state.writer)}
+           with {:committed, _} <-
+                  Writer.append(state.writer, [{kind, 1, bytes}], items, timeout) do
+             {:ok, model(state.writer, timeout)}
            end
          end) do
       {:ok, model} ->
@@ -220,8 +244,8 @@ defmodule Elzoo.DurableUnit do
   # The model only, not the Writer's cursor or seen index. A query that fails
   # inside the Writer is a failed read like an exit of the call: init maps it
   # to a recovery failure and writer_call/1 to {:indeterminate, :storage_unknown}.
-  defp model(writer) do
-    case Writer.query(writer, & &1) do
+  defp model(writer, timeout \\ @writer_timeout) do
+    case Writer.query(writer, & &1, timeout) do
       {:error, :query_failed} -> exit(:query_failed)
       model -> model
     end

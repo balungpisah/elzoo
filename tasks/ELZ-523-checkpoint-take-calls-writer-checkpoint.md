@@ -33,16 +33,26 @@ one differs, stop and ask.
    `Writer.checkpoint/4`. Add a `## Changes` line for the task: no behaviour
    changes; `take/4` with a pid now goes through the documented Writer call.
    (Add the `## Changes` section if the README has none.)
-3. `piece.json` does not change, so its release-plan row (whose hash is of
-   `piece.json`) does not change.
+3. `piece.json` and the README say what is true after ELZ-459: the limit on
+   the `:checkpoint` hook says that `take/4` with a Writer pid calls
+   `Writer.checkpoint/4` and that a Writer started without the hook never
+   reaches this Piece (`take/4` with its pid returns
+   `{:rejected, :checkpoint_not_configured}`), in place of the sentence on
+   the path by name; the grounding of `test/elzoo/checkpoint_test.exs` and
+   the README evidence line name the new test. The release-plan row of
+   `state/checkpoint` follows: `manifest_sha256` of the new `piece.json`;
+   `note` stays equal to the unchanged `contract`.
 
 Files changed: `pieces/state/checkpoint/lib/elzoo/checkpoint.ex`,
-`pieces/state/checkpoint/README.md`, and a test in
-`pieces/state/checkpoint/test/elzoo/checkpoint_test.exs` only if the
-existing tests do not already cover both results of item 1 below.
+`pieces/state/checkpoint/README.md`, `pieces/state/checkpoint/piece.json`,
+and a test in `pieces/state/checkpoint/test/elzoo/checkpoint_test.exs` only
+if the existing tests do not already cover both results of item 1 below.
 
-Paths: `pieces/state/checkpoint/**`. No index file changes. New external
-dependencies: none.
+Paths: `pieces/state/checkpoint/**`, its `entries` row in
+`docs/plans/release-plan.json` (`manifest_sha256`; `note` equal to
+`contract`; primary `job` kept), and the generated index files (`LEDGER.md`,
+`docs/plans/views.md`, `docs/plans/dependencies.mmd`) as the generators
+write them. New external dependencies: none.
 
 ## Acceptance
 
