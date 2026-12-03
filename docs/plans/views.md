@@ -538,7 +538,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-535](https://github.com/balungpisah/elzoo/issues/1272) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-499](https://github.com/balungpisah/elzoo/issues/1223) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-536](https://github.com/balungpisah/elzoo/issues/1273) | V2 / later | ELZ-535, ELZ-499 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-479](https://github.com/balungpisah/elzoo/issues/1158) | V2 / later | ELZ-478 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-480](https://github.com/balungpisah/elzoo/issues/1159) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-481](https://github.com/balungpisah/elzoo/issues/1160) | V2 / later | ELZ-480 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -571,7 +571,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-511](https://github.com/balungpisah/elzoo/issues/1235) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-512](https://github.com/balungpisah/elzoo/issues/1236) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-513](https://github.com/balungpisah/elzoo/issues/1237) | V2 / later | ELZ-480, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-514](https://github.com/balungpisah/elzoo/issues/1238) | V2 / later | ELZ-478, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-514](https://github.com/balungpisah/elzoo/issues/1238) | V2 / later | ELZ-478, ELZ-507 | withdrawn 2026-12-03: folded into published ELZ-478 (owner decision: one shared guard; ELZ-478 bounds the provider call of integration/ai-embedding through runtime/bounded-call, ELZ-507, from the start, so no private guard is merged and nothing is left to replace); issue #1238 closed as not planned; no remaining output; not to be claimed | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-515](https://github.com/balungpisah/elzoo/issues/1239) | V2 / later | ELZ-497, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-516](https://github.com/balungpisah/elzoo/issues/1240) | V2 / later | ELZ-501 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-517](https://github.com/balungpisah/elzoo/issues/1241) | V2 / later | ELZ-501, ELZ-516 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -6471,7 +6471,7 @@ Publication copy: [tasks/ELZ-478-ai-embedding-total-deadline.md](../../tasks/ELZ
 
 **Acceptance:** Stall and drip end unknown{timeout} within bound with the call process dead; under-bound completes; failures stay adapter_error; configuration edges; dependents and repeated knowledge-ingest cases pass; negative control, Piece gate, full independent review.
 
-**Secondary contribution:** integration/ai-embedding — total_timeout_ms bounds each provider call in a linked, killed process; conformance deadline scenario (#1114 part, breaking).
+**Secondary contribution:** integration/ai-embedding — total_timeout_ms bounds each provider call through runtime/bounded-call (no guard of its own); call_supervisor takes effect; conformance deadline scenario (#1114 part, breaking).
 
 ### ELZ-479
 
@@ -6898,8 +6898,6 @@ Publication copy: [tasks/ELZ-514-ai-embedding-adopt-bounded-call.md](../../tasks
 **Product aims:** P09.
 
 **Acceptance:** Named scenarios and negative controls of the task, Piece gate, exact-head hosted check-piece and the independent review its risk requires.
-
-**Secondary contribution:** integration/ai-embedding — The provider call runs through runtime/bounded-call, and the Piece's own guard goes.
 
 ### ELZ-515
 
