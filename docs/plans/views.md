@@ -7206,4 +7206,4 @@ Publication copy: [tasks/ELZ-541-hosted-check-piece-small-gate-evidence.md](../.
 
 **Product aims:** P09.
 
-**Acceptance:** AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.
+**Acceptance:** AGENTS.md section 5 states the exact-head hosted check-piece run as small-gate evidence for a Piece of any weight (own tests and git diff --check run locally, run ID recorded); sections 1 and 6 follow, and a task text published before ELZ-541 that keeps the local small gate is satisfied by that run; 12-change-class-flow.md notes its table superseded; nothing else changes; roadmap, live, claims and diff checks; docs-only class; independent review.

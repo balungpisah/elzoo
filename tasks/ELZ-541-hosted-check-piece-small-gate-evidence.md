@@ -39,12 +39,21 @@ changes of shared executable paths, root dependencies, pins, scripts,
 workflows and exports.
 
 No script, workflow or test enforces the old rule: the scripts and the queue
-read only hosted runs, and no test pins these sentences. Published task texts
-that say their Piece "keeps the local small gate" are not changed here; where
-such a task is still open, its text keeps binding its worker until it is
-amended.
+read only hosted runs, and no test pins these sentences.
 
-Paths: `AGENTS.md`, this task file, its job row in
+Published task texts are not amended one by one. Section 5 gains one sentence:
+where a task text published before ELZ-541 tells its worker to keep or to run
+the local small gate, the exact-head hosted `check-piece` run recorded as above
+satisfies that line. The open tasks with such a line at this task's
+publication are ELZ-453, ELZ-454, ELZ-455, ELZ-459, ELZ-488, ELZ-491, ELZ-520,
+ELZ-523, ELZ-533, ELZ-534 and ELZ-537.
+
+`docs/development/12-change-class-flow.md` already says that `AGENTS.md` wins
+where it differs; a note above its class table now says that the table's
+local gates are superseded by `AGENTS.md` sections 1 and 5.
+
+Paths: `AGENTS.md`, `docs/development/12-change-class-flow.md`, this task
+file, its job row in
 `docs/plans/release-plan.json` and the generated `docs/plans/views.md` and
 `docs/plans/dependencies.mmd`.
 
@@ -53,7 +62,8 @@ Paths: `AGENTS.md`, this task file, its job row in
 - `AGENTS.md` no longer contains "keeps the local small gate" or "low-risk
   hosted path"; section 5 states the hosted `check-piece` run on the exact
   head as small-gate evidence for a Piece of any weight, with the condition
-  and the reason above; the list of weights stays in section 5.
+  and the reason above, and the sentence for task texts published before
+  ELZ-541; the list of weights stays in section 5.
 - Nothing else in `AGENTS.md` changes.
 - `python3 scripts/check-roadmap.py`, `python3 scripts/check-roadmap.py
   --live`, `python3 scripts/check-claims.py` and `git diff --check` exit 0;

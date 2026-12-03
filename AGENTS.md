@@ -236,10 +236,12 @@ local run, because that job runs the same `mix check --piece` on the merge
 checkout against current `main` on a clean runner; a second run on a loaded
 development host adds hours and timeouts, not evidence. Record `Local gate:
 hosted check-piece <run ID>` with the Piece's own tests and `git diff --check`
-run locally. The weight of a Piece (untrusted input, authentication,
-authorization, identity, secrets, cryptography, durable state, concurrency,
-unknown outcomes, external-effect boundaries or native code) still decides
-its review depth in section 6.
+run locally. Where a task text published before ELZ-541 tells its worker to
+keep or to run the local small gate, the exact-head hosted `check-piece` run
+recorded as above satisfies that line. The weight of a Piece (untrusted input,
+authentication, authorization, identity, secrets, cryptography, durable state,
+concurrency, unknown outcomes, external-effect boundaries or native code) still
+decides its review depth in section 6.
 
 A Piece task changes only files in Piece directories, the index and generated
 files of section 3, and documents. `scripts/ci-change-class.py` decides this.
