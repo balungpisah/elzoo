@@ -183,6 +183,9 @@ defmodule Elzoo.McpClientTest.Server do
       method == "tools/list" and match?({:echo_list, _}, mode) ->
         fault(mode, conn, json)
 
+      method == "tools/list" and match?({:tool_list, _}, mode) ->
+        fault(mode, conn, json)
+
       method == "tools/list" ->
         conn |> assign(:raw_body, body) |> ExMCP.HttpPlug.call(opts[:http_plug])
 
@@ -312,6 +315,15 @@ defmodule Elzoo.McpClientTest.Server do
           }
         ]
       }
+    })
+  end
+
+  # tools/list answering one page with the given tools (a refreshed listing).
+  defp fault({:tool_list, tools}, conn, j) do
+    json(conn, %{
+      jsonrpc: "2.0",
+      id: j["id"],
+      result: %{resultType: "complete", cacheScope: "private", ttlMs: 0, tools: tools}
     })
   end
 

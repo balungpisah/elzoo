@@ -61,11 +61,81 @@ real server).
   exactly `{"version": 1, "tool", "arguments", "release"}`. The release reference is
   shape-checked (1..256 of `[A-Za-z0-9._:/@-]`) and recorded in the declaration, never
   verified here. The caller's discovery snapshot may only narrow admission.
+  The snapshot `input_schema` is untrusted server data: it is built and checked
+  only by `Elzoo.PayloadSchema.Untrusted` from `core/payload-schema` (see
+  "Snapshot schemas" below); JSV never runs in the caller's own process.
 - `context(session, recipient)` — the EffectIntent Adapter context (build-time
   bindings); `context(session, admission, recipient)` — the context bound to one
   admission's intent key (required in runtime mode, accepted for either);
   `call_tool(session, admission, owner)` dispatches through the owner and returns the
   outcome.
+
+### Snapshot schemas
+
+`Elzoo.McpClient.Snapshot.check/3` builds the tool's snapshot `input_schema`
+with `Elzoo.PayloadSchema.Untrusted.build/1` and checks the arguments with
+`check/2` (JSV 0.28.1). Each step runs in a short-lived worker bounded by work,
+not by load: 20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms
+wall-clock backstop (`backstop_ms`) only for a starved worker. The admission
+waits for that worker once for the build and once for the check. JSV build and
+validation never run in the admission's own process; only this Piece's `$id`
+scan and the dialect-keyword walk below run there, after `build/1` has bounded
+the schema to 1,048,576 encoded bytes and 64 levels (a snapshot from discovery
+is also within `max_descriptor_bytes`). The `$id` scan visits each value once. The
+walk first gives every schema object an integer identifier and
+turns every list into a tuple, in one pass; it then reaches a list item by
+index in constant time, visits each object once, and
+looks up and records visited objects by identifier only, so no server key is
+read again for them. Pointer work scales with the encoded bytes of the
+references: each `$ref` decodes its pointer and looks up each segment in the
+schema, so a target referenced many times has its raw keys looked up once per
+reference, before the identifier check removes the repeat. Any refusal or overrun is
+`refused{invalid_arguments}`; nothing is sent. What a host sees for each
+declared dialect (before is ex_json_schema 0.11.5, used before ELZ-471):
+
+| Tool schema `$schema` | Before | Now |
+| --- | --- | --- |
+| absent | checked as draft-07 (ex_json_schema's default) | checked as 2020-12 (the MCP default); refused when a subschema uses a keyword that draft-07 reads differently (below) |
+| `https://json-schema.org/draft/2020-12/schema` (with or without `#`) | every call `refused{invalid_arguments}` (unsupported by ex_json_schema) | checked as 2020-12 |
+| `http://` or `https://json-schema.org/draft-07/schema` (with or without `#`) | checked as draft-07 | checked as draft-07 |
+| unversioned `http(s)://json-schema.org/schema` (with or without `#`), or any other value that starts with `http(s)://json-schema.org/draft-07/schema` and is not one of the four spellings above (for example `http://json-schema.org/draft-07/schemaXYZ`) | checked as draft-07 (ex_json_schema matched by prefix) | every call `refused{invalid_arguments}` (the unversioned URL means the latest dialect, so it is not guessed) |
+| draft-04 or draft-06 | checked as that draft | every call `refused{invalid_arguments}` |
+| 2019-09, or any other value | every call `refused{invalid_arguments}` | every call `refused{invalid_arguments}` |
+
+A refused dialect refuses only the tool's calls; discovery still lists the
+tool. Draft-04 and draft-06 are refused, not translated. With no `$schema`, a
+schema is refused when any subschema (walked through `properties`,
+`patternProperties`, `definitions`, `$defs`, `dependentSchemas`, the items of
+`allOf`, `anyOf`, `oneOf` and `prefixItems`, `items`, `additionalProperties`,
+`not`, `if`/`then`/`else`, `contains`, `propertyNames` and `unevaluated*`,
+and from any subschema reached that way to the target of its `$ref`, wherever
+the target lives, for example `#/x-defs/s`; property names are not keywords)
+has `dependencies`, `additionalItems`, an
+array-valued `items`, or a `$ref` with a sibling other than `$schema`,
+`$comment`, `title`, `description`, `default`, `examples`, `deprecated`,
+`readOnly`, `writeOnly`, `definitions` or `$defs` (draft-07 ignores `$ref`
+siblings, 2020-12 applies them). A server keeps the draft-07 reading by
+declaring the draft-07 `$schema`.
+
+Also refused `invalid_arguments`: a `$id` key anywhere (this Piece's own rule,
+kept from before); an in-place reference cycle (for example `{"$ref":"#"}`,
+`{"allOf":[{"$ref":"#"}]}` or an `a -> b -> a` pair through `definitions`); an
+`$anchor` or dynamic-reference key anywhere; a `$ref` that is not a local JSON
+Pointer resolving to a schema (`#/` alone, a `~` not followed by `0` or `1`,
+and a pointer that JSV's decoding order reads differently included); a `$ref`
+whose target is a name map itself (for example `#/properties`); a `$ref` or
+`$schema` inside the value of a `const` or `enum` keyword; a `$schema` key
+below the root; a schema deeper than 64 levels (its size is already bounded by
+`max_descriptor_bytes`); an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538:
+JSV would load the named module and call its `__jsv__/2`); a `$ref` whose
+target lies inside `const`, `enum`, `default` or `examples` data, and a
+draft-07 subschema with a list-valued `prefixItems` beside `items`, which JSV
+would read as 2020-12 and so skip the draft-07 `items` check (both ELZ-539);
+and a check over the worker budget. Recursion through
+`properties`, `items` and similar keywords that descend into the arguments is
+accepted. Validation follows JSV for the accepted dialects: `prefixItems` and
+`unevaluatedProperties` are enforced and `format` is not asserted, as the
+`core/payload-schema` README fit table records.
 
 ## Outcomes
 
@@ -73,7 +143,7 @@ real server).
 | --- | --- | --- | --- |
 | `completed{content, is_error, structured}` | the server's tool result, including a tool-level error (`isError`) | `completed` / `dispatched` | — |
 | `refused{unknown_tool}` | the tool is absent from the caller's discovery snapshot (local, possibly stale) | `rejected` / `not_dispatched` / `permanent` | yes |
-| `refused{invalid_arguments}` | arguments are not an object or fail the snapshot input schema (local) | `rejected` / `not_dispatched` / `permanent` | yes |
+| `refused{invalid_arguments}` | arguments are not an object or fail the snapshot input schema (local), or the untrusted checker refuses that schema or exceeds its budget | `rejected` / `not_dispatched` / `permanent` | yes |
 | `refused{too_large}` | request over `max_request_bytes`, or refused by the transport before sending | `rejected` / `not_dispatched` / `permanent` | yes |
 | `refused{target_refused}` | ex_mcp's target policy or credential-origin guard refused before sending | `rejected` / `not_dispatched` / `permanent` | yes |
 | `refused{credentials_unavailable}` | the credential Need fails, raises, throws, exits or returns another shape, or the token fails the credential rule or cannot be recorded | `timed_out` / `not_dispatched` / `unavailable` | yes |
@@ -190,7 +260,7 @@ data is the result by design and is redacted.
   loopback server (ex_mcp's own server behind a recording Plug); finite evidence.
 - Monitored behavior: none.
 - Upstream contract: ex_mcp 1.8.1 as read at the pin; MCP 2025-11-25 and 2026-07-28
-  semantics named, not proved; OTP `crypto`.
+  semantics named, not proved; OTP `crypto`; JSV 0.28.1 through `core/payload-schema`.
 - Assumptions: an HTTP 401/403 means nothing ran; ex_mcp's `:not_sent` attestation
   holds for the reasons it lists; the host keeps its Needs truthful.
 
@@ -228,3 +298,43 @@ code at 1.8.1, held by drift tests.
   ledger unless supplied as bookend resolutions; consumers that require redaction of
   every token ever sent on a session must still reconnect (`close/1`, then
   `connect/2`) within 64 distinct tokens.
+- **ELZ-471** (#1113): a server tool schema with a cyclic local `$ref` (for example
+  `{"$ref":"#"}` or a two-node `definitions` cycle) made `admission/3` loop in the
+  caller's process until the node ran out of memory. The snapshot schema is now
+  built and checked by `core/payload-schema`'s bounded
+  `Elzoo.PayloadSchema.Untrusted` checker (new dependency) instead of
+  ex_json_schema 0.11.5 in the caller. What breaks: a tool whose schema declares
+  `$schema` draft-04, draft-06, 2019-09 or any value other than 2020-12 or
+  draft-07 is now refused `invalid_arguments` on every call (before: draft-04/06
+  were checked by ex_json_schema, and ex_json_schema also read the unversioned
+  `http(s)://json-schema.org/schema` and any value starting with
+  `http(s)://json-schema.org/draft-07/schema`, such as
+  `http://json-schema.org/draft-07/schemaXYZ`, as draft-07; those are now
+  refused too, while `http://` and `https://json-schema.org/draft-07/schema`
+  with or without `#` stay draft-07); so is a schema with an in-place reference
+  cycle, an `$anchor` or dynamic-reference key, a `$ref` that is not a local
+  JSON Pointer resolving to a schema, a `$ref` to a name map such as
+  `#/properties`, a `$ref` or `$schema` inside `const` or `enum` data, a
+  `$schema` below the root, an `x-jsv-cast` or `jsv-cast` key anywhere
+  (ELZ-538), a `$ref` into `const`, `enum`, `default` or `examples` data or a
+  draft-07 list-valued `prefixItems` beside `items` (ELZ-539), or over 64
+  levels, and a check over the worker budget (a `$id` stays refused, as before; see "Snapshot schemas"). Validation semantics follow
+  JSV: `prefixItems` and `unevaluatedProperties` are now enforced and `format`
+  is not asserted. What now works: a tool whose schema declares the 2020-12
+  `$schema` (refused before, because ex_json_schema does not support that
+  dialect). A schema with no `$schema` is now read as 2020-12 (the MCP default)
+  instead of draft-07; when it uses `dependencies`, `additionalItems`,
+  array-form `items` or a `$ref` with an assertion beside it (keywords the two
+  dialects read differently) it is refused `invalid_arguments` rather than
+  given a new meaning; add `"$schema": "http://json-schema.org/draft-07/schema#"`
+  on the server to keep the draft-07 reading. The refusal shape `refused{invalid_arguments}` and its
+  classification are unchanged. How to move: take this revision together with
+  `core/payload-schema` (and its `core/port`) at the revision of ELZ-538 or
+  later (ELZ-539 or later for the two refusals marked ELZ-539; under draft-07
+  drop `prefixItems`, which draft-07 ignores, and move a `$ref` target out of
+  annotation data under `definitions`); replace the `ex_json_schema` provider with
+  `jsv`; for a server that declares an unversioned or misspelled draft-07
+  `$schema`, have it declare exactly `http://json-schema.org/draft-07/schema#`;
+  for a server that sends draft-04/06 schemas, check the arguments
+  yourself before `admission/3` or remove the `$schema` line only when the
+  keywords mean the same under 2020-12.
