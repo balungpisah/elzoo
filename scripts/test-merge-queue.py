@@ -3470,7 +3470,11 @@ class TaskAmendment(unittest.TestCase):
     # Note 5: the body goes to the API as a JSON file, not as an argument.
 
     def test_the_body_is_sent_as_a_json_input_file(self):
-        text = OWN_TEXT.replace("Close the gap.", "Close it. " + "\u00e9" * 50000)
+        # Carbon B6: 65,536 characters of a three-byte character, about 196 KB, above the 128 KiB of one argument.
+        text = OWN_TEXT.replace("Close the gap.", "Close it. ")
+        text = text + "\u2014" * (65536 - len(text))
+        self.assertEqual(65536, len(text))
+        self.assertGreater(len(text.encode()), 131072)
         self.head(text)
         self.review()
         self.q.process(79)
