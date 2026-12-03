@@ -77,24 +77,27 @@ COMMITTED when the queue runs is refused: REPEATABLE READ or SERIALIZABLE howeve
 by a `SET TRANSACTION` queued before the step, and a transaction opened around the call alone
 that closed before the queue runs; a queued read, or `SET TRANSACTION ISOLATION LEVEL READ
 COMMITTED`, passes. A raw `COMMIT` that the caller queued before the step ends the transaction
-without Ecto knowing: the check then passes in a new implicit transaction, and `LOCK TABLE`
-fails with an untyped Postgrex error (SQLSTATE 25P01, `no_active_sql_transaction`) before any
-other effect, so nothing is done. The check reads the isolation with a `SELECT`, which takes a
-snapshot and so fixes the isolation for the rest of the transaction in the same statement:
-nothing that runs after it, a telemetry handler of the Repo's query event included, can change
-it. At those levels a snapshot fixed by an earlier statement would make the fill miss the writes
-committed before the step's locks; at READ COMMITTED every step reads after the locks, so the
-fill holds every write committed before them. In that one transaction it locks the records, the
-tombstones and then the current table `IN ACCESS EXCLUSIVE MODE` (the table lock order below),
-creates the current table, its recall index, the trigger function and the trigger where they are
-missing, sets `NO FORCE ROW LEVEL SECURITY` on the three tables so that the owner reads every
-tenant, fills the current table with the records that no record and no tombstone supersedes,
-restores `FORCE ROW LEVEL SECURITY`, protects the current table with the floor, creates the
-expiry index where it is missing, and drops the old recall index `elzoo_memory_records_recall`.
-A revision taken without the step gets `{:error, :unavailable}` from `recall/3`;
-`purge_expired/3` reads and writes only records and tombstones, so it works before the step.
-Copies of an earlier revision that still write after the step stay correct, because the trigger
-keeps the table.
+without Ecto knowing; with Postgrex's default transaction handling the check then runs in a new
+implicit transaction, which takes the session's default isolation: at a REPEATABLE READ default
+it refuses with the fixed `ArgumentError`; at a READ COMMITTED default it passes, and `LOCK
+TABLE` fails with an untyped Postgrex error (SQLSTATE 25P01, `no_active_sql_transaction`) before
+any other effect of the step, so none of the upgrade is done (SQL that the consumer queued
+before that `COMMIT` is committed by it). The check reads the isolation with a `SELECT`, which
+takes a snapshot and so fixes the isolation for the rest of the transaction in the same
+statement: nothing that runs after it, a telemetry handler of the Repo's query event included,
+can change it. At those levels a snapshot fixed by an earlier statement would make the fill miss
+the writes committed before the step's locks; at READ COMMITTED every step reads after the
+locks, so the fill holds every write committed before them. In that one transaction it locks the
+records, the tombstones and then the current table `IN ACCESS EXCLUSIVE MODE` (the table lock
+order below), creates the current table, its recall index, the trigger function and the trigger
+where they are missing, sets `NO FORCE ROW LEVEL SECURITY` on the three tables so that the owner
+reads every tenant, fills the current table with the records that no record and no tombstone
+supersedes, restores `FORCE ROW LEVEL SECURITY`, protects the current table with the floor,
+creates the expiry index where it is missing, and drops the old recall index
+`elzoo_memory_records_recall`. A revision taken without the step gets `{:error, :unavailable}`
+from `recall/3`; `purge_expired/3` reads and writes only records and tombstones, so it works
+before the step. Copies of an earlier revision that still write after the step stay correct,
+because the trigger keeps the table.
 
 **Repairing the current-record table.** In its one statement, and so in one snapshot, `recall/3`
 reads whether the trigger `elzoo_memory_current_sync` exists on `elzoo_memory_records` and fires
@@ -375,10 +378,11 @@ duplicates they decide and the approvals that name them stay equal.
 - Writes reach `elzoo_memory_current` only through its trigger. A Need of the host: no write
   reaches `elzoo_memory_records` while the trigger does not fire for it (disabled, or a session
   for which it does not fire: `session_replication_role = replica`, a logical replication apply,
-  a restore that skips triggers), or `upgrade_current/1` is run after such writes, and after
-  tombstones inserted directly (not through `forget/3`, `erase_subject/3` or `purge_expired/3`)
-  for records that are current (see "Repairing the current-record table"). Recall refuses while
-  the trigger is missing or disabled; it cannot see such writes once the trigger fires again.
+  a restore that skips triggers), or `upgrade_current/1` is run after such writes, and after a
+  tombstone inserted directly (not through `forget/3`, `erase_subject/3` or `purge_expired/3`)
+  whose `supersedes` names a record that is still current (see `elzoo_memory_current` under
+  "Migration") (see "Repairing the current-record table"). Recall refuses while the trigger is
+  missing or disabled; it cannot see such writes once the trigger fires again.
 - The writer kind, `written_by`, the approval reference and the request's principal are
   host-vouched; the Piece checks only that an approval names the exact digest. Recall returns
   the scopes the host names and does not decide who may read them.
