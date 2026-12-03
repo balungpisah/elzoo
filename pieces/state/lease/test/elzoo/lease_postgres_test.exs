@@ -1603,7 +1603,7 @@ defmodule Elzoo.LeasePostgresTest do
     assert {:committed, 2} = direct.([{"added", 1, "x"}])
   end
 
-  # ELZ-###: integration/sql's lookup migration (ELZ-454) on the lease's prefix.
+  # ELZ-551: integration/sql's lookup migration (ELZ-454) on the lease's prefix.
   test "LS30 a prefix with the lookup migration is accepted; a look-alike or another extra column is refused",
        %{store: store, prefix: prefix} do
     lookup_prefix = TestHelper.lookup_schema!(TestRepo)
@@ -1623,6 +1623,24 @@ defmodule Elzoo.LeasePostgresTest do
 
     assert {:claimed, %{held: [%{owner: "sweeper"}]}} =
              Lease.claim_expired(lease, "sweeper", @minute, 1, ["short"])
+
+    assert {:held, %{owner: "op"}} = Lease.seize(lease, "k", "op", @minute, :clock_regression)
+    assert {:ok, %{status: :active}} = Lease.status(lease, "k")
+    assert {:held, s} = Lease.hold(lease, "k", "op")
+    assert {:completed, _} = Lease.complete(lease, s, [{"done", 1, "r"}])
+
+    # confirm/2 of a claim whose reply was lost after its commit.
+    {:ok, hooked} =
+      TestHelper.pg_lease(keyed_store,
+        hook: fn phase, %{key: key} ->
+          if phase == :after_commit and key == "lost",
+            do: raise(DBConnection.ConnectionError, "injected failure"),
+            else: :ok
+        end
+      )
+
+    assert {:indeterminate, info} = Lease.claim(hooked, "lost", "alice", @minute)
+    assert {:committed, 1} = Lease.confirm(lease, info)
 
     # A keyed record that the Store appends on another stream of the prefix: the lease still works.
     {:ok, rows, _} =
@@ -1665,6 +1683,34 @@ defmodule Elzoo.LeasePostgresTest do
 
     assert {:error, {:schema, _}} = Lease.claim(lease, "k4", "dave", @minute)
     assert [] = TestHelper.rows(keyed_store, "k4")
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} DROP COLUMN extra", [], log: false)
+
+    # So are an extra column on the heads table and an extra constraint of another name.
+    lookup_heads = "#{Postgres.identifier(lookup_prefix)}.elzoo_log_heads"
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_heads} ADD COLUMN extra integer", [], log: false)
+
+    assert {:error,
+            {:schema, %{heads: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_heads} DROP COLUMN extra", [], log: false)
+
+    SQL.query!(
+      TestRepo,
+      "ALTER TABLE #{lookup_records} ADD CONSTRAINT elzoo_record_other CHECK (sequence < 1000000)",
+      [],
+      log: false
+    )
+
+    assert {:error,
+            {:schema, %{records: %{constraints: %{unexpected: [{"elzoo_record_other", "c", _}]}}}}} =
+             TestHelper.pg_lease(keyed_store)
+
+    SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} DROP CONSTRAINT elzoo_record_other", [],
+      log: false
+    )
+
+    assert {:ok, _} = TestHelper.pg_lease(keyed_store)
 
     # Look-alikes on a migration v1 prefix: each refused by new/1 and by an operation of a
     # lease built before the DDL, with nothing written.
@@ -1691,6 +1737,19 @@ defmodule Elzoo.LeasePostgresTest do
           ],
           check_only: [
             "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (kind IS NULL OR octet_length(kind) BETWEEN 1 AND 512)"
+          ],
+          generated_stored: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text GENERATED ALWAYS AS (kind) STORED",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          generated_virtual: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text GENERATED ALWAYS AS (kind) VIRTUAL",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          domain: [
+            "CREATE DOMAIN #{Postgres.identifier(prefix)}.lk AS text DEFAULT 'zz'",
+            "ALTER TABLE #{records} ADD COLUMN lookup_key #{Postgres.identifier(prefix)}.lk",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
           ]
         ] do
       for sql <- ddl, do: SQL.query!(TestRepo, sql, [], log: false)
@@ -1700,7 +1759,27 @@ defmodule Elzoo.LeasePostgresTest do
                TestHelper.pg_lease(store),
              inspect(label)
 
-      assert c.unexpected != [] or k.unexpected != [], inspect(label)
+      # Each present member of the group is reported under unexpected, and nothing else.
+      expected =
+        %{
+          bytea: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          not_null:
+            {["lookup_key"],
+             ["elzoo_log_records_lookup_key_not_null", "elzoo_record_lookup_key_bounds"]},
+          other_bound: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          no_check: {["lookup_key"], []},
+          not_valid: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          check_only: {[], ["elzoo_record_lookup_key_bounds"]},
+          generated_stored: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          generated_virtual: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
+          domain: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]}
+        }[label]
+
+      assert {Enum.map(c.unexpected, &elem(&1, 0)), Enum.map(k.unexpected, &elem(&1, 0))} ==
+               expected,
+             inspect({label, c, k})
+
+      assert c.missing == [] and k.missing == [], inspect(label)
       assert {:error, {:schema, _}} = Lease.claim(lease, key, "alice", @minute), inspect(label)
       assert [] = TestHelper.rows(store, key)
 
@@ -1712,6 +1791,10 @@ defmodule Elzoo.LeasePostgresTest do
       )
 
       SQL.query!(TestRepo, "ALTER TABLE #{records} DROP COLUMN IF EXISTS lookup_key", [],
+        log: false
+      )
+
+      SQL.query!(TestRepo, "DROP DOMAIN IF EXISTS #{Postgres.identifier(prefix)}.lk", [],
         log: false
       )
 

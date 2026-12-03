@@ -846,7 +846,7 @@ defmodule Elzoo.LeaseTest do
     assert %{model: 0, cursor: {4, false, []}} = replay
   end
 
-  # ELZ-###: integration/sql's lookup migration (ELZ-454) adds the nullable lookup_key column and
+  # ELZ-551: integration/sql's lookup migration (ELZ-454) adds the nullable lookup_key column and
   # its bounds CHECK. The pure OD-1a comparison accepts the two only together and only in exactly
   # their definitions; every other shape stays refused. Synthetic catalog rows, no server needed.
   test "OD-1a lookup group: accepted whole and exact; a half group, a look-alike or another extra fails closed" do
@@ -947,6 +947,45 @@ defmodule Elzoo.LeaseTest do
 
     assert unexpected.(shape.(columns ++ [column], since_18 ++ [check, other], 190_000)) ==
              {[], [as_tuple.(other)]}
+
+    # The CHECK's name on another column's condition, with no lookup_key: refused.
+    check_only = List.replace_at(check, 3, "CHECK (((kind IS NULL) OR (octet_length(kind) >= 1)))")
+
+    assert unexpected.(shape.(columns, since_18 ++ [check_only], 190_000)) ==
+             {[], [as_tuple.(check_only)]}
+
+    # The catalog read gives is_generated, is_identity and domain_name too (ELZ-551). Plain rows
+    # of all eight fields are accepted; a generated, identity or domain column equals no pin.
+    plain8 = fn rows -> Enum.map(rows, &(&1 ++ ["NEVER", "NO", nil])) end
+    assert :ok = shape.(plain8.(columns ++ [column]), since_18 ++ [check], 190_000)
+
+    for {extra, reason} <- [
+          {["ALWAYS", "NO", nil], %{is_generated: "ALWAYS", is_identity: "NO", domain_name: nil}},
+          {["NEVER", "NO", "lk"], %{is_generated: "NEVER", is_identity: "NO", domain_name: "lk"}}
+        ] do
+      look = column ++ extra
+
+      assert {:schema,
+              %{records: %{columns: %{unexpected: [{"lookup_key", "text", "YES", nil, ^reason}]}}}} =
+               shape.(plain8.(columns) ++ [look], since_18 ++ [check], 190_000)
+    end
+
+    identity =
+      Enum.map(plain8.(columns), fn
+        ["elzoo_log_records", "sequence" | _] = row -> List.replace_at(row, 6, "YES")
+        row -> row
+      end)
+
+    assert {:schema,
+            %{
+              records: %{
+                columns: %{
+                  missing: [{"sequence", "bigint", "NO", nil}],
+                  unexpected: [{"sequence", "bigint", "NO", nil, %{is_identity: "YES"}}]
+                }
+              }
+            }} =
+             shape.(identity, since_18, 190_000)
   end
 
   # ELZ-416: PostgreSQL 18 and later also list each NOT NULL column as a pg_constraint row

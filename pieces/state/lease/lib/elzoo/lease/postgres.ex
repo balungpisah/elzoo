@@ -17,9 +17,11 @@ defmodule Elzoo.Lease.Postgres do
   `{:error, {:schema, detail}}` on any other table shape, checked at `new/2`
   and before the first statement of every transaction. One optional group is
   accepted only whole and only in exactly its catalog rendering: the nullable
-  `lookup_key` column and the `elzoo_record_lookup_key_bounds` check of
-  `integration/sql`'s `LookupMigration` (ELZ-454), which lease rows leave
-  `NULL`; the lookup index is not read.
+  `lookup_key` column (plain: not generated, not identity, not of a domain)
+  and the `elzoo_record_lookup_key_bounds` check of `integration/sql`'s
+  `LookupMigration` (ELZ-454), which lease rows leave `NULL`; the lookup
+  index is not read. Every pinned column must be plain in the same sense
+  (ELZ-551).
 
   Every entry point refuses to run inside the caller's open Ecto transaction
   (`repo.in_transaction?/0`) before any statement, for the ELZ-032 reason.
@@ -110,7 +112,7 @@ defmodule Elzoo.Lease.Postgres do
     columns =
       query(
         backend,
-        "SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('elzoo_log_heads', 'elzoo_log_records')",
+        "SELECT table_name, column_name, data_type, is_nullable, column_default, is_generated, is_identity, domain_name FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('elzoo_log_heads', 'elzoo_log_records')",
         [backend.prefix]
       ).rows
 
@@ -134,7 +136,7 @@ defmodule Elzoo.Lease.Postgres do
     actual_columns = fn table ->
       columns
       |> Enum.filter(&(hd(&1) == table))
-      |> Enum.map(fn [_, c, t, n, d] -> {c, t, n, d} end)
+      |> Enum.map(&column_tuple/1)
       |> MapSet.new()
     end
 
@@ -247,6 +249,18 @@ defmodule Elzoo.Lease.Postgres do
       _ -> false
     end
   end
+
+  # A plain column is {name, type, nullable, default}, as pinned. The catalog read also gives
+  # is_generated, is_identity and domain_name (ELZ-551): a generated or identity column, or one
+  # of a domain type, can write a value the lease does not supply (a generated or domain-default
+  # lookup_key would key every lease row) while showing the same four fields. Such a column keeps
+  # those facts in a fifth element, so it equals no pin and is reported as unexpected (and its
+  # plain pin as missing). Rows of four fields after the table name (older test fixtures) are plain.
+  defp column_tuple([_, c, t, n, d]), do: {c, t, n, d}
+  defp column_tuple([_, c, t, n, d, "NEVER", "NO", nil]), do: {c, t, n, d}
+
+  defp column_tuple([_, c, t, n, d, generated, identity, domain]),
+    do: {c, t, n, d, %{is_generated: generated, is_identity: identity, domain_name: domain}}
 
   defp diff(expected, actual),
     do: %{
