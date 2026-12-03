@@ -105,16 +105,25 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
          the wrong process, or replies with the wrong pid, by mistake. It
          does not authenticate the guard against a hostile supervisor, which
          can read `ref` from the function it is given and forge the
-         identification. What bounds such a target is the stop wait: after a
-         result, or after the stop at `total_timeout_ms`, the send task waits
-         for the guard's `:DOWN` at most `@stop_wait_ms` (5,000 ms,
+         identification (and could forge a result too). What bounds such a
+         target is the stop wait: after a result, or after the stop at
+         `total_timeout_ms`, the send task waits for the guard's `:DOWN` at
+         most `@stop_wait_ms` (5,000 ms,
          `Elzoo.AiEmbedding.Adapter.stop_wait_ms/0`; a real guard's cleanup,
-         a kill and a monitor wait, takes far less), then returns `timeout`.
-         Counted from the supervisor's reply to `start_child` (whose delay a
-         hostile supervisor controls, see the Limits), the send then takes at
-         most the identification bound plus the call bound plus
-         `@stop_wait_ms`: up to 2 x `total_timeout_ms` + 5,000 ms when the
-         forged identification comes late. It never causes a second call.
+         a kill and a monitor wait, normally takes far less). If it does not
+         come, the send task does not return while the call may still run:
+         it kills the guard and the call process (whose pid the guard sent it
+         when it spawned the call) with `:kill` and waits for both at most
+         `@kill_wait_ms` (1,000 ms, `kill_wait_ms/0`). It then returns the
+         result it already holds, or `timeout` after a stop. A real guard's
+         result is real; the send task does not wait for the guard's end to
+         accept it (the task text's "waits for the guard's `:DOWN`" is that
+         bounded wait). Counted from the supervisor's reply to `start_child`
+         (whose delay a hostile supervisor controls, see the Limits), the send
+         then takes at most the identification bound plus the call bound plus
+         `@stop_wait_ms` plus `@kill_wait_ms`: up to 2 x `total_timeout_ms` +
+         6,000 ms when the forged identification comes late. It never causes
+         a second call.
        - Guarantee: a stop of that supervisor by `Supervisor.stop/1`, by its
          parent's stop or by its parent's death returns, and gives its
          `:DOWN`, only after the call process has ended (for example
@@ -164,7 +173,9 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      but that sits behind the stop in the guard's mailbox is forwarded too,
      after the kill and before the guard ends, and is taken the same way.
      Otherwise the tag is `timeout`. The send task waits for the guard's
-     `:DOWN` at most `@stop_wait_ms` (above); past it, the tag is `timeout`.
+     `:DOWN` at most `@stop_wait_ms` (above); past it, it kills the guard and
+     the call and waits for them at most `@kill_wait_ms`, and the tag is
+     `timeout`.
    - The send task ends (any reason): the guard sees the send task's `:DOWN`,
      kills the call process and ends.
    - The named supervisor stops (only for a guard started there): the
@@ -398,8 +409,11 @@ no stub server and no process.
   behaviour: no supervisor's stop waits for its call. Identification does not
   authenticate the guard against a hostile supervisor or remote target; after
   its reply to `start_child`, such a target can hold the send for at most the
-  identification bound plus the call bound plus `@stop_wait_ms`, and never
-  causes a second call.
+  identification bound plus the call bound plus `@stop_wait_ms` plus
+  `@kill_wait_ms`, never causes a second call, and can forge a result, which
+  is returned. Past the stop wait the send task kills the guard and the call
+  before it returns; only a call on a node that cannot be reached (where the
+  kill does not arrive) can outlive the send.
 - Not supplied: chunking, storage, similarity, int8 or binary dtypes, base64
   encoding, batch-mode submission, caching, model aliases.
 

@@ -117,9 +117,12 @@ defmodule Elzoo.AiEmbedding.RemoteScript do
   # the test set it there with :persistent_term.
   def respond(request) do
     test = :persistent_term.get({__MODULE__, :test})
+    mode = :persistent_term.get({__MODULE__, :mode}, :answer)
+    # A holding call traps exits before it reports itself.
+    if mode == :hold, do: Process.flag(:trap_exit, true)
     send(test, {:remote_call, self(), node()})
 
-    case :persistent_term.get({__MODULE__, :mode}, :answer) do
+    case mode do
       :answer ->
         n = length(request.inputs)
         unit = fn i -> for k <- 0..3, do: if(k == i, do: 1.0, else: 0.0) end
@@ -127,8 +130,6 @@ defmodule Elzoo.AiEmbedding.RemoteScript do
         {:ok, {:raw, Elzoo.AiEmbedding.TestHelper.raw(items)}}
 
       :hold ->
-        Process.flag(:trap_exit, true)
-
         receive do
           :never -> {:transport, :timeout}
         end

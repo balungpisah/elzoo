@@ -149,7 +149,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
   defp await(guard, monitor, ref, deadline) do
     receive do
       {^ref, result} ->
-        _ = await_down(monitor)
+        # A result is returned even when the guard's :DOWN does not come in
+        # time; the guard and the call are then killed first.
+        _ = await_down(guard, monitor, ref)
         result
 
       {:DOWN, ^monitor, :process, _, _} ->
@@ -158,7 +160,7 @@ defmodule Elzoo.AiEmbedding.Adapter do
       remaining(deadline) ->
         send(guard, {ref, :stop})
 
-        case await_down(monitor) do
+        case await_down(guard, monitor, ref) do
           :ok -> after_stop(ref)
           :expired -> :overrun
         end
@@ -192,13 +194,43 @@ defmodule Elzoo.AiEmbedding.Adapter do
   @doc false
   def stop_wait_ms, do: @stop_wait_ms
 
-  defp await_down(monitor) do
+  # Past the stop wait the send task does not return while the call may run:
+  # it kills the guard and the call process (whose pid the guard sent when it
+  # spawned it) and waits for both at most `@kill_wait_ms`. Only a call on a
+  # node that cannot be reached can outlive the send then.
+  @kill_wait_ms 1_000
+
+  @doc false
+  def kill_wait_ms, do: @kill_wait_ms
+
+  defp await_down(guard, monitor, ref) do
+    receive do
+      {:DOWN, ^monitor, :process, _, _} ->
+        :ok
+    after
+      @stop_wait_ms ->
+        call =
+          receive do
+            {^ref, :call, pid} -> pid
+          after
+            0 -> nil
+          end
+
+        call_monitor = call && Process.monitor(call)
+        Process.exit(guard, :kill)
+        if call, do: Process.exit(call, :kill)
+        deadline = System.monotonic_time(:millisecond) + @kill_wait_ms
+        await_killed(monitor, deadline)
+        if call_monitor, do: await_killed(call_monitor, deadline)
+        :expired
+    end
+  end
+
+  defp await_killed(monitor, deadline) do
     receive do
       {:DOWN, ^monitor, :process, _, _} -> :ok
     after
-      @stop_wait_ms ->
-        Process.demonitor(monitor, [:flush])
-        :expired
+      remaining(deadline) -> Process.demonitor(monitor, [:flush])
     end
   end
 
@@ -218,6 +250,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
         flush(ref)
 
       {^ref, _} ->
+        flush(ref)
+
+      {^ref, _, _} ->
         flush(ref)
     after
       0 -> :ok
@@ -273,8 +308,10 @@ defmodule Elzoo.AiEmbedding.Adapter do
   # supervisor, which can read `ref` from the function it is given. After its
   # reply to `start_child` (a request with no bound of its own), such a target
   # can hold the send for at most the identification bound plus the call
-  # bound plus `@stop_wait_ms`: up to 2 x `total_timeout_ms` + 5,000 ms when
-  # the forged identification comes late. It never causes a second call.
+  # bound plus `@stop_wait_ms` plus `@kill_wait_ms`: up to
+  # 2 x `total_timeout_ms` + 6,000 ms when the forged identification comes
+  # late. It never causes a second call. Such a target can also forge a
+  # result, which is returned (the trusted-supervisor Limit).
   defp identified(pid, ref, total) do
     receive do
       {^ref, :ready, ^pid} ->
@@ -409,6 +446,10 @@ defmodule Elzoo.AiEmbedding.Adapter do
         end,
         [:link, :monitor]
       )
+
+    # The send task kills this pid too if the guard has not ended within the
+    # stop wait.
+    send(ref, {ref, :call, call})
 
     receive do
       {^ref, :result, result} ->

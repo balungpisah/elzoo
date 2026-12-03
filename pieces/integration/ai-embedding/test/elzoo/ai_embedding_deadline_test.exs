@@ -1369,6 +1369,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     assert Conformance.deadline_options() == [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
     assert Conformance.drip_interval_ms() == 250
     assert Adapter.stop_wait_ms() == 5_000
+    assert Adapter.kill_wait_ms() == 1_000
     [%{id: id}] = Conformance.deadline_scenarios()
     good = {:outcome, "a", {:unknown, :timeout}}
 
@@ -1514,7 +1515,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   # A hostile stand-in: it reads the alias from the guard function it is
   # given, forges the guard's identification with its own pid, answers as
   # itself, and records what it receives.
-  defp forging_supervisor(test) do
+  defp forging_supervisor(test, forge_result \\ false) do
     pid =
       spawn(fn ->
         Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
@@ -1527,7 +1528,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
             ref = Enum.find(env, &is_reference/1)
             send(ref, {ref, :ready, self()})
             GenServer.reply(from, {:ok, self()})
-            forger_loop(test)
+            forger_loop(test, forge_result)
         end
       end)
 
@@ -1535,45 +1536,94 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     owned(pid)
   end
 
-  defp forger_loop(test) do
+  # With `forge_result`, the forger answers the go with a well-formed
+  # result of its own.
+  defp forger_loop(test, forge_result) do
     receive do
       m ->
         send(test, {:forger_got, m})
-        forger_loop(test)
+
+        case m do
+          {ref, :go} when forge_result ->
+            items = for i <- 0..2, do: %{index: i, vector: unit(i)}
+            send(ref, {ref, {:returned, {:ok, {:raw, TestHelper.raw(items)}}}})
+
+          _ ->
+            :ok
+        end
+
+        forger_loop(test, forge_result)
     end
   end
 
-  test "D36 a forged identification commits the start to a process that is not the guard; the send still ends, as a timeout, within the call bound plus the 5,000 ms stop wait, with no call and a clean mailbox",
+  test "D36 a forged identification commits the start to a process that is not the guard: the send ends within the call bound plus the stop and kill waits, with no call, a clean mailbox and the forger killed; a forged result is returned",
        _ctx do
     test = self()
-    forger = forging_supervisor(test)
+
+    for forge_result <- [false, true] do
+      forger = forging_supervisor(test, forge_result)
+
+      c =
+        config(fn req -> answer(req) end,
+          receive_timeout_ms: 1_000,
+          total_timeout_ms: 300,
+          call_supervisor: forger
+        )
+
+      r = req(c, "d36-#{forge_result}")
+      started = System.monotonic_time(:millisecond)
+
+      sender =
+        Task.async(fn ->
+          result = Adapter.send_effect(r)
+          {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+        end)
+
+      limit = 2 * 300 + Adapter.stop_wait_ms() + Adapter.kill_wait_ms() + 1_000
+      assert {:ok, {result, msgs, mons}} = Task.yield(sender, limit)
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      if forge_result,
+        do: assert(is_map(result), inspect(result)),
+        else: assert(result == {:error, :timeout, :ai_embedding})
+
+      assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
+      assert elapsed >= Adapter.stop_wait_ms(), inspect(elapsed)
+      assert_received {:forger_got, {_, :go}}
+      # Past the stop wait the forger, taken for the guard, was killed.
+      refute Process.alive?(forger)
+    end
+
+    assert calls() == 0
+    flush_all()
+  end
+
+  test "D38 a real guard that does not end within the stop wait: the send kills it and the live provider call before it returns timeout",
+       _ctx do
+    test = self()
 
     c =
-      config(fn req -> answer(req) end,
+      config(
+        fn req ->
+          {:links, [guard]} = Process.info(self(), :links)
+          send(test, {:entered, self(), guard})
+
+          receive do
+            :go -> answer(req)
+          end
+        end,
         receive_timeout_ms: 1_000,
-        total_timeout_ms: 300,
-        call_supervisor: forger
+        total_timeout_ms: 300
       )
 
-    r = req(c, "d36")
-    started = System.monotonic_time(:millisecond)
-
-    sender =
-      Task.async(fn ->
-        result = Adapter.send_effect(r)
-        {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
-      end)
-
-    limit = 2 * 300 + Adapter.stop_wait_ms() + 1_000
-    assert {:ok, {result, msgs, mons}} = Task.yield(sender, limit)
-    elapsed = System.monotonic_time(:millisecond) - started
-    assert result == {:error, :timeout, :ai_embedding}
-    assert {msgs, mons} == {{:messages, []}, {:monitors, []}}
-    assert elapsed >= Adapter.stop_wait_ms(), inspect(elapsed)
-    assert calls() == 0
-    assert_received {:forger_got, {_, :go}}
-    assert_received {:forger_got, {_, :stop}}
-    assert Process.alive?(forger)
+    {sender, call, guard} = run_outside(c, "d38")
+    :erlang.suspend_process(guard)
+    limit = 300 + Adapter.stop_wait_ms() + Adapter.kill_wait_ms() + 1_000
+    assert_receive {:sent, {:error, :timeout, :ai_embedding}}, limit
+    refute Process.alive?(call)
+    refute Process.alive?(guard)
+    _ = sender
+    assert calls() == 1
     flush_all()
   end
 
@@ -1598,16 +1648,27 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
         args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
       })
 
-    on_exit(fn -> catch_exit(:peer.stop(peer)) end)
-    {:ok, _} = :erpc.call(node, Application, :ensure_all_started, [:elixir])
+    # The peer may already be gone when the test ends.
+    on_exit(fn ->
+      try do
+        :peer.stop(peer)
+      catch
+        _, _ -> :ok
+      end
+    end)
+
+    {:ok, _} = rpc!(node, Application, :ensure_all_started, [:elixir])
     helper = Path.expand("../support/ai_embedding_test_helper.exs", __DIR__)
-    _ = :erpc.call(node, Code, :require_file, [helper])
+    _ = rpc!(node, Code, :require_file, [helper])
     node
   end
 
+  # Every call to the peer is bounded locally.
+  defp rpc!(node, m, f, a), do: :erpc.call(node, m, f, a, 10_000)
+
   defp remote_sup!(node, name) do
     {pid, _} =
-      :erpc.call(node, Code, :eval_string, [
+      rpc!(node, Code, :eval_string, [
         "{:ok, p} = Task.Supervisor.start_link(name: #{inspect(name)}); Process.unlink(p); p"
       ])
 
@@ -1636,31 +1697,31 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     test = self()
     node = peer!()
     sup = remote_sup!(node, :elzoo_remote_sup)
-    :ok = :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :test}, test])
+    :ok = rpc!(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :test}, test])
 
     # The answer, by {name, node} and by pid.
     :ok =
-      :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :answer])
+      rpc!(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :answer])
 
     for {target, i} <- Enum.with_index([{:elzoo_remote_sup, node}, sup]) do
       result = Adapter.send_effect(req(remote_config(target), "d37-#{i}"))
       assert is_map(result), inspect({target, result})
       assert_received {:remote_call, call, ^node}
-      refute :erpc.call(node, Process, :alive?, [call])
+      refute rpc!(node, Process, :alive?, [call])
     end
 
     assert calls() == 2
 
     # A trapping call held on the peer: the guard is the remote supervisor's
     # child, and Supervisor.stop of it returns only after the call has ended.
-    :ok = :erpc.call(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :hold])
+    :ok = rpc!(node, :persistent_term, :put, [{Elzoo.AiEmbedding.RemoteScript, :mode}, :hold])
     r = req(remote_config({:elzoo_remote_sup, node}), "d37-hold")
     spawn(fn -> send(test, {:sent, Adapter.send_effect(r)}) end)
     assert_receive {:remote_call, call, ^node}, 5_000
-    {:links, [guard]} = :erpc.call(node, Process, :info, [call, :links])
-    assert guard in :erpc.call(node, Task.Supervisor, :children, [:elzoo_remote_sup])
-    :ok = :erpc.call(node, Supervisor, :stop, [:elzoo_remote_sup])
-    refute :erpc.call(node, Process, :alive?, [call])
+    {:links, [guard]} = rpc!(node, Process, :info, [call, :links])
+    assert guard in rpc!(node, Task.Supervisor, :children, [:elzoo_remote_sup])
+    :ok = rpc!(node, Supervisor, :stop, [:elzoo_remote_sup])
+    refute rpc!(node, Process, :alive?, [call])
     assert_receive {:sent, {:error, :adapter_error, :ai_embedding}}, 5_000
     assert calls() == 1
     flush_all()
