@@ -52,21 +52,44 @@ defmodule Elzoo.RunHostTimeTest do
       assert %{phase: :live, lease: %{deadline: ^a}} = run(host, :seam)
 
       # No lease reading succeeds from here on, so neither the renewal nor the expiry check
-      # moves the deadline: only advancing the manual time to it fences the Run.
+      # moves the deadline. The expiry check fires at its own moment on the manual time: the
+      # host receives it and its reading task reads (and fails) at that moment.
       Lease.Clock.fail(env.clock, true)
-      ManualTime.advance(199)
+      :erlang.trace(host, true, [:receive, {:tracer, self()}])
+      check_at = a - 50
+      ManualTime.advance_to(check_at)
+      assert_receive {:trace, ^host, :receive, {:expiry, :seam, ^token, ^a}}, 5_000
+      assert_receive {:trace, ^host, :receive, {_, {:read, ^check_at, {:error, _}}}}, 5_000
+
+      # Only advancing the manual time to the deadline fences the Run.
+      ManualTime.advance_to(a - 1)
       refute_receive {:lost, :seam, _, _}, 100
       ManualTime.advance(1)
       assert_receive {:lost, :seam, :expired, _}, 5_000
+      :erlang.trace(host, false, [:receive])
     end
 
-    test "seam_covers_lease_time: the readings of the worker, of business admission and of lease_reading/5 carry the manual node time" do
+    test "seam_covers_lease_time: the readings of the worker, of the host's reading tasks, of business admission and of lease_reading/5 carry the manual node time" do
       env = memory()
       start_supervised!({ManualTime, 1_000_000})
       {host, _} = host(env, notify() ++ [lease_ttl_ms: 4_000, node_time: ManualTime])
       spec = spec("seam-read", stub([answer("read")]))
       :erlang.trace(host, true, [:receive, {:tracer, self()}])
       assert :ok = RunHost.start_run(host, :seam_read, spec)
+
+      # The renewal, due on the manual time, replies; its pending reading is a host reading
+      # task, owed at once on that time, and it confirms the renewal.
+      %{lease: %{due: due, generation: first}} = run(host, :seam_read)
+      ManualTime.advance_to(due)
+
+      eventually(fn ->
+        ManualTime.advance(0)
+        run(host, :seam_read).lease.generation != first
+      end)
+
+      # The renewal that the task's reading confirmed moved the deadline ahead of the time.
+      assert run(host, :seam_read).lease.deadline > ManualTime.now()
+
       ManualTime.advance(25)
 
       assert {:ok, :applied} =
@@ -76,8 +99,10 @@ defmodule Elzoo.RunHostTimeTest do
       key = run(host, :seam_read).stream
       ManualTime.advance(25)
 
-      assert {1_000_050, {:ok, %{sampled_by: 1_000_050}}} =
+      assert {at, {:ok, %{sampled_by: at}}} =
                RunHost.lease_reading(env.lease, key, "node-a", nil, ManualTime)
+
+      assert at == due + 50
 
       :erlang.trace(host, false, [:receive])
       delivered = :erlang.trace_delivered(:all)
@@ -92,16 +117,34 @@ defmodule Elzoo.RunHostTimeTest do
                  do: {t0, r.sampled_by}
                )
 
-      # Business admission's reading, after the first advance.
-      assert [{1_000_025, 1_000_025}] =
+      # The renewal's pending reading, taken by a host reading task at the renewal's moment.
+      assert [_ | _] =
+               tasks =
+               for(
+                 {ref, {:read, t0, {:ok, r}}} when is_reference(ref) <- received,
+                 do: {t0, r.sampled_by}
+               )
+
+      assert Enum.all?(tasks, &(&1 == {due, due}))
+
+      # Business admission's reading, 25 ms after the renewal.
+      assert [{at, at}] =
                for(
                  {:"$gen_call", _, {:reading, :seam_read, _, t0, {:ok, r}}} <- received,
                  do: {t0, r.sampled_by}
                )
 
-      # Every reading that the worker's authorizer took is on the manual time too.
-      for {:"$gen_call", _, {:authorize, :seam_read, _, t0, read}} <- received do
-        assert t0 in [1_000_000, 1_000_025]
+      assert at == due + 25
+
+      # Every reading that the worker's authorizer took is on the manual time too, and at
+      # least one of them succeeded.
+      authorized =
+        for {:"$gen_call", _, {:authorize, :seam_read, _, t0, read}} <- received, do: {t0, read}
+
+      assert Enum.any?(authorized, &match?({_, {:ok, _}}, &1))
+
+      for {t0, read} <- authorized do
+        assert t0 in [1_000_000, due, due + 25]
         with {:ok, r} <- read, do: assert(r.sampled_by == t0)
       end
 
@@ -2711,6 +2754,9 @@ defmodule Elzoo.RunHostTimeTest do
               state(host).jobs,
             do: {ref, pid}
 
+      # The reading task is bounded by the moved deadline on the manual time.
+      assert {moved, {:read_bound, chased}} in ManualTime.pending(host)
+
       eventually(fn -> reader in queued_readers(backend, key) end)
       others = for pid <- queued_readers(backend, key) -- [reader], held?(pid), do: pid
       :sys.resume(backend)
@@ -2728,6 +2774,16 @@ defmodule Elzoo.RunHostTimeTest do
       assert {:expiry, :revived, token, {:pending, record}} in after_reading
       assert [_ | _] = results = for({ref, {:read, _, _}} <- after_reading, do: ref)
       assert Enum.all?(results, &(&1 == chased))
+
+      # That reading is on the manual time, taken at 100 ms before the moved deadline, and
+      # the deadline that its confirmation leaves is still ahead of that time.
+      now = ManualTime.now()
+      assert now == moved - 100
+
+      assert [{^now, {:ok, %{sampled_by: ^now}}}] =
+               for({^chased, {:read, t0, read}} <- after_reading, do: {t0, read})
+
+      assert run(host, :revived).lease.deadline > now
       refute_receive {:lost, :revived, _, _}, 500
       assert %{phase: :live} = run(host, :revived)
       assert :ok = RunHost.reap(host, :revived)

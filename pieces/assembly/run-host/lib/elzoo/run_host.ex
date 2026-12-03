@@ -663,7 +663,7 @@ defmodule Elzoo.RunHost do
     case s.runs[run_ref] do
       %{token: ^token, phase: :starting, admission: nil} = run ->
         # Cancelled before the start's caller is answered (a synchronous cancel).
-        s.c.node_time.cancel(run.start_timer)
+        cancel_start(s, run.start_timer)
         s = %{s | receipts: Map.delete(s.receipts, run_ref)}
         s = put_in(s.runs[run_ref], %{run | phase: :live, admission: :open, waiters: []})
         {:noreply, Enum.reduce(run.waiters, s, &answer(&2, &1, :started))}
@@ -1262,6 +1262,11 @@ defmodule Elzoo.RunHost do
   defp now(%{c: %{node_time: node_time}}), do: node_time.now()
   defp now(%{node_time: node_time}), do: node_time.now()
 
+  # The start deadline's cancel: synchronous on the node's own timers, as before the
+  # `node_time` option; a `node_time` module cancels its own timer.
+  defp cancel_start(%{c: %{node_time: LeaseCheck}}, timer), do: Process.cancel_timer(timer)
+  defp cancel_start(%{c: %{node_time: node_time}}, timer), do: node_time.cancel(timer)
+
   defp cancel(_, nil), do: :ok
   defp cancel(%{c: %{node_time: node_time}}, timer), do: node_time.cancel(timer)
   defp cancel(%{node_time: node_time}, timer), do: node_time.cancel(timer)
@@ -1532,7 +1537,7 @@ defmodule Elzoo.RunHost do
   # renewal's reading) are cancelled: nothing of the lease is due any more.
   defp teardown(s, run_ref, run) do
     token = run.token
-    s.c.node_time.cancel(run.start_timer)
+    cancel_start(s, run.start_timer)
     for {_, {:expiry, ^run_ref, ^token, r}} <- s.jobs, do: Process.exit(r.pid, :kill)
 
     with %{timers: timers, chase: chase} = l <- run.lease do

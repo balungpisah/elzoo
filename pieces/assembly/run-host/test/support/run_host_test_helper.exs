@@ -108,7 +108,10 @@ defmodule Elzoo.RunHost.ManualTime do
   # pending timers live in one Agent named after this module, which a test starts with
   # `start_supervised!({Elzoo.RunHost.ManualTime, at})`. Nothing moves the time but
   # advance/1: it moves the time and then sends every timer that is due by then, in deadline
-  # order (timers with one deadline in the order they were set).
+  # order (timers with one deadline in the order they were set). All of them are sent at the
+  # final time: a receiver that reads now/0 while handling an earlier timer sees the final
+  # time, not that timer's deadline, and a timer that such handling sets is sent only by a
+  # later advance. Tests that need a timer handled at its own moment advance to it first.
   use Agent
 
   def start_link(at),

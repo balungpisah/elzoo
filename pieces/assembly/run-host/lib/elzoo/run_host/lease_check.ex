@@ -89,8 +89,9 @@ defmodule Elzoo.RunHost.LeaseCheck do
   def mark, do: System.unique_integer([:monotonic])
 
   # The default node time of a host (the `node_time` option): the node's monotonic clock in
-  # milliseconds, its timers and their cancel. A cancel is synchronous: once it returns, the
-  # timer's message is either already in the queue or never sent.
+  # milliseconds, its timers and their cancel, as before the option: a lease timer's cancel
+  # is asynchronous (a stale lease message is ignored by its token and deadline). The start
+  # deadline keeps its synchronous cancel on these timers (RunHost.cancel_start/2).
   @doc false
   def now, do: System.monotonic_time(:millisecond)
 
@@ -98,5 +99,5 @@ defmodule Elzoo.RunHost.LeaseCheck do
   def send_after(pid, message, delay_ms), do: Process.send_after(pid, message, delay_ms)
 
   @doc false
-  def cancel(timer), do: Process.cancel_timer(timer)
+  def cancel(timer), do: Process.cancel_timer(timer, async: true, info: false)
 end
