@@ -843,13 +843,17 @@ defmodule Elzoo.KnowledgeIngestTest do
   test "3 a send still running when the step's deadline kills the work is killed with it", ctx do
     # The step's deadline leaves room for the step's database work before the
     # provider call (issue #1380: a 500 ms deadline could expire first).
-    env = env(ctx, seam: %{deadlines: %{embed: 2_000}})
+    deadline = 2_000
+    env = env(ctx, seam: %{deadlines: %{embed: deadline}})
     t = tenant()
     r = submit!(env, t, doc(env, t, "deadline"))
     Script.script(env.script, [:hang])
     Harness.drain_once(env)
     Harness.drain_once(env)
     # the job returned after the kill; the call ends with it and the attempt is :pending
+    assert Script.pids(env.script) != [],
+           "no scripted call started within the embed step deadline of #{deadline} ms"
+
     assert [pid] = Script.pids(env.script)
     assert_down(pid)
     assert [%{outcome: :pending}] = attempts(env, t, r)
