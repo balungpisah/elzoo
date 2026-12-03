@@ -213,10 +213,27 @@ defmodule Elzoo.DynamicUnits do
       found = Enum.find(state.routes, fn {_, r} -> r.mref == ref end) ->
         # A route worker that ended before reporting: delivery is uncertain.
         {route_ref, route} = found
-        GenServer.reply(route.from, {:indeterminate, :delivery})
+        # Answers a caller the worker had not answered (a late reply to an answered call is
+        # dropped by its alias); a delivery whose caller gave up has no one to answer.
+        if route.from, do: GenServer.reply(route.from, {:indeterminate, :delivery})
 
         {:noreply,
          retire(%{state | routes: Map.delete(state.routes, route_ref)}, route_ref, route, :exit)}
+
+      found =
+          Enum.find(state.entries, fn {_, e} ->
+            Enum.any?(e.waiters ++ e.cancel, fn {_, _, m} -> m == ref end)
+          end) ->
+        # A waiting caller is gone: its reply address goes, its pending work stays.
+        {identity, entry} = found
+
+        entry = %{
+          entry
+          | waiters: unaddress(entry.waiters, ref),
+            cancel: unaddress(entry.cancel, ref)
+        }
+
+        {:noreply, put_in(state.entries[identity], entry)}
 
       true ->
         {:noreply, state}
@@ -245,11 +262,11 @@ defmodule Elzoo.DynamicUnits do
 
         if entry.cancel == [],
           do:
-            {:noreply, put_in(state.entries[identity].waiters, join(entry.waiters, {from, :start}))},
+            {:noreply, put_in(state.entries[identity].waiters, join(entry.waiters, from, :start))},
           else: {{:error, :busy}, state}
 
       {:absent, state} ->
-        {:noreply, begin_start(state, identity, {from, :start})}
+        {:noreply, begin_start(state, identity, from, :start)}
 
       {_, state} ->
         {{:error, :busy}, state}
@@ -261,21 +278,49 @@ defmodule Elzoo.DynamicUnits do
   defp operate({:route, identity, message}, from, state) do
     case locate(state, identity) do
       {{:live, pid}, state} -> {:noreply, send_route(state, identity, pid, from, message)}
-      {:absent, state} -> {:noreply, begin_start(state, identity, {from, {:route, message}})}
+      {:absent, state} -> {:noreply, begin_start(state, identity, from, {:route, message})}
       # Starting, reconciling or uncertain: refuse before any send.
       {_, state} -> {{:error, :busy}, state}
     end
   end
 
-  # A caller that gave up a call is not kept: one record per live caller process.
-  defp join(records, {{pid, _}, _} = record) do
-    Enum.reject(records, fn {{caller, _}, _} -> caller == pid or not Process.alive?(caller) end) ++
-      [record]
+  # Waiting work is a record {reply address, kind, caller monitor}: a waiting start (:start),
+  # a pending routed delivery ({:route, message}) or a pending stop (:stop). The directory
+  # monitors each caller. A caller that is gone, or that asks again, leaves no reply address:
+  # its start is forgotten, while a routed delivery or a stop it asked for still happens.
+  defp join(records, {pid, _} = from, kind) do
+    records = Enum.flat_map(records, &if(caller(&1) == pid, do: unaddressed(&1), else: [&1]))
+    records ++ [{from, kind, Process.monitor(pid)}]
   end
 
-  defp join_stop(froms, {pid, _} = from) do
-    Enum.reject(froms, fn {caller, _} -> caller == pid or not Process.alive?(caller) end) ++
-      [from]
+  defp caller({{pid, _}, _, _}), do: pid
+  defp caller(_), do: nil
+
+  defp unaddressed({_, kind, mref}) do
+    if mref, do: Process.demonitor(mref, [:flush])
+
+    case kind do
+      :start -> []
+      # One pending stop is enough; a delivery is its own work.
+      :stop -> [{nil, :stop, nil}]
+      {:route, _} -> [{nil, kind, nil}]
+    end
+  end
+
+  defp unaddress(records, mref) do
+    {gone, kept} = Enum.split_with(records, fn {_, _, m} -> m == mref end)
+    records = kept ++ Enum.flat_map(gone, &unaddressed/1)
+    {stops, rest} = Enum.split_with(records, &match?({nil, :stop, nil}, &1))
+    rest ++ Enum.take(stops, 1)
+  end
+
+  defp answer(records, reply) do
+    for {from, _kind, mref} <- records do
+      if mref, do: Process.demonitor(mref, [:flush])
+      if from, do: GenServer.reply(from, reply)
+    end
+
+    :ok
   end
 
   ## Starting
@@ -283,7 +328,7 @@ defmodule Elzoo.DynamicUnits do
   # The directory records the identity as starting and spawns one per-start process, which it
   # monitors and does not link. That process runs the callback and start_child/2, reports, and
   # on the directory's go runs the first-answer barrier.
-  defp begin_start(state, identity, waiter) do
+  defp begin_start(state, identity, {pid, _} = from, kind) do
     generation = make_ref()
     directory = self()
     %{unit_options: callback, registry: registry, supervisor: supervisor} = state
@@ -305,7 +350,7 @@ defmodule Elzoo.DynamicUnits do
       token: nil,
       terminal: false,
       expired: false,
-      waiters: [waiter],
+      waiters: [{from, kind, Process.monitor(pid)}],
       cancel: [],
       routes: []
     }
@@ -383,7 +428,14 @@ defmodule Elzoo.DynamicUnits do
   end
 
   defp child_reported(state, identity, entry, {:error, reason}) do
-    reason = if reason == :start_failed and not available?(state), do: :unavailable, else: reason
+    reason =
+      cond do
+        # A start cancelled by a stop is busy, whatever its child start then reported.
+        entry.cancel != [] -> :busy
+        reason == :start_failed and not available?(state) -> :unavailable
+        true -> reason
+      end
+
     demonitor_helper(entry)
     drop(state, identity, {:error, reason})
   end
@@ -419,11 +471,14 @@ defmodule Elzoo.DynamicUnits do
 
     state =
       Enum.reduce(waiters, state, fn
-        {from, :start}, state ->
-          GenServer.reply(from, {:ok, entry.pid})
+        {from, :start, mref}, state ->
+          if mref, do: Process.demonitor(mref, [:flush])
+          if from, do: GenServer.reply(from, {:ok, entry.pid})
           state
 
-        {from, {:route, message}}, state ->
+        {from, {:route, message}, mref}, state ->
+          # A routed delivery happens even when its caller no longer waits.
+          if mref, do: Process.demonitor(mref, [:flush])
           send_route(state, identity, entry.pid, from, message)
       end)
 
@@ -454,9 +509,12 @@ defmodule Elzoo.DynamicUnits do
         end)
 
       available?(state) and (not Process.alive?(pid) or registered?(state, identity, pid)) ->
-        # A supervisor restart: a new incarnation that starts with a barrier of its own.
+        # A supervisor restart: a new incarnation that starts with a barrier of its own. The
+        # previous incarnation ended abnormally (a restart follows only that), so what waited
+        # on its first answer is busy, and its outstanding routes stay its own.
         kill_helper(entry)
         clear_unit(entry)
+        reply_waiters(entry, {:error, :busy})
         directory = self()
         {helper, helper_ref} = spawn_monitor(fn -> barrier(directory, pid) end)
 
@@ -469,7 +527,9 @@ defmodule Elzoo.DynamicUnits do
             timer: nil,
             token: nil,
             terminal: false,
-            expired: false
+            expired: false,
+            waiters: [],
+            routes: []
         }
 
         {:noreply, put_in(state.entries[identity], entry)}
@@ -484,6 +544,10 @@ defmodule Elzoo.DynamicUnits do
     entry = %{entry | terminal: terminal}
 
     cond do
+      entry.phase == :settling ->
+        # The settlement decides; a later announcement of this admission is stopped.
+        {:noreply, put_in(state.entries[identity], %{entry | ref: nil, pid: nil})}
+
       entry.phase == :starting and reason == :noproc ->
         # The Unit ended before this monitor: its reason is unknown here, so the supervisor's
         # view decides (gone is a failed start; a restart or a remaining child is busy).
@@ -650,10 +714,12 @@ defmodule Elzoo.DynamicUnits do
             :exit, _ -> :exit
           end
 
-        GenServer.reply(
-          from,
-          if(outcome == :ok, do: {:ok, :routed}, else: {:indeterminate, :delivery})
-        )
+        if from,
+          do:
+            GenServer.reply(
+              from,
+              if(outcome == :ok, do: {:ok, :routed}, else: {:indeterminate, :delivery})
+            )
 
         send(directory, {:route_done, ref, outcome})
       end)
@@ -666,22 +732,30 @@ defmodule Elzoo.DynamicUnits do
   # Only a completed barrier of the Unit that is still live refreshes the deadline; a failed
   # or stale one may let a deferred expiry act, and changes nothing else.
   defp retire(state, ref, route, outcome) do
-    case state.entries[route.identity] do
-      %{phase: :live} = entry ->
+    entry = state.entries[route.identity]
+
+    cond do
+      entry == nil ->
+        state
+
+      # A route of an earlier incarnation decides nothing for the current one.
+      ref not in entry.routes ->
+        state
+
+      entry.phase == :live ->
         entry = %{entry | routes: List.delete(entry.routes, ref)}
         state = put_in(state.entries[route.identity], entry)
 
         cond do
           outcome == :ok and entry.pid == route.unit -> refresh(state, route.identity)
+          # An expiry deferred by this incarnation's routes acts once the last is retired,
+          # unless a completed barrier has refreshed the deadline since.
           entry.routes == [] and entry.expired -> arm_now(state, route.identity)
           true -> state
         end
 
-      %{} = entry ->
+      true ->
         put_in(state.entries[route.identity], %{entry | routes: List.delete(entry.routes, ref)})
-
-      nil ->
-        state
     end
   end
 
@@ -699,7 +773,7 @@ defmodule Elzoo.DynamicUnits do
         entry = state.entries[identity]
 
         {:noreply,
-         put_in(state.entries[identity], %{entry | cancel: join_stop(entry.cancel, from)})}
+         put_in(state.entries[identity], %{entry | cancel: join(entry.cancel, from, :stop)})}
 
       {{:live, pid}, state} ->
         case DynamicSupervisor.terminate_child(state.supervisor, pid) do
@@ -728,12 +802,12 @@ defmodule Elzoo.DynamicUnits do
       from == nil ->
         {{:error, :busy}, state}
 
-      entry.stage == :child ->
+      entry.stage == :child and entry.pid == nil ->
         {:noreply,
-         put_in(state.entries[identity], %{entry | cancel: join_stop(entry.cancel, from)})}
+         put_in(state.entries[identity], %{entry | cancel: join(entry.cancel, from, :stop)})}
 
       true ->
-        entry = %{entry | cancel: join_stop(entry.cancel, from)}
+        entry = %{entry | cancel: join(entry.cancel, from, :stop)}
         stop_child(state, identity, entry.generation, entry.pid)
         kill_helper(entry)
         {:noreply, drop(put_in(state.entries[identity], entry), identity)}
@@ -826,9 +900,7 @@ defmodule Elzoo.DynamicUnits do
     if entry.pid == pid, do: entry, else: %{entry | pid: pid, ref: Process.monitor(pid)}
   end
 
-  defp reply_waiters(entry, reply) do
-    for {from, _} <- entry.waiters, do: GenServer.reply(from, reply)
-  end
+  defp reply_waiters(entry, reply), do: answer(entry.waiters, reply)
 
   defp demonitor_helper(entry) do
     if entry.helper_ref, do: Process.demonitor(entry.helper_ref, [:flush])
@@ -887,7 +959,7 @@ defmodule Elzoo.DynamicUnits do
   defp drop(state, identity, waiting \\ {:error, :busy}) do
     entry = state.entries[identity]
     clear_unit(entry)
-    for from <- entry.cancel, do: GenServer.reply(from, :ok)
+    answer(entry.cancel, :ok)
     reply_waiters(entry, waiting)
     %{state | entries: Map.delete(state.entries, identity)}
   end

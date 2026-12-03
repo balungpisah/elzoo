@@ -1007,12 +1007,24 @@ defmodule Elzoo.DynamicUnitsTest do
     end)
 
     assert {:ok, ^unit} = DynamicUnits.find(d, "held")
+    assert {:ok, ^unit} = DynamicUnits.start(d, "held")
     timed_call(:other, fn -> DynamicUnits.start(d, "other") end)
     assert {{:ok, other}, other_ms} = answer(:other)
     timed_call(:find, fn -> DynamicUnits.find(d, "other") end)
     assert {{:ok, ^other}, find_ms} = answer(:find)
     refute_receive {:timed, :route, _, _}, 0
-    assert {{:indeterminate, :delivery}, route_ms} = answer(:route)
+
+    # The route process answers its caller itself: with the directory suspended, the answer
+    # still arrives when the barrier ends.
+    {route_result, route_ms} =
+      try do
+        assert :erlang.suspend_process(d)
+        answer(:route)
+      after
+        resume_suspended(d)
+      end
+
+    assert route_result == {:indeterminate, :delivery}
     assert route_ms >= 5_000
     IO.puts("group 6: start other #{other_ms} ms, find #{find_ms} ms, route #{route_ms} ms")
     send(unit, :continue)
@@ -1156,22 +1168,21 @@ defmodule Elzoo.DynamicUnitsTest do
     timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
     assert_receive {:starting, "held", starter}, 30_000
 
-    # Callers that give up their wait (here: they die) are not kept as waiters.
-    for _ <- 1..5 do
-      caller = spawn(fn -> DynamicUnits.start(d, "held") end)
+    # A burst of callers that give up their wait (here: they die) leaves no record, with no
+    # later call needed: the directory monitors each caller.
+    callers =
+      for _ <- 1..12 do
+        spawn(fn -> DynamicUnits.start(d, "held") end)
+      end
 
-      eventually(fn ->
-        Enum.any?(:sys.get_state(d).entries["held"].waiters, &match?({{^caller, _}, _}, &1))
-      end)
-
-      Process.exit(caller, :kill)
-    end
-
+    eventually(fn -> length(:sys.get_state(d).entries["held"].waiters) == 13 end)
+    for caller <- callers, do: Process.exit(caller, :kill)
+    eventually(fn -> length(:sys.get_state(d).entries["held"].waiters) == 1 end)
     timed_call(:last, fn -> DynamicUnits.start(d, "held") end)
 
     eventually(fn ->
       waiters = :sys.get_state(d).entries["held"].waiters
-      length(waiters) == 2 and Enum.all?(waiters, fn {{pid, _}, _} -> Process.alive?(pid) end)
+      length(waiters) == 2 and Enum.all?(waiters, fn {{pid, _}, _, _} -> Process.alive?(pid) end)
     end)
 
     # A dead starter's start settles once; nothing of it stays.
@@ -1297,5 +1308,219 @@ defmodule Elzoo.DynamicUnitsTest do
     assert {{:ok, :routed}, _} = answer(:route)
     eventually(fn -> :sys.get_state(d).routes == %{} end)
     assert :sys.get_state(d).entries["routed"].token == token
+  end
+
+  ## Second review of the ELZ-516 batch
+
+  # The starter is suspended inside start_child/2; the supervisor then completes the start, so
+  # the directory learns the PID from the announcement while the starter's report waits.
+  defp announced_before_report(p, d, id) do
+    sup = p.supervisor
+    probe(%{callback: :block})
+    timed_call(:start, fn -> DynamicUnits.start(d, id) end)
+    assert_receive {:starting, ^id, starter}, 30_000
+    probe(%{callback: :ok})
+
+    try do
+      assert :erlang.suspend_process(sup)
+      send(starter, :continue)
+
+      eventually(fn ->
+        match?({:message_queue_len, n} when n > 0, Process.info(sup, :message_queue_len))
+      end)
+
+      assert :erlang.suspend_process(starter)
+    after
+      resume_suspended(sup)
+    end
+
+    eventually(fn -> is_pid(:sys.get_state(d).entries[id].pid) end)
+    {starter, :sys.get_state(d).entries[id].pid}
+  end
+
+  test "a_replacement_does_not_answer_the_first_admissions_waiters", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    probe(%{callback: :block})
+    timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:starting, "held", starter}, 30_000
+    probe(%{callback: :ok})
+
+    try do
+      assert :erlang.suspend_process(d)
+      send(starter, :continue)
+
+      # The first Unit is started and announced, ends abnormally before the directory watches
+      # it, and its replacement is announced too, all before the directory reads its mailbox.
+      eventually(fn ->
+        {:messages, queued} = Process.info(d, :messages)
+        Enum.any?(queued, &match?({:start_child, ^starter, {:ok, _}}, &1))
+      end)
+
+      [{first, nil}] = Registry.lookup(p.registry, "held")
+      Process.exit(first, :kill)
+
+      eventually(fn ->
+        {:messages, queued} = Process.info(d, :messages)
+        Enum.any?(queued, &match?({:unit_started, "held", _, pid} when pid != first, &1))
+      end)
+    after
+      resume_suspended(d)
+    end
+
+    assert {{:error, :busy}, _} = answer(:start)
+    eventually(fn -> match?({:ok, _}, DynamicUnits.find(d, "held")) end)
+  end
+
+  test "a_cancelled_start_that_then_fails_is_busy", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    {:ok, _} = DynamicUnits.start(d, "a")
+    {:ok, _} = DynamicUnits.start(d, "b")
+    probe(%{callback: :block})
+    timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:starting, "held", starter}, 30_000
+    timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+    eventually(fn -> :sys.get_state(d).entries["held"].cancel != [] end)
+    probe(%{callback: :ok})
+    # The supervisor is full, so the child start fails after the stop came.
+    send(starter, :continue)
+    assert {{:error, :busy}, _} = answer(:start)
+    assert {:ok, _} = answer(:stop)
+    refute Map.has_key?(:sys.get_state(d).entries, "held")
+  end
+
+  test "a_stop_with_a_known_pid_does_not_wait_for_the_starter", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    {starter, unit} = announced_before_report(p, d, "held")
+
+    try do
+      timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+      assert {:ok, stop_ms} = answer(:stop)
+      IO.puts("stop with a known pid, starter suspended: #{stop_ms} ms")
+      assert {{:error, :busy}, _} = answer(:start)
+      refute Process.alive?(unit)
+      assert DynamicSupervisor.count_children(p.supervisor).specs == 0
+    after
+      resume_suspended(starter)
+    end
+
+    eventually(fn -> Registry.lookup(p.registry, "held") == [] end)
+    assert {:ok, _} = DynamicUnits.start(d, "held")
+  end
+
+  test "a_unit_down_during_settlement_keeps_it_settling", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    sup = p.supervisor
+    {starter, unit} = announced_before_report(p, d, "held")
+
+    try do
+      assert :erlang.suspend_process(sup)
+      Process.exit(starter, :kill)
+      assert {{:error, :busy}, _} = answer(:start)
+      eventually(fn -> :sys.get_state(d).entries["held"].phase == :settling end)
+      ref = Process.monitor(unit)
+      Process.exit(unit, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^unit, :killed}
+      eventually(fn -> :sys.get_state(d).entries["held"].phase == :settling end)
+    after
+      resume_suspended(sup)
+    end
+
+    # The supervisor restarts the Unit; settlement stops that child too.
+    eventually(fn -> DynamicSupervisor.count_children(sup).specs == 0 end)
+    eventually(fn -> :sys.get_state(d).entries == %{} end)
+    eventually(fn -> Registry.lookup(p.registry, "held") == [] end)
+  end
+
+  test "a_waking_routes_delivery_survives_its_caller", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    probe(%{callback: :block})
+    router = spawn(fn -> DynamicUnits.route(d, "held", {:durable_unit_input, "kept", 4}) end)
+    assert_receive {:starting, "held", starter}, 30_000
+    Process.exit(router, :kill)
+    timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+    eventually(fn -> length(:sys.get_state(d).entries["held"].waiters) == 2 end)
+    probe(%{callback: :ok})
+    send(starter, :continue)
+    assert {{:ok, unit}, _} = answer(:start)
+    assert_receive {:evaluated, ^unit, _, 4}, 30_000
+    eventually(fn -> :sys.get_state(d).routes == %{} end)
+  end
+
+  test "a_replacement_starts_with_no_routes_of_the_old_unit", ctx do
+    p = pool(Map.put(ctx, :observer, self()), RegistryA, idle_ms: 200)
+    d = p.directory
+    {:ok, unit} = DynamicUnits.start(d, "routed")
+
+    worker =
+      try do
+        assert :erlang.suspend_process(unit)
+        :erlang.trace(d, true, [:send, :set_on_spawn, {:tracer, self()}])
+
+        timed_call(:route, fn ->
+          DynamicUnits.route(d, "routed", {:durable_unit_input, "old", 3})
+        end)
+
+        assert_receive {:trace, worker, :send, {:"$gen_call", _, :snapshot}, ^unit}, 30_000
+        untrace(d, [:send, :set_on_spawn])
+        assert :erlang.suspend_process(worker)
+        Process.exit(unit, :kill)
+        worker
+      after
+        untrace(d, [:send, :set_on_spawn])
+      end
+
+    # The replacement goes live with no outstanding route, so its idle expiry acts while the
+    # old route's worker is still suspended.
+    eventually(fn ->
+      match?(
+        %{phase: :live, pid: pid, routes: []} when pid != unit,
+        :sys.get_state(d).entries["routed"]
+      )
+    end)
+
+    absent(p, "routed")
+    assert :erlang.resume_process(worker)
+    assert {{:indeterminate, :delivery}, _} = answer(:route)
+    eventually(fn -> :sys.get_state(d).routes == %{} end)
+  end
+
+  test "an_explicit_call_about_a_restarting_identity_and_an_unrelated_call", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    {:ok, unit} = DynamicUnits.start(d, "restarting")
+    assert {:ok, :applied} = DurableUnit.step(unit, "seed", 5)
+    probe(%{block_offer: true})
+    Process.exit(unit, :kill)
+
+    assert_receive {:offered, restarted, %Outbox.Item{stream: "restarting"}} when restarted != unit,
+                   30_000
+
+    # A find of the restarting identity first, then an unrelated find.
+    timed_call(:same, fn -> DynamicUnits.find(d, "restarting") end)
+    timed_call(:other, fn -> DynamicUnits.find(d, "unrelated") end)
+
+    if recovery_after_init?() do
+      # The restart does not hold the supervisor: both answer.
+      assert {{:error, :busy}, _} = answer(:same)
+      assert {:not_found, _} = answer(:other)
+      probe(%{block_offer: false})
+      send(restarted, :continue)
+    else
+      # The explicit call reads the supervisor, which the restart's init holds, and the
+      # directory waits with it: the unrelated call waits behind it (README).
+      refute_receive {:timed, _, _, _}, 300
+      probe(%{block_offer: false})
+      send(restarted, :continue)
+      assert {same, _} = answer(:same)
+      assert same in [{:ok, restarted}, {:error, :busy}]
+      assert {:not_found, _} = answer(:other)
+    end
+
+    eventually(fn -> DynamicUnits.find(d, "restarting") == {:ok, restarted} end)
   end
 end

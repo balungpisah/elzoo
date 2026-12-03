@@ -87,9 +87,12 @@ directory call that asks it, for at most the Unit's shutdown policy (5,000 ms,
 then a kill) from the moment the supervisor takes the request:
 `DynamicSupervisor.terminate_child/2` waits inside the supervisor, behind any
 child start or restart that already occupies it. After a Unit's exit, the
-directory reads the supervisor's children in a reconcile helper, so a restart
-whose `init/1` occupies the supervisor holds no other identity (that identity is
-`:busy` meanwhile).
+directory reads the supervisor's children in a reconcile helper, so an
+unattended restart whose `init/1` occupies the supervisor holds no other
+identity (that identity is `:busy` meanwhile). This holds only while no call
+asks about that identity: a `find/2`, `start/2` or `route/3` of an identity
+whose exit is being reconciled reads the supervisor in the directory, so it
+and every call after it wait while that restart's `init/1` runs.
 A Unit that never gives its first answer stays starting (`find/2` and `route/3`
 `:busy`, no idle timer) until a stop ends it. A caller that needs a shorter wait
 runs the call in a process of its own and gives up the wait there
@@ -173,6 +176,14 @@ and DY9, for a route's wake). Six more name the start and route rules:
 start_waits_for_first_answer_not_the_directory, stop_ends_a_starting_unit,
 unit_that_ends_before_its_first_answer, route_barrier_does_not_hold_the_directory,
 stop_during_callback_leaves_no_child and orphan_of_a_dead_starter_is_stopped.
+Further tests name the review cases, among them
+a_replacement_does_not_answer_the_first_admissions_waiters,
+a_cancelled_start_that_then_fails_is_busy,
+a_stop_with_a_known_pid_does_not_wait_for_the_starter,
+a_unit_down_during_settlement_keeps_it_settling,
+a_waking_routes_delivery_survives_its_caller,
+a_replacement_starts_with_no_routes_of_the_old_unit and
+an_explicit_call_about_a_restarting_identity_and_an_unrelated_call.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the
