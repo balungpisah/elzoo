@@ -16807,7 +16807,7 @@
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/object-store/piece.json",
-      "manifest_sha256": "85e3493ca237443c3893d9f724dfd78897dd831b6c7c82cdee898f3da0d0598c"
+      "manifest_sha256": "9e0c4e8e63f3e43a756a60b5bf53bc86833a2f40f71f1b56f9af8bf891a8b087"
     },
     {
       "id": "integration/observability",
