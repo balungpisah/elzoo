@@ -254,7 +254,8 @@ tests that read the index, and the per-ID consumers of those IDs. One of the
 root tests plans the export of every ready Piece together. A ready Piece that
 the change touches and that has no per-ID consumer runs once in a copied
 consumer of its own: its dependency closure is copied and compiled, and only
-its own tests run there, with a limit of 300 s for that test. Compile warnings
+its own tests run there, with a limit of 300 s for that test, or the ID's own
+limit from the table in `Elzoo.CheckSelection`. Compile warnings
 (Elixir and Cure) are errors in every copied consumer. The gate still does not
 see one thing: the tests of the dependencies do not run in the consumer of the
 changed Piece. It is a selected check, not the full check. It refuses a change
