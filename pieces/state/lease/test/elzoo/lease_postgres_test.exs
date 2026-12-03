@@ -16,6 +16,11 @@ Code.require_file("../support/lease_test_helper.exs", __DIR__)
   path -> Code.require_file(path)
 end
 
+# ELZ-551: a Repo whose sessions start with a search_path that names a prefix ahead of pg_catalog.
+defmodule Elzoo.Lease.PathRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.Lease.LS28Repo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -1642,29 +1647,28 @@ defmodule Elzoo.LeasePostgresTest do
     assert {:indeterminate, info} = Lease.claim(hooked, "lost", "alice", @minute)
     assert {:committed, 1} = Lease.confirm(lease, info)
 
-    # A keyed record that the Store appends on another stream of the prefix: the lease still works.
-    {:ok, rows, _} =
-      Elzoo.Lease.Record.records(
-        "keyed",
-        0,
-        [{"added", 1, "y"}],
-        TestHelper.fold(),
-        TestHelper.limits()
+    # A keyed record that the event log's Writer appends on another stream of the prefix: the
+    # lease still works beside it.
+    {:ok, writer} =
+      Elzoo.DurableLog.Writer.start_link(
+        store: keyed_store,
+        stream: "keyed",
+        fold: TestHelper.fold(),
+        limits: TestHelper.limits()
       )
 
-    assert {:committed, 1} =
-             Postgres.append(
-               keyed_store,
-               "keyed",
-               0,
-               Enum.map(rows, &Map.put(&1, :lookup_key, "job-1")),
-               []
-             )
+    assert {:committed, 1} = Elzoo.DurableLog.Writer.append(writer, [{"added", 1, "y", "job-1"}])
 
     assert {:ok, %{sequence: 1, lookup_key: "job-1"}} =
              Postgres.lookup(keyed_store, "keyed", "job-1")
 
     assert {:held, _} = Lease.claim(lease, "k3", "carol", @minute)
+    assert {:ok, %{through: 0, as_of: 1}} = Lease.retention_bound(lease, "k3")
+
+    # The production read returns all eight fields of every column row (so no row is taken as
+    # plain for want of the three plainness facts).
+    {catalog_columns, _, _} = Elzoo.Lease.Postgres.catalog(lease.backend)
+    assert catalog_columns != [] and Enum.all?(catalog_columns, &(length(&1) == 8))
 
     assert [[0]] =
              SQL.query!(
@@ -1723,8 +1727,12 @@ defmodule Elzoo.LeasePostgresTest do
             "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
           ],
           not_null: [
-            "ALTER TABLE #{records} ADD COLUMN lookup_key text NOT NULL DEFAULT ''",
-            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 0 AND 512)"
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text NOT NULL",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
+          ],
+          default: [
+            "ALTER TABLE #{records} ADD COLUMN lookup_key text DEFAULT 'zz'",
+            "ALTER TABLE #{records} ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)"
           ],
           other_bound: [
             "ALTER TABLE #{records} ADD COLUMN lookup_key text",
@@ -1766,6 +1774,7 @@ defmodule Elzoo.LeasePostgresTest do
           not_null:
             {["lookup_key"],
              ["elzoo_log_records_lookup_key_not_null", "elzoo_record_lookup_key_bounds"]},
+          default: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
           other_bound: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
           no_check: {["lookup_key"], []},
           not_valid: {["lookup_key"], ["elzoo_record_lookup_key_bounds"]},
@@ -1800,5 +1809,79 @@ defmodule Elzoo.LeasePostgresTest do
 
       assert {:ok, _} = TestHelper.pg_lease(store)
     end
+
+    # search_path: a schema's own octet_length(text) ahead of pg_catalog. The CHECK below binds
+    # to it and, under that path, renders exactly as the pinned text; the read pins search_path
+    # to pg_catalog, so it renders schema-qualified and is refused. A real lookup prefix read
+    # through the same session is accepted, and the session's search_path is unchanged.
+    shadow = TestHelper.schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, shadow) end)
+    sp = Postgres.identifier(shadow)
+
+    SQL.query!(
+      TestRepo,
+      "CREATE FUNCTION #{sp}.octet_length(text) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'",
+      [],
+      log: false
+    )
+
+    SQL.query!(TestRepo, "ALTER TABLE #{sp}.elzoo_log_records ADD COLUMN lookup_key text", [],
+      log: false
+    )
+
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        SQL.query!(TestRepo, "SET LOCAL search_path TO #{sp}, pg_catalog", [], log: false)
+
+        SQL.query!(
+          TestRepo,
+          "ALTER TABLE #{sp}.elzoo_log_records ADD CONSTRAINT elzoo_record_lookup_key_bounds CHECK (lookup_key IS NULL OR octet_length(lookup_key) BETWEEN 1 AND 512)",
+          [],
+          log: false
+        )
+      end)
+
+    {:ok, path_repo} =
+      Elzoo.Lease.PathRepo.start_link(
+        url: TestHelper.url!(),
+        pool_size: 1,
+        log: false,
+        parameters: [search_path: "#{sp}, pg_catalog"]
+      )
+
+    Process.unlink(path_repo)
+
+    on_exit(fn ->
+      try do
+        Supervisor.stop(path_repo)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    show = fn -> SQL.query!(Elzoo.Lease.PathRepo, "SHOW search_path", [], log: false).rows end
+    path_before = show.()
+    assert [[shown]] = path_before
+    assert shown =~ shadow
+
+    assert {:error,
+            {:schema,
+             %{
+               records: %{
+                 columns: %{missing: [], unexpected: [{"lookup_key", "text", "YES", nil}]},
+                 constraints: %{
+                   missing: [],
+                   unexpected: [{"elzoo_record_lookup_key_bounds", "c", rendered}]
+                 }
+               }
+             }}} = TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, shadow))
+
+    assert rendered =~ "#{shadow}.octet_length" or rendered =~ ~s("#{shadow}".octet_length)
+    assert show.() == path_before
+
+    assert {:ok, _} =
+             TestHelper.pg_lease(TestHelper.pg_store(Elzoo.Lease.PathRepo, lookup_prefix))
+
+    assert show.() == path_before
   end
 end

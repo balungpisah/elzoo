@@ -912,9 +912,11 @@ defmodule Elzoo.LeaseTest do
     assert unexpected.(shape.(columns, since_18 ++ [check], 190_000)) == {[], [as_tuple.(check)]}
 
     # Look-alikes: another type, NOT NULL with a default, another bound.
+    # One fact changed at a time, each with the exact CHECK: the type, the nullability, the default.
     for bad_column <- [
           ["elzoo_log_records", "lookup_key", "bytea", "YES", nil],
-          ["elzoo_log_records", "lookup_key", "text", "NO", "''::text"]
+          ["elzoo_log_records", "lookup_key", "text", "NO", nil],
+          ["elzoo_log_records", "lookup_key", "text", "YES", "'zz'::text"]
         ] do
       assert unexpected.(shape.(columns ++ [bad_column], since_18 ++ [check], 190_000)) ==
                {[as_tuple.(bad_column)], [as_tuple.(check)]}
@@ -959,15 +961,24 @@ defmodule Elzoo.LeaseTest do
     plain8 = fn rows -> Enum.map(rows, &(&1 ++ ["NEVER", "NO", nil])) end
     assert :ok = shape.(plain8.(columns ++ [column]), since_18 ++ [check], 190_000)
 
+    # One plainness fact changed at a time, each with the exact CHECK: generated, identity, domain.
+    # The column is reported with its facts and the CHECK with it (the group is not whole).
     for {extra, reason} <- [
           {["ALWAYS", "NO", nil], %{is_generated: "ALWAYS", is_identity: "NO", domain_name: nil}},
+          {["NEVER", "YES", nil], %{is_generated: "NEVER", is_identity: "YES", domain_name: nil}},
           {["NEVER", "NO", "lk"], %{is_generated: "NEVER", is_identity: "NO", domain_name: "lk"}}
         ] do
       look = column ++ extra
 
       assert {:schema,
-              %{records: %{columns: %{unexpected: [{"lookup_key", "text", "YES", nil, ^reason}]}}}} =
-               shape.(plain8.(columns) ++ [look], since_18 ++ [check], 190_000)
+              %{
+                records: %{
+                  columns: %{missing: [], unexpected: [{"lookup_key", "text", "YES", nil, ^reason}]},
+                  constraints: %{missing: [], unexpected: unexpected_constraints}
+                }
+              }} = shape.(plain8.(columns) ++ [look], since_18 ++ [check], 190_000)
+
+      assert unexpected_constraints == [as_tuple.(check)]
     end
 
     identity =

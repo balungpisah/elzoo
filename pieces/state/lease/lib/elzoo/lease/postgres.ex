@@ -109,6 +109,14 @@ defmodule Elzoo.Lease.Postgres do
   end
 
   defp shape(backend) do
+    {columns, constraints, server_version_num} = catalog(backend)
+    compare_shape(columns, constraints, server_version_num)
+  end
+
+  # The catalog rows that shape/1 compares. Public only so that a test can check the production
+  # read itself (eight fields per column row); not part of the Piece's API.
+  @doc false
+  def catalog(backend) do
     columns =
       query(
         backend,
@@ -116,17 +124,41 @@ defmodule Elzoo.Lease.Postgres do
         [backend.prefix]
       ).rows
 
+    # pg_get_constraintdef names a function or type bare when the session's search_path finds it,
+    # so the same text can mean another function (a schema's own octet_length ahead of
+    # pg_catalog). The read pins search_path to pg_catalog for this statement: anything not in
+    # pg_catalog then renders schema-qualified and equals no pin. The statement saves the caller's
+    # search_path, pins it, reads, and sets the saved value back (each step a MATERIALIZED CTE
+    # that the next reads), so the session's setting is unchanged afterwards; a statement that
+    # raises aborts its transaction, whose rollback restores it.
     constraints =
       query(
         backend,
-        "SELECT cl.relname, c.conname, c.contype::text, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE n.nspname = $1 AND cl.relname IN ('elzoo_log_heads', 'elzoo_log_records')",
+        """
+        WITH saved AS MATERIALIZED (SELECT current_setting('search_path') AS value),
+        pinned AS MATERIALIZED (
+          SELECT set_config('search_path', 'pg_catalog', true) AS value FROM saved),
+        found AS MATERIALIZED (
+          SELECT cl.relname, c.conname, c.contype::text AS contype,
+                 pg_get_constraintdef(c.oid) AS definition
+          FROM pinned, pg_constraint c
+          JOIN pg_class cl ON cl.oid = c.conrelid
+          JOIN pg_namespace n ON n.oid = cl.relnamespace
+          WHERE n.nspname = $1 AND cl.relname IN ('elzoo_log_heads', 'elzoo_log_records')),
+        restored AS MATERIALIZED (
+          SELECT set_config('search_path', saved.value, true) AS value
+          FROM saved, (SELECT count(*) FROM found) AS read)
+        SELECT found.relname, found.conname, found.contype, found.definition
+        FROM restored LEFT JOIN found ON true
+        """,
         [backend.prefix]
       ).rows
+      |> Enum.reject(&match?([nil | _], &1))
 
     [[server_version_num]] =
       query(backend, "SELECT current_setting('server_version_num')::integer").rows
 
-    compare_shape(columns, constraints, server_version_num)
+    {columns, constraints, server_version_num}
   end
 
   # The pure OD-1a comparison of the catalog rows that shape/1 reads. Public only so that it
@@ -256,6 +288,9 @@ defmodule Elzoo.Lease.Postgres do
   # lookup_key would key every lease row) while showing the same four fields. Such a column keeps
   # those facts in a fifth element, so it equals no pin and is reported as unexpected (and its
   # plain pin as missing). Rows of four fields after the table name (older test fixtures) are plain.
+  # The four-field form (table, column, type, nullability, default) occurs only in the pure
+  # fixtures of LS23 and ELZ-416, written before ELZ-551: shape/1's read always returns all
+  # eight fields (LS30 checks that), so a production row is never taken as plain for want of them.
   defp column_tuple([_, c, t, n, d]), do: {c, t, n, d}
   defp column_tuple([_, c, t, n, d, "NEVER", "NO", nil]), do: {c, t, n, d}
 

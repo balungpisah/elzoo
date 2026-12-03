@@ -123,7 +123,11 @@ stamp (clock regression) refuses every operation except `seize`.
   lookup column included; that is the owner's to keep away). With
   `quote_all_identifiers` on, the catalog renders quoted names and types, so
   every prefix is refused alike, with or without the group (ELZ-525 reads the
-  catalog with it off). Its rows are ordinary Store records (the lease's fold
+  catalog with it off). The constraints are read with `search_path` pinned to
+  `pg_catalog` for that one statement and set back to the caller's value
+  after it, so a function or type outside `pg_catalog` (a schema's own
+  `octet_length` ahead of it on the caller's path) renders schema-qualified
+  and is refused, and the session's `search_path` is unchanged. Its rows are ordinary Store records (the lease's fold
   and limits are the Store term's own). No outbox items on `complete/4`.
 - **Retention:** only the latest lease record is read; pruning it makes the key
   `pruned_prefix` ambiguous until a `seize`; `retention_bound/2` is advisory.
