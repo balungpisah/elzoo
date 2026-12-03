@@ -595,14 +595,11 @@ the read-back are the one window left, and a queue that dies in it is found by t
   no longer applies", a `<div hidden>`, a `<del>`): only the reviewer sees it.
 - A line that looks like the Dependencies line in a way that the reading rule does not catch (for example
   `- Depends on: ELZ-999`, `- Dependencies - ELZ-999`, a lower-case plain line, or a label with fewer than eight ASCII
-  letters in place) changes nothing that a machine reads; the reviewer sees it as an added line of the change.
+  letters in place, that is five or more look-alike letters) changes nothing that a machine reads; the reviewer sees it as an added line of the change.
 - Review records count by `author_association`, so they stop outside authors only: the workers and the coordinator
   post under the same login. A record edited after it was posted counts as it reads now: the queue cannot tell an edit.
   A blocker written as free prose, with no line beginning `Reviewer:`, `Reviewed:` or `Verdict:`, is not seen by the
   queue; it is the coordinator's to act on.
-- A Dependencies look-alike whose label has fewer than eight ASCII letters in place (five or more look-alike letters)
-  reads like the Dependencies line and is not counted; it has no machine effect, and the reviewer sees it as an added
-  line of the change.
 - Any changed path other than the own task file, the plan file and the views counts as work for the text-only rule,
   `LEDGER.md` included.
 - The plan job runs the pull request's own copy of the check, the workflow step and the guard; only the queue's copy,

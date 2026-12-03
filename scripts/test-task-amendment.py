@@ -165,7 +165,7 @@ class AmendmentCheck(unittest.TestCase):
 
     def test_another_branch_that_changes_no_task_file(self):
         self.repo.write("lib/code.ex", "new\n")
-        self.assertAccepted("ELZOO TASK AMENDMENT: not a task branch", branch="sabrang/publish-1")
+        self.assertAccepted("ELZOO TASK AMENDMENT: not a task branch", branch="coordinator/publish-1")
 
     def test_another_branch_that_changes_task_files_and_rows_is_a_publication(self):
         text = OTHER_TEXT.replace("Its acceptance line.", "Its new acceptance line.")
@@ -174,7 +174,7 @@ class AmendmentCheck(unittest.TestCase):
         rows[2]["issue_body_sha256"] = sha(text)
         rows[0]["status"] = "changed"
         self.repo.write_plan(rows)
-        out = self.assertAccepted("ELZOO TASK AMENDMENT: not a task branch", branch="sabrang/publish-2")
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: not a task branch", branch="coordinator/publish-2")
         self.assertEqual(1, len(out.splitlines()))
 
     def test_only_added_acceptance_lines_print_no_acceptance_change(self):
@@ -481,7 +481,7 @@ class AmendmentCheck(unittest.TestCase):
                                 ("task/ELZ-100x", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
                                 ("task/ELZ-0101", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
                                 ("task/foo", "REFUSED: a branch under task/ must be task/ELZ-NNN"),
-                                ("sabrang/task-ELZ-100", "not a task branch")):
+                                ("coordinator/task-ELZ-100", "not a task branch")):
             with self.subTest(branch=branch):
                 code, out = self.run_check(branch)
                 self.assertIn(verdict, out)
@@ -640,7 +640,7 @@ class AmendmentCheck(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(1, result.returncode, result.stdout)
         self.assertIn("ELZOO TASK AMENDMENT REFUSED: another task's file modified: " + OTHER, result.stdout)
-        env["GITHUB_HEAD_REF"] = "sabrang/publish"
+        env["GITHUB_HEAD_REF"] = "coordinator/publish"
         result = subprocess.run([sys.executable, str(SCRIPT), "github"], cwd=self.repo.root, env=env,
                                 capture_output=True, text=True)
         self.assertEqual((0, "ELZOO TASK AMENDMENT: not a task branch\n"), (result.returncode, result.stdout))

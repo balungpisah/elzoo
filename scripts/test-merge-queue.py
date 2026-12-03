@@ -3449,7 +3449,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_a_publication_branch_is_refused_by_the_queue_as_before(self):
         self.head(other=OTHER_TEXT.replace("Its line.", "Its weaker line."), code=False)
-        self.fake.pr["headRefName"] = "sabrang/publish-1"
+        self.fake.pr["headRefName"] = "coordinator/publish-1"
         self.refuses("PR must use exact task/ELZ-### branch")
 
     def test_a_missing_amendment_check_refuses_every_pull_request(self):
