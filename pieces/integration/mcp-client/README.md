@@ -98,8 +98,10 @@ tool. Draft-04 and draft-06 are refused, not translated. With no `$schema`, a
 schema is refused when any subschema (walked through `properties`,
 `patternProperties`, `definitions`, `$defs`, `dependentSchemas`, the items of
 `allOf`, `anyOf`, `oneOf` and `prefixItems`, `items`, `additionalProperties`,
-`not`, `if`/`then`/`else`, `contains`, `propertyNames` and `unevaluated*`;
-property names are not keywords) has `dependencies`, `additionalItems`, an
+`not`, `if`/`then`/`else`, `contains`, `propertyNames` and `unevaluated*`,
+and from any subschema reached that way to the target of its `$ref`, wherever
+the target lives, for example `#/default/s`; property names are not keywords)
+has `dependencies`, `additionalItems`, an
 array-valued `items`, or a `$ref` with a sibling other than `$schema`,
 `$comment`, `title`, `description`, `default`, `examples`, `deprecated`,
 `readOnly`, `writeOnly`, `definitions` or `$defs` (draft-07 ignores `$ref`

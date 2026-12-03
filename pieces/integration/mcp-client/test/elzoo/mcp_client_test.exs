@@ -600,6 +600,24 @@ defmodule Elzoo.McpClientTest do
       "properties" => %{"x" => %{"$ref" => "#/definitions/s", "required" => ["y"]}}
     }
 
+    items_array = %{
+      "type" => "object",
+      "properties" => %{"x" => %{"type" => "array", "items" => [%{"type" => "integer"}]}}
+    }
+
+    # A `$ref` target outside the applicators (here under `default`) is walked
+    # too: draft-07 reads `#/default/sub` as `#/default/s` alone (it ignores the
+    # `required` sibling), 2020-12 applies both, so `%{"x" => %{}}` was refused
+    # under draft-07 and would be admitted under 2020-12.
+    ref_target = %{
+      "type" => "object",
+      "default" => %{
+        "s" => %{"type" => "object"},
+        "sub" => %{"$ref" => "#/default/s", "required" => ["y"]}
+      },
+      "properties" => %{"x" => %{"not" => %{"$ref" => "#/default/sub"}}}
+    }
+
     ambiguous =
       untrusted_snapshot([
         {"deps", %{"type" => "object", "dependencies" => %{"x" => ["y"]}}},
@@ -613,7 +631,12 @@ defmodule Elzoo.McpClientTest do
            "properties" => %{
              "dependencies" => %{"$ref" => "#/definitions/s", "description" => "a name"}
            }
-         }}
+         }},
+        {"items_array", items_array},
+        {"items_array07",
+         Map.put(items_array, "$schema", "http://json-schema.org/draft-07/schema#")},
+        {"ref_target", ref_target},
+        {"ref_target07", Map.put(ref_target, "$schema", "http://json-schema.org/draft-07/schema#")}
       ])
 
     # Each call matches its schema under either reading, so the refusal is the
@@ -621,7 +644,8 @@ defmodule Elzoo.McpClientTest do
     for {name, args} <- [
           {"deps", %{"x" => 1, "y" => 2}},
           {"addl", %{"x" => %{}}},
-          {"sibling", %{"x" => %{"y" => 1}}}
+          {"sibling", %{"x" => %{"y" => 1}}},
+          {"items_array", %{"x" => [1]}}
         ] do
       assert {:error, {:refused, :invalid_arguments}} =
                McpClient.admission(s.config, declaration(payload(name, args)), ambiguous)
@@ -638,6 +662,37 @@ defmodule Elzoo.McpClientTest do
              McpClient.admission(
                s.config,
                declaration(payload("named", %{"dependencies" => "a"})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("items_array07", %{"x" => [1]})),
+               ambiguous
+             )
+
+    # The `$ref` target case is refused without `$schema`; with the draft-07
+    # `$schema` it keeps the draft-07 reading (the call is refused as a mismatch,
+    # and a call that matches under draft-07 is admitted).
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:error, {:refused, :invalid_arguments}} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target07", %{"x" => %{}})),
+               ambiguous
+             )
+
+    assert {:ok, _} =
+             McpClient.admission(
+               s.config,
+               declaration(payload("ref_target07", %{"x" => 1})),
                ambiguous
              )
 

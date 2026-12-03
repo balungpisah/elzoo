@@ -57,24 +57,94 @@ defmodule Elzoo.McpClient.Snapshot do
   defp has_id?(_), do: false
 
   # Runs only after `Untrusted.build/1` accepted the schema, so it is plain
-  # JSON of bounded size and depth.
-  defp draft07_reading?(%{} = schema) do
-    Map.has_key?(schema, "dependencies") or Map.has_key?(schema, "additionalItems") or
-      is_list(schema["items"]) or
-      (Map.has_key?(schema, "$ref") and Enum.any?(Map.keys(schema), &(&1 not in @annotations))) or
-      Enum.any?(subschemas(schema), &draft07_reading?/1)
+  # JSON of bounded size and depth whose every `$ref` is a local JSON Pointer
+  # that resolves to a schema. Walks every subschema that validation can reach:
+  # from the root through the listed applicators, and through each `$ref` to
+  # its target wherever it lives (for example `#/default/s`). Each node is
+  # visited at most once (keyed by its path), so the walk is linear.
+  defp draft07_reading?(root), do: walk([[]], root, MapSet.new())
+
+  defp walk([], _root, _seen), do: false
+
+  defp walk([path | rest], root, seen) do
+    if MapSet.member?(seen, path) do
+      walk(rest, root, seen)
+    else
+      seen = MapSet.put(seen, path)
+
+      case at(root, path) do
+        %{} = node ->
+          if draft07_keyword?(node),
+            do: true,
+            else: walk(children(node, path) ++ rest, root, seen)
+
+        _ ->
+          walk(rest, root, seen)
+      end
+    end
   end
 
-  defp draft07_reading?(_), do: false
-
-  defp subschemas(schema) do
-    Enum.flat_map(@schema_maps, &(schema |> Map.get(&1) |> map_values())) ++
-      Enum.flat_map(@schema_lists, &(schema |> Map.get(&1) |> list_values())) ++
-      Enum.map(@schema_single, &Map.get(schema, &1))
+  defp draft07_keyword?(node) do
+    Map.has_key?(node, "dependencies") or Map.has_key?(node, "additionalItems") or
+      is_list(node["items"]) or
+      (Map.has_key?(node, "$ref") and Enum.any?(Map.keys(node), &(&1 not in @annotations)))
   end
 
-  defp map_values(%{} = map), do: Map.values(map)
-  defp map_values(_), do: []
-  defp list_values(list) when is_list(list), do: list
-  defp list_values(_), do: []
+  defp children(node, path) do
+    for(
+      key <- @schema_maps,
+      is_map(node[key]),
+      name <- Map.keys(node[key]),
+      do: path ++ [key, name]
+    ) ++
+      for(
+        key <- @schema_lists,
+        is_list(node[key]),
+        index <- 0..(length(node[key]) - 1)//1,
+        do: path ++ [key, index]
+      ) ++
+      for(key <- @schema_single, Map.has_key?(node, key), do: path ++ [key]) ++
+      ref_target(node["$ref"])
+  end
+
+  # The target path of a local JSON Pointer, decoded as `Untrusted` decodes it
+  # (it refused any pointer that JSV would read differently).
+  defp ref_target("#" <> fragment) do
+    case fragment do
+      "" ->
+        [[]]
+
+      "/" <> rest ->
+        segments =
+          rest
+          |> URI.decode()
+          |> String.split("/")
+          |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
+
+        [segments]
+
+      _ ->
+        []
+    end
+  end
+
+  defp ref_target(_), do: []
+
+  defp at(value, []), do: value
+  defp at(%{} = map, [key | rest]) when is_binary(key), do: at(Map.get(map, key), rest)
+
+  defp at(list, [index | rest]) when is_list(list) do
+    case index do
+      i when is_integer(i) ->
+        at(Enum.at(list, i), rest)
+
+      s when is_binary(s) ->
+        with {i, ""} <- Integer.parse(s),
+             true <- i >= 0,
+             do: at(Enum.at(list, i), rest),
+             else: (_ -> nil)
+    end
+  end
+
+  defp at(_, _), do: nil
 end
