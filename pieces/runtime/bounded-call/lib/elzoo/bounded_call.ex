@@ -4,66 +4,102 @@ defmodule Elzoo.BoundedCall do
   Run one function in another process under a time bound, never linked to the
   caller, so the caller gets one result and keeps no trace of the call.
 
-  `run(fun, timeout_ms)` runs `fun` in a plain process; `run(fun, timeout_ms,
+  `run(fun, timeout_ms)` runs `fun` in a plain process. `run(fun, timeout_ms,
   supervisor: sup)` runs it as a child of the `Task.Supervisor` `sup`, whose
-  slot is free again when `run` returns. The result is `{:ok, value}`,
-  `{:error, :crashed}`, `{:error, :timeout}` or, supervised only,
-  `{:error, :not_started}`. See the Piece README for the properties P1 to P8.
+  slot is free again when `run` returns. `run(fun, timeout_ms, supervisor:
+  :owner)` does the same under the head of the caller's `$ancestors` when that
+  is a live local `Task.Supervisor`, and runs the plain variant otherwise or
+  when that start is refused. The result is `{:ok, value}`,
+  `{:error, :crashed}`, `{:error, :timeout}` or, with `supervisor: sup` only,
+  `{:error, :not_started}`. See the Piece README for the properties P1 to P9.
 
   Mechanism: the caller starts a guard with `spawn_monitor/1` and waits for its
-  report or its `:DOWN`. The guard traps exits, monitors the caller and starts
-  the work process linked to itself. The work process links to the guard as
-  its first act (a late start under `sup` finds the guard gone and runs
-  nothing), waits for the guard's go, runs `fun` and answers with its exit
-  reason. The guard reports only after the work process has ended and, under
-  `sup`, after `Task.Supervisor.terminate_child/2` has returned; the caller
-  returns only after the guard's `:DOWN`.
+  report or its `:DOWN`. The guard traps exits, monitors the caller, resolves
+  and checks `sup`, and starts the work process linked to itself. The work
+  process links to the guard as its first act (a late start under `sup` finds
+  the guard gone and runs nothing), monitors it, waits for the guard's go (sent
+  only after the start returned `{:ok, pid}`), runs `fun` and answers with its
+  exit reason. The guard reports only after the work process has ended and,
+  under `sup`, after `Task.Supervisor.terminate_child/2` has returned; the
+  caller returns only after the guard's `:DOWN`.
   """
 
   @max_timeout 4_294_967_295
+  @task_supervisor {:supervisor, Task.Supervisor, 1}
 
   @doc """
   Runs `fun` under `timeout_ms` (0..4,294,967,295) and returns its result. The
-  only option is `supervisor:`, a `Task.Supervisor` pid or name; anything else
-  raises `ArgumentError` before any process starts.
+  only option is `supervisor:`, a `Task.Supervisor` pid or name, or `:owner`;
+  anything else raises `ArgumentError` before any process starts.
   """
   def run(fun, timeout_ms, opts \\ [])
       when is_function(fun, 0) and is_integer(timeout_ms) and timeout_ms >= 0 and
              timeout_ms <= @max_timeout do
     mode = mode(opts)
-    call(fun, timeout_ms, mode)
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    case mode do
+      :owner -> owner(fun, deadline)
+      mode -> call(fun, deadline, mode)
+    end
   end
 
   # The one place that decides who owns the work's process: every GenServer
   # name form of a Task.Supervisor (pid, atom, {:global, _}, {:via, _, _},
-  # {name, node}) is accepted.
+  # {name, node}) is accepted, and :owner.
   defp mode([]), do: :plain
+  defp mode(supervisor: :owner), do: :owner
   defp mode(supervisor: sup) when is_pid(sup) or is_atom(sup), do: {:supervised, sup}
-
   defp mode(supervisor: {:global, _} = sup), do: {:supervised, sup}
   defp mode(supervisor: {:via, mod, _} = sup) when is_atom(mod), do: {:supervised, sup}
-  defp mode(supervisor: {name, node} = sup) when is_atom(name) and is_atom(node), do: {:supervised, sup}
+
+  defp mode(supervisor: {name, node} = sup) when is_atom(name) and is_atom(node),
+    do: {:supervised, sup}
 
   defp mode(opts) do
     raise ArgumentError,
-          "the only option is supervisor: a Task.Supervisor pid or name, got: " <>
+          "the only option is supervisor: a Task.Supervisor pid or name, or :owner, got: " <>
             inspect(opts, limit: 5)
   end
 
-  defp call(fun, timeout_ms, mode) do
+  # :owner never gives :not_started: a head that is not a live local
+  # Task.Supervisor, or a start that it refuses, leads to the plain variant with
+  # the time that is left.
+  defp owner(fun, deadline) do
+    with [head | _] when is_pid(head) <- Process.get(:"$ancestors"),
+         true <- task_supervisor?(head),
+         {:error, :not_started} <- call(fun, deadline, {:supervised, head}) do
+      call(fun, deadline, :plain)
+    else
+      {_, _} = result -> result
+      _ -> call(fun, deadline, :plain)
+    end
+  end
+
+  # Read, never called: only a live local Task.Supervisor has this
+  # $initial_call. A remote pid raises here and counts as not one.
+  defp task_supervisor?(pid) do
+    match?(
+      {_, @task_supervisor},
+      :erlang.process_info(pid, {:dictionary, :"$initial_call"})
+    )
+  catch
+    _, _ -> false
+  end
+
+  defp call(fun, deadline, mode) do
     caller = self()
     tag = make_ref()
     callers = [caller | Process.get(:"$callers", [])]
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
 
     {guard, monitor} = spawn_monitor(fn -> guard(caller, tag, fun, mode, callers) end)
-    starting(guard, monitor, tag, mode, deadline)
+    starting(guard, monitor, tag, deadline)
   end
 
   # Before the guard reports a started work process.
-  defp starting(guard, monitor, tag, mode, deadline) do
+  defp starting(guard, monitor, tag, deadline) do
     receive do
-      {^tag, :started, work} ->
+      {^tag, :started, work, _owner} ->
         running(guard, monitor, tag, work, deadline)
 
       {^tag, :result, result} ->
@@ -80,9 +116,9 @@ defmodule Elzoo.BoundedCall do
         receive do: ({:DOWN, ^monitor, :process, ^guard, _} -> :ok)
 
         receive do
-          {^tag, :started, work} ->
+          {^tag, :started, work, owner} ->
             # The start returned just before the kill: end that process too.
-            end_work(work, mode)
+            end_work(work, owner)
 
           {^tag, :result, _} ->
             :ok
@@ -128,18 +164,19 @@ defmodule Elzoo.BoundedCall do
   defp flush(tag) do
     receive do
       {^tag, _, _} -> flush(tag)
+      {^tag, _, _, _} -> flush(tag)
     after
       0 -> :ok
     end
   end
 
   # Ends a work process whose start the caller learnt of only after it killed
-  # the guard; the link to the dead guard is already killing it.
-  defp end_work(work, mode) do
+  # the guard; the guard's :DOWN is already ending it.
+  defp end_work(work, owner) do
     ref = Process.monitor(work)
     Process.exit(work, :kill)
     receive do: ({:DOWN, ^ref, :process, ^work, _} -> :ok)
-    release(work, mode)
+    release(work, owner)
   end
 
   ## The guard
@@ -151,40 +188,71 @@ defmodule Elzoo.BoundedCall do
     body = fn -> work(guard, tag, fun, callers) end
 
     case start(body, mode) do
-      {:ok, work} ->
+      {:ok, work, owner} ->
         receive do
           {:DOWN, ^caller_ref, :process, _, _} ->
             # The caller died during the start: the work never gets its go.
-            stop_work(work, mode)
+            stop_work(work, owner)
         after
           0 ->
-            send(caller, {tag, :started, work})
+            send(caller, {tag, :started, work, owner})
             send(work, {tag, :go})
-            supervise(caller, caller_ref, tag, work, mode)
+            supervise(caller, caller_ref, tag, work, owner)
         end
 
-      :not_started ->
-        end_uncommitted(mode)
+      {:not_started, owner} ->
+        end_uncommitted(owner)
         send(caller, {tag, :result, {:error, :not_started}})
-        # Not :normal, so that a work process that links after the scan in
-        # end_uncommitted/1 ends through its link too.
-        exit(:shutdown)
     end
   end
 
   # A start_child that exited, or answered with anything but {:ok, pid}, may
-  # still have started a work process. Such a process has linked to the guard
-  # and waits for a go that is never sent: end it, and free its slot, before
-  # the report. The guard's only links are work processes.
-  defp end_uncommitted(mode) do
+  # still have started a work process. One that has linked to the guard waits
+  # for a go that is never sent: end it, and free its slot, before the report.
+  # One that links later ends on the guard's :DOWN. The guard's only links are
+  # work processes.
+  defp end_uncommitted(owner) do
     {:links, works} = Process.info(self(), :links)
-    Enum.each(works, &stop_work(&1, mode))
+    Enum.each(works, &stop_work(&1, owner))
   end
 
-  defp start(body, :plain), do: {:ok, spawn_link(body)}
+  defp start(body, :plain), do: {:ok, spawn_link(body), :plain}
 
   defp start(body, {:supervised, sup}) do
-    case Task.Supervisor.start_child(sup, body) do
+    case resolve(sup) do
+      {:ok, target} ->
+        owner = {:supervised, target}
+
+        case start_child(target, body) do
+          {:ok, work} -> {:ok, work, owner}
+          :not_started -> {:not_started, owner}
+        end
+
+      :not_started ->
+        {:not_started, :plain}
+    end
+  end
+
+  # Check, then call: a name is resolved once, a local pid must be a live
+  # Task.Supervisor (read, not called), and start_child goes to that pid. A
+  # remote pid, or {name, node} for another node, is used as given.
+  defp resolve(sup) do
+    case GenServer.whereis(sup) do
+      pid when is_pid(pid) and node(pid) == node() ->
+        if task_supervisor?(pid), do: {:ok, pid}, else: :not_started
+
+      nil ->
+        :not_started
+
+      remote ->
+        {:ok, remote}
+    end
+  catch
+    _, _ -> :not_started
+  end
+
+  defp start_child(target, body) do
+    case Task.Supervisor.start_child(target, body) do
       {:ok, work} -> {:ok, work}
       _ -> :not_started
     end
@@ -194,25 +262,25 @@ defmodule Elzoo.BoundedCall do
 
   # Results and stops are taken in arrival order, so an answer that reached
   # the guard before the stop is the result.
-  defp supervise(caller, caller_ref, tag, work, mode) do
+  defp supervise(caller, caller_ref, tag, work, owner) do
     receive do
       {:EXIT, ^work, reason} ->
-        release(work, mode)
+        release(work, owner)
         send(caller, {tag, :result, decode(reason, tag)})
 
       {^tag, :stop} ->
-        stop_work(work, mode)
+        stop_work(work, owner)
         send(caller, {tag, :result, {:error, :timeout}})
 
       {:DOWN, ^caller_ref, :process, _, _} ->
-        stop_work(work, mode)
+        stop_work(work, owner)
     end
   end
 
-  defp stop_work(work, mode) do
+  defp stop_work(work, owner) do
     Process.exit(work, :kill)
     receive do: ({:EXIT, ^work, _} -> :ok)
-    release(work, mode)
+    release(work, owner)
   end
 
   # Under a supervisor the slot is free only once terminate_child/2 returned;
@@ -220,8 +288,8 @@ defmodule Elzoo.BoundedCall do
   # supervisor that has died counts as having removed it.
   defp release(_work, :plain), do: :ok
 
-  defp release(work, {:supervised, sup}) do
-    _ = Task.Supervisor.terminate_child(sup, work)
+  defp release(work, {:supervised, target}) do
+    _ = Task.Supervisor.terminate_child(target, work)
     :ok
   catch
     _, _ -> :ok
@@ -238,10 +306,19 @@ defmodule Elzoo.BoundedCall do
     # (an unguarded link to a dead process would raise and be logged).
     case link(guard) do
       :linked ->
+        # Single start: fun runs only on the go, which the guard sends after
+        # start_child returned {:ok, pid}. The guard's :DOWN, whatever its
+        # reason, ends a work process whose start was never committed.
+        guard_ref = Process.monitor(guard)
         Process.put(:"$callers", callers)
 
         receive do
+          {:DOWN, ^guard_ref, :process, _, _} ->
+            :ok
+
           {^tag, :go} ->
+            Process.demonitor(guard_ref, [:flush])
+
             result =
               try do
                 {:ok, fun.()}

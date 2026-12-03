@@ -19,15 +19,33 @@ their own guards.
 
 ## Interface
 
-`Elzoo.BoundedCall.run(fun, timeout_ms)` and
-`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: sup)`:
+`Elzoo.BoundedCall.run(fun, timeout_ms)`,
+`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: sup)` and
+`Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: :owner)`:
 
 - `fun` is a zero-arity function.
 - `timeout_ms` is an integer in 0..4,294,967,295. Anything else raises
   `FunctionClauseError` in the caller before any process starts.
-- With `supervisor:`, `sup` is a `Task.Supervisor` (pid or name). No other
-  option is accepted: anything else raises `ArgumentError`, also before any
-  process starts.
+- With `supervisor:`, `sup` is a `Task.Supervisor` (pid or name), or `:owner`.
+  No other option is accepted: anything else raises `ArgumentError`, also
+  before any process starts.
+- `supervisor: :owner` uses the head of the caller's `$ancestors`. If it is a
+  pid of a live `Task.Supervisor` (its `$initial_call` is
+  `{:supervisor, Task.Supervisor, 1}`, read with `:erlang.process_info/2`
+  without calling it), `run` behaves as `supervisor: that_pid`; if that gives
+  `{:error, :not_started}`, `run` runs the plain variant with the time left,
+  and `fun` runs once. In every other case (no head, a name, a dead pid, any
+  other process, a lookup that raises) it runs the plain variant. `:owner`
+  never returns `{:error, :not_started}`.
+- With `supervisor: sup`, a name is resolved once with `GenServer.whereis/1`
+  (an atom, `{:global, _}`, `{:via, _, _}` or `{name, node}`). A local pid is
+  then checked the same way; if it is not a live `Task.Supervisor`, or a name
+  resolves to nothing, or the lookup raises or exits, the result is
+  `{:error, :not_started}`, `fun` never runs and no message is sent to that
+  process. A remote pid, and `{name, node}` for another node, are used as
+  given, and the work runs on that node.
+- Check, then call: `start_child` goes to the local pid that was resolved and
+  checked, or to the remote value as given, never to a local name again.
 
 The result is one of:
 
@@ -36,8 +54,9 @@ The result is one of:
   before it answered (a kill included);
 - `{:error, :timeout}`: no answer within `timeout_ms`, measured from the call,
   start included;
-- `{:error, :not_started}`, supervised variant only: the supervisor was absent
-  or at `max_children`, and `fun` never ran.
+- `{:error, :not_started}`, `supervisor: sup` only: the supervisor was absent
+  or at `max_children`, the value did not resolve to a live `Task.Supervisor`,
+  or the start did not commit (P8b); `fun` never ran.
 
 No exception text, exit reason or value is logged or returned in any failure.
 Run `mix run pieces/runtime/bounded-call/examples/elzoo/bounded_call.exs` for
@@ -76,6 +95,25 @@ both variants from a caller that traps exits.
    `{:error, :not_found}` answer means the supervisor already removed it), so
    the slot is free at return. A start that `sup` performs after the call has
    returned neither runs `fun` nor logs anything.
+9. **P8b Single start.** The work's process monitors the guard before it waits
+   for the guard's go, and runs `fun` only on that go, which the guard sends
+   only after `start_child` returned `{:ok, pid}`. On the guard's `:DOWN`
+   while it waits (whatever the reason, `:normal` included) it returns at once
+   without running `fun` and logs nothing. So a `start_child` that exits after
+   `sup` spawned the work (`sup` died before it replied, a remote disconnect)
+   gives `{:error, :not_started}` with `fun` never run. A work process already
+   linked to the guard is ended before the return; one that links later ends
+   on the guard's exit, asynchronously.
+10. **P9 Orderly stop of `sup` waits for the work** (`supervisor: sup`, and
+    `:owner` when it resolves to a supervisor). The work's process is `sup`'s
+    child, so a stop of `sup` by `Supervisor.stop/1`, by its parent's stop or
+    by its parent's death returns, and `sup`'s `:DOWN` arrives, only after the
+    work's process has ended. Cost: one child slot of `sup` per call in
+    flight; with the caller under the same `sup`, `max_children` caps
+    concurrent calls at about half. A direct kill of `sup` does not wait (the
+    work then gets the link signal and ends unless it traps exits; otherwise
+    the guard stops it at the bound or on the caller's death). The plain form
+    takes no slot, and `:owner` that falls back to it gives no P9.
 
 ### Mechanism
 
@@ -83,14 +121,17 @@ both variants from a caller that traps exits.
   its `:DOWN`. At the bound, if the guard has not reported a started work
   process (it may still be inside `sup`'s start), the caller kills the guard
   and waits for its `:DOWN`; otherwise it sends the guard a stop.
-- The guard traps exits, monitors the caller, and starts the work process
-  linked to itself (with `spawn_link/1`, or under `sup` with
-  `Task.Supervisor.start_child/2`). It reports the start to the caller and only
-  then sends the work its go.
+- The guard traps exits, monitors the caller, resolves and checks `sup`, and
+  starts the work process linked to itself (with `spawn_link/1`, or under
+  `sup` with `Task.Supervisor.start_child/2`, which spawns the child inside
+  `sup`'s start call, before the reply). It reports the start to the caller
+  and only then sends the work its go.
 - The work process links to the guard as its first act, inside a `try`: a
   start that `sup` performs after the guard is gone returns at once and runs
-  nothing, and nothing is logged. It then waits for the go, sets `$callers`,
-  runs `fun` inside a `try`, and answers with its exit reason
+  nothing, and nothing is logged. It then monitors the guard, sets
+  `$callers` and waits for the go (or the guard's `:DOWN`, on which it returns
+  without running `fun`), runs `fun` inside a `try`, and answers with its
+  exit reason
   (`{:shutdown, {tag, result}}`, which a `Task` does not log), so the guard sees
   the answer only once the work has ended.
 - The guard takes answers, stops and the caller's `:DOWN` in arrival order. It
@@ -114,6 +155,12 @@ both variants from a caller that traps exits.
 - A supervisor that does not answer delays the supervised variant's return.
   A start that `sup` performs after the call returned holds its slot until that
   late child ends, which it does at once without running `fun`.
+- A start whose outcome is unknown ends a work process that links to the guard
+  after the guard's scan asynchronously, on the guard's exit.
+- A remote pid or `{name, node}` for another node is not checked; the work
+  runs on that node.
+- A direct kill of `sup` does not wait for the work, and `:owner` that falls
+  back to the plain variant gives no P9.
 
 ## Grounding
 
@@ -127,14 +174,23 @@ both variants from a caller that traps exits.
   `:not_started`, a late start that runs and logs nothing, a start whose
   supervisor dies after spawning the child and before replying, which runs
   nothing, and a start that spawns the child but does not return its pid,
-  whose child ends before the return), plus the example.
-  Finite scenarios, not proofs.
-- Upstream: Elixir 1.20.5 `Task.Supervisor.start_child/3` and
-  `terminate_child/2`, and `Task` processes that log nothing for a
-  `{:shutdown, _}` exit; OTP 29.1.3 `spawn_monitor/1`, monitors, links,
-  trap-exit, kill signals and per-sender signal order.
-- Assumptions: callers pass a zero-arity function and, supervised, a
-  `Task.Supervisor` that answers its calls.
+  whose child ends before the return) and the explicit forms (an orderly
+  stop of `sup` or a killed parent waits for the work under `:owner` and
+  `sup`, each `:owner` fallback runs `fun` once, the plain form takes no slot,
+  a killed `sup`, a `supervisor:` that is not a `Task.Supervisor`, and the
+  name forms with check-then-call), plus the example. Finite scenarios, not
+  proofs.
+- Upstream: Elixir 1.20.5 `Task.Supervisor.start_child/3` (the child is
+  spawned inside the start call, before the reply) and `terminate_child/2`,
+  `GenServer.whereis/1`, `DynamicSupervisor` child termination that waits for
+  each child on a stop, `Task` processes that log nothing for a
+  `{:shutdown, _}` exit, and the `$ancestors`, `$initial_call` and `$callers`
+  dictionary keys; OTP 29.1.3 `spawn_monitor/1`, links, monitors, trap-exit,
+  `Process.exit/2` with `:kill`, `:erlang.process_info/2` and per-sender
+  signal order.
+- Assumptions: callers pass a zero-arity function and, with
+  `supervisor: sup`, a `Task.Supervisor` that answers its calls; a remote
+  supervisor is trusted as given.
 
 ## Operations
 
