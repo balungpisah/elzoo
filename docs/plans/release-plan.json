@@ -16346,6 +16346,27 @@
       "issue": 1348,
       "url": "https://github.com/balungpisah/elzoo/issues/1348",
       "issue_body_sha256": "a9eb675d77328562ae6a2978d5cd68d6f8559089403c11e401946c4150d742d3"
+    },
+    {
+      "id": "ELZ-555",
+      "title": "ELZ-555 \u2014 spikes/ash_foundation: the comparison support compiles integration/sql's LookupMigration",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge",
+      "paths": [
+        "tasks/ELZ-555-spike-compiles-lookup-migration.md"
+      ],
+      "outputs": [],
+      "acceptance": "The Ash spike's comparison support also compiles integration/sql's LookupMigration, so the spike stage runs with no warning; the spike's own checks, the full hosted check and the independent review (red main 2eea5a39, run 47145694931, issue #98).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1363,
+      "url": "https://github.com/balungpisah/elzoo/issues/1363",
+      "issue_body_sha256": "c513b3ec73ba04f1be9556c35087d3e1f6dbf6a09dcc5f7cc5f080cfc8aa28d4"
     }
   ],
   "entries": [
