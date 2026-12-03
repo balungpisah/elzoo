@@ -479,12 +479,16 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   while copies of an earlier revision still run), and walk again from
   `continuation: nil` if any `deleted` outcome was `:refused` or `:unknown`.
   Only an orphan in the earlier key layout whose version N is above the
-  artifact's recorded versions is kept. A sweep deletes it once a record
-  holds version N (the stream's maximum is at or above N); each `stage`
+  artifact's recorded versions is kept. It is deleted by the first sweep,
+  after a record holds version N (the stream's maximum is at or above N),
+  whose listing page holds the still-unrecorded orphan and whose delete of
+  it succeeds; each `stage`
   under that artifact ID records the next version, so it takes
   N minus the current maximum stages to get there. It is kept for ever if the
   stream never reaches N (an ID that is never staged again, or a version far
-  above the maximum, such as a 40-digit one). To release it: once no copy of
-  an earlier revision runs, delete the object by hand; where N is only a few
+  above the maximum, such as a 40-digit one). To release it by hand: once no
+  copy of an earlier revision runs and every staging write those copies
+  started has drained (no PUT or record append of one can still land),
+  delete the object; where N is only a few
   versions above the maximum, staging and deleting content under that ID
   until a record holds N also releases it for the next sweep.

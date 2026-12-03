@@ -64,7 +64,8 @@ defmodule Elzoo.Artifact.Record do
 
   @doc """
   The object key layout of earlier revisions, `artifacts/<tenant>/<id>/v<version>/<sha256>`:
-  records of those revisions carry it, and it is the prefix of the current layout.
+  records of those revisions carry it. The current layout shares only its directory,
+  `artifacts/<tenant>/<id>/v<version>/`, and puts a stage segment before the hash.
   """
   def object_key(tenant, artifact_id, version, sha256_hex),
     do: "artifacts/#{tenant}/#{artifact_id}/v#{version}/#{sha256_hex}"
