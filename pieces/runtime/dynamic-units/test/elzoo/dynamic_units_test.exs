@@ -34,7 +34,10 @@ defmodule Elzoo.DynamicUnitsTest do
       id: Probe,
       start:
         {Agent, :start_link,
-         [fn -> %{observer: observer, block_offer: false, callback: :ok} end, [name: Probe]]}
+         [
+           fn -> %{observer: observer, block_offer: false, callback: :ok, hold: nil} end,
+           [name: Probe]
+         ]}
     })
 
     opts = [
@@ -43,9 +46,21 @@ defmodule Elzoo.DynamicUnitsTest do
       max_record_bytes: 512,
       max_checkpoint_bytes: 100_000,
       offer: fn item ->
-        %{observer: observer, block_offer: block} = Agent.get(Probe, & &1)
+        %{observer: observer, block_offer: block, hold: hold} = Agent.get(Probe, & &1)
         send(observer, {:offered, self(), item})
         if block, do: receive(do: (:continue -> :ok))
+
+        # hold/4 (recovery in init): the Unit sends itself the held input while it offers a
+        # pending item, so its first answer waits behind that input.
+        case hold do
+          {stream, input} when stream == item.stream ->
+            Agent.update(Probe, &Map.put(&1, :hold, nil))
+            send(self(), {:durable_unit_input, "held-input", input})
+
+          _ ->
+            :ok
+        end
+
         :ok
       end
     ]
@@ -215,13 +230,14 @@ defmodule Elzoo.DynamicUnitsTest do
     # real production snapshot barrier makes this report false routed success.
     {:ok, selected} = DynamicUnits.start(d, "before")
     assert :erlang.suspend_process(selected)
-    :erlang.trace(d, true, [:send, {:tracer, self()}])
+    # A route process, spawned by the directory, sends the tuple and runs the barrier.
+    :erlang.trace(d, true, [:send, :set_on_spawn, {:tracer, self()}])
     message = {:durable_unit_input, "never", 7}
     async_call(:killed_route, fn -> DynamicUnits.route(d, "before", message) end)
-    assert_receive {:trace, ^d, :send, ^message, ^selected}
+    assert_receive {:trace, _route, :send, ^message, ^selected}
     Process.exit(selected, :kill)
     assert_receive {:killed_route, {:indeterminate, :delivery}}
-    :erlang.trace(d, false, [:send])
+    :erlang.trace(d, false, [:send, :set_on_spawn])
     eventually(fn -> match?({:ok, pid} when pid != selected, DynamicUnits.find(d, "before")) end)
     assert rows(ctx.store, "before") == []
     refute_receive {:evaluated, _, _, 7}
@@ -714,45 +730,228 @@ defmodule Elzoo.DynamicUnitsTest do
     end)
   end
 
-  test "DY8 start_waits_past_the_default and every_call_waits_behind_a_start", ctx do
+  # Holds identity `id` before its first answer on its next start, with today's Unit
+  # (recovery in init) and after runtime/durable-unit moves recovery after init. No sleep.
+  defp hold(p, id, input) do
+    {:ok, pid} = DynamicUnits.start(p.directory, id)
+    assert {:ok, :applied} = DurableUnit.step(pid, "seed-" <> id, 5)
+
+    true = Code.ensure_loaded?(DurableUnit)
+
+    if function_exported?(DurableUnit, :handle_continue, 2) do
+      # Recovery after init: a pending input, whose replay in handle_continue/2 holds the Unit.
+      observer = self()
+      spawn(fn -> send(observer, {:held_step, DurableUnit.step(pid, "held-input", input)}) end)
+      assert_receive {:evaluated, ^pid, _, ^input}, 30_000
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 30_000
+      # The supervisor's restart replays the input and is held; stopping it keeps it pending.
+      assert_receive {:evaluated, restarted, _, ^input} when restarted != pid, 30_000
+      eventually(fn -> DynamicUnits.stop(p.directory, id) == :ok end)
+      refute Process.alive?(restarted)
+    else
+      # Recovery in init: the offer of the pending item sends the Unit the held input.
+      assert :ok = DynamicUnits.stop(p.directory, id)
+      probe(%{hold: {id, input}})
+    end
+  end
+
+  defp answer(tag, bound \\ 30_000) do
+    receive do
+      {:timed, ^tag, result, ms} -> {result, ms}
+    after
+      bound -> flunk("no answer for #{inspect(tag)} within #{bound} ms")
+    end
+  end
+
+  test "start_waits_for_first_answer_not_the_directory", ctx do
+    p = pool(Map.put(ctx, :observer, self()), RegistryA, idle_ms: 200)
+    d = p.directory
+    hold(p, "held", {:block, 1})
+    timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:evaluated, unit, _, {:block, 1}}, 30_000
+    timed_call(:second, fn -> DynamicUnits.start(d, "held") end)
+    timed_call(:other, fn -> DynamicUnits.start(d, "other") end)
+    timed_call(:find, fn -> DynamicUnits.find(d, "held") end)
+    msg = {:durable_unit_input, "while-starting", 7}
+    timed_call(:route, fn -> DynamicUnits.route(d, "held", msg) end)
+    assert {{:ok, other}, other_ms} = answer(:other)
+    assert {{:error, :busy}, find_ms} = answer(:find)
+    assert {{:error, :busy}, route_ms} = answer(:route)
+    assert is_pid(other)
+    # Longer than idle_ms: no idle timer acts on a starting identity.
+    refute_receive {:timed, :first, _, _}, 300
+    refute_receive {:timed, :second, _, _}, 0
+    refute_receive {:evaluated, _, _, 7}, 0
+    assert Process.alive?(unit)
+    assert :sys.get_state(d).entries["held"].phase == :starting
+
+    IO.puts(
+      "group 1 while held: start other #{other_ms} ms, find #{find_ms} ms, route #{route_ms} ms"
+    )
+
+    send(unit, :continue)
+    assert {{:ok, ^unit}, _} = answer(:first)
+    assert {{:ok, ^unit}, _} = answer(:second)
+    assert {:ok, ^unit} = DynamicUnits.find(d, "held")
+  end
+
+  test "stop_ends_a_starting_unit", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    hold(p, "held", {:block, 1})
+    timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:evaluated, unit, _, {:block, 1}}, 30_000
+    timed_call(:second, fn -> DynamicUnits.start(d, "held") end)
+    # The Writer the Unit linked (the Registry partition is linked too, and stays).
+    {:links, links} = Process.info(unit, :links)
+
+    [writer] =
+      for pid <- links,
+          is_pid(pid),
+          {:dictionary, dictionary} = Process.info(pid, :dictionary),
+          dictionary[:"$initial_call"] == {Elzoo.DurableLog.Writer, :init, 1},
+          do: pid
+
+    timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+    assert {:ok, stop_ms} = answer(:stop)
+    assert {{:error, :busy}, _} = answer(:first)
+    assert {{:error, :busy}, _} = answer(:second)
+    IO.puts("group 2: stop of a starting Unit #{stop_ms} ms")
+    refute Process.alive?(unit)
+    # The Writer ends with the Unit (a linked exit, just after the Unit's).
+    eventually(fn -> not Process.alive?(writer) end)
+    assert DynamicSupervisor.count_children(p.supervisor).active == 0
+    eventually(fn -> Registry.lookup(p.registry, "held") == [] end)
+    # The held input stays pending; its replay is released here.
+    timed_call(:again, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:evaluated, next, _, {:block, 1}}, 30_000
+    send(next, :continue)
+    assert {{:ok, ^next}, _} = answer(:again)
+  end
+
+  test "unit_that_ends_before_its_first_answer", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    hold(p, "held", :fail)
+    assert {:error, :start_failed} = DynamicUnits.start(d, "held")
+    refute Map.has_key?(:sys.get_state(d).entries, "held")
+    assert :sys.get_state(d).entries == %{}
+    assert DynamicSupervisor.count_children(p.supervisor).active == 0
+  end
+
+  test "DY8 a held unit_options callback holds no other identity", ctx do
     p = pool(Map.put(ctx, :observer, self()))
     d = p.directory
     probe(%{callback: :block})
     timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
-    assert_receive {:starting, "held", controller}, 5_000
+    assert_receive {:starting, "held", controller}, 30_000
     timed_call(:second, fn -> DynamicUnits.start(d, "held") end)
     timed_call(:find, fn -> DynamicUnits.find(d, "other") end)
     timed_call(:stop, fn -> DynamicUnits.stop(d, "other") end)
-    refute_receive {:timed, _, _, _}, 5_500
+    assert {:not_found, find_ms} = answer(:find)
+    assert {:ok, stop_ms} = answer(:stop)
+    refute_receive {:timed, :first, _, _}, 0
+    IO.puts("group 4 while the callback is held: find #{find_ms} ms, stop #{stop_ms} ms")
     probe(%{callback: :ok})
     send(controller, :continue)
-    assert_receive {:timed, :first, {:ok, pid}, first_ms}, 5_000
-    assert_receive {:timed, :second, {:ok, ^pid}, second_ms}, 5_000
-    assert_receive {:timed, :find, :not_found, find_ms}, 5_000
-    assert_receive {:timed, :stop, :ok, stop_ms}, 5_000
-    assert first_ms > 5_000
-    assert second_ms > 5_000
-    assert find_ms > 5_000
-    assert stop_ms > 5_000
+    assert {{:ok, pid}, _} = answer(:first)
+    assert {{:ok, ^pid}, _} = answer(:second)
     assert {:ok, ^pid} = DynamicUnits.find(d, "held")
     assert DynamicSupervisor.count_children(p.supervisor).active == 1
     assert Registry.lookup(p.registry, "held") == [{pid, nil}]
   end
 
-  test "DY9 route_wake_waits_past_the_default", ctx do
+  test "DY9 a route's wake holds no other identity", ctx do
     p = pool(Map.put(ctx, :observer, self()))
     d = p.directory
     probe(%{callback: :block})
     timed_call(:route, fn -> DynamicUnits.route(d, "woken", {:durable_unit_input, "in", 4}) end)
-    assert_receive {:starting, "woken", controller}, 5_000
-    refute_receive {:timed, _, _, _}, 5_500
+    assert_receive {:starting, "woken", controller}, 30_000
+    timed_call(:find, fn -> DynamicUnits.find(d, "other") end)
+    assert {:not_found, find_ms} = answer(:find)
+    refute_receive {:timed, :route, _, _}, 0
+    IO.puts("group 5 while the wake's callback is held: find #{find_ms} ms")
     probe(%{callback: :ok})
     send(controller, :continue)
-    assert_receive {:timed, :route, {:ok, :routed}, route_ms}, 5_000
-    assert route_ms > 5_000
+    assert {{:ok, :routed}, _} = answer(:route)
     {:ok, pid} = DynamicUnits.find(d, "woken")
     assert_receive {:evaluated, ^pid, _, 4}, 1_000
     refute_receive {:evaluated, _, _, _}, 100
     assert DurableUnit.snapshot(pid) == 10
+  end
+
+  test "route_barrier_does_not_hold_the_directory", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    {:ok, unit} = DynamicUnits.start(d, "held")
+    observer = self()
+
+    spawn(fn ->
+      send(observer, {:held_step, DurableUnit.step(unit, "busy", {:block, 1}, :infinity)})
+    end)
+
+    assert_receive {:evaluated, ^unit, _, {:block, 1}}, 30_000
+    timed_call(:route, fn -> DynamicUnits.route(d, "held", {:durable_unit_input, "late", 2}) end)
+    timed_call(:other, fn -> DynamicUnits.start(d, "other") end)
+    assert {{:ok, other}, other_ms} = answer(:other)
+    timed_call(:find, fn -> DynamicUnits.find(d, "other") end)
+    assert {{:ok, ^other}, find_ms} = answer(:find)
+    refute_receive {:timed, :route, _, _}, 0
+    assert {{:indeterminate, :delivery}, route_ms} = answer(:route)
+    assert route_ms >= 5_000
+    IO.puts("group 6: start other #{other_ms} ms, find #{find_ms} ms, route #{route_ms} ms")
+    send(unit, :continue)
+  end
+
+  test "stop_during_callback_leaves_no_child", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    probe(%{callback: :block})
+    timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:starting, "held", controller}, 30_000
+    timed_call(:second, fn -> DynamicUnits.start(d, "held") end)
+    timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+    refute_receive {:timed, :stop, _, _}, 100
+    probe(%{callback: :ok})
+    send(controller, :continue)
+    assert {:ok, _} = answer(:stop)
+    assert {{:error, :busy}, _} = answer(:first)
+    assert {{:error, :busy}, _} = answer(:second)
+    eventually(fn -> DynamicSupervisor.count_children(p.supervisor).specs == 0 end)
+    # Registry removes a name after its process exits, asynchronously.
+    eventually(fn -> Registry.lookup(p.registry, "held") == [] end)
+    assert {:ok, _} = DynamicUnits.start(d, "held")
+  end
+
+  test "orphan_of_a_dead_starter_is_stopped", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    sup = p.supervisor
+    probe(%{callback: :block})
+    timed_call(:first, fn -> DynamicUnits.start(d, "held") end)
+    assert_receive {:starting, "held", starter}, 30_000
+
+    try do
+      assert :erlang.suspend_process(sup)
+      probe(%{callback: :ok})
+      send(starter, :continue)
+      # The per-start process is now blocked in start_child/2.
+      eventually(fn ->
+        match?({:message_queue_len, n} when n > 0, Process.info(sup, :message_queue_len))
+      end)
+
+      Process.exit(starter, :kill)
+      assert {{:error, :busy}, _} = answer(:first)
+      timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+      assert {:ok, _} = answer(:stop)
+    after
+      resume_suspended(sup)
+    end
+
+    eventually(fn -> DynamicSupervisor.count_children(sup).specs == 0 end)
+    eventually(fn -> Registry.lookup(p.registry, "held") == [] end)
+    assert {:ok, _} = DynamicUnits.start(d, "held")
   end
 end
