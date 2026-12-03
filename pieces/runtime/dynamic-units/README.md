@@ -84,7 +84,12 @@ and reports to it. A start's reply waits for the new Unit's first answer; how
 long `DurableUnit.start_link/1` takes is `runtime/durable-unit`'s Contract. A
 stop of a starting or busy Unit holds the shared child supervisor, and so every
 directory call that asks it, for at most the Unit's shutdown policy (5,000 ms,
-then a kill): `DynamicSupervisor.terminate_child/2` waits inside the supervisor.
+then a kill) from the moment the supervisor takes the request:
+`DynamicSupervisor.terminate_child/2` waits inside the supervisor, behind any
+child start or restart that already occupies it. After a Unit's exit, the
+directory reads the supervisor's children in a reconcile helper, so a restart
+whose `init/1` occupies the supervisor holds no other identity (that identity is
+`:busy` meanwhile).
 A Unit that never gives its first answer stays starting (`find/2` and `route/3`
 `:busy`, no idle timer) until a stop ends it. A caller that needs a shorter wait
 runs the call in a process of its own and gives up the wait there
@@ -132,8 +137,15 @@ including conflict and transition failure, do not cause directory retry loops.
 A later explicit start is fresh admission and retains the Unit's reconciliation
 Need after uncertain Store writes.
 
-Monitor/timer/identity bookkeeping is bounded by admitted child slots and removed
-after confirmed terminal stop. Sleeping identities leave no directory record.
+Monitor/timer/identity bookkeeping is bounded by admitted child slots plus the
+identities whose start, restart barrier, reconciliation or settlement is in
+flight, and is removed after confirmed terminal stop. Per-call work (a waiting
+start or stop, an outstanding route) is held only for caller processes that are
+alive, one record per caller, plus one route record per outstanding barrier;
+a caller that gave up its wait is dropped at the next join. A start whose
+starter died while its child start may have been in flight is settled once (the
+supervisor answers again, then the Registry shows its child, which is
+stopped); nothing of it remains. Sleeping identities leave no directory record.
 This bound excludes mailbox backlog, Store history and application state.
 Sleep stops a process; it does not cancel business actions or prove an external
 Effect did not run. No durable directory/mailbox, arbitrary child types, cluster

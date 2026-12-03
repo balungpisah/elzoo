@@ -67,11 +67,8 @@ defmodule Elzoo.DynamicUnits do
        unit_options: opts[:unit_options],
        idle_ms: opts[:idle_ms],
        entries: %{},
-       # route ref => {identity, generation} of each outstanding route barrier
-       routes: %{},
-       # generation => %{identity, starter}: a start that was cancelled or whose starter died
-       # while its start_child/2 may still have been in flight; a child it produces is stopped.
-       dropped: %{}
+       # route ref => %{from, identity, unit, mref}: one per outstanding route barrier
+       routes: %{}
      }}
   catch
     _, _ -> {:stop, :unavailable}
@@ -105,43 +102,56 @@ defmodule Elzoo.DynamicUnits do
     end
   end
 
-  ## Reports of the per-call processes
+  ## Reports. Each helper report names its sender, and only the entry's current helper is heard,
+  ## so a report of an earlier start, restart or reconciliation never acts on a later one.
 
   @impl true
-  def handle_info({:start_child, identity, generation, result}, state) do
-    entry = state.entries[identity]
-
-    cond do
-      starting?(entry, generation) ->
+  def handle_info({:start_child, helper, result}, state) do
+    case helper_entry(state, helper) do
+      {identity, %{phase: :starting, stage: :child} = entry} ->
         guarded(state, fn -> child_reported(state, identity, entry, result) end)
 
-      Map.has_key?(state.dropped, generation) ->
-        {%{starter: starter}, dropped} = Map.pop(state.dropped, generation)
-        state = %{state | dropped: dropped}
-
-        guarded(state, fn ->
-          with {:ok, pid} <- result, do: DynamicSupervisor.terminate_child(state.supervisor, pid)
-          # Its start_child/2 has returned, so the starter waits for a go: no start is in flight.
-          kill(starter)
-          state
-        end)
-
-      true ->
+      _ ->
         {:noreply, state}
     end
   end
 
-  def handle_info({:start_barrier, identity, generation, outcome}, state) do
-    entry = state.entries[identity]
+  def handle_info({:start_barrier, helper, outcome}, state) do
+    case helper_entry(state, helper) do
+      {identity, %{phase: :starting, stage: :barrier} = entry} when outcome == :ok ->
+        {:noreply, answered(state, identity, entry)}
 
-    if starting?(entry, generation) and entry.stage == :barrier do
-      case outcome do
-        :ok -> {:noreply, answered(state, identity, entry)}
+      {identity, %{phase: :starting, stage: :barrier} = entry} ->
         # The Unit ended before its first answer; its DOWN decides the reply.
-        :exit -> {:noreply, put_in(state.entries[identity].starter, nil)}
-      end
-    else
-      {:noreply, state}
+        demonitor_helper(entry)
+        {:noreply, put_in(state.entries[identity], %{entry | helper: nil, helper_ref: nil})}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:children, helper, children}, state) do
+    case helper_entry(state, helper) do
+      {identity, %{phase: :reconciling} = entry} ->
+        demonitor_helper(entry)
+        state = put_in(state.entries[identity], %{entry | helper: nil, helper_ref: nil})
+        guarded(state, fn -> reconciled(state, identity, children) end)
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:settled, helper}, state) do
+    case helper_entry(state, helper) do
+      {identity, %{phase: :settling} = entry} ->
+        demonitor_helper(entry)
+        state = put_in(state.entries[identity], %{entry | helper: nil, helper_ref: nil})
+        guarded(state, fn -> settled(state, identity) end)
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -150,58 +160,29 @@ defmodule Elzoo.DynamicUnits do
       {nil, _} ->
         {:noreply, state}
 
-      {{identity, generation}, routes} ->
-        state = %{state | routes: routes}
-
-        case state.entries[identity] do
-          %{phase: :live, generation: ^generation} = entry ->
-            entry = %{entry | routes: List.delete(entry.routes, ref)}
-            state = put_in(state.entries[identity], entry)
-
-            cond do
-              # A completed barrier refreshes the deadline, as before.
-              outcome == :ok -> {:noreply, refresh(state, identity)}
-              # An expiry that came while routes were outstanding acts now.
-              entry.routes == [] and entry.expired -> {:noreply, arm_now(state, identity)}
-              true -> {:noreply, state}
-            end
-
-          _ ->
-            {:noreply, state}
-        end
+      {route, routes} ->
+        Process.demonitor(route.mref, [:flush])
+        {:noreply, retire(%{state | routes: routes}, ref, route, outcome)}
     end
   end
 
   def handle_info({:unit_started, identity, generation, pid}, state) do
-    entry = state.entries[identity]
-
-    cond do
-      entry != nil and entry.generation == generation ->
-        unit_started(state, identity, entry, pid)
-
-      Map.has_key?(state.dropped, generation) ->
-        # A cancelled or abandoned generation's child is stopped, never left without an entry.
-        guarded(state, fn ->
-          DynamicSupervisor.terminate_child(state.supervisor, pid)
-          state
-        end)
-
-      true ->
-        {:noreply, state}
+    case state.entries[identity] do
+      %{generation: ^generation} = entry -> unit_started(state, identity, entry, pid)
+      _ -> {:noreply, state}
     end
   end
 
   def handle_info({:idle, identity, generation, token}, state) do
     case state.entries[identity] do
-      %{phase: :live, generation: ^generation, token: ^token, routes: [_ | _]} ->
+      %{phase: :live, generation: ^generation, token: ^token, routes: [_ | _]} = entry ->
         # No idle expiry acts while a route barrier is outstanding.
-        {:noreply,
-         put_in(state.entries[identity], %{state.entries[identity] | timer: nil, expired: true})}
+        {:noreply, put_in(state.entries[identity], %{entry | timer: nil, expired: true})}
 
       %{phase: :live, generation: ^generation, token: ^token} ->
         if available?(state) do
           try do
-            {_, state} = sleep(state, identity)
+            {_, state} = sleep(state, identity, nil)
             {:noreply, state}
           catch
             :exit, _ -> {:noreply, %{state | available: false}}
@@ -223,12 +204,19 @@ defmodule Elzoo.DynamicUnits do
 
       found = Enum.find(state.entries, fn {_, e} -> e.ref == ref and e.pid == pid end) ->
         {identity, entry} = found
-        terminal = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
-        unit_down(state, identity, entry, terminal)
+        unit_down(state, identity, entry, reason)
 
-      found = Enum.find(state.entries, fn {_, e} -> e.starter_ref == ref end) ->
+      found = Enum.find(state.entries, fn {_, e} -> e.helper_ref == ref end) ->
         {identity, entry} = found
-        starter_down(state, identity, entry, reason)
+        helper_down(state, identity, entry, reason)
+
+      found = Enum.find(state.routes, fn {_, r} -> r.mref == ref end) ->
+        # A route worker that ended before reporting: delivery is uncertain.
+        {route_ref, route} = found
+        GenServer.reply(route.from, {:indeterminate, :delivery})
+
+        {:noreply,
+         retire(%{state | routes: Map.delete(state.routes, route_ref)}, route_ref, route, :exit)}
 
       true ->
         {:noreply, state}
@@ -247,20 +235,7 @@ defmodule Elzoo.DynamicUnits do
     end
   end
 
-  defp operate({:start, identity}, from, state), do: wake(state, identity, {from, :start})
-  defp operate({:stop, identity}, from, state), do: sleep(state, identity, from)
-
-  defp operate({:route, identity, message}, from, state) do
-    case locate(state, identity) do
-      {{:live, pid}, state} -> {:noreply, send_route(state, identity, pid, from, message)}
-      # Another call's start is in flight: refuse before any send.
-      {:starting, state} -> {{:error, :busy}, state}
-      {:busy, state} -> {{:error, :busy}, state}
-      {:absent, state} -> {:noreply, begin_start(state, identity, {from, {:route, message}})}
-    end
-  end
-
-  defp wake(state, identity, waiter) do
+  defp operate({:start, identity}, from, state) do
     case locate(state, identity) do
       {{:live, pid}, state} ->
         {{:ok, pid}, refresh(state, identity)}
@@ -269,15 +244,38 @@ defmodule Elzoo.DynamicUnits do
         entry = state.entries[identity]
 
         if entry.cancel == [],
-          do: {:noreply, put_in(state.entries[identity].waiters, entry.waiters ++ [waiter])},
+          do:
+            {:noreply, put_in(state.entries[identity].waiters, join(entry.waiters, {from, :start}))},
           else: {{:error, :busy}, state}
 
-      {:busy, state} ->
-        {{:error, :busy}, state}
-
       {:absent, state} ->
-        {:noreply, begin_start(state, identity, waiter)}
+        {:noreply, begin_start(state, identity, {from, :start})}
+
+      {_, state} ->
+        {{:error, :busy}, state}
     end
+  end
+
+  defp operate({:stop, identity}, from, state), do: sleep(state, identity, from)
+
+  defp operate({:route, identity, message}, from, state) do
+    case locate(state, identity) do
+      {{:live, pid}, state} -> {:noreply, send_route(state, identity, pid, from, message)}
+      {:absent, state} -> {:noreply, begin_start(state, identity, {from, {:route, message}})}
+      # Starting, reconciling or uncertain: refuse before any send.
+      {_, state} -> {{:error, :busy}, state}
+    end
+  end
+
+  # A caller that gave up a call is not kept: one record per live caller process.
+  defp join(records, {{pid, _}, _} = record) do
+    Enum.reject(records, fn {{caller, _}, _} -> caller == pid or not Process.alive?(caller) end) ++
+      [record]
+  end
+
+  defp join_stop(froms, {pid, _} = from) do
+    Enum.reject(froms, fn {caller, _} -> caller == pid or not Process.alive?(caller) end) ++
+      [from]
   end
 
   ## Starting
@@ -290,7 +288,7 @@ defmodule Elzoo.DynamicUnits do
     directory = self()
     %{unit_options: callback, registry: registry, supervisor: supervisor} = state
 
-    {starter, starter_ref} =
+    {helper, helper_ref} =
       spawn_monitor(fn ->
         starter(directory, identity, generation, callback, registry, supervisor)
       end)
@@ -301,15 +299,15 @@ defmodule Elzoo.DynamicUnits do
       generation: generation,
       pid: nil,
       ref: nil,
+      helper: helper,
+      helper_ref: helper_ref,
       timer: nil,
       token: nil,
       terminal: false,
-      starter: starter,
-      starter_ref: starter_ref,
+      expired: false,
       waiters: [waiter],
       cancel: [],
-      routes: [],
-      expired: false
+      routes: []
     }
 
     put_in(state.entries[identity], entry)
@@ -317,6 +315,9 @@ defmodule Elzoo.DynamicUnits do
 
   @doc false
   def starter(directory, identity, generation, callback, registry, supervisor) do
+    # The starter ends with the directory, and after its report with the Unit.
+    directory_ref = Process.monitor(directory)
+
     # A failing callback is translated here, never logged or returned verbatim.
     result =
       try do
@@ -342,17 +343,21 @@ defmodule Elzoo.DynamicUnits do
         _, _ -> {:error, :start_failed}
       end
 
-    send(directory, {:start_child, identity, generation, result})
+    send(directory, {:start_child, self(), result})
 
     with {:ok, pid} <- result do
+      unit_ref = Process.monitor(pid)
+
       receive do
-        {:barrier, ^generation} -> barrier(directory, identity, generation, pid)
+        :barrier -> barrier(directory, pid)
+        {:DOWN, ^unit_ref, :process, _, _} -> :ok
+        {:DOWN, ^directory_ref, :process, _, _} -> :ok
       end
     end
   end
 
   @doc false
-  def barrier(directory, identity, generation, pid) do
+  def barrier(directory, pid) do
     outcome =
       try do
         DurableUnit.snapshot(pid, :infinity)
@@ -361,41 +366,55 @@ defmodule Elzoo.DynamicUnits do
         :exit, _ -> :exit
       end
 
-    send(directory, {:start_barrier, identity, generation, outcome})
+    send(directory, {:start_barrier, self(), outcome})
   end
 
   defp child_reported(state, identity, entry, {:ok, pid}) do
-    cond do
-      entry.cancel != [] ->
-        # A stop came while the callback or start_child/2 was in flight.
-        _ = DynamicSupervisor.terminate_child(state.supervisor, pid)
-        for from <- entry.cancel, do: GenServer.reply(from, :ok)
-        reply_waiters(entry, {:error, :busy})
-        demonitor_starter(entry)
-        kill(entry.starter)
-        drop(state, identity)
-
-      true ->
-        entry = watch(entry, pid)
-        send(entry.starter, {:barrier, entry.generation})
-        put_in(state.entries[identity], %{entry | stage: :barrier})
+    if entry.cancel != [] do
+      # A stop came while the callback or start_child/2 was in flight.
+      stop_child(state, identity, entry.generation, pid)
+      kill_helper(entry)
+      drop(state, identity)
+    else
+      entry = watch(entry, pid)
+      send(entry.helper, :barrier)
+      put_in(state.entries[identity], %{entry | stage: :barrier})
     end
   end
 
   defp child_reported(state, identity, entry, {:error, reason}) do
     reason = if reason == :start_failed and not available?(state), do: :unavailable, else: reason
-    for from <- entry.cancel, do: GenServer.reply(from, :ok)
-    reply_waiters(entry, {:error, reason})
-    demonitor_starter(entry)
-    drop(state, identity)
+    demonitor_helper(entry)
+    drop(state, identity, {:error, reason})
+  end
+
+  # Stops a child of this admission and any replacement the supervisor announced before it
+  # answered: the announcement comes from the supervisor, so it is in this mailbox already.
+  defp stop_child(state, identity, generation, pid) do
+    _ = DynamicSupervisor.terminate_child(state.supervisor, pid)
+
+    receive do
+      {:unit_started, ^identity, ^generation, next} -> stop_child(state, identity, generation, next)
+    after
+      0 -> :ok
+    end
   end
 
   # The first answer arrived: the identity is live, waiting starts get the pid, waiting routes
   # send through route processes, and the idle deadline is armed.
   defp answered(state, identity, entry) do
-    demonitor_starter(entry)
+    demonitor_helper(entry)
     waiters = entry.waiters
-    entry = %{entry | phase: :live, stage: nil, starter: nil, starter_ref: nil, waiters: []}
+
+    entry = %{
+      entry
+      | phase: :live,
+        stage: nil,
+        helper: nil,
+        helper_ref: nil,
+        waiters: []
+    }
+
     state = put_in(state.entries[identity], entry)
 
     state =
@@ -416,162 +435,271 @@ defmodule Elzoo.DynamicUnits do
       entry.pid == pid ->
         {:noreply, state}
 
-      entry.phase == :starting and entry.pid == nil ->
+      entry.phase == :starting and entry.stage == :child and entry.pid == nil ->
         # The announcement came before the per-start report: watch the child now.
         {:noreply, put_in(state.entries[identity], watch(entry, pid))}
 
-      true ->
+      entry.phase == :settling ->
+        # The dead starter's child: stopped; the settlement then answers the stops.
+        guarded(state, fn ->
+          stop_child(state, identity, entry.generation, pid)
+          state
+        end)
+
+      entry.cancel != [] ->
+        guarded(state, fn ->
+          stop_child(state, identity, entry.generation, pid)
+          kill_helper(entry)
+          drop(state, identity)
+        end)
+
+      available?(state) and (not Process.alive?(pid) or registered?(state, identity, pid)) ->
         # A supervisor restart: a new incarnation that starts with a barrier of its own.
-        if available?(state) and
-             (not Process.alive?(pid) or
-                (registered?(state, identity, pid) and owned?(state, pid))) do
-          state = clear_incarnation(state, identity)
-          entry = state.entries[identity]
-          directory = self()
-          generation = entry.generation
+        kill_helper(entry)
+        clear_unit(entry)
+        directory = self()
+        {helper, helper_ref} = spawn_monitor(fn -> barrier(directory, pid) end)
 
-          {starter, starter_ref} =
-            spawn_monitor(fn -> barrier(directory, identity, generation, pid) end)
+        entry = %{
+          watch(%{entry | pid: nil, ref: nil}, pid)
+          | phase: :starting,
+            stage: :barrier,
+            helper: helper,
+            helper_ref: helper_ref,
+            timer: nil,
+            token: nil,
+            terminal: false,
+            expired: false
+        }
 
-          entry = %{
-            watch(%{entry | pid: nil, ref: nil}, pid)
-            | phase: :starting,
-              stage: :barrier,
-              starter: starter,
-              starter_ref: starter_ref,
-              timer: nil,
-              token: nil,
-              terminal: false,
-              cancel: [],
-              routes: [],
-              expired: false
-          }
+        {:noreply, put_in(state.entries[identity], entry)}
 
-          {:noreply, put_in(state.entries[identity], entry)}
-        else
-          {:noreply, state}
-        end
+      true ->
+        {:noreply, state}
     end
   end
 
-  defp unit_down(state, identity, %{phase: :starting} = entry, terminal) do
-    # The Unit ended before its first answer.
-    reply_waiters(entry, {:error, if(terminal, do: :start_failed, else: :busy)})
-    demonitor_starter(entry)
-    state = stopped_starter(state, entry)
+  defp unit_down(state, identity, entry, reason) do
+    terminal = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
+    entry = %{entry | terminal: terminal}
+
+    cond do
+      entry.phase == :starting and reason == :noproc ->
+        # The Unit ended before this monitor: its reason is unknown here, so the supervisor's
+        # view decides (gone is a failed start; a restart or a remaining child is busy).
+        reconcile(state, identity, release_helper(entry))
+
+      entry.phase == :starting and terminal ->
+        {:noreply,
+         drop(
+           put_in(state.entries[identity], release_helper(entry)),
+           identity,
+           {:error, :start_failed}
+         )}
+
+      entry.phase == :starting ->
+        reply_waiters(entry, {:error, :busy})
+        reconcile(state, identity, %{release_helper(entry) | waiters: []})
+
+      true ->
+        reconcile(state, identity, entry)
+    end
+  end
+
+  # A Unit's exit is reconciled outside the directory: a helper reads the supervisor's
+  # children, so a restart whose init runs inside the supervisor holds no other identity.
+  defp reconcile(state, identity, entry) do
+    if entry.timer, do: Process.cancel_timer(entry.timer)
+    supervisor = state.supervisor
+    directory = self()
+
+    {helper, helper_ref} =
+      spawn_monitor(fn ->
+        children =
+          try do
+            DynamicSupervisor.which_children(supervisor)
+          catch
+            :exit, _ -> :unavailable
+          end
+
+        send(directory, {:children, self(), children})
+      end)
 
     entry = %{
       entry
-      | phase: :live,
+      | phase: :reconciling,
         stage: nil,
-        starter: nil,
-        starter_ref: nil,
-        waiters: [],
-        terminal: terminal
+        helper: helper,
+        helper_ref: helper_ref,
+        timer: nil,
+        token: nil
     }
 
-    state = put_in(state.entries[identity], entry)
+    {:noreply, put_in(state.entries[identity], entry)}
+  end
 
-    if terminal do
-      {:noreply, drop(state, identity)}
-    else
-      reconcile(state, identity)
+  # A starting entry's helper: a starter in its child stage is only forgotten (it ends by itself
+  # once its Unit or the directory is gone); a barrier helper is killed.
+  defp release_helper(entry) do
+    kill_helper(entry)
+    %{entry | helper: nil, helper_ref: nil}
+  end
+
+  defp reconciled(state, _identity, :unavailable), do: %{state | available: false}
+
+  defp reconciled(state, identity, children) do
+    entry = state.entries[identity]
+
+    case decide(state, identity, entry, children) do
+      :absent ->
+        drop(state, identity, {:error, :start_failed})
+
+      _ ->
+        reply_waiters(entry, {:error, :busy})
+        # As before a DOWN: the entry stays with its last pid until a restart announces itself
+        # or a later call finds it absent.
+        put_in(state.entries[identity], %{entry | phase: :live, waiters: []})
     end
   end
 
-  defp unit_down(state, identity, _entry, terminal) do
-    state = put_in(state.entries[identity].terminal, terminal)
-    reconcile(state, identity)
-  end
-
-  defp reconcile(state, identity) do
-    if available?(state) do
-      try do
-        {_, state} = locate(state, identity)
+  defp helper_down(state, identity, entry, reason) do
+    cond do
+      reason == :normal ->
         {:noreply, state}
-      catch
-        :exit, _ -> {:noreply, %{state | available: false}}
-      end
-    else
-      {:noreply, state}
+
+      entry.phase == :starting and entry.stage == :child ->
+        # The starter died while its start_child/2 may have been in flight: the start is
+        # uncertain until the supervisor has answered once more, then the Registry shows the
+        # child it started, if any.
+        reply_waiters(entry, {:error, :busy})
+        {:noreply, settle(state, identity, %{entry | waiters: []})}
+
+      entry.phase == :starting ->
+        # A barrier helper lost while its Unit may live: a new one.
+        directory = self()
+        pid = entry.pid
+        {helper, helper_ref} = spawn_monitor(fn -> barrier(directory, pid) end)
+
+        {:noreply,
+         put_in(state.entries[identity], %{entry | helper: helper, helper_ref: helper_ref})}
+
+      entry.phase == :reconciling ->
+        reconcile(state, identity, entry)
+
+      entry.phase == :settling ->
+        {:noreply, settle(state, identity, entry)}
+
+      true ->
+        {:noreply, state}
     end
   end
 
-  defp starter_down(state, identity, entry, reason) do
-    if reason == :normal or entry.stage != :child do
-      {:noreply, state}
-    else
-      # The starter died while its start_child/2 may have been in flight: the start is
-      # uncertain. Its generation is remembered, so a child it produced is stopped.
-      reply_waiters(entry, {:error, :busy})
-      for from <- entry.cancel, do: GenServer.reply(from, :ok)
-      if entry.pid, do: Process.demonitor(entry.ref, [:flush])
+  defp settle(state, identity, entry) do
+    supervisor = state.supervisor
+    directory = self()
 
-      state = %{
-        state
-        | dropped: Map.put(state.dropped, entry.generation, %{identity: identity, starter: nil})
-      }
+    {helper, helper_ref} =
+      spawn_monitor(fn ->
+        try do
+          # Answered after every earlier request to the supervisor, the dead starter's included.
+          DynamicSupervisor.count_children(supervisor)
+        catch
+          :exit, _ -> :ok
+        end
 
-      state = %{state | entries: Map.delete(state.entries, identity)}
+        send(directory, {:settled, self()})
+      end)
 
-      if entry.pid do
-        guarded(state, fn ->
-          DynamicSupervisor.terminate_child(state.supervisor, entry.pid)
-          state
-        end)
-      else
-        {:noreply, state}
-      end
+    entry = %{entry | phase: :settling, stage: nil, helper: helper, helper_ref: helper_ref}
+    put_in(state.entries[identity], entry)
+  end
+
+  # The supervisor has answered after the dead starter's request: a child it started is
+  # registered by now. It is stopped, then the waiting stops are answered.
+  defp settled(state, identity) do
+    entry = state.entries[identity]
+
+    case Registry.whereis_name({state.registry, identity}) do
+      pid when is_pid(pid) -> stop_child(state, identity, entry.generation, pid)
+      :undefined -> :ok
     end
+
+    drop(state, identity)
   end
 
   ## Routes
 
   # A route process sends the message and runs the barrier, so sender and barrier caller are one
-  # process and OTP same-sender ordering still holds. It answers the caller itself when the
-  # barrier ends, so a directory that is waiting in a supervisor call does not delay that
-  # answer, and then reports to the directory, which keeps the idle deadline.
+  # process and OTP same-sender ordering still holds. It answers its caller when the barrier
+  # ends, then reports; the directory, which monitors it, retires the route on the report or on
+  # its exit (answering an unanswered caller as indeterminate).
   defp send_route(state, identity, pid, from, message) do
     ref = make_ref()
     directory = self()
-    entry = state.entries[identity]
 
-    spawn(fn ->
-      send(pid, message)
+    {_, mref} =
+      spawn_monitor(fn ->
+        send(pid, message)
 
-      outcome =
-        try do
-          # Same-sender ordering, not application acceptance or durable delivery.
-          DurableUnit.snapshot(pid, @route_barrier)
-          :ok
-        catch
-          :exit, _ -> :exit
+        outcome =
+          try do
+            # Same-sender ordering, not application acceptance or durable delivery.
+            DurableUnit.snapshot(pid, @route_barrier)
+            :ok
+          catch
+            :exit, _ -> :exit
+          end
+
+        GenServer.reply(
+          from,
+          if(outcome == :ok, do: {:ok, :routed}, else: {:indeterminate, :delivery})
+        )
+
+        send(directory, {:route_done, ref, outcome})
+      end)
+
+    route = %{from: from, identity: identity, unit: pid, mref: mref}
+    state = %{state | routes: Map.put(state.routes, ref, route)}
+    update_in(state.entries[identity].routes, &[ref | &1])
+  end
+
+  # Only a completed barrier of the Unit that is still live refreshes the deadline; a failed
+  # or stale one may let a deferred expiry act, and changes nothing else.
+  defp retire(state, ref, route, outcome) do
+    case state.entries[route.identity] do
+      %{phase: :live} = entry ->
+        entry = %{entry | routes: List.delete(entry.routes, ref)}
+        state = put_in(state.entries[route.identity], entry)
+
+        cond do
+          outcome == :ok and entry.pid == route.unit -> refresh(state, route.identity)
+          entry.routes == [] and entry.expired -> arm_now(state, route.identity)
+          true -> state
         end
 
-      GenServer.reply(
-        from,
-        if(outcome == :ok, do: {:ok, :routed}, else: {:indeterminate, :delivery})
-      )
+      %{} = entry ->
+        put_in(state.entries[route.identity], %{entry | routes: List.delete(entry.routes, ref)})
 
-      send(directory, {:route_done, ref, outcome})
-    end)
-
-    state = %{state | routes: Map.put(state.routes, ref, {identity, entry.generation})}
-    put_in(state.entries[identity].routes, [ref | entry.routes])
+      nil ->
+        state
+    end
   end
 
   ## Stopping
 
-  defp sleep(state, identity, from \\ nil) do
+  defp sleep(state, identity, from) do
     case locate(state, identity) do
       {:absent, state} ->
         {:ok, state}
 
-      {:busy, state} ->
-        {{:error, :busy}, state}
-
       {:starting, state} ->
         stop_starting(state, identity, state.entries[identity], from)
+
+      {:settling, state} when from != nil ->
+        entry = state.entries[identity]
+
+        {:noreply,
+         put_in(state.entries[identity], %{entry | cancel: join_stop(entry.cancel, from)})}
 
       {{:live, pid}, state} ->
         case DynamicSupervisor.terminate_child(state.supervisor, pid) do
@@ -586,48 +714,29 @@ defmodule Elzoo.DynamicUnits do
               {_, state} -> {{:error, :busy}, state}
             end
         end
+
+      {_, state} ->
+        {{:error, :busy}, state}
     end
   end
 
   # A stop of a starting identity. The directory never kills a starter whose callback or
-  # start_child/2 may be in flight: then it marks the start cancelled and replies when the
-  # starter reports. With a known pid it stops the child as for a live one.
+  # start_child/2 may be in flight: it marks the start cancelled, and the starter's report
+  # stops the child. With the first-answer barrier running, it stops the child now.
   defp stop_starting(state, identity, entry, from) do
     cond do
-      entry.stage == :child and entry.pid == nil and from != nil ->
-        {:noreply, put_in(state.entries[identity].cancel, entry.cancel ++ [from])}
+      from == nil ->
+        {{:error, :busy}, state}
 
-      entry.stage == :child and entry.pid == nil ->
-        # An idle expiry never acts on a starting identity; nothing waits.
-        {:ok, state}
+      entry.stage == :child ->
+        {:noreply,
+         put_in(state.entries[identity], %{entry | cancel: join_stop(entry.cancel, from)})}
 
       true ->
-        case DynamicSupervisor.terminate_child(state.supervisor, entry.pid) do
-          :ok ->
-            reply_waiters(entry, {:error, :busy})
-            for waiting <- entry.cancel, do: GenServer.reply(waiting, :ok)
-            demonitor_starter(entry)
-            state = stopped_starter(state, entry)
-            {:ok, drop(state, identity)}
-
-          {:error, :not_found} ->
-            {{:error, :busy}, state}
-        end
-    end
-  end
-
-  # A starter in the barrier stage is killed; one whose start_child/2 has not yet reported is
-  # left to report, and its generation is remembered so the report stops its starter.
-  defp stopped_starter(state, entry) do
-    if entry.stage == :barrier do
-      kill(entry.starter)
-      state
-    else
-      %{
-        state
-        | dropped:
-            Map.put(state.dropped, entry.generation, %{identity: nil, starter: entry.starter})
-      }
+        entry = %{entry | cancel: join_stop(entry.cancel, from)}
+        stop_child(state, identity, entry.generation, entry.pid)
+        kill_helper(entry)
+        {:noreply, drop(put_in(state.entries[identity], entry), identity)}
     end
   end
 
@@ -638,8 +747,8 @@ defmodule Elzoo.DynamicUnits do
           do: {:absent, state},
           else: {:busy, state}
 
-      %{phase: :starting} ->
-        {:starting, state}
+      %{phase: phase} when phase in [:starting, :reconciling, :settling] ->
+        {phase, state}
 
       entry ->
         children = DynamicSupervisor.which_children(state.supervisor)
@@ -658,35 +767,44 @@ defmodule Elzoo.DynamicUnits do
 
         entry = state.entries[identity]
 
-        cond do
-          entry.phase == :starting ->
-            {:starting, state}
-
-          Process.alive?(entry.pid) and registered?(state, identity, entry.pid) and
-              Enum.any?(children, &(elem(&1, 1) == entry.pid)) ->
-            {{:live, entry.pid}, state}
-
-          Registry.whereis_name({state.registry, identity}) == :undefined and
-              not Enum.any?(children, fn child ->
-                pid = elem(child, 1)
-
-                # Only a nonterminal admission can have an unlearned replacement.
-                pid == entry.pid or (pid == :restarting and not entry.terminal) or
-                    (not entry.terminal and is_pid(pid) and
-                       not Enum.any?(state.entries, fn {_, e} -> e.pid == pid end))
-              end) ->
-            {:absent, drop(state, identity)}
-
-          true ->
-            {:busy, state}
+        case entry && decide(state, identity, entry, children) do
+          nil -> {:absent, state}
+          {:live, pid} -> {{:live, pid}, state}
+          :absent -> {:absent, drop(state, identity)}
+          :busy when entry.phase in [:starting, :reconciling, :settling] -> {entry.phase, state}
+          :busy -> {:busy, state}
         end
+    end
+  end
+
+  defp decide(state, identity, entry, children) do
+    cond do
+      entry.phase == :live and is_pid(entry.pid) and Process.alive?(entry.pid) and
+        registered?(state, identity, entry.pid) and
+          Enum.any?(children, &(elem(&1, 1) == entry.pid)) ->
+        {:live, entry.pid}
+
+      Registry.whereis_name({state.registry, identity}) == :undefined and
+          not Enum.any?(children, fn child ->
+            pid = elem(child, 1)
+
+            # Only a nonterminal admission can have an unlearned replacement.
+            pid == entry.pid or (pid == :restarting and not entry.terminal) or
+                (not entry.terminal and is_pid(pid) and
+                   not Enum.any?(state.entries, fn {_, e} -> e.pid == pid end))
+          end) ->
+        :absent
+
+      true ->
+        :busy
     end
   end
 
   ## Entries
 
-  defp starting?(entry, generation),
-    do: entry != nil and entry.phase == :starting and entry.generation == generation
+  defp helper_entry(state, helper) do
+    Enum.find(state.entries, fn {_, e} -> e.helper == helper end)
+  end
 
   defp watch(entry, pid) do
     if entry.pid == pid, do: entry, else: %{entry | pid: pid, ref: Process.monitor(pid)}
@@ -696,12 +814,26 @@ defmodule Elzoo.DynamicUnits do
     for {from, _} <- entry.waiters, do: GenServer.reply(from, reply)
   end
 
-  defp demonitor_starter(entry) do
-    if entry.starter_ref, do: Process.demonitor(entry.starter_ref, [:flush])
+  defp demonitor_helper(entry) do
+    if entry.helper_ref, do: Process.demonitor(entry.helper_ref, [:flush])
+  end
+
+  # Kills a helper that is not a starter in its child stage (whose start_child/2 may be in
+  # flight; that one ends by itself once its Unit or the directory is gone).
+  defp kill_helper(entry) do
+    demonitor_helper(entry)
+
+    unless entry.phase == :starting and entry.stage == :child,
+      do: kill(entry.helper)
   end
 
   defp kill(nil), do: :ok
   defp kill(pid), do: Process.exit(pid, :kill)
+
+  defp clear_unit(entry) do
+    if entry.ref, do: Process.demonitor(entry.ref, [:flush])
+    if entry.timer, do: Process.cancel_timer(entry.timer)
+  end
 
   defp guarded(state, fun) do
     if available?(state) do
@@ -734,20 +866,15 @@ defmodule Elzoo.DynamicUnits do
     put_in(state.entries[identity], %{entry | timer: nil, token: token, expired: false})
   end
 
-  defp clear_incarnation(state, identity) do
+  # Removes an identity's entry, the one place that answers what still waits on it: stops get
+  # :ok (the identity is gone), starts and routes get `waiting` (busy unless said otherwise).
+  defp drop(state, identity, waiting \\ {:error, :busy}) do
     entry = state.entries[identity]
-    if entry.ref, do: Process.demonitor(entry.ref, [:flush])
-    if entry.timer, do: Process.cancel_timer(entry.timer)
-    state
-  end
-
-  defp drop(state, identity) do
-    state = clear_incarnation(state, identity)
+    clear_unit(entry)
+    for from <- entry.cancel, do: GenServer.reply(from, :ok)
+    reply_waiters(entry, waiting)
     %{state | entries: Map.delete(state.entries, identity)}
   end
-
-  defp owned?(state, pid),
-    do: Enum.any?(DynamicSupervisor.which_children(state.supervisor), &(elem(&1, 1) == pid))
 
   defp registered?(state, identity, pid),
     do: Registry.lookup(state.registry, identity) == [{pid, nil}]
