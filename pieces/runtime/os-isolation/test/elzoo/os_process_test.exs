@@ -90,7 +90,7 @@ defmodule Elzoo.OsProcessTest do
   defp ancestors(pid) do
     with {:ok, stat} <- File.read("/proc/#{pid}/stat"),
          [_state, ppid | _] <- stat |> String.split(") ") |> List.last() |> String.split(" "),
-         parent when parent > 1 <- String.to_integer(ppid) do
+         parent when parent > 0 <- String.to_integer(ppid) do
       [parent | ancestors(parent)]
     else
       _ -> []
