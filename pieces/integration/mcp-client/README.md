@@ -81,9 +81,12 @@ waits for that worker once for the build and once for the check. JSV build and
 validation never run in the admission's own process; only this Piece's `$id`
 scan and the dialect-keyword walk below run there, after `build/1` has bounded
 the schema to 1,048,576 encoded bytes and 64 levels (a snapshot from discovery
-is also within `max_descriptor_bytes`). Both are linear in the schema's size:
-the walk turns lists into tuples once, so a list item or a pointer segment is
-reached in constant time, and visits each subschema once. Any refusal or overrun is
+is also within `max_descriptor_bytes`). The `$id` scan visits each value once. The
+walk first gives every schema object an integer identifier and
+turns every list into a tuple, in one pass; it then reaches a child, a list
+item or a pointer segment in constant time, visits each object once, and
+remembers visited objects by identifier, so no key is read again for them.
+Following a pointer reads its segments once per `$ref`. Any refusal or overrun is
 `refused{invalid_arguments}`; nothing is sent. What a host sees for each
 declared dialect (before is ex_json_schema 0.11.5, used before ELZ-471):
 

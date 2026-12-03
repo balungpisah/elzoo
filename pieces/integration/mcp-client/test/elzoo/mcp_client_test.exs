@@ -707,7 +707,7 @@ defmodule Elzoo.McpClientTest do
       }
 
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(shared)
-    assert {false, 34, _} = Elzoo.McpClient.Snapshot.dialect_walk(shared)
+    assert {false, 34, _, _} = Elzoo.McpClient.Snapshot.dialect_walk(shared)
 
     assert requests() == []
   end
@@ -731,8 +731,31 @@ defmodule Elzoo.McpClientTest do
 
     for n <- [100, 1_000] do
       assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(list.(n))
-      assert walk.(list.(n)) == {false, 2 * n + 1, 5 * n + 1}
+      assert {false, visits, steps, _} = walk.(list.(n))
+      assert {visits, steps} == {2 * n + 1, 5 * n + 1}
     end
+
+    # The visited set is keyed by a small integer per object, not by the path
+    # of server keys above it: one ancestor key of 10 or of 10,000 bytes above
+    # 1,000 descendants hands the set the same bytes, a few per object.
+    nested = fn key ->
+      %{
+        "type" => "object",
+        "properties" => %{
+          key => %{
+            "type" => "object",
+            "properties" => Map.new(1..1_000, &{"p#{&1}", %{"type" => "string"}})
+          }
+        }
+      }
+    end
+
+    short = nested.(String.duplicate("k", 10))
+    long = nested.(String.duplicate("k", 10_000))
+    assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(long)
+    assert {false, 1_002, steps, bytes} = walk.(short)
+    assert walk.(long) == {false, 1_002, steps, bytes}
+    assert bytes <= 10 * 1_002
 
     # A list past the bounds never reaches the walk: discovery drops a
     # descriptor over `max_descriptor_bytes` (at most 65,536), and the checker,
@@ -764,8 +787,8 @@ defmodule Elzoo.McpClientTest do
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(plain)
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(legacy)
     # root, properties/x, default/a~b, x-list/1/c/d, x-end/f
-    assert {false, 5, _} = walk.(plain)
-    assert {true, 5, _} = walk.(legacy)
+    assert {false, 5, _, _} = walk.(plain)
+    assert {true, 5, _, _} = walk.(legacy)
 
     # A guarded cycle across `definitions` and `$defs` (through properties, so
     # the checker accepts it) ends, each subschema visited once: root,
@@ -782,7 +805,7 @@ defmodule Elzoo.McpClientTest do
     }
 
     assert {:ok, _} = Elzoo.PayloadSchema.Untrusted.build(cycle)
-    assert {false, 6, _} = walk.(cycle)
+    assert {false, 6, _, _} = walk.(cycle)
 
     # Through admission: the far-end keyword refuses without `$schema`; the
     # plain chain, the cycle and the draft-07 reading of the legacy chain admit.

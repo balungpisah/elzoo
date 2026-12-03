@@ -61,111 +61,125 @@ defmodule Elzoo.McpClient.Snapshot do
   # levels whose every `$ref` is a local JSON Pointer that resolves to a
   # schema. Walks every subschema that validation can reach: from the root
   # through the listed applicators, and through each `$ref` to its target
-  # wherever it lives (for example `#/default/s`). Lists are turned into tuples
-  # once, so a list item or a pointer segment is reached in constant time; each
-  # path (map keys as strings, list indices as integers, whether reached through
-  # an applicator or a `$ref`) is visited at most once. The cost is linear in
-  # the schema's size plus the length of its pointers.
+  # wherever it lives (for example `#/default/s`). One pass first gives every
+  # schema object an integer identifier and turns every list into a tuple; the
+  # walk then reaches a child, a list item or a pointer segment in constant
+  # time and remembers visited objects by identifier, so each object is visited
+  # once and no key is read again for it.
   defp draft07_reading?(root), do: root |> dialect_walk() |> elem(0)
 
   @doc false
-  # For tests: `{draft07_reading, visited paths, steps}`, where a step is one
-  # worklist item taken or one pointer segment followed.
+  # For tests: `{draft07_reading, visited objects, steps, visited-set bytes}`.
+  # A step is one worklist item taken or one pointer segment followed; the
+  # visited-set bytes are the external sizes of the terms handed to the
+  # visited set.
   def dialect_walk(root) do
-    tree = indexed(root)
-    walk([{[], tree}], tree, MapSet.new(), 0)
+    {tree, _next} = indexed(root, 0)
+    walk([tree], tree, MapSet.new(), {0, 0})
   end
 
-  defp walk([], _tree, seen, steps), do: {false, MapSet.size(seen), steps}
+  defp walk([], _tree, seen, {steps, bytes}), do: {false, MapSet.size(seen), steps, bytes}
 
-  defp walk([{path, node} | rest], tree, seen, steps) do
-    steps = steps + 1
+  defp walk([{:object, id, map} | rest], tree, seen, {steps, bytes}) do
+    counts = {steps + 1, bytes + :erlang.external_size(id)}
 
     cond do
-      MapSet.member?(seen, path) ->
-        walk(rest, tree, seen, steps)
+      MapSet.member?(seen, id) ->
+        walk(rest, tree, seen, counts)
 
-      is_map(node) ->
-        seen = MapSet.put(seen, path)
-
-        if draft07_keyword?(node) do
-          {true, MapSet.size(seen), steps}
-        else
-          {children, hops} = children(node, path, tree)
-          walk(children ++ rest, tree, seen, steps + hops)
-        end
+      draft07_keyword?(map) ->
+        {true, MapSet.size(seen) + 1, elem(counts, 0), elem(counts, 1)}
 
       true ->
-        walk(rest, tree, MapSet.put(seen, path), steps)
+        {children, hops} = children(map, tree)
+        {steps, bytes} = counts
+        walk(children ++ rest, tree, MapSet.put(seen, id), {steps + hops, bytes})
     end
   end
 
-  defp draft07_keyword?(node) do
-    Map.has_key?(node, "dependencies") or Map.has_key?(node, "additionalItems") or
-      is_tuple(node["items"]) or
-      (Map.has_key?(node, "$ref") and Enum.any?(Map.keys(node), &(&1 not in @annotations)))
+  defp walk([_ | rest], tree, seen, {steps, bytes}), do: walk(rest, tree, seen, {steps + 1, bytes})
+
+  defp draft07_keyword?(map) do
+    Map.has_key?(map, "dependencies") or Map.has_key?(map, "additionalItems") or
+      match?({:list, _}, map["items"]) or
+      (Map.has_key?(map, "$ref") and Enum.any?(Map.keys(map), &(&1 not in @annotations)))
   end
 
-  defp children(node, path, tree) do
-    {target, hops} = ref_target(node["$ref"], tree)
+  defp children(map, tree) do
+    {target, hops} = ref_target(map["$ref"], tree)
 
     children =
       for(
         key <- @schema_maps,
-        is_map(node[key]),
-        {name, child} <- node[key],
-        do: {path ++ [key, name], child}
+        match?({:object, _, _}, map[key]),
+        {_name, child} <- elem(map[key], 2),
+        do: child
       ) ++
         for(
           key <- @schema_lists,
-          is_tuple(node[key]),
-          index <- 0..(tuple_size(node[key]) - 1)//1,
-          do: {path ++ [key, index], elem(node[key], index)}
+          match?({:list, _}, map[key]),
+          {:list, items} = map[key],
+          index <- 0..(tuple_size(items) - 1)//1,
+          do: elem(items, index)
         ) ++
-        for(key <- @schema_single, Map.has_key?(node, key), do: {path ++ [key], node[key]}) ++
+        for(key <- @schema_single, Map.has_key?(map, key), do: map[key]) ++
         target
 
     {children, hops}
   end
 
-  # The target of a local JSON Pointer with its canonical path, decoded as
-  # `Untrusted` decodes it (it refused any pointer that JSV would read
-  # differently): `{[{path, node}] or [], segments followed}`.
-  defp ref_target("#", tree), do: {[{[], tree}], 0}
+  # The target of a local JSON Pointer, decoded as `Untrusted` decodes it (it
+  # refused any pointer that JSV would read differently): `{[node] or [],
+  # segments followed}`.
+  defp ref_target("#", tree), do: {[tree], 0}
 
   defp ref_target("#/" <> rest, tree) do
     rest
     |> URI.decode()
     |> String.split("/")
     |> Enum.map(&(&1 |> String.replace("~1", "/") |> String.replace("~0", "~")))
-    |> follow(tree, [], 0)
+    |> follow(tree, 0)
   end
 
   defp ref_target(_, _tree), do: {[], 0}
 
-  defp follow([], node, path, hops), do: {[{Enum.reverse(path), node}], hops}
+  defp follow([], node, hops), do: {[node], hops}
 
-  defp follow([key | rest], %{} = map, path, hops) do
+  defp follow([key | rest], {:object, _, map}, hops) do
     case Map.fetch(map, key) do
-      {:ok, child} -> follow(rest, child, [key | path], hops + 1)
+      {:ok, child} -> follow(rest, child, hops + 1)
       :error -> {[], hops + 1}
     end
   end
 
-  defp follow([segment | rest], tuple, path, hops) when is_tuple(tuple) do
+  defp follow([segment | rest], {:list, items}, hops) do
     case Integer.parse(segment) do
-      {index, ""} when index >= 0 and index < tuple_size(tuple) ->
-        follow(rest, elem(tuple, index), [index | path], hops + 1)
+      {index, ""} when index >= 0 and index < tuple_size(items) ->
+        follow(rest, elem(items, index), hops + 1)
 
       _ ->
         {[], hops + 1}
     end
   end
 
-  defp follow(_, _, _, hops), do: {[], hops + 1}
+  defp follow(_, _, hops), do: {[], hops + 1}
 
-  # The schema with every list turned into a tuple, in one pass.
-  defp indexed(%{} = map), do: Map.new(map, fn {key, value} -> {key, indexed(value)} end)
-  defp indexed(list) when is_list(list), do: list |> Enum.map(&indexed/1) |> List.to_tuple()
-  defp indexed(value), do: value
+  # One pass: each object becomes `{:object, id, map}` with a fresh integer
+  # `id`, each list `{:list, tuple}`; scalars stay as they are.
+  defp indexed(%{} = map, next) do
+    {pairs, after_children} =
+      Enum.map_reduce(map, next + 1, fn {key, value}, n ->
+        {value, n} = indexed(value, n)
+        {{key, value}, n}
+      end)
+
+    {{:object, next, Map.new(pairs)}, after_children}
+  end
+
+  defp indexed(list, next) when is_list(list) do
+    {items, next} = Enum.map_reduce(list, next, &indexed/2)
+    {{:list, List.to_tuple(items)}, next}
+  end
+
+  defp indexed(value, next), do: {value, next}
 end
