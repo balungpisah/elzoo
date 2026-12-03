@@ -254,13 +254,24 @@ defmodule Elzoo.DurableUnitTest do
     assert Task.await(task, :infinity) == {:ok, :applied}
     assert Process.alive?(unit_b)
 
-    # (c) step/3 under the same hold ends as today
+    # (c) step/3 under the same hold ends as today: the caller's call ends at
+    # the 5,000 ms default. As in (a), the Unit is suspended so that only the
+    # caller's own limit can end the call; without the suspension the Unit's
+    # own 5,000 ms Writer bound races it and may reply first.
     unit_c = start(Keyword.put(ctx.opts, :stream, "limit-c"))
-    call_step(unit_c, "C", input)
-    writer_c = held_writer("limit-c")
-    assert_receive {:reply, reply}, 6_000
-    assert reply in [:uncertain, {:indeterminate, :storage_unknown}]
-    send(writer_c, :continue)
+    ref_c = Process.monitor(unit_c)
+    :sys.suspend(unit_c)
+
+    assert {:timeout, {GenServer, :call, [_, {:step, "C", _}, 5_000]}} =
+             catch_exit(DurableUnit.step(unit_c, "C", input))
+
+    # Resumed, the Unit takes the step, its input append is held, its own
+    # Writer call ends indeterminate and the Unit stops, before the test ends.
+    :sys.resume(unit_c)
+    held_writer("limit-c")
+
+    assert_receive {:DOWN, ^ref_c, :process, ^unit_c, {:shutdown, :durable_unit_indeterminate}},
+                   30_000
   end
 
   test "ELZ-501 snapshot_waits_past_default", ctx do
@@ -298,6 +309,10 @@ defmodule Elzoo.DurableUnitTest do
       :erlang.trace_pattern({Writer, :query, 3}, false, [:local])
     end
 
+    # Every trace message the Unit generated is in this mailbox once the
+    # delivered marker arrives; only then is the mailbox drained.
+    marker = :erlang.trace_delivered(unit)
+    assert_receive {:trace_delivered, ^unit, ^marker}, 30_000
     traced([])
   end
 
@@ -319,6 +334,11 @@ defmodule Elzoo.DurableUnitTest do
     assert writer_limits(unit, fn ->
              assert {:ok, :applied} = DurableUnit.step(unit, "L1", {3, 5, false}, 7_777)
            end) == each.(7_777)
+
+    # A limit below the 5,000 ms default is passed as given, not raised to it.
+    assert writer_limits(unit, fn ->
+             assert {:ok, :applied} = DurableUnit.step(unit, "L0", {3, 5, false}, 1_234)
+           end) == each.(1_234)
 
     assert writer_limits(unit, fn ->
              assert {:ok, :applied} = DurableUnit.step(unit, "L2", {3, 5, false}, :infinity)
