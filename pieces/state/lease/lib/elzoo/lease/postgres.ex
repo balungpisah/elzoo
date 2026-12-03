@@ -15,7 +15,13 @@ defmodule Elzoo.Lease.Postgres do
   `Elzoo.DurableLog.Postgres.Migration` only (tables `elzoo_log_heads` and
   `elzoo_log_records` under the Store's prefix) and fails closed with
   `{:error, {:schema, detail}}` on any other table shape, checked at `new/2`
-  and before the first statement of every transaction.
+  and before the first statement of every transaction. One optional group is
+  accepted only whole and only in exactly its catalog rendering: the nullable
+  `lookup_key` column (plain: not generated, not identity, not of a domain)
+  and the `elzoo_record_lookup_key_bounds` check of `integration/sql`'s
+  `LookupMigration` (ELZ-454), which lease rows leave `NULL`; the lookup
+  index is not read. Every pinned column must be plain in the same sense
+  (ELZ-551).
 
   Every entry point refuses to run inside the caller's open Ecto transaction
   (`repo.in_transaction?/0`) before any statement, for the ELZ-032 reason.
@@ -59,6 +65,14 @@ defmodule Elzoo.Lease.Postgres do
                          {"elzoo_record_bounds", "c",
                           "CHECK (((sequence > 0) AND (schema_version > 0) AND (octet_length(nonce) = 16) AND (octet_length(digest) = 32)))"}
                        ])
+  # The one optional group (ELZ-454's LookupMigration): the nullable lookup_key column and its
+  # bounds CHECK, accepted only together and only in exactly these definitions. A lease row
+  # leaves lookup_key NULL (the insert names its columns, the key is outside the digest, the
+  # CHECK admits NULL and the partial unique index ignores NULL), so the group cannot change a
+  # lease row. Any other extension of the tables stays refused.
+  @lookup_column {"lookup_key", "text", "YES", nil}
+  @lookup_constraint {"elzoo_record_lookup_key_bounds", "c",
+                      "CHECK (((lookup_key IS NULL) OR ((octet_length(lookup_key) >= 1) AND (octet_length(lookup_key) <= 512))))"}
   @record_fields "stream, sequence, kind, schema_version, payload, nonce, digest"
 
   @doc "Build the Adapter from the Store term; checks the schema shape (OD-1a)."
@@ -95,24 +109,79 @@ defmodule Elzoo.Lease.Postgres do
   end
 
   defp shape(backend) do
+    {columns, constraints, server_version_num} = catalog(backend)
+    compare_shape(columns, constraints, server_version_num)
+  end
+
+  # The catalog rows that shape/1 compares. Public only so that a test can check the production
+  # read itself (eight fields per column row); not part of the Piece's API.
+  @doc false
+  def catalog(backend) do
+    # Every relation, function, type and operator below is qualified with pg_catalog (or is
+    # information_schema's view, named with its schema): the statements are parsed under the
+    # caller's search_path, so an unqualified name could resolve to a temporary relation of the
+    # session or to an object of a schema ahead of pg_catalog before any pin runs. This covers
+    # the reads' own name resolution, not every rendered value: a temporary type of the session
+    # stays visible ahead of pg_catalog when a type is rendered (which can only fail closed).
     columns =
       query(
         backend,
-        "SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('elzoo_log_heads', 'elzoo_log_records')",
+        """
+        SELECT table_name::pg_catalog.text, column_name::pg_catalog.text,
+               data_type::pg_catalog.text, is_nullable::pg_catalog.text,
+               column_default::pg_catalog.text, is_generated::pg_catalog.text,
+               is_identity::pg_catalog.text, domain_name::pg_catalog.text
+        FROM information_schema.columns
+        WHERE table_schema::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text
+          AND table_name::pg_catalog.text OPERATOR(pg_catalog.=)
+              ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.text[])
+        """,
         [backend.prefix]
       ).rows
 
+    # pg_get_constraintdef names a function or operator bare when the session's search_path finds
+    # it, so the same text can mean another function (a schema's own octet_length ahead of
+    # pg_catalog). The read pins search_path to pg_catalog for this statement: a function or
+    # operator binding of a pinned CHECK outside pg_catalog then renders schema-qualified and
+    # equals no pin. The statement saves the caller's
+    # search_path, pins it, reads, and sets the saved value back (each step a MATERIALIZED CTE
+    # that the next reads), so the session's setting is unchanged afterwards; a statement that
+    # raises aborts its transaction, whose rollback restores it.
     constraints =
       query(
         backend,
-        "SELECT cl.relname, c.conname, c.contype::text, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE n.nspname = $1 AND cl.relname IN ('elzoo_log_heads', 'elzoo_log_records')",
+        """
+        WITH saved AS MATERIALIZED (
+          SELECT pg_catalog.current_setting('search_path') AS value),
+        pinned AS MATERIALIZED (
+          SELECT pg_catalog.set_config('search_path', 'pg_catalog', true) AS value FROM saved),
+        found AS MATERIALIZED (
+          SELECT cl.relname::pg_catalog.text AS relname, c.conname::pg_catalog.text AS conname,
+                 c.contype::pg_catalog.text AS contype,
+                 pg_catalog.pg_get_constraintdef(c.oid) AS definition
+          FROM pinned, pg_catalog.pg_constraint c
+          JOIN pg_catalog.pg_class cl ON cl.oid OPERATOR(pg_catalog.=) c.conrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) cl.relnamespace
+          WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+            AND cl.relname OPERATOR(pg_catalog.=)
+                ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.name[])),
+        restored AS MATERIALIZED (
+          SELECT pg_catalog.set_config('search_path', saved.value, true) AS value
+          FROM saved, (SELECT pg_catalog.count(*) FROM found) AS read)
+        SELECT found.relname, found.conname, found.contype, found.definition
+        FROM restored LEFT JOIN found ON true
+        """,
         [backend.prefix]
       ).rows
+      |> Enum.reject(&match?([nil | _], &1))
 
     [[server_version_num]] =
-      query(backend, "SELECT current_setting('server_version_num')::integer").rows
+      query(
+        backend,
+        "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4"
+      ).rows
 
-    compare_shape(columns, constraints, server_version_num)
+    {columns, constraints, server_version_num}
   end
 
   # The pure OD-1a comparison of the catalog rows that shape/1 reads. Public only so that it
@@ -122,7 +191,7 @@ defmodule Elzoo.Lease.Postgres do
     actual_columns = fn table ->
       columns
       |> Enum.filter(&(hd(&1) == table))
-      |> Enum.map(fn [_, c, t, n, d] -> {c, t, n, d} end)
+      |> Enum.map(&column_tuple/1)
       |> MapSet.new()
     end
 
@@ -132,6 +201,19 @@ defmodule Elzoo.Lease.Postgres do
       |> Enum.map(fn [_, name, type, def] -> {name, type, def} end)
       |> MapSet.new()
     end
+
+    records_columns = actual_columns.("elzoo_log_records")
+    records_constraints = actual_constraints.("elzoo_log_records")
+
+    # With the whole lookup group present and exact, its two members are expected; otherwise
+    # the pin stays migration v1 alone and any member present is reported as unexpected.
+    {expected_records_columns, expected_records_constraints} =
+      if MapSet.member?(records_columns, @lookup_column) and
+           MapSet.member?(records_constraints, @lookup_constraint),
+         do:
+           {MapSet.put(@records_columns, @lookup_column),
+            MapSet.put(@records_constraints, @lookup_constraint)},
+         else: {@records_columns, @records_constraints}
 
     detail = %{
       version: 1,
@@ -147,13 +229,13 @@ defmodule Elzoo.Lease.Postgres do
           )
       },
       records: %{
-        columns: diff(@records_columns, actual_columns.("elzoo_log_records")),
+        columns: diff(expected_records_columns, records_columns),
         constraints:
           constraint_diff(
             "elzoo_log_records",
-            @records_columns,
-            @records_constraints,
-            actual_constraints.("elzoo_log_records"),
+            expected_records_columns,
+            expected_records_constraints,
+            records_constraints,
             server_version_num
           )
       }
@@ -222,6 +304,21 @@ defmodule Elzoo.Lease.Postgres do
       _ -> false
     end
   end
+
+  # A plain column is {name, type, nullable, default}, as pinned. The catalog read also gives
+  # is_generated, is_identity and domain_name (ELZ-551): a generated or identity column, or one
+  # of a domain type, can write a value the lease does not supply (a generated or domain-default
+  # lookup_key would key every lease row) while showing the same four fields. Such a column keeps
+  # those facts in a fifth element, so it equals no pin and is reported as unexpected (and its
+  # plain pin as missing). Rows of four fields after the table name (older test fixtures) are plain.
+  # The four-field form (table, column, type, nullability, default) is for pure fixtures: the
+  # ELZ-416 cases and the synthetic lookup cases of ELZ-551. shape/1's read always returns all
+  # eight fields (LS30 checks that), so a production row is never taken as plain for want of them.
+  defp column_tuple([_, c, t, n, d]), do: {c, t, n, d}
+  defp column_tuple([_, c, t, n, d, "NEVER", "NO", nil]), do: {c, t, n, d}
+
+  defp column_tuple([_, c, t, n, d, generated, identity, domain]),
+    do: {c, t, n, d, %{is_generated: generated, is_identity: identity, domain_name: domain}}
 
   defp diff(expected, actual),
     do: %{
