@@ -49,6 +49,45 @@ defmodule Elzoo.DurableJob.LookupTest do
     end
   end
 
+  # Memory, with one queued answer per operation taken from an Agent: the
+  # answer replaces the Store's for that call and nothing is written.
+  defmodule Scripted do
+    @moduledoc false
+    alias Elzoo.DurableLog.Memory
+
+    for {op, args} <- [
+          head: [:stream],
+          capabilities: [],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :seq],
+          lookup: [:stream, :key],
+          repair_torn_tail: [:stream, :expected, :staged, :nonce],
+          append: [:stream, :expected, :rows, :items]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)) do
+        answer =
+          Agent.get_and_update(opts.script, fn script ->
+            case Map.get(script, unquote(op), []) do
+              [next | rest] -> {next, Map.put(script, unquote(op), rest)}
+              [] -> {:store, script}
+            end
+          end)
+
+        if answer == :store,
+          do: apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)]),
+          else: answer
+      end
+    end
+  end
+
+  defp scripted do
+    {_, opts} = memory()
+    {:ok, script} = Agent.start_link(fn -> %{} end)
+    {{Scripted, Map.put(opts, :script, script)}, script}
+  end
+
   setup_all do
     prefix = setup_database!()
     on_exit(fn -> drop!(prefix) end)
@@ -263,5 +302,39 @@ defmodule Elzoo.DurableJob.LookupTest do
     assert {:ok, %{phase: :submitted}} = Submitter.submit(sub, request("k-6"))
     assert {:ok, %{sequence: 6, lookup_key: "k-6"}} = Postgres.lookup(store, "jobs/old", "k-6")
     assert {:ok, %{phase: :submitted}} = Submitter.submit(submitter(store, "empty"), request("x"))
+  end
+
+  test "#1125 a duplicate_lookup_key refusal starts a new round, which commits" do
+    {store, script} = scripted()
+    sub = submitter(store, "dupkey")
+    Agent.update(script, &Map.put(&1, :append, [{:rejected, :duplicate_lookup_key}]))
+    assert {:ok, %{phase: :submitted}} = Submitter.submit(sub, request("k"))
+    assert {:ok, %{revision: 1}} = Log.read(store, "jobs/dupkey", 1, 10) |> elem_head()
+    assert {:duplicate, "k"} = Submitter.submit(sub, request("k"))
+  end
+
+  test "#1125 a Store that stops answering lookups after the start is :unmigrated" do
+    {store, script} = scripted()
+    sub = submitter(store, "nolookup")
+    assert {:ok, false} = Submitter.known?(sub, "k")
+    unsupported = List.duplicate({:error, :lookup_unsupported}, 2)
+    Agent.update(script, &Map.put(&1, :lookup, unsupported))
+    assert Submitter.known?(sub, "k") == {:error, :unmigrated}
+    assert Submitter.submit(sub, request("k")) == {:error, :unmigrated}
+  end
+
+  test "#1125 a last record whose key is found at another sequence is :damaged at the start" do
+    store = memory()
+    :ok = fill(store, "jobs/last", 1)
+    nonce = :crypto.strong_rand_bytes(16)
+
+    # The last record names k-1 but carries no lookup key, so the lookup of
+    # k-1 finds sequence 1, not the last record.
+    {:committed, 2} =
+      Memory.append(store, "jobs/last", 1, [record("jobs/last", 2, nonce, "k-1", false)], [])
+
+    sub = submitter(store, "last")
+    assert Submitter.known?(sub, "k-1") == {:error, :damaged}
+    assert Submitter.submit(sub, request("new")) == {:error, :damaged}
   end
 end
