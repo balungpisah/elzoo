@@ -385,6 +385,32 @@ defmodule Elzoo.ToolRegistryTest do
     assert div(micros, 1_000) < budget * 2 + 1_000
   end
 
+  # Records each call of its `__jsv__/2` (from any process) in a
+  # `:persistent_term` key, and asks JSV for no cast.
+  defmodule CastRecorder do
+    def __jsv__(call, builder) do
+      :persistent_term.put({__MODULE__, :called}, call)
+      {:nocast, builder}
+    end
+  end
+
+  test "cast_keywords_are_invalid_descriptor" do
+    rec = Atom.to_string(CastRecorder)
+    :persistent_term.erase({CastRecorder, :called})
+    schema = Map.put(@schema, "x-jsv-cast", rec)
+
+    task =
+      Task.async(fn ->
+        ToolRegistry.snapshot([
+          source("mcp", "host_listing", [tool("c", %{"input_schema" => schema})])
+        ])
+      end)
+
+    result = Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+    assert {:ok, {:error, :invalid_descriptor}} = result
+  end
+
   test "refresh_applies_the_untrusted_rule" do
     {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
 

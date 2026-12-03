@@ -110,11 +110,11 @@ outside the Contract.
   They cover the decision only, not lookup or validation.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/tool-registry/test` runs eleven named groups:
+- Test: `mix test pieces/workflow/tool-registry/test` runs twelve named groups:
   `unknown_and_source_kind`, `same_name_two_sources`, `alias_grammar_and_bound`,
   `fresh_listing`, `one_validation_result`, `descriptor_rules`,
   `laws_and_example`, `untrusted_schemas_are_bounded`,
-  `refresh_applies_the_untrusted_rule`,
+  `cast_keywords_are_invalid_descriptor`, `refresh_applies_the_untrusted_rule`,
   `a_build_over_the_budget_is_invalid_descriptor`,
   `payload_schema_build_still_narrows`. Lookup, alias, digest, description rule and map validation
   are Elixir with tests only. Finite scenarios, not a universal proof.
@@ -164,7 +164,8 @@ tag. Apache-2.0; no new dependency or pin.
   inner reasons. A descriptor whose schema the untrusted checker refuses is now
   refused `invalid_descriptor` wherever `build/2` alone accepted it: an in-place
   reference cycle (for example `{"$ref":"#"}`), an anchor or dynamic
-  reference, a `$schema` below the root, a `$ref`, `$id` or `$schema` inside
+  reference, an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538; JSV would
+  load the named module and call its `__jsv__/2`), a `$schema` below the root, a `$ref`, `$id` or `$schema` inside
   `const` or `enum` data, a `$ref` of `#/` alone, with an ambiguous
   percent-encoded `~` or `/`, or targeting a name map such as `#/properties`,
   a `$id` that the untrusted checker refuses (`core/payload-schema` README,
