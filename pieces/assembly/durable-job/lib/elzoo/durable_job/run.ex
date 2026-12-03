@@ -145,15 +145,36 @@ defmodule Elzoo.DurableJob.Run do
   def reduce_submission(_, _, _, _), do: raise(ArgumentError, "not a submission record")
 
   @doc """
-  The job key and request digest of a submission record found by lookup, or
-  `:error` when its payload is not a request for `key`.
+  The request digest of a submission record found by lookup, or `:error`
+  when it is not a version-1 `requested` record whose payload is a request
+  for `key`.
   """
   def submission(row, key) do
-    case Jason.decode(row.payload) do
+    case submission_request(row) do
       {:ok, %{"job_key" => ^key} = request} -> {:ok, digest(request)}
       _ -> :error
     end
   end
+
+  @doc """
+  The job key of a version-1 `requested` record, or `:error` for any other
+  record (another kind or version, or a payload without a valid job key).
+  """
+  def submission_key(row) do
+    case submission_request(row) do
+      {:ok, %{"job_key" => key}} -> {:ok, key}
+      :error -> :error
+    end
+  end
+
+  defp submission_request(%{kind: "requested", schema_version: 1, payload: payload}) do
+    case Jason.decode(payload) do
+      {:ok, %{"job_key" => key} = request} -> if job_key?(key), do: {:ok, request}, else: :error
+      _ -> :error
+    end
+  end
+
+  defp submission_request(_), do: :error
 
   def terminal?(phase), do: phase in @terminal
 

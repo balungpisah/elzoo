@@ -7,23 +7,40 @@ defmodule Elzoo.DurableJob.LookupBackfill do
 
   Sets the lookup key of every `requested` record of every submission stream
   (`jobs/<queue>`) that has none to the `job_key` of its payload, in one
-  statement. Record digests do not cover the key, so they stay valid. If two
-  records of one stream hold the same job key, the unique key index refuses
-  the statement and the migration fails with nothing changed. `down/0` changes
-  nothing: the keys are dropped with the column by `LookupMigration.down/0`.
+  statement. Record digests do not cover the key, so they stay valid. The
+  statement fails, and the migration changes nothing, when two records of one
+  stream hold the same job key (the unique key index refuses), when a
+  targeted payload is not JSON, or when it has no valid job key (missing, not
+  a string, empty, over 160 bytes or holding `/`): such a record gets the
+  empty key, which the lookup key CHECK refuses. A second run finds no record
+  without a key and changes nothing. `down/0` changes nothing: the keys are
+  dropped with the column by `LookupMigration.down/0`.
   """
   use Ecto.Migration
 
-  def up do
-    records = Elzoo.DurableLog.Postgres.identifier(prefix() || "public") <> ".elzoo_log_records"
+  def up, do: execute(statement(prefix() || "public"))
 
-    execute("""
-    UPDATE #{records}
-    SET lookup_key = convert_from(payload, 'UTF8')::jsonb ->> 'job_key'
-    WHERE lookup_key IS NULL
-      AND kind = 'requested'
-      AND starts_with(stream, 'jobs/')
-    """)
+  @doc "The backfill statement for the Store tables in `prefix`."
+  def statement(prefix) do
+    records = Elzoo.DurableLog.Postgres.identifier(prefix) <> ".elzoo_log_records"
+
+    """
+    UPDATE #{records} r
+    SET lookup_key = COALESCE(k.key, '')
+    FROM (
+      SELECT stream, sequence,
+             CASE WHEN jsonb_typeof(j -> 'job_key') = 'string'
+                   AND octet_length(j ->> 'job_key') BETWEEN 1 AND 160
+                   AND strpos(j ->> 'job_key', '/') = 0
+                  THEN j ->> 'job_key' END AS key
+      FROM (
+        SELECT stream, sequence, convert_from(payload, 'UTF8')::jsonb AS j
+        FROM #{records}
+        WHERE lookup_key IS NULL AND kind = 'requested' AND starts_with(stream, 'jobs/')
+      ) p
+    ) k
+    WHERE r.stream = k.stream AND r.sequence = k.sequence
+    """
   end
 
   def down, do: :ok

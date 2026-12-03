@@ -38,8 +38,7 @@ defmodule Elzoo.DurableJob.Submitter do
        queue: Keyword.fetch!(opts, :queue),
        stream: Run.submission_stream(Keyword.fetch!(opts, :queue)),
        writer_timeout: Keyword.get(opts, :writer_timeout_ms, Elzoo.DurableJob.writer_timeout_ms()),
-       writer: nil,
-       migrated: false
+       writer: nil
      }}
   end
 
@@ -150,6 +149,11 @@ defmodule Elzoo.DurableJob.Submitter do
       {:error, {:damaged, _}} ->
         {:error, :damaged}
 
+      # A key that no request can hold (submit refuses it before the lookup)
+      # is not stored: known? is {:ok, false}, as before ELZ-455.
+      {:error, :invalid_lookup_key} ->
+        {:ok, :absent}
+
       {:error, :lookup_unsupported} ->
         {:error, :unmigrated}
 
@@ -170,7 +174,7 @@ defmodule Elzoo.DurableJob.Submitter do
          ) do
       {:ok, pid} ->
         case migrated(state) do
-          :ok -> {:ok, %{state | writer: pid, migrated: true}}
+          :ok -> {:ok, %{state | writer: pid}}
           {:error, reason} -> {:error, reason, drop(%{state | writer: pid})}
         end
 
@@ -185,13 +189,11 @@ defmodule Elzoo.DurableJob.Submitter do
     end
   end
 
-  # Once per Submitter: a stream written before lookup keys (ELZ-455) whose
+  # At each Writer start: a stream written before lookup keys (ELZ-455) whose
   # keys were not backfilled would let a duplicate of an old key through. A
   # backfill sets every key of a stream at once, so the last record decides:
-  # it must be found by its own job_key. A Store without lookup keys is
-  # refused the same way.
-  defp migrated(%{migrated: true}), do: :ok
-
+  # its job_key must find that same record (its sequence). A Store without
+  # lookup keys is refused the same way. Only the last record is checked.
   defp migrated(state) do
     lookup = &Log.lookup(state.store, state.stream, &1, Run.submission_fold(), Run.limits())
 
@@ -207,9 +209,8 @@ defmodule Elzoo.DurableJob.Submitter do
         with {:ok, key} <- last_key(state, head.revision) do
           case lookup.(key) do
             {:ok, %{sequence: sequence}} when sequence == head.revision -> :ok
-            {:ok, :absent} -> {:error, :unmigrated}
+            {:ok, _} -> {:error, :unmigrated}
             {:error, :lookup_unsupported} -> {:error, :unmigrated}
-            {:ok, _} -> {:error, :damaged}
             {:error, {:damaged, _}} -> {:error, :damaged}
             {:error, _} -> {:error, :unavailable}
           end
@@ -224,7 +225,7 @@ defmodule Elzoo.DurableJob.Submitter do
     case Store.read(state.store, :read_at, [state.stream, revision]) do
       {:ok, row, _} when is_map(row) ->
         with :ok <- Log.validate_row(row, Run.submission_fold(), Run.limits()),
-             {:ok, %{"job_key" => key}} when is_binary(key) <- Jason.decode(row.payload) do
+             {:ok, key} <- Run.submission_key(row) do
           {:ok, key}
         else
           _ -> {:error, :damaged}
