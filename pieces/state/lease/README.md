@@ -105,13 +105,44 @@ stamp (clock regression) refuses every operation except `seize`.
   (`{:partial, …}`), a finite approximation of the provider's law.
 - **OD-1 Option L schema dependency:** `Elzoo.Lease.Postgres` acts on the
   `integration/sql` tables of migration version 1 under the Store's prefix and
-  fails closed on any other table shape (columns with type, nullability and
-  default, primary keys, the `elzoo_head_bounds` and `elzoo_record_bounds`
-  checks), checked at `new/1`, before every lease transaction, before the
-  holder's `write/4` and before every unlocked read, including `confirm/2`;
-  its rows are ordinary
-  Store records (the lease's fold and limits are the Store term's own). No
-  outbox items on `complete/4`.
+  fails closed on any other table shape: columns with type, nullability and
+  default, each one plain (not generated, not an identity column, not of a
+  domain type); primary keys; the `elzoo_head_bounds` and `elzoo_record_bounds`
+  checks. One optional group is accepted only whole and only in exactly its
+  definitions: `integration/sql`'s lookup migration (ELZ-454), the plain
+  nullable `text` column `lookup_key` with no default and the
+  `elzoo_record_lookup_key_bounds` check. A lease row leaves `lookup_key`
+  `NULL`, so the group cannot change one; the lookup index is not read. A half
+  group, a look-alike (another type, nullability or default, generated,
+  identity, a domain, another or `NOT VALID` check) and any other extra column
+  or constraint still fail closed. The check runs at `new/1`, before every
+  lease transaction, before the holder's `write/4` and before every unlocked
+  read, including `confirm/2`. It reads columns and constraints only: it never
+  read triggers, rules, row-level security policies or collations, and it
+  still does not (a trigger can rewrite any column a lease row writes, the
+  lookup column included; that is the owner's to keep away). With
+  `quote_all_identifiers` on, the catalog renders quoted names and types, so
+  every prefix is refused alike, with or without the group (ELZ-525 reads the
+  catalog with it off). The constraints are read with `search_path` pinned to
+  `pg_catalog` for that one statement and set back to the caller's value
+  after it, so a function or operator outside `pg_catalog` that a
+  CHECK binds (a schema's own `octet_length` ahead of it on the caller's
+  path) renders schema-qualified and is refused, and the session's
+  `search_path` is unchanged. Both catalog reads qualify every relation,
+  function, type and operator they use with `pg_catalog` (or name
+  `information_schema.columns` with its schema), so a temporary relation of
+  the lease's session or an object of a schema ahead of `pg_catalog` cannot
+  stand in for the names they resolve. This covers the reads' own name
+  resolution and the function and operator bindings of the pinned CHECKs;
+  it does not make every rendered value independent of the session: a
+  temporary type in the lease's session stays visible ahead of `pg_catalog`
+  (for example a temporary type named `text` makes a column render as
+  `pg_catalog.text`, which fails closed). The lease's other statements resolve their names under
+  the session's `search_path`, as before: hostile objects ahead of
+  `pg_catalog` on the lease's session path, or temporary objects in its
+  session, are the owner's to keep away, as triggers are. Its rows are
+  ordinary Store records (the lease's fold and limits are the Store term's
+  own). No outbox items on `complete/4`.
 - **Retention:** only the latest lease record is read; pruning it makes the key
   `pruned_prefix` ambiguous until a `seize`; `retention_bound/2` is advisory.
   PostgreSQL serializes retention with the lease step by the head lock; on the
@@ -166,6 +197,28 @@ review history, the ownership decision and the scenario plan.
 
 ## Changes
 
+- ELZ-551 (2026-12-03): the OD-1a schema check accepts `integration/sql`'s
+  lookup migration (ELZ-454) on the Store's prefix: the `lookup_key` column
+  and its bounds check, only together and only in exactly their definitions
+  (issue #1330), and every pinned column must now be plain (not generated,
+  not identity, not of a domain type). Two shapes that were accepted before
+  are now refused by `new/1` with `{:error, {:schema, detail}}`:
+  - a pinned v1 column altered by hand into a generated, identity or domain
+    column (no migration of `integration/sql` makes one). To move: restore
+    the columns of migration version 1;
+  - a v1 CHECK, `elzoo_head_bounds` or `elzoo_record_bounds`, that binds a
+    function or operator outside `pg_catalog` which the lease's session path
+    found bare. The unqualified v1 migration of `integration/sql` makes one
+    when it runs under a path with an application schema ahead of
+    `pg_catalog` that holds a same-signature `octet_length` or comparison
+    operator (`>=`, `<=`, `>` or `=`). To move: drop and re-add that CHECK
+    under a path where `pg_catalog` comes first (or remove the overload and
+    re-add it), so that it binds the built-in function or operator; the DDL
+    of the migrations is unchanged. A v1 migration created with the built-in
+    bindings is unaffected.
+
+  A lookup CHECK bound the same way is refused as a look-alike; no lookup
+  prefix was accepted before this change.
 - ELZ-519 (2026-12-02): `write/4`, `complete/4`,
   `Elzoo.Lease.Memory.store_write/6` and `Elzoo.Lease.Postgres.store_write/7`
   refuse records of a lease kind (`lease_claimed`, `lease_renewed`,
