@@ -19,6 +19,18 @@ defmodule Elzoo.DeadLetterStore.IsoRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The owner with a 2 s statement_timeout on every connection (ELZ-490: a concurrent build that
+# waits for a writer is cancelled).
+defmodule Elzoo.DeadLetterStore.TimeoutRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
+# The owner with quote_all_identifiers on (ELZ-490: pg_get_indexdef then quotes every
+# identifier).
+defmodule Elzoo.DeadLetterStore.QuotedRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # Never started: every call on it fails.
 defmodule Elzoo.DeadLetterStore.DownRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
@@ -32,11 +44,45 @@ defmodule Elzoo.DeadLetterStore.TestMigration do
   def up, do: Elzoo.DeadLetterStore.Migration.install(:persistent_term.get({__MODULE__, :prefix}))
 end
 
+defmodule Elzoo.DeadLetterStore.TestResolvedIndex do
+  @moduledoc false
+  use Ecto.Migration
+  @disable_ddl_transaction true
+  @disable_migration_lock true
+
+  # The ELZ-490 step for a table installed by an earlier revision.
+  def up,
+    do:
+      Elzoo.DeadLetterStore.Migration.add_resolved_index(
+        :persistent_term.get({Elzoo.DeadLetterStore.TestMigration, :prefix})
+      )
+end
+
+# The same step inside the migration's transaction (ELZ-490): the index is valid, so the step
+# only reads the catalog. With {TestMigration, :set_local} true it first runs SET LOCAL
+# quote_all_identifiers = on; after the step it sends the test the setting it then reads.
+defmodule Elzoo.DeadLetterStore.TestResolvedIndexInTransaction do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up do
+    t = Elzoo.DeadLetterStore.TestMigration
+
+    if :persistent_term.get({t, :set_local}),
+      do: repo().query!("SET LOCAL quote_all_identifiers = on", [], log: false)
+
+    :ok = Elzoo.DeadLetterStore.Migration.add_resolved_index(:persistent_term.get({t, :prefix}))
+    %{rows: [[value]]} = repo().query!("SHOW quote_all_identifiers", [], log: false)
+    send(:persistent_term.get({t, :pid}), {:after_step, value})
+  end
+end
+
 defmodule Elzoo.DeadLetterStore.Harness do
   @moduledoc false
   import ExUnit.Assertions
   alias Ecto.Adapters.SQL
-  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, RaceRepo, TestMigration}
+  alias Elzoo.DeadLetterStore.{AppRepo, IsoRepo, OwnerRepo, QuotedRepo, RaceRepo}
+  alias Elzoo.DeadLetterStore.{TestMigration, TimeoutRepo}
 
   @doc """
   Fail-closed target guard before any schema or data effect: ELZOO_TEST_DATABASE_URL must name a
@@ -78,6 +124,8 @@ defmodule Elzoo.DeadLetterStore.Harness do
 
     for {repo, opts} <- [
           {OwnerRepo, []},
+          {TimeoutRepo, [parameters: [statement_timeout: "2000"]]},
+          {QuotedRepo, [parameters: [quote_all_identifiers: "on"]]},
           {AppRepo, app.([]) ++ [telemetry_prefix: [:elzoo_dls_app]]},
           {RaceRepo, app.([]) ++ [parameters: [application_name: race]]},
           {IsoRepo,

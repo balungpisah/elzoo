@@ -1,6 +1,6 @@
 # ELZ-473 — integration/ai-text: bound each provider call by a total deadline
 
-- Dependencies: ELZ-472
+- Dependencies: ELZ-472, ELZ-507
 
 ## Outcome and scope
 
@@ -42,38 +42,42 @@ Under the existing Piece ID `integration/ai-text`:
   `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
   `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
   with `struct!/2` and does not name the field, and it must keep compiling.
-- `exchange/4` runs `provider.call/2` under an unlinked guard and waits at
-  most `c.total_timeout_ms`. The mechanism, exactly (the same as
-  `integration/ai-embedding` in ELZ-478 and `integration/ai-batch` in
-  ELZ-480):
-  - The send task starts the guard with `spawn_monitor/1`: it monitors the
-    guard and is not linked to it. Its trap-exit flag is never read or
-    changed.
-  - The guard traps exits, monitors the send task and starts the call process
-    with `spawn_link/1` (linked to the guard only). The call process has the
-    send task in `$callers`.
-  - `call/2` returns: the call process sends the result to the guard and
-    ends; the guard waits for its `:EXIT`, forwards the result and ends; the
-    send task takes the result and waits for the guard's `:DOWN`.
-  - A raise, throw or exit inside `call/2`: caught in the call process and
-    reported as a crash.
-  - The call process ends before it sent a result (a crashed process linked
-    to it, a kill): the guard sees `{:EXIT, pid, _}` and reports a crash.
-  - The guard ends without reporting: the send task sees its `:DOWN` and
-    takes a crash; the call process, linked to the guard, ends through that
-    link unless it traps exits. A crash is the existing tag `adapter_error` (Contract
-    outcome `unknown{provider_error}`, delivery result
-    `unknown / unknown / unclassified` in `Elzoo.AiText.Outcome`).
-  - The bound runs out: the send task sends the guard a stop and waits for
-    its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
-    If the guard received the call's result before it read the stop, it
-    forwards that result, which arrives before its `:DOWN` and is taken; a
-    crash report the guard sent before it read the stop is taken the same way
-    and gives a crash, not a timeout; otherwise the tag is the existing `:timeout`:
-    Contract outcome `{:unknown, :timeout}`, delivery result
-    `timed_out / unknown / unclassified`.
-  - The send task ends (any reason): the guard sees the send task's `:DOWN`,
-    kills the call process and ends.
+- `integration/ai-text` declares `runtime/bounded-call` (ELZ-507) in
+  `piece.json` `dependencies`.
+  - `Elzoo.AiText.configure/1` takes an optional `call_supervisor`: `nil`
+    (the default), `:owner`, a pid or a name of a `Task.Supervisor` (an atom
+    other than `nil`, `true`, `false` and `:owner`, `{:global, n}`,
+    `{:via, mod, n}` with `mod` an atom, or `{name, node}` with both atoms,
+    resolved and checked by `runtime/bounded-call`). Any other value is
+    `{:error, :configuration}`. The Config gets the field with default `nil`,
+    outside `@enforce_keys`, for the reason given for `total_timeout_ms`.
+    Name `call_supervisor` in the `configure/1` doc, README Call path step 1
+    (and `run/3` in step 3), and `piece.json` `config` contract and
+    `evidence`.
+  - `exchange/4` runs `provider.call/2` as follows:
+    - with `nil`, through the plain form
+      `Elzoo.BoundedCall.run(fun, c.total_timeout_ms)`;
+    - with `:owner`, through
+      `Elzoo.BoundedCall.run(fun, c.total_timeout_ms, supervisor: :owner)`;
+    - with a pid or a name, through `supervisor:` that value. An
+      `{:error, :not_started}` from that form runs the plain form with the
+      remaining time of `c.total_timeout_ms` (at least 0) instead;
+      under ELZ-507 P8b a `:not_started` means `fun` never
+      ran, so the plain run is the only provider call.
+  - The cost and the guarantee of `call_supervisor` are ELZ-507's P9,
+    stated by reference in the README.
+
+  `{:ok, result}` is
+  handled as today. `{:error, :crashed}` is the existing tag `adapter_error`
+  (Contract outcome `unknown{provider_error}`, delivery result
+  `unknown / unknown / unclassified`). `{:error, :timeout}` is the existing
+  `:timeout` (Contract outcome `{:unknown, :timeout}`, delivery result
+  `timed_out / unknown / unclassified`). The properties (no link to the send
+  task, no message left, a crash as a result, the bound, the send task's
+  death stopping the call, the call process down before the return,
+  `$callers`, and with `call_supervisor` the orderly stop of the named
+  supervisor waiting for the call, P9) are `runtime/bounded-call`'s, and this
+  Piece states them by reference.
 
   No new tag or Cure change is needed. `decode/2` and the interface's checks
   run after the call returns, in the send task, as today. The call options
@@ -106,9 +110,7 @@ Under the existing Piece ID `integration/ai-text`:
   - `scenario/1` and `request/2` also resolve the ids of `deadline_scenarios/0` (provider tests build the request with `Conformance.request(s.id, model)`); `scenarios/0` and `ids/0` stay unchanged.
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
-- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs
-  in a process linked only to the guard, bounded by `total_timeout_ms`, and
-  states the mechanism above. Add to Invariants: "Each
+- README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs through `runtime/bounded-call` (`Elzoo.BoundedCall.run/2`), bounded by `total_timeout_ms`, and refers to that Piece for its properties. Add to Invariants: "Each
   provider call ends within `total_timeout_ms`; an overrun is
   `unknown{timeout}` and its process is killed". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
@@ -120,8 +122,11 @@ Under the existing Piece ID `integration/ai-text`:
      default) in total now ends `{:unknown, :timeout}`, with delivery result
      `timed_out / unknown / unclassified`. Before, it ran on while each wait
      for data stayed shorter than `receive_timeout_ms`.
-  2. `call/2` now runs in a process linked only to a guard that the send task
-     starts with `spawn_monitor/1`, not in the send task itself.
+  2. `call/2` now runs through `runtime/bounded-call` in a process of its
+     own, not in the send task itself. By default (the plain form) no
+     supervisor's stop waits for it. With `call_supervisor`, that process is
+     a child of the named `Task.Supervisor`, and each call in flight takes
+     one of its child slots.
 
   How to move:
   1. A host whose calls legitimately run longer than 600,000 ms (for example a
@@ -187,6 +192,22 @@ the dependency; nothing else changes.
   `total_timeout_ms` 1,000 is accepted.
 - One send. In every case above, the provider's `call/2` runs exactly once per
   dispatch.
+- `call_supervisor`.
+  - `call_supervisor`: `nil`, `:owner`, a pid, an atom name,
+    `{:global, :x}`, `{:via, Registry, {:reg, :x}}` and `{:x, node()}` are
+    accepted. `"sup"`, `{"x", :nonode@nohost}`, `{:via, "Registry", :x}` and
+    `1` are refused.
+  - With the default, a send in flight in a task of a `Task.Supervisor`
+    with `max_children: 2` leaves room for a second task.
+  - With `call_supervisor: :owner`, the send runs as a task of a
+    `Task.Supervisor` `sup` with a `call/2` that reports `:entered` and its
+    guard (from its own `Process.info(self(), :links)`, the link that is not
+    `sup`) and blocks. The test suspends the guard
+    (`:erlang.suspend_process/1`) and calls `Supervisor.stop(sup)` from another
+    process. When the stop returns, the call process is dead. Then the guard
+    is resumed.
+  - Negative control: run `:owner` as the plain form. The stop returns with
+    the call process alive (the suspended guard cannot kill it).
 - No regression:
   - The existing `pieces/integration/ai-text/test` pass unchanged.
   - The tests of every ready Piece that depends on `integration/ai-text` pass unchanged (on `main`: `ai-batch`, `ai-token-count`, the four `ai-text-*` providers, `assembly/run-host`, whose stream tests observe the provider process through `self()`, `delivery/provider-stream`, `delivery/model-routing`, `workflow/agent-loop`, `workflow/prompt-assembly` and `workflow/tool-registry`).
@@ -197,6 +218,8 @@ the dependency; nothing else changes.
 - Run `mix test pieces/integration/ai-text/test`, `mix check --piece
   "$(git merge-base origin/main HEAD)"` and `git diff --check`. Report each
   command and its exit code.
+- `pieces/integration/ai-text/lib/**` has no `spawn_monitor`, `spawn_link`
+  or `trap_exit` (a grep in the PR record).
 - Before the merge queue, require all of:
   - a green exact-head hosted `check-piece`;
   - the independent review of `AGENTS.md` section 6 at full depth
