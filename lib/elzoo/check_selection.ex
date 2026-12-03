@@ -58,12 +58,13 @@ defmodule Elzoo.CheckSelection do
   # - assembly/run-host: 392.9 s (12), 321.1 s [sweep], 356.9 s (12).
   # - delivery/room: 613.5 s (14), 426.4 s [sweep], 478.6 s (28).
   # - integration/text-chunking: 15.8 s (15), 23.3 s [sweep], 12.7 s (12).
+  # - state/conversation (after ELZ-547, at main 8e04e2b4, its PostgreSQL test of 100,000 messages declares
+  #   1,500,000 ms): 963.0 s (load 9 to 16), 716.2 s (7 to 13), 689.8 s (7 to 9).
   # - state/recipe-store: 285.6 s (12), 275.0 s [sweep], 451.3 s (13 to 28).
   # - workflow/skill (its differential test declares timeout :infinity, so its entry rests on the measured
   #   total alone): 96.6 s (14), 98.1 s [sweep], 84.1 s (5).
   # No hosted check-piece run prints these IDs' own-consumer totals at their current tests; the hosted point of
   # reference is assembly/checked-command's whole Piece suite of 294.6 s in check-piece run 46264697002.
-  # state/conversation has no entry until ELZ-547 (#1322) has merged; it is then measured with its new limit.
   @own_consumer_default_ms 300_000
   @own_consumer_cap_ms 3_600_000
   @own_consumer_limits %{
@@ -72,6 +73,7 @@ defmodule Elzoo.CheckSelection do
     "assembly/run-host" => %{total_ms: 392_900, limit_ms: 900_000},
     "delivery/room" => %{total_ms: 613_500, limit_ms: 1_500_000},
     "integration/text-chunking" => %{total_ms: 23_300, limit_ms: 600_000},
+    "state/conversation" => %{total_ms: 963_000, limit_ms: 2_100_000},
     "state/recipe-store" => %{total_ms: 451_300, limit_ms: 1_200_000},
     "workflow/skill" => %{total_ms: 98_100, limit_ms: 300_000}
   }
