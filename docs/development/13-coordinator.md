@@ -75,28 +75,41 @@
        `main`. If it prints another number, `main` moved: run
        `gh pr update-branch <PR number> -R balungpisah/elzoo`, wait for green
        on the new head and start again.
-     - The third command must print `completed success`: the newest push run
-       of the check on the current `main` is green. For each other output (a
-       run in progress, a re-run, no run, a red run, also a classified red
-       run): do not merge. Wait for a green `main`.
+     - For a publication that is not a text-only change, the third command
+       must print `completed success`: the newest push run of the check on
+       the current `main` is green. For each other output (a run in progress,
+       a re-run, no run, a red run, also a classified red run): do not merge.
+       Wait for a green `main`.
+     - **A text-only change** (`AGENTS.md` section 7: files under `tasks/`,
+       `docs/plans/release-plan.json`, `docs/plans/views.md` and
+       `docs/plans/dependencies.mmd`, nothing else; a publication or an
+       amendment that adds or edits a `registry/catalogue.json` row is not
+       one) skips the third command. It merges when the second command prints
+       `0`, its own check on the exact head is green, its independent review
+       is complete and no queue run is in progress, also on a red or frozen
+       `main` (owner decision, 2026-12-03, ELZ-554).
 
-     This is stricter than the freeze rule of `AGENTS.md` section 7, for each
-     publication pull request except the one below. A publication with only
+     For a publication that is not a text-only change, this is stricter than
+     the freeze rule of `AGENTS.md` section 7, except for the repair
+     publication below. A publication with only
      documents (the allowlist in `scripts/ci-change-class.py`), or one that
      only adds planned catalogue rows and their generated ledger rows
      (ELZ-277), gets the short check, and the short check runs no tests. A
      publication that also edits an existing catalogue row (for example a
      deferred row that becomes planned) gets the full check.
 
-     Run the three commands again immediately before the merge. Then merge
+     Run the commands again immediately before the merge. Then merge
      with
      `gh pr merge <PR number> -R balungpisah/elzoo --merge --match-head-commit <green head SHA>`.
      `main` can still move between the commands and the merge. The queue has
      the same window. The push run of `main` after the merge covers it.
 
-     One exception. When the red run of `main` is classified as `defect` or
-     `conflict` (see the [CI guide](10-symbolic-ci.md)), the repair needs a
-     new task, and the rule above would block it. Ask the owner unless the wave-1 advance approval below applies. With approval, publish only the repair task, and merge its
+     **Repair publication.** When the red run of `main` is classified as
+     `defect` or `conflict` (see the [CI guide](10-symbolic-ci.md)), the
+     repair needs a new task. A repair publication that is a text-only change
+     merges under the text-only rule above, with no owner question. One
+     exception remains for a repair publication that is not a text-only
+     change, which the rule above would block. Ask the owner unless the wave-1 advance approval below applies. With approval, publish only the repair task, and merge its
      pull request when the second command prints `0` and its own check is
      green. The queue does not accept a short check on a red `main`, so this
      merge is a known exception. The repair task adds no new Piece ID. If its
@@ -105,18 +118,21 @@
      Then add the label `task` to the issues. Workers then start
      from a `main` that holds their task and their rows. If that run is red,
      classify it as the CI guide says and add no label until `main` is green.
-     For the repair task of the exception, add the label immediately after
+     For a repair task (above), add the label immediately after
      the merge. Then classify the red push run of that merge also, so that
      the queue takes the repair.
 - **Levels.** Plan a wave of tasks in levels. A task of a level depends
   only on tasks of earlier levels. A Piece-only pull request merges on the
   small gate, and the queue does not wait for the full check of `main` between
   two such merges. Publish a task as soon as each of its dependencies is
-  merged and the third command of step 3 above prints `completed success`
-  for the current `main`; do not wait for the rest of its level. Tasks that
+  merged; a publication that is not a text-only change also waits until the
+  third command of step 3 above prints `completed success` for the current
+  `main` (a text-only publication does not wait for it); do not wait for the
+  rest of its level. Tasks that
   become publishable together share one publication. A task that a later
   level needs can be in an earlier publication: its `- Dependencies:` line
-  keeps it not ready. If the run is red, do the repair below first. Build
+  keeps it not ready. If the run is red, do the repair below first; a
+  text-only publication may still merge, and its labels wait as step 4 says. Build
   tasks with no dependency between them in parallel. The serial merge queue,
   the review that `AGENTS.md` section 6 requires, the queue's limit of four outstanding first-parent
   commits before a small-gate merge and red-`main` rules remain in force.
@@ -199,8 +215,8 @@
      pull request expected.
   4. The repair agent repairs forward in a new task: a new commit on top of
      `main`, not a revert and not a history rewrite. Publish the repair task as
-     the exception in step 3 above says.
-  5. **Wave-1 advance approval (2026-11-12).** For one red push run classified as `defect` or `conflict`, the owner approves publication and merge of the one repair task through the exception above, for at most two repair attempts. Repair forward only: no revert, history rewrite or new Piece ID. Record each attempted fix and its check result on the issue. After a second failed attempt, or when red index files prevent a green check, stop and write the state on the issue for the owner. Keep unrelated merges frozen until the current `main` push run is green. This approval changes no other Git or branch-protection rule.
+     "Repair publication" in step 3 above says.
+  5. **Wave-1 advance approval (2026-11-12).** For one red push run classified as `defect` or `conflict`, the owner approves publication and merge of the one repair task (a text-only repair publication needs no approval; see "Repair publication" above), for at most two repair attempts. Repair forward only: no revert, history rewrite or new Piece ID. Record each attempted fix and its check result on the issue. After a second failed attempt, or when red index files prevent a green check, stop and write the state on the issue for the owner. Keep unrelated merges frozen until the current `main` push run is green; a text-only change (`AGENTS.md` section 7) is not held. When `main`'s red run is already classified and a text-only merge's push run is red again, classify that new run at once with the same class, so that the repair path is not held. This approval changes no other Git or branch-protection rule.
 - `python3 scripts/check-roadmap.py --live` compares each issue body with
   `issue_body_sha256`. After you edit an issue body, update the task file and
   the hash in one commit. This prints the hash:

@@ -10,7 +10,8 @@ pull request's) over the head's catalogue and constants, and copies every shard 
 
 ELZ-059: the full pull_request run of the exact head is the merge evidence; the queue adopts it (it never
 cancels it) and dispatches a run only when GitHub started none within a bounded wait. The queue refuses to
-merge while the latest completed push run of main is red and not classified on issue #98, and it requires the
+merge while the latest completed push run of main is red and not classified on issue #98 (except a text-only
+change, ELZ-554 below), and it requires the
 Gleam pull_request run only when the pull request changes a Gleam path.
 
 ELZ-071: a documentation-only pull request is accepted on the short `Docs-only check` of its run (marker
@@ -19,6 +20,11 @@ scripts/ci-change-class.py, next to this file and never the pull request's, clas
 (`git diff main...head` on the fetched refs) as documentation only (ELZ-277: documentation paths, or a strictly
 planned-only publication whose catalogue and ledger blobs it reads from the local repository). Otherwise the queue
 dispatches a full run.
+
+ELZ-554: a text-only change (AGENTS.md section 7: files under tasks/ and the three plan files, by the queue's own
+classifier, `text_only_output`) is accepted on the short check without the verified-main rule, and the freeze does
+not hold it: when main is frozen, the queue fetches and classifies the head, and continues only for a text-only
+change. Every other pull request keeps both rules.
 
 Small gate: a Piece-only pull request is accepted on the small gate of its pull_request run (job check-piece,
 `mix check --piece`, marker ELZOO PIECE CHECK PASSED ...) only when the queue's own copy of scripts/ci-change-class.py
@@ -41,7 +47,7 @@ from urllib.parse import urlencode
 REPO = "balungpisah/elzoo"
 WORKFLOW = "symbolic-check.yml"
 PR_RUN_WAIT = 300  # seconds to wait for GitHub to start the pull_request run of the exact head
-MAIN_RUN_WAIT = 600  # seconds to wait for the push run of the current main before a docs-only merge
+MAIN_RUN_WAIT = 600  # seconds to wait for the push run of the current main before a docs-only merge (not text-only)
 FREEZE_ISSUE = 98  # classifications of a red run of main are comments on this issue
 CLASSIFICATION = re.compile(r"CI main status: freeze classification run=([0-9]+) class=(infrastructure|defect|conflict)")
 # ELZ-059: the Gleam gate applies only to a pull request that changes one of these paths. The guard cannot be
@@ -744,17 +750,51 @@ class Queue:
     def docs_only_change(self, pr):
         """True only when the queue may accept the short check for this head: this queue's own classifier says that
         the change of the head since main is documentation only (`git diff main...head` on the fetched refs, with
-        the main SHA of the canonical repository), and the push run of that main completed with success. Any
-        failure, a missing classifier or an odd answer is False."""
+        the main SHA of the canonical repository), and the push run of that main completed with success, unless the
+        change is text-only (ELZ-554), which does not wait for main. Any failure, a missing classifier or an odd
+        answer is False."""
         if CLASSIFIER is None:
             return False
         try:
             main = self.api("git/ref/heads/main")["object"]["sha"]
             require(valid_sha(main), "Invalid canonical main SHA")
             out = self.run(CLASSIFIER.diff_argv(main, f"refs/remotes/origin/{pr['headRefName']}")).stdout
-            return CLASSIFIER.docs_only_output(out) is True and self.main_verified(main)
+            return CLASSIFIER.docs_only_output(out) is True and (
+                CLASSIFIER.text_only_output(out) is True or self.main_verified(main))
         except (QueueError, CLASSIFIER.Unclear, KeyError, TypeError, ValueError, AttributeError):
             return False
+
+    def text_only_change(self, pr):
+        """ELZ-554: True only when this queue's own classifier says that the change of the fetched head since main
+        is text-only (AGENTS.md section 7). Any failure, a missing classifier or an odd answer is False."""
+        if CLASSIFIER is None:
+            return False
+        try:
+            main = self.api("git/ref/heads/main")["object"]["sha"]
+            require(valid_sha(main), "Invalid canonical main SHA")
+            out = self.run(CLASSIFIER.diff_argv(main, f"refs/remotes/origin/{pr['headRefName']}")).stdout
+            return CLASSIFIER.text_only_output(out) is True
+        except (QueueError, CLASSIFIER.Unclear, KeyError, TypeError, ValueError, AttributeError):
+            return False
+
+    def check_main_not_frozen_unless_text_only(self, number, pr=None):
+        """The freeze rule for every pull request except a text-only change (ELZ-554, AGENTS.md section 7). When main
+        is frozen (or its state cannot be read), the queue fetches the head (or uses the fetched `pr`), classifies it
+        with its own classifier and continues only for a text-only change; otherwise the freeze error stands."""
+        try:
+            self.check_main_not_frozen()
+        except QueueError as frozen:
+            try:
+                if pr is None:
+                    pr = self.pr(number, ready=False)
+                    self.fetch(pr)
+                text = self.text_only_change(pr)
+            except (QueueError, KeyError, TypeError, ValueError, AttributeError):
+                text = False
+            if not text:
+                raise frozen
+            self.emit(f"{frozen}; PR #{number} head={pr['headRefOid']} is a text-only change, which the freeze does "
+                      "not hold (AGENTS.md section 7); continuing", flush=True)
 
     def piece_only_change(self, pr):
         """True only when the queue may accept the small gate for this head: this queue's own classifier says that the
@@ -975,7 +1015,7 @@ class Queue:
     def process(self, number):
         self.deadline = self.clock() + self.timeout
         workflow_id = self.api(f"actions/workflows/{WORKFLOW}")["id"]
-        self.check_main_not_frozen()
+        self.check_main_not_frozen_unless_text_only(number)
         for _ in range(10):
             require(self.clock() < self.deadline, "PR deadline exceeded")
             pr = self.pr(number)
@@ -1061,7 +1101,7 @@ class Queue:
             newer = self.newer_run_of_head(run_id, fresh)
             require(newer is None, f"Run {newer} on head {fresh['headRefOid']} is newer than the evidence run "
                                    f"{run_id}; the push run could decide on it; refusing to merge")
-            self.check_main_not_frozen()
+            self.check_main_not_frozen_unless_text_only(number, fresh)
             if mode in ("piece", "spike"):
                 self.check_piece_window()
             self.text("gh", "pr", "merge", str(number), "-R", REPO,

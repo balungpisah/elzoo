@@ -32,6 +32,12 @@ submodule entry is never Piece-only, and any doubt means "not Piece-only". A Pie
 changed Piece IDs (`<family>/<name>`). A Piece-only pull request gets the small gate (`mix check --piece`) instead of
 the full check; the full check runs on main after the merge.
 
+ELZ-554: is a change text-only? A text-only change (AGENTS.md section 7) changes only files under `tasks/` and the plan
+files `docs/plans/release-plan.json`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`, each entry with the modes
+`100644` or `000000` (an added or deleted file). It is a strict subset of the documentation allowlist. The queue reads
+`text_only_output` and merges such a change without the verified-main rule and without the freeze; nothing else in
+this file or the workflow uses it. Any doubt means "not text-only".
+
 Commands:
   ci-change-class.py github                 for the workflow: writes docs_only=true|false to $GITHUB_OUTPUT
   ci-change-class.py github-piece           for the workflow: writes piece_only=true|false to $GITHUB_OUTPUT
@@ -61,6 +67,9 @@ SPECIAL_MODES = {"120000", "160000"}  # symlink, submodule
 # scripts/check-roadmap.py (plan job) and the root tests that read the index (mix check --piece) check them.
 INDEX_FILES = {"registry/catalogue.json", "docs/plans/release-plan.json", "LEDGER.md", "docs/plans/views.md",
                "docs/plans/dependencies.mmd"}
+# ELZ-554: the plan files of a text-only change, beside the files under tasks/, and the modes of its entries.
+TEXT_ONLY_FILES = {"docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd"}
+TEXT_MODES = {"100644", "000000"}
 PIECE_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
 # ELZ-277: a strictly planned-only publication also changes these two files: the catalogue gains planned rows (read by
 # the Registry, checked against the plan by scripts/check-roadmap.py in the short check) and the generated ledger gains
@@ -100,6 +109,28 @@ def docs_only(entries):
         if not doc_path(path):
             return False
     return True
+
+
+def text_only(entries):
+    """ELZ-554: entries: (old_mode, new_mode, status, path) tuples. True only when there is at least one entry and
+    every entry is an added, modified or deleted file with the modes 100644 or 000000, below `tasks/` (and on the
+    documentation allowlist) or one of TEXT_ONLY_FILES."""
+    if not entries:
+        return False
+    for old_mode, new_mode, status, path in entries:
+        if status not in ("A", "M", "D") or old_mode not in TEXT_MODES or new_mode not in TEXT_MODES:
+            return False
+        if old_mode == new_mode == "000000":
+            return False
+        if not doc_path(path) or not (path.startswith("tasks/") or path in TEXT_ONLY_FILES):
+            return False
+    return True
+
+
+def text_only_output(output):
+    """The text-only verdict for `git diff --raw` output, as the queue asks it. Raises Unclear on output that
+    `raw_records` does not know."""
+    return text_only(parse_raw(output))
 
 
 def docs_only_output(output, run=subprocess.run):

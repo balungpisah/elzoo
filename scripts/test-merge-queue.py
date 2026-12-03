@@ -2653,6 +2653,84 @@ class DocsOnlyFastPath(unittest.TestCase):
                                     path=".github/workflows/symbolic-check.yml")]
         self.refuses("Main is frozen")
 
+    # ELZ-554: a text-only change (task texts and the three plan files) waits for no green main and no freeze.
+    TEXT_PATHS = ("tasks/ELZ-999-x.md", "docs/plans/release-plan.json", "docs/plans/views.md",
+                  "docs/plans/dependencies.mmd")
+
+    def text_pr(self):
+        self.docs_pr(paths=self.TEXT_PATHS)
+
+    def red_main(self, run_id=9001):
+        return [dict(id=run_id, event="push", head_branch="main", status="completed", conclusion="failure",
+                     path=".github/workflows/symbolic-check.yml")]
+
+    def test_a_text_only_change_merges_on_the_short_check_whatever_the_push_run_of_main(self):
+        for label, runs, hidden in (
+                ("red", [self.fake.main_head_run(conclusion="failure")], 0),
+                ("cancelled", [self.fake.main_head_run(conclusion="cancelled")], 0),
+                ("in progress", [self.fake.main_head_run(status="in_progress", conclusion=None)], 0),
+                ("missing", [], 0),
+                ("not listed yet", None, 50)):
+            with self.subTest(label=label):
+                self.setUp()
+                self.q = self.fake.make_queue(timeout=36000)
+                self.text_pr()
+                self.fake.main_head_runs = runs
+                self.fake.main_head_hidden = hidden
+                self.q.process(79)
+                self.assertTrue(self.fake.merged, label)
+                self.assertEqual(0, self.fake.dispatches, label)
+                self.assertEqual(0, self.fake.main_head_calls, label)      # the push run of main is not even read
+                self.assertFalse([m for m in self.fake.messages if m.startswith("Waiting: push run of main")])
+                self.assertEqual(merge_line(700, 400) + " mode=docs-only", self.fake.messages[-1])
+
+    def test_a_frozen_main_does_not_hold_a_text_only_change(self):
+        for label, change in (("red, not classified", dict(main_runs=self.red_main())),
+                              ("unreadable listing", dict(main_runs="garbage"))):
+            with self.subTest(label=label):
+                self.setUp()
+                self.text_pr()
+                self.fake.main_head_runs = [self.fake.main_head_run(conclusion="failure")]
+                for name, value in change.items():
+                    setattr(self.fake, name, value)
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+                self.assertEqual(0, self.fake.dispatches)
+                held = [m for m in self.fake.messages if "is a text-only change, which the freeze does not hold" in m]
+                self.assertEqual(2, len(held))      # at the start and right before the merge
+                self.assertEqual(merge_line(700, 400) + " mode=docs-only", self.fake.messages[-1])
+
+    def test_one_other_path_next_to_task_texts_keeps_the_freeze_and_the_verified_main_rule(self):
+        for other in ("docs/a.md", "AGENTS.md"):
+            with self.subTest(other=other):
+                self.setUp()
+                self.docs_pr(paths=self.TEXT_PATHS + (other,))
+                self.fake.main_runs = self.red_main()
+                self.refuses("Main is frozen")
+                self.setUp()
+                self.q = self.fake.make_queue(timeout=3600)
+                self.docs_pr(paths=self.TEXT_PATHS + (other,))
+                self.fake.main_head_runs = [self.fake.main_head_run(conclusion="failure")]
+                self.q.process(79)
+                self.assertEqual(1, self.fake.dispatches)
+                self.assertNotIn("mode=docs-only", self.fake.messages[-1])
+
+    def test_a_text_only_change_that_main_has_moved_past_is_updated_first(self):
+        self.text_pr()
+        self.fake.stale = True
+        self.fake.main_runs = self.red_main()
+        self.fake.main_head_runs = [self.fake.main_head_run(conclusion="failure")]
+        self.q.process(79)
+        self.assertEqual([["gh", "pr", "update-branch", "79", "-R", queue.REPO]],
+                         self.fake.commands(["gh", "pr", "update-branch"]))
+        self.assertEqual(B, self.fake.commands(["gh", "pr", "merge"])[0][-1])
+
+    def test_a_head_that_stops_being_text_only_before_the_merge_is_frozen_again(self):
+        self.text_pr()
+        self.fake.main_runs = self.red_main()
+        self.fake.raw_paths_later = ["tasks/ELZ-999-x.md", "docs/a.md"]
+        self.refuses("Main is frozen")
+
     def test_the_queue_never_reads_the_classifier_of_the_pull_request(self):
         self.docs_pr()
         self.fake.raw_paths = ["scripts/tool.py"]

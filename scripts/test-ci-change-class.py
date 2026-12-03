@@ -99,6 +99,61 @@ class Allowlist(unittest.TestCase):
                 self.assertFalse(cc.docs_only([file_entry("docs/a.md"), (old, new, "M", "docs/link")]))
 
 
+def raw(*entries):
+    """`git diff --raw -z --no-renames --no-abbrev` output for (old mode, new mode, status, path) entries."""
+    return "".join(f":{o} {n} {'a' * 40} {'b' * 40} {st}\x00{path}\x00" for o, n, st, path in entries)
+
+
+class TextOnly(unittest.TestCase):
+    """ELZ-554: a text-only change is task texts and the three plan files, with the modes 100644 or 000000."""
+    PLAN = ("docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd")
+
+    def test_task_texts_and_plan_files_are_text_only(self):
+        for label, entries in (
+                ("task modified", [file_entry("tasks/a.md")]),
+                ("task added", [("000000", "100644", "A", "tasks/ELZ-999-new.md")]),
+                ("task deleted", [("100644", "000000", "D", "tasks/ELZ-998-old.md")]),
+                ("release plan alone", [file_entry("docs/plans/release-plan.json")]),
+                ("task with the three plan files", [file_entry("tasks/a.md")] + [file_entry(p) for p in self.PLAN])):
+            with self.subTest(label=label):
+                self.assertTrue(cc.text_only(entries))
+                self.assertTrue(cc.text_only_output(raw(*entries)))
+                self.assertTrue(cc.docs_only(entries))     # a strict subset of the documentation allowlist
+
+    def test_any_other_path_is_not_text_only(self):
+        for other in ("docs/x.md", "AGENTS.md", "README.md", "LEDGER.md", "registry/catalogue.json",
+                      "docs/consuming.md", "docs/plans/views.md.bak", "docs/plans/other.json", "docs/tasks/a.md",
+                      "tasks", "tasks/", "tasks//a.md", "tasks/../scripts/x.py", "scripts/x.py", "lib/x.ex"):
+            with self.subTest(other=other):
+                self.assertFalse(cc.text_only([file_entry(other)]))
+                self.assertFalse(cc.text_only([file_entry("tasks/a.md"), file_entry(other)]))
+                self.assertFalse(cc.text_only_output(raw(file_entry("tasks/a.md"), file_entry(other))))
+
+    def test_only_the_modes_of_a_regular_file_are_text_only(self):
+        for old, new in (("100755", "100755"), ("000000", "100755"), ("100644", "100755"), ("100755", "100644"),
+                         ("120000", "120000"), ("000000", "120000"), ("100644", "120000"),
+                         ("160000", "160000"), ("000000", "160000"), ("000000", "000000")):
+            with self.subTest(old=old, new=new):
+                self.assertFalse(cc.text_only([(old, new, "M", "tasks/a.md")]))
+                self.assertFalse(cc.text_only([file_entry("tasks/b.md"), (old, new, "M", "tasks/a.md")]))
+
+    def test_a_rename_from_docs_into_tasks_is_not_text_only(self):
+        # --no-renames: a rename is a deletion of the old path and an addition of the new one.
+        output = raw(("100644", "000000", "D", "docs/a.md"), ("000000", "100644", "A", "tasks/a.md"))
+        self.assertFalse(cc.text_only_output(output))
+        self.assertTrue(cc.docs_only_output(output))
+
+    def test_other_statuses_and_empty_or_malformed_output_are_not_text_only(self):
+        self.assertFalse(cc.text_only([("100644", "100644", "T", "tasks/a.md")]))
+        self.assertFalse(cc.text_only([]))
+        self.assertFalse(cc.text_only_output(""))
+        for bad in ("garbage", ":100644 100644 x y M\x00tasks/a.md\x00",
+                    f":100644 100644 {'a' * 40} {'b' * 40} R100\x00tasks/a.md\x00tasks/b.md\x00"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(cc.Unclear):
+                    cc.text_only_output(bad)
+
+
 class ParseRaw(unittest.TestCase):
     def test_valid_output(self):
         entries = cc.parse_raw(raw(file_entry("docs/a.md"), ("000000", "100644", "A", "tasks/b.md")))

@@ -212,7 +212,8 @@ changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain
 impact. Check these conditions against the exact diff. Do not call it docs-only
 when the classifier says otherwise; hosted classification and publication
-main-green/freeze guards remain unchanged. ELZ-277 lets the hosted classifier
+main-green/freeze guards remain unchanged: a planned-only publication changes the
+catalogue, so it is not a text-only change (`AGENTS.md` section 7) and keeps them. ELZ-277 lets the hosted classifier
 recognise the strict shape; see "Planned-only publications" below.
 
 ## Redundant push runs and duplicate pull request checks (ELZ-058, ELZ-059)
@@ -279,7 +280,7 @@ than ten pages of 100) and a head branch with 100 or more pull requests (the lis
 after the merge. The two reads with the job token were not observed before ELZ-222 merged; if the first push run
 after it names a lookup status in its decision line, that is a defect with its own task.
 
-Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged. A docs-only short check still requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence still requires the full main check.
+Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged, except that a text-only change (`AGENTS.md` section 7, ELZ-554) does not wait for them. A docs-only short check still requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence still requires the full main check.
 
 Why it is the same evidence: an identical tree is identical content, and the full check of that content passed on
 a hosted runner at the exact head, with its run and job IDs in the push log. What it does not prove: the push run
@@ -463,6 +464,14 @@ attempt number that is not a plain integer, it counts as red, so an older green 
 attempt in progress does not freeze. A classification names a run ID, not an attempt, so it also covers a later failure of a re-run of that run. No revert and no force push are involved. An API failure, an unreadable listing or a missing completed push
 run fails closed.
 
+**A text-only change is not held (ELZ-554).** When `main` is frozen (or its state cannot be read), the queue fetches
+the head, classifies it with its own classifier (`text_only_output`: files under `tasks/` and the three plan files,
+modes `100644` or `000000`; `AGENTS.md` section 7) and continues only for a text-only change, with the line `...; PR
+#<n> head=<sha> is a text-only change, which the freeze does not hold`; for every other pull request the freeze error
+stands. Its merge on a red `main` gets a full push run (see "Push run" below), which tests the same code: a red result
+is a new run ID that freezes the other merges until it is classified. When the red run before it was already
+classified, the coordinator classifies the new run at once with the same class, so that the repair path is not held.
+
 **Gleam gate only for Gleam paths (ELZ-059).** The queue asks Git for the paths of the pull request
 (`git diff --name-only -z --no-renames <main SHA>...refs/remotes/origin/<branch>`, with the main SHA read from the
 canonical repository through the API, so a rename lists both paths). It requires the Gleam run only when a path is under `spikes/gleam_ui/`, or is
@@ -628,14 +637,16 @@ and the aggregating job on GitHub-hosted runners with green identity steps, and 
 `git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...refs/remotes/origin/<branch>`
 with the main SHA of the canonical repository, through the queue's own copy of `scripts/ci-change-class.py`, the file next
 to `scripts/merge-queue.py`; the queue never reads a file of the pull request head for this. **It also needs a verified
-main.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
+main, except for a text-only change.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
 documentation merge (the freeze rule ignores a first attempt in progress and lets the newest run decide, so the green
 skipped push run of a documentation merge would otherwise replace a red run of the main before it). The queue therefore
 accepts the short check only when the push run with the highest ID on the current `main` commit (`event=push`,
 `head_sha=<main SHA>`, branch `main`, this workflow) has completed with success; a logged skip is a success of the job. A
 run in progress, or not listed yet, is awaited for up to 600 seconds (`MAIN_RUN_WAIT`); a red, cancelled, timed-out,
 missing or malformed answer is no. The classification and this rule run once after the evidence and again right before the
-merge. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
+merge. A text-only change (ELZ-554, `AGENTS.md` section 7) is accepted on the short check without this rule: its paths
+reach no code, export or test except `scripts/check-roadmap.py`, which the short check runs, and the push run of its
+merge commit is a full run whenever the first parent is not green, so it cannot hide a red `main`. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
 a main without a completed green push run), it logs `Run <id> passed the docs-only check, but the queue does not accept the
 short check ... dispatching a full run` and takes the dispatch run as evidence, which must be a full run; that full run
 tests the code of `main` that the head holds. A pull request
@@ -676,7 +687,7 @@ rows, do not.
 the allowlist (the guard test above enforces it). **A green short `check-hosted` is evidence for the queue only.** Branch
 protection accepts it for a hand merge, and a pull request that edits `scripts/ci-change-class.py` or the workflow can make
 its own run take the short path; only the queue's own classification (the file next to the queue, never the pull request's)
-and its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
+and, except for a text-only change, its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
 the existing trust model (a pull request controls the workflow it runs, see "Coordinator merge queue"), stated here for the
 new path. The marker proves that the docs-only steps ran on the merge of the head
 into the base; the queue's path check decides acceptance. A documentation-only run starts only the plan job and the
@@ -815,7 +826,7 @@ its Piece pass in the root project. The largest total was 125.3 s (`runtime/lua-
 small-gate merges can land before the first full run of `main` after them reports, within the window above. Counting
 every first-parent commit is conservative and can pause earlier than counting only Piece merges. A red full run then
 freezes the next merge, and the coordinator repairs forward from the pull request bodies
-([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
+([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication that is not a text-only change. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
 in a leaf Piece and 376 seconds for a one-file change in `core/port` (10 affected ready IDs); most of it is the root
 test list.
 
