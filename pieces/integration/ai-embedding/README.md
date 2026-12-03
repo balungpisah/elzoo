@@ -98,10 +98,11 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
        - Cost: one child slot of that supervisor per call in flight. If the
          send task also runs under it, `max_children` caps concurrent sends
          at about half.
-       - Fallback: a value that does not name a live local `Task.Supervisor`,
-         a name that resolves to nothing, and a `start_child` that is refused
-         (`max_children`) or exits start the guard with `spawn_monitor/1`, as
-         by default, and no error of the first attempt reaches the send. A
+       - Fallback: a local value (or the `:owner` head of `$ancestors`) that
+         does not name a live local `Task.Supervisor`, a name that resolves to
+         nothing, and a `start_child` that is refused (`max_children`), exits
+         or returns anything but `{:ok, pid}` of a process other than the send
+         task start the guard with `spawn_monitor/1`, as by default, and no error of the first attempt reaches the send. A
          guard that fell back loses the guarantee: no supervisor's stop waits
          for its call.
      - Either way the send task is never linked to the guard, and its
@@ -121,6 +122,9 @@ providers it uses. It does not depend on `integration/ai-text`. Apache-2.0.
      link unless it traps exits. A crash is the tag `adapter_error`.
    - The bound runs out: the send task sends the guard a stop and waits for
      its `:DOWN`; the guard kills the call process and waits for its `:EXIT`.
+     (The check after the `:DOWN` is `Elzoo.AiEmbedding.Adapter.after_stop/1`,
+     `@doc false`, a function of its own only so that a test can load the
+     mailbox and check each case.)
      If the guard received the call's result before it read the stop, it forwards
      that result, which arrives before its `:DOWN` and is taken; a crash report
      the guard sent before it read the stop is taken the same way and gives a
