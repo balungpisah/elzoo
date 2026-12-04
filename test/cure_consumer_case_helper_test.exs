@@ -228,6 +228,58 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     end
   end
 
+  # ELZ-463, review fourth pass: the child that compiles unloaded test files is owned like a consumer VM, so it
+  # ends when ExUnit kills its caller on the caller's limit.
+  test "the timeouts child ends when its owning test is killed on its limit" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    pid_file = Path.join(dir, "child.pid")
+    fixture = Path.join(dir, "slow_test.exs")
+
+    File.write!(fixture, """
+    File.write!(#{inspect(pid_file)}, System.pid())
+    Process.sleep(120_000)
+
+    defmodule Elzoo.SlowTimeoutFixtureTest do
+      use ExUnit.Case
+      test "never compiled", do: :ok
+    end
+    """)
+
+    owner = Path.join(dir, "owner.exs")
+
+    File.write!(owner, """
+    Code.require_file(#{inspect(@helper)})
+    ExUnit.start(autorun: false, seed: 0)
+
+    defmodule TimeoutsOwnerTest do
+      use ExUnit.Case
+
+      # The only short limit: this controlled owner is meant to be killed on it.
+      @tag timeout: 20_000
+      test "owner" do
+        Elzoo.CureConsumerCase.declared_timeouts([#{inspect(fixture)}], #{inspect(File.cwd!())})
+      end
+    end
+
+    ExUnit.run()
+    """)
+
+    {output, _} =
+      System.cmd("elixir", ["-pa", Mix.Project.compile_path(), owner],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert output =~ "test timed out after 20000ms", output
+
+    assert File.exists?(pid_file),
+           "the child did not reach the fixture before its owner was killed\n" <> output
+
+    left = kill_running([File.read!(pid_file)], 0)
+    assert left == [], "the timeouts child still ran after its owner was killed: #{inspect(left)}"
+  end
+
   test "the same consumer without the uncopied call passes" do
     destination = lib_consumer!("defmodule Rare do\n  def rare(x), do: x\nend\n")
     output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=copied_only")

@@ -512,8 +512,11 @@ defmodule Elzoo.CureConsumerCase do
     end
   end
 
+  # The child runs through `owned_cmd/3`, as a consumer VM does: when the calling test ends, also when ExUnit
+  # kills it on its limit, the child and its descendants are stopped, and then its scratch directory is removed.
   defp child_timeouts(files, root) do
     dir = create_destination!()
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
 
     try do
       script = Path.join(dir, "timeouts.exs")
@@ -529,12 +532,11 @@ defmodule Elzoo.CureConsumerCase do
       """)
 
       {output, status} =
-        System.cmd(
+        owned_cmd(
           "mix",
           ["run", "--no-compile", "--no-start", "--no-deps-check", script, out | files],
           cd: root,
-          env: [{"MIX_ENV", "test"}],
-          stderr_to_stdout: true
+          env: [{"MIX_ENV", "test"}]
         )
 
       unless status == 0 and File.exists?(out),
