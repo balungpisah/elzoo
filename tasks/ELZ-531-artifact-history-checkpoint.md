@@ -512,6 +512,12 @@ dependency of `state/artifact`.
        - `{:ok, %{stream, retained_through: R, revision: R}}`. `R ==
          low_water` with a full tree at R is `{:ok, ...}` with no write.
        - `{:error, :not_found}` for an artifact with no recorded version.
+       - For `compact_index/2`, a validated index at revision 0 returns
+         `{:ok, %{stream: stream, retained_through: 0, revision: 0}}`
+         without writing checkpoints or retaining. A validated index at a
+         nonzero revision with no artifact IDs returns
+         `{:error, {:invalid, :empty_index}}` without writing checkpoints
+         or retaining.
        - Store refusals as `{:error, {:invalid, reason}}`.
        - `{:error, :contended}` on a `retain` conflict.
        - `{:error, :store_unavailable}`, and `{:store_damaged, info}` from
@@ -527,9 +533,11 @@ dependency of `state/artifact`.
    - `index_rows/2` seeds from the index tree. It then reads the rows after
      it and deduplicates them against the seeded ids. The order stays
      first-seen, so `list` offsets keep their meaning.
-   - `compact_index/2` writes both trees (position and membership) in full
-     at R under their anchor keys, verifies both, and retains the index
-     through them.
+   - For an index with artifact IDs, `compact_index/2` writes both trees
+     (position and membership) in full at R under their anchor keys,
+     verifies both, and retains the index through R. It may reuse a
+     verified full anchor at R. For an index with no IDs, use the
+     revision-zero or nonzero result in item 3.
    - The index stays best-effort; this task makes no new consistency claim.
 
 5. **Unchanged.** The row format, the version record, the object keys, the
@@ -885,8 +893,12 @@ pass", not a general claim.
    - **Tenant rule.** A caller whose tenant differs from the seeded
      artifact's tenant receives `:not_found` for that id in the caller's own
      tenant. Assert that no Store call targets the seeded artifact's stream.
-   - **Index.** `compact_index/2` keeps `list` pages unchanged and writes
-     both trees in full.
+   - **Index.** For an index with IDs, `compact_index/2` keeps `list`
+     pages unchanged and writes both trees in full. A revision-zero index
+     succeeds with both revisions zero and writes nothing. Append a valid
+     foreign row to an otherwise empty index. Compaction refuses with
+     `{:error, {:invalid, :empty_index}}`, `low_water` stays zero, and the
+     row and the empty list page are still readable.
    - **Compaction at a revision with an incremental root.** The append at R
      crosses the threshold and writes an incremental root at R. Then
      `compact/3`, with no further append, writes the anchor at R and
