@@ -878,8 +878,8 @@ defmodule Elzoo.HttpJobTest do
 
     mutation(
       "elzoo/http_job/call.ex",
-      "Task.yield(task, timeout)",
-      "Task.yield(task, max(timeout, 5000))",
+      "Elzoo.BoundedCall.run(wrapped, timeout, supervisor: pool(supervisor))",
+      "Elzoo.BoundedCall.run(wrapped, max(timeout, 5000), supervisor: pool(supervisor))",
       fn ->
         start = System.monotonic_time(:millisecond)
         H.Adapter.send_effect(request)
@@ -933,9 +933,11 @@ defmodule Elzoo.HttpJobTest do
   test "stream size guard closes a large response early and its removal violates the bound", c do
     total = 16 * 1024 * 1024
     # Isolate the size oracle from transport clocks, including on slow CI hosts.
-    # This direct Adapter fixture injects an untimed clock; public configuration
-    # still rejects it, and the separate total-time/slow-drip tests remain timed.
-    clocks = [total_ms: :infinity, receive_ms: :infinity, connect_ms: :infinity]
+    # This direct Adapter fixture injects untimed clocks; public configuration
+    # still rejects them, and the separate total-time/slow-drip tests remain timed.
+    # The total call bound is runtime/bounded-call's largest (an integer, not
+    # :infinity), far beyond any run of this test.
+    clocks = [total_ms: 4_294_967_295, receive_ms: :infinity, connect_ms: :infinity]
     assert {:error, :configuration} = H.configure(Keyword.merge(c.opts, clocks))
     cfg = struct(c.cfg, clocks)
     request = adapter_request(c, cfg)

@@ -25,6 +25,14 @@ Use bounded Task.Supervisors, e.g. `task_spec(name, max_children)`; host owns
 these children and the separate EffectIntent supervisor (one Adapter at a time).
 Transport and caller pools must differ, and transport must differ from the
 owner's one-slot pool. Consumers must not replace them with unbounded pools.
+Every bounded call of the Piece (the transport and the completion check on the
+transport pool, the owner calls and the observer on the caller pool) runs through
+`runtime/bounded-call` under that supervisor: it leaves no reply, `:DOWN` or
+`:EXIT` message in the caller, a killed call is `:call_failed`, the caller's
+death still stops the call, and the child's slot is free when the call returns
+(once the supervisor answers within `runtime/bounded-call`'s cleanup bound).
+A configured supervisor name, `:owner` included, is that registered pool: an
+unregistered or full one refuses the call, which never runs outside it.
 Configuration is trusted in-process data, not a wire API or authority token.
 
 `admission(config, declaration)` consumes `core/effect`. It requires untrusted
@@ -126,8 +134,16 @@ start-capacity refusal snoozes poll_seconds; rearm success snoozes one second.
 Every scheduled poll delay is ceil(total_ms/1000)+1 .. 30 seconds. Defaults:
 total=3000 ms, connect=receive=1000 ms, poll=4 seconds, control=35000 ms,
 observer=100 ms. Total <=3000, connect/receive <=1000, control <=60000,
-observer <=1000. Inner linked tasks enforce outer total time, including request
-preparation/authentication; killing a local task does not retract wire bytes.
+observer <=1000. Each bounded call runs through `runtime/bounded-call` under its
+supervisor, which enforces the outer total time, including request
+preparation/authentication. The bound starts the stop: the supervisor is asked to
+end the call, and the call is killed if it has not ended 500 ms after bounded-call's
+guard asks, so under ordinary scheduling a call may run up to that window past the
+bound, and a result it produces inside the window is returned instead of
+`call_timeout`. The call returns at the latest the bound plus 5,000 ms
+(bounded-call's second bound, reached when its guard is suspended or the supervisor
+does not answer); bounded-call's Limits apply. Killing a local call does not
+retract wire bytes.
 Pool capacity is finite and may refuse without authorizing send.
 
 Finite recovery grace is mandatory, and ceil(grace/poll_delay_ms)<=512. This
@@ -204,5 +220,15 @@ not required; the consumer supplies Repo/Oban and explicit bounded supervisors.
 
 ## Changes
 
+- ELZ-511: every bounded call (transport, completion check, owner calls, observer)
+  runs through `runtime/bounded-call` under its supervisor, so it leaves no reply,
+  `:DOWN` or `:EXIT` message in the caller, and a killed call is `call_failed`
+  instead of killing a caller that does not trap exits. The timeout changes: the
+  bound now starts the stop, the supervisor is asked to end the call and the call
+  is killed if it has not ended 500 ms later, so a result produced inside that
+  window is returned instead of `call_timeout`, and the return can come up to
+  5,000 ms after the bound when bounded-call's guard is suspended or the supervisor
+  does not answer. How to move: a caller that treats `call_timeout` as unknown needs
+  no change; anything that waits on a call allows the bound plus that return delay.
 - ELZ-416 (2026-11-26): the telemetry Need moves from 1.4.2 to 1.4.3, the root
   pin. No code or API change.
