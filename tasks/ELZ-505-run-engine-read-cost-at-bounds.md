@@ -1,6 +1,6 @@
-# ELZ-505 — assembly/run-engine: a live result or transcript read at the action bound does not replay the whole journal
+# ELZ-505 — assembly/run-engine reuses attested Unit prefixes for live result and transcript reads
 
-- Dependencies: ELZ-496, ELZ-504
+- Dependencies: ELZ-496, ELZ-504, ELZ-568
 
 Defect #1198, item 3 (`RoomBoundsTest` "with one more slot used the tip gets
 the rollover message first", `room_bounds_test.exs:76`: `Room.rollover/3`
@@ -12,9 +12,11 @@ Owner decision: repair the read cost. Do not declare it as a Limit.
 ## Outcome and scope
 
 A repair of the ready Piece `assembly/run-engine`, in place under the same
-Piece ID. One Piece directory. It depends on ELZ-496 and on the run-engine
-unit-call-limit task only because all of them change `lib/elzoo/run_engine.ex`
-and `README.md`.
+Piece ID. One Piece directory. ELZ-496 and ELZ-504 precede edits to the same
+source and README. ELZ-568 supplies the optional Store operation and its
+PostgreSQL implementation. It must merge before implementation resumes:
+a committed earlier row can be replaced or removed under an unchanged head,
+and the existing answers require the reader to observe that damage.
 
 Facts checked on `main` at `ac5701ff`. Confirm each when you start (line
 numbers can move: confirm the code they name). If one differs, stop and ask.
@@ -55,36 +57,51 @@ numbers can move: confirm the code they name). If one differs, stop and ask.
 
 ## The repair
 
-Make a live `result/3` and `transcript/3` of a Run at the action bound cost no
-more than the records committed since the engine last brought its verified
-fold up to date. This includes the first read after the Run settles. Keep
-everything the read checks today: provenance, the stable head and
-`recheck_head`, the limits charged over the whole retained history, and the
-`:history` and `:unavailable` answers.
+On a Store that attests an unchanged Unit prefix without scanning it, make
+live `result/3` and `transcript/3` verify only the Unit rows added since the
+last verified fold, including on the first read after settlement. Bind the
+fold to the identity supplied with its verified pages. Reuse it only for the
+same authoritative Store and stream when the identity still matches, the
+current head covers the cached revision, and low-water remains zero.
+
+Where attestation is unsupported, unavailable or malformed, or its identity
+or stable head changes during verification, discard the cached prefix and
+any staged updates and restart at revision 1 with the existing ordinary
+read, verification and answer path. This includes a legacy provider or wrapper
+and PostgreSQL without the ELZ-568 migration. Never attach a new identity to
+rows rebuilt by ordinary replay. Preserve existing scope and limit validation,
+the cumulative record and canonical byte charges for the entire retained
+history, provenance, and all existing answers. Keep the outer owner and
+Attempt recheck, live completion and evidence reads and their existing
+rechecks. A Unit identity says nothing about another stream or Store.
 
 - **Allowed:** an engine-process verified fold of the Unit history.
-  - It is kept up to date by reading back and verifying (as
-    `read_unit_history` does) only the records after its last verified
-    revision.
-  - It is advanced after each of the engine's own commits (reading back and
-    verifying only the records it has just committed), and also at a read when
-    records were added by anything else.
-  - It also keeps the transcript entries, the provenance candidates and the
-    charged counters.
-  - An engine started on an existing journal builds it once, by one full
-    replay, at its start. Group 1(a) applies to such an engine too, after its
-    start. (Advancing it only at reads, or building it at the first read, fails
-    group 1(a): the Room's first `result/3` would then decode the whole
-    journal.)
+  - On the attested path, build from revision 1 and advance over the suffix
+    using the existing row verifier. Every page of either operation must
+    carry the same identity and stable head for that read. Finish with a
+    fresh empty-tail read that checks the identity and head together before
+    publishing the fold or answering, even for a zero-row suffix. The head
+    may advance between reads as verified appends occur. A fresh identity
+    after invalidation requires a fresh attested replay from revision 1.
+  - On an attesting Store, advance after each of the engine's own commits
+    and at read time for rows added by another writer. Keep the transcript
+    entries, provenance candidates and charged counters with the fold.
+  - On an attesting Store, an engine starting on an existing journal builds
+    the fold at startup with one full replay while the identity is stable.
+    An optimization failure cannot change an otherwise valid startup or
+    commit. A failed build leaves no reusable fold.
 - **Not allowed:**
   - an answer for a head that the fold did not verify;
   - skipping the limit charge of records already folded (charge the carried
     counters);
   - answering past a pruned prefix that today's read refuses with `:history`;
   - any change to the cold `read_result/3` and `read_transcript/3`.
-- **README:** replace the read paths' cost sentence: a live read costs the
-  records since the engine's last update of the fold, and a cold engine
-  replays once.
+- **README:** describe suffix-only Unit verification and decode work on a
+  stable attested prefix, startup replay on that path, and ordinary full
+  replay when identity cannot be reused. A mutation on another stream can
+  conservatively invalidate the prefix. Transcript projection and the
+  returned output still scale with the transcript. Keep the cold readers
+  and their replay requirements.
 - **`piece.json`:** the test claim names the new test file.
 - **Index row:** the `entries` row gets the new `manifest_sha256`; regenerate
   the index files.
@@ -98,31 +115,57 @@ Paths: `pieces/assembly/run-engine/**`, its `entries` row in
 
 ## Acceptance
 
-1. **`live_read_decode_bound`**: count `Elzoo.DurableUnit.decode/1` calls in
-   the engine process (`:erlang.trace_pattern` call counts: a count, not a
-   time) on a Run driven through the public API. The PR states C and C2.
-   a. On a Run settled at 200 or more slots, with no engine restart since its
-      start, the first `result/3`, then `transcript/3`, then a second
-      `result/3` with no new record, each decode at most C records.
-   b. After k new records, a read decodes at most k + C.
-   c. The counts of (a) at 50 slots and at 200 slots are equal, so they do not
-      depend on the history's length.
-   d. Driving a Run from start to 200 slots, the engine's total decodes
-      (commits and reads included) are at most C2 × records + C: linear, not
-      quadratic.
-2. **`read_answers_unchanged`**: for the existing result and transcript
-   scenarios, the answers equal the base's answers byte for byte. That
-   includes a pruned history (`:history`), a failed head recheck
-   (`:unavailable`) and a changed Attempt.
-3. **`stale_fold_refused`**: a record appended by a replacement Unit under the
-   fold, and a prefix pruned after the fold was built, each give the base's
-   answer (`:unavailable` or `:history`), not the folded one.
-4. Record, before and after, as a measurement and not a pass condition: the
-   `Room.rollover/3` time at 212 slots with `+S 1:1`, and the engine's decode
-   count during it. Also record `mix test pieces/delivery/room/test/elzoo/room_bounds_test.exs`.
-5. Negative control, a temporary edit that is reverted: drop the reuse, so that
-   every read replays from revision 1. Group 1(a) then counts about the whole
-   record count, 1,700 or more at 212 slots.
+1. **`live_read_decode_bound`**: use an actually migrated PostgreSQL Unit
+   Store. Assert the production `DurableLog.read_with_prefix_identity/4`
+   succeeds for the measured journal. Count `Elzoo.DurableUnit.decode/1` calls
+   in the engine process using `:erlang.trace_pattern` on a Run driven through
+   the public API. State C and C2. For a stable identity:
+   a. On a settled Run with at least 200 slots and no restart, the first
+      `result/3`, the next `transcript/3`, and a second `result/3` without a
+      new record each decode at most C records.
+   b. After k new rows, a read decodes at most k + C.
+   c. The counts in (a) at 50 and 200 or more slots are equal.
+   d. From start to at least 200 slots, total engine decodes including
+      commits and reads are at most C2 × records + C.
+   e. Reopen a settled journal, observe the one startup replay and repeat
+      the first-read checks in (a) on the reopened engine.
+2. **`read_answers_unchanged`**: retain the existing scenarios and compare
+   live answers byte for byte with ordinary replay. Warm a real attested
+   fold and independently perform a coherent earlier-row replacement and
+   an earlier-row deletion without moving revision or low-water. Both
+   live APIs must match ordinary replay, including rejection of the gap.
+   Cover pruning, failed ordinary head recheck and changed Attempt.
+   Warm a fold with no new Unit records, then independently tighten the
+   record and byte limits past its carried charges and assert the same
+   `:read_limit` answers as ordinary replay.
+3. **`stale_fold_refused`**: retain replacement Unit append and pruning
+   scenarios. Use a deterministic Engine-level barrier to commit an
+   earlier-row mutation after the initial attested observation and before
+   the final empty-tail observation, with revision and low-water unchanged.
+   Check that the answer equals ordinary replay and does not use the
+   staged fold. Exercise a page carrying a different identity during a
+   multi-page construction or suffix advance. Exercise a legacy wrapper
+   or an unmigrated Store, and a previously warm migrated Store whose
+   attestation subsequently fails. In both cases prove the ordinary
+   revision-1 read occurs and returns its existing answer.
+4. Record before and after times and engine decode counts for the
+   212-slot `Room.rollover/3` fixture with `+S 1:1`. Use only the RunEngine
+   test-support lane to enable the ELZ-568 migration for the disposable Unit
+   journal before its first Store use. For example, use an opt-in test-only
+   migration in the RunEngine fixture shared by Room, immediately after its
+   base migration. Migrate the Unit journal's own prefix, separate from the
+   mailbox prefix. Apply marker read grants if the Unit fixture uses a
+   restricted role. In the measured fixture assert the actual Unit Store's
+   production identity operation succeeds. During the rollover's live result
+   and transcript calls, observe the production attested reads and verify
+   that neither call falls back to ordinary revision-1 replay. Keep any measurement instrumentation outside committed
+   Room files. Also run the uninstrumented `room_bounds_test.exs` with its
+   ordinary setup for compatibility. Times are observations.
+5. Negative controls, reverted after recording: force a full replay on the
+   supported fixture and show the first-read decode assertion fails.
+   Independently omit the Engine's final identity comparison while keeping
+   the head check, and show the unchanged-head race fails at its answer
+   assertion.
 6. `mix test pieces/assembly/run-engine/test`, `mix test pieces/delivery/room/test`,
    `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0, with a green exact-head `check-piece`. One full independent review:
@@ -130,8 +173,8 @@ Paths: `pieces/assembly/run-engine/**`, its `entries` row in
 
 ## What would show that this did not fix the report
 
-The repair is for the measured cost. If `Room.rollover/3` at the slot edge
-again returns `{:engine, :no_reply}` after this task, while the decode count of
-group 1 holds, the exit was not the read's 60 s limit. Then either an engine
-crashed, or another call in the rollover was slow. The next report must keep
-the engine's crash log and time each engine call of the rollover.
+The repair reduces measured Unit decode work. If `Room.rollover/3` still
+returns `{:engine, :no_reply}` at the slot edge, the next report should keep
+the engine's crash log and time each engine call. Even when the decode
+bound holds, a read may still reach its 60 s limit through lock waits, I/O
+or other work. Record which call exited and whether the engine crashed.
