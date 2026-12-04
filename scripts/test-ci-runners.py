@@ -150,7 +150,7 @@ class RunnerPolicyTest(unittest.TestCase):
         gate = self.source().split("  check-plan:\n", 1)[1].splitlines()[0].strip()
         self.change_in_job("symbolic-check.yml", "check-hosted", "if: ${{ always() }}",
                            "if: ${{ always() && (" + gate.removeprefix("if: ${{ ").removesuffix(" }}") + ") }}")
-        self.assertIn("check-hosted", self.check(1).stderr)
+        self.assertIn("check-hosted: expected job header if: ${{ always() }}", self.check(1).stderr)
 
     def test_gleam_hosted_cannot_add_a_job_condition(self):
         self.change_in_job("symbolic-gleam.yml", "gleam-hosted", "    runs-on:",
@@ -999,7 +999,7 @@ class RunnerPolicyTest(unittest.TestCase):
                 ("symbolic-check.yml", "check-plan", "github.event_name == 'push' ||", "github.event_name == 'pull_request_target' || github.event_name == 'push' ||")):
             with self.subTest(job=job, old=old[:40], new=new[:30]):
                 self.change_in_job(filename, job, old, new)
-                self.assertIn("same-repository PR job gate is missing or changed", self.check(1).stderr)
+                self.assertIn(f"{job}: expected job header if: ${{{{ github.event_name == 'push' ||", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
@@ -1488,7 +1488,7 @@ class RunnerPolicyTest(unittest.TestCase):
                         "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n    needs: check-root\n"):
                 with self.subTest(job=job, new=new.strip()[:70]):
                     self.change_in_job("symbolic-check.yml", job, self.WORK_HEAD, new)
-                    self.assertIn(f"{job}: same-repository PR job gate is missing or changed", self.check(1).stderr)
+                    self.assertIn(f"{job}: expected job header " + self.WORK_HEAD.strip().splitlines()[0], self.check(1).stderr)
                     self.tearDown()
                     self.setUp()
 
@@ -1647,7 +1647,7 @@ class RunnerPolicyTest(unittest.TestCase):
                     "    if: ${{ needs.check-plan.outputs.piece == 'true' }}\n    needs: [check-plan, check-root]\n"):
             with self.subTest(new=new.strip()[:70]):
                 self.change_in_job("symbolic-check.yml", "check-piece", self.PIECE_HEAD, new)
-                self.assertIn("check-piece: same-repository PR job gate is missing or changed", self.check(1).stderr)
+                self.assertIn("check-piece: expected job header " + self.PIECE_HEAD.strip().splitlines()[0], self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
