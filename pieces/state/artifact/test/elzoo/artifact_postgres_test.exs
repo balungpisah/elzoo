@@ -13,7 +13,8 @@ defmodule Elzoo.ArtifactPostgresTest do
   alias Elzoo.Artifact
   alias Elzoo.Artifact.TestHelper, as: H
   alias Elzoo.Artifact.TestHelper, as: S3
-  alias Elzoo.Artifact.TestRepo
+  alias Elzoo.Artifact.{QuoteOnRepo, QuoteOnTypes, TestRepo}
+  alias Elzoo.DurableLog.UnreachableRepo
 
   defp s3?, do: S3.s3?()
 
@@ -34,6 +35,49 @@ defmodule Elzoo.ArtifactPostgresTest do
   end
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  @tag capture_log: true
+  test "guard_names_the_failure" do
+    start_supervised!(
+      {QuoteOnRepo,
+       url: H.url!(),
+       pool_size: 1,
+       types: QuoteOnTypes,
+       parameters: [quote_all_identifiers: "on"],
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> H.database_guard!(QuoteOnRepo) end
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+  end
+
+  @tag capture_log: true
+  test "guard_keeps_unreachable_for_connection_errors" do
+    url =
+      H.url!()
+      |> URI.parse()
+      |> Map.merge(%{host: "127.0.0.1", port: 1, userinfo: "unused:synthetic-password"})
+      |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    assert_raise RuntimeError,
+                 "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)",
+                 fn -> H.database_guard!(UnreachableRepo) end
+  end
 
   test "P1 durable lifecycle: put, head, get, versions, delete on the real Store", %{
     pg: %{art: art}
