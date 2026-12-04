@@ -735,6 +735,21 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
 
     wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
 
+    # Finch emits its receive events synchronously, before it closes a
+    # connection on an error such as its own inactivity timeout; any such event
+    # before the kill means the call ended the exchange itself.
+    handler = "e12-finch-recv-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach_many(
+        handler,
+        [[:finch, :recv, :stop], [:finch, :recv, :exception]],
+        &__MODULE__.finch_recv_event/4,
+        parent
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
     task =
       Task.async(fn ->
         OpenAI.call(wire, %{credential: @key, receive_timeout_ms: 1_000})
@@ -747,14 +762,23 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
     # was still sending when the kill began, and the server sees the close
     # after the kill and within 1,000 ms of it.
     killed_at = System.monotonic_time(:millisecond)
-    assert Task.shutdown(task, :brutal_kill) == nil
+    shutdown = Task.shutdown(task, :brutal_kill)
+    refute_received {:finch_recv, _, _}, "Finch ended the receive before the kill"
+    assert shutdown == nil
     assert_receive {:closed, reason, closed_at, last_sent}, 1_000
     assert reason in [:closed, :econnreset]
     assert closed_at >= killed_at, "the connection closed before the kill"
     assert closed_at - killed_at <= 1_000, inspect(closed_at - killed_at)
+    assert is_integer(last_sent), "no send succeeded"
     assert last_sent >= killed_at - 2 * 250, "the drip had stopped before the kill"
     Process.unlink(server)
     Process.exit(server, :kill)
+  end
+
+  @doc false
+  # Telemetry handler of E12: reports each Finch receive end to the test.
+  def finch_recv_event(event, _measurements, metadata, test) do
+    send(test, {:finch_recv, event, Map.get(metadata, :error) || Map.get(metadata, :reason)})
   end
 
   # Sends one chunked body byte every 250 ms on a fixed schedule, whatever

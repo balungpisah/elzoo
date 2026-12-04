@@ -162,8 +162,10 @@ failed/dispatched/retryable and not redispatched by default.
   `:ok`); and a loopback socket that sends a 200
   chunked head and then one body byte every 250 ms: with `receive_timeout_ms`
   1,000 the call is still running after 2,000 ms (the per-wait bound does not
-  end a drip), and once the call's process is killed the server sees the
-  connection closed within 1,000 ms.
+  end a drip), and only the kill ends it: Finch reports no receive end before
+  the kill, the call is still running at the shutdown, the drip's last
+  successful send is within 500 ms of the kill, and the server sees the
+  connection closed after the kill and within 1,000 ms of it.
 - **Upstream contracts.** OpenAI embeddings API as documented (named, not
   proved), including the unit length of its embeddings (the interface verifies
   the norm instead of assuming it); `req_llm` 1.30.0 translation and
