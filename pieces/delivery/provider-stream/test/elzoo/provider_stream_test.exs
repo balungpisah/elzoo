@@ -1040,21 +1040,14 @@ defmodule Elzoo.ProviderStreamTest do
           {:ok, child} =
             Elzoo.ProviderStream.scope_child(scope, fn -> receive do: (:never -> :ok) end)
 
-          # Watches its child from the start, so an early end is reported
-          # with its reason instead of a bare :noproc below.
-          early = Process.monitor(child)
           send(test, {:child, child})
-
-          receive do
-            {:DOWN, ^early, :process, _, why} -> send(test, {:ended_early, why})
-          end
-
           receive do: (:never -> :ok)
         end)
 
       assert_receive {:child, child}, 5_000
       ref = Process.monitor(child)
-      refute_received {:ended_early, _}
+      # The child runs once it has linked to its requester; the kill comes after.
+      wait_until(fn -> linked_to?(child, requester) end)
       # The scope is suspended, so only the child's link to its requester can
       # end it.
       :erlang.suspend_process(pid)
@@ -1062,6 +1055,35 @@ defmodule Elzoo.ProviderStreamTest do
       assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 1_000
       :erlang.resume_process(pid)
       Elzoo.ProviderStream.scope_end(scope)
+    end
+
+    test "a child that gets to run only after its requester died runs nothing" do
+      test = self()
+      requester = spawn(fn -> receive do: (:never -> :ok) end)
+      go = make_ref()
+
+      # The child is scheduled late: its go is already queued when its
+      # requester is killed, and it reaches its link only after that.
+      child =
+        spawn(fn ->
+          receive do: (:late -> :ok)
+          Elzoo.ProviderStream.scope_body(go, requester, [], fn -> send(test, :ran) end)
+        end)
+
+      ref = Process.monitor(child)
+      send(child, {go, :go})
+      Process.exit(requester, :kill)
+      wait_until(fn -> not Process.alive?(requester) end)
+      send(child, :late)
+      assert_receive {:DOWN, ^ref, :process, ^child, :normal}, 5_000
+      refute_received :ran
+    end
+
+    defp linked_to?(pid, other) do
+      case Process.info(pid, :links) do
+        {:links, links} -> other in links
+        nil -> false
+      end
     end
 
     defp queued?(pid, message) do
