@@ -463,8 +463,9 @@ a delete is `:deleted` whether or not the key was there; `complete` counts `:del
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract. A `list` page loads the entire
-tenant index view, then uses one full artifact view per listed ID, as
-`head/4` does. The index does not carry access terms or the artifact head.
+tenant index view, then loads each listed ID as `head/4` does, using
+selective artifact paths when seeded. The index does not carry access
+terms or the artifact head.
 The index and artifact streams continue to commit independently.
 
 Before uploading, `stage` measures every encoded lifecycle state and upload

@@ -556,8 +556,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         need = if(version == :head, do: :head, else: {:version, version}),
-         {:ok, view} <- load(art, caller.tenant, artifact_id, [need]),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       now = art.clock.()
 
@@ -736,7 +735,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id, [{:version, version}]),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       cond do
         rec.state == :deleted ->
@@ -1151,7 +1150,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id, [{:version, version}]),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       case access(rec, caller, art.clock.()) do
         {:ok, _} -> {:ok, %{record: rec, object: object_status(art, rec)}}
@@ -1183,7 +1182,7 @@ defmodule Elzoo.Artifact do
   # ── shared internals ─────────────────────────────────────────────────
 
   defp terminate(art, caller, artifact_id, version, cause) do
-    with {:ok, view} <- load(art, caller.tenant, artifact_id, [{:version, version}]),
+    with {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       terminate(art, caller, artifact_id, version, cause, view, rec)
     end
@@ -1249,6 +1248,9 @@ defmodule Elzoo.Artifact do
   defp state_tag(:deleted), do: :VDeleted
   defp state_name(:VCommitted), do: :committed
   defp state_name(:VDeleted), do: :deleted
+
+  defp version_need(:head), do: :head
+  defp version_need(version), do: {:version, version}
 
   defp fetch(view, _artifact_id, :head),
     do: if(view.folded.head, do: {:ok, view.folded.head}, else: {:error, :not_found})
@@ -1366,7 +1368,10 @@ defmodule Elzoo.Artifact do
               else
                 folded = Record.fold(rows, fold_with_limits(art), view.folded)
                 folded = %{folded | max_version: max(folded.max_version, view.folded.max_version)}
-                maybe_checkpoint(art, %{next | folded: folded}, :artifact)
+
+                art
+                |> maybe_checkpoint(%{next | folded: folded}, :artifact)
+                |> Map.delete(:checkpoint_edge_failed?)
               end
 
             {:committed, next}
@@ -1406,7 +1411,7 @@ defmodule Elzoo.Artifact do
           %{view | tree: tree, folded: merge_seed(view.folded, artifact_seed(tree.values))}
 
         _ ->
-          view
+          Map.put(view, :checkpoint_edge_failed?, true)
       end
     else
       view
@@ -1937,32 +1942,22 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  defp checkpoint_artifact(_art, %{checkpoint_edge_failed?: true}, :automatic),
+    do: {:error, :store_unavailable, %{chunks_written: 0, nodes_written: 0, depth: 0}}
+
   defp checkpoint_artifact(art, view, trigger) do
     previous = if trigger == :automatic and not view.replace_tree?, do: view.tree
+    folded = view.folded
+    items = CheckpointTree.artifact_items(folded)
 
-    with {:ok, previous, folded} <- checkpoint_edge(view, previous) do
-      items = CheckpointTree.artifact_items(folded)
+    changed =
+      Enum.filter(items, fn {version, _item} -> MapSet.member?(folded.changed, version) end)
 
-      changed =
-        Enum.filter(items, fn {version, _item} -> MapSet.member?(folded.changed, version) end)
-
-      case write_tree(art, view, :artifact, items, previous, changed, folded.max_version) do
-        {:ok, status, tree, stats} -> {:ok, status, tree, nil, stats}
-        error -> error
-      end
-    else
-      _ -> {:error, :store_unavailable, %{chunks_written: 0, nodes_written: 0, depth: 0}}
+    case write_tree(art, view, :artifact, items, previous, changed, folded.max_version) do
+      {:ok, status, tree, stats} -> {:ok, status, tree, nil, stats}
+      error -> error
     end
   end
-
-  defp checkpoint_edge(%{partial?: true, folded: folded}, %{node: %{count: count}} = previous)
-       when folded.max_version > count do
-    with {:ok, tree} <- CheckpointTree.select(previous, [count]) do
-      {:ok, tree, merge_seed(folded, artifact_seed(tree.values))}
-    end
-  end
-
-  defp checkpoint_edge(view, previous), do: {:ok, previous, view.folded}
 
   defp checkpoint_index(art, view, trigger) do
     previous = if trigger == :automatic and not view.replace_tree?, do: view.tree

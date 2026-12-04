@@ -2743,4 +2743,55 @@ defmodule Elzoo.ArtifactTest do
     assert {:error, {:store_damaged, %{first: {:illegal_transition, 1}}}} =
              Artifact.head(art, c, id)
   end
+
+  test "ELZ-532 resolves the head alias from a seed and over a lower committed tail version" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never}
+    c = caller("selective-head-alias")
+    id = "artifact"
+    request = %{artifact_id: id, version: :head}
+
+    assert {:ok, %{version: 1}} = Artifact.stage(art, c, id, H.input("older"))
+    assert {:ok, %{version: 2}} = Artifact.put(art, c, id, H.input("head"))
+    assert {:ok, %{retained_through: 3}} = Artifact.compact(art, c, id)
+    assert {:ok, %{record: %{version: 2}, object: :verified}} = Artifact.status(art, c, request)
+    assert {:error, {:invalid, :state}} = Artifact.abort(art, c, request)
+
+    assert {:ok, %{version: 1}} = Artifact.commit(art, c, id, 1)
+    assert {:ok, %{record: %{version: 2}}} = Artifact.status(art, c, request)
+    assert {:ok, %{record: %{version: 2, state: :deleted}}} = Artifact.delete(art, c, id, :head)
+    assert {:ok, %{version: 1}} = Artifact.head(art, c, id)
+
+    assert {:ok, %{retained_through: 5}} = Artifact.compact(art, c, id)
+    assert {:ok, %{record: %{version: 1, state: :deleted}}} = Artifact.delete(art, c, id, :head)
+  end
+
+  test "ELZ-532 rejects a gap after a verified seed" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never}
+    c = caller("selective-gap")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, first} = Artifact.put(art, c, id, H.input("first"))
+    assert {:ok, %{retained_through: 2}} = Artifact.compact(art, c, id)
+    assert {:ok, ^first} = Artifact.head(art, c, id)
+    key = Record.object_key(c.tenant, id, 3, first.sha256)
+    gap = %{first | version: 3, object_key: key, state: :staging}
+
+    Elzoo.Artifact.CheckpointScenarios.append_specs(m.store, stream, [
+      {Record.staged(), 1, Record.payload(gap)}
+    ])
+
+    assert {:error, {:store_damaged, :incomplete_prefix}} = Artifact.head(art, c, id)
+  end
+
+  test "ELZ-532 a transient right-edge failure is not retried after a committed append" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.right_edge_failure(m)
+  end
+
+  test "ELZ-532 the read after a threshold stage seeds from the new root" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.threshold_root(m)
+  end
 end

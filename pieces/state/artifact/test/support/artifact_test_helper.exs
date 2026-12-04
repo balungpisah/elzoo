@@ -2328,7 +2328,7 @@ defmodule Elzoo.Artifact.CheckpointScenarios do
   end
 
   def equal_views(%{art: original, clock: original_clock}, %{art: other, clock: other_clock}) do
-    primary = %{original | checkpoint_rows: 16, checkpoint_chunk_records: 4, checkpoint_fanout: 4}
+    primary = %{original | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
     reference = %{other | checkpoint_rows: :never}
     c = H.caller("checkpoint-equivalence")
     id = "artifact"
@@ -2433,7 +2433,26 @@ defmodule Elzoo.Artifact.CheckpointScenarios do
 
     assert {:ok, %{sequence: 32}} = Store.read(store, :latest_checkpoint, [stream, incremental_key])
     assert {:ok, %{sequence: 31}} = Store.read(store, :latest_checkpoint, [stream, anchor_key])
-    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+    observer = self()
+
+    observe_new_floor = fn
+      :head, [^stream] ->
+        send(observer, :sampled_floor)
+        :pass
+
+      :read_checkpoint, [^stream, 31, ^anchor_key] ->
+        send(observer, :tried_anchor)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    observed = %{art | store: CountingStore.wrap(store, observer, observe_new_floor)}
+    assert {:ok, %{version: 8}} = Artifact.head(observed, c, id)
+    assert_received :sampled_floor
+    assert_received :tried_anchor
+    refute_received :sampled_floor
 
     append_foreign(store, stream, 14)
     assert {:ok, %{version: 9}} = Artifact.commit(art, c, id, 9)
@@ -2515,18 +2534,28 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
   import ExUnit.Assertions
 
   alias Elzoo.Artifact
-  alias Elzoo.Artifact.{CheckpointScenarios, CountingStore, Record}
+  alias Elzoo.Artifact.{CheckpointScenarios, CheckpointTree, CountingStore, Record}
   alias Elzoo.Artifact.TestHelper, as: H
   alias Elzoo.DurableLog.Store
 
   def read_cost(%{art: base}, version_count, depth) do
-    {art, c, id, stream, revision} = packed_seed(base, version_count)
+    reference = H.memory(object_store: base.object_store).art
+    reference = %{reference | checkpoint_rows: :never}
+    seeded_staging = 10
+
+    {art, c, id, stream, revision} =
+      packed_seed(base, version_count, "selective-cost",
+        staged: seeded_staging,
+        reference: reference.store
+      )
+
     store = art.store
 
     newest = version_count + 1
     assert {:ok, %{version: ^newest}} = Artifact.put(art, c, id, H.input("newest"))
     assert {:ok, _} = Artifact.delete(art, c, id, 2)
-    counted = %{art | store: CountingStore.wrap(store, self())}
+    {counted, trace} = observe_loads(art, stream)
+    tail_start = revision + 1
     {full_nodes, full_chunks} = if version_count == 40, do: {3, 5}, else: {35, 100}
 
     assert_decodes(full_nodes, version_count, 3, fn ->
@@ -2534,7 +2563,7 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
       assert length(records) == newest
     end)
 
-    assert_loads(stream, full_nodes + full_chunks - 1, [3])
+    assert_loads(stream, trace, tail_start, full_nodes + full_chunks - 1, [3])
 
     for {run, expected} <- [
           {fn -> Artifact.head(counted, c, id) end, &match?({:ok, %{version: ^newest}}, &1)},
@@ -2546,49 +2575,202 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
            &match?({:ok, %{entries: [%{head: %{version: ^newest}}], cursor: nil}}, &1)}
         ] do
       assert_decodes(depth, 8, 3, fn -> assert expected.(run.()) end)
-      assert_loads(stream, depth, [3])
+      assert_loads(stream, trace, tail_start, depth, [3])
     end
 
     commit_version = newest + 1
-    assert {:ok, %{version: ^commit_version}} = Artifact.stage(counted, c, id, H.input("commit"))
-    assert_loads(stream, depth, [3])
-    assert {:ok, %{version: ^commit_version}} = Artifact.commit(counted, c, id, commit_version)
-    assert_loads(stream, depth, [4])
 
-    abort_version = commit_version + 1
-    assert {:ok, %{version: ^abort_version}} = Artifact.stage(counted, c, id, H.input("abort"))
-    assert_loads(stream, depth, [5])
-    assert {:ok, _} = Artifact.abort(counted, c, %{artifact_id: id, version: abort_version})
-    assert_loads(stream, depth, [6])
+    assert_decodes(depth, 8, 4, fn ->
+      assert {:ok, %{version: ^commit_version}} = Artifact.stage(counted, c, id, H.input("commit"))
+    end)
 
-    assert {:ok, _} = Artifact.delete(counted, c, id, 10)
-    assert_loads(stream, depth + 1, [7])
+    assert_loads(stream, trace, tail_start, depth, [3])
 
-    next = abort_version + 1
-    assert {:ok, %{version: ^next}} = Artifact.new_version(counted, c, id, H.input("next"))
-    assert_loads(stream, depth + 1, [8, 8, 9])
+    assert_decodes(depth, 8, 5, fn ->
+      assert {:ok, %{version: ^commit_version}} = Artifact.commit(counted, c, id, commit_version)
+    end)
+
+    assert_loads(stream, trace, tail_start, depth, [4])
+
+    fresh_staging = commit_version + 1
+
+    assert_decodes(depth, 8, 6, fn ->
+      assert {:ok, %{version: ^fresh_staging}} = Artifact.stage(counted, c, id, H.input("staged"))
+    end)
+
+    assert_loads(stream, trace, tail_start, depth, [5])
+
+    assert_decodes(depth, 16, 7, fn ->
+      assert {:ok, %{record: %{version: ^seeded_staging, state: :deleted}}} =
+               Artifact.abort(counted, c, %{artifact_id: id, version: seeded_staging})
+    end)
+
+    assert_loads(stream, trace, tail_start, depth + 1, [6])
+
+    assert_decodes(depth, 16, 8, fn ->
+      assert {:ok, _} = Artifact.delete(counted, c, id, 11)
+    end)
+
+    assert_loads(stream, trace, tail_start, depth + 1, [7])
+
+    next = fresh_staging + 1
+
+    assert_decodes(3 * depth, 48, 27, fn ->
+      assert {:ok, %{version: ^next}} = Artifact.new_version(counted, c, id, H.input("next"))
+    end)
+
+    assert_loads(stream, trace, tail_start, depth + 1, [8, 8, 9])
 
     latest = next + 1
-    assert {:ok, %{version: ^latest}} = Artifact.put(counted, c, id, H.input("latest"))
-    assert_loads(stream, depth + 1, [10, 11])
+
+    assert_decodes(2 * depth, 32, 23, fn ->
+      assert {:ok, %{version: ^latest}} = Artifact.put(counted, c, id, H.input("latest"))
+    end)
+
+    assert_loads(stream, trace, tail_start, depth + 1, [10, 11])
 
     CheckpointScenarios.append_foreign(store, stream, 3)
     staged = latest + 1
-    assert {:ok, %{version: ^staged}} = Artifact.stage(counted, c, id, H.input("staged"))
-    assert_loads(stream, 2 * depth + 1, [15])
+
+    assert_decodes(2 * depth - 1, 24, 16, fn ->
+      assert {:ok, %{version: ^staged}} = Artifact.stage(counted, c, id, H.input("staged"))
+    end)
+
+    assert_loads(stream, trace, tail_start, 2 * depth + 1, [15])
 
     checkpoint_revision = revision + 16
 
-    assert {:ok, %{sequence: ^checkpoint_revision}} =
+    assert {:ok, %{sequence: ^checkpoint_revision} = checkpoint} =
              Store.read(store, :latest_checkpoint, [stream, Artifact.checkpoint_version()])
 
-    assert {:ok, %{version: ^latest}} = Artifact.head(counted, c, id)
-    assert_received {:store, :read, ^stream, 1}
-    refute_received {:store, :read, ^stream, _}
-    assert {:ok, versions} = Artifact.versions(counted, c, id)
-    assert_received {:store, :read, ^stream, 1}
-    refute_received {:store, :read, ^stream, _}
+    assert {:ok, %{version: ^latest}} =
+             read_from(art, stream, checkpoint_revision, &Artifact.head(&1, c, id))
+
+    assert {:ok, versions} =
+             read_from(art, stream, checkpoint_revision, &Artifact.versions(&1, c, id))
+
+    {:ok, head} = Store.read(store, :head, [stream])
+    scope = %{tenant: c.tenant, artifact_id: id}
+    anchor = CheckpointTree.root_version(:artifact, :anchor)
+
+    assert {:ok, %{sequence: ^revision} = previous} =
+             Store.read(store, :latest_checkpoint, [stream, anchor])
+
+    assert {:ok, old_tree} = CheckpointTree.load(store, stream, scope, :artifact, previous, head)
+    assert {:ok, new_tree} = CheckpointTree.load(store, stream, scope, :artifact, checkpoint, head)
+    assert leaf_at(new_tree, 17).entry == leaf_at(old_tree, 17).entry
+
+    copy_visible_rows(store, reference.store, stream)
+    assert {:ok, ^versions} = Artifact.versions(reference, c, id)
     assert length(versions) == staged
+  end
+
+  def right_edge_failure(%{art: base}) do
+    {art, caller, id, stream, revision} = packed_seed(base, 40, "selective-edge-failure")
+    store = art.store
+    scope = %{tenant: caller.tenant, artifact_id: id}
+    key = CheckpointTree.root_version(:artifact, :anchor)
+    assert {:ok, checkpoint} = Store.read(store, :latest_checkpoint, [stream, key])
+    {:ok, head} = Store.read(store, :head, [stream])
+    assert {:ok, root} = CheckpointTree.load(store, stream, scope, :artifact, checkpoint, head)
+    edge = CheckpointTree.child_version(:artifact, leaf_at(root, 40).entry.index)
+    CheckpointScenarios.append_foreign(store, stream, 15)
+    observer = self()
+    failed = make_ref()
+
+    fail_once = fn
+      :read_checkpoint, [^stream, sequence, key] ->
+        send(observer, {:edge_path_read, sequence, key})
+
+        if key == edge and is_nil(Process.get(failed)) do
+          Process.put(failed, true)
+          {:reply, {:error, :unavailable}}
+        else
+          :pass
+        end
+
+      _, _ ->
+        :pass
+    end
+
+    wrapped = %{art | store: CountingStore.wrap(store, observer, fail_once)}
+    assert {:ok, %{version: 41}} = Artifact.stage(wrapped, caller, id, H.input("committed append"))
+    assert Process.get(failed)
+    assert_received {:edge_path_read, ^revision, _parent}
+    assert_received {:edge_path_read, ^revision, ^edge}
+    refute_received {:edge_path_read, _, _}
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+
+    assert {:ok, :none} =
+             Store.read(store, :latest_checkpoint, [stream, Artifact.checkpoint_version()])
+
+    assert {:ok, %{record: %{state: :staging}, object: :verified}} =
+             Artifact.status(art, caller, %{artifact_id: id, version: 41})
+
+    assert {:ok, %{version: 42}} = Artifact.stage(art, caller, id, H.input("new attempt"))
+
+    assert {:ok, %{version: 40}} =
+             read_from(art, stream, revision + 17, &Artifact.head(&1, caller, id))
+  end
+
+  def threshold_root(%{art: base}) do
+    {art, caller, id, stream, revision} = packed_seed(base, 40, "selective-threshold-root")
+    CheckpointScenarios.append_foreign(art.store, stream, 15)
+    assert {:ok, %{version: 41}} = Artifact.stage(art, caller, id, H.input("threshold"))
+    target = revision + 16
+
+    assert {:ok, %{sequence: ^target}} =
+             Store.read(art.store, :latest_checkpoint, [stream, Artifact.checkpoint_version()])
+
+    assert {:ok, %{version: 40}} = read_from(art, stream, target, &Artifact.head(&1, caller, id))
+  end
+
+  defp leaf_at(%{children: children}, version) do
+    child = Enum.find(children, &(&1.entry.first <= version and version <= &1.entry.last))
+    leaf_at(child, version)
+  end
+
+  defp leaf_at(%{values: _} = child, _version), do: child
+
+  defp read_from(art, stream, sequence, run) do
+    {observed, ref} = observe_loads(art, stream)
+    result = run.(observed)
+    assert_received {:artifact_rows_start, ^ref, ^sequence, 1}
+    refute_received {:artifact_rows_start, ^ref, _, _}
+    assert_received {:artifact_checkpoint_read, ^ref, ^sequence, _version}
+    result
+  end
+
+  defp observe_loads(art, stream) do
+    observer = self()
+    ref = make_ref()
+
+    observe = fn
+      :read, [^stream, from, limit] ->
+        send(observer, {:artifact_rows_start, ref, from, limit})
+        :pass
+
+      :read_checkpoint, [^stream, sequence, version] ->
+        send(observer, {:artifact_checkpoint_read, ref, sequence, version})
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    {%{art | store: CountingStore.wrap(art.store, observer, observe)}, ref}
+  end
+
+  defp copy_visible_rows(source, target, stream) do
+    assert {:ok, %{low_water: floor, revision: revision}} = Store.read(source, :head, [stream])
+
+    for from <- (floor + 1)..revision//1_000 do
+      limit = min(1_000, revision - from + 1)
+      assert {:ok, rows, _} = Elzoo.DurableLog.read(source, stream, from, limit)
+      assert length(rows) == limit
+      specs = Enum.map(rows, &{&1.kind, &1.schema_version, &1.payload})
+      CheckpointScenarios.append_specs(target, stream, specs)
+    end
   end
 
   def tail_cost(%{art: base}, version_count, branch_nodes) do
@@ -2684,19 +2866,30 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
     end
   end
 
-  defp assert_loads(stream, path_reads, tails) do
+  defp assert_loads(stream, ref, tail_start, path_reads, tails) do
     for rows <- tails do
       assert_received {:store, :head, ^stream}
       for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
-      for _ <- 1..path_reads, do: assert_received({:store, :read_checkpoint, ^stream})
       assert_received {:store, :read, ^stream, ^rows}
+      assert_received {:artifact_rows_start, ^ref, ^tail_start, ^rows}
+
+      checkpoints =
+        for _ <- 1..path_reads do
+          assert_received {:store, :read_checkpoint, ^stream}
+          assert_received {:artifact_checkpoint_read, ^ref, sequence, version}
+          {sequence, version}
+        end
+
+      assert length(Enum.uniq(checkpoints)) == path_reads
     end
 
     refute_received {:store, _, ^stream}
     refute_received {:store, :read, ^stream, _}
+    refute_received {:artifact_rows_start, ^ref, _, _}
+    refute_received {:artifact_checkpoint_read, ^ref, _, _}
   end
 
-  defp packed_seed(base, version_count, label \\ "selective-cost") do
+  defp packed_seed(base, version_count, label \\ "selective-cost", opts \\ []) do
     art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
     store = art.store
     c = H.caller("#{label}-#{version_count}")
@@ -2710,14 +2903,16 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
         committed = %{first | version: version, object_key: key}
         staging = %{committed | state: :staging}
 
-        [
-          {Record.staged(), 1, Record.payload(staging)},
-          {Record.committed(), 1, Record.payload(committed)}
-        ]
+        staged = {Record.staged(), 1, Record.payload(staging)}
+
+        if version == opts[:staged],
+          do: [staged],
+          else: [staged, {Record.committed(), 1, Record.payload(committed)}]
       end)
 
     CheckpointScenarios.append_specs(store, stream, specs)
-    revision = 2 * version_count
+    if reference = opts[:reference], do: copy_visible_rows(store, reference, stream)
+    revision = 2 + length(specs)
     assert {:ok, %{retained_through: ^revision}} = Artifact.compact(art, c, id)
 
     {art, c, id, stream, revision}
