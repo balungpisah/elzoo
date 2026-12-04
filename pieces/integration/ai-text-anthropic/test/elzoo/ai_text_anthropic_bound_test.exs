@@ -221,30 +221,56 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
       end)
 
     assert_receive {:head_sent, ^server}, 5000
+    # The call is still running 2,000 ms later, and the body kept dripping
+    # meanwhile: the per-wait bound of 1,000 ms never ended it.
     assert Task.yield(task, 2_000) == nil
-    # The server stamps the close it sees; a close before the kill fails here.
-    killed_at = System.monotonic_time(:millisecond)
+    assert dripped() >= 4
+    # The server stamps the close it sees in native monotonic units; it must
+    # fall after the kill began and within 1,000 ms of it.
+    killed_at = System.monotonic_time()
     Task.shutdown(task, :brutal_kill)
-    assert_receive {:closed, reason, closed_at}, 1_000
+    window = System.convert_time_unit(1_000, :millisecond, :native)
+
+    left =
+      System.convert_time_unit(
+        max(killed_at + window - System.monotonic_time(), 0),
+        :native,
+        :millisecond
+      )
+
+    assert_receive {:closed, reason, closed_at}, left
     assert reason in [:closed, :econnreset]
-    assert closed_at >= killed_at, "the connection closed before the kill"
+    assert closed_at > killed_at, "the connection closed before the kill"
+    assert closed_at - killed_at <= window
   end
 
-  # Sends one chunked body byte every 250 ms; reports the first sign of the
-  # client's close: a failed send or a passive recv that returns an error.
+  # The body bytes the server reported sent so far.
+  defp dripped(n \\ 0) do
+    receive do
+      :dripped -> dripped(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Sends one chunked body byte every 250 ms and reports each one; reports the
+  # first sign of the client's close (a failed send, or a passive recv that
+  # returns an error) with its time in native monotonic units.
   defp drip(_socket, 0, _parent), do: :ok
 
   defp drip(socket, n, parent) do
     case :gen_tcp.send(socket, "1\r\nx\r\n") do
       :ok ->
+        send(parent, :dripped)
+
         case :gen_tcp.recv(socket, 0, 250) do
           {:error, :timeout} -> drip(socket, n - 1, parent)
-          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time()})
           {:ok, _} -> drip(socket, n - 1, parent)
         end
 
       {:error, reason} ->
-        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+        send(parent, {:closed, reason, System.monotonic_time()})
     end
   end
 end

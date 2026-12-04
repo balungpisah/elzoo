@@ -226,23 +226,31 @@ interface's documentation for how a caller retries with its own ground).
   redaction in results, inspect, owner state, debug logs and `req_llm` telemetry;
   ambient keys (environment, application configuration, a `.env` file across an
   application restart) never used; a source audit of this Piece's own files;
-  the kit's deadline scenario with `deadline_options/0` (a plug that records
-  the request, reports its process and sleeps in steps of `drip_interval_ms/0`
-  for 20 s gives `unknown{timeout}` with one request, within 3,000 ms of
-  `:dispatch` and with the plug's process dead: `check_deadline/4` returns
-  `:ok`). In `test/elzoo/ai_text_anthropic_bound_test.exs`: the receive-cap
-  tests, and a loopback socket that sends a 200 chunked head and then one body
-  byte every 250 ms: with `receive_timeout_ms` 1,000 the call is still running
-  after 2,000 ms (the per-wait bound does not end a drip), and once the call's
-  process is killed the server sees the connection closed within 1,000 ms.
+  the kit's deadline scenario through the owner path, with
+  `deadline_options/0`: a plug that records the request, puts its process
+  where the sink can see it and sleeps in steps of `drip_interval_ms/0` for
+  20 s gives `unknown{timeout}` with one request, and the sink, when it runs,
+  stamps the time (within 3,000 ms of `:dispatch`, the receive bounded by
+  that) and sees the plug's process ended: `check_deadline/4` returns `:ok`.
+  Separately, a direct `call/2` on a loopback socket (in `test/elzoo/ai_text_anthropic_bound_test.exs`) that sends a
+  200 chunked head and then one body byte every 250 ms: with
+  `receive_timeout_ms` 1,000 the call is still running after 2,000 ms while
+  the body keeps dripping (the per-wait bound does not end a drip), and once
+  the test kills the call's process the server sees the connection closed
+  after the kill began and within 1,000 ms of it (native monotonic time).
 - **The bound.** `receive_timeout_ms` is the per-wait inactivity bound that Req
-  applies (one wait for socket data), not a call bound. The interface's
-  `total_timeout_ms` bounds the call: `call/2` runs `Req.request/1`
-  synchronously in its own process, which `integration/ai-text` (ELZ-473) runs
-  through `runtime/bounded-call`; its stop begins at `total_timeout_ms` and
-  ends that process, and with it the exchange and its connection, unless the
-  call's answer or crash reaches the guard first (ELZ-507 P4). The return time
-  and the other limits of that bound are in the `integration/ai-text` README.
+  applies (one wait for socket data), not a call bound. `call/2` runs
+  `Req.request/1` synchronously in its own process, which `integration/ai-text`
+  (ELZ-473) runs through `runtime/bounded-call` with `timeout_ms` =
+  `total_timeout_ms`. The stop of the call begins at `total_timeout_ms`. An
+  answer or crash of the call that reaches the guard before the process is
+  ended wins, including one queued behind the stop; otherwise the call is
+  `unknown{timeout}` and its process is ended (ELZ-507 P4). When that process
+  is down and when the send returns are ELZ-507 P6 and P6a within its Limits,
+  as the `integration/ai-text` README states. The two observations above are
+  this Piece's evidence: the owner path ends a stalled plug's process, and
+  ending the process of a direct call closes its connection. No test here
+  observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** Anthropic Messages API, prompt caching, errors and
   versioning semantics as documented (named, not proved); `req_llm` 1.30.0
   translation and provider-callback API (Hex checksum
@@ -265,8 +273,9 @@ interface's documentation for how a caller retries with its own ground).
 ## Changes
 
 - ELZ-474 (#1114, non-breaking): the provider is now tested against the
-  interface's total deadline (the kit's deadline scenario and a loopback
-  drip). No behavior of this Piece changes; the code is unchanged. Take this
+  interface's total deadline (the kit's deadline scenario through the owner
+  path, and a direct call on a dripping loopback socket that the test kills).
+  No behavior of this Piece changes; the code is unchanged. Take this
   revision together with the `integration/ai-text` revision from ELZ-473 or
   later: the test uses `deadline_scenarios/0`.
 
