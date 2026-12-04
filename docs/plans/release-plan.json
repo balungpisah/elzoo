@@ -17131,10 +17131,10 @@
       "job": "ELZ-087",
       "note": "OpenAI Responses API provider of integration/ai-text through req_llm 1.31's documented provider-callback API, for the evidenced model gpt-6.1-terra only (other models refused invalid_request; the req_llm route is asserted to be POST /v1/responses): max_retries 0, store false, one HTTP exchange with the body bounded to 4 MiB of wire bytes while received (an oversized response of any status is unknown{malformed_response}) and every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); max_output_tokens below 16 refused; key only from the injected Need as api_key; sampling and stop sequences not declared; no caller provider option; structured output through text.format json_schema; image input declared: a user message of parts sent as one user input message with the parts in order, text as input_text and each image as input_image with a base64 data URL of its bytes and detail auto, a cache breakpoint on a parts message refused unsupported_feature; reasoning none, low, medium, high, max sent as reasoning.effort; a tool result with is_error true refused; cache hint mapped to a prompt_cache_key derived from tenant and local key, explicit-mode prompt_cache_options with TTL 30m or 12h and prompt_cache_breakpoint markers on exactly the addressed system and user parts, or refused; usage and cache counters from named fields of the pinned ResponseUsage with absent fields :unknown; status failed unknown; error statuses mapped to the interface's failure tags.",
       "baseline_status": "not in baseline (new row, ELZ-087)",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-openai/piece.json",
-      "manifest_sha256": "15331598d74c52c9d1668a46b51c504913f929d9f17e408e329b967e71270601"
+      "manifest_sha256": "3eb25f90adb4d86e261e2a314664076e61969c24bfc6f8c8136eb7c6bcec7db6"
     },
     {
       "id": "integration/ai-embedding",
