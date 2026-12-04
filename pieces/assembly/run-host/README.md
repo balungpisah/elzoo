@@ -254,9 +254,10 @@ claimed or inherited, is tried again every second like a failed start's, with no
 reap needed), and the start's caller gets `{:error, :reaped}` (`wake/2`:
 `[{run_ref, {:error, :reaped}}]`). So every phase of a reservation (starting, live,
 tearing down, awaiting, releasing) can be ended by `reap/2`, and a start ends by its
-deadline without one, except while the directory is still opening the Run's Unit (Limits:
-a Unit whose replay does not return holds its teardown). A reap with no reservation, or `reap/3` with another incarnation,
-gives `{:error, :not_running}`; `status/2` and the other reads give
+deadline without one. A start deadline or a reap also ends a start whose Unit is still
+recovering, and its teardown stops the Unit within the Unit's shutdown policy.
+A reap with no reservation, or `reap/3` with another incarnation, gives
+`{:error, :not_running}`; `status/2` and the other reads give
 `{:error, :not_running}` for a Run that is not live, a starting one included.
 
 A start that the host loses (`:lease_lost`: a reading during the start showed the lease
@@ -377,10 +378,7 @@ task or the Run's worker calls, where it runs, what bounds it and what waits on 
 Functions that the engine calls (the gate, the bindings, the AI descriptors) are bounded
 by the `assembly/run-engine` Contract (its call limit, and the slot deadline of
 `local_work`). Every phase of a reservation can be ended by `reap/2`, and a start ends by
-its deadline without one, except while the directory is still opening the Run's Unit
-(Limits). The pattern step that a Unit replays when it opens on a pending input runs in
-the Unit's own initialization, under the shared Unit directory, not under the Run's
-group leader: it is bounded by neither.
+its deadline without one.
 
 ## AI model calls
 
@@ -1131,7 +1129,7 @@ clock measurement.
   `:DOWN` cannot be held back behind a runnable release through a supported API; the
   reaped-reading-task test shows the task dead when the reap answers. Also not tested: an
   admission whose host call passes its 5 s limit, and a joining reap of a lost start while
-  the shared Unit directory is busy (Limits). Finally, the
+  the shared Unit directory is busy. Finally, the
   several-TTL failure report given a Store whose renewal count cannot be read, which still
   carries the reply and the host observation.
 
@@ -1142,18 +1140,6 @@ Cure outcome table and the engine's results.
 
 ## Limits
 
-- A teardown cannot be confirmed while the Unit directory is still opening the Run's
-  Unit (ELZ-483 review): the teardown stops the Unit through that shared directory, which
-  answers the stop only once the Unit's start returns. A Unit that opens on a pending
-  input replays the pattern step in its own initialization, outside the Run's group
-  leader, so a pattern step that does not return there holds the directory: the start
-  deadline and a reap then begin the teardown. Each try of it waits in
-  `DynamicUnits.stop/2` up to that directory's 60,000 ms call limit before it fails, and
-  the next try comes a second later, so a try runs about every 61 s while the directory
-  is held. Neither the start's caller nor the reap is answered, nor the reservation freed, until
-  that replay returns (and the shared directory starts or stops no other Unit
-  meanwhile). Making a Unit's start cancellable needs a change of `runtime/dynamic-units`
-  (or `runtime/durable-unit`), outside this Piece.
 - A start is bounded by `start_timeout_ms` (ELZ-483): a start that legitimately takes
   longer (a slow `spec` or `fencing_proof`, an engine that replays a long journal) fails
   `{:error, :start_timeout}`; such a host sets a larger value. A start deadline or a reap
@@ -1215,10 +1201,10 @@ Cure outcome table and the engine's results.
   limit: a host that takes longer makes `input/5` or `control/5` exit with that timeout
   instead of returning `{:error, :unavailable}`.
 - A provider request already on the wire is not recalled by a teardown.
-- The keep-alive touches the Unit through the directory: a directory busy for longer
-  than three quarters of `idle_ms` (for example while it starts a Unit that replays a
-  long journal) can still let a Unit sleep under a call in flight, and its reopening
-  settles that call `lost_outcome`.
+- The keep-alive touches the Unit through the directory. A directory busy for longer
+  than three quarters of `idle_ms`, for example while it waits for a busy Unit to
+  shut down, can still let a Unit sleep under a call in flight. Reopening the Unit
+  then settles that call as `lost_outcome`.
 - An engine call that ends only by the engine's 60 s call limit holds the worker that
   long: a due wake, an input after a control, and a caller's input or control after any
   engine input whose read failed, wait for it.
