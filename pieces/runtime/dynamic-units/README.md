@@ -215,16 +215,16 @@ always sees the supervisor after it processed the exit); a callback may also
 read the supervisor, or take queued announcements, within the step. It then
 branches over the oldest pending directory message of each sender, the held
 helper read, the supervisor's processing of a held exit, and each unused action
-whose precondition holds; a schedule ends when no step is left, so every action
-of its template has run. A message stale at the head of its sender is delivered
-at once. A replayed prefix step that is not available fails the run. The cases
-explore 19,608 branches in about 130 s in all. Every transition is checked
-against the table and every reply against what the table owes that caller (the
-Unit pid included); at the end, every caller that still lives and waits must
-have been answered (a caller that died is owed nothing), and no child is left
-without an entry. That is a test of these templates and branches, not a proof,
-and not of other templates, several identities, routes, or idle expiry beside a
-route, which the other tests cover.
+whose precondition holds. A schedule ends when no step remains enabled. An
+earlier step can disable an unused template action. A message stale at the head
+of its sender is delivered at once. A replayed prefix step that is not available
+fails the run. The cases explore 19,608 branches in about 130 s in all. Every
+transition is checked against the table and every reply against what the table
+owes that caller (the Unit pid included); at the end, every caller that still
+lives and waits must have been answered (a caller that died is owed nothing),
+and no child is left without an entry. That is a test of these templates and
+branches, not a proof, and not of other templates, several identities, routes,
+or idle expiry beside a route, which the other tests cover.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the
