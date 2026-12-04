@@ -1592,7 +1592,7 @@ defmodule Elzoo.DynamicUnitsTest do
   # admission, of the pid the entry knows (:announce_same) or another (:announce_new); the
   # starter's report (:report_ok, :report_error); the barrier's report (:barrier_ok,
   # :barrier_exit); the Unit's DOWN; a helper's abnormal end (:helper_down); a waiting caller's
-  # DOWN (:caller_down); the reconcile helper's report (:children_empty when neither the
+  # DOWN (:caller_down); a live entry's idle deadline ({:idle, physical}); the reconcile helper's report (:children_empty when neither the
   # supervisor nor the Registry holds a child, else :children_present); the settle helper's
   # report (:settled). Any report or DOWN of an earlier helper, admission or Unit is :stale and
   # changes nothing.
@@ -1640,6 +1640,9 @@ defmodule Elzoo.DynamicUnitsTest do
     {:live, {:stop, :alive}} => {:absent, :ok, nil, nil},
     {:live, {:stop, :gone}} => {:absent, :ok, nil, nil},
     {:live, {:stop, :restarted}} => {:absent, :ok, nil, nil},
+    {:live, {:idle, :alive}} => {:absent, nil, nil, nil},
+    {:live, {:idle, :gone}} => {:absent, nil, nil, nil},
+    {:live, {:idle, :restarted}} => {:barrier, nil, nil, nil},
     {:live, :announce_same} => {:live, nil, nil, nil},
     {:live, :announce_new} => {:barrier, nil, nil, nil},
     {:live, {:down, :terminal}} => {:reconciling, nil, nil, nil},
@@ -1676,8 +1679,10 @@ defmodule Elzoo.DynamicUnitsTest do
   # supervisor read, held until scheduled; :E, the supervisor processing a held Unit exit; and
   # each unused action of the template whose precondition holds: :C a stop call, :S2 a second
   # start call (while an entry exists), :T the first start caller's death, :TS the waiting stop
-  # caller's death, :K the first Unit's end (:terminal, :abnormal, or :slow: abnormal with the
-  # supervisor not processing the exit until it is asked something or :E). Setups: :start (the
+  # caller's death, :K the first Unit's end (:terminal, :abnormal, :slow: abnormal with the
+  # supervisor not processing the exit until it is asked something or :E, or :late: terminal
+  # likewise, with a helper read released meanwhile answered as before the exit), :I a live
+  # entry's idle deadline (while its timer is armed). Setups: :start (the
   # announcement and the starter's report pending), :start_fail (the callback raises),
   # :stop (from a live Unit), :settle (the starter killed while its start_child/2 is in the
   # supervisor). A report or DOWN that is stale when it is the oldest of its sender is
@@ -1691,6 +1696,7 @@ defmodule Elzoo.DynamicUnitsTest do
     {:stop, :terminal, [:C, :S2, :K]},
     {:stop, :abnormal, [:C, :S2, :K]},
     {:stop, :slow, [:C, :S2, :K]},
+    {:stop, :late, [:K, :I]},
     {:settle, :terminal, [:C, :TS, :K]},
     {:settle, :abnormal, [:C, :TS, :K]},
     {:settle, :slow, [:C, :TS, :K]},
@@ -1830,26 +1836,43 @@ defmodule Elzoo.DynamicUnitsTest do
   end
 
   # The proxy forwards every request to the supervisor at once, except a read by a process other
-  # than the directory (a reconcile or settle helper), which waits until it is released.
-  defp ord_proxy(sup, directory, held) do
+  # than the directory (a reconcile or settle helper), which waits until it is released. With a
+  # stale snapshot set (the :late end) and the supervisor still suspended, a released
+  # which_children is answered with the children as they were before the Unit's exit: the
+  # supervisor serving that read before it processes the exit.
+  defp ord_proxy(sup, directory, held, stale \\ nil) do
     receive do
       {:"$gen_call", {pid, _} = from, request}
-      when request in [:which_children, :count_children] and pid != directory ->
-        ord_proxy(sup, directory, held ++ [{from, request}])
+      when request in [:which_children, :count_children] and directory != nil and
+             pid != directory ->
+        ord_proxy(sup, directory, held ++ [{from, request}], stale)
 
       {:"$gen_call", from, request} ->
         GenServer.reply(from, GenServer.call(sup, request, :infinity))
-        ord_proxy(sup, directory, held)
+        ord_proxy(sup, directory, held, stale)
+
+      {:directory, directory} ->
+        ord_proxy(sup, directory, held, stale)
+
+      {:stale, stale} ->
+        ord_proxy(sup, directory, held, stale)
 
       {:held, asker, ref} ->
         send(asker, {:held, ref, for({{pid, _}, _} <- held, do: pid)})
-        ord_proxy(sup, directory, held)
+        ord_proxy(sup, directory, held, stale)
 
       {:release, pid, asker, ref} ->
         {[{from, request}], rest} = Enum.split_with(held, &match?({{^pid, _}, _}, &1))
-        GenServer.reply(from, GenServer.call(sup, request, :infinity))
+
+        reply =
+          if stale != nil and request == :which_children and
+               match?({:status, :suspended}, Process.info(sup, :status)),
+             do: stale,
+             else: GenServer.call(sup, request, :infinity)
+
+        GenServer.reply(from, reply)
         send(asker, {:released, ref})
-        ord_proxy(sup, directory, rest)
+        ord_proxy(sup, directory, rest, stale)
     end
   end
 
@@ -2098,6 +2121,7 @@ defmodule Elzoo.DynamicUnitsTest do
       :T -> Process.alive?(run.callers.start1)
       :TS -> run.waiting.stop1 and Process.alive?(run.callers.stop1)
       :K -> is_pid(run.unit) and Process.alive?(run.unit)
+      :I -> match?(%{phase: :live, timer: timer} when timer != nil, entry)
     end
   end
 
@@ -2137,6 +2161,14 @@ defmodule Elzoo.DynamicUnitsTest do
       :K ->
         ord_end_unit(run)
 
+      :I ->
+        # The live entry's idle deadline: its timer message, delivered now.
+        entry = run.state.entries[run.id]
+        Process.cancel_timer(entry.timer)
+        message = {:idle, run.id, entry.generation, entry.token}
+        {:noreply, state} = DynamicUnits.handle_info(message, run.state)
+        ord_transition(%{run | state: state}, :live, {:idle, ord_physical(run)}, nil, nil)
+
       label ->
         message = Enum.find(ord_heads(run), &(ord_label(run, &1) == label))
 
@@ -2173,6 +2205,14 @@ defmodule Elzoo.DynamicUnitsTest do
         Process.exit(unit, :kill)
         ord_until(fn -> not Process.alive?(unit) end)
         %{run | physical: :restarted}
+
+      :late ->
+        # A terminal end whose exit the supervisor processes only when it is next asked (or :E);
+        # a helper read released before that sees the children as they were before the exit.
+        send(run.proxy, {:stale, DynamicSupervisor.which_children(run.supervisor)})
+        ord_suspend(run.supervisor)
+        GenServer.stop(unit, :normal)
+        %{run | physical: :gone}
     end
   end
 
@@ -2231,21 +2271,22 @@ defmodule Elzoo.DynamicUnitsTest do
             end)))
   end
 
+  # What the supervisor holds for the incarnation the table follows.
+  defp ord_physical(run) do
+    cond do
+      is_pid(run.model_pid) and Process.alive?(run.model_pid) -> :alive
+      run.physical == :restarted -> :restarted
+      true -> :gone
+    end
+  end
+
   defp ord_call(run, name, request) do
     caller = run.callers[name]
     from = {caller, make_ref()}
     before = abstract(run.state.entries[run.id])
     kind = elem(request, 0)
 
-    # What the supervisor holds for the incarnation the table follows.
-    physical =
-      cond do
-        is_pid(run.model_pid) and Process.alive?(run.model_pid) -> :alive
-        run.physical == :restarted -> :restarted
-        true -> :gone
-      end
-
-    event = if before in [:live, :reconciling], do: {kind, physical}, else: kind
+    event = if before in [:live, :reconciling], do: {kind, ord_physical(run)}, else: kind
 
     run = %{run | waiting: Map.put(run.waiting, name, true)}
 
@@ -2482,6 +2523,50 @@ defmodule Elzoo.DynamicUnitsTest do
 
       assert failures == [], "#{length(failures)} schedules fail:\n" <> classes
     end
+  end
+
+  test "a_terminal_exit_read_before_cleanup_ends_at_the_idle_deadline", ctx do
+    start_supervised!({Registry, keys: :unique, name: RegistryLate}, id: RegistryLate)
+
+    sup =
+      start_supervised!({DynamicSupervisor, strategy: :one_for_one, max_children: 2},
+        id: :late_children
+      )
+
+    proxy = spawn(fn -> ord_proxy(sup, nil, []) end)
+    on_exit(fn -> Process.exit(proxy, :kill) end)
+
+    options = [
+      registry: RegistryLate,
+      supervisor: proxy,
+      unit_options: fn _ -> ctx.opts end,
+      idle_ms: 300
+    ]
+
+    d = start_supervised!({DynamicUnits, options}, id: :late_directory)
+    send(proxy, {:directory, d})
+    {:ok, unit} = DynamicUnits.start(d, "late")
+    # The supervisor serves the reconcile read before it processes the Unit's terminal exit.
+    send(proxy, {:stale, DynamicSupervisor.which_children(sup)})
+    assert :erlang.suspend_process(sup)
+
+    try do
+      GenServer.stop(unit, :normal)
+
+      [helper] =
+        ord_until(fn -> match?([_], ord_held(%{proxy: proxy})) && ord_held(%{proxy: proxy}) end)
+
+      ref = make_ref()
+      send(proxy, {:release, helper, self(), ref})
+      assert_receive {:released, ^ref}
+      eventually(fn -> :sys.get_state(d).entries["late"].phase == :live end)
+    after
+      resume_suspended(sup)
+    end
+
+    # No later call about "late": the idle deadline reads the supervisor again and drops it.
+    assert DynamicSupervisor.which_children(sup) == []
+    eventually(fn -> :sys.get_state(d).entries == %{} end, 400)
   end
 
   test "a_settlement_read_before_a_childs_exit_keeps_it", ctx do

@@ -628,8 +628,10 @@ defmodule Elzoo.DynamicUnits do
       _ ->
         reply_waiters(entry, {:error, :busy})
         # As before a DOWN: the entry stays with its last pid until a restart announces itself
-        # or a later call finds it absent.
-        put_in(state.entries[identity], %{entry | phase: :live, waiters: []})
+        # or a later call finds it absent. Its idle deadline is armed again, so an entry kept
+        # because the supervisor had not yet processed a terminal exit is read again at expiry.
+        state = put_in(state.entries[identity], %{entry | phase: :live, waiters: []})
+        refresh(state, identity)
     end
   end
 
