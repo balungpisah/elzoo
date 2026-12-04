@@ -639,4 +639,133 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
     assert section =~ "merges no configuration"
     assert section =~ "does not prove a consumer's configuration"
   end
+
+  ## The interface's total deadline (ELZ-478)
+
+  # Stub meaning :stall: the function plug records the request, reports the
+  # process it runs in, then sleeps in steps of drip_interval_ms/0 for 20 s.
+  defp stall(obs) do
+    fn _body ->
+      me = self()
+      Agent.update(obs, fn _ -> me end)
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      OpenAIStub.ok(OpenAIStub.list([], @model))
+    end
+  end
+
+  test "E11 the kit's deadline scenario: a stalled call ends unknown{timeout} at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-478)",
+       ctx do
+    test = self()
+
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {:ok, obs} = Agent.start_link(fn -> nil end)
+      {agent, plug} = OpenAIStub.start(stall(obs))
+
+      # The plug's process, as the plug registered it, and whether it is alive
+      # when the interface delivers the outcome.
+      sink = fn key, delivery ->
+        plug_pid = Agent.get(obs, & &1)
+        send(test, {:at_sink, plug_pid, is_pid(plug_pid) and Process.alive?(plug_pid)})
+        send(test, {AiEmbedding, key, delivery})
+        :ok
+      end
+
+      {:ok, c} =
+        AiEmbedding.configure(
+          [
+            binding: Elzoo.AiEmbedding.OpenAITest.Binding,
+            tenant: "tenant-a",
+            provider: OpenAI,
+            provider_config: %{plug: plug},
+            credentials: fn -> {:ok, @key} end,
+            models: [@model],
+            sink: sink
+          ] ++ Conformance.deadline_options()
+        )
+
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiEmbedding.admission(
+          c,
+          Conformance.declaration(Conformance.request(id, @model, nil), ref, 10_000)
+        )
+
+      pid = owner(c, a, ctx)
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      key = a.key
+      assert_receive {AiEmbedding, ^key, delivery}, 3_000
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert_received {:at_sink, plug_pid, alive_at_sink}
+      assert is_pid(plug_pid) and plug_pid != self(), inspect(plug_pid)
+      stopped = not alive_at_sink
+      requests = length(OpenAIStub.requests(agent))
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
+  end
+
+  test "E12 a loopback body that drips one byte every 250 ms is not ended by the 1,000 ms per-wait bound, and killing the call closes the connection (socket)" do
+    # Translated first: the first model lookup of a fresh node can take
+    # seconds, and the server's accept wait starts only after it.
+    {:ok, request, _} =
+      Elzoo.AiEmbedding.Request.decode(Jason.encode!(request()))
+
+    {:ok, wire} = OpenAI.translate(request, nil)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    parent = self()
+
+    server =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        send(parent, {:socket, socket})
+        drip(socket, 80, parent)
+      end)
+
+    wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
+
+    task =
+      Task.async(fn ->
+        OpenAI.call(wire, %{credential: @key, receive_timeout_ms: 1_000})
+      end)
+
+    assert_receive {:socket, _socket}, 5_000
+    assert Task.yield(task, 2_000) == nil
+    # The server stamps the close it sees: it must come after the kill, so an
+    # early close (before the call's process was killed) fails here.
+    killed_at = System.monotonic_time(:millisecond)
+    Task.shutdown(task, :brutal_kill)
+    assert_receive {:closed, reason, closed_at}, 1_000
+    assert reason in [:closed, :econnreset]
+    assert closed_at >= killed_at, "the connection closed before the kill"
+    Process.unlink(server)
+    Process.exit(server, :kill)
+  end
+
+  # Sends one chunked body byte every 250 ms; reports the first failed send.
+  defp drip(_socket, 0, _parent), do: :ok
+
+  defp drip(socket, n, parent) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        case :gen_tcp.recv(socket, 0, 250) do
+          {:error, :timeout} -> drip(socket, n - 1, parent)
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+          {:ok, _} -> drip(socket, n - 1, parent)
+        end
+
+      {:error, reason} ->
+        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+    end
+  end
 end
