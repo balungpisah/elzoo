@@ -379,9 +379,17 @@ defmodule Elzoo.Artifact.CheckpointTree do
              node.sequence == entry.sequence and node.count == 0 and node.head_version == 0 and
              node.fanout == context.fanout and node.chunk_records == context.chunk_records,
          true <- partitions?(node.entries, entry.first, entry.last),
-         true <- Enum.all?(node.entries, &eligible_reference?(&1, context)),
          true <- same_summary?(entry, summarize(context.kind, node.entries)) do
-      {:ok, %{entry: entry, children: pending_children(node.entries), level: level}}
+      case Enum.find(node.entries, &(not eligible_reference?(&1, context))) do
+        nil ->
+          {:ok, %{entry: entry, children: pending_children(node.entries), level: level}}
+
+        %{sequence: sequence} when not context.anchor and sequence < context.floor ->
+          :pruned_child
+
+        _ ->
+          :invalid
+      end
     else
       _ -> :invalid
     end

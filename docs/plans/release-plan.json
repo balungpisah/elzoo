@@ -17798,7 +17798,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "0c6442c7607fc08503420c7e69c5127ac604f3575d66da405c9e11044e49e6d8"
+      "manifest_sha256": "d588aa9e154b186a52eb7afd16c03e51e29cba0183f262b938caf1cbf3bc2a96"
     },
     {
       "id": "state/audit-log",

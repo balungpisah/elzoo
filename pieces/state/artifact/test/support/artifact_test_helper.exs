@@ -2713,6 +2713,86 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
              read_from(art, stream, revision + 17, &Artifact.head(&1, caller, id))
   end
 
+  def right_edge_retention(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 4, checkpoint_fanout: 2}
+    store = art.store
+    caller = H.caller("selective-deep-retention-#{Record.stage_segment()}")
+    id = "artifact"
+    stream = Record.stream(caller.tenant, id)
+    scope = %{tenant: caller.tenant, artifact_id: id}
+    anchor_key = CheckpointTree.root_version(:artifact, :anchor)
+    incremental_key = CheckpointTree.root_version(:artifact, :incremental)
+    assert {:ok, first} = Artifact.put(art, caller, id, H.input("first"))
+
+    records =
+      for version <- 2..16, into: %{1 => first} do
+        key = Record.object_key(caller.tenant, id, version, first.sha256)
+        {version, %{first | version: version, object_key: key}}
+      end
+
+    initial =
+      Enum.flat_map(2..16, fn version ->
+        record = records[version]
+        staged = {Record.staged(), 1, Record.payload(%{record | state: :staging})}
+        committed = {Record.committed(), 1, Record.payload(record)}
+        if version <= 4, do: [staged, committed], else: [staged]
+      end)
+
+    CheckpointScenarios.append_specs(store, stream, initial)
+    assert {:ok, %{retained_through: 20}} = Artifact.compact(art, caller, id)
+
+    deleted = fn version ->
+      {Record.deleted(), 1, Record.payload(%{records[version] | state: :deleted})}
+    end
+
+    tail =
+      [deleted.(1), deleted.(3)] ++
+        Enum.flat_map(5..10, fn version ->
+          [{Record.committed(), 1, Record.payload(records[version])}, deleted.(version)]
+        end) ++ [{Record.committed(), 1, Record.payload(records[11])}]
+
+    CheckpointScenarios.append_specs(store, stream, tail)
+
+    compact_before_append = fn
+      :append, [^stream, 35, _, _] ->
+        assert {:ok, %{retained_through: 35}} = Artifact.compact(art, caller, id)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    racing = %{art | store: CountingStore.wrap(store, self(), compact_before_append)}
+
+    assert {:ok, %{record: %{version: 11, state: :deleted}}} =
+             Artifact.delete(racing, caller, id, 11)
+
+    assert {:ok, %{low_water: 35, revision: 36} = head} = Store.read(store, :head, [stream])
+
+    assert {:ok, %{sequence: 36} = checkpoint} =
+             Store.read(store, :latest_checkpoint, [stream, incremental_key])
+
+    # Both immediate links are current. The full read fails on a deeper
+    # retained link and the ordinary head still loads from the left.
+    assert {:ok, %{node: root}} =
+             CheckpointTree.open(store, stream, scope, :artifact, checkpoint, head)
+
+    assert root.level == 1
+    assert Enum.map(root.entries, & &1.sequence) == [36, 36]
+    assert :invalid = CheckpointTree.load(store, stream, scope, :artifact, checkpoint, head)
+    assert {:ok, %{version: 4}} = Artifact.head(art, caller, id)
+
+    for version <- 17..24 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, caller, id, H.input("next"))
+    end
+
+    assert {:ok, %{low_water: 35, revision: 52}} = Store.read(store, :head, [stream])
+    assert {:ok, %{sequence: 52}} = Store.read(store, :latest_checkpoint, [stream, anchor_key])
+
+    assert {:ok, versions} = read_from(art, stream, 52, &Artifact.versions(&1, caller, id))
+    assert Enum.map(versions, & &1.version) == Enum.to_list(1..24)
+  end
+
   def threshold_root(%{art: base}) do
     {art, caller, id, stream, revision} = packed_seed(base, 40, "selective-threshold-root")
     CheckpointScenarios.append_foreign(art.store, stream, 15)

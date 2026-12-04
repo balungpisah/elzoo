@@ -1410,6 +1410,9 @@ defmodule Elzoo.Artifact do
         {:ok, tree} ->
           %{view | tree: tree, folded: merge_seed(view.folded, artifact_seed(tree.values))}
 
+        :pruned_child ->
+          recover_checkpoint_edge(art, view)
+
         _ ->
           Map.put(view, :checkpoint_edge_failed?, true)
       end
@@ -1420,6 +1423,20 @@ defmodule Elzoo.Artifact do
 
   defp preload_checkpoint_edge(_art, view, _rows, _target), do: view
 
+  defp recover_checkpoint_edge(art, view) do
+    versions = view.folded.versions
+
+    # The append was prepared at this revision using these records.
+    with {:ok, anchor} <- fallback_stream(art, view.stream, view.scope, :artifact, view.head),
+         {:ok, replacement} <- fold_artifact_view(art, anchor),
+         true <- replacement.folded.max_version == view.folded.max_version,
+         true <- Map.take(replacement.folded.versions, Map.keys(versions)) == versions do
+      replacement
+    else
+      _ -> Map.put(view, :checkpoint_edge_failed?, true)
+    end
+  end
+
   defp load(art, tenant, artifact_id, needs \\ :full) do
     stream = Record.stream(tenant, artifact_id)
     scope = %{tenant: tenant, artifact_id: artifact_id}
@@ -1429,22 +1446,25 @@ defmodule Elzoo.Artifact do
         {:ok, Map.delete(view, :rows)}
 
       {:ok, view} ->
-        folds = fold_with_limits(art)
-
-        folded =
-          if view.tree do
-            Record.fold(view.rows, folds, artifact_seed(view.tree.values))
-          else
-            Record.fold(view.rows, folds)
-          end
-
-        case check_fold(folded, view.head.low_water, tree_revision(view.tree)) do
-          :ok -> {:ok, view |> Map.delete(:rows) |> Map.put(:folded, folded)}
-          {:error, _} = error -> error
-        end
+        fold_artifact_view(art, view)
 
       error ->
         error
+    end
+  end
+
+  defp fold_artifact_view(art, view) do
+    folds = fold_with_limits(art)
+
+    folded =
+      if view.tree do
+        Record.fold(view.rows, folds, artifact_seed(view.tree.values))
+      else
+        Record.fold(view.rows, folds)
+      end
+
+    with :ok <- check_fold(folded, view.head.low_water, tree_revision(view.tree)) do
+      {:ok, view |> Map.delete(:rows) |> Map.put(:folded, folded)}
     end
   end
 
@@ -1537,8 +1557,11 @@ defmodule Elzoo.Artifact do
          {:ok, newest} <- latest_root(art, stream, kind) do
       result =
         case seed_stream(art, stream, scope, kind, head, newest, needs) do
-          :invalid -> fallback_stream(art, stream, scope, kind, head)
-          result -> result
+          reason when reason in [:invalid, :pruned_child] ->
+            fallback_stream(art, stream, scope, kind, head)
+
+          result ->
+            result
         end
 
       case result do

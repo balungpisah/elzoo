@@ -2790,6 +2790,11 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.SelectiveScenarios.right_edge_failure(m)
   end
 
+  test "ELZ-532 a pruned right-edge link recovers from the retained anchor" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.right_edge_retention(m)
+  end
+
   test "ELZ-532 the read after a threshold stage seeds from the new root" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveScenarios.threshold_root(m)

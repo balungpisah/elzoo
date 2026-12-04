@@ -363,7 +363,11 @@ automatic write that adds versions can also read the right-edge path and
 its last chunk. The cost depends on effective fanout, chunk size and actual
 depth. Packed trees have logarithmic depth, and incremental trees follow
 their encoded 256-level cap. An unpruned fallback reads from sequence 1.
-A retained fallback can read the full anchor.
+A retained fallback can read the full anchor. If a checkpoint writer
+reaches a child below the sampled floor, it can use that anchor to
+attempt a full replacement at its committed append revision. A transient
+right-edge failure skips that checkpoint attempt. The append still uses
+its sampled revision.
 
 `sweep_unrecorded/4` loads the root and tail before listing. Its fresh load
 also reads the paths for distinct versions at or below the sampled
