@@ -157,6 +157,10 @@ class QueueError(Exception):
     """A refusal or unavailable evidence; never a reason to merge anyway."""
 
 
+class RangeMismatch(QueueError):
+    """The run did not test the queue's exact base and head."""
+
+
 class StopRun(QueueError):
     """ELZ-544: the queue merged a pull request but could not set its task's issue body; no further pull request."""
 
@@ -719,6 +723,13 @@ class Queue:
             count = len(self.expected_shards(pr))
             require(counts == [str(count)],
                     f"The plan line does not give the queue's count of aggregate shards ({count}) exactly once: {counts}")
+        # The run's own plan log binds its successful comparison to this queue's
+        # current base and exact head, including when a concurrent dispatch won.
+        range_step = step(plan, "Check pull request whitespace")
+        range_lines = re.findall(LOG_STAMP + r"ELZOO PR RANGE base=([0-9a-f]{40}) head=([0-9a-f]{40})\s*$", log(plan))
+        if (len(range_step) != 1 or range_step[0].get("conclusion") != "success" or
+                range_lines != [(self.fetched_main, pr["headRefOid"])]):
+            raise RangeMismatch(f"Run {run_id} comparison range does not match the current base and exact head")
         classify, docs_step = step(plan, "Classify the change"), step(plan, "Docs-only check")
         require(len(classify) == 1 and classify[0].get("conclusion") == "success",
                 "Classification step missing, skipped or failed")
@@ -1406,7 +1417,15 @@ class Queue:
             else:
                 self.emit(f"Adopted pull_request run {run_id} for PR #{number} head={pr['headRefOid']}", flush=True)
             try:
-                jobs, mode = self.evidence(run_id, pr, workflow_id)
+                try:
+                    jobs, mode = self.evidence(run_id, pr, workflow_id)
+                except RangeMismatch:
+                    if not adopted:
+                        raise
+                    self.emit(f"Run {run_id} has stale or missing range evidence; dispatching a full run", flush=True)
+                    run_id, adopted = self.dispatch(pr, workflow_id), False
+                    jobs, mode = self.evidence(run_id, pr, workflow_id, allow_docs_only=False,
+                                               allow_piece=False, allow_spike=False)
                 if mode == "docs-only" and not self.docs_only_change(pr):
                     # The run passed the short check of its own classification; this queue's own classifier does
                     # not agree (or is unavailable), so only a full run is evidence.

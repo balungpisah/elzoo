@@ -439,12 +439,12 @@ timeline or pull request listing that is not a list of lists refuses the merge. 
 starts on the new head. It logs `Adopted pull_request run <id> for PR #N head=<sha>` and **never cancels that run**.
 The pull request job runs the full check (no affected mode), so the run is the exact-head full run, and it counts as a
 pull request status for branch protection. Only when GitHub started no such run within the wait does the queue
-dispatch `symbolic-check.yml` on that branch (no input) as a fallback, logs why (`No pull_request run for PR #N
+dispatch `symbolic-check.yml` on that branch with the current base and exact head as a fallback, logs why (`No pull_request run for PR #N
 head=<sha> within 300 s; dispatching ...`), records the existing run IDs before the dispatch, never chooses an old or
 merely latest green run, and refuses an ambiguous match. A dispatch run is valid merge evidence but not a pull request
 status. A run for another head, another branch, another workflow, a dispatch, push or fork run is never adopted.
 
-The completed run must succeed. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
+The completed run must succeed. Its plan job must report exactly one successful comparison range with the queue’s current base and exact PR head; a stale or missing range on an adopted PR run triggers a fresh full dispatch, and a mismatching dispatch is refused. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
 ELZ-073 these were the five jobs `check-plan`, `check-root`, `check-consumers-db`, `check-consumers` and `check-hosted`;
 since ELZ-542 they are the shapes of "Current five-part full check" and "Aggregate shards" above. The job
 `check-piece` is listed once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job

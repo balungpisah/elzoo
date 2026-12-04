@@ -39,7 +39,11 @@ class RangeTest(unittest.TestCase):
 
     def test_dispatch_and_pr_compare_base_to_head(self):
         self.assertEqual((0, f"base={self.base}\n"), self.run_range())
+        self.git("checkout", "-qb", "feature")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("merge", "--no-ff", "-qm", "merge", "feature")
         self.assertEqual((0, f"base={self.base}\n"), self.run_range(event="pull_request"))
+        self.assertNotEqual(0, self.run_range(event="pull_request", head="a" * 40)[0])
 
     def test_dispatch_refuses_missing_bad_and_wrong_shas(self):
         for base, head in (("", self.head), (self.base, ""), (self.base, "a" * 40),

@@ -384,7 +384,7 @@ PR_DIFF_STEP = """      - name: Check pull request whitespace
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
         env:
           INPUT_BASE: ${{ inputs.base }}
-          INPUT_HEAD: ${{ inputs.head }}
+          INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
         run: python3 scripts/ci-pr-range.py"""
 OWN_CONSUMERS_STEP = '''      - name: Run changed Piece own consumers
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
@@ -412,7 +412,7 @@ WORK_STEP_IFS = {
     "check-consumers": [REPORT_STEP_IF],
     "check-piece": [REPORT_STEP_IF],
 }
-# Approved triggers: push to main, same-repository pull_request, workflow_dispatch (no inputs).
+# Approved triggers: push to main, same-repository pull_request, and workflow_dispatch with pinned backend range inputs.
 # pull_request_target and every other event need a new reviewed policy.
 _triggers = [
     "on:",

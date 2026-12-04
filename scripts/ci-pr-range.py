@@ -15,6 +15,9 @@ def main():
     head = git("rev-parse", "HEAD")
     if event == "pull_request":
         base = git("rev-parse", "HEAD^1")
+        expected = os.environ.get("INPUT_HEAD", "")
+        if not re.fullmatch(r"[0-9a-f]{40}", expected) or git("rev-parse", "HEAD^2") != expected:
+            raise ValueError("pull request merge checkout must have the exact head as second parent")
     elif event == "workflow_dispatch":
         base, expected = os.environ.get("INPUT_BASE", ""), os.environ.get("INPUT_HEAD", "")
         if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, expected)) or head != expected:
@@ -26,7 +29,7 @@ def main():
     subprocess.run(["git", "diff", "--check", base, head], check=True)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"base={base}\n")
-    print(f"Checked comparison base={base} head={head}")
+    print(f"ELZOO PR RANGE base={base} head={expected}")
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
         env:
           INPUT_BASE: ${{ inputs.base }}
-          INPUT_HEAD: ${{ inputs.head }}
+          INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
         run: python3 scripts/ci-pr-range.py
       - name: Classify the change
         id: class
