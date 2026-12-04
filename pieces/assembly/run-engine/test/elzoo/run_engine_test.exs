@@ -3882,7 +3882,7 @@ defmodule Elzoo.RunEngineTest do
           {:trace, ^pid, :call, {Jason, :decode!, _}}, acc ->
             %{acc | jason_decode: acc.jason_decode + 1}
 
-          {:trace, ^pid, :return_from, {DurableUnit, :step, 3}, {:ok, :applied}}, acc ->
+          {:trace, ^pid, :return_from, {DurableUnit, :step, 4}, {:ok, :applied}}, acc ->
             %{acc | du_applied: acc.du_applied + 1}
 
           _, acc ->
@@ -4030,7 +4030,8 @@ defmodule Elzoo.RunEngineTest do
     test "one_state_read_per_commit: snapshot calls per input stay within applied records plus 2" do
       patterns = [
         {{DurableUnit, :snapshot, 1}, [{:_, [], []}]},
-        {{DurableUnit, :step, 3}, [{:_, [], [{:return_trace}]}]}
+        {{DurableUnit, :snapshot, 2}, [{:_, [], []}]},
+        {{DurableUnit, :step, 4}, [{:_, [], [{:return_trace}]}]}
       ]
 
       # 1. Sizing input (261 applied commits -> at most 261 + 2 snapshot calls).
@@ -4094,7 +4095,7 @@ defmodule Elzoo.RunEngineTest do
     test "one_decode_per_round: Jason.decode!/1 calls in engine stay within 1 per request in a round" do
       patterns = [
         {{Jason, :decode!, 1}, [{:_, [], []}]},
-        {{DurableUnit, :step, 3}, [{:_, [], [{:return_trace}]}]}
+        {{DurableUnit, :step, 4}, [{:_, [], [{:return_trace}]}]}
       ]
 
       # 1. Sizing input: 4 requests -> 4 decodes (<= applied + 2, and <= 4).
