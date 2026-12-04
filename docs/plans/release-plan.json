@@ -15118,7 +15118,7 @@
       ],
       "issue": 1234,
       "url": "https://github.com/balungpisah/elzoo/issues/1234",
-      "issue_body_sha256": "9b6ebcf1e45983966dfe01323097a7d6ed97e39946e1af0391d38c84b8a0dba3"
+      "issue_body_sha256": "4a1fd1fdc4e2fd42861380bf00c0ef75d7909ac3ee2d338db58e923f74c006cd"
     },
     {
       "id": "ELZ-511",
@@ -15147,7 +15147,7 @@
       ],
       "issue": 1235,
       "url": "https://github.com/balungpisah/elzoo/issues/1235",
-      "issue_body_sha256": "2eddc7e53f2bd9219a3d58593fd9f86a40d30f4ce5af8c20992f91aed63ac620"
+      "issue_body_sha256": "31c0edf333b7b6392eaea5d12ceae380f6718e7e2f12a7ef2f87738c88cb81ab"
     },
     {
       "id": "ELZ-512",
