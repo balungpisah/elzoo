@@ -538,7 +538,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-535](https://github.com/balungpisah/elzoo/issues/1272) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-499](https://github.com/balungpisah/elzoo/issues/1223) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-536](https://github.com/balungpisah/elzoo/issues/1273) | V2 / later | ELZ-535, ELZ-499 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536, ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-558](https://github.com/balungpisah/elzoo/issues/1386) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-478](https://github.com/balungpisah/elzoo/issues/1157) | V2 / later | ELZ-536, ELZ-507, ELZ-558 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-479](https://github.com/balungpisah/elzoo/issues/1158) | V2 / later | ELZ-478 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-480](https://github.com/balungpisah/elzoo/issues/1159) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-481](https://github.com/balungpisah/elzoo/issues/1160) | V2 / later | ELZ-480 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -605,6 +606,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-552](https://github.com/balungpisah/elzoo/issues/1341) | V2 / later | ELZ-543, ELZ-544, ELZ-546 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | withdrawn 2026-12-03: superseded for integration/ai-batch by published ELZ-513 (owner decision: #1340 is fixed through runtime/bounded-call, ELZ-507); issue #1348 closed as not planned; pull request #1357 closed unmerged, branch kept; no remaining output; not to be claimed | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-555](https://github.com/balungpisah/elzoo/issues/1363) | V2 / later | none | published 2026-12-03 | repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge |
+| [ELZ-557](https://github.com/balungpisah/elzoo/issues/1383) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -730,7 +732,7 @@ Baseline status is immutable inventory history, not a current planning status. R
 | [state/checkpoint](../../pieces/state/checkpoint/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Bounded immutable full-prefix checkpoints and fail-closed recovery through the Store boundary; preserves model, complete cursor and identity witnesses. |
 | [state/conversation](../../pieces/state/conversation/piece.json) | planned | V1B / pieces | ELZ-250 / P13 | ready-contract: One caller-supervised owner per conversation appends immutable, self-contained input, input-to-Run association and completed-answer records to the event-log stream conversation/<target_tenant>/<conversation_id> through the Store's head compare-and-set. Exact host-vouched DTOs; an identical record is {:ok, :already_present}; every other write follows the Cure decision table with today's refusal codes and precedence, and a refusal is decided only after reading the rows after the owner's head; a lost compare-and-set reads only the new rows and decides again, at most 9 attempts; an unknown append is resolved by its own nonce and bytes or by the identical record, never by the referenced input. check/2 decides ordered intents against a copy of the refreshed history without appending. Owner-free page/5 and tail/4 validate scope and grant before any Store call and every row they return. import_v1/3 migrates a version 1 field snapshot offline. No message cap; owner memory and start time grow with the conversation. No authentication, authorization, Run creation, retention or writer exclusivity. |
 | state/crdt | deferred | V3 / research | RC-34 / P12 | deferred-research: Only when a product needs replication; laws require merge semantics and clocks |
-| [state/event-log](../../pieces/state/event-log/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. |
+| [state/event-log](../../pieces/state/event-log/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. |
 | [state/lease](../../pieces/state/lease/piece.json) | deferred | V1 / pieces | ELZ-028 / P01, P02, P03, P05, P06, P07, P08, P11 | ready-contract on task branch; task acceptance separate: Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, which refuse lease record kinds, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity. |
 | [state/outbox](../../pieces/state/outbox/piece.json) | ready | V1 / pieces | ELZ-009 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Validated committed pending offers, right-parsed derived idempotency keys and nonce-bound acknowledgement CAS through the Store; no effect dispatch. |
 | state/replication | deferred | V3 / research | RC-33 / P12 | deferred-research: Do not implement consensus in bootstrap; use an established service/library if needed |
@@ -7382,3 +7384,23 @@ Publication copy: [tasks/ELZ-556-ci-aggregate-shard5-constant.md](../../tasks/EL
 **Product aims:** P09.
 
 **Acceptance:** assembly/run-engine gets an aggregate shard of its own and shard_size goes to 35, so no shard prints the budget warning on a slow runner; partition and guard tests; full hosted check; independent review (closes #1358).
+
+### ELZ-557
+
+ELZ-557 — harness: the per-ID consumer of `integration/ai-text` gets its own 300 s limit, sized from hosted runs
+
+Publication copy: [tasks/ELZ-557-ai-text-consumer-limit.md](../../tasks/ELZ-557-ai-text-consumer-limit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).
+
+### ELZ-558
+
+ELZ-558 — assembly/knowledge-ingest: the two step-deadline tests wait for the call's `:DOWN` with a bound, and the step deadline leaves room for the database work
+
+Publication copy: [tasks/ELZ-558-knowledge-ingest-call-down-wait.md](../../tasks/ELZ-558-knowledge-ingest-call-down-wait.md).
+
+**Product aims:** P09.
+
+**Acceptance:** The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).

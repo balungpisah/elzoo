@@ -307,7 +307,17 @@ record that never committed is a staging version that `status` exposes and
 streaming upload (single-shot `put`), cross-store replication or
 cross-tenant sharing; the tenant index is best-effort; Store prefix
 retention is unsupported and fails closed as `{:store_damaged, :incomplete_prefix}`;
-no artifact-history checkpoint or recovery migration is supplied in this slice.
+no artifact-history checkpoint is supplied: every operation on an
+artifact (`stage`, `commit`, `abort`, `put`, `new_version`, `head`,
+`get`, `versions`, `delete`, `reap`, `status` and each `list` entry)
+reads and validates every row ever written to that artifact's stream,
+at most three rows per version (staged, committed, deleted), and the
+stream never shrinks: `delete` and `reap` add rows, and prefix retention
+fails closed. The cost of one operation therefore grows linearly with
+the number of versions ever written under that `artifact_id`. Use a new
+`artifact_id` for an unbounded series of contents, as
+`state/recipe-store` (one id per content hash) and
+`workflow/tool-result-limit` (one id per effect key) do.
 `put` aborts the version it staged when the commit fails definitely: a lost
 commit CAS (before its bounded retry stages the next version and when the
 retries are spent), an object mismatch or size mismatch at verification, an
@@ -369,8 +379,17 @@ a delete is `:deleted` whether or not the key was there; `complete` counts `:del
 `:absent` as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
-durability/fsync is the provider's contract; `list` pages re-read the
-index stream (bounded per call by index size).
+durability/fsync is the provider's contract. A `list` page reads the whole
+tenant index stream (every `artifact_index` row of the tenant, one per
+`stage` call, deduplicated at read), then loads the full stream of each id
+on the page exactly as `head/4` does (one Store head read and one read per
+1,000 rows, every row decoded and validated), so a page costs up to `limit`
+artifact loads, each linear in that artifact's recorded history (at most
+three rows per version), plus the index read; the streams are never pruned
+(the retention rule above), so both costs only grow. The index does not
+carry the head: the head and its access terms live only in the artifact
+stream, the fail-closed rule needs every row of it, and the index commits
+separately from that stream.
 
 Before uploading, `stage` measures every encoded lifecycle state and upload
 outcome with the maximum valid `state_at` timestamp (`2^63 - 1`). The Store
@@ -492,3 +511,8 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   delete the object; where N is only a few
   versions above the maximum, staging and deleting content under that ID
   until a record holds N also releases it for the next sweep.
+- ELZ-520 (2026-12-03): the Contract now states what a `list` page reads (the
+  whole tenant index, then the full stream of each listed artifact, as
+  `head/4` reads it) and that every operation on an artifact reads its whole
+  history; test L35 pins the Store calls and decoded rows of a page. Nothing
+  breaks: no code change.

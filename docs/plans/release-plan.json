@@ -14190,7 +14190,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-536",
-        "ELZ-507"
+        "ELZ-507",
+        "ELZ-558"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14210,7 +14211,7 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "2845ea20c91aaec01face5433e940875be6657d8157ed125075efdf3b5955cfa"
+      "issue_body_sha256": "b1cd5ac27e684b37c73f755debe6103879d01a1eb6efeaf95dc411640ad3a4c4"
     },
     {
       "id": "ELZ-479",
@@ -16406,6 +16407,48 @@
       "issue": 1366,
       "url": "https://github.com/balungpisah/elzoo/issues/1366",
       "issue_body_sha256": "c7eb2f18aa6a98b5dd2ca630d16faf5ca2068a89fba788da1a7ae1592efe7c5a"
+    },
+    {
+      "id": "ELZ-557",
+      "title": "ELZ-557 \u2014 harness: the per-ID consumer of `integration/ai-text` gets its own 300 s limit, sized from hosted runs",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-557-ai-text-consumer-limit.md"
+      ],
+      "outputs": [],
+      "acceptance": "The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1383,
+      "url": "https://github.com/balungpisah/elzoo/issues/1383",
+      "issue_body_sha256": "5067bb12aa45f77ab5570dcbe689a6ac7c0699edbeacfbe31d91b043aa80582f"
+    },
+    {
+      "id": "ELZ-558",
+      "title": "ELZ-558 \u2014 assembly/knowledge-ingest: the two step-deadline tests wait for the call's `:DOWN` with a bound, and the step deadline leaves room for the database work",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-558-knowledge-ingest-call-down-wait.md"
+      ],
+      "outputs": [],
+      "acceptance": "The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1386,
+      "url": "https://github.com/balungpisah/elzoo/issues/1386",
+      "issue_body_sha256": "3e60b88d4e5d3d29f0b683d301b510d5b6d0904e982dc6b0d5961757663b9a0e"
     }
   ],
   "entries": [
@@ -17508,7 +17551,7 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "da8f9b02fc17807a4eabbc36b10137d8089e2d6742e635829a1e792571d7b508"
+      "manifest_sha256": "ba04c0f7fb479838fc63c9c649a08a49aa5c7c45b33d5213bc25f2e2215bcd93"
     },
     {
       "id": "state/audit-log",
@@ -17551,12 +17594,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "79dabe1fa621383d504940deb572edee8dba4028f8e6458cbd7f4f1f1a5accc4"
+      "manifest_sha256": "027a571d9e0df72dc729c706a2078b5c420c9cfba1956407ac4a6ab56140ebd4"
     },
     {
       "id": "state/lease",
