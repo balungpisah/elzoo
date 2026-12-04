@@ -519,8 +519,14 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   are on by default. Add the `state/checkpoint` dependency and merge the
   new `artifact_absent` kind from `Artifact.kinds/0` into the fold. An
   older copy whose fold lacks that kind refuses a stream that contains it.
-  Existing unpruned streams need no migration. Raise the Store checkpoint
-  limit to the floor, or disable automatic writes with
+  Every Store supplied to Artifact must implement `latest_checkpoint/2`.
+  Artifact calls it for both root keys on every load, including with
+  `checkpoint_rows: :never`. The ready Memory and PostgreSQL Stores already
+  implement the checkpoint callbacks. In a custom Store or test wrapper,
+  implement or forward `latest_checkpoint/2`, `read_checkpoint/3` and
+  `put_checkpoint/2` using the Store contract. Existing unpruned streams
+  need no migration. Raise the Store checkpoint limit to the floor, or
+  disable automatic writes with
   `checkpoint_rows: :never`. To preserve the old damage rule, keep streams
   root-free and unpruned and avoid both compact calls.
 
