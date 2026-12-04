@@ -46,7 +46,10 @@ defmodule Elzoo.AiText.AnthropicTest do
           max_output_tokens: 4096,
           receive_timeout_ms: 5000,
           sink: Sink.to_pid(self())
-        ] ++ Keyword.take(opts, [:artifacts, :image_bounds])
+        ]
+        |> Keyword.merge(
+          Keyword.take(opts, [:artifacts, :image_bounds, :receive_timeout_ms, :total_timeout_ms])
+        )
       )
 
     c
@@ -1150,5 +1153,47 @@ defmodule Elzoo.AiText.AnthropicTest do
     assert [block] = user_blocks(req)
     assert byte_size(block["source"]["data"]) == 6_990_508
     assert image_data(block) == largest
+  end
+
+  ## The interface's total deadline (ELZ-473)
+
+  # Stub meaning :stall: the function plug records the request, sends the
+  # process it runs in to the test, then sleeps in steps of drip_interval_ms/0
+  # for 20 s. Req runs the plug in the process of call/2.
+  defp stall(test) do
+    fn _body ->
+      send(test, {:plug, self()})
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      stub_for(:text)
+    end
+  end
+
+  test "deadline: the kit's deadline scenario ends unknown{timeout} at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-473)",
+       ctx do
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {agent, plug} = AnthropicStub.start(stall(self()))
+      c = config(plug, Conformance.deadline_options())
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiText.admission(c, Conformance.declaration(Conformance.request(id, @model), ref, 10_000))
+
+      pid = owner(c, a, ctx)
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      key = a.key
+      assert_receive {AiText, ^key, delivery}, 10_000
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert_received {:plug, plug_pid}
+      stopped = not Process.alive?(plug_pid)
+      requests = length(AnthropicStub.requests(agent))
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
   end
 end

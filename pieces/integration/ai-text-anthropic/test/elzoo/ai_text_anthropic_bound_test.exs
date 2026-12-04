@@ -10,11 +10,7 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
   # so early return cannot be explained by the server having finished its body.
   defp server(body, status \\ 200, headers \\ []) do
     parent = self()
-
-    {:ok, listener} =
-      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
-
-    {:ok, {_, port}} = :inet.sockname(listener)
+    {listener, port} = listener()
 
     pid =
       spawn_link(fn ->
@@ -53,6 +49,15 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
     end)
 
     {pid, "http://127.0.0.1:#{port}"}
+  end
+
+  # A disposable loopback listener on 127.0.0.1.
+  defp listener do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, {_, port}} = :inet.sockname(listener)
+    {listener, port}
   end
 
   defp request do
@@ -182,6 +187,64 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
       assert raw.body == body
       assert Anthropic.decode(raw, request) == outcome
       assert length(AnthropicStub.requests(agent)) == 1
+    end
+  end
+
+  ## The interface's total deadline (ELZ-473): the root cause on this
+  ## provider's own Req configuration
+
+  test "deadline: a body that drips one byte every 250 ms is not ended by the 1,000 ms per-wait receive timeout, and killing the call's process closes the connection (loopback socket)" do
+    # Translated before the server's accept wait starts: the first model
+    # lookup of a fresh node can take seconds.
+    {listener, port} = listener()
+    translated = translated("http://127.0.0.1:#{port}")
+    parent = self()
+
+    server =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        send(parent, {:head_sent, self()})
+        drip(socket, div(20_000, 250), parent)
+      end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listener)
+      if Process.alive?(server), do: Process.exit(server, :kill)
+    end)
+
+    # A test harness only; the interface runs call/2 through runtime/bounded-call.
+    task =
+      Task.async(fn ->
+        Anthropic.call(translated, %{credential: "stub-key", receive_timeout_ms: 1_000})
+      end)
+
+    assert_receive {:head_sent, ^server}, 5000
+    assert Task.yield(task, 2_000) == nil
+    # The server stamps the close it sees; a close before the kill fails here.
+    killed_at = System.monotonic_time(:millisecond)
+    Task.shutdown(task, :brutal_kill)
+    assert_receive {:closed, reason, closed_at}, 1_000
+    assert reason in [:closed, :econnreset]
+    assert closed_at >= killed_at, "the connection closed before the kill"
+  end
+
+  # Sends one chunked body byte every 250 ms; reports the first sign of the
+  # client's close: a failed send or a passive recv that returns an error.
+  defp drip(_socket, 0, _parent), do: :ok
+
+  defp drip(socket, n, parent) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        case :gen_tcp.recv(socket, 0, 250) do
+          {:error, :timeout} -> drip(socket, n - 1, parent)
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+          {:ok, _} -> drip(socket, n - 1, parent)
+        end
+
+      {:error, reason} ->
+        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
     end
   end
 end

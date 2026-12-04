@@ -190,7 +190,10 @@ interface's documentation for how a caller retries with its own ground).
 ## Grounding and limits
 
 - **Stub evidence only (R5).** Every scenario runs against an in-process function
-  plug that answers in Anthropic's documented formats; no live call, no real key.
+  plug that answers in Anthropic's documented formats, except the tests of
+  `test/elzoo/ai_text_anthropic_bound_test.exs` that use a disposable loopback
+  socket on 127.0.0.1 (the receive-cap tests and one deadline test); no live
+  call, no real key.
   The stubs prove conformance to the pinned documented format only, never current
   live behaviour, cache hits or savings, output quality, latency or rate limits,
   nor image understanding, image token counts or pricing.
@@ -222,7 +225,24 @@ interface's documentation for how a caller retries with its own ground).
   redirect, one request each; transport timeout with one request; malformed 2xx;
   redaction in results, inspect, owner state, debug logs and `req_llm` telemetry;
   ambient keys (environment, application configuration, a `.env` file across an
-  application restart) never used; a source audit of this Piece's own files.
+  application restart) never used; a source audit of this Piece's own files;
+  the kit's deadline scenario with `deadline_options/0` (a plug that records
+  the request, reports its process and sleeps in steps of `drip_interval_ms/0`
+  for 20 s gives `unknown{timeout}` with one request, within 3,000 ms of
+  `:dispatch` and with the plug's process dead: `check_deadline/4` returns
+  `:ok`). In `test/elzoo/ai_text_anthropic_bound_test.exs`: the receive-cap
+  tests, and a loopback socket that sends a 200 chunked head and then one body
+  byte every 250 ms: with `receive_timeout_ms` 1,000 the call is still running
+  after 2,000 ms (the per-wait bound does not end a drip), and once the call's
+  process is killed the server sees the connection closed within 1,000 ms.
+- **The bound.** `receive_timeout_ms` is the per-wait inactivity bound that Req
+  applies (one wait for socket data), not a call bound. The interface's
+  `total_timeout_ms` bounds the call: `call/2` runs `Req.request/1`
+  synchronously in its own process, which `integration/ai-text` (ELZ-473) runs
+  through `runtime/bounded-call`; its stop begins at `total_timeout_ms` and
+  ends that process, and with it the exchange and its connection, unless the
+  call's answer or crash reaches the guard first (ELZ-507 P4). The return time
+  and the other limits of that bound are in the `integration/ai-text` README.
 - **Upstream contracts.** Anthropic Messages API, prompt caching, errors and
   versioning semantics as documented (named, not proved); `req_llm` 1.30.0
   translation and provider-callback API (Hex checksum
@@ -243,6 +263,12 @@ interface's documentation for how a caller retries with its own ground).
   (construction only). Control `not_applicable`.
 
 ## Changes
+
+- ELZ-474 (#1114, non-breaking): the provider is now tested against the
+  interface's total deadline (the kit's deadline scenario and a loopback
+  drip). No behavior of this Piece changes; the code is unchanged. Take this
+  revision together with the `integration/ai-text` revision from ELZ-473 or
+  later: the test uses `deadline_scenarios/0`.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
   (`mix.lock`: req_llm 1.31.0, llm_db 2026.11.6). Catalogue change: llm_db
