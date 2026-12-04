@@ -102,6 +102,68 @@ defmodule Elzoo.RunHost.TestPattern do
   end
 end
 
+defmodule Elzoo.RunHost.ManualTime do
+  @moduledoc false
+  # A manual node time for a host's `node_time` option (README Start): the time and the
+  # pending timers live in one Agent named after this module, which a test starts with
+  # `start_supervised!({Elzoo.RunHost.ManualTime, at})`. Nothing moves the time but
+  # advance/1: it moves the time and then sends every timer that is due by then, in deadline
+  # order (timers with one deadline in the order they were set). All of them are sent at the
+  # final time: a receiver that reads now/0 while handling an earlier timer sees the final
+  # time, not that timer's deadline, and a timer that such handling sets is sent only by a
+  # later advance. Tests that need a timer handled at its own moment advance to it first.
+  use Agent
+
+  def start_link(at),
+    do: Agent.start_link(fn -> %{now: at, seq: 0, timers: %{}} end, name: __MODULE__)
+
+  def now, do: Agent.get(__MODULE__, & &1.now)
+
+  def send_after(pid, message, delay_ms) do
+    ref = make_ref()
+
+    Agent.update(__MODULE__, fn s ->
+      timer = {s.now + max(delay_ms, 0), s.seq, pid, message}
+      %{s | seq: s.seq + 1, timers: Map.put(s.timers, ref, timer)}
+    end)
+
+    ref
+  end
+
+  # Like Process.cancel_timer/1: the time left, or false for a timer that is gone.
+  def cancel(ref) do
+    Agent.get_and_update(__MODULE__, fn s ->
+      case Map.pop(s.timers, ref) do
+        {nil, _} -> {false, s}
+        {{at, _, _, _}, timers} -> {max(at - s.now, 0), %{s | timers: timers}}
+      end
+    end)
+  end
+
+  def advance(ms) when is_integer(ms) and ms >= 0 do
+    due =
+      Agent.get_and_update(__MODULE__, fn s ->
+        now = s.now + ms
+        {due, rest} = Enum.split_with(s.timers, fn {_, {at, _, _, _}} -> at <= now end)
+        due = Enum.sort_by(due, fn {_, {at, seq, _, _}} -> {at, seq} end)
+        {due, %{s | now: now, timers: Map.new(rest)}}
+      end)
+
+    Enum.each(due, fn {_, {_, _, pid, message}} -> send(pid, message) end)
+  end
+
+  def advance_to(at), do: advance(at - now())
+
+  # The pending timers of `pid`: `{deadline, message}` in deadline order.
+  def pending(pid) do
+    Agent.get(__MODULE__, fn s ->
+      for {_, {at, _, ^pid, message}} <-
+            Enum.sort_by(s.timers, fn {_, {at, seq, _, _}} -> {at, seq} end),
+          do: {at, message}
+    end)
+  end
+end
+
 defmodule Elzoo.RunHost.TestHelper do
   import ExUnit.Assertions
   alias Elzoo.{DurableUnit, EffectIntent, Lease, PayloadSchema, RunEngine, RunHost}
