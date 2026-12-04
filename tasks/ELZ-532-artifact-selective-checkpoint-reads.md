@@ -95,10 +95,12 @@ one differs, stop and ask.
       beyond the paths already read for the tail. The README says so.
    6. **`max_version`** is the root's value, or the highest new version from
       the tail.
-   7. **Fallback.** The fallback is ELZ-531's (step 2.6). A tree
-      whose referenced node or chunk is absent, while `low_water` is above
-      its `child_sequence`, is unusable after one restart. The read then
-      falls back to the anchor at `low_water` and does not fail closed.
+   7. **Fallback.** Use ELZ-531 steps 2.6 and 2.8. A child that disappears
+      with a raised `low_water` triggers one restart. If the restarted load
+      cannot use its newest root on a retained stream, try the anchor at
+      `low_water`. A usable anchor serves the read. Without one, return
+      `{:store_damaged, :incomplete_prefix}`. On an unpruned stream the
+      fallback reads from sequence 1.
 2. **Which operation reads what.**
    - `stage/4`: the root and the tail only. It reads a chunk only when the
      tail names a version in it.
@@ -116,15 +118,18 @@ one differs, stop and ask.
      `compact/3` and `compact_index/2` keep ELZ-531's full load. Say
      so in the README. `reap/3` and `delete_all/3` become selective in
      `ELZ-534`.
-   - **`sweep_unrecorded/4`** handles one listed page of object keys. Some
-     listed keys parse as
-     `artifacts/<tenant>/<artifact_id>/v<version>/<hex>`, with that
-     `artifact_id` and `version <= max_version` (after the tail). For each
-     of those, it reads the path to that version's chunk, and the key is
-     recorded exactly when that version's record carries it
-     (`Record.object_key/4`). Every other listed key is unrecorded. Its
-     successful seeded cost is its listed-key paths, actual tail and
-     tail paths. A fallback adds the full read required by item 1.
+   - **`sweep_unrecorded/4`** first loads the stream with the existing
+     fail-closed ordering, then lists one page and validates every key
+     against the caller's prefix. Its fresh load uses the sampled
+     `max_version` and reads the requested version paths for both
+     supported layouts, `v<version>/<hex>` and
+     `v<version>/<stage>/<hex>`, when the version is at or below that
+     maximum. Compare each listed key with the stored record's
+     `object_key`, including staging and deleted records. Keep both the
+     recorded keys and any earlier-layout key above `max_version` that
+     an older copy may still record. Delete the other page keys.
+     Successful seeded costs include the actual tail, tail paths and
+     listed-key paths. Item 1's fallback can add a full read.
    - **Unchanged:** the index load. `list`'s id set and the index writer
      belong to `ELZ-533`.
 3. **The writer from a selective load.** ELZ-531's incremental
@@ -172,8 +177,10 @@ one differs, stop and ask.
      > incremental trees follow ELZ-531's level-byte limit. Unpruned
      > fallback reads from 1. The threshold targets a short tail without
      > imposing a hard bound.
-     > `sweep_unrecorded/4` reads one path per listed key that names a
-     > recorded version. `versions/3` and `compact` decode every record.
+     > `sweep_unrecorded/4` reads the paths for distinct versions at or
+     > below the sampled maximum named by listed keys in either supported
+     > layout. It shares the paths with the fresh load's tail paths.
+     > `versions/3` and `compact` decode every record.
      > Until `ELZ-534` merges, `reap/3` and
      > `delete_all/3` also decode every record and retry the object delete
      > of every deleted version, because the Contract records no confirmed
@@ -286,10 +293,12 @@ count line is a finite scenario test, not a proof. In the PR body, write
      the new root's R′ (or R′+1), not at 1. It agrees with the unseeded
      copy.
    - **Compaction race.** A `compact/3` runs between a selective load and
-     its automatic write, so the root written after the retention names a
-     removed child. The next read restarts once, falls back to the
-     compaction's anchor, and gives the base answer. The next automatic
-     write produces a usable tree.
+     its automatic write, so the root written after retention names a
+     removed child. A read that sampled the new floor rejects that link
+     and falls back to the compaction's anchor. A read whose sampled
+     floor predates retention restarts once if a required child has
+     since disappeared. Both give the base answer when the anchor is
+     usable. The next automatic write produces a usable tree.
 5. **Negative controls.** Each is a temporary edit that is reverted and
    never committed. Record each output.
    - (a) `head/4` reads the whole tree: case 1's counts differ between
