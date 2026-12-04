@@ -482,6 +482,74 @@ defmodule Elzoo.CureConsumerCase do
   end
 
   @doc """
+  ELZ-463: the `:timeout` tag of each test in `files`, as ExUnit compiled it: `[{file, timeout}]` with `file`
+  as given, in file order; a test without the tag is left out. So module attribute scope, nested modules and
+  conditionals are Elixir's own answer, not a reading of the source. A file that the running suite has loaded
+  (a full check or one of its parts loads every test file) is read from its modules. The others are compiled
+  in a child VM with ExUnit started but not running any test (`mix run --no-start`, the root
+  test/support helper, then `Kernel.ParallelCompiler.require/2`); an error there fails the caller.
+  """
+  def declared_timeouts(files, root \\ File.cwd!()) do
+    absolute = Map.new(files, &{Path.expand(&1, root), &1})
+    loaded = timeouts_of(for {module, _} <- :code.all_loaded(), do: module)
+    missing = absolute |> Map.keys() |> Enum.reject(&Map.has_key?(loaded, &1)) |> Enum.sort()
+    found = if missing == [], do: loaded, else: Map.merge(loaded, child_timeouts(missing, root))
+
+    for file <- files,
+        timeout <- Map.fetch!(found, Path.expand(file, root)),
+        do: {file, timeout}
+  end
+
+  @doc false
+  def timeouts_of(modules, files \\ []) do
+    for module <- modules,
+        function_exported?(module, :__ex_unit__, 0),
+        test <- module.__ex_unit__().tests,
+        reduce: Map.new(files, &{&1, []}) do
+      found ->
+        timeouts = if Map.has_key?(test.tags, :timeout), do: [test.tags.timeout], else: []
+        Map.update(found, test.tags.file, timeouts, &(&1 ++ timeouts))
+    end
+  end
+
+  defp child_timeouts(files, root) do
+    dir = create_destination!()
+
+    try do
+      script = Path.join(dir, "timeouts.exs")
+      out = Path.join(dir, "timeouts.bin")
+      helper = Path.join(root, "test/support/cure_consumer_case_test_helper.exs")
+
+      File.write!(script, """
+      [out | files] = System.argv()
+      {:ok, _} = Application.ensure_all_started(:ex_unit)
+      Code.require_file(#{inspect(helper)})
+      {:ok, modules, _} = Kernel.ParallelCompiler.require(files, return_diagnostics: true)
+      File.write!(out, :erlang.term_to_binary(Elzoo.CureConsumerCase.timeouts_of(modules, files)))
+      """)
+
+      {output, status} =
+        System.cmd(
+          "mix",
+          ["run", "--no-compile", "--no-start", "--no-deps-check", script, out | files],
+          cd: root,
+          env: [{"MIX_ENV", "test"}],
+          stderr_to_stdout: true
+        )
+
+      unless status == 0 and File.exists?(out),
+        do:
+          raise(
+            "compiling #{length(files)} test files for their timeouts failed (exit #{status}):\n#{output}"
+          )
+
+      :erlang.binary_to_term(File.read!(out))
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  @doc """
   ELZ-463: the consumer compiles its copied `lib/` with `elixirc_options: [warnings_as_errors: true]`
   (`project/3`) and runs its tests with `--warnings-as-errors`, so a call into a module that the copied
   closure lacks fails the suite instead of passing as an "is undefined" warning.

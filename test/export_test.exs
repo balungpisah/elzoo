@@ -758,8 +758,8 @@ defmodule Elzoo.ExportTest do
 
   # ELZ-463 (#1302): every own-consumer limit covers the longest test limit its Piece declares; an ID outside
   # the table declares none above the default and no test without a bound; a table limit is the one the rule
-  # gives from its measured total, and at most the cap. The declared limits are read by
-  # `Elzoo.CheckSelection.declared_test_limits/1`, whose forms test/check_selection_test.exs covers.
+  # gives from its measured total, and at most the cap. The declared limits are the `:timeout` tags that ExUnit
+  # compiled (`Elzoo.CureConsumerCase.declared_timeouts/2`, covered in test/cure_consumer_case_helper_test.exs).
   test "every own-consumer limit covers the longest test limit its Piece declares (ELZ-463)", ctx do
     alias Elzoo.CheckSelection, as: S
     table = S.own_consumer_limits()
@@ -770,19 +770,29 @@ defmodule Elzoo.ExportTest do
         "new_piece_consumer:<ID>`), three runs with the commit and the host's load, recorded in the comment " <>
         "above the table"
 
-    declared = fn id ->
-      entry = ctx.registry.entries[id]
-
-      for file <- entry["files"],
-          String.starts_with?(file, "test/") and String.ends_with?(file, ".exs"),
-          value <- S.declared_test_limits(File.read!(Path.join(entry["directory"], file))),
-          do: {file, value}
-    end
-
     own =
       for {id, %{"status" => "ready"}} <- ctx.registry.entries,
           id not in S.consumer_ids(),
           do: id
+
+    test_files =
+      for id <- own,
+          entry = ctx.registry.entries[id],
+          file <- entry["files"],
+          String.starts_with?(file, "test/") and String.ends_with?(file, "_test.exs"),
+          do: {Path.join(entry["directory"], file), {id, file}}
+
+    timeouts =
+      test_files
+      |> Enum.map(&elem(&1, 0))
+      |> Elzoo.CureConsumerCase.declared_timeouts()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    declared = fn id ->
+      for {path, {^id, file}} <- test_files,
+          timeout <- Map.get(timeouts, path, []),
+          do: {file, if(is_integer(timeout), do: timeout, else: :no_bound)}
+    end
 
     for id <- Map.keys(table) do
       assert id in own,

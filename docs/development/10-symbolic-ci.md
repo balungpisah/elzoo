@@ -765,6 +765,9 @@ of 300 s, the longest limit that one test of the Piece declares, and twice the m
 minutes, and at most 3,600 s (half of the hosted `check-piece` job's 120 minutes). The comment above the table records
 the measurements. A guard test in `test/export_test.exs` recomputes each entry's limit and fails when it differs, when
 an ID outside the table declares a test limit above 300 s or a test without a bound, or when a limit is above the cap.
+It reads each test's `:timeout` tag as ExUnit compiled it, not the source: from the loaded modules in a full check or
+one of its parts, and otherwise from a child VM that compiles the test files with ExUnit started but running no test
+(`Elzoo.CureConsumerCase.declared_timeouts/2`).
 When the own consumers of one small gate add up to more than 3,600 s, `mix check --piece` prints
 `ELZOO OWN CONSUMERS OVER BUDGET: <s> s > 3600 s ids=<IDs>` (as a `::warning` line in a hosted run) and runs them
 anyway. Inside the copied consumer each test still stops at its own declared limit; a consumer that exceeds its

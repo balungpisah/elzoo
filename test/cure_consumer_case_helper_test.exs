@@ -148,6 +148,86 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     assert error.message =~ "Elzoo.NotCopied.go/1"
   end
 
+  # ELZ-463, review third pass: the guard of own-consumer limits reads each test's `:timeout` as ExUnit compiled
+  # it, so a nested module, an inactive conditional and a reassignment are Elixir's own answer.
+  @timeout_fixture_a ~S"""
+  defmodule Elzoo.TimeoutFixtureATest do
+    use ExUnit.Case
+    @limit_ms 600_000
+
+    defmodule Nested do
+      @limit_ms 1_000
+      def limit, do: @limit_ms
+    end
+
+    @tag timeout: @limit_ms
+    test "after a nested module", do: :ok
+
+    if System.get_env("ELZOO_NEVER_SET_TIMEOUT_FIXTURE") do
+      @limit_ms 1_000
+    end
+
+    @tag timeout: @limit_ms
+    test "after an inactive conditional", do: :ok
+
+    @limit_ms 2_000
+    @tag timeout: @limit_ms
+    test "after a reassignment", do: :ok
+
+    @tag [timeout: 3_000]
+    test "list form", do: :ok
+
+    @tag slow: true, timeout: :infinity
+    test "infinity", do: :ok
+
+    @tag timeout:
+           if(System.get_env("ELZOO_NEVER_SET_TIMEOUT_FIXTURE") == "full", do: 9_000_000, else: 4_000)
+    test "environment selected", do: :ok
+
+    test "no tag", do: :ok
+  end
+  """
+
+  @timeout_fixture_b ~S"""
+  defmodule Elzoo.TimeoutFixtureBTest do
+    use ExUnit.Case
+    @moduletag timeout: 5_000
+    test "module tag", do: :ok
+
+    describe "group" do
+      @describetag timeout: 6_000
+      test "describe tag", do: :ok
+    end
+  end
+  """
+
+  test "declared timeouts are the ones ExUnit compiled: nested module, inactive conditional, every tag form" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    a = Path.join(dir, "a_test.exs")
+    b = Path.join(dir, "b_test.exs")
+    File.write!(a, @timeout_fixture_a)
+    File.write!(b, @timeout_fixture_b)
+
+    assert Enum.sort(CureConsumerCase.declared_timeouts([a, b])) ==
+             Enum.sort([
+               {a, 600_000},
+               {a, 600_000},
+               {a, 2_000},
+               {a, 3_000},
+               {a, :infinity},
+               {a, 4_000},
+               {b, 5_000},
+               {b, 6_000}
+             ])
+
+    File.write!(a, "this is not Elixir (")
+
+    assert_raise RuntimeError, ~r/compiling 1 test files for their timeouts failed/, fn ->
+      CureConsumerCase.declared_timeouts([a])
+    end
+  end
+
   test "the same consumer without the uncopied call passes" do
     destination = lib_consumer!("defmodule Rare do\n  def rare(x), do: x\nend\n")
     output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=copied_only")
