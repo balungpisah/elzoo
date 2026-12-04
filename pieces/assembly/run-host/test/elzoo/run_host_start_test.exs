@@ -68,6 +68,7 @@ defmodule Elzoo.RunHostStartTest do
   alias Elzoo.{Lease, RunHost}
   alias Elzoo.DurableLog.Memory
   alias Elzoo.RunHostStartTest.Pattern
+  alias Elzoo.RunHost.ManualTime
 
   setup_all do
     repo = database()
@@ -124,6 +125,26 @@ defmodule Elzoo.RunHostStartTest do
       reply = RunHost.start_run(host, :r2, spec)
       assert reply in [:ok, {:error, :start_timeout}]
       if reply == :ok, do: assert(:ok = RunHost.reap(host, :r2))
+    end
+
+    test "on a manual node_time the start deadline is a timer on that time: real time past it ends nothing, and advancing to it fails the wake start_timeout (ELZ-506)" do
+      env = memory()
+      test = self()
+      start_supervised!({ManualTime, 1_000_000})
+      {specs_fun, _} = held_specs(test, [:r1])
+
+      {host, _} =
+        host(env, max_runs: 1, start_timeout_ms: 300, spec: specs_fun, node_time: ManualTime)
+
+      wake = Task.async(fn -> RunHost.wake(host, [:r1]) end)
+      assert_receive {:spec_held, :r1, _callback}, 5_000
+      %{token: token} = run(host, :r1)
+      assert {1_000_300, {:start_deadline, :r1, token}} in ManualTime.pending(host)
+
+      # Real time passes the deadline twice over: the start is still waiting.
+      assert Task.yield(wake, 600) == nil
+      ManualTime.advance(300)
+      assert [r1: {:error, :start_timeout}] = Task.await(wake, 10_000)
     end
 
     test "a wake whose fencing_proof never returns after a confirmed claim fails start_timeout and releases the lease (real renewal timer; deadline message delivered by the test), on Memory and PostgreSQL" do

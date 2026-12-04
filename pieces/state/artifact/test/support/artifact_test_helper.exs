@@ -689,6 +689,33 @@ end
 # each append first (ELZ-487). The hook gives `:pass` or `{:reply, reply}`; the
 # reply is the raw Store reply and nothing is written then. The hook runs in
 # the caller's process, so it may call the Piece over the unwrapped Store.
+# ELZ-520: forwards every call to the inner Store and tells `pid` each `head` read and each
+# `read` of rows by stream, with the number of rows read: `{:store, :head, stream}` and
+# `{:store, :read, stream, rows}`.
+defmodule Elzoo.Artifact.CountingStore do
+  def wrap({_, inner_opts} = inner, pid),
+    do: {__MODULE__, inner_opts |> Map.new() |> Map.merge(%{inner: inner, counter: pid})}
+
+  def capabilities({_, %{inner: {m, _} = i}}), do: m.capabilities(i)
+
+  def head({_, %{inner: {m, _} = i, counter: pid}}, stream) do
+    send(pid, {:store, :head, stream})
+    m.head(i, stream)
+  end
+
+  def read({_, %{inner: {m, _} = i, counter: pid}}, stream, from, limit) do
+    reply = m.read(i, stream, from, limit)
+    rows = with {:ok, rows, _} <- reply, do: length(rows), else: (_ -> 0)
+    send(pid, {:store, :read, stream, rows})
+    reply
+  end
+
+  def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
+
+  def append({_, %{inner: {m, _} = i}}, stream, expected, records, items),
+    do: m.append(i, stream, expected, records, items)
+end
+
 defmodule Elzoo.Artifact.TestStore do
   def wrap({_, inner_opts} = inner, hook, head_hook \\ nil, read_hook \\ nil),
     do:

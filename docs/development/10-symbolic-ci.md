@@ -73,8 +73,11 @@ is sorted. `K = length(heavy) + n`. A `heavy` ID that is not ready, a duplicate 
 not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (the tests and `mix check`) and
 `scripts/aggregate-shards.py` (the plan job, the queue, the skip decision) apply the rule; a root test in
 `test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
-`K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
+As ready non-heavy IDs are added, `K` grows by one whenever their count passes a multiple of `shard_size`.
+At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
 `["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+At ELZ-556, `shard_size` is 35 and `heavy` is `["assembly/checked-command", "assembly/run-engine"]`, giving `K = 7`,
+because shard 5 warned three times (#1358) and the measured times put shard 2 over budget on a slow runner too.
 
 **A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
 limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
@@ -136,6 +139,12 @@ shard 4 418 s, shard 5 867 s; their jobs took 9.2, 15.2, 11.2, 11.4 and 18.3 min
 warning. The run's wall time was 38.6 minutes, set by `check-root` (36.9 minutes); the aggregate is off the critical
 path. Main's push wall time before ELZ-542, with the single aggregate job: 39.9, 40.0 and 46.1 minutes (push runs
 47070430883, 47075352586 and 47076609586).
+
+**ELZ-556 measurement.** In hosted run 47209613030 at head `7280262b`, shard totals (with `mix setup` seconds)
+were 254.8 (50), 617.0 (74), 377.0 (52), 234.4 (52), 471.7 (50), 574.0 (59) and 322.8 (70); shards 2 and 7
+ran on slow-class runners. The largest measured or scaled slow-runner total was 832.3 s, and all seven shard jobs
+passed without a budget warning. The run wall time was 50 min 26 s; the full run failed on the unrelated
+`integration/ai-text` consumer timeout (#1352).
 
 ## Spike-only pull requests (ELZ-158)
 
@@ -212,7 +221,8 @@ changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain
 impact. Check these conditions against the exact diff. Do not call it docs-only
 when the classifier says otherwise; hosted classification and publication
-main-green/freeze guards remain unchanged. ELZ-277 lets the hosted classifier
+main-green/freeze guards remain unchanged: a planned-only publication changes the
+catalogue, so it is not a text-only change (`AGENTS.md` section 7) and keeps them. ELZ-277 lets the hosted classifier
 recognise the strict shape; see "Planned-only publications" below.
 
 ## Redundant push runs and duplicate pull request checks (ELZ-058, ELZ-059)
@@ -279,7 +289,7 @@ than ten pages of 100) and a head branch with 100 or more pull requests (the lis
 after the merge. The two reads with the job token were not observed before ELZ-222 merged; if the first push run
 after it names a lookup status in its decision line, that is a defect with its own task.
 
-Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged. A docs-only short check still requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence still requires the full main check.
+Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged, except that a text-only change (`AGENTS.md` section 7, ELZ-554) does not wait for them. For the push run after a merge, reusing a docs-only short check still requires local docs-only classification and a completed green push run on the first parent (a text-only change merges without that green run, and its push run then runs the full check); selected Piece evidence still requires the full main check.
 
 Why it is the same evidence: an identical tree is identical content, and the full check of that content passed on
 a hosted runner at the exact head, with its run and job IDs in the push log. What it does not prove: the push run
@@ -463,6 +473,16 @@ attempt number that is not a plain integer, it counts as red, so an older green 
 attempt in progress does not freeze. A classification names a run ID, not an attempt, so it also covers a later failure of a re-run of that run. No revert and no force push are involved. An API failure, an unreadable listing or a missing completed push
 run fails closed.
 
+**A text-only change is not held (ELZ-554).** Before each of the two freeze reads, the queue classifies the exact head
+SHA that it has just fetched and validated, against the `main` SHA read in the same fetch, with its own classifier
+(`text_only_output`: files under `tasks/` and the three plan files, in canonical status and mode pairs `100644` and
+`000000`, with a strict parser that refuses any output it does not fully read; `AGENTS.md` section 7). A text-only
+change skips the read and logs `PR #<n> head=<sha> is a text-only change: the freeze rule does not hold it, and the
+push runs of main are not read`; every other pull request reads the freeze as before. The classification uses no
+network call beyond the fetch, and never the branch ref, which a concurrent fetch could move. Its merge on a red `main` gets a full push run (see "Push run" below), which tests the same code: a red result
+is a new run ID that freezes the other merges until it is classified. When the red run before it was already
+classified, the coordinator classifies the new run at once with the same class, so that the repair path is not held.
+
 **Gleam gate only for Gleam paths (ELZ-059).** The queue asks Git for the paths of the pull request
 (`git diff --name-only -z --no-renames <main SHA>...refs/remotes/origin/<branch>`, with the main SHA read from the
 canonical repository through the API, so a rename lists both paths). It requires the Gleam run only when a path is under `spikes/gleam_ui/`, or is
@@ -625,17 +645,20 @@ and `Docs-only check` green in the plan job, the log line `ELZOO DOCS-ONLY CHECK
 echoed command) and the plan line `ELZOO PLAN: run=false ... docs_only=true` in the plan log, no
 `ELZOO CHECK PASSED` and no `ELZOO AFFECTED CHECK PASSED` line, and the aggregating job green. It still needs the plan job
 and the aggregating job on GitHub-hosted runners with green identity steps, and all other rules. Then the **queue's own classification** decides:
-`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...refs/remotes/origin/<branch>`
+`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...<head SHA>` (the exact head
+SHA that the fetch validated, never the branch ref, ELZ-554)
 with the main SHA of the canonical repository, through the queue's own copy of `scripts/ci-change-class.py`, the file next
 to `scripts/merge-queue.py`; the queue never reads a file of the pull request head for this. **It also needs a verified
-main.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
+main, except for a text-only change.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
 documentation merge (the freeze rule ignores a first attempt in progress and lets the newest run decide, so the green
 skipped push run of a documentation merge would otherwise replace a red run of the main before it). The queue therefore
-accepts the short check only when the push run with the highest ID on the current `main` commit (`event=push`,
+accepts the short check of a documentation change that is not text-only only when the push run with the highest ID on the current `main` commit (`event=push`,
 `head_sha=<main SHA>`, branch `main`, this workflow) has completed with success; a logged skip is a success of the job. A
 run in progress, or not listed yet, is awaited for up to 600 seconds (`MAIN_RUN_WAIT`); a red, cancelled, timed-out,
 missing or malformed answer is no. The classification and this rule run once after the evidence and again right before the
-merge. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
+merge. A text-only change (ELZ-554, `AGENTS.md` section 7) is accepted on the short check without this rule: its paths
+reach no code, export or test except `scripts/check-roadmap.py`, which the short check runs, and the push run of its
+merge commit is a full run whenever the first parent is not green, so it cannot hide a red `main`. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
 a main without a completed green push run), it logs `Run <id> passed the docs-only check, but the queue does not accept the
 short check ... dispatching a full run` and takes the dispatch run as evidence, which must be a full run; that full run
 tests the code of `main` that the head holds. A pull request
@@ -676,7 +699,7 @@ rows, do not.
 the allowlist (the guard test above enforces it). **A green short `check-hosted` is evidence for the queue only.** Branch
 protection accepts it for a hand merge, and a pull request that edits `scripts/ci-change-class.py` or the workflow can make
 its own run take the short path; only the queue's own classification (the file next to the queue, never the pull request's)
-and its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
+and, except for a text-only change, its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
 the existing trust model (a pull request controls the workflow it runs, see "Coordinator merge queue"), stated here for the
 new path. The marker proves that the docs-only steps ran on the merge of the head
 into the base; the queue's path check decides acceptance. A documentation-only run starts only the plan job and the
@@ -723,22 +746,41 @@ consumer. The report says so in its `LIMIT:` line, and the success marker is
 part and affected markers. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
 `scripts/check-roadmap.py` checks them in the plan job.
 
-**Consumer of an added Piece (ELZ-153, owner decision on issue #328).** A ready Piece that the change adds and that
-has no per-ID consumer in the inventory (`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its
-own. A Piece is added when it is a ready ID at the head and not a ready ID at `BASE`: `piece_changes` reads
-`pieces/<id>/piece.json` from the commit `BASE`, and no file there, or a status other than `ready`, means added (key
-`added` of its result). The export of the dependency closure is planned, written and compiled as for every consumer
-(`assert_cure_consumer`). The inner `mix test` gets only the test files of the added ID: the `*_test.exs` files below
-`test/` in the `files` list of its `piece.json`. The test files of its dependencies are copied and not loaded.
-`export_test.exs` holds one test with the tag `new_piece_consumer` for each ready ID outside the inventory,
-`test/test_helper.exs` excludes that tag, and only piece mode passes `--include new_piece_consumer:<ID>`, for the
-added IDs. So the full check, its five parts and affected mode never run these tests (the aggregate consumer holds
-every ready Piece). A changed Piece that was ready at `BASE` gets no such consumer, and neither does a dependant; the
-test arguments of such a change are the ones of before ELZ-153. The report names the IDs in its line
-`Added ready IDs without a per-ID consumer, ...`.
+**Consumer of a changed Piece (ELZ-153, owner decision on issue #328; ELZ-463).** Each ready Piece that the change
+touches (a ready ID at the head) and that has no per-ID consumer in the inventory
+(`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its own, whether or not it was ready at
+`BASE` (ELZ-463; before it, only an added Piece did). `piece_changes` still reports the added IDs (key `added`: no
+`pieces/<id>/piece.json` at `BASE`, or a status other than `ready` there). The export of the dependency closure is
+planned, written and compiled as for every consumer (`assert_cure_consumer`). The inner `mix test` gets only the test
+files of the changed ID: the `*_test.exs` files below `test/` in the `files` list of its `piece.json`. The test files
+of its dependencies are copied and not loaded. `export_test.exs` holds one test with the tag `new_piece_consumer` for
+each ready ID outside the inventory, `test/test_helper.exs` excludes that tag, and piece mode and affected mode pass
+`--include new_piece_consumer:<ID>` for the changed ready IDs of their diff (affected mode also when a shared path
+selects everything). The full check and its five parts have no base and never run these tests (the aggregate shards
+hold every ready Piece). A dependant gets no such consumer. The report names the IDs in its line `Changed ready IDs
+without a per-ID consumer, ...`.
 
-Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`. No other limit
-changed. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
+**Warnings in the copied consumer (ELZ-463).** Every copied consumer compiles with
+`elixirc_options: [warnings_as_errors: true]` (`Elzoo.CureConsumerCase.project/3`) and runs `mix test
+--warnings-as-errors` (both test commands of `run_consumer_suite!/6`, with and without `--slowest-modules`; the
+compile-only run of the whole-catalogue test is `mix compile --warnings-as-errors`), and the copied Cure compiler fails
+on a Cure warning under that option. So a call into a module
+that the copied closure lacks, an "is undefined" warning in the root-free consumer, fails the consumer suite.
+
+Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`, unless the table of
+per-ID entries in `Elzoo.CheckSelection` (`lib/elzoo/check_selection.ex`, `own_consumer_limits/0`) gives its ID its own
+limit (ELZ-463, #1302). Each entry holds the ID's measured own-consumer total and its limit. The limit is the largest
+of 300 s, the longest limit that one test of the Piece declares, and twice the measured total, rounded up to whole 5
+minutes, and at most 3,600 s (half of the hosted `check-piece` job's 120 minutes). The comment above the table records
+the measurements. A guard test in `test/export_test.exs` recomputes each entry's limit and fails when it differs, when
+an ID outside the table declares a test limit above 300 s or a test without a bound, or when a limit is above the cap.
+It reads each test's `:timeout` tag as ExUnit compiled it, not the source: from the loaded modules in a full check or
+one of its parts, and otherwise from a child VM that compiles the test files with ExUnit started but running no test
+(`Elzoo.CureConsumerCase.declared_timeouts/2`).
+When the own consumers of one small gate add up to more than 3,600 s, `mix check --piece` prints
+`ELZOO OWN CONSUMERS OVER BUDGET: <s> s > 3600 s ids=<IDs>` (as a `::warning` line in a hosted run) and runs them
+anyway. Inside the copied consumer each test still stops at its own declared limit; a consumer that exceeds its
+own-consumer limit still fails. The ELZ-153 basis of the 300 s default follows. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
 80 s keeps the default limit of 120 s, more than 80 s and at most 200 s gives 300 s, more than 200 s delivers nothing
 (80 s and 200 s are two thirds of the limit above them: a margin for a slower hosted runner, not a measured ratio).
 The measurement: five existing IDs that stand for a new Piece, three runs each, one at a time, on a developer host.
@@ -781,7 +823,8 @@ of the classifier must say Piece-only for `git diff main...head` on the fetched 
 the evidence and once right before the merge. If not, the queue dispatches a full run, and a dispatched run never has
 the piece shape. The merge line ends with `mode=piece (small gate; the full check is the push run on main)` and
 names `check-piece`. The queue requires that `main` is not frozen (before the evidence and before the merge). It does
-not wait for the push run of the current `main`, unlike the documentation-only path.
+not wait for the push run of the current `main`, unlike the documentation-only path for a change that is not
+text-only (ELZ-554).
 
 **Outstanding window (ELZ-120).** Before accepting Piece evidence and again immediately before merging, the queue
 walks canonical `main`'s first-parent chain to the nearest commit whose latest push run of `symbolic-check.yml` on
@@ -798,12 +841,11 @@ evidence uses the separately authorized reviewed implementation PR; the PR #219 
 `check-piece` ran, also when the merge is classified as documentation only. So each small-gate merge gets the full
 check on `main`.
 
-**Limits.** The small gate is a selected check, not the full check. The aggregate consumer, the root tests that are
+**Limits.** The small gate is a selected check, not the full check. The aggregate shards, the root tests that are
 not in the list (for example a root test that loads a Piece example or module directly) and the Ash spike run only
-in the full check on `main`. Two things about the export stay unseen before the merge (ELZ-153). A changed Piece
-that was ready at the base and has no per-ID consumer is not exported on its own: a test of it that fails only in a
-copied consumer is seen on `main`. In the consumer of an added Piece the tests of its dependencies do not run; their
-sources are copied and compiled. The aggregate consumer of the full check covers both.
+in the full check on `main`. One thing about the export stays unseen before the merge (ELZ-153, ELZ-463): in the
+consumer of a changed Piece the tests of its dependencies do not run; their sources are copied and compiled. The
+aggregate shards of the full check cover it.
 Measured for ELZ-219 on 2026-11-15 at commit `25d7c8edcb36` (`origin/main`): one launch of
 `mix test test/export_test.exs --only new_piece_consumer` on a developer host that ran other Mix workers at the same
 time (a developer-host time, not a hosted time). It selected the 80 tests that the count predicts (108 ready entries,
@@ -815,7 +857,7 @@ its Piece pass in the root project. The largest total was 125.3 s (`runtime/lua-
 small-gate merges can land before the first full run of `main` after them reports, within the window above. Counting
 every first-parent commit is conservative and can pause earlier than counting only Piece merges. A red full run then
 freezes the next merge, and the coordinator repairs forward from the pull request bodies
-([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
+([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication that is not a text-only change. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
 in a leaf Piece and 376 seconds for a one-file change in `core/port` (10 affected ready IDs); most of it is the root
 test list.
 
@@ -1401,6 +1443,38 @@ not a proof that no order dependency exists. The total of the consumer of `integ
 at the time of the read on 2026-11-15): 87.8, 65.3, 71.5, 87.2, 86.7, 58.8 s (runs 43631684316, 43627504841, 43621456382, 43610606256,
 43608386530, 43605594917) and 89.8, 88.9, 87.4 s (runs 43653763850, 43658838078, 43657783841). The largest is 89.8 s,
 74.8 percent of the 120 s limit. Decision: no change proposed.
+
+## Per-test limit of the `integration/ai-text` consumer (ELZ-557)
+
+Issue #1352. The per-ID consumer of `integration/ai-text` was the one PostgreSQL consumer besides `assembly/durable-job`
+that is close to the 120 s default on a hosted runner. Its closure reaches `integration/sql` through
+`delivery/effect-intent`. Run 47209613030 (pull request, job `check-consumers-db`) timed out on it
+(`ExUnit.TimeoutError ... after 120000ms`). Only its limit changed: `test/export_test.exs` now defines
+`assembly/durable-job` and `integration/ai-text` with `timeout: 300_000` in one call; `integration/sql`,
+`integration/jobs` and `state/scheduler` keep 120 s. The selection test "affected selection only filters the existing
+consumer tests" asserts the limits exactly.
+
+Measured on 2026-12-03 from the `ELZOO TIMING consumer=<id> total` lines of `check-consumers-db` in 31 green runs and the
+one failed run above (the newest runs of the Check workflow that ran the job; 19 push runs of `main` and 13 pull request
+runs; a push run whose log could not be read is left out):
+
+| Consumer | Runs | Min | Median | Max | Limit | Limit / max |
+|---|---|---|---|---|---|---|
+| `integration/ai-text` | 31 | 66.2 s | 75.4 s | 101.3 s | 300 s | 3.0 |
+| `assembly/durable-job` | 32 | 73.1 s | 78.6 s | 97.9 s | 300 s | 3.1 |
+| `state/scheduler` | 32 | 19.3 s | 24.4 s | 40.7 s | 120 s | 2.9 |
+| `integration/sql` | 32 | 11.9 s | 15.6 s | 29.5 s | 120 s | 4.1 |
+| `integration/jobs` | 32 | 5.6 s | 6.2 s | 8.8 s | 120 s | 13.6 |
+
+The failed run is the slowest of the 32 for every other consumer (`state/scheduler` 40.7 s, `assembly/durable-job` 97.9 s,
+`integration/sql` 29.5 s). The `integration/ai-text` total is not printed there, since ExUnit kills the test at the limit,
+so its time is at least 120 s. A fit of the 31 printed totals against each sibling puts it at about 115 s, which the cut-off
+bounds from below at 120 s (the fit leaves the range of the data). The rule of ELZ-062 and ELZ-153 (the largest measured
+total decides: at most 80 s keeps 120 s, more than 80 s and at most 200 s gives 300 s) and the rule of this task (the limit
+is at least twice the slowest hosted time) both give 300 s: 2.5 times the lower bound of 120 s, 3.0 times the slowest
+printed total. The other three consumers keep 120 s, at least 2.9 times their slowest total, so the shared default does
+not change. On the shared developer host the consumer took 105.6 to 246.8 s (issue #1352); that is not the hosted
+evidence, and 300 s covers it with 1.2 times the slowest of those.
 
 ## History
 

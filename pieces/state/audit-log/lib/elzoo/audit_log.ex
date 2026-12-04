@@ -18,7 +18,7 @@ defmodule Elzoo.AuditLog do
   `read/3` returns audit transactions with their changes as plain maps.
   """
   alias Ecto.Adapters.SQL
-  alias Elzoo.AuditLog.{Attribution, Store}
+  alias Elzoo.AuditLog.{Attribution, Definitions, Store}
 
   @identifier ~r/\A[a-z_][a-z0-9_]{0,62}\z/
 
@@ -151,60 +151,111 @@ defmodule Elzoo.AuditLog do
   def privilege_or_unavailable(_), do: {:error, :unavailable}
 
   @doc """
-  Checks that the migration is installed for `store_prefix` and `carbonite_prefix`: both
-  triggers present and enabled on `elzoo_log_records`, and both trigger functions
-  `SECURITY DEFINER` with the fixed `search_path`, and the stream index of `read/3` present,
-  valid and on `changes` with its key. `bind/2` performs no I/O, so a consumer calls this at startup; a binding over a schema
-  without the migration records nothing. Returns `:ok` or
-  `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing | :unavailable}`.
+  Checks, read-only, that the migration of this version is installed for `store_prefix` and
+  `carbonite_prefix`, bound to one audit owner that the calling role cannot act as. The same as
+  `verify/4` with `probe: false`. Call it at startup through the Repo the Store writes through
+  (README Needs): `bind/2` performs no I/O, so a binding over a schema without the migration
+  records nothing.
+
+  It reads the catalog and calls one read-only function, in a transaction (a savepoint when the
+  caller is in one) that starts with `SET LOCAL search_path = pg_catalog, pg_temp` and is always
+  rolled back: it writes no row, creates no object and leaves no setting changed, and it runs on
+  a replica and inside a read-only transaction. It checks:
+
+  - **the triggers on `elzoo_log_records`**: exactly the two non-internal triggers that `up/1`
+    creates, each calling exactly the Piece's function (`elzoo_attribute()`, `capture_changes()`
+    of `carbonite_prefix`), with `tgtype` 31 and 29, no `WHEN` condition and no column list,
+    enabled (`O`);
+  - **the audited table**: a plain table with no inheriting child and no rule;
+  - **the functions**: `elzoo_attribute()`, `capture_changes()` and `elzoo_capture_on()` are
+    `SECURITY DEFINER` with exactly one setting, `search_path` `pg_catalog, pg_temp` (stored with
+    or without identifier quoting), and the bodies of those three and of
+    `jsonb_redact_keys(jsonb, character varying[])` and `set_transaction_id()` equal, byte for
+    byte, the bodies this version installs (`Elzoo.AuditLog.Definitions`);
+  - **the audit tables** `transactions`, `changes` and `triggers`: plain tables with no rule, no
+    row security and no policy, and their only non-internal trigger Carbonite's
+    `set_transaction_id_trigger` on `transactions` (`tgtype` 7, calling `set_transaction_id()`,
+    enabled, no `WHEN`, no column list);
+  - **ownership**: one role, not a superuser, owns the audit schema and every object in it (its
+    tables, sequences, views, functions, types, enums and domains, and any other owned kind), and
+    the calling role is not a member of it;
+  - **the calling role's privileges**: in the audit schema only `USAGE` and `EXECUTE` on
+    `elzoo_capture_on()` (no `CREATE`, no table or sequence privilege, no other `EXECUTE`); on
+    `elzoo_log_records` no `TRIGGER` or `TRUNCATE`, and no membership in its owner;
+  - **the stream index** of `read/3` (ELZ-489);
+  - **the capture configuration**, last: `<carbonite_prefix>.elzoo_capture_on()` returns true.
+
+  Returns `:ok`, `{:error, :not_installed}` (a trigger, the audited table, an inheriting child, a
+  rule, a missing trigger function, or Carbonite's transaction trigger), `{:error,
+  :trigger_disabled}`, `{:error, :not_secured}` (every other rule), `{:error,
+  :stream_index_missing}` or `{:error, :unavailable}` (a connection failure), or `{:error,
+  :invalid_prefix}`. What it cannot see is in the README "Boundary and limits".
   """
-  def verify(repo, store_prefix, carbonite_prefix) do
+  def verify(repo, store_prefix, carbonite_prefix),
+    do: verify(repo, store_prefix, carbonite_prefix, [])
+
+  @doc """
+  `verify/3`, and with `probe: true` also the refusal probe: as the calling role, one transaction
+  that is always rolled back shows the refusal by its effect. An unbound insert must be refused; a
+  covered insert (the attribution `bind/2` writes, for exactly that record) must commit and be in
+  the table itself; then, without the attribution, an `UPDATE` of each of the seven columns and a
+  `DELETE` must each be refused. A refusal counts only as the Piece's (`42501`, `elzoo audit:`) or
+  Carbonite's (`23503` or `P0002`, `(carbonite)`); any other error, a lock or statement timeout,
+  a read-only server and an `UPDATE` or `DELETE` that reaches no row are `{:error, :unavailable}`,
+  and a step that succeeds where it must fail is `{:error, :not_secured}`. The probe needs
+  `INSERT`, `UPDATE` and `DELETE` on `elzoo_log_records`, runs on the primary, and raises
+  `ArgumentError` inside a caller's transaction. Costs and limits are in the README.
+  """
+  def verify(repo, store_prefix, carbonite_prefix, opts) when is_list(opts) do
+    probe = Keyword.get(opts, :probe, false)
+    # Test-only (`@doc false` option): `catalog: false` skips the catalog rules so that the probe
+    # alone is seen. It is accepted only together with `probe: true`, never as a verdict alone.
+    catalog = Keyword.get(opts, :catalog, true)
+
     with :ok <- identifier(store_prefix),
-         :ok <- identifier(carbonite_prefix) do
-      triggers =
-        SQL.query!(
-          repo,
-          """
-          SELECT t.tgname, t.tgenabled FROM pg_trigger t
-          JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = $1 AND c.relname = 'elzoo_log_records' AND NOT t.tgisinternal
-            AND t.tgname = ANY($2)
-          """,
-          [
-            store_prefix,
-            ["elzoo_audit_attribution", "capture_changes_into_#{carbonite_prefix}_trigger"]
-          ],
-          log: false
-        ).rows
+         :ok <- identifier(carbonite_prefix),
+         :ok <- if(probe in [true, false], do: :ok, else: {:error, :invalid_option}),
+         :ok <-
+           if(catalog == true or (catalog == false and probe == true),
+             do: :ok,
+             else: {:error, :invalid_option}
+           ) do
+      if probe and repo.in_transaction?(),
+        do: raise(ArgumentError, "verify/4 with probe: true must not run in a caller's transaction")
 
-      functions =
-        SQL.query!(
-          repo,
-          """
-          SELECT p.proname, p.prosecdef, coalesce(p.proconfig, '{}') FROM pg_proc p
-          JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE n.nspname = $1 AND p.proname IN ('elzoo_attribute', 'capture_changes')
-          """,
-          [carbonite_prefix],
-          log: false
-        ).rows
+      result =
+        if catalog,
+          do: read_only(repo, fn -> catalog(repo, store_prefix, carbonite_prefix) end),
+          else: :ok
 
-      index =
-        Elzoo.AuditLog.Migration.stream_index_state(
-          &SQL.query!(repo, &1, &2, log: false).rows,
-          carbonite_prefix
-        )
-
-      cond do
-        length(triggers) != 2 or length(functions) != 2 -> {:error, :not_installed}
-        Enum.any?(triggers, fn [_, enabled] -> enabled != "O" end) -> {:error, :trigger_disabled}
-        not Enum.all?(functions, &secured?/1) -> {:error, :not_secured}
-        index != :valid -> {:error, :stream_index_missing}
-        true -> :ok
-      end
+      if result == :ok and probe, do: probe(repo, store_prefix, carbonite_prefix), else: result
     end
   rescue
     _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
+  end
+
+  # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
+  # first statement pins name resolution, and which is always rolled back.
+  defp read_only(repo, fun) do
+    if repo.in_transaction?() do
+      SQL.query!(repo, "SAVEPOINT elzoo_audit_verify", [], log: false)
+
+      try do
+        SQL.query!(repo, "SET LOCAL search_path = pg_catalog, pg_temp", [], log: false)
+        fun.()
+      after
+        SQL.query!(repo, "ROLLBACK TO SAVEPOINT elzoo_audit_verify", [], log: false)
+        SQL.query!(repo, "RELEASE SAVEPOINT elzoo_audit_verify", [], log: false)
+      end
+    else
+      {:error, {__MODULE__, result}} =
+        repo.transaction(fn ->
+          SQL.query!(repo, "SET LOCAL search_path = pg_catalog, pg_temp", [], log: false)
+          repo.rollback({__MODULE__, fun.()})
+        end)
+
+      result
+    end
   end
 
   # `SET search_path = pg_catalog, pg_temp` is stored in `pg_proc.proconfig` as text written by
@@ -213,8 +264,413 @@ defmodule Elzoo.AuditLog do
   # the same identifier), so exactly these two texts are accepted and any other is not secured.
   @search_paths ["search_path=pg_catalog, pg_temp", ~s(search_path="pg_catalog", "pg_temp")]
 
-  defp secured?([_, true, config]), do: Enum.any?(@search_paths, &(&1 in config))
-  defp secured?(_), do: false
+  @store_triggers %{
+    "elzoo_audit_attribution" => {31, "elzoo_attribute"},
+    :capture => {29, "capture_changes"}
+  }
+
+  defp catalog(repo, store, carbonite) do
+    rows = fn sql, params -> SQL.query!(repo, sql, params, log: false).rows end
+
+    table =
+      rows.(
+        """
+        SELECT c.relkind::text, c.relowner,
+               EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = c.oid),
+               EXISTS (SELECT 1 FROM pg_rewrite r WHERE r.ev_class = c.oid),
+               pg_has_role(current_user, c.relowner, 'MEMBER'),
+               has_table_privilege(current_user, c.oid, 'TRIGGER'),
+               has_table_privilege(current_user, c.oid, 'TRUNCATE')
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = 'elzoo_log_records'
+        """,
+        [store]
+      )
+
+    triggers = rows.(trigger_sql("n.nspname = $1 AND c.relname = 'elzoo_log_records'"), [store])
+    audit_triggers = rows.(trigger_sql("n.nspname = $1"), [carbonite])
+
+    functions =
+      rows.(
+        """
+        SELECT p.proname,
+               ARRAY(SELECT ty.typname::text FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(o, i)
+                     JOIN pg_type ty ON ty.oid = u.o ORDER BY u.i),
+               p.prosecdef, coalesce(p.proconfig, '{}'), p.prosrc, p.proowner,
+               has_function_privilege(current_user, p.oid, 'EXECUTE')
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = $1
+        """,
+        [carbonite]
+      )
+
+    schema =
+      rows.(
+        """
+        SELECT n.nspowner, has_schema_privilege(current_user, n.oid, 'CREATE')
+        FROM pg_namespace n WHERE n.nspname = $1
+        """,
+        [carbonite]
+      )
+
+    relations =
+      rows.(
+        """
+        SELECT c.relname, c.relkind::text, c.relowner, c.relrowsecurity, c.relforcerowsecurity,
+               EXISTS (SELECT 1 FROM pg_policy pol WHERE pol.polrelid = c.oid),
+               EXISTS (SELECT 1 FROM pg_rewrite r WHERE r.ev_class = c.oid),
+               CASE WHEN c.relkind = 'S'
+                    THEN has_sequence_privilege(current_user, c.oid, 'USAGE, SELECT, UPDATE')
+                    ELSE has_table_privilege(current_user, c.oid,
+                           'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+                      OR has_any_column_privilege(current_user, c.oid,
+                           'SELECT, INSERT, UPDATE, REFERENCES')
+               END
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+        """,
+        [carbonite]
+      )
+
+    # Every owned object of the audit schema, of every kind: relations (tables, sequences, views,
+    # indexes), functions, types (the enums, domains, row and array types), operators, operator
+    # classes and families, collations, conversions, text search objects and statistics.
+    object_owners =
+      rows.(
+        """
+        SELECT DISTINCT owned.o FROM pg_namespace n, LATERAL (
+          SELECT relowner FROM pg_class WHERE relnamespace = n.oid
+          UNION ALL SELECT proowner FROM pg_proc WHERE pronamespace = n.oid
+          UNION ALL SELECT typowner FROM pg_type WHERE typnamespace = n.oid
+          UNION ALL SELECT oprowner FROM pg_operator WHERE oprnamespace = n.oid
+          UNION ALL SELECT opcowner FROM pg_opclass WHERE opcnamespace = n.oid
+          UNION ALL SELECT opfowner FROM pg_opfamily WHERE opfnamespace = n.oid
+          UNION ALL SELECT collowner FROM pg_collation WHERE collnamespace = n.oid
+          UNION ALL SELECT conowner FROM pg_conversion WHERE connamespace = n.oid
+          UNION ALL SELECT dictowner FROM pg_ts_dict WHERE dictnamespace = n.oid
+          UNION ALL SELECT cfgowner FROM pg_ts_config WHERE cfgnamespace = n.oid
+          UNION ALL SELECT stxowner FROM pg_statistic_ext WHERE stxnamespace = n.oid
+        ) AS owned(o)
+        WHERE n.nspname = $1
+        """,
+        [carbonite]
+      )
+
+    owners = Enum.uniq(Enum.map(schema, &hd/1) ++ Enum.map(object_owners, &hd/1))
+
+    owner_facts =
+      case owners do
+        [owner] ->
+          rows.(
+            "SELECT r.rolsuper, pg_has_role(current_user, r.oid, 'MEMBER') FROM pg_roles r WHERE r.oid = $1",
+            [owner]
+          )
+
+        _ ->
+          []
+      end
+
+    facts = %{
+      store: store,
+      carbonite: carbonite,
+      table: table,
+      triggers: triggers,
+      audit_triggers: audit_triggers,
+      functions: functions,
+      schema: schema,
+      relations: relations,
+      owners: owners,
+      owner_facts: owner_facts
+    }
+
+    with :ok <- installed(facts),
+         :ok <- enabled(facts),
+         :ok <- secured(facts),
+         :ok <- stream_index(repo, carbonite) do
+      capture_on(repo, carbonite)
+    end
+  end
+
+  defp trigger_sql(where) do
+    """
+    SELECT c.relname, t.tgname, t.tgtype::int, t.tgenabled::text, t.tgqual IS NULL,
+           cardinality(t.tgattr::int2[]), fn.nspname, p.proname, cardinality(p.proargtypes::oid[])
+    FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = p.pronamespace
+    WHERE #{where} AND NOT t.tgisinternal
+    """
+  end
+
+  # :not_installed: the write path is not the one `up/1` creates.
+  defp installed(f) do
+    capture_trigger = "capture_changes_into_#{f.carbonite}_trigger"
+
+    expected = %{
+      "elzoo_audit_attribution" => @store_triggers["elzoo_audit_attribution"],
+      capture_trigger => @store_triggers[:capture]
+    }
+
+    shaped =
+      length(f.triggers) == 2 and
+        Enum.all?(f.triggers, fn [_, name, type, _, no_qual, attrs, ns, fun, nargs] ->
+          case expected[name] do
+            {^type, ^fun} -> no_qual and attrs == 0 and ns == f.carbonite and nargs == 0
+            _ -> false
+          end
+        end) and Enum.uniq_by(f.triggers, &Enum.at(&1, 1)) == f.triggers
+
+    names = for [name, args | _] <- f.functions, do: {name, args}
+
+    plain_table = match?([["r", _, false, false | _]], f.table)
+
+    cond do
+      not plain_table ->
+        {:error, :not_installed}
+
+      not shaped ->
+        {:error, :not_installed}
+
+      {"elzoo_attribute", []} not in names or {"capture_changes", []} not in names ->
+        {:error, :not_installed}
+
+      not transaction_trigger?(f) ->
+        {:error, :not_installed}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp transaction_trigger?(f) do
+    Enum.any?(f.audit_triggers, fn
+      ["transactions", "set_transaction_id_trigger", 7, _, true, 0, ns, "set_transaction_id", 0] ->
+        ns == f.carbonite
+
+      _ ->
+        false
+    end)
+  end
+
+  defp enabled(f) do
+    if Enum.all?(f.triggers, fn row -> Enum.at(row, 3) == "O" end) and
+         Enum.all?(f.audit_triggers, fn row -> Enum.at(row, 3) == "O" end),
+       do: :ok,
+       else: {:error, :trigger_disabled}
+  end
+
+  # :not_secured: every other rule.
+  defp secured(f) do
+    by_name = Map.new(f.functions, fn [name, args | rest] -> {{name, args}, rest} end)
+    [[_, _, _, _, member_of_table_owner, trigger_privilege, truncate_privilege]] = f.table
+
+    checks = [
+      # the definers, with the one fixed search_path
+      Enum.all?(Definitions.definers(), fn name ->
+        match?([true, [config], _, _, _] when config in @search_paths, by_name[{name, []}])
+      end),
+      # the bodies of the five functions are this version's
+      Enum.all?(Definitions.functions(), fn {name, args} ->
+        match?([_, _, _, _, _], by_name[{name, args}]) and
+          Enum.at(by_name[{name, args}], 2) == Definitions.body(name, f.carbonite)
+      end),
+      # the audit tables: plain, no rule, no row security, no policy
+      Enum.all?(~w(transactions changes triggers), fn name ->
+        Enum.any?(f.relations, &match?([^name, "r", _, false, false, false, false, _], &1))
+      end),
+      # the only non-internal audit trigger is Carbonite's transaction trigger
+      length(f.audit_triggers) == 1,
+      # one owner, not a superuser, that the calling role is not a member of
+      match?([_], f.owners) and f.owner_facts == [[false, false]],
+      # the calling role's audit-schema privileges are USAGE and EXECUTE on elzoo_capture_on()
+      match?([[_, false]], f.schema),
+      Enum.all?(f.relations, fn row -> List.last(row) == false end),
+      Enum.all?(f.functions, fn [name, args | rest] ->
+        List.last(rest) == false or {name, args} == {"elzoo_capture_on", []}
+      end),
+      # the Store table: not the calling role's, no TRIGGER, no TRUNCATE
+      not member_of_table_owner and not trigger_privilege and not truncate_privilege
+    ]
+
+    if Enum.all?(checks), do: :ok, else: {:error, :not_secured}
+  end
+
+  defp stream_index(repo, carbonite) do
+    case Elzoo.AuditLog.Migration.stream_index_state(
+           &SQL.query!(repo, &1, &2, log: false).rows,
+           carbonite
+         ) do
+      :valid -> :ok
+      _ -> {:error, :stream_index_missing}
+    end
+  end
+
+  # Called last, only when every rule above holds, schema-qualified.
+  defp capture_on(repo, carbonite) do
+    case SQL.query(repo, "SELECT #{carbonite}.elzoo_capture_on()", [], log: false) do
+      {:ok, %{rows: [[true]]}} ->
+        :ok
+
+      {:ok, _} ->
+        {:error, :not_secured}
+
+      {:error, %Postgrex.Error{postgres: %{pg_code: code}}} when code in ["42501", "42883"] ->
+        {:error, :not_secured}
+
+      {:error, error} ->
+        raise error
+    end
+  end
+
+  # ---- the refusal probe (`verify/4` with `probe: true`) ----
+
+  @probe_prefix "elzoo-verify-probe-"
+
+  defp probe(repo, store, carbonite) do
+    stream = @probe_prefix <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    nonce = :crypto.strong_rand_bytes(16)
+    digest = :crypto.strong_rand_bytes(32)
+    table = ~s("#{store}"."elzoo_log_records")
+
+    {:error, {__MODULE__, result}} =
+      repo.transaction(fn ->
+        q = fn sql, params -> SQL.query!(repo, sql, params, log: false) end
+        q.("SET LOCAL search_path = pg_catalog, pg_temp", [])
+        q.("SET CONSTRAINTS ALL IMMEDIATE", [])
+        q.("SET LOCAL lock_timeout = '2s'", [])
+        q.("SET LOCAL statement_timeout = '10s'", [])
+
+        q.("SELECT set_config('elzoo_audit.attribution', '', true), set_config($1, '', true)", [
+          "#{carbonite}.override_mode"
+        ])
+
+        repo.rollback({__MODULE__, probe_steps(repo, table, stream, nonce, digest)})
+      end)
+
+    result
+  end
+
+  defp probe_steps(repo, table, stream, nonce, digest) do
+    insert =
+      "INSERT INTO #{table} (stream, sequence, kind, schema_version, payload, nonce, digest) " <>
+        "VALUES ($1, 1, 'elzoo-verify-probe', 1, $2, $3, $4)"
+
+    row = [stream, "elzoo-verify-probe", nonce, digest]
+    where = "WHERE stream = $2 AND sequence = 1"
+
+    covered =
+      Jason.encode!(%{
+        actor: "elzoo-verify-probe",
+        action: "verify",
+        reason: "probe",
+        op: "append",
+        stream: stream,
+        digests: [Base.encode16(digest, case: :lower)]
+      })
+
+    updates = [
+      {"stream", stream <> "-x"},
+      {"sequence", 2},
+      {"kind", "elzoo-verify-probe-x"},
+      {"schema_version", 2},
+      {"payload", "elzoo-verify-probe" <> <<0>>},
+      {"nonce", :crypto.strong_rand_bytes(16)},
+      {"digest", :crypto.strong_rand_bytes(32)}
+    ]
+
+    with :ok <- must_refuse(repo, "unbound_insert", insert, row),
+         :ok <- covered_insert(repo, table, insert, row, stream, covered),
+         :ok <- clear_attribution(repo) do
+      Enum.reduce_while(
+        Enum.map(updates, fn {column, value} ->
+          {"update_" <> column, "UPDATE #{table} SET #{column} = $1 #{where}", [value, stream]}
+        end) ++ [{"delete", "DELETE FROM #{table} WHERE stream = $1 AND sequence = 1", [stream]}],
+        :ok,
+        fn {name, sql, params}, :ok ->
+          case must_refuse(repo, name, sql, params) do
+            :ok -> {:cont, :ok}
+            other -> {:halt, other}
+          end
+        end
+      )
+    end
+  end
+
+  defp clear_attribution(repo) do
+    SQL.query!(repo, "SELECT set_config('elzoo_audit.attribution', '', true)", [], log: false)
+    :ok
+  end
+
+  defp covered_insert(repo, table, insert, row, stream, covered) do
+    in_savepoint(repo, fn ->
+      SQL.query!(repo, "SELECT set_config('elzoo_audit.attribution', $1, true)", [covered],
+        log: false
+      )
+
+      case SQL.query(repo, insert, row, log: false) do
+        {:ok, _} ->
+          case SQL.query!(repo, "SELECT count(*) FROM ONLY #{table} WHERE stream = $1", [stream],
+                 log: false
+               ).rows do
+            [[1]] -> {:keep, :ok}
+            _ -> {:keep, {:error, :not_secured}}
+          end
+
+        {:error, error} ->
+          {:rollback,
+           case classify(error) do
+             :refused -> {:error, :not_secured}
+             :unavailable -> {:error, :unavailable}
+           end}
+      end
+    end)
+  end
+
+  # An UPDATE or DELETE that reaches no row (row security hiding the probe's row, a BEFORE
+  # trigger that skips it) could not show the refusal: :unavailable. An INSERT that succeeds,
+  # even one a trigger skips, is not refused: :not_secured.
+  defp must_refuse(repo, name, sql, params) do
+    in_savepoint(repo, fn ->
+      case SQL.query(repo, sql, params, log: false) do
+        {:ok, %{num_rows: 0}} when name != "unbound_insert" ->
+          {:rollback, {:error, :unavailable}}
+
+        {:ok, _} ->
+          {:rollback, {:error, :not_secured}}
+
+        {:error, error} ->
+          {:rollback,
+           case classify(error) do
+             :refused -> :ok
+             :unavailable -> {:error, :unavailable}
+           end}
+      end
+    end)
+  end
+
+  defp in_savepoint(repo, fun) do
+    SQL.query!(repo, "SAVEPOINT elzoo_audit_probe_step", [], log: false)
+    {action, result} = fun.()
+
+    case action do
+      :keep -> SQL.query!(repo, "RELEASE SAVEPOINT elzoo_audit_probe_step", [], log: false)
+      :rollback -> SQL.query!(repo, "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step", [], log: false)
+    end
+
+    result
+  end
+
+  # The Piece's refusal or Carbonite's; anything else (a constraint, row security, a lock or
+  # statement timeout, a read-only server, a privilege) means the probe could not show it.
+  defp classify(%Postgrex.Error{postgres: %{pg_code: code, message: message}}) do
+    cond do
+      code == "42501" and String.starts_with?(message, "elzoo audit:") -> :refused
+      code in ["23503", "P0002"] and String.starts_with?(message, "(carbonite)") -> :refused
+      true -> :unavailable
+    end
+  end
+
+  defp classify(_), do: :unavailable
 
   @doc false
   def identifier(name) do
