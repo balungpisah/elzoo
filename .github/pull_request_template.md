@@ -10,5 +10,5 @@ does not need to be re-proved here.
 
 ## Verification
 
-Record the commands and results, including `mix check`, plus any integration
-environment required. Identify remaining work without calling it implemented.
+Record tests and results supporting the change, plus any integration
+environment required. Local gate runs and their results are optional. Identify remaining work without calling it implemented.

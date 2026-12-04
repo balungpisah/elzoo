@@ -44,6 +44,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check pull request whitespace
+        if: ${{ github.event_name == 'pull_request' }}
+        run: git diff --check HEAD^1 HEAD
       - name: Classify the change
         id: class
         run: python3 scripts/ci-change-class.py github
@@ -225,6 +228,9 @@ jobs:
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-a
+      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs HEAD^1
       - name: Report container resource observations
         if: always()
         run: |

@@ -51,6 +51,17 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_reviewed_routing_passes(self):
         self.check(0)
 
+    def test_pr_diff_and_changed_consumers_cannot_be_dropped(self):
+        for job, step in (
+            ("check-plan", "      - name: Check pull request whitespace\n        if: ${{ github.event_name == 'pull_request' }}\n        run: git diff --check HEAD^1 HEAD\n"),
+            ("check-root", "      - name: Run changed Piece own consumers\n        if: ${{ github.event_name == 'pull_request' }}\n        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs HEAD^1\n"),
+        ):
+            with self.subTest(job=job):
+                self.change_in_job("symbolic-check.yml", job, step, "")
+                self.assertTrue(self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
     def test_runtime_helper_is_pinned_in_every_install_job(self):
         for filename, jobs, command in (
             ('symbolic-check.yml', ('check-root', 'check-root-b', 'check-aggregate', 'check-consumers-db', 'check-consumers'),

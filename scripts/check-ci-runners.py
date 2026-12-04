@@ -378,9 +378,16 @@ AGGREGATE_PLAN_STEP = """      - name: Plan the aggregate shards
         id: shards
         run: python3 scripts/aggregate-shards.py github"""
 AGGREGATE_TEST_STEP = "      - run: python3 scripts/test-aggregate-shards.py"
-PLAN_PINNED = [CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
+PR_DIFF_STEP = """      - name: Check pull request whitespace
+        if: ${{ github.event_name == 'pull_request' }}
+        run: git diff --check HEAD^1 HEAD"""
+OWN_CONSUMERS_STEP = """      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs HEAD^1"""
+PLAN_PINNED = [PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
                AGGREGATE_TEST_STEP, AGGREGATE_PLAN_STEP + "\n" + PLAN_STEP]
 PLAN_STEP_IFS = [
+    ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' }}"),
     ("      - name: Check the roadmap views", SKIP_IF),
     ("      - name: Docs-only check", DOCS_IF),
 ]
@@ -389,6 +396,7 @@ WORK_STEP_IFS = {
     "check-root": [
         ("      - name: Save the pinned S3 test server binary", MINIO_SAVE_IF),
         ("      - name: Save dependency cache after mix setup", DEPS_SAVE_IF),
+        ("      - name: Run changed Piece own consumers", "        if: ${{ github.event_name == 'pull_request' }}"),
         REPORT_STEP_IF,
     ],
     "check-root-b": [REPORT_STEP_IF],
@@ -782,7 +790,11 @@ for file in files:
                     errors.append(f'{file}: the pinned S3 test server steps are missing or changed ({name})')
                 else:
                     pinned_tokens.append(s3_start + len(MINIO_CACHE_STEPS[0].split('\n')) + 3)
-                pin(MIX_CHECK_STEPS[name])
+                check_at = pin(MIX_CHECK_STEPS[name])
+                if name == "check-root":
+                    own_at = pin(OWN_CONSUMERS_STEP)
+                    if check_at is not None and own_at is not None and own_at <= check_at:
+                        errors.append(f"{file}: changed Piece consumers must run after the root check ({name})")
                 expected_ifs = WORK_STEP_IFS[name]
             elif role == 'spike':
                 # ELZ-431: the spike job compiles the root project (`mix setup`) and runs the spike through

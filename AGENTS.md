@@ -48,10 +48,10 @@ Separate publication PRs keep the coordinator merge path (section 9).
 | --- | --- | --- |
 | New or changed Piece Contract | New capability or split: coordinator publishes the new Piece ID first; then claim (sections 2–4, 9). Changed Contract of a ready Piece: a published task on the same ID (section 4) | Piece gate below; full ID rule in section 4: a breaking change keeps the ID and adds an entry to the `## Changes` section of the Piece README; a consumer's copy changes only when it takes again, and its receipt names the revision that `## Changes` is read from |
 | Piece-only implementation | Published task, claim, implementation PR (sections 2–3); a test-only Piece repair may use the coordinator one-PR path below | Exact-head `check-piece`; full check on main covers omitted tests |
-| Documents only | Published task or coordinator one-PR path below; claim | Roadmap/claims checks and diff check → docs-only check; no executable inputs changed |
-| Spike only, including dependencies or pins confined to the spike's own files (`mix.exs`, `mix.lock`, etc.) | Own task; published or coordinator one-PR path; claim | Changed spike's own checks and roadmap/diff checks → `check-spike` and Gleam when applicable; root tests do not consume spike contents, full check on main |
+| Documents only | Published task or coordinator one-PR path below; claim | Docs-only hosted check; no executable inputs changed |
+| Spike only, including dependencies or pins confined to the spike's own files (`mix.exs`, `mix.lock`, etc.) | Own task; published or coordinator one-PR path; claim | Hosted `check-spike` and Gleam when applicable; root tests do not consume spike contents, full check on main |
 | Non-Piece root/shared dependency, advisory or harness repair | Own task; published or coordinator one-PR path; claim | Full hosted check; no selected-gate shortcut |
-| CI, workflow or queue change | Same non-Piece flow; never docs-only | Relevant guard tests plus full hosted check; no spike shortcut |
+| CI, workflow or queue change | Same non-Piece flow; never docs-only | Full hosted check (including relevant guard tests); no spike shortcut |
 
 For a coordinator-owned non-Piece change with no output Piece ID or Piece
 Contract change, publication and implementation may share one PR. So may a
@@ -67,8 +67,7 @@ on `task/ELZ-###`. Close the task issue and the reporting issue if any.
 Do not offer it to another worker. All review, gate and queue rules remain.
 See the coordinator guide for publication details.
 
-If a local service is unavailable, record the command and reason; the hosted
-substitution in section 5 applies, not a lighter change class.
+Local service availability does not change the hosted check class.
 
 ## 2. Pick and claim
 
@@ -257,13 +256,14 @@ agent writes in a worktree at a time.
   the edit. Never commit the edit. A
   scratch copy does not work when the test finds the file by its path.
 
-## 5. Hosted check, then pull request
+## 5. Pull request and hosted check
 
 The exact-head hosted check is the required gate for every change; the queue
 requires the run on its own head when it makes one. Local checks are recommended
 for catching failures early, but are optional and need not be recorded for ready
 or merge. Their absence or host limitations block neither. This also applies
-when a task text calls for a local small, affected or full gate. Task-specific
+when a task or plan calls for a local small, affected or full gate or its
+recording. Task-specific
 scenarios and evidence remain required; a known failure is not excused.
 
 For early feedback, a builder may run `mix test pieces/<family>/<name>/test`,
@@ -299,8 +299,7 @@ evidence where applicable. Spike checks must exercise the spike; a hosted root
 suite that does not execute it is not spike evidence. The hosted classifier
 selects the required check independently of any optional local run.
 
-A strictly planned-only publication may use roadmap, live-roadmap, claims,
-diff and the existing Registry test locally only when the exact diff preserves
+A strictly planned-only publication has the narrow shape only when the exact diff preserves
 every existing catalogue row and adds only planned entries without manifests;
 changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain

@@ -66,13 +66,13 @@ follows the order it receives. It changes no command or check.
       +-- Contract amendment (a live issue body, a Cure law, a typed boundary) --------> class C
       |     coordinator-only: exact before/after on the issue first
       +-- dependency or toolchain (mix.exs, mix.lock, config/**, the Cure, Elixir, OTP pins) -> class X
-            machine: full run; a local full `mix check` is required before the push
+            machine: full hosted run; local `mix check` is optional
 
 ## The orders per class
 
-The local gates in this table are superseded by `AGENTS.md` sections 1 and 5 (ELZ-541).
+The local commands in this historical table are optional; `AGENTS.md` sections 1 and 5 govern the current hosted gate and reporting.
 
-| Class | Local gate before a push | CI shape | Review depth | Combine or split | Queue evidence | Observed cost today |
+| Class | Historical local checks (optional) | CI shape | Review depth | Combine or split | Queue evidence | Observed cost today |
 | --- | --- | --- | --- | --- | --- | --- |
 | D documentation | plain checkers (`check-roadmap.py`, `check-claims.py`, `git diff --check`) | short check, about 1 min (ELZ-071) | none independent; automated review dispositioned | combine small docs changes of one task into one PR; a task copy may travel with its implementation PR | `mode=docs-only` adoption | PR #139: 57 s |
 | T tests only | the changed tests plus `mix check --affected <base>` | full run (the classifier has no test-only class yet) | one narrow independent pass when a merged test changes (owner approval of the edit stays required) | one test repair per PR | full-run adoption | ELZ-072, ELZ-074: about 20 min each |

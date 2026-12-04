@@ -3882,7 +3882,7 @@ class TaskAmendment(unittest.TestCase):
                     self.setUp()
                     self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
                     self.review()
-                    self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended:" + value, "Local gate: none", ""])
+                    self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended:" + value, "Test: none", ""])
                     self.refuses("amended task text without an Amended: line")
 
     def test_an_amended_line_with_an_item_counts_with_every_line_terminator(self):
