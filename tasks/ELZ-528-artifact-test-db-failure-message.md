@@ -48,8 +48,10 @@ differs, stop and ask.
     reaches the message;
   - a type-bootstrap failure adds the `quote_all_identifiers` hint.
 
-  The guard's own `RuntimeError`s pass through unchanged, and the tests still
-  fail closed.
+  Handle returned errors and exceptions from the first SQL query through
+  `failure_message/1`. Keep the guard's environment and database-name checks
+  outside that query error handling so their own `RuntimeError`s keep their
+  existing messages. The guard still fails closed.
 - `piece.json`: the test claim names the new scenario. No README or `lib/`
   change. The `entries` row in `docs/plans/release-plan.json` gets the new
   `manifest_sha256` and `note` (keep its primary `job`). Then regenerate the
@@ -66,7 +68,9 @@ row, and the generated `LEDGER.md`, `docs/plans/views.md` and
    and its own types module (`Postgrex.Types.define/3` in the test support, so
    its type bootstrap is not shared with the suite's Repo) raises a message
    that contains `Postgrex.QueryError` and `quote_all_identifiers`, and not
-   `unreachable`. A stopped Repo still gives the "unreachable" text.
+   `unreachable`. A running Repo whose PostgreSQL connection is refused,
+   using the connection-error fixture pattern from ELZ-524, gives the fixed
+   "unreachable" text.
 2. Every existing test of the Piece passes: `mix test pieces/state/artifact/test`
    exits 0, on the worker's own services.
 3. Negative control, a temporary edit that is reverted: restore today's
