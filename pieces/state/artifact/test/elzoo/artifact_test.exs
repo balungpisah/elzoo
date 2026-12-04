@@ -2106,7 +2106,7 @@ defmodule Elzoo.ArtifactTest do
 
   defp binary_replace(binary, offset, replacement) do
     size = byte_size(replacement)
-    <<prefix::binary-size(offset), _::binary-size(size), suffix::binary>> = binary
+    <<prefix::binary-size(^offset), _::binary-size(^size), suffix::binary>> = binary
     prefix <> replacement <> suffix
   end
 
