@@ -7264,7 +7264,7 @@ Publication copy: [tasks/ELZ-544-amendment-in-task-pull-request.md](../../tasks/
 
 ### ELZ-545
 
-ELZ-545 — workflow/skill: the differential test declares a finite time limit in both modes
+ELZ-545 — workflow/skill: independently bounded differential cases preserve both samples
 
 Publication copy: [tasks/ELZ-545-skill-differential-test-limit.md](../../tasks/ELZ-545-skill-differential-test-limit.md).
 
