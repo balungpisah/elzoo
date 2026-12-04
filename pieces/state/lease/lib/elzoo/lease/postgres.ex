@@ -23,8 +23,10 @@ defmodule Elzoo.Lease.Postgres do
   index is not read. Every pinned column must be plain in the same sense
   (ELZ-551).
 
-  Every entry point refuses to run inside the caller's open Ecto transaction
-  (`repo.in_transaction?/0`) before any statement, for the ELZ-032 reason.
+  Lease operations and construction refuse to run inside the caller's open Ecto
+  transaction (`repo.in_transaction?/0`) before any statement, for the ELZ-032 reason.
+  The read-only `schema_check/1` also works inside an open transaction and restores
+  the caller's settings after rendering the catalog.
   """
   alias Ecto.Adapters.SQL
   alias Elzoo.DurableLog, as: Log
@@ -117,48 +119,38 @@ defmodule Elzoo.Lease.Postgres do
   # read itself (eight fields per column row); not part of the Piece's API.
   @doc false
   def catalog(backend) do
-    # Every relation, function, type and operator below is qualified with pg_catalog (or is
-    # information_schema's view, named with its schema): the statements are parsed under the
-    # caller's search_path, so an unqualified name could resolve to a temporary relation of the
-    # session or to an object of a schema ahead of pg_catalog before any pin runs. This covers
-    # the reads' own name resolution, not every rendered value: a temporary type of the session
-    # stays visible ahead of pg_catalog when a type is rendered (which can only fail closed).
-    columns =
-      query(
-        backend,
-        """
-        SELECT table_name::pg_catalog.text, column_name::pg_catalog.text,
-               data_type::pg_catalog.text, is_nullable::pg_catalog.text,
-               column_default::pg_catalog.text, is_generated::pg_catalog.text,
-               is_identity::pg_catalog.text, domain_name::pg_catalog.text
-        FROM information_schema.columns
-        WHERE table_schema::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text
-          AND table_name::pg_catalog.text OPERATOR(pg_catalog.=)
-              ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.text[])
-        """,
-        [backend.prefix]
-      ).rows
-
-    # pg_get_constraintdef names a function or operator bare when the session's search_path finds
-    # it, so the same text can mean another function (a schema's own octet_length ahead of
-    # pg_catalog). The read pins search_path to pg_catalog for this statement: a function or
-    # operator binding of a pinned CHECK outside pg_catalog then renders schema-qualified and
-    # equals no pin. The statement saves the caller's
-    # search_path, pins it, reads, and sets the saved value back (each step a MATERIALIZED CTE
-    # that the next reads), so the session's setting is unchanged afterwards; a statement that
-    # raises aborts its transaction, whose rollback restores it.
-    constraints =
+    # Qualify catalog names because PostgreSQL parses the statement under the caller's
+    # search_path. Render columns under that path, then pin pg_catalog for constraints
+    # so a CHECK bound to another schema's function or operator cannot match the pins.
+    # The count subqueries consume each materialized read before changing the settings.
+    # Refer to each settings CTE directly as well: PostgreSQL can skip the join
+    # inside a catalog read when it finds no rows.
+    [[columns, constraints, server_version_num]] =
       query(
         backend,
         """
         WITH saved AS MATERIALIZED (
-          SELECT pg_catalog.current_setting('search_path') AS value),
+          SELECT pg_catalog.current_setting('quote_all_identifiers') AS quoting,
+                 pg_catalog.current_setting('search_path') AS path),
+        unquoted AS MATERIALIZED (
+          SELECT pg_catalog.set_config('quote_all_identifiers', 'off', true)
+          FROM saved),
+        cols AS MATERIALIZED (
+          SELECT ARRAY[table_name::pg_catalog.text, column_name::pg_catalog.text,
+                       data_type::pg_catalog.text, is_nullable::pg_catalog.text,
+                       column_default::pg_catalog.text, is_generated::pg_catalog.text,
+                       is_identity::pg_catalog.text, domain_name::pg_catalog.text] AS fields
+          FROM unquoted, information_schema.columns
+          WHERE table_schema::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text
+            AND table_name::pg_catalog.text OPERATOR(pg_catalog.=)
+                ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.text[])),
         pinned AS MATERIALIZED (
-          SELECT pg_catalog.set_config('search_path', 'pg_catalog', true) AS value FROM saved),
-        found AS MATERIALIZED (
-          SELECT cl.relname::pg_catalog.text AS relname, c.conname::pg_catalog.text AS conname,
-                 c.contype::pg_catalog.text AS contype,
-                 pg_catalog.pg_get_constraintdef(c.oid) AS definition
+          SELECT pg_catalog.set_config('search_path', 'pg_catalog', true)
+          FROM unquoted, (SELECT pg_catalog.count(*) FROM cols) AS columns_read),
+        cons AS MATERIALIZED (
+          SELECT ARRAY[cl.relname::pg_catalog.text, c.conname::pg_catalog.text,
+                       c.contype::pg_catalog.text,
+                       pg_catalog.pg_get_constraintdef(c.oid)] AS fields
           FROM pinned, pg_catalog.pg_constraint c
           JOIN pg_catalog.pg_class cl ON cl.oid OPERATOR(pg_catalog.=) c.conrelid
           JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) cl.relnamespace
@@ -166,19 +158,14 @@ defmodule Elzoo.Lease.Postgres do
             AND cl.relname OPERATOR(pg_catalog.=)
                 ANY (ARRAY['elzoo_log_heads', 'elzoo_log_records']::pg_catalog.name[])),
         restored AS MATERIALIZED (
-          SELECT pg_catalog.set_config('search_path', saved.value, true) AS value
-          FROM saved, (SELECT pg_catalog.count(*) FROM found) AS read)
-        SELECT found.relname, found.conname, found.contype, found.definition
-        FROM restored LEFT JOIN found ON true
+          SELECT pg_catalog.set_config('search_path', saved.path, true),
+                 pg_catalog.set_config('quote_all_identifiers', saved.quoting, true)
+          FROM saved, pinned, (SELECT pg_catalog.count(*) FROM cons) AS constraints_read)
+        SELECT ARRAY(SELECT fields FROM cols), ARRAY(SELECT fields FROM cons),
+               pg_catalog.current_setting('server_version_num')::pg_catalog.int4
+        FROM restored
         """,
         [backend.prefix]
-      ).rows
-      |> Enum.reject(&match?([nil | _], &1))
-
-    [[server_version_num]] =
-      query(
-        backend,
-        "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4"
       ).rows
 
     {columns, constraints, server_version_num}

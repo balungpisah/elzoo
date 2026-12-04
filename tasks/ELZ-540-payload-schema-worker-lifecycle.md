@@ -67,12 +67,10 @@ In `lib/elzoo/payload_schema/untrusted.ex`:
   answered calls added none, and 10 work overruns of `check/3` added 10.
 - **Stale or missing text.** The moduledoc (12-13) says "an unlinked
   worker". `limits/0` (45-49) calls `max_bytes` and `max_depth` the
-  budgets of "one build or check"; `check/3` checks neither. The `explain/1`
-  comment (281-284) says no schema reaches `:jsv_copy` or `:exception`;
-  `%{"type" => "not-a-type"}` reaches `:jsv_copy` (JSV refuses it) and
-  `%{"dependencies" => %{"a" => [1]}}` reaches `:exception`. The comment
-  above `run/3` (96-106) says the guard "ends after the worker in every
-  case".
+  budgets of "one build or check"; `check/3` checks neither. ELZ-539 already
+  corrected the `explain/1` comment: `:jsv_copy` is a refusal by JSV and
+  `:exception` is a raise inside the scan or JSV. The comment above `run/3`
+  (96-106) says the guard "ends after the worker in every case".
 
 In `README.md` and `piece.json`:
 
@@ -95,9 +93,10 @@ In `README.md` and `piece.json`:
   0.28.1 refuses, and hands it to JSV as the `http://` spelling. The rule
   sentence does not name that exception.
 
-In `test/elzoo/payload_schema/untrusted_test.exs` (30 tests), each of these
-temporary edits of `untrusted.ex` leaves every test passing (reproduced in
-the issue):
+In the 30-test suite at `aac74485`, each of these temporary edits of
+`untrusted.ex` produced the results described below (reproduced in the issue).
+ELZ-539 added schema tests. The lifecycle tests still lack the assertions
+described below.
 
 - the caller sets `Process.flag(:trap_exit, true)` and never restores it;
 - the `catch` of `run/3` (137-138) catches only `:error`, so a `throw` or
@@ -132,7 +131,17 @@ signals first. Keep it.
   the worker and the guard (next bullet), the caller first sends `fun` to the
   worker in one message, `{tag, :work, fun}`, and only then calls the
   `:worker_known` hook.
-- **The cap covers the worker's copy, and the caller knows the worker from the start.** The caller starts the worker with `:erlang.spawn_opt/2` and `[:monitor, {:max_heap_size, %{size: heap_words, kill: true, error_logger: false, include_shared_binaries: true}}]` (not linked to the caller), then starts the guard with the worker's pid; the guard links to the worker before anything else (a worker already gone makes the link fail, which the guard treats as the worker's end). The worker's first act is `Process.monitor(caller)`; it then waits for `{tag, :work, fun}` from the caller, or for the caller's `DOWN` (it then ends at once), runs `:erlang.garbage_collect()`, then `fun`. ERTS checks `max_heap_size` only when a garbage collection is triggered; this collection, with the copy live, makes that check certain before `fun` runs, so a copy over the cap kills the worker. (On OTP 29 the runtime also starts a collection by itself after taking in a message larger than the worker's heap; the worker does not rely on that.) So a caller that dies before the guard exists leaves no worker. A copy over the cap kills the worker: `{:error, :budget_exceeded}`.
+- **The cap covers the worker's copy, and the caller knows the worker from the start.** The caller starts the worker with `:erlang.spawn_opt/2` and `[:monitor, {:max_heap_size, %{size: heap_words, kill: true, error_logger: false, include_shared_binaries: true}}]`, then starts the guard with the worker's pid. The caller links to neither. The guard links to the worker after its `:before_link` hook. If the worker already ended, the guard handles the link's exit signal.
+  The worker first monitors the caller. It waits for the guard's ready
+  message, sent after the guard links and arms the backstop, and the caller's
+  `{tag, :work, fun}` message. It handles caller `DOWN` in either wait and ends
+  at once, including if the caller dies before the guard exists. Waiting for
+  the guard's link lets a fast worker deliver its actual exit reason.
+  The worker runs `:erlang.garbage_collect()` with the input live, then calls
+  `fun`. ERTS enforces `:max_heap_size` when garbage collection runs, so a
+  collection that exceeds the cap kills the worker and the call returns
+  `{:error, :budget_exceeded}`. OTP 29 can also initiate a collection after
+  receiving a message larger than the worker's heap.
   If the caller dies or raises, the guard kills the worker, as today. The
   guard's test hook gets one more step, `:before_link`, called before the
   link, so a test can hold the guard there.
@@ -144,18 +153,16 @@ signals first. Keep it.
 - **`run/2` returns only after both have ended.** On any path without an answer, the caller kills the worker if it is alive and waits for both the worker's and the guard's `DOWN` before it returns. So the claim holds for an external kill of either process, at any moment, and for a `fun` that traps exits.
 - **Text.** `limits/0` doc: `max_bytes` and `max_depth` bound `build/1,2`;
   a `check/3` value is bounded by `heap_words` (its copy included) and
-  `max_reductions`. `explain/1` comment: `:jsv_copy` is a schema that
-  passes every rule and that `JSV.build/2` still refuses; `:exception` is a
-  raise inside the scan or JSV. Both are refusals (`:invalid_schema`), not
-  overruns. Moduledoc and the `run/3` comment: the two-process lifecycle as
-  built. README "Untrusted schemas" (180-228): two processes per call, both
+  `max_reductions`. Keep ELZ-539's corrected `explain/1` comment.
+  Moduledoc and the `run/3` comment: the two-process lifecycle as built.
+  README "Untrusted schemas" (180-228): two processes per call, both
   started and monitored by the caller and neither linked to it; the worker
   has its cap set at spawn, and the guard links to it. The worker's copy of the schema and
   value counts toward the cap; the caller's own copy does not. The collection
   that runs while the input is live holds it and the new heap at once, so an
-  input is refused well under `heap_words`. An input (the schema, or the
-  value, as `:erts_debug.flat_size/1` counts its words) of up to a third of
-  `heap_words` (1,398,101 words) is accepted in the tests; a larger one may be
+  copy below `heap_words` can still exceed the budget. The tests accept a
+  650,000-element list (about 1,300,000 words by `:erts_debug.flat_size/1`,
+  under a third of `heap_words`) in the array check. Larger inputs may be
   `{:error, :budget_exceeded}`. The exact point depends on how the runtime
   sizes the heap. The backstop
   timer belongs to the guard. An external kill of the guard or the worker is
@@ -211,10 +218,10 @@ order, not from timing).
    caller's mailbox (`Process.info(self(), :messages)`) and then raises.
    The mailbox is still empty after the call.
 4. **`an answer that crosses the overrun kill is flushed`**: `run/3` with
-   `backstop_ms: 1_000`, a `fun` that answers at once, and a `:sampling`
-   hook that waits until `{tag, :result, _}` is in the caller's mailbox and
-   then sleeps past the deadline. The call returns `:overrun`, and
-   `traced/1` finds no message left.
+   `backstop_ms: 1_000`, a `fun` that answers as soon as the `:sampling`
+   hook releases it. The hook waits until `{tag, :result, _}` is in the caller's
+   mailbox and then sleeps past the deadline. The call returns `:overrun`,
+   and `traced/1` finds no message left.
 5. **`an external kill of the worker or the guard`**: during a `check/3` of
    the 30-level fan-out schema, `Process.exit(worker, :kill)` gives `{:error,
    :budget_exceeded}`, and so does `Process.exit(guard, :kill)`. In both

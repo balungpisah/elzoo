@@ -120,16 +120,15 @@ stamp (clock regression) refuses every operation except `seize`.
   read, including `confirm/2`. It reads columns and constraints only: it never
   read triggers, rules, row-level security policies or collations, and it
   still does not (a trigger can rewrite any column a lease row writes, the
-  lookup column included; that is the owner's to keep away). With
-  `quote_all_identifiers` on, the catalog renders quoted names and types, so
-  every prefix is refused alike, with or without the group (ELZ-525 reads the
-  catalog with it off). The constraints are read with `search_path` pinned to
-  `pg_catalog` for that one statement and set back to the caller's value
-  after it, so a function or operator outside `pg_catalog` that a
-  CHECK binds (a schema's own `octet_length` ahead of it on the caller's
-  path) renders schema-qualified and is refused, and the session's
-  `search_path` is unchanged. Both catalog reads qualify every relation,
-  function, type and operator they use with `pg_catalog` (or name
+  lookup column included; that is the owner's to keep away). The check turns
+  `quote_all_identifiers` off inside its catalog statement and restores the
+  caller's setting before returning, so a session that sets it on after
+  connecting is checked the same way. The statement pins `search_path` to
+  `pg_catalog` while reading constraints and restores the caller's value.
+  A function or operator outside `pg_catalog` that a CHECK binds (such as a
+  schema's own `octet_length`) renders schema-qualified and is refused.
+  Both catalog reads qualify every relation, function, type and operator
+  they use with `pg_catalog` (or name
   `information_schema.columns` with its schema), so a temporary relation of
   the lease's session or an object of a schema ahead of `pg_catalog` cannot
   stand in for the names they resolve. This covers the reads' own name
@@ -166,8 +165,12 @@ stamp (clock regression) refuses every operation except `seize`.
   outcomes and the specification of the comparison; the production comparison
   is finite-test-grounded against the law-covered structural mirror, not
   proved.
-- Every entry point refuses inside the caller's open Ecto transaction before
-  any statement. Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `limit`
+- PostgreSQL adapter construction and lease operations refuse inside the
+  caller's open Ecto transaction before any statement. The read-only
+  `Elzoo.Lease.Postgres.schema_check/1` accepts a caller transaction. Its
+  catalog statement restores the caller's `quote_all_identifiers` and
+  `search_path` before returning, including transaction-local values.
+  Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `limit`
   1..1_000, at most 1_000 candidates, `max_record_bytes >= 1_024`,
   `max_batch_size >= 2`.
 - Non-goals: distributed lock service, consensus, cross-store agreement,
@@ -182,7 +185,9 @@ stamp (clock regression) refuses every operation except `seize`.
   over synthetic catalog rows of PostgreSQL 17 and of 18 and later (ELZ-416);
   `test/elzoo/lease_postgres_test.exs`: PostgreSQL scenarios incl. LS22
   (guard), LS23 (OD-1a, including post-mutation `confirm/2`), LS24 (OD-1b
-  conformance K1–K11 over lease records on both harnesses), LS26, LS28;
+  conformance K1–K11 over lease records on both harnesses), LS26, LS28,
+  and ELZ-525 (session and transaction-local quoting, schema drift with
+  quoting on, and the database guard's bootstrap and stopped-Repo diagnostics);
   both files: the ELZ-519 refusal of lease kinds by `write/4`, `complete/4`
   and the adapters' `store_write`, with no adapter call counted for a refused
   `write/4`.

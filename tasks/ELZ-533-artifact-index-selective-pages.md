@@ -53,8 +53,9 @@ one differs, stop and ask.
    - **A page with o + l < N** is exactly the seeded positions o+1..o+l, and
      its `next_cursor` is o + l, because the total is at least N > o + l.
      It reads the root, the path nodes to the chunk or chunks that cover
-     o+1..o+l (at most `ceil(l / c) + 1` chunks, sharing nodes), and no
-     tail.
+     o+1..o+l, sharing path nodes, and no tail. The chunk count is the
+     number of actual overlapping nonempty chunks, at most one per
+     position.
    - **A page with o + l ≥ N** needs the total count, and the ids after N
      when o + l > N. Only then are the index rows after R read and
      deduplicated against the seeded set, with the membership lookup of
@@ -74,9 +75,9 @@ one differs, stop and ask.
       descend to the position chunks covering o+1..o+l and return them, with
       `next_cursor = o + l`.
    3. **Otherwise:**
-      - read the index rows after R (at most `checkpoint_rows` plus the rows
-        written while index writes failed, with ELZ-531's restart
-        rule);
+      - read from R and validate the witness when R is above `low_water`;
+        otherwise read from R+1. Use the actual tail through the sampled
+        revision and ELZ-531's restart rule;
       - read the membership root at R and, for each distinct tail id, look
         it up;
       - the tail ids not in the seeded set, in first-seen order, take
@@ -91,8 +92,8 @@ one differs, stop and ask.
       meets the damage writes a membership tree, path-copied from a full
       load. Other fallbacks and restarts are ELZ-531's.
 4. **The index writers, made selective.** `stage` (after its index append)
-   and `list` write the index checkpoint at the constant threshold, as in
-   ELZ-531. They now load selectively:
+   and `list` attempt the index checkpoint at the constant threshold when
+   eligible, as in ELZ-531. They now load selectively:
    - the position root, the right edge path of the position tree, the tail,
      and the membership root and lookups for the tail ids.
 
@@ -104,8 +105,11 @@ one differs, stop and ask.
    - the membership root, then the position root last.
 
    Every other entry of both trees is copied with its `child_sequence` and
-   digest. A write stores at most (tail ids + 1) chunks per tree, at most
-   twice that after splits, plus depth nodes per chunk written: ELZ-531's storage factor per row.
+   digest. Estimate successful incremental writes by the actual distinct
+   tail IDs handled by each tree. For a tree with I such IDs use
+   `2 × (I + 1) × (B + d × (33 + 100 × F))` model bytes, with that tree's
+   largest encoded chunk model B, resulting depth d and effective F.
+   Add the two estimates when reporting combined index storage.
    - `compact_index/2` writes both trees in full at R, as in ELZ-531.
    - `list` writes only on a page that read the tail (o + l ≥ N). `stage`
      covers the rest.
@@ -116,14 +120,20 @@ one differs, stop and ask.
    - **ELZ-520's cost sentences.** In `piece.json` and the README, replace
      ELZ-520's `list` page cost sentence (as ELZ-531 left it, "until
      `ELZ-533` merges") with:
-     > A `list` page inside the seeded index reads the index root, depth − 1
-     > nodes per path, and at most `ceil(limit / c) + 1` position chunks.
-     > A page that reaches past it also reads the index rows since the
-     > index checkpoint (at most `checkpoint_rows`) and one membership
-     > lookup (depth nodes and one chunk) per distinct id among them. It
-     > then makes one selective load per listed entry. No part of a page's
-     > cost grows with the size of the tenant's index, except the depth,
-     > `ceil(log_F(chunks))`.
+     > The selective index-read path of a successful seeded `list` page reads the index root, path nodes
+     > and the actual position chunks overlapping the page, with at most
+     > one nonempty chunk per position. It validates the witness when
+     > retained. A page reaching the tail also reads the actual rows after
+     > R through the sampled revision and one membership path per distinct
+     > tail ID. The page then selectively loads each listed artifact.
+     > Optional index checkpoint writing has the separate cost in item 4.
+     > The index path cost
+     > depends on actual tree depth; packed full trees have logarithmic
+     > depth and incremental trees follow ELZ-531's level-byte limit.
+     > The threshold targets a short tail without imposing a hard bound.
+     > A failed membership read can fall back to a full index load,
+     > including the entire position tree if its root can seed the load.
+     > Without a usable root, an unpruned fallback reads from sequence 1.
    - **ELZ-520's test.** Replace its index counts with the counts of
      acceptance 1. ELZ-531 added the seeded case, and ELZ-532
      replaced the per-entry counts.
@@ -139,8 +149,9 @@ one differs, stop and ask.
        positions, the tail and the membership paths; `list` writes only on
        a page that read the tail; the damage rule for the index is
        narrowed;
-     - how to move: nothing; `checkpoint_rows: :never` keeps the full index
-       read.
+     - how to move: no migration. `checkpoint_rows: :never` disables
+       automatic index checkpoint writes. Reads still probe both root
+       keys, and root-free, unpruned streams read from sequence 1.
 
 Files changed in `state/artifact`: `lib/elzoo/artifact.ex`,
 `lib/elzoo/artifact/checkpoint_tree.ex`, `lib/elzoo/artifact/telemetry.ex`,
@@ -163,7 +174,9 @@ the PR body, write "listed scenarios pass".
      `checkpoint_rows: 16`. Build two tenants, with N = 100 and N = 5,000
      distinct ids. Index rows may be appended through a test helper that
      writes valid `artifact_index` rows, with one-version artifacts only for
-     the ids a page lists. Then write the index checkpoint.
+     the ids a page lists. Write packed full index roots, with limits
+     that fit the intended eight-ID position chunks, membership models
+     and four-entry nodes, including Store framing.
    - **Pages measured:**
      - (i) a page inside the seeded range (o = 40, l = 20);
      - (ii) a page ending exactly at N (o = N − 20, l = 20);
@@ -179,7 +192,8 @@ the PR body, write "listed scenarios pass".
        order, with `next_cursor` nil.
      - Pin the counts for both N. The only difference allowed is the depth
        term.
-   - **Maximum tail.** Rerun page (iii) with a tail of `checkpoint_rows − 1`
+   - **Controlled sub-threshold tail.** Rerun page (iii) with a tail of
+     `checkpoint_rows − 1`
      distinct ids for both N. The only difference allowed is again the
      depth term.
    - Record ELZ-531's counts (the whole index view decoded, so 100
@@ -196,7 +210,12 @@ the PR body, write "listed scenarios pass".
    - `stage` with no `list` call writes both trees at the threshold.
    - Its load reads no position chunk other than the right edge, and only
      the membership paths of the tail ids (count them).
-   - The storage bound of ELZ-531's case 3 holds for both trees.
+   - As in ELZ-531 case 3, count the stored model-byte total across all
+     checkpoints of each index family, including roots, prior trees and
+     rewritten children. Compute the finite bound for each family from
+     committed index rows and that family's own largest chunk model,
+     final depth and effective F. Report either the individual totals
+     or their sum against the sum of the bounds.
 4. **Fallback and the witness.**
    - **Witness.** A page inside the seeded range whose root's witness row R
      was replaced by a valid foreign row (as in ELZ-531's case 4)
@@ -231,8 +250,9 @@ the PR body, write "listed scenarios pass".
 
 ## Limits: what still grows after this task
 
-- **Tree depth** of the position tree and of the membership tree,
-  `ceil(log_F(chunks))`.
+- **Tree depth** of the position and membership trees. Packed full
+  trees have logarithmic depth; incremental trees use actual depth up
+  to ELZ-531's level-byte limit.
   - **Why it stays: the Store's read model.** A child must be read as of
     the root's revision R. `latest_checkpoint` returns the newest child of a
     fold version, which a later write can have replaced, so it is not a read
@@ -244,12 +264,16 @@ the PR body, write "listed scenarios pass".
       records more than a bounded number F of children costs more than a
       bounded read.
     - So reaching one of n children as of R needs a chain of parents from
-      the root of length at least `log_F(n)`. A fixed-fanout tree meets that
-      bound exactly.
+      the root of length at least `log_F(n)`. A packed full tree reaches
+      `max(1, ceil(log_F(n)))` node levels.
   - **How a reviewer can test it:** case 1 pins the counts at two depths,
-    and they differ only by the depth term. With the default F = 64, the
-    depth is at most 4 up to 16,777,216 chunks.
-- **The tail.** It is at most `checkpoint_rows` plus the rows written while
-  index writes kept failing (reported with `outcome: :failed`).
-- **Nothing else in a page grows with the tenant's index or with any
-  artifact's history.** The page size `limit` is the caller's, at most 100.
+    and they differ only by the depth term. Four packed levels at
+    effective F = 64 can address 16,777,216 chunks by fanout, subject to
+    ELZ-531's lower Store child-count ceiling.
+- **The tail** is the actual rows since the selected checkpoint, plus its
+  witness when retained. Failed or skipped writes, direct appends,
+  concurrency, rejected roots or disabled writes can leave a longer tail.
+- **Seeded page size.** The caller's `limit` is at most 100. A full
+  index fallback can decode the entire position tree from a usable
+  position root. Without a usable root, an unpruned fallback reads the
+  full index from sequence 1.
