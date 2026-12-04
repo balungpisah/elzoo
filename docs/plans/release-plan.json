@@ -16062,7 +16062,8 @@
         "ELZ-542",
         "ELZ-556",
         "ELZ-463",
-        "ELZ-495"
+        "ELZ-495",
+        "ELZ-570"
       ],
       "status": "published 2026-12-03",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -16076,7 +16077,7 @@
       ],
       "issue": 1309,
       "url": "https://github.com/balungpisah/elzoo/issues/1309",
-      "issue_body_sha256": "c8b1b34d53be2d3a30aaedd08ea099b6ef6c10aa04bba5462108a30a9b0de898"
+      "issue_body_sha256": "6c1b8b2fe61c61a30991030c2579e6c592c0519598261f56762f45fe71dcf2de"
     },
     {
       "id": "ELZ-544",
@@ -16671,6 +16672,30 @@
       "issue": 1440,
       "url": "https://github.com/balungpisah/elzoo/issues/1440",
       "issue_body_sha256": "d1a171998819ac7b5689eb6d0c30cd82b9c08615d676136999d664fdf14ba137"
+    },
+    {
+      "id": "ELZ-570",
+      "title": "ELZ-570 \u2014 CI: prepare the evidence readers for the root-a matrix",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-495",
+        "ELZ-542"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-570-root-shard-readers.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1457,
+      "url": "https://github.com/balungpisah/elzoo/issues/1457",
+      "issue_body_sha256": "6c9e36d70e5e7d0c4bc196bd656fcba4433347f806d0540361541bd3003db876"
     }
   ],
   "entries": [
