@@ -27,6 +27,51 @@ defmodule Elzoo.RunEngineUnitLimitTest do
     assert_slow_append_applies(3, :protocol)
   end
 
+  test "slow_startup_snapshot_succeeds" do
+    c = fixture()
+    parent = self()
+    ref = make_ref()
+
+    # Finish the directory's first-answer barrier before arming the Unit, so
+    # the next snapshot is the engine's own startup call.
+    assert {:ok, unit} = DynamicUnits.start(c.directory, c.prefix)
+
+    :ok =
+      :sys.install(
+        unit,
+        {fn
+           _, {:in, {:"$gen_call", _, :snapshot}}, _ ->
+             send(parent, {:snapshot_held, ref})
+             await_release(ref)
+             :done
+
+           state, _, _ ->
+             state
+         end, nil}
+      )
+
+    starter =
+      Task.async(fn ->
+        Process.flag(:trap_exit, true)
+
+        case RunEngine.start_link(c.opts) do
+          {:ok, engine} = started ->
+            Process.unlink(engine)
+            started
+
+          error ->
+            error
+        end
+      end)
+
+    assert_receive {:snapshot_held, ^ref}, 10_000
+    release_after_default_limit(unit, ref)
+
+    assert {:ok, engine} = Task.await(starter, 10_000)
+    on_exit(fn -> if Process.alive?(engine), do: GenServer.stop(engine) end)
+    assert {:ok, %{phase: :active, reconciliation: nil}} = RunEngine.status(engine)
+  end
+
   defp assert_slow_append_applies(target, kind) do
     parent = self()
     ref = make_ref()
@@ -44,11 +89,7 @@ defmodule Elzoo.RunEngineUnitLimitTest do
              if op == :append and request.stream == c.prefix and request.target == target do
                send(parent, {:append_held, ref, self()})
 
-               receive do
-                 {:release_append, ^ref} -> :ok
-               after
-                 15_000 -> exit(:append_release_missing)
-               end
+               await_release(ref)
              end
 
              config.test_dispatch.(op, request, run)
@@ -68,9 +109,7 @@ defmodule Elzoo.RunEngineUnitLimitTest do
     caller = Task.async(fn -> send_input(engine) end)
 
     assert_receive {:append_held, ^ref, writer}, 10_000
-    Process.send_after(self(), {:release_append, ref}, 5_500)
-    assert_receive {:release_append, ^ref}, 10_000
-    send(writer, {:release_append, ref})
+    release_after_default_limit(writer, ref)
 
     assert {:ok, :applied} = Task.await(caller, 10_000)
 
@@ -83,5 +122,19 @@ defmodule Elzoo.RunEngineUnitLimitTest do
              RunEngine.status(engine)
 
     assert {:ok, :applied} = RunEngine.input(engine, "wake", wake(), verified())
+  end
+
+  defp await_release(ref) do
+    receive do
+      {:release, ^ref} -> :ok
+    after
+      15_000 -> exit(:release_missing)
+    end
+  end
+
+  defp release_after_default_limit(process, ref) do
+    Process.send_after(self(), {:release, ref}, 5_500)
+    assert_receive {:release, ^ref}, 10_000
+    send(process, {:release, ref})
   end
 end
