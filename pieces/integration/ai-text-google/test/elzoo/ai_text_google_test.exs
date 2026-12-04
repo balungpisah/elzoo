@@ -54,7 +54,7 @@ defmodule Elzoo.AiText.GoogleTest do
           max_output_tokens: 4096,
           receive_timeout_ms: Keyword.get(opts, :receive_timeout_ms, 5000),
           total_timeout_ms: Keyword.get(opts, :total_timeout_ms, 600_000),
-          sink: Sink.to_pid(self())
+          sink: Keyword.get(opts, :sink, Sink.to_pid(self()))
         ] ++ if(opts[:artifacts], do: [artifacts: opts[:artifacts]], else: [])
       )
 
@@ -1072,37 +1072,54 @@ defmodule Elzoo.AiText.GoogleTest do
 
   ## The interface's total deadline (ELZ-473)
 
-  # Stub meaning :stall: the function plug records the request, sends the
-  # process it runs in to the test, then sleeps in steps of drip_interval_ms/0
+  # Stub meaning :stall: the function plug records the request, puts the
+  # process it runs in into `obs`, then sleeps in steps of drip_interval_ms/0
   # for 20 s. Req runs the plug in the process of call/2.
-  defp stall(test) do
+  defp stall(obs) do
     fn _body ->
-      send(test, {:plug, self()})
+      me = self()
+      Agent.update(obs, fn _ -> me end)
       drip = Conformance.drip_interval_ms()
       for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
       stub_for(:text)
     end
   end
 
-  test "G8 the kit's deadline scenario ends unknown{timeout} at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-473)",
+  # A sink that observes, inside the delivery, the time and whether the
+  # plug's process has ended, then reports both with the delivery.
+  defp observed_sink(test, obs) do
+    fn key, delivery ->
+      at = System.monotonic_time(:millisecond)
+      plug = Agent.get(obs, & &1)
+      send(test, {:at_sink, key, delivery, at, is_pid(plug) and not Process.alive?(plug)})
+      :ok
+    end
+  end
+
+  test "G8 the kit's deadline scenario: a stalled plug gives unknown{timeout} with one request, its process ended when the sink runs, within 3,000 ms of :dispatch (conformance kit, owner path, ELZ-473)",
        ctx do
     for %{id: id} <- Conformance.deadline_scenarios() do
-      {agent, plug} = GoogleStub.start(stall(self()))
-      c = config(plug, Conformance.deadline_options())
+      {:ok, obs} = Agent.start_link(fn -> nil end)
+      {agent, plug} = GoogleStub.start(stall(obs))
+
+      c =
+        config(plug, Conformance.deadline_options() ++ [sink: observed_sink(self(), obs)])
+
       ref = "ref-#{System.unique_integer([:positive])}"
 
       {:ok, a} =
         AiText.admission(c, Conformance.declaration(Conformance.request(id, @model), ref, 10_000))
 
       pid = owner(c, a, ctx)
+      key = a.key
       started = System.monotonic_time(:millisecond)
       {:ok, :dispatched} = Intent.advance(pid, :dispatch)
-      key = a.key
-      assert_receive {AiText, ^key, delivery}, 10_000
-      elapsed = System.monotonic_time(:millisecond) - started
-      assert_received {:plug, plug_pid}
-      stopped = not Process.alive?(plug_pid)
+      # The delivery must come by 3,000 ms after :dispatch.
+      wait = max(3_000 - (System.monotonic_time(:millisecond) - started), 0)
+      assert_receive {:at_sink, ^key, delivery, at, stopped}, wait
+      elapsed = at - started
       requests = length(GoogleStub.requests(agent))
+      assert requests == 1
 
       assert Conformance.check_deadline(id, delivery, requests, %{
                elapsed_ms: elapsed,
@@ -1142,30 +1159,56 @@ defmodule Elzoo.AiText.GoogleTest do
     task = Task.async(fn -> Google.call(wire, %{credential: @key, receive_timeout_ms: 1_000}) end)
 
     assert_receive {:head_sent, ^server}, 5000
+    # The call is still running 2,000 ms later, and the body kept dripping
+    # meanwhile: the per-wait bound of 1,000 ms never ended it.
     assert Task.yield(task, 2_000) == nil
-    # The server stamps the close it sees; a close before the kill fails here.
-    killed_at = System.monotonic_time(:millisecond)
+    assert dripped() >= 4
+    # The server stamps the close it sees in native monotonic units; it must
+    # fall after the kill began and within 1,000 ms of it.
+    killed_at = System.monotonic_time()
     Task.shutdown(task, :brutal_kill)
-    assert_receive {:closed, reason, closed_at}, 1_000
+    window = System.convert_time_unit(1_000, :millisecond, :native)
+
+    left =
+      System.convert_time_unit(
+        max(killed_at + window - System.monotonic_time(), 0),
+        :native,
+        :millisecond
+      )
+
+    assert_receive {:closed, reason, closed_at}, left
     assert reason in [:closed, :econnreset]
-    assert closed_at >= killed_at, "the connection closed before the kill"
+    assert closed_at > killed_at, "the connection closed before the kill"
+    assert closed_at - killed_at <= window
   end
 
-  # Sends one chunked body byte every 250 ms; reports the first sign of the
-  # client's close: a failed send or a passive recv that returns an error.
+  # The body bytes the server reported sent so far.
+  defp dripped(n \\ 0) do
+    receive do
+      :dripped -> dripped(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Sends one chunked body byte every 250 ms and reports each one; reports the
+  # first sign of the client's close (a failed send, or a passive recv that
+  # returns an error) with its time in native monotonic units.
   defp drip(_socket, 0, _parent), do: :ok
 
   defp drip(socket, n, parent) do
     case :gen_tcp.send(socket, "1\r\nx\r\n") do
       :ok ->
+        send(parent, :dripped)
+
         case :gen_tcp.recv(socket, 0, 250) do
           {:error, :timeout} -> drip(socket, n - 1, parent)
-          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time()})
           {:ok, _} -> drip(socket, n - 1, parent)
         end
 
       {:error, reason} ->
-        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+        send(parent, {:closed, reason, System.monotonic_time()})
     end
   end
 end
