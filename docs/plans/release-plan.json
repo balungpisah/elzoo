@@ -16449,6 +16449,185 @@
       "issue": 1386,
       "url": "https://github.com/balungpisah/elzoo/issues/1386",
       "issue_body_sha256": "3e60b88d4e5d3d29f0b683d301b510d5b6d0904e982dc6b0d5961757663b9a0e"
+    },
+    {
+      "id": "ELZ-559",
+      "title": "ELZ-559 \u2014 assembly/knowledge-ingest waits for the send under the selected supervisor",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-559-knowledge-ingest-settles-selected-supervisor.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1410,
+      "url": "https://github.com/balungpisah/elzoo/issues/1410",
+      "issue_body_sha256": "1da270669e8f52427373db92a8766679096b6dc4e0695019e92a4f473c2c2781"
+    },
+    {
+      "id": "ELZ-560",
+      "title": "ELZ-560 \u2014 assembly/run-engine exercises committed-input eviction with a small real FIFO",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-504",
+        "ELZ-505"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-560-run-engine-eviction-fixture-retention.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1415,
+      "url": "https://github.com/balungpisah/elzoo/issues/1415",
+      "issue_body_sha256": "885da686079a71203aafc5cd214af233e2968d55883b2218eadc938a6a9ee89b"
+    },
+    {
+      "id": "ELZ-561",
+      "title": "ELZ-561 \u2014 assembly/run-host traces the held-read case before sending the start input",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-561-run-host-trace-held-read-start.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1411,
+      "url": "https://github.com/balungpisah/elzoo/issues/1411",
+      "issue_body_sha256": "d148de585e577b7a787ef2c99ea12ed013b6c243db1cd41c7f2b1b44732699c5"
+    },
+    {
+      "id": "ELZ-562",
+      "title": "ELZ-562 \u2014 state/audit-log exercises isolated ownership refusals with a disposable admin connection",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-546"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-562-audit-log-admin-owner-controls.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1412,
+      "url": "https://github.com/balungpisah/elzoo/issues/1412",
+      "issue_body_sha256": "fbab5b4b528caa6097729f4be1fb8f7f03b5a0108cff3e9187cf19f739b50bcd"
+    },
+    {
+      "id": "ELZ-563",
+      "title": "ELZ-563 \u2014 assembly/http-job distinguishes the total timer from early transport failures",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-563-http-job-slow-drip-control.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1413,
+      "url": "https://github.com/balungpisah/elzoo/issues/1413",
+      "issue_body_sha256": "8da6e0113d2ffa9f7085c098b40beb58465f838665cb99f404d9ec7535bd983a"
+    },
+    {
+      "id": "ELZ-564",
+      "title": "ELZ-564 \u2014 the documentation-read guard recognizes Mix task source paths",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-544"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-564-ci-doc-guard-mix-task-literals.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1416,
+      "url": "https://github.com/balungpisah/elzoo/issues/1416",
+      "issue_body_sha256": "b7b6fe23240f57134c48936b47ea11496146df5b2ed9070e92c5f6ab73a321b8"
+    },
+    {
+      "id": "ELZ-565",
+      "title": "ELZ-565 \u2014 assembly/run-engine bounds the finish-room fixture's status wait",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-504",
+        "ELZ-505",
+        "ELZ-560"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-565-run-engine-finish-room-setup-budget.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1417,
+      "url": "https://github.com/balungpisah/elzoo/issues/1417",
+      "issue_body_sha256": "da5f07b71175d9b8c4751e8debae3f62f5fc179af04276bbab8444bd17af7fcf"
+    },
+    {
+      "id": "ELZ-566",
+      "title": "ELZ-566 \u2014 Wave 4 native-input fencing checks live engine name resolution",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-566-wave4-native-input-fence-live-registry.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1414,
+      "url": "https://github.com/balungpisah/elzoo/issues/1414",
+      "issue_body_sha256": "06022ec592fd4788c29250fe21dd7c1d4a6011aa6f7a7fe52c064d69ed65bbaa"
     }
   ],
   "entries": [
