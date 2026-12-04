@@ -133,6 +133,14 @@ defmodule Elzoo.DurableUnitTest do
     unit
   end
 
+  # Recovery runs in the started Unit: start_link/1 returns {:ok, pid}, and a recovery failure is
+  # the Unit's exit, seen here through the link (the test process traps exits).
+  defp recovery_exit(opts) do
+    assert {:ok, unit} = DurableUnit.start_link(opts)
+    assert_receive {:EXIT, ^unit, reason}, 30_000
+    reason
+  end
+
   defp killed(pid) do
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
@@ -145,8 +153,8 @@ defmodule Elzoo.DurableUnitTest do
     assert actual in [reason, :noproc]
   end
 
-  defp rows(store) do
-    {:ok, rows, _} = Log.read(store, "unit", 1, 1_000)
+  defp rows(store, stream \\ "unit") do
+    {:ok, rows, _} = Log.read(store, stream, 1, 1_000)
     rows
   end
 
@@ -200,13 +208,14 @@ defmodule Elzoo.DurableUnitTest do
     starter =
       Task.async(fn ->
         Process.flag(:trap_exit, true)
-        DurableUnit.start_link(ctx.opts)
+        {:ok, unit} = DurableUnit.start_link(ctx.opts)
+        receive do: ({:EXIT, ^unit, reason} -> reason)
       end)
 
     assert_receive {:read, writer}
     probe(%{read_block: false})
     fail_next_query(writer)
-    assert {:error, {:shutdown, :durable_unit_recovery_failed}} = Task.await(starter)
+    assert {:shutdown, :durable_unit_recovery_failed} = Task.await(starter)
   end
 
   test "#1125 a failed model query after an append is indeterminate", ctx do
@@ -534,9 +543,10 @@ defmodule Elzoo.DurableUnitTest do
     # Deliberate recovery is interrupted while evaluating the same unresolved input.
     parent = self()
     starter = spawn(fn -> send(parent, {:started, DurableUnit.start_link(ctx.opts)}) end)
-    assert_receive {:transition, recovering, 2, {3, 5, true}}
+    # start_link/1 returns before recovery, which then evaluates the input in the Unit.
+    assert_receive {:started, {:ok, recovering}}
+    assert_receive {:transition, ^recovering, 2, {3, 5, true}}
     killed(recovering)
-    refute_receive {:started, {:ok, _}}
     refute Process.alive?(starter)
     assert length(rows(ctx.store)) == 1
 
@@ -692,7 +702,7 @@ defmodule Elzoo.DurableUnitTest do
     GenServer.stop(replayed)
     # A valid v2 anchor permits pruning, but is not a usable v1 recovery anchor.
     assert {:committed, 2} = Memory.retain(ctx.raw, "unit", 0, 2, :crypto.strong_rand_bytes(16))
-    assert {:error, {:shutdown, :durable_unit_recovery_failed}} = DurableUnit.start_link(ctx.opts)
+    assert {:shutdown, :durable_unit_recovery_failed} = recovery_exit(ctx.opts)
 
     small_opts = Keyword.merge(ctx.opts, stream: "bounded", max_checkpoint_bytes: 250)
     small = start(small_opts)
@@ -769,6 +779,10 @@ defmodule Elzoo.DurableUnitTest do
        ctx do
     winner = start(ctx.opts)
     loser = start(ctx.opts)
+    # Both have recovered (recovery runs after start_link/1 returns) before the winner steps; a
+    # loser still recovering would instead finish the winner's pending input itself (the test
+    # below).
+    assert DurableUnit.snapshot(loser) == DurableUnit.snapshot(winner)
     assert {:ok, :applied} = DurableUnit.step(winner, "A", {3, 5, true})
     ref = Process.monitor(loser)
     assert {:error, :durable_unit_conflict} = DurableUnit.step(loser, "losing", {9, 9, true})
@@ -806,6 +820,28 @@ defmodule Elzoo.DurableUnitTest do
     refute_receive {:transition, ^recovered, _, _}
   end
 
+  test "a recovery that finishes another Unit's pending input and loses its CAS stops with exact conflict",
+       ctx do
+    winner = start(ctx.opts)
+    initial = DurableUnit.snapshot(winner)
+    probe(%{block: true})
+    call_step(winner, "A", {3, 5, true})
+    assert_receive {:transition, ^winner, ^initial, {3, 5, true}}
+    # The winner's input is recorded and pending while it evaluates; a second Unit on the same
+    # stream recovers now and finishes that pending input itself.
+    loser = start(ctx.opts)
+    ref = Process.monitor(loser)
+    assert_receive {:transition, ^loser, ^initial, {3, 5, true}}
+    send(winner, :continue)
+    assert_receive {:reply, {:ok, :applied}}
+    send(loser, :continue)
+    # Its recovery loses the CAS: it stops before it serves any call, with no losing result.
+    assert_receive {:DOWN, ^ref, :process, ^loser, {:shutdown, :durable_unit_conflict}}
+    probe(%{block: false})
+    assert DurableUnit.snapshot(winner) == initial * 3 + 5
+    assert Enum.count(contents(ctx.store), &match?({"result", 1, _}, &1)) == 1
+  end
+
   test "DU8 poison/format refusal, transient shutdown, storage uncertainty and unrelated messages",
        ctx do
     for input <- [:raise, :throw, :exit, :bad, :large_state, :large_output] do
@@ -816,7 +852,7 @@ defmodule Elzoo.DurableUnitTest do
       assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "poison", input)
       assert_receive {:DOWN, ^ref, :process, ^unit, {:shutdown, :durable_unit_transition_failed}}
       assert [{_, :undefined, _, _}] = Supervisor.which_children(supervisor)
-      assert {:error, {:shutdown, :durable_unit_transition_failed}} = DurableUnit.start_link(opts)
+      assert {:shutdown, :durable_unit_transition_failed} = recovery_exit(opts)
       {:ok, log, _} = Log.read(ctx.store, Atom.to_string(input), 1, 10)
       assert Enum.map(log, & &1.kind) == ["input"]
       assert {:ok, []} = Outbox.pending(ctx.store, Atom.to_string(input), 64)
@@ -943,11 +979,202 @@ defmodule Elzoo.DurableUnitTest do
       assert {:committed, 1} = Memory.append(ctx.raw, stream, 0, [valid], [])
       Memory.corrupt(ctx.raw, :records, {stream, 1}, Map.from_struct(row))
 
-      assert {:error, {:shutdown, :durable_unit_recovery_failed}} =
-               DurableUnit.start_link(Keyword.put(ctx.opts, :stream, stream))
+      assert {:shutdown, :durable_unit_recovery_failed} =
+               recovery_exit(Keyword.put(ctx.opts, :stream, stream))
     end
 
     Memory.fault(ctx.raw, :head, :unavailable)
-    assert {:error, {:shutdown, :durable_unit_recovery_failed}} = DurableUnit.start_link(ctx.opts)
+    assert {:shutdown, :durable_unit_recovery_failed} = recovery_exit(ctx.opts)
+  end
+
+  ## ELZ-517: recovery after start (#1203, part 2)
+
+  # A stream whose pending input's replay is held by the probe operator (as in DU3).
+  defp held_replay(ctx, stream) do
+    opts = Keyword.put(ctx.opts, :stream, stream)
+    probe(%{block: true})
+    unit = start(opts)
+    call_step(unit, "pending", {3, 5, true})
+    assert_receive {:transition, ^unit, 2, {3, 5, true}}
+    killed(unit)
+    assert_receive {:reply, :uncertain}
+    opts
+  end
+
+  defp timed(tag, fun) do
+    parent = self()
+
+    caller =
+      spawn(fn ->
+        started = System.monotonic_time(:millisecond)
+        result = fun.()
+        send(parent, {tag, result, System.monotonic_time(:millisecond) - started})
+        # Stay alive until the test ends, so a Unit linked to this caller is not stopped.
+        receive do: (:never -> :ok)
+      end)
+
+    on_exit(fn -> Process.exit(caller, :kill) end)
+    caller
+  end
+
+  defp answer(tag) do
+    receive do
+      {^tag, result, ms} -> {result, ms}
+    after
+      30_000 -> flunk("no answer for #{inspect(tag)} within 30000 ms")
+    end
+  end
+
+  # Bounded cleanup for a Unit that may still be held in the operator: a held Unit traps exits
+  # and cannot serve a stop, so it and its Writer are killed.
+  defp held_cleanup(unit) do
+    {:links, links} = Process.info(unit, :links) || {:links, []}
+    for pid <- [unit | links], is_pid(pid), do: Process.exit(pid, :kill)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp writer_of(unit) do
+    {:links, links} = Process.info(unit, :links)
+
+    [writer] =
+      for pid <- links,
+          is_pid(pid),
+          {:dictionary, dictionary} = Process.info(pid, :dictionary),
+          dictionary[:"$initial_call"] == {Writer, :init, 1},
+          do: pid
+
+    writer
+  end
+
+  test "start_returns_before_recovery", ctx do
+    opts = held_replay(ctx, "held-one")
+    # The caller stays alive: the Unit is linked to it, and a parent's exit stops a GenServer.
+    timed(:start, fn -> DurableUnit.start_link(opts) end)
+    # The held Unit, whether or not start_link/1 has answered: cleaned up if the test fails.
+    assert_receive {:transition, unit, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(unit) end)
+    assert {{:ok, ^unit}, start_ms} = answer(:start)
+    assert {:timeout, _} = catch_exit(DurableUnit.snapshot(unit, 100))
+    IO.puts("group 1: start_link/1 #{start_ms} ms while the replay is held")
+    probe(%{block: false})
+    send(unit, :continue)
+    assert DurableUnit.snapshot(unit) == 11
+
+    assert Enum.map(rows(Keyword.fetch!(opts, :store), "held-one"), & &1.kind) == [
+             "input",
+             "result"
+           ]
+
+    assert_receive {:offer, %Outbox.Item{stream: "held-one"}}
+    refute_receive {:offer, %Outbox.Item{stream: "held-one"}}, 100
+    GenServer.stop(unit)
+
+    opts = held_replay(ctx, "held-two")
+    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
+    timed(:child, fn -> DynamicSupervisor.start_child(sup, {DurableUnit, opts}) end)
+    assert_receive {:transition, child, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(child) end)
+    assert {{:ok, ^child}, child_ms} = answer(:child)
+    timed(:children, fn -> DynamicSupervisor.which_children(sup) end)
+    assert {[{:undefined, ^child, :worker, _}], children_ms} = answer(:children)
+    IO.puts("group 1: start_child/2 #{child_ms} ms, which_children/1 #{children_ms} ms while held")
+    probe(%{block: false})
+    send(child, :continue)
+    assert DurableUnit.snapshot(child) == 11
+  end
+
+  test "stop_during_recovery", ctx do
+    opts = held_replay(ctx, "held-stop")
+    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
+    timed(:child, fn -> DynamicSupervisor.start_child(sup, {DurableUnit, opts}) end)
+    assert_receive {:transition, unit, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(unit) end)
+    assert {{:ok, ^unit}, _} = answer(:child)
+    writer = writer_of(unit)
+    unit_ref = Process.monitor(unit)
+    writer_ref = Process.monitor(writer)
+    timed(:stop, fn -> DynamicSupervisor.terminate_child(sup, unit) end)
+    assert {:ok, stop_ms} = answer(:stop)
+    IO.puts("group 2: terminate_child/2 #{stop_ms} ms while the replay is held")
+    assert_receive {:DOWN, ^unit_ref, :process, ^unit, _}
+    assert_receive {:DOWN, ^writer_ref, :process, ^writer, _}
+    # The input is still pending: a later start replays it once.
+    probe(%{block: false})
+    again = start(opts)
+    assert_receive {:transition, ^again, 2, {3, 5, true}}, 30_000
+    assert DurableUnit.snapshot(again) == 11
+    refute_receive {:transition, ^again, _, {3, 5, true}}, 100
+
+    assert Enum.map(rows(Keyword.fetch!(opts, :store), "held-stop"), & &1.kind) == [
+             "input",
+             "result"
+           ]
+  end
+
+  test "input_during_recovery_waits", ctx do
+    opts = held_replay(ctx, "held-input")
+    unit = start(opts)
+    assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
+    caller = timed(:step, fn -> DurableUnit.step(unit, "next", {2, 1, false}) end)
+    # The step is in the Unit's mailbox while the replay is held, and is not answered.
+    queued(unit, caller, {:step, "next", {2, 1, false}})
+    refute_received {:step, _, _}
+    probe(%{block: false})
+    send(unit, :continue)
+    assert {{:ok, :applied}, _} = answer(:step)
+    # The pending input first, then the new one on the replayed state.
+    assert_receive {:transition, ^unit, 11, {2, 1, false}}
+    assert DurableUnit.snapshot(unit) == 23
+  end
+
+  test "info_input_during_recovery_waits", ctx do
+    opts = held_replay(ctx, "held-info")
+    unit = start(opts)
+    assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
+    send(unit, {:durable_unit_input, "next", {2, 1, false}})
+    {:messages, messages} = Process.info(unit, :messages)
+    assert {:durable_unit_input, "next", {2, 1, false}} in messages
+    probe(%{block: false})
+    send(unit, :continue)
+    # The pending input first, then the info input on the replayed state.
+    assert_receive {:transition, ^unit, 11, {2, 1, false}}
+    assert DurableUnit.snapshot(unit) == 23
+  end
+
+  test "recovery_failure_is_the_units_exit", ctx do
+    # A pending poison input: the Unit's exit, and a transient child is not restarted.
+    opts = Keyword.put(ctx.opts, :stream, "poison-pending")
+    probe(%{block: true})
+    unit = start(opts)
+    call_step(unit, "poison", :raise)
+    assert_receive {:transition, ^unit, 2, :raise}
+    killed(unit)
+    assert_receive {:reply, :uncertain}
+    # The replay stays held until the child is monitored.
+    {:ok, supervisor} = Supervisor.start_link([{DurableUnit, opts}], strategy: :one_for_one)
+    [{_, child, _, _}] = Supervisor.which_children(supervisor)
+    ref = Process.monitor(child)
+    assert_receive {:transition, ^child, 2, :raise}, 30_000
+    probe(%{block: false})
+    send(child, :continue)
+
+    assert_receive {:DOWN, ^ref, :process, ^child, {:shutdown, :durable_unit_transition_failed}},
+                   30_000
+
+    # Not restarted: the child stays down.
+    assert [{_, :undefined, _, _}] = Supervisor.which_children(supervisor)
+    refute_receive {:transition, _, _, :raise}, 100
+    assert [{_, :undefined, _, _}] = Supervisor.which_children(supervisor)
+    Supervisor.stop(supervisor)
+    assert {:shutdown, :durable_unit_transition_failed} = recovery_exit(opts)
+
+    # An unavailable head: the Unit's exit with the recovery reason.
+    Memory.fault(ctx.raw, :head, :unavailable)
+    assert {:shutdown, :durable_unit_recovery_failed} = recovery_exit(ctx.opts)
+
+    # Invalid options are still refused by start_link/1.
+    assert {:error, :invalid_options} =
+             DurableUnit.start_link(Keyword.put(ctx.opts, :max_record_bytes, 0))
   end
 end
