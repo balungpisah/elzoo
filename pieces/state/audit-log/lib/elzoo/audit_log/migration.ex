@@ -22,9 +22,9 @@ defmodule Elzoo.AuditLog.Migration do
   it can contain the Ecto migrator's own `schema_migrations` table.
   """
   use Ecto.Migration
+  alias Elzoo.AuditLog.Definitions
 
   @columns ~w(kind schema_version payload nonce digest)
-  @setting "elzoo_audit.attribution"
   @definer "SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
 
   def up(opts \\ []) do
@@ -52,7 +52,7 @@ defmodule Elzoo.AuditLog.Migration do
       trigger_options
     )
 
-    execute(attribution_function(carbonite))
+    execute(Definitions.ddl("elzoo_attribute", carbonite, "CREATE"))
     execute(stream_index(carbonite, ""))
 
     execute("""
@@ -64,12 +64,20 @@ defmodule Elzoo.AuditLog.Migration do
   end
 
   @doc """
-  Re-applies `SECURITY DEFINER` and the fixed `search_path` to both trigger functions and the
-  PUBLIC revocations. Call it after any later Carbonite migration: Carbonite recreates
-  `capture_changes()` with `CREATE OR REPLACE`, which resets those attributes.
+  Reinstalls this version's bodies of the five functions on the write path (`elzoo_attribute()`,
+  `capture_changes()`, `jsonb_redact_keys(jsonb, character varying[])`, `set_transaction_id()` and
+  `elzoo_capture_on()`, which it creates when missing) with `CREATE OR REPLACE`, which keeps each
+  owner and grant, then re-applies `SECURITY DEFINER` and the fixed `search_path` to the definer
+  functions and the PUBLIC revocations. Call it after any later Carbonite migration (Carbonite
+  recreates `capture_changes()` with `CREATE OR REPLACE`, which resets those attributes), and to
+  repair a replaced body. It keeps the audit tables and their rows. It is safe to run again.
   """
   def secure(carbonite) do
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
+
+    for {name, _args} <- Definitions.functions(),
+        do: execute(Definitions.ddl(name, carbonite, "CREATE OR REPLACE"))
+
     execute("ALTER FUNCTION #{carbonite}.capture_changes() #{@definer}")
     execute("ALTER FUNCTION #{carbonite}.elzoo_attribute() #{@definer}")
     execute("REVOKE ALL ON SCHEMA #{carbonite} FROM PUBLIC")
@@ -166,6 +174,7 @@ defmodule Elzoo.AuditLog.Migration do
     {store, carbonite, _} = options!(opts)
     execute(~s(DROP TRIGGER elzoo_audit_attribution ON "#{store}"."elzoo_log_records"))
     execute("DROP FUNCTION #{carbonite}.elzoo_attribute()")
+    execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
 
     Carbonite.Migrations.drop_trigger(:elzoo_log_records,
       table_prefix: store,
@@ -200,44 +209,4 @@ defmodule Elzoo.AuditLog.Migration do
 
   defp ok!(:ok, _), do: :ok
   defp ok!(_, name), do: raise(ArgumentError, "#{name} must be a lower-case SQL identifier")
-
-  # The session setting covers one operation on one stream: an append's exact record digests
-  # or a retention's `through`. A residue of the setting therefore cannot attribute any other
-  # record. Records are insert-only, so UPDATE is refused.
-  defp attribution_function(carbonite) do
-    """
-    CREATE FUNCTION #{carbonite}.elzoo_attribute() RETURNS TRIGGER #{@definer} AS $$
-    DECLARE a jsonb;
-    BEGIN
-      IF NULLIF(current_setting('#{carbonite}.override_mode', TRUE), '') IS NOT NULL THEN
-        RAISE 'elzoo audit: override_mode refused' USING ERRCODE = 'insufficient_privilege';
-      END IF;
-      a := NULLIF(current_setting('#{@setting}', TRUE), '')::jsonb;
-      IF a IS NULL THEN
-        RAISE 'elzoo audit: attribution missing' USING ERRCODE = 'insufficient_privilege';
-      END IF;
-      IF TG_OP = 'INSERT' THEN
-        IF a->>'op' IS DISTINCT FROM 'append' OR a->>'stream' IS DISTINCT FROM NEW.stream
-           OR jsonb_typeof(a->'digests') IS DISTINCT FROM 'array'
-           OR NOT (a->'digests') ? encode(NEW.digest, 'hex') THEN
-          RAISE 'elzoo audit: attribution does not cover this record' USING ERRCODE = 'insufficient_privilege';
-        END IF;
-      ELSIF TG_OP = 'DELETE' THEN
-        IF a->>'op' IS DISTINCT FROM 'retain' OR a->>'stream' IS DISTINCT FROM OLD.stream
-           OR jsonb_typeof(a->'through') IS DISTINCT FROM 'number'
-           OR OLD.sequence > (a->>'through')::numeric THEN
-          RAISE 'elzoo audit: attribution does not cover this deletion' USING ERRCODE = 'insufficient_privilege';
-        END IF;
-      ELSE
-        RAISE 'elzoo audit: % refused on an audited table', TG_OP USING ERRCODE = 'insufficient_privilege';
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM #{carbonite}.transactions WHERE xact_id = pg_current_xact_id()) THEN
-        INSERT INTO #{carbonite}.transactions (meta, inserted_at)
-        VALUES (jsonb_build_object('actor', a->'actor', 'action', a->'action', 'reason', a->'reason'),
-                now() AT TIME ZONE 'UTC');
-      END IF;
-      RETURN COALESCE(NEW, OLD);
-    END $$ LANGUAGE plpgsql
-    """
-  end
 end
