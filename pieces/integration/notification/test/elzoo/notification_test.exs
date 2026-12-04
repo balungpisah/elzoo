@@ -327,6 +327,177 @@ defmodule Elzoo.NotificationTest do
     refute :deadline in Binding.no_send()
   end
 
+  ## ELZ-510: the session through runtime/bounded-call under transport_supervisor
+
+  # Runs `call` in a spawned caller (trapping exits when asked); await_caller/1 gives the result
+  # and the messages the caller holds 100 ms after the return.
+  defp in_caller(call, trap) do
+    test = self()
+
+    spawn_monitor(fn ->
+      Process.flag(:trap_exit, trap)
+      result = call.()
+      Process.sleep(100)
+      {:messages, messages} = Process.info(self(), :messages)
+      send(test, {:caller_done, self(), result, messages})
+    end)
+  end
+
+  defp await_caller({caller, ref}) do
+    receive do
+      {:caller_done, ^caller, result, messages} ->
+        assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+        {result, messages}
+
+      {:DOWN, ^ref, :process, ^caller, reason} ->
+        flunk("the caller died: #{inspect(reason)}")
+    after
+      30_000 -> flunk("the caller did not return")
+    end
+  end
+
+  # A credential Need that reports the session process and blocks until :go.
+  defp blocking_credentials do
+    test = self()
+
+    fn ->
+      send(test, {:session, self()})
+
+      receive do
+        :go -> {:ok, {@user, @password}}
+      end
+    end
+  end
+
+  defp wait_until(check, tries \\ 30_000) do
+    cond do
+      check.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("condition not reached")
+
+      true ->
+        Process.sleep(1)
+        wait_until(check, tries - 1)
+    end
+  end
+
+  test "session_leaves_no_message", ctx do
+    cases = [
+      {loopback(:accept, ctx), :accepted},
+      {loopback(:accept, ctx, credentials: fn -> {:error, :unavailable} end),
+       {:error, :credentials_unavailable, :smtp}},
+      # 2,000 ms, so that the stalling server reaches DATA before the deadline.
+      {loopback(:stall_after_data, ctx, send_timeout_ms: 2_000), {:error, :deadline, :smtp}}
+    ]
+
+    for {{config, expected}, i} <- Enum.with_index(cases) do
+      # Drop the earlier cases' server events, so that a DATA event below is this case's.
+      _ = events()
+      {result, messages} = await_caller(in_caller(fn -> send_one(config) end, true))
+
+      # The timed-out session reached DATA on the stalling server before its deadline.
+      if i == 2, do: assert(count(events(), :data) == 1, "#{i}")
+
+      case expected do
+        :accepted -> assert is_map(result), "#{i}: #{inspect(result)}"
+        error -> assert result == error, "#{i}"
+      end
+
+      refute Enum.any?(messages, fn
+               {:EXIT, _, _} -> true
+               {:DOWN, _, _, _, _} -> true
+               {ref, _} when is_reference(ref) -> true
+               _ -> false
+             end),
+             "#{i}: #{inspect(messages)}"
+    end
+  end
+
+  test "killed_session", ctx do
+    # The deadline (60,000 ms) cannot pass first: the kill, not a timeout, ends the session.
+    config = loopback(:accept, ctx, credentials: blocking_credentials(), send_timeout_ms: 60_000)
+    caller = in_caller(fn -> send_one(config) end, false)
+    assert_receive {:session, session}, 30_000
+    Process.exit(session, :kill)
+    # The {:MailCrashed, :MailMalformed, nil} row.
+    assert {{:error, :adapter_error, :smtp}, []} = await_caller(caller)
+    assert Task.Supervisor.children(ctx.tasks) == []
+  end
+
+  test "caller_death_stops_session", ctx do
+    # The deadline (60,000 ms) lies past the 5,000 ms window below, so only the caller's death
+    # can end the blocked session within it.
+    config = loopback(:accept, ctx, credentials: blocking_credentials(), send_timeout_ms: 60_000)
+    {caller, caller_ref} = in_caller(fn -> send_one(config) end, false)
+    assert_receive {:session, session}, 10_000
+    ref = Process.monitor(session)
+    killed_at = System.monotonic_time(:millisecond)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^session, _}, 5_000
+    assert System.monotonic_time(:millisecond) - killed_at < 5_000
+    wait_until(fn -> Task.Supervisor.children(ctx.tasks) == [] end)
+  end
+
+  test "a supervisor configured under the name :owner is that pool, full or absent", ctx do
+    test = self()
+
+    need = fn ->
+      send(test, :need_called)
+      {:ok, {@user, @password}}
+    end
+
+    # Absent: no process is registered as :owner; the call is refused as a missing pool and
+    # the credential Need never runs (no session outside the configured pool).
+    nil = Process.whereis(:owner)
+    absent = loopback(:accept, %{ctx | tasks: :owner}, credentials: need)
+    assert send_one(absent) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+
+    # Absent, with another pool registered under the name nil (possible on OTP through
+    # :erlang.register/2): still the crash row, and the Need does not run in that pool.
+    other = start_supervised!({Task.Supervisor, max_children: 1}, id: :nil_pool)
+    true = :erlang.register(nil, other)
+    on_exit(fn -> if :erlang.whereis(nil) != :undefined, do: :erlang.unregister(nil) end)
+    assert send_one(absent) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+    assert Task.Supervisor.children(other) == []
+    true = :erlang.unregister(nil)
+
+    # Full: a one-slot pool registered as :owner, its slot held by a blocked session.
+    start_supervised!({Task.Supervisor, name: :owner, max_children: 1}, id: :owner_pool)
+    held = loopback(:accept, %{ctx | tasks: :owner}, credentials: blocking_credentials())
+    full = loopback(:accept, %{ctx | tasks: :owner}, credentials: need)
+    first = Task.async(fn -> send_one(held) end)
+    assert_receive {:session, session}, 30_000
+    assert send_one(full) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+    send(session, :go)
+    assert is_map(Task.await(first, 30_000))
+
+    # With the slot free, the same configuration runs in that pool.
+    assert is_map(send_one(full))
+    assert_received :need_called
+  end
+
+  test "pool_bound_kept", ctx do
+    one = start_supervised!({Task.Supervisor, max_children: 1}, id: :one)
+    held = loopback(:accept, %{ctx | tasks: one}, credentials: blocking_credentials())
+    free = loopback(:accept, %{ctx | tasks: one})
+    first = Task.async(fn -> send_one(held) end)
+    assert_receive {:session, session}, 30_000
+    # Today's full-pool row: {:MailCrashed, :MailMalformed, nil}.
+    assert send_one(free) == {:error, :adapter_error, :smtp}
+    send(session, :go)
+    assert is_map(Task.await(first, 30_000))
+
+    for i <- 1..100 do
+      assert is_map(send_one(free)), "send #{i}"
+    end
+  end
+
   ## T9 same identity twice
 
   test "T9 the same identity is never sent twice without reconciliation: second dispatch refused, restart read-only, re-admission same key (EffectIntent owner)",
