@@ -47,6 +47,7 @@ defmodule Elzoo.Artifact do
   @page 1_000
   @put_retries 2
   @max_list 100
+  @max_index_repair_children 2_048
 
   defstruct [
     :store,
@@ -1909,26 +1910,59 @@ defmodule Elzoo.Artifact do
       {:ok, Map.merge(view, %{partial?: true, index_write?: false})}
     else
       with {:ok, rows} <- seed_rows(art, stream, :position, head, tree, head.revision),
-           {:ok, tail} <- index_tail(rows, [], fold_with_limits(art)),
-           ids = include_stage(tail, mode),
-           {:ok, members} <- read_membership(art, stream, scope, head, tree, :partial),
-           {:ok, members} <- CheckpointTree.select_members(members, ids),
-           new_ids = Enum.reject(ids, &CheckpointTree.member?(members, &1)),
-           positions = index_positions(tree.node.count, mode, write? and new_ids != []),
-           {:ok, tree} <- CheckpointTree.select(tree, positions) do
-        view = stream_view(stream, scope, head, tree, members, rows)
+           {:ok, tail} <- index_tail(rows, [], fold_with_limits(art)) do
+        ids = include_stage(tail, mode)
 
-        {:ok,
-         view
-         |> Map.delete(:rows)
-         |> Map.merge(%{
-           partial?: true,
-           page_ids: seeded_index_page(tree, new_ids, mode),
-           new_ids: new_ids,
-           index_count: tree.node.count + length(new_ids),
-           index_write?: write?
-         })}
+        case index_members(art, stream, scope, head, tree, ids) do
+          {:ok, members} ->
+            select_index_page(stream, scope, head, tree, members, rows, ids, mode, write?)
+
+          :invalid ->
+            recover_index(stream, scope, head, tree, rows)
+
+          :retained ->
+            :retained
+        end
       end
+    end
+  end
+
+  defp index_members(art, stream, scope, head, tree, ids) do
+    with {:ok, members} <- read_membership(art, stream, scope, head, tree, :partial),
+         do: CheckpointTree.select_members(members, ids)
+  end
+
+  defp select_index_page(stream, scope, head, tree, members, rows, ids, mode, write?) do
+    new_ids = Enum.reject(ids, &CheckpointTree.member?(members, &1))
+    positions = index_positions(tree.node.count, mode, write? and new_ids != [])
+
+    with {:ok, tree} <- CheckpointTree.select(tree, positions) do
+      view = stream_view(stream, scope, head, tree, members, rows)
+
+      {:ok,
+       view
+       |> Map.delete(:rows)
+       |> Map.merge(%{
+         partial?: true,
+         page_ids: seeded_index_page(tree, new_ids, mode),
+         new_ids: new_ids,
+         index_count: tree.node.count + length(new_ids),
+         index_write?: write?
+       })}
+    end
+  end
+
+  defp recover_index(stream, scope, head, tree, rows) do
+    case CheckpointTree.complete(tree, @max_index_repair_children) do
+      {:ok, position} ->
+        view = stream_view(stream, scope, head, position, nil, rows)
+        {:ok, %{view | replace_tree?: true}}
+
+      :limit ->
+        {:error, :index_repair_limit}
+
+      error ->
+        error
     end
   end
 

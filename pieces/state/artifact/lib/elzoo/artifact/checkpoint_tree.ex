@@ -194,13 +194,14 @@ defmodule Elzoo.Artifact.CheckpointTree do
     with {:ok, tree} <- open(store, stream, scope, kind, checkpoint, head), do: complete(tree)
   end
 
-  def complete(tree) do
-    with {:ok, children} <- read_children(tree.children, tree.node.level, tree.context),
+  def complete(tree, limit \\ :unlimited) do
+    with {:ok, children, _remaining} <-
+           read_children(tree.children, tree.node.level, tree.context, limit),
          values = Enum.flat_map(children, &values/1),
          true <- length(values) == tree.node.count and unique_values?(tree.node.kind, values) do
       {:ok, %{tree | children: children, values: values}}
     else
-      :retained -> :retained
+      error when error in [:retained, :limit] -> error
       _ -> :invalid
     end
   end
@@ -344,26 +345,33 @@ defmodule Elzoo.Artifact.CheckpointTree do
   defp unique_values?(:artifact, _values), do: true
   defp unique_values?(_kind, values), do: MapSet.size(MapSet.new(values)) == length(values)
 
-  defp read_children(entries, level, context) do
-    case Enum.reduce_while(entries, [], fn %{entry: entry}, children ->
-           case read_full_child(entry, level, context) do
-             {:ok, child} -> {:cont, [child | children]}
+  defp read_children(entries, level, context, remaining) do
+    case Enum.reduce_while(entries, {:ok, [], remaining}, fn %{entry: entry}, {:ok, acc, left} ->
+           case read_full_child(entry, level, context, left) do
+             {:ok, child, left} -> {:cont, {:ok, [child | acc], left}}
              error -> {:halt, error}
            end
          end) do
-      children when is_list(children) -> {:ok, Enum.reverse(children)}
+      {:ok, children, left} -> {:ok, Enum.reverse(children), left}
       error -> error
     end
   end
 
-  defp read_full_child(entry, level, context) do
+  defp read_full_child(_entry, _level, _context, 0), do: :limit
+
+  defp read_full_child(entry, level, context, remaining) do
+    left = if remaining == :unlimited, do: remaining, else: remaining - 1
+
     case read_child(entry, level, context) do
       {:ok, %{children: children} = child} ->
-        with {:ok, children} <- read_children(children, level - 1, context),
-             do: {:ok, %{child | children: children}}
+        with {:ok, children, left} <- read_children(children, level - 1, context, left),
+             do: {:ok, %{child | children: children}, left}
 
-      result ->
-        result
+      {:ok, child} ->
+        {:ok, child, left}
+
+      error ->
+        error
     end
   end
 

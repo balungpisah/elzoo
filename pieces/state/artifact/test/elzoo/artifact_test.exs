@@ -2826,6 +2826,23 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.SelectiveIndexScenarios.mismatched_membership_count(m)
   end
 
+  test "ELZ-533 required membership damage rebuilds both trees from a verified retained position" do
+    for damage <- [:root, :node, :chunk] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.repair_membership(m, damage)
+    end
+  end
+
+  test "ELZ-533 index writes carry unread membership damage until full compaction encounters it" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.carry_membership_damage(m)
+  end
+
+  test "ELZ-533 refuses membership recovery beyond its position verification budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_budget(m)
+  end
+
   test "ELZ-533 a staged index write reads only its right edge and tail membership paths" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveIndexScenarios.writer(m)
