@@ -162,7 +162,9 @@ defmodule Elzoo.WebhookOut.Adapter do
     _, _ -> {:not_sent, :unavailable}
   end
 
-  # Exactly one POST, in a task stopped at send_timeout_ms (which also bounds the connect).
+  # Exactly one POST through runtime/bounded-call, stopped at send_timeout_ms (which also bounds
+  # the connect). It leaves no message in the caller; a POST process that ends before the bound
+  # without a reply, a kill included, is an unknown transport outcome.
   defp post(b, req, url, id, ts, body, key) do
     signature = Base.encode64(:crypto.mac(:hmac, :sha256, key, "#{id}.#{ts}.#{body}"))
 
@@ -173,18 +175,18 @@ defmodule Elzoo.WebhookOut.Adapter do
       {"content-type", "application/json"}
     ]
 
-    task =
-      Task.async(fn ->
-        try do
-          classify(Req.request(req, method: :post, url: url, headers: headers, body: body))
-        catch
-          _, _ -> {:unknown, :transport}
-        end
-      end)
+    deliver = fn ->
+      try do
+        classify(Req.request(req, method: :post, url: url, headers: headers, body: body))
+      catch
+        _, _ -> {:unknown, :transport}
+      end
+    end
 
-    case Task.yield(task, b.send_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    case Elzoo.BoundedCall.run(deliver, b.send_timeout_ms) do
       {:ok, result} -> result
-      _ -> {:unknown, :timed_out}
+      {:error, :timeout} -> {:unknown, :timed_out}
+      {:error, :crashed} -> {:unknown, :transport}
     end
   end
 
