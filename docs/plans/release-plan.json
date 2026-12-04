@@ -13776,7 +13776,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "5ea2b58776e2e36a99c10ca33ceb4d8b56032b782ce2bbbfdf3ff40ae25f4d44"
+      "issue_body_sha256": "d5eac527219bbefce8a5f38f871dcec500646382fbf0b42c6c11e5f04c323297"
     },
     {
       "id": "ELZ-464",
@@ -14093,7 +14093,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "9196edb15f37af58b39809963b5db8b5bd091d3e33c37302a3781127f4fbaafd"
+      "issue_body_sha256": "289e8622f089c053c673d18dc2f45a56ba3662885d0508c16afd295a868abd75"
     },
     {
       "id": "ELZ-475",
@@ -14122,7 +14122,7 @@
       ],
       "issue": 1154,
       "url": "https://github.com/balungpisah/elzoo/issues/1154",
-      "issue_body_sha256": "4262f4a8dcb5a89c3a3581333bdae6b23e81ab935b56c6bdd3e6f3f31135d764"
+      "issue_body_sha256": "b9604d8afa173db384d6b5107b269dc83a8f84e7a19434ac6a014d230a3ec497"
     },
     {
       "id": "ELZ-476",
@@ -14151,7 +14151,7 @@
       ],
       "issue": 1155,
       "url": "https://github.com/balungpisah/elzoo/issues/1155",
-      "issue_body_sha256": "ca232508710c4bc44d421b7260b9ee207d832556e7a903b7f9da2924c501ffff"
+      "issue_body_sha256": "08c30b5248fba3f9dda6967545fccd899f44b1c93bdd4eb122de5a61dcc480c7"
     },
     {
       "id": "ELZ-477",
@@ -14180,7 +14180,7 @@
       ],
       "issue": 1156,
       "url": "https://github.com/balungpisah/elzoo/issues/1156",
-      "issue_body_sha256": "6c25c52914f3e711969d41ebd7789530575b972abe915d3c4566badc0f173a77"
+      "issue_body_sha256": "e9ca8416fb82365af06408132e7016500b27c8f4de0816b5286759b218dccbaf"
     },
     {
       "id": "ELZ-478",
@@ -14215,7 +14215,7 @@
     },
     {
       "id": "ELZ-479",
-      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -14240,7 +14240,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "185b09408bfed5971771f857999cf770a8a848662ea0892adf8d0eb9f3bda601"
+      "issue_body_sha256": "b1308c41f8ae547493d56ca7d46b725a841242ed52ee17f04186242bfc820c42"
     },
     {
       "id": "ELZ-480",
@@ -15176,7 +15176,7 @@
       ],
       "issue": 1236,
       "url": "https://github.com/balungpisah/elzoo/issues/1236",
-      "issue_body_sha256": "ad10e044d6c11b44a4f680386b1b868ea405e62bba36d62274bb322bae43fbc2"
+      "issue_body_sha256": "970c826eb08271c1fac8dbff9bef8498227e728fa2754d20a6b103c9bbb377c2"
     },
     {
       "id": "ELZ-513",
@@ -17150,10 +17150,10 @@
       "id": "integration/ai-embedding-openai",
       "job": "ELZ-080",
       "note": "OpenAI embeddings provider of integration/ai-embedding through req_llm 1.31's documented provider-callback API (prepare_request(:embedding) then Req.request): POST /v1/embeddings with input always an array, encoding_format float and dimensions only when requested; req_http_options max_retries 0; one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm decode or error value); key only from the injected Need as api_key; models text-embedding-3-small (1536, reducible 1..1536) and text-embedding-3-large (3072, reducible 1..3072); input_type unspecified only; declared provider option user; items passed on as listed for the interface's checks; usage prompt_tokens as input_uncached_tokens with cache and output :unknown; provenance with the served model and x-request-id; documented error statuses mapped to the interface's failure tags (429 throttled; 503 and, by the family rule, 529 overloaded).",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding-openai/piece.json",
-      "manifest_sha256": "d22e773653f39b4c4493ea42c69d57144ca7b27ef6b26b9b3037b4fbe66f0c69",
+      "manifest_sha256": "275ae3b043f2c80b879f362f696add2be84a236874bf436f1e634a6098ff6e1d",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
