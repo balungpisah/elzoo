@@ -15551,7 +15551,7 @@
       ],
       "issue": 1255,
       "url": "https://github.com/balungpisah/elzoo/issues/1255",
-      "issue_body_sha256": "20fb436edc8ff6455edf7aab552720ecb491fd1c63fac2550847e4d6906a724e"
+      "issue_body_sha256": "bfa8dc1c5899c19b692152bfe6a0a060e96234fb721ab947f370525ce20c2d61"
     },
     {
       "id": "ELZ-526",
@@ -16103,7 +16103,7 @@
     },
     {
       "id": "ELZ-545",
-      "title": "ELZ-545 \u2014 workflow/skill: the differential test declares a finite time limit in both modes",
+      "title": "ELZ-545 \u2014 workflow/skill: independently bounded differential cases preserve both samples",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -16126,7 +16126,7 @@
       ],
       "issue": 1317,
       "url": "https://github.com/balungpisah/elzoo/issues/1317",
-      "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
+      "issue_body_sha256": "d67c57165bc1bc7f4e448e9029900f1ce8102bb1b04e7f3e28867bf6b199a921"
     },
     {
       "id": "ELZ-546",
