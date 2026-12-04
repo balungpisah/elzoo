@@ -241,13 +241,18 @@ interface's documentation for how a caller retries with its own ground).
 - **The bound.** `receive_timeout_ms` is the per-wait inactivity bound that Req
   applies (one wait for socket data), not a call bound. `call/2` runs
   `Req.request/1` synchronously in its own process, which `integration/ai-text`
-  (ELZ-473) runs through `runtime/bounded-call` with `timeout_ms` =
-  `total_timeout_ms`. The stop of the call begins at `total_timeout_ms`. An
+  (ELZ-473) runs through `runtime/bounded-call`: the first run with
+  `timeout_ms` = `total_timeout_ms` and, after a named supervisor's
+  `:not_started`, a plain run with the time left, which after the deadline
+  never starts the call. The stop of the call begins at the run's deadline. An
   answer or crash of the call that reaches the guard before the process is
   ended wins, including one queued behind the stop; otherwise the call is
-  `unknown{timeout}` and its process is ended (ELZ-507 P4). When that process
-  is down and when the send returns are ELZ-507 P6 and P6a within its Limits,
-  as the `integration/ai-text` README states. The two observations above are
+  `unknown{timeout}` and its process is ended (ELZ-507 P4). Each run's process
+  is down before that run returns (ELZ-507 P6), and each
+  `runtime/bounded-call` run returns within its own deadline plus its second
+  bound of 5,000 ms (ELZ-507 P6a), whatever the supervisor does, within
+  ELZ-507's Limits; the `integration/ai-text` README gives the return time of
+  the call part of the send and those Limits. The two observations above are
   this Piece's evidence: the owner path ends a stalled plug's process, and
   ending the process of a direct call closes its connection. No test here
   observes a socket that the interface's deadline itself closed.
