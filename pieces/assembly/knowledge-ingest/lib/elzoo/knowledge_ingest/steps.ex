@@ -537,7 +537,9 @@ defmodule Elzoo.KnowledgeIngest.Steps do
   # The step's task supervisor is the embedding sends' `call_supervisor`, so the
   # provider call, too, ends before that supervisor's stop returns.
   defp configure(c, tenant, task_sup) do
-    opts = c.embedding ++ [tenant: tenant, sink: Sink.to_pid(self())]
+    sink = Sink.to_pid(self())
+    sink = override(c, :sink, %{sink: sink}, fn -> sink end)
+    opts = c.embedding ++ [tenant: tenant, sink: sink]
     AiEmbedding.configure(Keyword.put(opts, :call_supervisor, task_sup))
   end
 
@@ -551,7 +553,7 @@ defmodule Elzoo.KnowledgeIngest.Steps do
              {:ok, owner} <- start_owner(c, cfg, a, task_sup, true) do
           try do
             case EffectIntent.advance(owner, :dispatch) do
-              {:ok, :dispatched} -> {:outcome, delivery(c, a.key, sup, owner)}
+              {:ok, :dispatched} -> {:outcome, delivery(c, a.key, task_sup, owner)}
               _ -> {:outcome, recovered(c, EffectIntent.status(owner).phase)}
             end
           after

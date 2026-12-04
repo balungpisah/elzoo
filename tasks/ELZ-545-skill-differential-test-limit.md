@@ -1,4 +1,4 @@
-# ELZ-545 — workflow/skill: the differential test declares a finite time limit in both modes
+# ELZ-545 — workflow/skill: independently bounded differential cases preserve both samples
 
 - Dependencies: none
 
@@ -28,109 +28,111 @@ differs, stop and ask.
   and prints `scan_agrees_with_the_reader: <ms> ms` and the counts of each
   part.
 - `.github/workflows/symbolic-check.yml`: the hosted root jobs and
-  `check-piece` have `timeout-minutes: 120`. Today that is the only limit on
-  the default run in a hosted check.
+  `check-piece` have `timeout-minutes: 120`. The copied consumer also has
+  its own outer ExUnit limit since ELZ-463 merged.
 - `pieces/workflow/skill/README.md` and `piece.json` state no time limit for
   this test. The `piece.json` test claim records the full run's counts
   (1,511,472 texts without a line that starts with `---`, 54,341 accepted,
   0 disagreements) and calls the default run a seeded sample of 151,477
   texts. No other open published task changes this Piece.
 
-**Relation to ELZ-463** (pull request #1295, open). ELZ-463 runs every
-changed ready Piece outside the per-ID inventory in a copied consumer of its
-own, with a limit for that consumer test (`test/export_test.exs`, 300 s
-today). Issue #1315 says that ELZ-463's own-consumer limits name
-`workflow/skill`, and that this ID's limit there rests only on a measured
-total, because this test declares no bound. The two tasks change disjoint
-files: this task changes only the Piece test file named below, and ELZ-463
-changes only root files. Neither needs the other, and either may merge
-first. Write the two limits as integer module attributes (`@default_limit_ms` and `@full_limit_ms`), and choose between them by the one reading of item 1. The full-mode limit is for the opt-in local run: no consumer and no hosted check sets `ELZOO_SCAN_DIFFERENTIAL`. This task does not change ELZ-463's files. If ELZ-463 has merged first, its entry for `workflow/skill` stays as it is, because its guard accepts an entry above the test's declared limit. Dropping the entry is a change of `test/export_test.exs`, left to a task that lists that path. The pull request body states the new limits and measurements.
+**Relation to ELZ-463** (merged in pull request #1295). The copied consumer
+for `workflow/skill` has a current outer limit of 300 s. The table row
+records a historical maximum of 96.6 s and currently gives the same limit
+as the fallback. Partitioning the differential checks reduces individual
+case durations while the complete copied consumer still runs the whole
+default sample. Measure that complete consumer as part of acceptance.
+Keep the row and shared files as they are if the measured budget fits.
+If the copied consumer needs an adjusted budget under the existing table
+rule, stop and report the measured totals for a separate scope decision.
 
 ## The repair
 
-All changes are in `pieces/workflow/skill/test/elzoo/skill_differential_test.exs`.
+All implementation changes are in
+`pieces/workflow/skill/test/elzoo/skill_differential_test.exs`.
 
-1. **One reading of the mode.** Read `ELZOO_SCAN_DIFFERENTIAL` once, in a
-   module attribute (the `.exs` file is compiled in the same `mix test` run,
-   so it is that run's value). Both the run size (`@default_run` or
-   `@full_run`) and the time limit follow that one reading. A test must not
-   be able to run the full size under the default limit.
-2. **A finite test limit for each mode.** Replace `@tag timeout: :infinity`
-   with the limit of the mode that was read:
-   - Default mode: three times the largest of the three measured default
-     runs (the ExUnit time of the test, not only the printed compare time),
-     rounded up to the next 10 s. Stop and ask if that limit plus the rest of `workflow/skill`'s own consumer (its measured total, `mix test test/export_test.exs --include new_piece_consumer:workflow/skill --only new_piece_consumer:workflow/skill`, minus this test's time) is more than that consumer's limit (300 s, or its ELZ-463 table value once ELZ-463 has merged): this test, not the consumer, must fail first.
-   - Full mode (`ELZOO_SCAN_DIFFERENTIAL=full`): three times the largest of
-     the three measured full runs, rounded up to the next minute. If that is
-     more than 100 minutes, stop and ask: it must stay below the 120-minute
-     hosted job limit.
-3. **The chunks.** Keep `timeout: :infinity` in the `Task.async_stream` of `compare/1`, with a comment: the chunk tasks are linked to the test process through the stream and die with it, so the test limit of item 2 is the bound of every chunk.
-4. **The measurements next to the limit.** In a comment directly above the
-   limit attribute, record:
-   - for each mode, the three ExUnit times and printed compare times;
-   - the host they were measured on (the shared developer host, or "hosted
-     runner"), the commit, and the date;
-   - the factor and the rounding that gave each limit.
+1. **One reading of the mode.** Read `ELZOO_SCAN_DIFFERENTIAL` once while
+   compiling the test file. Default mode declares the default cases. Full
+   mode declares those cases plus the additional ranges for the existing
+   full sample.
+2. **Independent cases.** Give directed examples and each seeded alphabet
+   their own named cases. Split any costly alphabet or exhaustive part
+   into deterministic, disjoint ranges, with the alphabet or byte length
+   and range in the case name. Use the existing sample generator and
+   skip rule. A seeded split preserves the original ordered draws of the
+   same seed and count. An exhaustive split indexes the existing digit
+   enumeration directly. The union of each part's cases is the original
+   multiset, including intentionally repeated random texts. Keep both
+   oracle positive controls and the existing disagreement rule.
+3. **Per-case limits.** Use an explicit 60,000 ms bound for a differential
+   case that fits the copied consumer's ordinary ExUnit default. Favor a
+   bounded split over raising the limit. If a part still needs a longer
+   bound after partitioning, set a finite timeout on that specific case
+   using at least twice its slowest measured duration, rounded up to a
+   whole second. Record the durations, host class, commit, date and
+   calculation next to its limit. Explain the split attempted and why
+   the exception is necessary in the pull request.
+4. **Chunk lifetime.** Keep `timeout: :infinity` in the
+   `Task.async_stream/3` call with a comment explaining that linked chunk
+   tasks end with the owning test process. ExUnit's case timeout bounds
+   the comparison.
+5. **Evidence.** Print generated, accepted and disagreed counts and compare
+   time for each case, with its part and range. Record the per-case
+   ExUnit times locally and the hosted default-mode timings in the pull
+   request body. Keep the hosted run ID in the pull request body.
 
-   Also add the hosted `check-piece` run of the pull request's head as a
-   fourth default-mode point: its log prints the timing line. Record its run
-   ID in the pull request body, not in the file.
-
-Files changed: `pieces/workflow/skill/test/elzoo/skill_differential_test.exs`.
-
-Paths: that file only. No index row changes: `piece.json` is unchanged, so
-its `manifest_sha256` is unchanged. New external dependencies: none.
+Paths: only the test file above. The Piece Contract, manifest and index
+rows are unchanged. New external dependencies: none.
 
 ## Measurement
 
-The builder measures. Measure each mode alone, three runs, one at a time, with
-no other test command of the builder running. Run each command through the
-host's CPU-slot rule if the host has one.
+Profile the original default test with `--slowest 2` and temporary
+per-part timings. Exclude project build and application startup from
+the ExUnit case times. Measure the oracle preflight separately. Restore
+the original file after the profile.
 
-    mix test pieces/workflow/skill/test/elzoo/skill_differential_test.exs
-    ELZOO_SCAN_DIFFERENTIAL=full mix test pieces/workflow/skill/test/elzoo/skill_differential_test.exs
-
-Measure on `main` before the change, so the change cannot affect the sizing.
-Run each command with `--slowest 1` and record each run's time for this test as printed there, the `Finished in` time, the printed
-`scan_agrees_with_the_reader: <ms> ms` line, and the printed counts of each
-part.
+Use `--slowest` only when collecting ExUnit case timings because it
+enables trace mode and disables timeouts. Run measurement commands one
+at a time through the CPU-slot wrapper. For a case that needs an
+exception above 60 s, use the slowest of three comparable measurements
+of that case and record the corresponding compare times. Verify the
+ordinary and exceptional bounds in normal ExUnit mode.
 
 ## Acceptance
 
-1. `rg -n "infinity" pieces/workflow/skill/test/elzoo/skill_differential_test.exs`
-   finds `:infinity` only in the `Task.async_stream` of `compare/1`, next to the comment of item 3. The test's `@tag timeout:` is the limit of the mode that was read, and the comment above it holds the
-   measurements of the repair, item 4.
-2. Default mode, three runs after the change: each passes. The printed counts
-   of each part (generated, accepted, disagreed) equal the measured base
-   runs. The pull request body records the three times.
-3. Full mode, one run after the change: it passes. Its totals equal those of the full base runs and the `piece.json` claim (if the base runs differ from the claim, stop and ask): 1,511,472 texts, 54,341 accepted and 0 disagreements
-   across the parts. The pull request body records the time.
-4. Negative control, default mode. It is a temporary edit that is reverted
-   and never committed. Make `compare_chunk/1` loop forever on one generated
-   text of the random part (for example, a recursive function that never
-   returns, entered when the text equals the first text of seed `{1, 2, 3}`).
-   Run the default-mode command.
-   - The run fails at the declared default limit, not at an outer limit.
-   - ExUnit's failure names the test "the scan and the reader agree on
-     seeded random and exhaustive texts" and says that it timed out after the
-     default limit in ms.
-   - The elapsed time is within 10 s of that limit.
-
-   Record the command, the failure lines, the elapsed time and the exit code.
-5. Negative control, full mode: a temporary edit that is reverted and never committed sets only the full-mode limit to 5,000 ms. `ELZOO_SCAN_DIFFERENTIAL=full` fails after 5,000 ms and names the test. The default-mode command passes in the same edited tree. Record both, as in item 4.
-6. `mix test pieces/workflow/skill/test` passes unchanged, and
-   `git diff --check` exits 0.
-7. Piece-only change: the hosted `check-piece` run on the exact head of the
-   pull request is the small gate (`AGENTS.md` section 5). Record its run ID
-   in `Local gate:`, together with the local Piece tests and
-   `git diff --check`. The Piece is low risk (a test-only change), so it gets
-   one light review (`AGENTS.md` section 6) and the automated review pass, or
-   its authorized replacement, before the merge queue.
+1. In both modes every declared differential case has a finite limit.
+   `:infinity` remains only in the linked chunk stream. Cases share no
+   mutable setup. Default and full mode cover the original sample
+   sizes, seeds, skip rule and oracle.
+2. Run default mode three times and full mode at least once without
+   `--trace` or `--slowest`. Each passes. Sum generated, accepted and
+   disagreed counts over the cases for each original part. Default totals
+   match the baseline. Full totals match the Piece manifest: 1,511,472
+   generated, 54,341 accepted and zero disagreements. Record case
+   evidence and compare times by mode.
+3. Temporarily make one known default sample hang inside `compare_chunk/1`.
+   ExUnit must fail on the named case with its declared timeout before any
+   outer limit. Record the failure, elapsed time and exit code. Revert
+   the edit and preserve both existing oracle positive controls.
+4. Temporarily tighten the bound on one full-only case and make its
+   first known sample hang inside `compare_chunk/1`. Run full mode in
+   normal ExUnit mode, including the mutated case. The named full-only
+   case times out at the selected bound. Default mode passes in the
+   same edited tree. Record both results and revert the edit.
+5. Run `mix test pieces/workflow/skill/test` and `git diff --check`.
+   Run `mix test test/export_test.exs --include new_piece_consumer:workflow/skill --only new_piece_consumer:workflow/skill`
+   without trace and the existing ELZ-463 timeout guard. Record the
+   complete copied-consumer total. It must fit the existing budget and
+   leave room for each case's limit plus the rest of the run. Stop and
+   report if the copied consumer needs a different outer limit.
+6. Use the exact-head hosted `check-piece` run as the small gate under
+   `AGENTS.md` section 5. Record the run ID with the local gate results.
+   The test-only change receives one light review and the automated
+   review or its authorized replacement before the merge queue.
 
 ## Limits
 
-- This bounds the time of this one test. It does not change what the test
-  compares, its sample sizes, its seeds or its oracle.
-- The limits are sized from runs on the measured hosts. A much slower host
-  can fail the test by timeout. Such a failure names this test and its
-  limit, which is the purpose of the change.
+The cases bound the duration of their individual comparisons. The
+outer copied-consumer limit also includes compiling and running the
+rest of the copied suite. The split preserves the original workloads
+and does not establish a universal runtime bound on slower hosts.
