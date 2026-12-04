@@ -78,6 +78,38 @@ defmodule Elzoo.ArtifactTest do
              )
   end
 
+  test "ELZ-531 validates the checkpoint floor and construction options" do
+    %{art: art, store: {module, store_opts}} =
+      H.memory(object_store: S3.stub_config(S3.closed_port()))
+
+    floor = store_opts.limits.max_record_bytes + 1_024
+    below = put_in(store_opts.limits.max_checkpoint_bytes, floor - 1)
+    at_floor = put_in(store_opts.limits.max_checkpoint_bytes, floor)
+    opts = [object_store: art.object_store, store: {module, below}]
+
+    assert {:error, {:invalid, :max_checkpoint_bytes}} = Artifact.new(opts)
+    assert {:ok, %{checkpoint_rows: :never}} = Artifact.new(opts ++ [checkpoint_rows: :never])
+
+    assert {:ok, %{checkpoint_rows: 64, checkpoint_chunk_records: 64, checkpoint_fanout: 64}} =
+             Artifact.new(Keyword.put(opts, :store, {module, at_floor}))
+
+    for {option, value} <- [
+          checkpoint_rows: 15,
+          checkpoint_rows: 100_001,
+          checkpoint_chunk_records: 0,
+          checkpoint_chunk_records: 4_097,
+          checkpoint_fanout: 1,
+          checkpoint_fanout: 257
+        ] do
+      assert {:error, {:invalid, ^option}} =
+               Artifact.new(
+                 opts
+                 |> Keyword.put(:store, {module, at_floor})
+                 |> Keyword.put(option, value)
+               )
+    end
+  end
+
   test "A2 every entry point refuses malformed callers and subjects before effects" do
     {m, fake} = fake_memory()
     art = %{m.art | store: {Elzoo.Artifact.EffectGuard, self()}}
@@ -660,6 +692,73 @@ defmodule Elzoo.ArtifactTest do
     assert only.version == 2
     assert {:error, :access_denied} = Artifact.get(art, bob, aid, 1)
     assert {:ok, %{bytes: "v2"}} = Artifact.get(art, bob, aid, 2)
+  end
+
+  test "ELZ-531 folds confirmed absence without changing the deleted version" do
+    {%{art: art, store: store}, _fake} = fake_memory()
+    c = caller("checkpoint-absence")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    fold = Map.put(H.fold(), :limits, H.limits())
+
+    assert {:ok, _} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{record: deleted}} = Artifact.delete(art, c, id, 1)
+    {rows, _head} = H.stream_rows(store, stream)
+
+    assert %{
+             versions: %{1 => ^deleted},
+             committed: committed,
+             absent_at: %{},
+             damage: []
+           } = before_absence = Record.fold(rows, fold)
+
+    assert MapSet.member?(committed, 1)
+    at = deleted.state_at + 1
+    payload = Record.absent_payload(deleted, :absent, at)
+    H.append_foreign!(store, stream, Record.absent(), payload)
+    {with_absence, _head} = H.stream_rows(store, stream)
+    observed_row = List.last(with_absence)
+
+    assert %{
+             versions: %{1 => ^deleted},
+             committed: ^committed,
+             absent_at: %{1 => ^at},
+             damage: []
+           } = after_absence = Record.fold(with_absence, fold)
+
+    assert Record.fold([observed_row], fold, before_absence) == after_absence
+
+    assert %{damage: [{:illegal_transition, 1}]} =
+             Record.fold([observed_row], fold, after_absence)
+
+    assert %{damage: [{:illegal_transition, 1}]} =
+             Record.fold(Enum.drop(rows, -1) ++ [observed_row], fold)
+
+    for {changed_payload, damage} <- [
+          {Record.absent_payload(%{deleted | object_key: "another"}, :absent, at),
+           {:inconsistent_version, 1}},
+          {Record.absent_payload(%{deleted | tenant: "another"}, :absent, at),
+           {:inconsistent_version, 1}},
+          {Record.absent_payload(%{deleted | version: 2}, :absent, at),
+           {:unreadable, observed_row.sequence}},
+          {Record.absent_payload(deleted, :deleted, deleted.state_at - 1), {:illegal_transition, 1}}
+        ] do
+      changed = %{observed_row | payload: changed_payload}
+      changed = %{changed | digest: Elzoo.DurableLog.digest(changed)}
+      assert %{damage: [^damage]} = Record.fold([changed], fold, before_absence)
+    end
+
+    missing_kind = %{fold | kinds: Map.delete(fold.kinds, Record.absent())}
+    {module, opts} = store
+
+    assert {:error, {:invalid, :fold}} =
+             Artifact.new(
+               store: {module, %{opts | fold: missing_kind}},
+               object_store: art.object_store
+             )
+
+    assert {:error, {:store_damaged, %{first: {:unreadable, _}}}} =
+             Artifact.head(%{art | fold: missing_kind}, c, id)
   end
 
   test "L23 prefix, fully retained and retained highest-version histories fail closed" do

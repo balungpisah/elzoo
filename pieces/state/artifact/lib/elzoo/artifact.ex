@@ -58,6 +58,9 @@ defmodule Elzoo.Artifact do
     :max_metadata_bytes,
     :staging_ttl_ms,
     :hash_format,
+    :checkpoint_rows,
+    :checkpoint_chunk_records,
+    :checkpoint_fanout,
     :object_opts
   ]
 
@@ -88,6 +91,12 @@ defmodule Elzoo.Artifact do
   - `hash_format` — the declared content-hash format stamped on new records,
     positive `1..255` (default `1`; a format change is a declared migration,
     never silent reinterpretation).
+  - `checkpoint_rows` — automatic checkpoint threshold, `16..100_000`
+    (default 64). Use `:never` to disable automatic writes.
+  - `checkpoint_chunk_records` — maximum records per chunk, `1..4_096`
+    (default 64). Encoding limits can require smaller chunks.
+  - `checkpoint_fanout` — maximum child entries per node, `2..256`
+    (default 64). Encoding limits can require smaller nodes.
   - `object_opts` — keyword options forwarded to every `Elzoo.ObjectStore`
     call (for example `deadline_ms`); empty by default.
 
@@ -111,6 +120,9 @@ defmodule Elzoo.Artifact do
     ttl = Keyword.get(opts, :staging_ttl_ms, 3_600_000)
     fmt = Keyword.get(opts, :hash_format, 1)
     object_opts = Keyword.get(opts, :object_opts, [])
+    checkpoint_rows = Keyword.get(opts, :checkpoint_rows, 64)
+    checkpoint_chunk_records = Keyword.get(opts, :checkpoint_chunk_records, 64)
+    checkpoint_fanout = Keyword.get(opts, :checkpoint_fanout, 64)
 
     cond do
       not match?({module, _} when is_atom(module), store) ->
@@ -144,6 +156,21 @@ defmodule Elzoo.Artifact do
       not (is_integer(fmt) and fmt in 1..255) ->
         {:error, {:invalid, :hash_format}}
 
+      checkpoint_rows != :never and
+          not (is_integer(checkpoint_rows) and checkpoint_rows in 16..100_000) ->
+        {:error, {:invalid, :checkpoint_rows}}
+
+      not (is_integer(checkpoint_chunk_records) and checkpoint_chunk_records in 1..4_096) ->
+        {:error, {:invalid, :checkpoint_chunk_records}}
+
+      not (is_integer(checkpoint_fanout) and checkpoint_fanout in 2..256) ->
+        {:error, {:invalid, :checkpoint_fanout}}
+
+      checkpoint_rows != :never and
+          not (is_integer(Map.get(limits, :max_checkpoint_bytes)) and
+                 limits.max_checkpoint_bytes >= limits.max_record_bytes + 1_024) ->
+        {:error, {:invalid, :max_checkpoint_bytes}}
+
       not is_list(object_opts) ->
         {:error, {:invalid, :object_opts}}
 
@@ -164,6 +191,9 @@ defmodule Elzoo.Artifact do
              max_metadata_bytes: max_meta,
              staging_ttl_ms: ttl,
              hash_format: fmt,
+             checkpoint_rows: checkpoint_rows,
+             checkpoint_chunk_records: checkpoint_chunk_records,
+             checkpoint_fanout: checkpoint_fanout,
              object_opts: object_opts
            }}
         end

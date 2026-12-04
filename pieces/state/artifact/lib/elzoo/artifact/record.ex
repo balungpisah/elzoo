@@ -23,6 +23,7 @@ defmodule Elzoo.Artifact.Record do
   @staged "artifact_staged"
   @committed "artifact_committed"
   @deleted "artifact_deleted"
+  @absent "artifact_absent"
   @index_kind "artifact_index"
   @states [:staging, :committed, :deleted]
   @max_segment 64
@@ -38,13 +39,15 @@ defmodule Elzoo.Artifact.Record do
       @staged => :non_state_bearing,
       @committed => :non_state_bearing,
       @deleted => :non_state_bearing,
+      @absent => :non_state_bearing,
       @index_kind => :non_state_bearing
     }
 
-  def kind_names, do: [@staged, @committed, @deleted]
+  def kind_names, do: [@staged, @committed, @deleted, @absent]
   def staged, do: @staged
   def committed, do: @committed
   def deleted, do: @deleted
+  def absent, do: @absent
   def index_kind, do: @index_kind
   def max_segment, do: @max_segment
   def states, do: @states
@@ -119,28 +122,30 @@ defmodule Elzoo.Artifact.Record do
   and `artifact_deleted` rows carry the same record with the transitioned
   state, so the row alone determines the version's full state.
   """
-  def payload(r),
-    do:
-      Jason.encode!(%{
-        "v" => @version,
-        "artifact_id" => r.artifact_id,
-        "version" => r.version,
-        "tenant" => r.tenant,
-        "sha256" => r.sha256,
-        "hash_format" => r.hash_format,
-        "object_sha256" => r.object_sha256,
-        "size_bytes" => r.size_bytes,
-        "media_type" => r.media_type,
-        "object_key" => r.object_key,
-        "access" => encode_access(r.access),
-        "created_at_unix_ms" => r.created_at_unix_ms,
-        "state_at" => r.state_at,
-        "access_expires_at_unix_ms" => stamp_or_null(r.access_expires_at_unix_ms),
-        "retain_until_unix_ms" => stamp_or_null(r.retain_until_unix_ms),
-        "metadata" => r.metadata,
-        "upload" => Atom.to_string(r.upload),
-        "state" => Atom.to_string(r.state)
-      })
+  def payload(record), do: Jason.encode!(payload_map(record))
+
+  @doc false
+  def payload_map(r),
+    do: %{
+      "v" => @version,
+      "artifact_id" => r.artifact_id,
+      "version" => r.version,
+      "tenant" => r.tenant,
+      "sha256" => r.sha256,
+      "hash_format" => r.hash_format,
+      "object_sha256" => r.object_sha256,
+      "size_bytes" => r.size_bytes,
+      "media_type" => r.media_type,
+      "object_key" => r.object_key,
+      "access" => encode_access(r.access),
+      "created_at_unix_ms" => r.created_at_unix_ms,
+      "state_at" => r.state_at,
+      "access_expires_at_unix_ms" => stamp_or_null(r.access_expires_at_unix_ms),
+      "retain_until_unix_ms" => stamp_or_null(r.retain_until_unix_ms),
+      "metadata" => r.metadata,
+      "upload" => Atom.to_string(r.upload),
+      "state" => Atom.to_string(r.state)
+    }
 
   @doc "Largest encoded lifecycle payload, reserving every valid state timestamp width before upload."
   def max_payload_bytes(rec) do
@@ -148,6 +153,19 @@ defmodule Elzoo.Artifact.Record do
       byte_size(payload(%{rec | state: state, state_at: @max_stamp, upload: upload}))
     end
     |> Enum.max()
+  end
+
+  @doc false
+  def absent_payload(record, observed, at) when observed in [:deleted, :absent] do
+    Jason.encode!(%{
+      "v" => @version,
+      "tenant" => record.tenant,
+      "artifact_id" => record.artifact_id,
+      "version" => record.version,
+      "object_key" => record.object_key,
+      "observed" => Atom.to_string(observed),
+      "at" => at
+    })
   end
 
   def index_payload(artifact_id, at),
@@ -177,12 +195,13 @@ defmodule Elzoo.Artifact.Record do
   # (fail closed, never silently skipped); rows of other kinds (a consumer's
   # own records, including `artifact_index` rows) are ignored.
 
-  def fold(rows, fold_spec) do
-    Enum.reduce(
-      rows,
-      %{versions: %{}, damage: [], committed: MapSet.new()},
-      &row(&1, &2, fold_spec)
-    )
+  def fold(rows, fold_spec),
+    do: fold(rows, fold_spec, %{versions: %{}, committed: MapSet.new(), absent_at: %{}})
+
+  @doc false
+  def fold(rows, fold_spec, seed) do
+    rows
+    |> Enum.reduce(Map.put(seed, :damage, []), &row(&1, &2, fold_spec))
     |> finish()
   end
 
@@ -190,6 +209,9 @@ defmodule Elzoo.Artifact.Record do
     case event(row, fold_spec) do
       {:record, rec} ->
         apply_record(acc, rec)
+
+      {:absent, observed} ->
+        apply_absent(acc, observed, row.sequence)
 
       :foreign ->
         acc
@@ -250,6 +272,26 @@ defmodule Elzoo.Artifact.Record do
     end
   end
 
+  defp apply_absent(acc, observed, sequence) do
+    %{tenant: tenant, artifact_id: id, version: version, object_key: key, at: at} = observed
+
+    case Map.fetch(acc.versions, version) do
+      :error ->
+        damage(acc, {:unreadable, sequence})
+
+      {:ok, %{tenant: ^tenant, artifact_id: ^id, object_key: ^key} = record} ->
+        if record.state == :deleted and at >= record.state_at and
+             not Map.has_key?(acc.absent_at, version) do
+          %{acc | absent_at: Map.put(acc.absent_at, version, at)}
+        else
+          damage(acc, {:illegal_transition, version})
+        end
+
+      {:ok, _record} ->
+        damage(acc, {:inconsistent_version, version})
+    end
+  end
+
   # The read-side mirror of the write-path edges `Cure.Elzoo.Artifact.step/2`
   # admits: staging→committed (EvCommit), staging→deleted (EvAbort/EvReap),
   # committed→committed (idempotent EvCommit), committed→deleted
@@ -274,6 +316,7 @@ defmodule Elzoo.Artifact.Record do
       head: head,
       damage: acc.damage,
       committed: acc.committed,
+      absent_at: acc.absent_at,
       max_version: versions |> Map.keys() |> Enum.max(fn -> 0 end)
     }
   end
@@ -294,7 +337,7 @@ defmodule Elzoo.Artifact.Record do
     contiguous and low_water == 0
   end
 
-  @doc "Decode an artifact row into `{:record, record}`, `:foreign` or `:unreadable`. Rows of kinds this Piece does not own (including `artifact_index` rows, which live on their own stream) are `:foreign` (skipped, never damage)."
+  @doc "Decode an artifact row into `{:record, record}`, `{:absent, observation}`, `:foreign` or `:unreadable`. Rows of kinds this Piece does not own (including `artifact_index` rows, which live on their own stream) are `:foreign` (skipped, never damage)."
   def event(row, fold_spec) do
     if is_map(row) and Map.get(row, :kind) not in kind_names() do
       :foreign
@@ -312,6 +355,36 @@ defmodule Elzoo.Artifact.Record do
   end
 
   @kind_state %{@staged => "staging", @committed => "committed", @deleted => "deleted"}
+
+  @doc false
+  def checkpoint_record(%{"v" => @version, "state" => state} = data) do
+    case state do
+      "staging" -> decode(@staged, data)
+      "committed" -> decode(@committed, data)
+      "deleted" -> decode(@deleted, data)
+      _ -> :unreadable
+    end
+  end
+
+  def checkpoint_record(_), do: :unreadable
+
+  defp decode(@absent, %{
+         "tenant" => tenant,
+         "artifact_id" => id,
+         "version" => version,
+         "object_key" => key,
+         "observed" => observed,
+         "at" => at
+       }) do
+    if segment?(tenant) and segment?(id) and is_integer(version) and version >= 1 and
+         Codec.text?(key) and observed in ["deleted", "absent"] and stamp?(at) do
+      {:absent, %{tenant: tenant, artifact_id: id, version: version, object_key: key, at: at}}
+    else
+      :unreadable
+    end
+  end
+
+  defp decode(@absent, _), do: :unreadable
 
   defp decode(kind, data) do
     with %{
