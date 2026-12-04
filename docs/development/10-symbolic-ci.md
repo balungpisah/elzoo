@@ -8,14 +8,15 @@ roles and the lane variable. "Hosted CI" below has the job shapes, the flip reco
 ## Current five-part full check (ELZ-129)
 
 This section supersedes the job counts, part names and consumer counts in the historical ELZ-073 sections below;
-their measurements describe that earlier shape, not the current one. With ELZ-158 the workflow has nine jobs:
+their measurements describe that earlier shape, not the current one. With ELZ-158 the workflow had nine jobs; since
+ELZ-542 the aggregate is a matrix, so a full run has eight fixed jobs and K shard jobs (13 at K = 5):
 
 | Job | Part / work | Success marker |
 | --- | --- | --- |
-| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike` and `ash` | Existing plan markers and spike plan line |
+| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, and (ELZ-542) `aggregate_shards` and `aggregate_count` | Existing plan markers, spike plan line and `ELZOO AGGREGATE PLAN: shards=<K>` |
 | `check-root` | `root-a`: root tests outside the fixed root-b files, plus the Ash spike exactly once | `ELZOO ROOT A SUITE PASSED` |
 | `check-root-b` | `root-b`: the fixed files below | `ELZOO ROOT B SUITE PASSED` |
-| `check-aggregate` | `aggregate`: the one all-ready-ID copied consumer | `ELZOO AGGREGATE CONSUMER PASSED` |
+| `check-aggregate (I/K)` | `aggregate --shard I/K` (ELZ-542): a matrix of K jobs, one per aggregate shard; shard 1 also runs the whole-catalogue test | `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>` |
 | `check-consumers-db` | `consumers-db`: the five PostgreSQL per-ID consumers | `ELZOO CONSUMERS DB PASSED` |
 | `check-consumers` | `consumers`: the 23 database-free per-ID consumers | `ELZOO CONSUMERS PASSED` |
 | `check-piece` | Unchanged small gate, only for a Piece-only pull request | Existing Piece marker, never the full marker |
@@ -36,13 +37,18 @@ names. No file-path argument narrows loading. The existing partition test parses
 every loaded test identity belongs to exactly one part, preserves the consumer-module and PostgreSQL inventory checks,
 and keeps the aggregate and per-ID timeouts. Unsplit full, affected and Piece selection semantics are unchanged.
 
-The workflow guard pins all nine jobs and their own steps. Full execution requires all five work jobs successful and
-Piece and spike skipped. Piece execution requires all five and spike skipped and Piece successful. Spike execution
-requires all five and Piece skipped and spike successful. Docs-only or a qualified push skip requires
-all five, Piece and spike skipped. Only `check-hosted` emits the full marker, after checking every required result.
+The workflow guard pins the nine job definitions (`check-aggregate` is one definition, a matrix) and their own steps.
+Full execution requires every work job successful (`check-root`, `check-root-b`, each shard job, `check-consumers-db`,
+`check-consumers`) and Piece and spike skipped. Piece execution requires the work jobs and spike skipped and Piece
+successful. Spike execution requires the work jobs and Piece skipped and spike successful. Docs-only or a qualified
+push skip requires the work jobs, Piece and spike skipped; in each skipped shape GitHub lists the aggregate matrix as
+its one unexpanded job. Only `check-hosted` emits the full marker, after checking every required result.
 
-The queue accepts complete legacy six/eight-job units and the nine-job unit, with matching per-shape steps and markers;
-mixed units are refused. The push-skip validator accepts the same full and docs-only evidence as before with
+Since ELZ-542 the queue and the push-skip validator accept two shapes, each complete, with matching per-shape steps and
+markers: the legacy six-job unit (one `check-root`, no `check-root-b`, no aggregate job), only for a head without
+`test/support/aggregate_shards.json`; and the split unit, whose aggregate part is the matrix of shard jobs described
+in "Aggregate shards" below. A split unit with the single `check-aggregate` job of before ELZ-542 is refused, and so
+are mixed units. The push-skip validator accepts the same full and docs-only evidence as before with
 a skipped `check-spike` treated as neutral. An executed `check-spike` is never push-skip evidence:
 every spike merge gets a full check on main.
 Exact tree/head/current-base/latest-attempt, hosted identity, green-parent/docs qualification, full-main, merge-window and
@@ -52,6 +58,84 @@ Before adoption, the task's PR records at least three complete attempts on each 
 bundle blobs and workload across arms. It records failures, actual cold/warm cache state, setup/stage/test durations,
 queue/wall/critical-path and summed runner time, medians and ranges. No cache hit is called a cold measurement, and no
 historical timing or planning target is a promised saving.
+
+## Aggregate shards (ELZ-542)
+
+Until ELZ-542 one ExUnit test copied every ready Piece into one consumer and ran every Piece's own tests there, under
+one limit of 2,700 s. Its time is the sum of every Piece's test time, so the limit was a cliff that each new Piece or
+test moved closer (#1303: up to 2,656 s green on a slow runner; push run 47034706511 timed out). The aggregate part now
+runs as shards of the ready Pieces, one matrix job per shard.
+
+**The rule (one rule, two readers).** The constants are `test/support/aggregate_shards.json`: `shard_size` and `heavy`.
+From the ready IDs sorted by ID, each `heavy` ID gets a shard of its own, in list order; the other ready IDs are dealt
+round-robin over `n = ceil(count / shard_size)` shards (the ID at sorted index `i` goes to shard `i rem n`); every shard
+is sorted. `K = length(heavy) + n`. A `heavy` ID that is not ready, a duplicate `heavy` entry and a `shard_size` that is
+not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (the tests and `mix check`) and
+`scripts/aggregate-shards.py` (the plan job, the queue, the skip decision) apply the rule; a root test in
+`test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
+`K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
+`["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+
+**A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
+limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
+own IDs (`only_tests_of:` a list), each inner test with the inner limit of 300 s; the inner run adds `--slowest-modules
+20` and prints its summary on success too. `mix check --part aggregate --shard I/K` runs shard `I`; it refuses, before
+any stage, a missing `--shard`, an `I` outside `1..K`, and a `K` that differs from the partition
+(`aggregate shard count mismatch: plan K=<k>, registry K=<k'>`). Its marker is
+`ELZOO AGGREGATE SHARD PASSED I/K ids=<sha256 of the shard's sorted IDs joined by newlines>`. The full check (`mix
+check`) and affected mode with the aggregate selected run every shard and the whole-catalogue test in sequence; the
+small gate runs none of them; root-a and root-b exclude the tags `aggregate_shard` and `aggregate_whole`.
+
+A Piece test that calls a module outside its own closure, which the single aggregate hid because the module was present,
+can fail in its shard. That is a defect of that Piece (as ELZ-460 to ELZ-462 were): it is reported as its own task, and
+the Piece is not moved to another shard to hide it.
+
+**The budget warning.** A shard whose `total` time is over 50 % of its limit (900 s) prints
+`ELZOO AGGREGATE SHARD OVER BUDGET I/K: <s> s > 900 s`, its IDs, its slowest modules and the two cures: raise
+`shard_size` or add the ID to `heavy`. It does not fail the test, because the runner classes differ by up to 1.45×; the
+test's limit, 1,800,000 ms, is the only hard bound and is never raised to pass. The warning surfaces in two places: the
+same line as a workflow command, `::warning title=Aggregate shard over budget::<line>` (an annotation on the run page and
+in the pull request's checks), and a line appended to `$GITHUB_STEP_SUMMARY` (the run summary). `scripts/merge-queue.py`
+copies every such line of the evidence run into its own output before its merge line and never refuses on one; the
+skip decision ignores it. The coordinator's rule for a warning is in the [coordinator guide](13-coordinator.md).
+
+**The whole-catalogue test** (`@tag :aggregate_whole`, limit 600,000 ms, run in shard 1's job) plans and writes every
+ready ID into one consumer, compiles it with `mix compile --warnings-as-errors` in the isolated VM with only the injected
+upstream code paths, and runs the install-configuration check and the runtime VM (the consumer application starts,
+without the compiler and without Elzoo). It runs no inner test file. It keeps what only one consumer of every ready Piece
+shows: the copies compile together outside Elzoo, the merged install configuration applies, and every Piece's
+applications start together. Duplicate module names are refused by the root compile, and target or setting conflicts by
+the plan-only test "every ready Piece plans into one destination". Until the root-a sharding task (ELZ-543), the root
+parts run all Piece tests in one VM, under the root configuration.
+
+**The workflow.** The plan job runs `python3 scripts/aggregate-shards.py github` for every event: it writes the outputs
+`aggregate_shards` (`[1, ..., K]`) and `aggregate_count`, prints one line per shard and `ELZOO AGGREGATE PLAN:
+shards=<K>`, and fails on a refused constant. `check-aggregate` is a matrix job over `aggregate_shards` with
+`fail-fast: false`, the name `check-aggregate (I/K)` and a 60-minute limit; it runs `mix check --part aggregate --shard
+I/K`. `check-hosted` keeps its name, its `needs` and its steps: the matrix's combined result is `success` only when every
+shard passed. Branch protection is unchanged. The workflow guard pins the matrix lines, the plan step and outputs and the
+partition test step.
+
+**The evidence readers.** The queue and the skip decision accept a split unit whose aggregate jobs are exactly
+`check-aggregate (I/K)` for `I` in `1..K`, once each, or, when the work jobs are skipped, the one unexpanded matrix job,
+skipped (GitHub lists it under the unexpanded name `check-aggregate (${{ matrix.shard }}/${{
+needs.check-plan.outputs.aggregate_count }})`). They compute `K` and every shard's digest themselves, with their own copy
+of the partition (the queue: `scripts/aggregate-shards.py` next to it, from `main`; the skip decision: `git show
+<first parent>:scripts/aggregate-shards.py`, the push merge's first parent, which is `main` before the merge, so a
+merged pull request's own rule is never its judge; a first parent without that script means the full check) over the
+head's catalogue and constants. A run is no evidence unless its plan line gives that `K`, once, in every shape, and each
+shard job prints exactly one marker, its own, with that digest. A full run needs every shard job, run and successful; a
+docs-only, Piece or spike run needs the one unexpanded matrix job, skipped, and no expanded shard job. So a pull request that
+changes the partition rule is checked against `main`'s rule: the queue refuses it until `main` carries the new rule.
+
+**Measured** (hosted run 47084063185 of ELZ-542's pull request, head `11217272`, K = 5, 153 ready IDs). A full run
+has 13 jobs: `check-plan`, `check-root`, `check-root-b`, the five shard jobs, `check-consumers-db`, `check-consumers`,
+`check-hosted`, and `check-piece` and `check-spike`, skipped. The shard totals (the budget is 900 s): shard 1 (the
+heavy `assembly/checked-command` alone) 278 s plus 64 s for the whole-catalogue test, shard 2 661 s, shard 3 435 s,
+shard 4 418 s, shard 5 867 s; their jobs took 9.2, 15.2, 11.2, 11.4 and 18.3 minutes. No shard printed the budget
+warning. The run's wall time was 38.6 minutes, set by `check-root` (36.9 minutes); the aggregate is off the critical
+path. Main's push wall time before ELZ-542, with the single aggregate job: 39.9, 40.0 and 46.1 minutes (push runs
+47070430883, 47075352586 and 47076609586).
 
 ## Spike-only pull requests (ELZ-158)
 
@@ -128,7 +212,8 @@ changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain
 impact. Check these conditions against the exact diff. Do not call it docs-only
 when the classifier says otherwise; hosted classification and publication
-main-green/freeze guards remain unchanged. ELZ-277 lets the hosted classifier
+main-green/freeze guards remain unchanged: a planned-only publication changes the
+catalogue, so it is not a text-only change (`AGENTS.md` section 7) and keeps them. ELZ-277 lets the hosted classifier
 recognise the strict shape; see "Planned-only publications" below.
 
 ## Redundant push runs and duplicate pull request checks (ELZ-058, ELZ-059)
@@ -140,7 +225,7 @@ in the other direction: the pull request run is the exact-head run (see "Coordin
 
 **Push run skip.** The `check-plan` job on a push to `main` runs
 `scripts/ci-skip-decision.py` after the guard tests (since ELZ-073 the plan job turns the answer into `run=true` or
-`run=false` for the three work jobs: see "Parallel jobs (ELZ-073)"). It prints `skip=true` only when all of these hold:
+`run=false` for the work jobs: see "Parallel jobs (ELZ-073)"). It prints `skip=true` only when all of these hold:
 the event is a push to `refs/heads/main`; the pushed commit is a two-parent merge commit; its tree equals
 the tree of its second parent (the pull request head that the queue merged with `--match-head-commit`);
 the latest run of `symbolic-check.yml` on that second parent (any branch, including non-task plan-only and publication branches, found by `head_sha`; since ELZ-059 the
@@ -154,16 +239,17 @@ with a higher ID than its evidence run exists. A newer `workflow_dispatch` run i
 and this script accepts it only as a completed success with the full marker, else the full check runs. Only a
 `pull_request` run that is created after that listing, and that is green before the decision step of the push job
 (about 20 minutes of check time), could still decide)
-is a completed success whose exact attempt has exactly the five jobs of the evidence unit (ELZ-073) and the skipped
-`check-piece` job of the small gate, each once:
+is a completed success whose exact attempt has exactly the jobs of the evidence unit, each once (the five jobs of
+ELZ-073 and the skipped `check-piece` job of the small gate when this was written; since ELZ-542 the shapes of
+"Current five-part full check" and "Aggregate shards" above):
 every executed job is successful on the exact head and run, on a GitHub-hosted runner (group `GitHub Actions`, label
 `ubuntu-24.04`, runner name `GitHub Actions <number>`), has a successful runner identity step and started in this attempt;
-the plan job printed `ELZOO PLAN: run=true`; each of the three work jobs has a successful `Run mix check` step and its
+the plan job printed `ELZOO PLAN: run=true`; each work job has a successful `Run mix check` step and its
 part marker; the aggregating job `check-hosted` printed the full `ELZOO CHECK PASSED` log line; and no job log holds an
 `ELZOO AFFECTED CHECK PASSED` marker (or, for a documentation-only merge, the short check of ELZ-071: see
 "Documentation-only pull requests (ELZ-071)");
 and that run is unchanged when read again. The same evidence rules as the queue apply (`scripts/merge-queue.py`).
-Then the plan job reports `run=false`, the three work jobs are skipped, and the aggregating job ends green. The log
+Then the plan job reports `run=false`, the work jobs are skipped, and the aggregating job ends green. The log
 of the plan job shows `ELZOO PUSH CHECK SKIPPED (identical tree; exact-head full run passed): second_parent=...
 tree=... run=<id> jobs=check-plan:<id>,check-root:<id>,check-consumers-db:<id>,check-consumers:<id>,check-hosted:<id>`. That line is not `ELZOO CHECK PASSED`, which stays reserved for a run that
 executed `mix check`. In every other case, including a fast-forward, squash or octopus push, a moved main (the
@@ -194,7 +280,7 @@ than ten pages of 100) and a head branch with 100 or more pull requests (the lis
 after the merge. The two reads with the job token were not observed before ELZ-222 merged; if the first push run
 after it names a lookup status in its decision line, that is a defect with its own task.
 
-Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged. A docs-only short check still requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence still requires the full main check.
+Branch names neither authorize reuse nor filter out a newer failed run on the same head. This changes only the push-skip branch restriction, not merge admission: the task queue still requires `task/ELZ-###`, and the coordinator's publication path and main-green guards are unchanged, except that a text-only change (`AGENTS.md` section 7, ELZ-554) does not wait for them. For the push run after a merge, reusing a docs-only short check still requires local docs-only classification and a completed green push run on the first parent (a text-only change merges without that green run, and its push run then runs the full check); selected Piece evidence still requires the full main check.
 
 Why it is the same evidence: an identical tree is identical content, and the full check of that content passed on
 a hosted runner at the exact head, with its run and job IDs in the push log. What it does not prove: the push run
@@ -350,9 +436,10 @@ head=<sha> within 300 s; dispatching ...`), records the existing run IDs before 
 merely latest green run, and refuses an ambiguous match. A dispatch run is valid merge evidence but not a pull request
 status. A run for another head, another branch, another workflow, a dispatch, push or fork run is never adopted.
 
-The completed run must succeed. Its exact attempt must have exactly the five jobs `check-plan`, `check-root`,
-`check-consumers-db`, `check-consumers` and `check-hosted`, each once (ELZ-073: one evidence unit), and the sixth job
-`check-piece` once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job
+The completed run must succeed. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
+ELZ-073 these were the five jobs `check-plan`, `check-root`, `check-consumers-db`, `check-consumers` and `check-hosted`;
+since ELZ-542 they are the shapes of "Current five-part full check" and "Aggregate shards" above. The job
+`check-piece` is listed once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job
 must be successful on the same head and run, on a GitHub-hosted runner (group `GitHub Actions`, label `ubuntu-24.04`,
 runner name `GitHub Actions <number>`), with a successful runner identity step, and it must have started at or after the
 start of the run (a partial re-run copies the green jobs of the earlier attempt with their old start time: that is no
@@ -376,6 +463,16 @@ unfreezes. A re-run of a run keeps its ID: while a run newer than the latest com
 attempt number that is not a plain integer, it counts as red, so an older green run does not open `main`. A first
 attempt in progress does not freeze. A classification names a run ID, not an attempt, so it also covers a later failure of a re-run of that run. No revert and no force push are involved. An API failure, an unreadable listing or a missing completed push
 run fails closed.
+
+**A text-only change is not held (ELZ-554).** Before each of the two freeze reads, the queue classifies the exact head
+SHA that it has just fetched and validated, against the `main` SHA read in the same fetch, with its own classifier
+(`text_only_output`: files under `tasks/` and the three plan files, in canonical status and mode pairs `100644` and
+`000000`, with a strict parser that refuses any output it does not fully read; `AGENTS.md` section 7). A text-only
+change skips the read and logs `PR #<n> head=<sha> is a text-only change: the freeze rule does not hold it, and the
+push runs of main are not read`; every other pull request reads the freeze as before. The classification uses no
+network call beyond the fetch, and never the branch ref, which a concurrent fetch could move. Its merge on a red `main` gets a full push run (see "Push run" below), which tests the same code: a red result
+is a new run ID that freezes the other merges until it is classified. When the red run before it was already
+classified, the coordinator classifies the new run at once with the same class, so that the repair path is not held.
 
 **Gleam gate only for Gleam paths (ELZ-059).** The queue asks Git for the paths of the pull request
 (`git diff --name-only -z --no-renames <main SHA>...refs/remotes/origin/<branch>`, with the main SHA read from the
@@ -523,33 +620,36 @@ adds such a read is the second line.
 **Workflow** (`check-plan`): the step `Classify the change` runs `python3 scripts/ci-change-class.py github` right after
 the checkout. On a `pull_request` run the checkout is the merge of the head into the base, so `HEAD^1...HEAD^2` is the
 change of the head; any other event, or a `HEAD` that is not a two-parent merge, is not documentation only. When
-`docs_only` is `true`, the step `Plan the work jobs` writes `run=false`: the three work jobs (libraries, database, S3
+`docs_only` is `true`, the step `Plan the work jobs` writes `run=false`: the work jobs (libraries, database, S3
 binary restore and start and save, `setup-beam`, BEAM report, dependency cache, hex, rebar, `mix setup`, `mix check`)
 are skipped, the roadmap step of the plan job is skipped, and the step `Docs-only check`
 runs `check-claims.py` and `check-roadmap.py` (links and generated views included) and prints `ELZOO DOCS-ONLY CHECK
 PASSED`. The claims check, the guard and the tests of the guard, the queue, the S3 test server, the classifier and the skip
 decision, which run before, keep running in the plan job. The aggregating job `check-hosted` succeeds only when the
-plan job succeeded and the three work jobs were skipped. Since ELZ-073 a documentation-only run starts no Postgres service
+plan job succeeded and the work jobs were skipped. Since ELZ-073 a documentation-only run starts no Postgres service
 container. The guard
 (`scripts/check-ci-runners.py`) pins the classify step, the classifier test step, the docs-only step, the plan step and every
 step-level condition, and allows the marker on one line of the workflow only.
 
-**Queue.** A run whose three work jobs were skipped is accepted only as the docs-only shape: `Classify the change`
+**Queue.** A run whose work jobs were skipped is accepted only as the docs-only shape: `Classify the change`
 and `Docs-only check` green in the plan job, the log line `ELZOO DOCS-ONLY CHECK PASSED` as a line of its own (not an
 echoed command) and the plan line `ELZOO PLAN: run=false ... docs_only=true` in the plan log, no
 `ELZOO CHECK PASSED` and no `ELZOO AFFECTED CHECK PASSED` line, and the aggregating job green. It still needs the plan job
 and the aggregating job on GitHub-hosted runners with green identity steps, and all other rules. Then the **queue's own classification** decides:
-`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...refs/remotes/origin/<branch>`
+`git diff --raw -z --no-renames --no-abbrev --ignore-submodules=none --no-relative <main SHA>...<head SHA>` (the exact head
+SHA that the fetch validated, never the branch ref, ELZ-554)
 with the main SHA of the canonical repository, through the queue's own copy of `scripts/ci-change-class.py`, the file next
 to `scripts/merge-queue.py`; the queue never reads a file of the pull request head for this. **It also needs a verified
-main.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
+main, except for a text-only change.** A short check runs no tests, so it must not hide a red or unfinished push run of `main` behind a green
 documentation merge (the freeze rule ignores a first attempt in progress and lets the newest run decide, so the green
 skipped push run of a documentation merge would otherwise replace a red run of the main before it). The queue therefore
-accepts the short check only when the push run with the highest ID on the current `main` commit (`event=push`,
+accepts the short check of a documentation change that is not text-only only when the push run with the highest ID on the current `main` commit (`event=push`,
 `head_sha=<main SHA>`, branch `main`, this workflow) has completed with success; a logged skip is a success of the job. A
 run in progress, or not listed yet, is awaited for up to 600 seconds (`MAIN_RUN_WAIT`); a red, cancelled, timed-out,
 missing or malformed answer is no. The classification and this rule run once after the evidence and again right before the
-merge. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
+merge. A text-only change (ELZ-554, `AGENTS.md` section 7) is accepted on the short check without this rule: its paths
+reach no code, export or test except `scripts/check-roadmap.py`, which the short check runs, and the push run of its
+merge commit is a full run whenever the first parent is not green, so it cannot hide a red `main`. When the queue does not accept the short check (a code path, an empty or failed list, a missing classifier file, or
 a main without a completed green push run), it logs `Run <id> passed the docs-only check, but the queue does not accept the
 short check ... dispatching a full run` and takes the dispatch run as evidence, which must be a full run; that full run
 tests the code of `main` that the head holds. A pull request
@@ -590,7 +690,7 @@ rows, do not.
 the allowlist (the guard test above enforces it). **A green short `check-hosted` is evidence for the queue only.** Branch
 protection accepts it for a hand merge, and a pull request that edits `scripts/ci-change-class.py` or the workflow can make
 its own run take the short path; only the queue's own classification (the file next to the queue, never the pull request's)
-and its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
+and, except for a text-only change, its verified-main rule stop that, and after a hand merge the push run loads the classifier of the merge commit. This is
 the existing trust model (a pull request controls the workflow it runs, see "Coordinator merge queue"), stated here for the
 new path. The marker proves that the docs-only steps ran on the merge of the head
 into the base; the queue's path check decides acceptance. A documentation-only run starts only the plan job and the
@@ -647,13 +747,15 @@ files of the changed ID: the `*_test.exs` files below `test/` in the `files` lis
 of its dependencies are copied and not loaded. `export_test.exs` holds one test with the tag `new_piece_consumer` for
 each ready ID outside the inventory, `test/test_helper.exs` excludes that tag, and piece mode and affected mode pass
 `--include new_piece_consumer:<ID>` for the changed ready IDs of their diff (affected mode also when a shared path
-selects everything). The full check and its five parts have no base and never run these tests (the aggregate consumer
-holds every ready Piece). A dependant gets no such consumer. The report names the IDs in its line `Changed ready IDs
+selects everything). The full check and its five parts have no base and never run these tests (the aggregate shards
+hold every ready Piece). A dependant gets no such consumer. The report names the IDs in its line `Changed ready IDs
 without a per-ID consumer, ...`.
 
 **Warnings in the copied consumer (ELZ-463).** Every copied consumer compiles with
 `elixirc_options: [warnings_as_errors: true]` (`Elzoo.CureConsumerCase.project/3`) and runs `mix test
---warnings-as-errors`, and the copied Cure compiler fails on a Cure warning under that option. So a call into a module
+--warnings-as-errors` (both test commands of `run_consumer_suite!/6`, with and without `--slowest-modules`; the
+compile-only run of the whole-catalogue test is `mix compile --warnings-as-errors`), and the copied Cure compiler fails
+on a Cure warning under that option. So a call into a module
 that the copied closure lacks, an "is undefined" warning in the root-free consumer, fails the consumer suite.
 
 Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`, unless the table of
@@ -689,26 +791,28 @@ The largest total is 90.7 s: above 80 s and below 200 s, so the limit is 300 s. 
 **Workflow.** The plan job runs the step `Classify a Piece change` (`ci-change-class.py github-piece`, output
 `piece_only`) after `Classify the change`. The step `Plan the work jobs` writes `piece=true` and `run=false` only
 when the full check would run, the change is Piece-only and the event is `pull_request`. A push to `main` and a
-`workflow_dispatch` run never get the small gate. With `piece=true` the three work jobs are skipped and the job
+`workflow_dispatch` run never get the small gate. With `piece=true` the work jobs are skipped and the job
 `check-piece` runs `sh scripts/run-ci-check.sh --piece HEAD^1` (the first parent of the merge checkout is the base).
 It has the header, the PostgreSQL service, the runtime libraries, the S3 test server, `setup-beam`, the dependency
 cache restore and the hosted-runner identity step of a work job; it saves no cache. `check-hosted` keeps its name
-and accepts three shapes: full (three work jobs green, `check-piece` skipped, prints `ELZOO CHECK PASSED`), small
-gate (`check-piece` green, three work jobs skipped, no full marker) and skipped (docs-only or a logged push skip).
+and accepts three shapes: full (every work job green, `check-piece` skipped, prints `ELZOO CHECK PASSED`), small
+gate (`check-piece` green, every work job skipped, no full marker) and skipped (docs-only or a logged push skip).
 The plan log has the line `ELZOO PIECE PLAN: piece=<true|false> piece_only=<...>`. The guard
 (`scripts/check-ci-runners.py`) pins the new job, its step, the classification step, the plan output and the
 aggregating text, and it rejects the piece marker on a workflow line.
 
-**Queue.** `scripts/merge-queue.py` reads six jobs per run. It accepts the small gate (mode `piece`) only for a
+**Queue.** `scripts/merge-queue.py` reads the whole job unit of a run (six jobs when the small gate came; since
+ELZ-542 the fixed jobs and the aggregate shard jobs, see "Aggregate shards"). It accepts the small gate (mode `piece`) only for a
 `pull_request` run on the exact head in which `check-piece` ran on a hosted runner in this attempt with its step
-`Run the small gate` green and the piece marker as a line of its own; the three work jobs were skipped; the plan job
+`Run the small gate` green and the piece marker as a line of its own; the work jobs were skipped; the plan job
 passed both classification steps and printed `ELZOO PLAN: run=false ... docs_only=false` and `ELZOO PIECE PLAN:
 piece=true piece_only=true`; and no full, part, docs-only or affected marker is present. Then the queue's own copy
 of the classifier must say Piece-only for `git diff main...head` on the fetched refs (`piece_only_change`), once after
 the evidence and once right before the merge. If not, the queue dispatches a full run, and a dispatched run never has
 the piece shape. The merge line ends with `mode=piece (small gate; the full check is the push run on main)` and
 names `check-piece`. The queue requires that `main` is not frozen (before the evidence and before the merge). It does
-not wait for the push run of the current `main`, unlike the documentation-only path.
+not wait for the push run of the current `main`, unlike the documentation-only path for a change that is not
+text-only (ELZ-554).
 
 **Outstanding window (ELZ-120).** Before accepting Piece evidence and again immediately before merging, the queue
 walks canonical `main`'s first-parent chain to the nearest commit whose latest push run of `symbolic-check.yml` on
@@ -725,11 +829,11 @@ evidence uses the separately authorized reviewed implementation PR; the PR #219 
 `check-piece` ran, also when the merge is classified as documentation only. So each small-gate merge gets the full
 check on `main`.
 
-**Limits.** The small gate is a selected check, not the full check. The aggregate consumer, the root tests that are
+**Limits.** The small gate is a selected check, not the full check. The aggregate shards, the root tests that are
 not in the list (for example a root test that loads a Piece example or module directly) and the Ash spike run only
 in the full check on `main`. One thing about the export stays unseen before the merge (ELZ-153, ELZ-463): in the
 consumer of a changed Piece the tests of its dependencies do not run; their sources are copied and compiled. The
-aggregate consumer of the full check covers it.
+aggregate shards of the full check cover it.
 Measured for ELZ-219 on 2026-11-15 at commit `25d7c8edcb36` (`origin/main`): one launch of
 `mix test test/export_test.exs --only new_piece_consumer` on a developer host that ran other Mix workers at the same
 time (a developer-host time, not a hosted time). It selected the 80 tests that the count predicts (108 ready entries,
@@ -741,7 +845,7 @@ its Piece pass in the root project. The largest total was 125.3 s (`runtime/lua-
 small-gate merges can land before the first full run of `main` after them reports, within the window above. Counting
 every first-parent commit is conservative and can pause earlier than counting only Piece merges. A red full run then
 freezes the next merge, and the coordinator repairs forward from the pull request bodies
-([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
+([coordinator](13-coordinator.md)); the coordinator also waits for a green `main` before each publication that is not a text-only change. The hosted time of `check-piece` is not measured yet. Locally the mode took 253 seconds for a one-file change
 in a leaf Piece and 376 seconds for a one-file change in `core/port` (10 affected ready IDs); most of it is the root
 test list.
 
@@ -980,9 +1084,9 @@ runners; both happened on that day (see "Flip record"). ELZ-066 added the hosted
 chosen by a repository variable; ELZ-069 removed the self-hosted jobs, the runner roles, the `tier` input of the manual
 run and the variable. There is one lane.
 
-**Jobs.** `symbolic-check.yml` has five jobs since ELZ-073 (`check-plan`, `check-root`, `check-consumers-db`,
-`check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a sixth, `check-piece`,
-for the small gate; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
+**Jobs.** At ELZ-069 `symbolic-check.yml` had five jobs (since ELZ-073: `check-plan`, `check-root`,
+`check-consumers-db`, `check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a
+sixth, `check-piece`, for the small gate; the current jobs are in "Current five-part full check"; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
 on the one label `ubuntu-24.04`, without a job container, and run for a push to `main`, a manual run
 (`workflow_dispatch`, no inputs) and a pull request from the same repository (a fork pull request skips them).
 `scripts/check-ci-runners.py` pins their `if:` lines and their header lines exactly: token permissions, time limit,
@@ -997,7 +1101,8 @@ first step of each job checks `RUNNER_ENVIRONMENT`, `RUNNER_OS`, `RUNNER_ARCH` a
 cache key has no runner name: `elzoo-hosted-v1-<OS>-<ImageOS>-<OTP>-<Elixir>-<lock files hash>`.
 
 **Evidence.** The merge queue (`scripts/merge-queue.py`) and the push skip decision (`scripts/ci-skip-decision.py`)
-accept a run when its job list holds exactly the five jobs of the evidence unit and `check-piece`, each once, and every executed job has
+accept a run when its job list holds exactly the jobs of one evidence unit, each once (at ELZ-069 the five jobs and
+`check-piece`; since ELZ-542 see "Aggregate shards"), and every executed job has
 `runner_group_name` = `GitHub Actions`, `labels` = `["ubuntu-24.04"]`, a `runner_name` of the form `GitHub Actions
 <number>` and a green identity step (the other rules: "Coordinator merge queue"). The Gleam gate accepts exactly one
 `gleam-hosted` job under the same rule. A run of a former shape (a job named `check-fast`, `check-any` or `gleam`, the single
@@ -1056,7 +1161,7 @@ The revert is the rare path: the hosted lane carried every merge from 2026-11-09
 
 **Required checks.** `check-hosted` and `gleam-hosted` are not required checks at present (see "Branch protection
 change"). When they are set again, a skipped job counts as passing, and a pull request from a fork skips them. The merge queue is the gate: it needs a run on the exact
-head with the five jobs and the identity rules above, and no fork pull request is queued.
+head with the complete job unit and the identity rules above, and no fork pull request is queued.
 
 **Time limit.** The work jobs have `timeout-minutes: 120`, the plan job 20, the spike job 30 and the aggregating job 10. A cold-cache run on a comparable 4 to 5 vCPU machine took
 72 minutes (see "History"), and the first run on `main` starts with an empty `elzoo-hosted-v1` cache.
@@ -1094,7 +1199,8 @@ to a public repository.
 
 ## Parallel jobs (ELZ-073)
 
-One run of `symbolic-check.yml` has five jobs on the same tree. The three work jobs run at the same time; the root suite no
+This section describes the shape of ELZ-073; "Current five-part full check" above has today's jobs. One run of
+`symbolic-check.yml` had five jobs on the same tree. The three work jobs ran at the same time; the root suite no
 longer holds the copied consumers. Decision rule, set before the measurement (coordinator and owner, 2026-11-09): adopt the
 shape only if the median warm wall time falls by 25 percent or more and the runner time rises by less than 60 percent. The
 measurement passed the rule (tables below).
@@ -1106,7 +1212,7 @@ measurement passed the rule (tables below).
 | `check-consumers-db` | `mix check --part consumers-db`: the aggregate consumer and the three PostgreSQL consumers (`integration/sql`, `integration/jobs`, `assembly/durable-job`) | `ELZOO CONSUMERS DB PASSED` |
 | `check-consumers` | `mix check --part consumers`: the 23 database-free per-ID consumers | `ELZOO CONSUMERS PASSED` |
 | `check-piece` | small gate only: `mix check --piece HEAD^1` (see "Small gate for Piece-only pull requests") | `ELZOO PIECE CHECK PASSED (...)` |
-| `check-hosted` | the aggregating job (`needs` all five, `if: always()`); step `Require every job` | `ELZOO CHECK PASSED` |
+| `check-hosted` | the aggregating job (`needs` every other job, `if: always()`); step `Require every job` | `ELZOO CHECK PASSED` |
 
 **The plan job.** A job-level `if:` can read only `needs`, so the one decision for three jobs is a job output: the step
 `Plan the work jobs` writes `run=false` when the skip decision says `skip=true` or the change is documentation only, and
@@ -1114,9 +1220,9 @@ measurement passed the rule (tables below).
 work job costs no runner time and starts no service container.
 
 **The aggregating job keeps the name `check-hosted`** (shape A), so branch protection (`check-hosted` and `gleam-hosted`)
-needs no change. It runs with `if: always()` and fails when the plan job is not `success`; with `run=true` it fails unless all
-three work jobs are `success`, and only then prints `ELZOO CHECK PASSED`; with `run=false` it fails unless all three are
-`skipped`. A failed, cancelled or skipped work job therefore shows `check-hosted` as failed, not skipped (observed: in AFTER
+needs no change. It runs with `if: always()` and fails when the plan job is not `success`; with `run=true` it fails unless every
+work job is `success` (three at ELZ-073), and only then prints `ELZOO CHECK PASSED`; with `run=false` it fails unless every
+work job is `skipped`. A failed, cancelled or skipped work job therefore shows `check-hosted` as failed, not skipped (observed: in AFTER
 run 1 `check-root` failed and `check-hosted` failed). The guard pins its `if`, its `needs`, its `contents: read` permission and the
 step text, and allows `ELZOO CHECK PASSED` on that step only. `mix check --part` prints the part marker
 (`Elzoo.CheckSelection.success_marker/1`) after the part passed; the guard rejects a part marker written in full on any
@@ -1139,14 +1245,14 @@ needs a cache deletion); the limit is stated here and the partly cold runs of th
 the only cold-side data.
 
 **Evidence unit.** The queue (`scripts/merge-queue.py`) and the skip decision (`scripts/ci-skip-decision.py`) read one
-attempt as one unit: exactly the five jobs once each; every executed job successful on the exact head and run, on a hosted
+attempt as one unit: exactly the jobs of the unit once each (at ELZ-073 the five jobs); every executed job successful on the exact head and run, on a hosted
 runner, with a green identity step, started in this attempt; the part and plan markers; and the aggregating marker (details
-in "Coordinator merge queue"). Two shapes are valid: the full shape (all five executed) and, for a documentation change, the
+in "Coordinator merge queue"). At ELZ-073 two shapes were valid: the full shape (all five executed) and, for a documentation change, the
 short shape (plan and aggregating job executed, the three work jobs skipped, see "Documentation-only pull requests"). A mixed
 shape, such as one skipped work job, is no evidence.
 
 **Partial re-run (open question 1, answered by a measurement).** Run 42590080625 was re-run for its failed job only (attempt
-2). `actions/runs/<id>/attempts/2/jobs` lists all five jobs, as the green jobs of attempt 1 are copied into attempt 2: the copies get new
+2). `actions/runs/<id>/attempts/2/jobs` listed all five jobs of that shape, as the green jobs of attempt 1 are copied into attempt 2: the copies get new
 job IDs and the new `run_attempt`, but they keep the old `started_at`. The unit rule is therefore: every executed job has
 `started_at` at or after the run's `run_started_at` (the time stamp of the attempt). A copied job fails it ("did not run in this
 attempt"), so a partial re-run is no evidence and the queue says to re-run all jobs. The tests drive this with a job that
@@ -1227,7 +1333,7 @@ Limit: the step duration on a hosted runner is not measured yet.
 
 ## PostgreSQL service with the pgvector extension (ELZ-084)
 
-The three work jobs (`check-root`, `check-consumers-db`, `check-consumers`) run one service image, pinned in the
+The work jobs (`check-root`, `check-root-b`, each `check-aggregate (I/K)`, `check-consumers-db`, `check-consumers`) run one service image, pinned in the
 guard header by its index digest:
 `pgvector/pgvector:0.8.7-pg19-trixie@sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08`
 (linux/amd64 manifest `sha256:454ef8175fbb888961034dd4fa3a5334a138b277176052d32ab081ddc4d9f722`). It is the

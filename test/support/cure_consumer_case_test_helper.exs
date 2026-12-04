@@ -180,11 +180,15 @@ defmodule Elzoo.CureConsumerCase do
     # ELZ-153: the consumer of an added Piece (small gate) gives the inner run only the test files that
     # the plan wrote for that ID. The closure is planned, written and compiled as for every consumer; the
     # test files of its dependencies stay on disk and are not loaded. No option: every test file runs.
+    # ELZ-542: an aggregate shard gives a list of IDs; the inner run takes the test files of each of them.
     inner_tests =
       case Keyword.fetch(opts, :only_tests_of) do
-        {:ok, id} -> own_test_files!(plan, id)
+        {:ok, id} when is_binary(id) -> own_test_files!(plan, id)
+        {:ok, [_ | _] = own} -> own |> Enum.flat_map(&own_test_files!(plan, &1)) |> Enum.uniq()
         :error -> []
       end
+
+    compile_only? = Keyword.get(opts, :compile_only, false)
 
     # Reuse only compiled upstream dependency artifacts. A fresh VM gets no
     # elzoo ebin, project sources, or runtime application. The fixture keeps
@@ -210,11 +214,16 @@ defmodule Elzoo.CureConsumerCase do
         paths,
         inner_tests,
         if(ai_text_only?, do: @no_provider_check, else: ""),
-        label
+        label,
+        Keyword.take(opts, [:slowest_modules, :compile_only])
       )
 
-    assert output =~ "passed"
-    refute output =~ "0 tests"
+    # ELZ-542: the whole-catalogue consumer compiles and starts every ready Piece; it runs no inner test.
+    unless compile_only? do
+      assert output =~ "passed"
+      refute output =~ "0 tests"
+    end
+
     refute File.exists?(Path.join(ctx.destination, "lib/elzoo/application.ex"))
 
     if ai_text_only? do
@@ -467,6 +476,9 @@ defmodule Elzoo.CureConsumerCase do
 
     if ai_text_only?,
       do: assert(output =~ "ai-text consumer: no provider module, ReqLLM or Plug loadable")
+
+    # ELZ-542: the inner run's summary lines (with `--slowest-modules`, the slowest modules) for the caller.
+    suite_summary(output)
   end
 
   @doc """
@@ -479,15 +491,37 @@ defmodule Elzoo.CureConsumerCase do
   same `Result: N passed` line as the consumer's own summary. So the bootstrap prints a line with a token of
   this run after `mix test` returns, and only a run with status 0 and that line passes.
   """
-  def run_consumer_suite!(destination, paths, inner_tests, prelude, label) do
+  def run_consumer_suite!(destination, paths, inner_tests, prelude, label, opts \\ []) do
     bootstrap = Path.join(destination, "isolated.exs")
     finished = "ELZOO CONSUMER SUITE FINISHED " <> Base.encode16(:crypto.strong_rand_bytes(8))
+
+    # ELZ-542: `compile_only: true` compiles the consumer (warnings are errors) instead of running its tests;
+    # ELZ-463: both test commands run with `--warnings-as-errors`. `slowest_modules: n` adds
+    # `--slowest-modules n` to the inner run and prints its summary on success too.
+    command =
+      cond do
+        opts[:compile_only] ->
+          ["compile", "--warnings-as-errors", "--no-deps-check"]
+
+        n = opts[:slowest_modules] ->
+          [
+            "test",
+            "--no-deps-check",
+            "--warnings-as-errors",
+            "--slowest-modules",
+            Integer.to_string(n)
+            | inner_tests
+          ]
+
+        true ->
+          ["test", "--no-deps-check", "--warnings-as-errors" | inner_tests]
+      end
 
     File.write!(bootstrap, """
     unless :code.which(Elzoo.Registry) == :non_existing and :code.which(:"Cure.Elzoo.Core") == :non_existing,
       do: raise("Elzoo leaked into the consumer code path")
     #{prelude}
-    Mix.CLI.main(#{inspect(["test", "--no-deps-check", "--warnings-as-errors" | inner_tests], limit: :infinity)})
+    Mix.CLI.main(#{inspect(command, limit: :infinity)})
     IO.puts(#{inspect(finished)})
     """)
 
@@ -507,7 +541,32 @@ defmodule Elzoo.CureConsumerCase do
            "the consumer VM exited 0, but its own mix test did not finish (no #{finished} line):\n" <>
              output
 
+    if opts[:slowest_modules], do: IO.puts("#{label} inner summary:\n" <> suite_summary(output))
+
     output
+  end
+
+  @doc """
+  ELZ-542: the consumer's own summary: the lines from its last `Finished in` line up to, not including, the
+  bootstrap's finished token (with `--slowest-modules`, the slowest modules and their times). Empty when the
+  output holds no such line (a compile-only consumer).
+  """
+  def suite_summary(output) do
+    lines = String.split(output, "\n")
+
+    case Enum.reduce(Enum.with_index(lines), nil, fn {line, i}, last ->
+           if String.starts_with?(line, "Finished in "), do: i, else: last
+         end) do
+      nil ->
+        ""
+
+      start ->
+        lines
+        |> Enum.drop(start)
+        |> Enum.take_while(&(not String.starts_with?(&1, "ELZOO CONSUMER SUITE FINISHED ")))
+        |> Enum.join("\n")
+        |> String.trim_trailing()
+    end
   end
 
   # ELZ-289: `System.cmd/3` (stderr merged into stdout, `:cd` and `:env` as there) for a consumer VM that the

@@ -116,6 +116,38 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     assert error.message =~ "Elzoo.NotCopied.go/1"
   end
 
+  # ELZ-463 with ELZ-542: the aggregate shards run the consumer with `slowest_modules:`, and the
+  # whole-catalogue test with `compile_only: true`; both commands keep warnings fatal.
+  test "a test-file call into a module the closure lacks fails the consumer run with slowest_modules" do
+    destination =
+      consumer!(~S"""
+      if System.get_env("ELZOO_NEVER_SET_#{System.unique_integer([:positive])}"),
+        do: Elzoo.NotCopied.go(1)
+      """)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_shard",
+          slowest_modules: 5
+        )
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  test "a lib call into a module the closure lacks fails the compile-only consumer" do
+    destination = lib_consumer!(@uncopied_call)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_compile",
+          compile_only: true
+        )
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
   test "the same consumer without the uncopied call passes" do
     destination = lib_consumer!("defmodule Rare do\n  def rare(x), do: x\nend\n")
     output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=copied_only")

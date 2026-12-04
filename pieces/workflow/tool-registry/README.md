@@ -3,10 +3,12 @@
 `Elzoo.ToolRegistry` resolves a tool name that a model proposed to one callable,
 over a snapshot of tool listings that the caller passes in. It owns three things:
 the model-facing alias of a tool, the version of a descriptor and the resolution.
-It lists nothing, dispatches nothing and has no process, clock or storage.
+It lists nothing, dispatches nothing and keeps no process, clock or storage
+(the untrusted schema checker starts short-lived workers per call).
 Finding a tool grants no permission: the engine checks authority, approval and
-budget for every action. Ready `core/payload-schema` and `integration/ai-text`
-are reused unchanged.
+budget for every action. Ready `core/payload-schema` (including its bounded
+`Elzoo.PayloadSchema.Untrusted` checker) and `integration/ai-text` are reused
+unchanged.
 
 ## Sources and descriptors
 
@@ -20,7 +22,13 @@ A descriptor has the discovery shape of `integration/mcp-client` for every kind:
 exactly `"trust"` (must be `"untrusted"`), `"name"` (1 to 128 bytes of
 `[A-Za-z0-9_.-]`, unique in its source), `"description"` (nil or UTF-8 text),
 `"annotations"` (nil or a JSON object) and `"input_schema"` (a JSON object that
-`Elzoo.PayloadSchema.build/2` accepts for the argument Port). Description and
+both `Elzoo.PayloadSchema.Untrusted.build/1` and `Elzoo.PayloadSchema.build/2`
+accept for the argument Port; the bounded untrusted build runs first, so a
+cyclic or over-budget schema is refused `invalid_descriptor` before JSV builds
+it in the caller). Because `build/2` stays, the accepted dialect is draft
+2020-12 only: no `$schema`, or exactly
+`https://json-schema.org/draft/2020-12/schema`; a draft-07 schema, which the
+untrusted checker alone would accept, is `invalid_descriptor`. Description and
 annotations are carried, never interpreted. The trust stamp says that descriptor
 text is data; it is not the source kind and gives no authority.
 
@@ -63,12 +71,19 @@ text is data; it is not the source kind and gives no authority.
   callable: {:adapter | :nested, source_id, name}, tool:, version:,
   input_schema:}`.
 - `check(tool, arguments)`: `:ok`, or `{:error, {:validator_disagreement,
-  reason}}` with the unchanged error of `Elzoo.PayloadSchema.check/3`. It runs on
+  reason}}`. First the argument bounds of `Elzoo.PayloadSchema.check/3` apply
+  unchanged, checked against a schema that accepts any JSON value
+  (`:invalid_payload`, `:too_deep` past 32 levels, `:too_large` over 65,536
+  encoded bytes); then the descriptor schema, which is untrusted discovery
+  data, is built and checked by `Elzoo.PayloadSchema.Untrusted` in a worker
+  bounded per step by work, not by load (20,000,000 reductions and a
+  4,194,304-word heap, with a 30,000 ms wall-clock backstop)
+  (`:invalid_schema`, `:schema_mismatch` or `:budget_exceeded`). It runs on
   arguments that the ai-text proposal check passed, so any error means the two
   checks disagree and the caller dispatches nothing. A `malformed` proposal has
   `arguments: nil` and is never checked here.
 - `outcome_note(outcome)`: `:validator_disagreement` for mcp-client
-  `{:refused, :invalid_arguments}` (its ex_json_schema admission refused what
+  `{:refused, :invalid_arguments}` (its admission refused what
   `check/2` passed; the refusal stays the outcome and the caller records the
   note), `:none` for every other outcome, `{:unknown, {:server_error,
   :invalid_arguments}}` included. No outcome becomes `:removed` or `:changed`.
@@ -95,12 +110,15 @@ outside the Contract.
   They cover the decision only, not lookup or validation.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/tool-registry/test` runs seven named groups:
+- Test: `mix test pieces/workflow/tool-registry/test` runs twelve named groups:
   `unknown_and_source_kind`, `same_name_two_sources`, `alias_grammar_and_bound`,
   `fresh_listing`, `one_validation_result`, `descriptor_rules`,
-  `laws_and_example`. Lookup, alias, digest, description rule and map validation
+  `laws_and_example`, `untrusted_schemas_are_bounded`,
+  `cast_keywords_are_invalid_descriptor`, `refresh_applies_the_untrusted_rule`,
+  `a_build_over_the_budget_is_invalid_descriptor`,
+  `payload_schema_build_still_narrows`. Lookup, alias, digest, description rule and map validation
   are Elixir with tests only. Finite scenarios, not a universal proof.
-- Upstream: JSV 0.27.0 through `core/payload-schema`; the canonical encoding of
+- Upstream: JSV 0.28.1 through `core/payload-schema`; the canonical encoding of
   `integration/ai-text`; Jason 1.4.5; SHA-256 of OTP `:crypto`.
 - Example: `examples/tool_registry.exs` shows two sources, a fresh listing, one
   resolved call and one changed call.
@@ -110,7 +128,8 @@ outside the Contract.
 Needs: a truthful source set and kinds; complete listings (a cut listing looks
 like removals; the `truncated` flag of mcp-client discovery is the caller's to
 read); host approval of each listed source, since a discovery schema is not
-reviewed and `core/payload-schema` assumes approved schema complexity; a record
+reviewed (its complexity is bounded by the untrusted checker's budget, not
+approved); a record
 of each listing and outcome before use; the map from `{:adapter | :nested,
 source, tool}` to a real Adapter binding or nested callable; authority, approval
 and budget checks for every action.
@@ -119,11 +138,56 @@ Limits: no claim about the current tool set of a source. A change or removal
 after the last listing is not detected: the tool still resolves and the
 dispatched call's outcome stands. `:removed` covers the latest listing of a
 source only; an older removal is `:unknown`. One refused descriptor refuses the
-whole call. No bound on schema complexity, validation time or snapshot bytes. The
+whole call. The untrusted build of a descriptor schema and the untrusted check
+of arguments are bounded by the checker's budget; only after that bounded
+build accepts a schema does the retained `PayloadSchema.build/2` build the
+original in the caller, without that budget. No bound on snapshot bytes. The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
 mark, tool-result handling or instruction loading. Telemetry, Config and Control
-are not applicable: pure functions over intrinsic operands.
+are not applicable: pure functions over intrinsic operands. Each bounded build
+or check (in `check/2` and the descriptor check) starts a short-lived, unlinked
+guard with a worker linked to it, both ended before the call returns, and arms a
+wall-clock backstop timer; nothing else.
 
 Modules are application-owned under `Elzoo.ToolRegistry` and
 `Cure.Elzoo.ToolRegistry`; redistributors rename them and the `:ToolRegistry`
 tag. Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **ELZ-493** (#1113): descriptor schemas are untrusted MCP data, so `check/2`
+  and the descriptor rule now build and check them with
+  `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` (before:
+  `build/2` and `check/3` against the descriptor schema, with no time or
+  memory bound). The argument bounds of `check/3`
+  (`:invalid_payload`, `:too_deep`, `:too_large`) stay. What breaks: a value
+  that fails the schema now gives the inner reason `:schema_mismatch` instead
+  of `{:violations, list}`, and `:invalid_schema` or `:budget_exceeded` are new
+  inner reasons. A descriptor whose schema the untrusted checker refuses is now
+  refused `invalid_descriptor` wherever `build/2` alone accepted it: an in-place
+  reference cycle (for example `{"$ref":"#"}`), an anchor or dynamic
+  reference, an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538; JSV would
+  load the named module and call its `__jsv__/2`), a `$schema` below the root, a `$ref`, `$id` or `$schema` inside
+  `const` or `enum` data, a `$ref` of `#/` alone, with an ambiguous
+  percent-encoded `~` or `/`, or targeting a name map such as `#/properties`,
+  a `$id` that the untrusted checker refuses (`core/payload-schema` README,
+  "Untrusted schemas"), including since ELZ-539 a `$ref` that resolves to the
+  root member named `""` and a `$id` inside `examples` data, a member named
+  `$id` or `$ref` of a name map (`properties`, `patternProperties`, `$defs`,
+  `definitions`, `dependentSchemas`, `dependencies`, `dependentRequired`)
+  whatever its value (ELZ-539), a `$ref` whose target lies inside `const`,
+  `enum`, `default` or `examples` data (ELZ-539), a schema over 1,048,576
+  encoded bytes or 64 levels, or a build over the checker's budget. The
+  draft-07 refusals of ELZ-539 (a list-valued `prefixItems` beside `items`, a
+  `$id` on `additionalItems` beside a list-valued `items`) cannot reach this
+  Piece, because `build/2` refuses every draft-07 schema. A non-local `$ref`
+  was already refused by `build/2` and stays refused. How to move: match only
+  `{:validator_disagreement, _}`, as the ready callers do
+  (`workflow/agent-loop`); drop a `$id` from the places above, rename a root
+  key `""` and a property or definition named `$id` or `$ref`, and for a
+  `$ref` that targets a schema inside `const`, `enum`, `default` or
+  `examples` data, copy that schema under `$defs` or `definitions` and keep
+  the literal data exactly as it was; after renaming or moving any target,
+  update the `$ref`s that point at it (moving the target alone leaves the
+  refusal in place); take this revision with
+  `core/payload-schema` at the revision of ELZ-539 or later.

@@ -2,7 +2,7 @@
 
 - Dependencies: ELZ-456, ELZ-457, ELZ-455, ELZ-454, ELZ-458
 
-Part of the fix for #1125 (closed by ELZ-455).
+Closes #1125.
 
 ## Outcome and scope
 

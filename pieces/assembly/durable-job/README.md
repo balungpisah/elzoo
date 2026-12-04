@@ -10,13 +10,18 @@ owned by the consuming application, without Elzoo.Application. See
 `integration/jobs`, `state/event-log`, `state/outbox`, `integration/sql`, `delivery/retry-timeout`.
 Providers: `oban`, `jason`, `ecto_sql`, `postgrex`, `elixir`, `otp`; exact versions are in
 [piece.json](piece.json). Configure the Store with `Elzoo.DurableJob.Run.store_fold/0` and
-`Run.limits/0`; start `{Elzoo.DurableJob, queue: ..., store: ..., repo: ..., oban: ...}` under
+`Run.limits/0`. The Store must implement the lookup keys of `state/event-log`
+(`lookup/3`): Memory does; on PostgreSQL run
+`Elzoo.DurableLog.Postgres.LookupMigration` after `Elzoo.DurableLog.Postgres.Migration`,
+and on a database that already holds submission streams then
+`Elzoo.DurableJob.LookupBackfill` (see Changes). Start `{Elzoo.DurableJob, queue: ..., store: ..., repo: ..., oban: ...}` under
 your supervisor and add the queue to your Oban config.
 
 ## Flow
 
-`submit` (guarded) → Submitter appends `requested` + a `jobs` outbox item on
-`jobs/<queue>` → Relay writes `accepted` on `job/<queue>/<job_key>` and inserts the
+`submit` (guarded) → Submitter looks the job key up in the Store's key index
+and, for a new key, appends `requested` (keyed by its job key) + a `jobs` outbox
+item on `jobs/<queue>` → Relay writes `accepted` on `job/<queue>/<job_key>` and inserts the
 unique Oban job → each execution classifies its start (`start_input/4`), records
 `attempt_started{n, oban_job_id, oban_attempt}`, runs the pure handler once and
 records `succeeded` / `attempt_failed` / `failed` / `exhausted` / `expired` by CAS.
@@ -44,7 +49,8 @@ key appends nothing.
 - No exactly-once execution: a Lifeline rescue can run a live attempt concurrently; its results are fenced by the Store CAS and attempt identity, and the rescue consumes Run budget (a Run can reach `exhausted` without a failed attempt).
 - A stalled Run (non-terminal, provider job terminal or gone) is reported by `status/2` (`stalled: true`), never repaired; its deadline is not recorded. Deadlines use the worker node's clock and are evaluated only when a worker runs.
 - Writer calls are bounded by `writer_timeout_ms` (default 35_000 = the PostgreSQL Store's 30_000 ms write timeout + 5_000 margin). A call that exits is a snooze in the worker and `{:indeterminate, info}` from `submit`/`cancel`; a write blocked longer than Lifeline's `rescue_after` gets the live execution rescued (one Oban attempt each), so repeated blocked writes can discard the job and stall the Run.
-- One Run per Work Item. Submits per queue serialize through one Submitter and one CAS row; Submitter memory grows with distinct keys; streams are not retained.
+- Submits per queue are serialized through one Submitter and one CAS row; submission and Run streams are not retained. Job-key uniqueness is the Store's lookup key index (ELZ-455): each requested record carries its job_key as its lookup_key, a submit, known? or status of an unstarted Run is one indexed lookup, and the Store refuses a second record with the same key; the submission Writer starts at the head (start: :head) and keeps no per-key or per-record state, so neither per-call cost nor Submitter memory nor a Submitter start grows with the number of keys (a Writer start reads the head and the row above it, re-reading a bounded number of times while other writers commit, then the guard reads the head, the last record and one lookup).
+- Lookup keys are a required Need (ELZ-455): the Store must implement Elzoo.DurableLog lookup/3 (Memory, or integration/sql after Elzoo.DurableLog.Postgres.LookupMigration). Records written before this change carry no key: run Elzoo.DurableJob.LookupBackfill (after LookupMigration) before starting the new code. At each start of the Submitter's Writer, the last record of the stream must be a version-1 requested record whose job_key the lookup finds at that record's own sequence; the guard passes when that record is found at its own sequence; a key absent or found at another sequence, or a Store without lookup keys, makes submit, known? (status of an unstarted Run, cancel before the relay) return {:error, :unmigrated}; a last record that is missing, fails validation, is of another kind or version, or has no valid job_key, or a lookup reply that is damaged, gives {:error, :damaged}; a Store read that fails gives {:error, :unavailable}. Nothing is appended unless it passes. The guard reads only the last record, so it certifies a stream only with intact history and a whole backfill: an unkeyed record before a keyed last one (a partial backfill, which LookupBackfill's single statement does not leave) is not detected. Once the guard passes on a healthy queue, an empty job_key given to known? is {:ok, false} and to status or cancel (with a valid requester) {:error, :not_found}, as before; other invalid keys are not promised that answer (a Run-stream read or the guard may answer first). The Submitter detects damage only in the records it reads: a record found by lookup that fails validation, is not a version-1 requested record, or whose payload names another job key, and the last record at a Submitter start, give {:error, :damaged}; damage elsewhere in the submission stream is not detected by submits (before, any damaged record refused every submit). Run.submission_fold/0 keeps no state (model nil).
 - Entry points refuse with `{:error, :caller_transaction}` before any I/O only for the **configured Repo**; Store use inside a caller transaction is ELZ-032 ([#52](https://github.com/balungpisah/elzoo/issues/52)).
 - The handler must be pure and deterministic (assumption); no external Effect is dispatched. An effectful step needs ELZ-023 `delivery/effect-intent` (not adopted).
 - After a cancel/3 start or result timeout, a late internal reply message can remain unread in the caller's mailbox (at most two per timed-out call); the caller should tolerate unmatched messages.
@@ -54,6 +60,7 @@ key appends nothing.
 
 - `test/elzoo/durable_job_test.exs`: listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban 2.24.2.
 - `test/elzoo/durable_job_restart_test.exs`: DJ9, SIGKILL of a separate OS process mid-attempt and Lifeline resume at attempt 2.
+- `test/elzoo/durable_job_lookup_test.exs`: ELZ-455 (#1125) listed scenarios: a Submitter start over a 20,000-key Memory queue reads the head, the last record and one lookup and no record page; the Submitter's Writer state has equal size at 100 and 20,000 keys and stays constant across submits, and the medians of 15 known?, duplicate and new submits at 20,000 keys stay within 4x (+2 ms) of those at 100 keys; two Submitters racing one key on Memory and PostgreSQL give one record and one duplicate; a record failing validation or naming another key is :damaged; on PostgreSQL, unkeyed pre-task records and a Store without LookupMigration are :unmigrated, a backfill over a stream holding one key twice fails whole, and after LookupBackfill old keys are duplicates or conflicts and new keys append.
 
 - telemetry: **supported** — the `runtime/telemetry` `:job` events at the worker (`operation: :perform`) and the Relay (`operation: :relay`); see Telemetry below. Oban also emits its own job events.
 - config: **supported** — Start-time queue, Store, Repo, Oban, handler, clock, slack, snooze, relay limit/interval; per-submit budget, backoff and absolute deadline fixed for the Run; no hot change.
@@ -63,6 +70,7 @@ key appends nothing.
 `{:error, :not_found}`, `{:error, {:invalid, :requested_by}}` (UTF-8 binary of
 1..200 bytes without NUL required), `{:error, :not_started}` (no live Assembly
 registration for the queue), `{:error, :caller_transaction}`, `{:error, :damaged}`,
+`{:error, :unmigrated}` (a cancel before the relay asks the Submitter; see Changes),
 `{:error, :unavailable}` (nothing was sent, including an absent Task.Supervisor),
 `{:error, :contended}`, `{:error, {:rejected, reason}}`, `{:indeterminate, info}`
 (a write may have been sent, including a Writer call exit or timeout, a task start
@@ -103,5 +111,46 @@ See [ELZ-010](../../../docs/work/ELZ-010.md) for the Contract, result tables, sc
 
 ## Changes
 
+- ELZ-455 (#1125): job-key uniqueness moves from a map of every key in the
+  Submitter's Writer to the Store's lookup key index. Before, each `submit`,
+  `known?` and `status` of an unstarted Run copied the Writer's whole replay
+  state (every key and a per-record index) into the Submitter, and each
+  Submitter start replayed the whole `jobs/<queue>` stream (quadratic before
+  the `state/event-log` replay fix), so a queue with 100,000 keys took about
+  16 ms per submit and minutes per restart. Now an uncontended submit round is
+  one indexed lookup and one append, and a Writer start reads the head and
+  the row above it (re-read a bounded number of times while other writers
+  commit), then the head, the last record and its lookup.
+  What breaks: the Store must implement `lookup/3` of `state/event-log`
+  (Memory, or integration/sql with `LookupMigration`); `requested` records
+  carry their job key as their lookup key; `submit/5`, `status/2` and
+  `cancel/3` can return `{:error, :unmigrated}`; damage in the submission
+  stream is reported only for a record that is read (looked up, or the last
+  record at each start of the submission Writer, also a replacement Writer
+  inside one Submitter), where before any damaged record refused every
+  submit; `Run.submission_fold/0` keeps no state (its model is `nil`). How to
+  move, on PostgreSQL: stop every node running the old code (mixed versions
+  stay unsupported); add consumer Ecto migrations that call
+  `Elzoo.DurableLog.Postgres.LookupMigration.up/0` and then
+  `Elzoo.DurableJob.LookupBackfill.up/0`, with the Store's prefix; start the
+  new code. The backfill sets each existing `requested` record's key to the
+  `job_key` of its payload; digests are unchanged. A stream that holds one key
+  twice (damaged) fails the backfill and the migration changes nothing. Until
+  the backfill runs, the Submitter refuses with `{:error, :unmigrated}`
+  instead of accepting a duplicate of an old key. The backfill also fails
+  whole on a `requested` record under a `jobs/` stream whose payload is not
+  valid UTF-8 JSON (a JSON string with an escaped NUL included: those fail
+  the conversion itself) or has no valid job key (missing, not a string,
+  empty, over 160 bytes or holding `/`: those get the empty key, which the
+  lookup key CHECK refuses). Repair such a stream in a way that keeps its
+  sequence, head and outbox rows consistent (deleting one record alone can
+  leave the head pointing past the last row, or fail the foreign key of an
+  outbox row), then run the migration again; a second run changes nothing.
+  The backfill reads only `requested` records and checks only their job
+  keys: records of other kinds under `jobs/`, digests and schema versions are
+  not checked by it. The Submitter's guard checks only the last record of a
+  stream at each Writer start, so it cannot see an unkeyed record behind a
+  keyed last one. Memory is volatile: nothing
+  to move.
 - ELZ-416 (2026-11-26): the telemetry Need moves from 1.4.2 to 1.4.3, the root
   pin. No code or API change.
