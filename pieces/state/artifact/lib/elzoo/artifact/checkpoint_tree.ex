@@ -190,51 +190,114 @@ defmodule Elzoo.Artifact.CheckpointTree do
     })
   end
 
-  def load(store, stream, scope, kind, %{sequence: sequence} = checkpoint, head) do
-    with {:ok, witness} <- valid_checkpoint(checkpoint, stream, sequence),
-         true <-
-           checkpoint.fold_version in [
-             root_version(kind, :incremental),
-             root_version(kind, :anchor)
-           ] and
-             sequence in head.low_water..head.revision,
-         {:ok, %{kind: ^kind, sequence: ^sequence, count: count} = node} <-
-           decode_node(checkpoint.model),
-         true <- count in 1..sequence//1,
-         {first, last} = range(kind, count),
-         true <- partitions?(node.entries, first, last),
-         true <- node.head_version == summarize(kind, node.entries).highest_committed,
-         context = %{
-           store: store,
-           stream: stream,
-           scope: scope,
-           kind: kind,
-           floor: head.low_water,
-           root_sequence: sequence,
-           witness: witness,
-           fanout: node.fanout,
-           chunk_records: node.chunk_records,
-           anchor: checkpoint.fold_version == root_version(kind, :anchor)
-         },
-         {:ok, children} <- read_children(node.entries, node.level, context),
+  def load(store, stream, scope, kind, checkpoint, head) do
+    with {:ok, tree} <- open(store, stream, scope, kind, checkpoint, head),
+         {:ok, children} <- read_children(tree.children, tree.node.level, tree.context),
          values = Enum.flat_map(children, &values/1),
-         true <- length(values) == count and unique_values?(kind, values) do
-      {:ok,
-       %{
-         node: node,
-         checkpoint: checkpoint,
-         children: children,
-         values: values,
-         sequence: sequence,
-         witness: witness
-       }}
+         true <- length(values) == tree.node.count and unique_values?(kind, values) do
+      {:ok, %{tree | children: children, values: values}}
     else
       :retained -> :retained
       _ -> :invalid
     end
   end
 
-  def load(_store, _stream, _scope, _kind, _checkpoint, _head), do: :invalid
+  def open(store, stream, scope, kind, %{sequence: sequence} = checkpoint, head) do
+    with {:ok, witness} <- valid_checkpoint(checkpoint, stream, sequence),
+         true <-
+           checkpoint.fold_version in [
+             root_version(kind, :incremental),
+             root_version(kind, :anchor)
+           ] and sequence in head.low_water..head.revision,
+         {:ok, %{kind: ^kind, sequence: ^sequence, count: count} = node} <-
+           decode_node(checkpoint.model),
+         true <- count in 1..sequence//1,
+         {first, last} = range(kind, count),
+         true <- partitions?(node.entries, first, last),
+         true <- node.head_version == summarize(kind, node.entries).highest_committed do
+      context = %{
+        store: store,
+        stream: stream,
+        scope: scope,
+        kind: kind,
+        floor: head.low_water,
+        root_sequence: sequence,
+        witness: witness,
+        fanout: node.fanout,
+        chunk_records: node.chunk_records,
+        anchor: checkpoint.fold_version == root_version(kind, :anchor)
+      }
+
+      if Enum.all?(node.entries, &eligible_reference?(&1, context)) do
+        {:ok,
+         %{
+           node: node,
+           checkpoint: checkpoint,
+           children: pending_children(node.entries),
+           values: [],
+           sequence: sequence,
+           witness: witness,
+           context: context
+         }}
+      else
+        :invalid
+      end
+    else
+      _ -> :invalid
+    end
+  end
+
+  def open(_store, _stream, _scope, _kind, _checkpoint, _head), do: :invalid
+
+  def select(tree, versions) do
+    keys = versions |> Enum.filter(&(&1 in 1..tree.node.count)) |> Enum.uniq() |> Enum.sort()
+
+    with {:ok, children} <- select_children(tree.children, tree.node.level, tree.context, keys) do
+      {:ok, %{tree | children: children, values: Enum.flat_map(children, &values/1)}}
+    end
+  end
+
+  def unread_head(tree), do: Enum.reduce(tree.children, 0, &max(unread_head_of(&1), &2))
+
+  defp unread_head_of(%{children: children}),
+    do: Enum.reduce(children, 0, &max(unread_head_of(&1), &2))
+
+  defp unread_head_of(%{values: _values}), do: 0
+  defp unread_head_of(%{entry: entry}), do: entry.highest_committed
+
+  defp pending_children(entries), do: Enum.map(entries, &%{entry: &1})
+
+  defp select_children(children, level, context, keys),
+    do: select_children(children, level, context, keys, [])
+
+  defp select_children(children, _level, _context, [], acc),
+    do: {:ok, Enum.reverse(acc, children)}
+
+  defp select_children([], _level, _context, _keys, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp select_children([child | rest], level, context, keys, acc) do
+    {here, later} = Enum.split_while(keys, &(&1 <= child.entry.last))
+
+    case select_child(child, level, context, here) do
+      {:ok, selected} -> select_children(rest, level, context, later, [selected | acc])
+      error -> error
+    end
+  end
+
+  defp select_child(child, _level, _context, []), do: {:ok, child}
+  defp select_child(%{values: _values} = child, 0, _context, _keys), do: {:ok, child}
+
+  defp select_child(%{children: children} = child, level, context, keys) do
+    with {:ok, children} <- select_children(children, level - 1, context, keys) do
+      {:ok, %{child | children: children}}
+    end
+  end
+
+  defp select_child(%{entry: entry}, level, context, keys) do
+    with {:ok, child} <- read_child(entry, level, context) do
+      select_child(child, level, context, keys)
+    end
+  end
 
   defp valid_checkpoint(checkpoint, stream, sequence) do
     with true <- Checkpoint.valid?(checkpoint),
@@ -255,8 +318,8 @@ defmodule Elzoo.Artifact.CheckpointTree do
   defp unique_values?(_kind, values), do: MapSet.size(MapSet.new(values)) == length(values)
 
   defp read_children(entries, level, context) do
-    case Enum.reduce_while(entries, [], fn entry, children ->
-           case read_child(entry, level, context) do
+    case Enum.reduce_while(entries, [], fn %{entry: entry}, children ->
+           case read_full_child(entry, level, context) do
              {:ok, child} -> {:cont, [child | children]}
              error -> {:halt, error}
            end
@@ -266,13 +329,21 @@ defmodule Elzoo.Artifact.CheckpointTree do
     end
   end
 
+  defp read_full_child(entry, level, context) do
+    case read_child(entry, level, context) do
+      {:ok, %{children: children} = child} ->
+        with {:ok, children} <- read_children(children, level - 1, context),
+             do: {:ok, %{child | children: children}}
+
+      result ->
+        result
+    end
+  end
+
   defp read_child(entry, level, context) do
     version = child_version(context.kind, entry.index)
 
-    with true <- entry.sequence >= context.floor,
-         true <-
-           not context.anchor or
-             (entry.sequence == context.root_sequence and entry.index >= @first_anchor_child),
+    with true <- eligible_reference?(entry, context),
          {:ok, %{fold_version: ^version} = checkpoint} <-
            Store.read(context.store, :read_checkpoint, [context.stream, entry.sequence, version]),
          {:ok, witness} <- valid_checkpoint(checkpoint, context.stream, entry.sequence),
@@ -295,6 +366,12 @@ defmodule Elzoo.Artifact.CheckpointTree do
     end
   end
 
+  defp eligible_reference?(entry, context) do
+    entry.sequence >= context.floor and
+      (not context.anchor or
+         (entry.sequence == context.root_sequence and entry.index >= @first_anchor_child))
+  end
+
   defp read_node(model, entry, level, context) do
     with {:ok, node} <- decode_node(model),
          true <-
@@ -302,11 +379,10 @@ defmodule Elzoo.Artifact.CheckpointTree do
              node.sequence == entry.sequence and node.count == 0 and node.head_version == 0 and
              node.fanout == context.fanout and node.chunk_records == context.chunk_records,
          true <- partitions?(node.entries, entry.first, entry.last),
-         true <- same_summary?(entry, summarize(context.kind, node.entries)),
-         {:ok, children} <- read_children(node.entries, level, context) do
-      {:ok, %{entry: entry, children: children, level: level}}
+         true <- Enum.all?(node.entries, &eligible_reference?(&1, context)),
+         true <- same_summary?(entry, summarize(context.kind, node.entries)) do
+      {:ok, %{entry: entry, children: pending_children(node.entries), level: level}}
     else
-      :retained -> :retained
       _ -> :invalid
     end
   end
@@ -392,6 +468,7 @@ defmodule Elzoo.Artifact.CheckpointTree do
 
   defp values(%{values: values}), do: values
   defp values(%{children: children}), do: Enum.flat_map(children, &values/1)
+  defp values(%{entry: _entry}), do: []
 
   @summary_fields [:highest_committed, :pending_cleanup, :live_count, :min_staging_at, :min_expiry]
   defp same_summary?(entry, summary), do: Map.take(entry, @summary_fields) == summary
@@ -464,7 +541,8 @@ defmodule Elzoo.Artifact.CheckpointTree do
 
   # Items are in artifact-version, position, or membership-key order.
   # The writer reuses old child entries verbatim when no update reaches them.
-  def write(art, stream, scope, kind, sequence, witness, items, previous, updates) do
+  def write(art, stream, scope, kind, sequence, witness, items, previous, updates, count \\ nil) do
+    count = count || length(items)
     family = if previous, do: :incremental, else: :anchor
     budget = model_budget(stream, art.limits)
 
@@ -501,7 +579,7 @@ defmodule Elzoo.Artifact.CheckpointTree do
         previous ->
           with {:ok, children, context} <-
                  rewrite(previous.children, previous.node.level, updates, context) do
-            write_root(children, previous.node.level, length(items), context)
+            write_root(children, previous.node.level, count, context)
           end
 
         true ->

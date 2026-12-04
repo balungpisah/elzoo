@@ -330,4 +330,11 @@ defmodule Elzoo.ArtifactPostgresTest do
   test("PR9 sweep_unrecorded/4 fails closed before it deletes anything", ctx,
     do: R.sweep_fails_closed(pg_fx(ctx))
   )
+
+  @tag timeout: 180_000
+  test "ELZ-532 PostgreSQL seeded reads and threshold writes follow requested paths", %{pg: pg} do
+    for {versions, depth} <- [{40, 2}, {800, 4}] do
+      Elzoo.Artifact.SelectiveScenarios.read_cost(pg, versions, depth)
+    end
+  end
 end

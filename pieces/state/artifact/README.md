@@ -205,7 +205,12 @@ rows before the selected root R. It validates row R against the witness if
 R is above `low_water`. When R equals `low_water`, row R was pruned. A
 missing, invalid or mismatched witness rejects the seed. With no usable
 seed an unpruned load reads from sequence 1. Damage limited to skipped
-rows leaves the seeded answer unchanged.
+rows leaves the seeded answer unchanged. A selective load validates the
+root, the nodes and chunks on the paths it reads, and the sampled tail.
+Damage in an unread node or chunk leaves its answer unchanged. An
+incremental write carries forward unread links, including links to damaged
+children. Full-view operations detect that damage and apply the same
+fallback rule. Full compaction rewrites the tree from a usable view.
 
 `new_version` requires at least one recorded version (any state) of the
 artifact, else `:not_found`; `put` allocates `max_version + 1` (`v1` for a
@@ -348,13 +353,23 @@ versions `0x41000000..0x41FFFFFF` and `0x42000000..0x42FFFFFF` reserved
 for Artifact. The former serves artifacts and index positions, the
 latter index membership.
 
-On a successful seeded load, each operation reads the full selected tree,
-the sampled tail and the witness if retained. An unpruned fallback reads
-from 1. ELZ-532 narrows artifact reads, except for operations that require
-the full view (including `versions/3` and `compact/3`). ELZ-533 narrows the
-index read and writer. Until ELZ-534, `reap/3` and `delete_all/3` scan the
-full view and retry deletes for every deleted record. No operation in
-ELZ-531 writes an `artifact_absent` confirmation.
+A successful selective artifact load reads the root and the remaining
+nodes and chunk on each path required by the requested version, the head
+or a version named in the tail. It reads the actual rows through the sampled
+revision, plus the witness at R when retained. Shared paths read each
+checkpoint once. If the tail deletes the head, finding its successor adds
+at most one descent and one chunk beyond the paths already read. An
+automatic write that adds versions can also read the right-edge path and
+its last chunk. The cost depends on effective fanout, chunk size and actual
+depth. Packed trees have logarithmic depth, and incremental trees follow
+their encoded 256-level cap. An unpruned fallback reads from sequence 1.
+A retained fallback can read the full anchor.
+
+`versions/3`, `compact/3` and `compact_index/2` read the full selected
+tree. The tenant index page and writer still read the full index view.
+Until ELZ-534, `reap/3` and `delete_all/3` also read the full view and
+retry deletes for every deleted record. This revision does not write
+`artifact_absent` confirmations.
 
 Depth counts node levels, including the root. With packed 64-entry nodes
 and 64 records per chunk, depths one, two and three cover 4,096, 262,144
@@ -519,6 +534,13 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- ELZ-532 (#1269), **breaking**. A selective operation detects damage in
+  the root, the children it reads and the sampled tail. An incremental
+  write carries unread links forward, including links to damaged children.
+  Trees from ELZ-531 require no migration. To keep the older full-history
+  rule, use a root-free, unpruned stream and disable automatic writes with
+  `checkpoint_rows: :never`. Reads continue probing both root keys.
 
 - ELZ-531 (#1268), **breaking**. An artifact or index checkpoint changes
   damage detection for its skipped prefix. Verified full compaction can
