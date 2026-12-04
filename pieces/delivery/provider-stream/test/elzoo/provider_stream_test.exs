@@ -708,6 +708,9 @@ defmodule Elzoo.ProviderStreamTest do
       caller = in_caller(Fixture.acking_sink(), Fixture.settings(), origin, true)
       assert {{:complete, _}, _, messages} = await_caller(caller)
       refute Enum.any?(messages, &trace?/1), inspect(messages, limit: 5)
+      # One :child message per sink call (25 frames) is taken before the
+      # return: the caller's mailbox is empty.
+      assert messages == [], inspect(messages, limit: 5)
     end
 
     test "ended_sink_is_sink_failed" do
@@ -962,6 +965,28 @@ defmodule Elzoo.ProviderStreamTest do
       :erlang.resume_process(scope)
       assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 6_000
       wait_until(fn -> not Process.alive?(scope) end)
+    end
+
+    test "a scope child runs nothing before its go, and its caller is told first" do
+      test = self()
+
+      # The child body alone (scope_body/4 is public only for this test): it
+      # holds until the go.
+      go = make_ref()
+
+      held =
+        spawn(fn -> Elzoo.ProviderStream.scope_body(go, test, [], fn -> send(test, :acted) end) end)
+
+      refute_receive :acted, 200
+      send(held, {go, :go})
+      assert_receive :acted, 5_000
+
+      # In a scope: when a child acts, its caller already holds its pid.
+      {_, ref} = scope = Elzoo.ProviderStream.scope_start(self())
+      {:ok, child} = Elzoo.ProviderStream.scope_child(scope, fn -> send(test, {:acted, self()}) end)
+      assert_receive {:acted, ^child}, 5_000
+      assert_received {^ref, :child, ^child}
+      Elzoo.ProviderStream.scope_end(scope)
     end
 
     defp queued?(pid, message) do

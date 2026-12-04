@@ -181,11 +181,7 @@ defmodule Elzoo.ProviderStream do
         go = make_ref()
 
         child =
-          spawn_link(fn ->
-            receive do: ({^go, :go} -> :ok)
-            Process.put(:"$callers", [from | callers])
-            fun.()
-          end)
+          spawn_link(fn -> scope_body(go, from, callers, fun) end)
 
         send(caller, {tell, :child, child})
         send(child, {go, :go})
@@ -207,6 +203,16 @@ defmodule Elzoo.ProviderStream do
       :close ->
         closing(children)
     end
+  end
+
+  @doc false
+  # The body of a scope child: it runs nothing until the scope's go, which the
+  # scope sends only after it has told the caller the child's pid. Public only
+  # for tests.
+  def scope_body(go, from, callers, fun) do
+    receive do: ({^go, :go} -> :ok)
+    Process.put(:"$callers", [from | callers])
+    fun.()
   end
 
   # Refuses every later start, kills every child and waits for their exits.

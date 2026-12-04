@@ -21,7 +21,10 @@ a requester's children when that requester ends (the exchange process for the
 HTTP worker, the sink call's process for a sink), and on the caller's death or
 when `run/3` is about to return it refuses any later child, kills every child,
 waits up to 5,000 ms for their exits, and exits. The scope tells
-`run/3`'s process each child's pid before that child runs anything. `run/3`
+`run/3`'s process each child's pid before that child runs anything. That is one
+small message per sink call (one per offered frame), held in `run/3`'s mailbox
+until `run/3` takes them all just before it returns, so a long stream holds as
+many until then; none is left after the return. `run/3`
 returns only after the scope is gone (a scope that has not ended 1,000 ms after
 that bound is killed) and after it has itself killed every child it was told
 of, which a child that traps exits cannot resist, and seen each end within
