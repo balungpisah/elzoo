@@ -103,10 +103,14 @@ request and:
    `connect_options` beside a `finch` option);
 2. merges the transport Need's options;
 3. merges `retry: false`, `redirect: false` and the interface's receive timeout
-   (Req's per-wait inactivity bound; the interface bounds the whole call by
-   `total_timeout_ms` through `runtime/bounded-call`, whose stop begins at that
-   bound and ends the call's process unless its answer or crash reaches the
-   guard first, ELZ-507 P4) last, and never sets `connect_options` (`Req.merge/2` would replace the
+   (Req's per-wait inactivity bound; the interface runs the whole call
+   through `runtime/bounded-call` with `timeout_ms` = `total_timeout_ms`: the
+   stop begins at that bound, an answer or crash of the call that reaches the
+   guard before its process is ended wins, including one queued behind the
+   stop, and otherwise the call is `unknown{timeout}` and its process is ended
+   (ELZ-507 P4); when the process is down and when the send returns are
+   ELZ-507 P6 and P6a within its Limits, as the `integration/ai-text` README
+   states) last, and never sets `connect_options` (`Req.merge/2` would replace the
    host's as a whole). A keyword `finch` option from the host keeps its pool
    name and settings but loses its own `receive_timeout`: Req 0.7.5 merges that
    one after the top-level timeout (`Req.Finch.build/1`), so it would override
@@ -231,25 +235,40 @@ source `:unknown`. `total_tokens` is not used.
   the wire; a host `finch` pool's own `receive_timeout` removed; malformed
   messages (empty, no `content`, not `assistant`); usage fields; redaction.
   The interface's total deadline (#1114's reproduction, through the owner
-  path, with `deadline_options/0`: `receive_timeout_ms` 1,000 and
-  `total_timeout_ms` 2,000): the endpoint keeps its `https` base URL and
+  path, `total_timeout_ms` 2,000): the endpoint keeps its `https` base URL and
   resolver double, and the transport Need returns an `adapter` that sends the
   request over real Finch (`Req.Finch.run/1`) to a loopback socket at the same
-  path. A server that sends a 200 chunked head and then one body byte every
-  250 ms (the kit's deadline scenario) gives `unknown{timeout}` with one
-  request at the server, within 3,000 ms of `:dispatch`, and the server sees
-  the client close within 1,000 ms of the delivery: `check_deadline/4`
-  returns `:ok`. The issue's shape (20 chunks 400 ms apart) gives
-  `unknown{timeout}` within 3,000 ms, not after about 8,000 ms. With a host
-  Finch pool from the transport Need (`finch: [name: pool]`), the pool's
-  connection to the stalled server is closed within 1,000 ms of the delivery,
-  so a stalled call keeps no slot of the host's pool. The three run in one
-  launch with `--repeat-until-failure 10`. Negative controls under temporary
-  edits: skipping the table's feature check sends a request, keeping
-  `req_llm`'s `finch` option fails the `connect_options` case, and running
-  `call/2` directly in `integration/ai-text`'s send task (no bound) gives no
-  delivery within 10,000 ms for the dripping endpoint and no
-  `unknown{timeout}` for the issue's shape.
+  path. A sink stamps each delivery's time, and the test waits for it at most
+  3,000 ms after `:dispatch`. The server reports each request, and the first
+  client close it sees with its time and the body bytes it had sent.
+  - Kit deadline scenario: one body byte every 250 ms and
+    `receive_timeout_ms` 600,000, far above the total, so only the total bound
+    can end the call. The result is `unknown{timeout}` with one request,
+    delivered 2,000 to 3,000 ms after `:dispatch`, after the body kept dripping
+    up to the deadline. The server saw the client close at or after the
+    deadline and within 1,000 ms of the delivery. `check_deadline/4` returns
+    `:ok`.
+  - The issue's shape: 20 chunks 400 ms apart with `receive_timeout_ms` 1,000.
+    The result is `unknown{timeout}` 2,000 to 3,000 ms after `:dispatch`, not
+    after about 8,000 ms, with the same close observation.
+  - Host pool: the transport Need also returns `finch: [name: pool]` for a
+    Finch pool of one connection that the test starts. Finch's
+    `[:finch, :queue, :stop]` event shows the stalled request checked out of
+    that pool and of no other. The kit check passes as above. A follow-up
+    request to the same server through that pool, with `pool_timeout` 1,000,
+    then gets the one slot, so the stalled call kept no slot of the host's
+    pool.
+
+  The three run in one launch with `--repeat-until-failure 10`. Negative
+  controls under temporary edits:
+  - skipping the table's feature check sends a request;
+  - keeping `req_llm`'s `finch` option fails the `connect_options` case;
+  - running `call/2` directly in `integration/ai-text`'s send task (no bound)
+    gives no delivery within the 3,000 ms wait in all three cases;
+  - the same plus a 100 ms Req receive timeout gives an early
+    `unknown{timeout}` (111 to 240 ms) that all three cases refuse;
+  - dropping the host's `finch` option after the transport Need's options
+    fails the host-pool case on the pool's checkout.
 - **Upstream.** `req_llm` 1.30.0 Chat Completions encoding through the LM
   Studio provider and its documented provider-callback API; Req 0.7.5 steps,
   `Req.Request.drop_options/2`, `Req.merge/2` option validation and the `:plug`
@@ -271,9 +290,11 @@ source `:unknown`. `total_tokens` is not used.
 
 ## Changes
 
-- ELZ-475 (#1114, non-breaking): the stop of a call to a dripping or stalled
-  endpoint now begins at the interface's `total_timeout_ms` (ELZ-507 P4), and
-  that is evidenced here (the issue's
+- ELZ-475 (#1114, non-breaking): when a call to a dripping or stalled endpoint
+  reaches the interface's `total_timeout_ms`, its stop begins there (ELZ-507
+  P4; the per-run return time and the other limits, named fallback and
+  distribution backpressure among them, are in the `integration/ai-text`
+  README), and that is evidenced here (the issue's
   reproduction through the owner path over real Finch, the kit's deadline
   scenario and a host Finch pool). No behavior of this Piece changes; the code
   is unchanged. Take this revision together with the `integration/ai-text`
