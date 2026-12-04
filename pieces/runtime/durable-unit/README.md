@@ -13,6 +13,17 @@ the existing pinned Cure compiler. No new Cure law is supplied for this shell.
 
 `Elzoo.DurableUnit.start_link(opts)` and `child_spec(opts)` use ordinary OTP
 startup, optional `name` registration and a **transient** restart policy.
+
+**Startup and recovery.** `start_link/1` returns once the options are valid
+(invalid options are still `{:error, :invalid_options}`). Recovery (the
+Writer's start and stream replay, the model read, the replay of a pending input
+through the operator and the first offer pass) runs in the started Unit, in
+`handle_continue/2`, before any call or input is handled: calls and inputs that
+arrive meanwhile wait in its mailbox. A recovery failure is the Unit's exit with
+the reason listed below, seen by a monitor, a supervisor or the next call; a
+linked caller that does not trap exits receives that exit. A stop during
+recovery takes at most the shutdown policy (5,000 ms, then a kill). To wait for
+recovery, make any call, for example `snapshot/2`.
 Required fixed-at-start settings, with no defaults:
 
 - `store`: conforming `{module, config}` Store configured using `fold(opts)`
@@ -81,7 +92,8 @@ application state; it is inspection, not monitoring.
 - Transition raise/throw/exit, malformed return or oversized result/output:
   `{:error, :durable_unit_transition_failed}` and matching shutdown, with no
   result/outbox. Deliberate restart retries unresolved input once; persistent
-  failure fails startup. Transient supervision does not loop on that shutdown.
+  failure is the started Unit's exit `{:shutdown, :durable_unit_transition_failed}`
+  during recovery. Transient supervision does not loop on that shutdown.
 - Append conflict: `{:error, :durable_unit_conflict}` and exactly
   `{:shutdown, :durable_unit_conflict}`. No losing state/outbox is installed or
   offered. Result-stage evaluation may already have run. Writer remains
@@ -93,8 +105,8 @@ application state; it is inspection, not monitoring.
   Reconcile using the existing Store confirmation contract before reopening;
   absence never proves non-commit. There is no automatic reconciliation loop.
 - Unavailable storage, unknown schema version, damaged replay, or a needed
-  pruned prefix without a usable checkpoint fail startup with
-  `{:shutdown, :durable_unit_recovery_failed}`. Public errors exclude payloads
+  pruned prefix without a usable checkpoint end the started Unit during
+  recovery with `{:shutdown, :durable_unit_recovery_failed}`. Public errors exclude payloads
   and exception text. No poison skip or repair record is supplied.
 
 ## Explicit controls and limits
@@ -137,7 +149,9 @@ poison/unknown format/storage uncertainty/transient shutdown. It also runs the
 #1125 scenarios (the explicit checkpoint hook, and a failed model query at
 start and after an append) and the ELZ-501 scenarios (the call limit of
 `step/4` and `snapshot/2`, the limit each Writer call receives, a zero limit,
-and invalid limits). Piece-local
+and invalid limits), and the ELZ-517 scenarios (start_returns_before_recovery,
+stop_during_recovery, input_during_recovery_waits and
+recovery_failure_is_the_units_exit). Piece-local
 instrumented fixtures place failures; production has no test hooks. The DU6
 negative control temporarily bypasses deduplication and must fail, then is
 reverted. These finite scenarios are not universal recovery/exactly-once proofs.
@@ -152,6 +166,16 @@ the ready Store CAS, Writer, Checkpoint and Outbox contracts; none is proved by
 these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
+
+- ELZ-517 (#1203, part 2 of 3): recovery runs in the started Unit
+  (`handle_continue/2`), not in `init/1`, so a supervisor's start, restart or
+  stop of a recovering Unit does not wait for its pattern step. Breaking under
+  the rule of AGENTS.md section 4: an output and a failure guarantee change.
+  `start_link/1` returns `{:ok, pid}` for a Unit whose recovery then fails
+  (before, `{:error, {:shutdown, reason}}`), and a linked caller that does not
+  trap exits receives that exit; a call made during recovery waits for it. How
+  to move: start the Unit under a supervisor (already a Need), and wait for
+  recovery with any call, for example `snapshot/2`.
 
 - ELZ-501 (#1191): new `step/4` and `snapshot/2` with an optional call limit,
   which a step also uses for each of its own Writer calls. Breaking under the
