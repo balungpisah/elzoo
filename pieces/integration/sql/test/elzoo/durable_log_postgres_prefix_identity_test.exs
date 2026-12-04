@@ -39,7 +39,6 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     Postgres,
     PostgresHarness,
     Record,
-    RolePrefixIdentityMigration,
     TestMigration,
     TestPrefixIdentityMigration,
     TestRepo
@@ -126,61 +125,75 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     refute first == second
   end
 
-  @tag skip: is_nil(System.get_env("ELZOO_TEST_ADMIN_DATABASE_URL"))
-  test "migration refuses unsafe role attributes and effective grants", c do
-    admin_url = System.fetch_env!("ELZOO_TEST_ADMIN_DATABASE_URL")
-    assert database_endpoint(admin_url) == database_endpoint(PostgresHarness.database_url!())
+  if System.get_env("ELZOO_TEST_ADMIN_DATABASE_URL") do
+    alias Elzoo.DurableLog.RolePrefixIdentityMigration
 
-    {:ok, admin} =
-      TestRepo.start_link(
-        name: nil,
-        url: admin_url,
-        pool_size: 1,
-        log: false
-      )
+    test "migration refuses unsafe role attributes and effective grants", c do
+      admin_url = System.fetch_env!("ELZOO_TEST_ADMIN_DATABASE_URL")
+      assert database_endpoint(admin_url) == database_endpoint(PostgresHarness.database_url!())
 
-    runtime_name = RolePrefixIdentityMigration.runtime_role(c.prefix)
-    grant_name = c.prefix <> "_grants"
-    runtime = Postgres.identifier(runtime_name)
-    granted = Postgres.identifier(grant_name)
-    admin_sql = fn statement -> SQL.query!(admin, statement, [], log: false) end
+      {:ok, admin} =
+        TestRepo.start_link(
+          name: nil,
+          url: admin_url,
+          pool_size: 1,
+          log: false
+        )
 
-    assert %{rows: [[true]]} =
-             admin_sql.("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+      runtime_name = RolePrefixIdentityMigration.runtime_role(c.prefix)
+      grant_name = c.prefix <> "_grants"
+      runtime = Postgres.identifier(runtime_name)
+      granted = Postgres.identifier(grant_name)
+      admin_sql = fn statement -> SQL.query!(admin, statement, [], log: false) end
 
-    try do
-      admin_sql.("CREATE ROLE #{runtime}")
-      admin_sql.("CREATE ROLE #{granted}")
-      sql("GRANT TRIGGER ON #{records(c)} TO #{granted}")
+      assert %{rows: [[true]]} =
+               admin_sql.("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
 
-      for {inherit, set} <- [{true, false}, {false, true}] do
-        admin_sql.("GRANT #{granted} TO #{runtime} WITH INHERIT #{inherit}, SET #{set}")
+      try do
+        admin_sql.("CREATE ROLE #{runtime}")
+        admin_sql.("CREATE ROLE #{granted}")
+        sql("GRANT TRIGGER ON #{records(c)} TO #{granted}")
 
-        assert [[^inherit, ^set, ^inherit]] =
-                 sql(
-                   """
-                   SELECT pg_has_role($1, $2, 'USAGE'), pg_has_role($1, $2, 'SET'),
-                          has_table_privilege($1, $3, 'TRIGGER')
-                   """,
-                   [runtime_name, grant_name, records(c)]
-                 ).rows
+        for {inherit, set} <- [{true, false}, {false, true}] do
+          admin_sql.("GRANT #{granted} TO #{runtime} WITH INHERIT #{inherit}, SET #{set}")
 
-        assert_unsafe_role(c)
+          assert [[^inherit, ^set, ^inherit]] =
+                   sql(
+                     """
+                     SELECT pg_has_role($1, $2, 'USAGE'), pg_has_role($1, $2, 'SET'),
+                            has_table_privilege($1, $3, 'TRIGGER')
+                     """,
+                     [runtime_name, grant_name, records(c)]
+                   ).rows
+
+          assert_unsafe_role(c)
+        end
+
+        sql("REVOKE TRIGGER ON #{records(c)} FROM #{granted}")
+
+        for role <- [runtime, granted] do
+          admin_sql.("ALTER ROLE #{role} CREATEROLE")
+          assert_unsafe_role(c)
+          admin_sql.("ALTER ROLE #{role} NOCREATEROLE")
+        end
+
+        assert :ok = migrate(c, RolePrefixIdentityMigration)
+      after
+        sql("DROP SCHEMA #{c.schema} CASCADE")
+        admin_sql.("DROP ROLE IF EXISTS #{runtime}, #{granted}")
+        Supervisor.stop(admin)
       end
+    end
 
-      sql("REVOKE TRIGGER ON #{records(c)} FROM #{granted}")
+    defp database_endpoint(url) do
+      uri = URI.parse(url)
+      {uri.host, uri.port || 5432, uri.path}
+    end
 
-      for role <- [runtime, granted] do
-        admin_sql.("ALTER ROLE #{role} CREATEROLE")
-        assert_unsafe_role(c)
-        admin_sql.("ALTER ROLE #{role} NOCREATEROLE")
+    defp assert_unsafe_role(c) do
+      assert_raise RuntimeError, ~r/runtime role has privileges/, fn ->
+        migrate(c, RolePrefixIdentityMigration)
       end
-
-      assert :ok = migrate(c, RolePrefixIdentityMigration)
-    after
-      sql("DROP SCHEMA #{c.schema} CASCADE")
-      admin_sql.("DROP ROLE IF EXISTS #{runtime}, #{granted}")
-      Supervisor.stop(admin)
     end
   end
 
@@ -408,17 +421,6 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
 
   defp migrate(c, module \\ TestPrefixIdentityMigration),
     do: Ecto.Migrator.up(TestRepo, 2, module, prefix: c.prefix, log: false)
-
-  defp database_endpoint(url) do
-    uri = URI.parse(url)
-    {uri.host, uri.port || 5432, uri.path}
-  end
-
-  defp assert_unsafe_role(c) do
-    assert_raise RuntimeError, ~r/runtime role has privileges/, fn ->
-      migrate(c, RolePrefixIdentityMigration)
-    end
-  end
 
   defp records(c), do: c.schema <> ".elzoo_log_records"
   defp delete_first(c), do: "DELETE FROM #{records(c)} WHERE stream = 'pg' AND sequence = 1"
