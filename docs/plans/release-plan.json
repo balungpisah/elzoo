@@ -16673,6 +16673,27 @@
       "issue": 1440,
       "url": "https://github.com/balungpisah/elzoo/issues/1440",
       "issue_body_sha256": "d1a171998819ac7b5689eb6d0c30cd82b9c08615d676136999d664fdf14ba137"
+    },
+    {
+      "id": "ELZ-569",
+      "title": "ELZ-569 \u2014 the exact-head hosted check is the required gate",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-569-hosted-required-gate.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1454,
+      "url": "https://github.com/balungpisah/elzoo/issues/1454",
+      "issue_body_sha256": "19ea099094400e65e8df0362f30da7709b37906d2c445aa004f4491bfaaf2afa"
     }
   ],
   "entries": [
