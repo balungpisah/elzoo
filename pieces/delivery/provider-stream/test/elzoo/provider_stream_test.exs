@@ -792,6 +792,65 @@ defmodule Elzoo.ProviderStreamTest do
       assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
       :erlang.resume_process(guard)
     end
+
+    # Resumes a process the test suspended, if it is still alive.
+    defp resume(pid) do
+      :erlang.resume_process(pid)
+    catch
+      _, _ -> :ok
+    end
+
+    test "no_worker_outlives_a_killed_exchange_during_trapping_credentials" do
+      test = self()
+
+      # The credentials Need runs in the HTTP worker: it sets trap_exit and is
+      # held, so the worker can neither see the exchange end nor clear the flag.
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {:credentials, self()})
+        receive do: (:go -> {:ok, "test-key"})
+      end
+
+      settings =
+        Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000, credentials: trapping)
+
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:credentials, worker}, 30_000
+      {:links, [exchange]} = Process.info(worker, :links)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(worker)
+    end
+
+    test "no_sink_outlives_a_killed_exchange_with_its_cleanup_suspended" do
+      test = self()
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+
+      # The sink call's guard (its link) and the cleanup process that watches
+      # the caller (its other watcher) are both suspended.
+      [exchange | _] =
+        :erlang.process_info(sink, :dictionary) |> elem(1) |> Keyword.get(:"$callers")
+
+      {:links, [guard]} = Process.info(sink, :links)
+      {:monitored_by, watchers} = Process.info(sink, :monitored_by)
+      [cleanup] = watchers -- [guard]
+      :erlang.suspend_process(guard)
+      :erlang.suspend_process(cleanup)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, elapsed, messages} = await_caller(caller)
+      assert elapsed < 10_000
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(sink)
+      resume(guard)
+      resume(cleanup)
+    end
   end
 
   describe "protocol" do

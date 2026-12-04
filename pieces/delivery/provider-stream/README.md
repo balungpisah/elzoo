@@ -17,10 +17,12 @@ the calling process. `run/3` runs in a process that is never linked to the
 caller (`runtime/bounded-call`); the HTTP worker is linked to that process and
 watches it, and stops trapping exits once the credentials Need returns, so it
 ends with that process even when the Need set `trap_exit`; each sink call runs
-through `runtime/bounded-call`, in a process that is registered before the sink
-runs and is ended, and seen to end, before `run/3` returns or when the caller
-dies, also when the exchange process itself was killed; no reply, `:DOWN` or
-`:EXIT` message is left in the caller. Both workers are dead before `run/3`
+through `runtime/bounded-call`. The HTTP worker and each sink call process
+record themselves, before they run anything, in a table the caller owns and
+with a process that watches the caller. Before `run/3` returns, also after the
+exchange process crashed, the caller kills every recorded process and that
+watcher and waits up to 5,000 ms for their ends; if the caller dies, the watcher
+kills them. No reply, `:DOWN` or `:EXIT` message is left in the caller. Both workers are dead before `run/3`
 returns, except on the backstop path (the bound `total_timeout_ms +
 ack_timeout_ms + 5,000`, which the loop's own deadline reaches first), where the
 HTTP worker ends through its link to the killed process, possibly just after

@@ -64,17 +64,21 @@ defmodule Elzoo.ProviderStream do
   # The exchange runs as one runtime/bounded-call function, never linked to the
   # caller. The bound is a backstop only: the loop's own deadline ends every
   # path first. The loop traps exits; the HTTP worker stays linked to it and
-  # also watches it, so a caller's death (which kills the loop) ends the worker
-  # and its socket. Each sink call process is registered with `sinks` before
-  # the sink runs; `sinks` ends every one still alive, and sees it end, before
-  # run/3 returns, or when the caller dies, so no sink outlives the exchange.
+  # also watches it. The HTTP worker and each sink call process record
+  # themselves, before they run anything, in a table the caller owns and with
+  # `sinks`, a process that watches the caller. Before run/3 returns, the
+  # caller itself kills every recorded process and `sinks`, and waits up to
+  # 5,000 ms for their ends; if the caller dies, `sinks` kills them. So no
+  # worker or sink outlives the exchange, also when the exchange crashed.
   defp bounded(body, model, sink, c, deadline, seam) do
     caller = self()
+    held = :ets.new(__MODULE__, [:set, :public])
     sinks = spawn(fn -> sinks(Process.monitor(caller), []) end)
+    record = {held, sinks}
 
     exchange = fn ->
       Process.flag(:trap_exit, true)
-      exchange(body, model, sink, c, deadline, seam, sinks)
+      exchange(body, model, sink, c, deadline, seam, record)
     end
 
     result =
@@ -84,66 +88,71 @@ defmodule Elzoo.ProviderStream do
         {:error, :timeout} -> {:incomplete, :timeout}
       end
 
-    end_sinks(sinks)
+    end_recorded(held, sinks)
     result
   end
 
-  # Asks `sinks` to end every sink call process it holds and waits for its end.
-  defp end_sinks(sinks) do
-    ref = Process.monitor(sinks)
-    send(sinks, :end)
+  # The caller's own cleanup: the table goes first, so a process that has not
+  # recorded itself yet never runs; then every recorded process and `sinks`
+  # are killed, and their ends awaited up to 5,000 ms in all.
+  defp end_recorded(held, sinks) do
+    pids = [sinks | Enum.map(:ets.tab2list(held), fn {pid} -> pid end)]
+    :ets.delete(held)
+    watched = Enum.map(pids, &{&1, Process.monitor(&1)})
+    Enum.each(pids, &Process.exit(&1, :kill))
+    last = System.monotonic_time(:millisecond) + 5_000
 
-    receive do
-      {:DOWN, ^ref, :process, _, _} -> :ok
-    after
-      5_000 ->
-        Process.exit(sinks, :kill)
-        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
-    end
-  end
-
-  defp sinks(caller, held) do
-    receive do
-      {:sink, pid, ref} ->
-        send(pid, {ref, :registered})
-        sinks(caller, [{pid, Process.monitor(pid)} | held])
-
-      {:DOWN, ^caller, :process, _, _} ->
-        end_held(held)
-
-      {:DOWN, ref, :process, _, _} ->
-        sinks(caller, List.keydelete(held, ref, 1))
-
-      :end ->
-        end_held(held)
-    end
-  end
-
-  defp end_held(held) do
-    Enum.each(held, fn {pid, _} -> Process.exit(pid, :kill) end)
-
-    Enum.each(held, fn {_, ref} ->
+    Enum.each(watched, fn {_, ref} ->
       receive do
         {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        max(last - System.monotonic_time(:millisecond), 0) -> Process.demonitor(ref, [:flush])
       end
     end)
   end
 
-  # Runs in the sink call's own process: it is registered with `sinks` before
-  # the sink runs, and does not run the sink once `sinks` has ended.
-  defp registered(sinks, run) do
-    monitor = Process.monitor(sinks)
-    ref = make_ref()
-    send(sinks, {:sink, self(), ref})
-
+  # Ends every recorded process when the caller dies.
+  defp sinks(caller, held) do
     receive do
-      {^ref, :registered} ->
-        Process.demonitor(monitor, [:flush])
-        run.()
+      {:record, pid, ref} ->
+        send(pid, {ref, :recorded})
+        sinks(caller, [{pid, Process.monitor(pid)} | held])
 
-      {:DOWN, ^monitor, :process, _, _} ->
-        :sink_failed
+      {:DOWN, ^caller, :process, _, _} ->
+        Enum.each(held, fn {pid, _} -> Process.exit(pid, :kill) end)
+
+      {:DOWN, ref, :process, _, _} ->
+        sinks(caller, List.keydelete(held, ref, 1))
     end
+  end
+
+  # Runs in the HTTP worker's or a sink call's own process: it records itself
+  # in the caller's table and with `sinks` before `run` runs, and does not run
+  # `run` once the table or `sinks` is gone.
+  defp recorded({held, sinks}, run) do
+    if in_table?(held) do
+      monitor = Process.monitor(sinks)
+      ref = make_ref()
+      send(sinks, {:record, self(), ref})
+
+      receive do
+        {^ref, :recorded} ->
+          Process.demonitor(monitor, [:flush])
+          run.()
+
+        {:DOWN, ^monitor, :process, _, _} ->
+          :not_recorded
+      end
+    else
+      :not_recorded
+    end
+  end
+
+  # false once the caller has deleted the table (run/3 returned) or died.
+  defp in_table?(held) do
+    :ets.insert(held, {self()})
+  rescue
+    ArgumentError -> false
   end
 
   defp config(settings) do
@@ -170,17 +179,17 @@ defmodule Elzoo.ProviderStream do
 
   defp integer?(n, max), do: is_integer(n) and n >= 1 and n <= max
 
-  defp exchange(body, model, sink, c, deadline, seam, sinks) do
+  defp exchange(body, model, sink, c, deadline, seam, record) do
     parent = self()
     tag = make_ref()
-    http = spawn_link(fn -> http(parent, tag, body, c, seam) end)
+    http = spawn_link(fn -> recorded(record, fn -> http(parent, tag, body, c, seam) end) end)
 
     loop(%{
       tag: tag,
       http: http,
       monitor: Process.monitor(http),
       sink: sink,
-      sinks: sinks,
+      record: record,
       callback_ref: make_ref(),
       seq: 0,
       ack_timeout_ms: c.ack_timeout_ms,
@@ -258,8 +267,8 @@ defmodule Elzoo.ProviderStream do
     }
 
     s = %{s | seq: s.seq + 1}
-    {sink, sinks} = {s.sink, s.sinks}
-    run = fn -> registered(sinks, fn -> call(sink, frame) end) end
+    {sink, record} = {s.sink, s.record}
+    run = fn -> recorded(record, fn -> call(sink, frame) end) end
 
     case Elzoo.BoundedCall.run(run, min(s.ack_timeout_ms, remaining(s))) do
       {:ok, {:ack, ref, seq}} when ref == frame.callback_ref and seq == frame.seq ->
