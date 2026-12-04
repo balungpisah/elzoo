@@ -450,6 +450,18 @@ defmodule Elzoo.Artifact.CheckpointTree do
     }
   end
 
+  def reusable_layout?(art, stream, trees) do
+    fanout = effective_fanout(art, model_budget(stream, art.limits))
+
+    Enum.all?(trees, fn
+      nil -> true
+      %{node: node} -> node.fanout <= fanout and node.chunk_records <= art.checkpoint_chunk_records
+    end)
+  end
+
+  defp effective_fanout(art, budget),
+    do: min(art.checkpoint_fanout, div(budget - @header_bytes, @entry_bytes))
+
   # Items are in artifact-version, position, or membership-key order.
   # The writer reuses old child entries verbatim when no update reaches them.
   def write(art, stream, scope, kind, sequence, witness, items, previous, updates) do
@@ -460,8 +472,7 @@ defmodule Elzoo.Artifact.CheckpointTree do
       if previous do
         {previous.node.fanout, previous.node.chunk_records}
       else
-        {min(art.checkpoint_fanout, div(budget - @header_bytes, @entry_bytes)),
-         art.checkpoint_chunk_records}
+        {effective_fanout(art, budget), art.checkpoint_chunk_records}
       end
 
     context = %{

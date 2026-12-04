@@ -1897,6 +1897,108 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
   end
 
+  test "ELZ-531 lower handle limits refuse an incompatible artifact checkpoint" do
+    for {chunks, fanout} <- [{2, 4}, {4, 2}] do
+      {m, _fake} = fake_memory()
+      {original, lowered} = checkpoint_handles(m, chunks, fanout)
+      c = caller("artifact-layout-#{chunks}-#{fanout}")
+      id = "artifact"
+      stream = Record.stream(c.tenant, id)
+
+      for version <- 1..8 do
+        assert {:ok, %{version: ^version}} = Artifact.put(original, c, id, H.input("bytes"))
+      end
+
+      assert_checkpoint_layout(m.store, stream, :artifact, 16, 4, 4)
+      Elzoo.Artifact.CheckpointScenarios.append_foreign(m.store, stream, 15)
+
+      assert {:ok, %{version: 9}} = Artifact.stage(lowered, c, id, H.input("bytes"))
+      assert drain_checkpoint_writes(stream) == []
+      assert_checkpoint_layout(m.store, stream, :artifact, 16, 4, 4)
+      assert {:ok, %{version: 8}} = Artifact.head(lowered, c, id)
+
+      assert {:ok, %{retained_through: 32}} = Artifact.compact(lowered, c, id)
+      assert_checkpoint_layout(m.store, stream, :artifact, 32, chunks, fanout)
+      assert {:ok, %{version: 8}} = Artifact.head(lowered, c, id)
+
+      Elzoo.Artifact.CheckpointScenarios.append_foreign(m.store, stream, 15)
+      assert {:ok, %{version: 9}} = Artifact.commit(lowered, c, id, 9)
+      assert_checkpoint_layout(m.store, stream, :artifact, 48, chunks, fanout, :incremental)
+    end
+  end
+
+  test "ELZ-531 lower handle limits refuse both incompatible index checkpoints" do
+    for {chunks, fanout} <- [{2, 4}, {4, 2}] do
+      {m, _fake} = fake_memory()
+      {original, lowered} = checkpoint_handles(m, chunks, fanout)
+      c = caller("index-layout-#{chunks}-#{fanout}")
+      stream = Record.index_stream(c.tenant)
+
+      for number <- 1..16 do
+        assert {:ok, %{version: 1}} = Artifact.put(original, c, "id-#{number}", H.input("bytes"))
+      end
+
+      for kind <- [:position, :membership],
+          do: assert_checkpoint_layout(m.store, stream, kind, 16, 4, 4)
+
+      Elzoo.Artifact.CheckpointScenarios.append_foreign(m.store, stream, 15)
+      assert {:ok, %{version: 1}} = Artifact.stage(lowered, c, "new-id", H.input("bytes"))
+
+      assert {:ok, %{entries: entries, cursor: 2} = page} = Artifact.list(lowered, c, 2, nil)
+      assert Enum.map(entries, & &1.artifact_id) == ["id-1", "id-2"]
+      assert drain_checkpoint_writes(stream) == []
+
+      for kind <- [:position, :membership],
+          do: assert_checkpoint_layout(m.store, stream, kind, 16, 4, 4)
+
+      assert {:ok, %{retained_through: 32}} = Artifact.compact_index(lowered, c)
+
+      for kind <- [:position, :membership],
+          do: assert_checkpoint_layout(m.store, stream, kind, 32, chunks, fanout)
+
+      assert {:ok, ^page} = Artifact.list(lowered, c, 2, nil)
+
+      Elzoo.Artifact.CheckpointScenarios.append_foreign(m.store, stream, 15)
+      assert {:ok, %{version: 1}} = Artifact.stage(lowered, c, "another-id", H.input("bytes"))
+
+      for kind <- [:position, :membership],
+          do: assert_checkpoint_layout(m.store, stream, kind, 48, chunks, fanout, :incremental)
+    end
+  end
+
+  defp checkpoint_handles(m, chunks, fanout) do
+    settings = [checkpoint_rows: 16, object_store: m.object_store, clock: {:manual, m.clock}]
+
+    assert {:ok, original} =
+             Artifact.new([
+               {:store, m.store},
+               {:checkpoint_chunk_records, 4},
+               {:checkpoint_fanout, 4} | settings
+             ])
+
+    counted = Elzoo.Artifact.CountingStore.wrap(m.store, self())
+
+    assert {:ok, lowered} =
+             Artifact.new([
+               {:store, counted},
+               {:checkpoint_chunk_records, chunks},
+               {:checkpoint_fanout, fanout} | settings
+             ])
+
+    {original, lowered}
+  end
+
+  defp assert_checkpoint_layout(store, stream, kind, sequence, chunks, fanout, family \\ :anchor) do
+    root = Elzoo.Artifact.CheckpointTree.root_version(kind, family)
+
+    assert {:ok,
+            %{
+              sequence: ^sequence,
+              model: <<_::binary-size(27), ^chunks::16, ^fanout::16, _::binary>>
+            }} =
+             Elzoo.DurableLog.Store.read(store, :latest_checkpoint, [stream, root])
+  end
+
   @tag timeout: 180_000
   test "ELZ-531 incremental checkpoints have a pinned stored model-byte total" do
     {m, _fake} = fake_memory()

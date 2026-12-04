@@ -333,7 +333,11 @@ root-free, unpruned stream.
 fits each leaf and node within the Store's `max_checkpoint_bytes`.
 Automatic checkpointing requires `max_checkpoint_bytes` of at least
 `max_record_bytes + 1_024`. The full checked size includes model bytes,
-stream bytes and 131 bytes of Store framing and digest.
+stream bytes and 131 bytes of Store framing and digest. If a new handle
+lowers either layout limit below the loaded tree's limit, the automatic
+checkpoint attempt fails and the committed operation retains its result.
+Existing checkpoints remain readable. After the stream advances,
+`compact/3` and `compact_index/2` can write full trees under the new limits.
 
 An artifact checkpoint contains every version's latest record, including
 deleted records, the ever-committed flag and the confirmation stamp.

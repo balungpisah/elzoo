@@ -1797,9 +1797,15 @@ defmodule Elzoo.Artifact do
 
   defp checkpoint(art, view, kind, trigger) do
     result =
-      case kind do
-        :artifact -> checkpoint_artifact(art, view, trigger)
-        :position -> checkpoint_index(art, view, trigger)
+      if trigger == :automatic and not view.replace_tree? and
+           not CheckpointTree.reusable_layout?(art, view.stream, [view.tree, view.membership]) do
+        {:error, :checkpoint_layout_exceeds_limits,
+         %{chunks_written: 0, nodes_written: 0, depth: 0}}
+      else
+        case kind do
+          :artifact -> checkpoint_artifact(art, view, trigger)
+          :position -> checkpoint_index(art, view, trigger)
+        end
       end
 
     {outcome, stats} =
