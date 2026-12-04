@@ -60,16 +60,18 @@ output's requested schema. It is not bound to a Port and does not change
 
 **Governing rule.** Every schema the checker accepts is validated as its
 canonical copy (below), and that copy validates every value as JSV 0.28.1
-validates it against the original schema. Where JSV would refuse the
-original, or where the original's meaning is ambiguous (two readings of a
-reference, of a resource URI or of a scope), the checker refuses. The rules
+validates it against the original schema. The checker translates the HTTPS
+spelling of draft-07 to the HTTP spelling that JSV recognizes. Apart from
+that spelling, the checker refuses where JSV would refuse the original or
+its meaning is ambiguous (two readings of a reference, resource URI or
+scope). The rules
 below are the cases of this rule; a seeded differential test
 (`differential: an accepted schema is one JSV builds, and every instance
 agrees`) checks it against JSV on generated schemas.
 
 `Elzoo.PayloadSchema.Untrusted.build(schema)` returns `{:ok, checked}`,
-`{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
-below hits its work, heap or backstop budget. Both `build/2` and
+`{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` on a work,
+heap or backstop overrun or an external kill of either process. Both `build/2` and
 `check/3` of this module take one option, `backstop_ms` (default 30,000, at
 least 1,000 and at most 600,000); any other option, and any other value, raises
 `ArgumentError`. There is no other option, so nothing else (no test hook) is
@@ -233,44 +235,46 @@ scan checked. The value of a `const` or `enum` keyword is copied unchanged
 other literal data has no effect on validation (`default` and `examples` are
 annotations, unknown keywords are ignored).
 
-The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run in
-a fresh worker started with `spawn_monitor` (never linked). The worker is
-bounded by the work it does, not by how busy the node is:
+The scan, `JSV.build/2` (same options as `build/2`) and `JSV.validate/3` run
+in a fresh worker. The caller starts and monitors the worker and a guard.
+Neither process links to the caller. The guard links to the worker, which
+waits for that link before starting work.
 
-- **Work:** the caller samples the worker's reduction count every 5 ms while it
-  waits, and kills it past **20,000,000 reductions** (JSV builds the 87,653-byte
-  OpenAI responses schema in about 1,000,000; the 30-level `allOf` fan-out
-  reaches the bound in about a second of its own CPU time). The worker checks
-  the same bound itself before it answers, so work that crosses the bound
-  between two samples is still an overrun. A saturated node
-  slows the worker but does not change its reduction count, so an ordinary
-  schema is not refused because the node is busy.
-- **Memory:** `:max_heap_size` **4,194,304 words** (shared binaries included,
-  `kill: true`, no error log).
-- **Wall clock, as a backstop only:** `backstop_ms` (default **30,000 ms**,
-  1,000..600,000) for a worker that is starved or blocked without doing work.
-  The worker arms its own `:timer.kill_after/2` for the same backstop.
-- **Lifecycle:** the caller first starts a guard process (unlinked,
-  monitored). The guard monitors the caller and only then starts the worker,
-  linked to itself, so no worker ever runs without a guard. The worker
-  delivers its answer as its exit reason, so the guard can forward it only
-  after the worker has ended. If the caller dies at any point, the guard kills
-  the worker and ends. If anything raises in the caller after the guard has
-  started, the caller tells the guard to stop (the guard kills the worker and
-  waits for its exit) and waits for the guard before the raise goes on. The
-  caller returns only after the guard's DOWN, so when
-  `build/2` or `check/3` returns, the worker and the guard have both ended, on
-  every path (answer, work bound seen by the caller or by the worker itself,
-  backstop, heap, crash), and no message or monitor is left.
+- **Work:** The caller samples the worker's reduction count every 5 ms while it
+  waits and kills it past **20,000,000 reductions**. The worker checks the same
+  bound before it answers, so work that crosses the bound between two samples
+  is still an overrun.
+- **Memory:** The worker starts with a **4,194,304-word** `:max_heap_size` cap
+  (shared binaries included, `kill: true`, no error log). The caller sends
+  the inputs directly to the worker, including the schema on a build or the
+  compiled schema and value on a check. The worker collects garbage with the
+  inputs live before it starts to enforce the cap. The collection can hold
+  the input and space for the new heap at once, so an input below the cap
+  can still exceed the budget. A list of 650,000 elements (1,300,000 words by
+  `:erts_debug.flat_size/1`, under a third of the cap) passes the array check
+  in the tests. Larger inputs may yield `{:error, :budget_exceeded}`. The
+  exact cutoff depends on how ERTS sizes the heap. The caller's own copies
+  stay outside the cap.
+- **Wall clock:** `backstop_ms` (default **30,000 ms**, 1,000..600,000) is a
+  backstop for a starved or blocked worker. The guard owns the backstop
+  timer and kills the worker when it fires. ERTS cancels the timer when the
+  guard ends. The caller also checks a wall-clock deadline while it waits.
+- **Lifecycle:** The worker monitors the caller while it waits to start,
+  including before the guard exists. The guard monitors the caller and
+  kills the worker if the caller dies. The worker replies through its exit
+  reason, and the guard forwards the answer. The caller waits for both
+  monitor DOWN messages before returning. If the guard dies without an
+  answer, the caller kills any remaining worker. If a raise, throw or
+  catchable exit interrupts the call, the caller stops the
+  processes, consumes their DOWN messages and drains any pending answer
+  before propagating the original failure. The caller keeps its links and
+  exit-trapping flag and the call leaves no message or monitor behind.
 
-The caller receives only the result, flushes the monitor and leaves no process
-or message behind. A worker killed by any of these bounds is
-`{:error, :budget_exceeded}` from `build/2` and `check/3`; an exception inside
-JSV is `:invalid_schema` or a mismatch, not an overrun. The heap budget counts
-the worker's own copy of the schema, so a schema well under the byte bound can
-still be `:budget_exceeded` (about 1.6 MB of small nested objects is, in the
-tests). `Elzoo.PayloadSchema.Untrusted.limits/0` returns the bounds and the
-default backstop. No logs or telemetry are emitted.
+An external kill of the worker or guard returns `{:error, :budget_exceeded}`
+from `build/2` and `check/3`. A failure handled inside the scan or JSV is an
+`:invalid_schema` refusal or a schema mismatch. `limits/0` returns the
+bounds and default backstop. The byte and depth limits apply to the schema
+passed to `build/1,2`. No logs or telemetry are emitted.
 
 The reference scan and the cycle search are linear in the schema size: the
 search visits each subschema at most once (a depth-first search that marks
@@ -279,9 +283,8 @@ only its validation is exponential. The cycle rule is syntactic: it removes ever
 validator that follows references eagerly can recurse without consuming the
 value. An acyclic schema can still be expensive (for example nested `allOf`
 pairs that double the work at each level); the work bound stops it. The bounds
-cover one call's worker reductions, heap and (as a backstop) wall time, not
-the scheduler time other processes lose while the worker runs, nor the copy
-of the schema and value into the worker.
+cover one call's worker reductions, heap and (as a backstop) wall time. They do not
+measure the scheduler time other processes lose while the worker runs.
 
 **Refusal classes.** Each refusal belongs to one rule above, and the tests
 name it (`explain/1`, `@doc false`): `:shape` and `:json` (not plain JSON
@@ -295,7 +298,8 @@ local, unambiguous JSON Pointer, or that targets `const`, `enum`, `default` or
 register as written, a relative `$id` without a base, a conflicting
 duplicate, a draft-07 `additionalItems` with a `$id` beside a list-valued
 `items`), `:targets` (an unresolved pointer, a name-map target or the root
-member `""`), `:cycle`, and `:budget`. The
+member `""`), `:cycle`, `:jsv_copy` (JSV refuses the canonical copy),
+`:exception` (a raise inside the scan or JSV) and `:budget`. The
 differential test asserts that every schema the checker refuses while JSV
 builds the original falls into one of these classes. Known over-refusals of
 this kind are rare: for example an `$id` with an explicit default port
@@ -346,7 +350,7 @@ and output bindings; it executes none of those boundaries.
 ## Pinned validator fit and evidence
 
 The test `pinned validator fit cases and integer controls have the documented
-divergence` exercises JSV 0.27.0 with the settings above and ex_json_schema
+divergence` exercises JSV 0.28.1 with the settings above and ex_json_schema
 0.11.5 using direct resolve/validate. `invalid` means validation refusal; all builds succeed except the stated Ex
 dialect refusal. (An earlier revision of this table also had a column for the
 repository-only `Elzoo.McpClient.Snapshot.check/3` probe; it was never
@@ -444,3 +448,13 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   ignores additionalItems, so drop it); and move a schema that a $ref targets
   inside const, enum, default or examples data under $defs or definitions,
   point the $ref there, and keep the annotation data as it was.
+
+- ELZ-540 (#1289–#1294): The worker's input copy now counts toward
+  `heap_words` from the start. In particular, a value passed to `check/3`
+  or a schema passed to `build/1` whose copy exceeds a third of the worker's
+  heap cap (1,398,101 words) can now return `{:error, :budget_exceeded}` where
+  it previously succeeded. Garbage collection can use both the old and new
+  heaps while the input is live. Only the worker receives the input
+  directly, and the guard owns an ERTS timer. To move, keep inputs within a
+  tighter caller-side bound, such as the descriptor bound in
+  `integration/mcp-client`.
