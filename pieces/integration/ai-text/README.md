@@ -54,8 +54,8 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
      (the value does not name a live local `Task.Supervisor`, the supervisor
      is at `max_children` or absent, or the start did not commit; the call
      never ran, ELZ-507 P8b, P8c), the plain form runs with the time left of
-     `total_timeout_ms`, so `call/2` runs once and no error of the first
-     attempt reaches the send. Each call that runs under a supervisor is a
+     `total_timeout_ms`, so `call/2` runs at most once (none when no time is
+     left, ELZ-507 P4) and no error of the first attempt reaches the send. Each call that runs under a supervisor is a
      temporary child of it and takes one of its slots while it runs.
 
    `{:ok, result}` is handled as before; `{:error, :crashed}` (a raise, throw

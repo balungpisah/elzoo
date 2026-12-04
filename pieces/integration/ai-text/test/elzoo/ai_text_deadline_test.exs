@@ -164,7 +164,7 @@ defmodule Elzoo.AiTextDeadlineTest do
   defp observed_sink(test, obs) do
     fn key, delivery ->
       %{call: call, ticks: ticks} = Agent.get(obs, & &1)
-      send(test, {:at_sink, key, is_pid(call) and Process.alive?(call), ticks})
+      send(test, {:at_sink, key, call, is_pid(call) and Process.alive?(call), ticks})
       send(test, {AiText, key, delivery})
       :ok
     end
@@ -188,7 +188,10 @@ defmodule Elzoo.AiTextDeadlineTest do
     assert {:outcome, _, {:unknown, :timeout}} = delivery
     assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
     # Observed inside the sink, before the delivery reached the test.
-    assert_received {:at_sink, _, alive_at_sink, 0}
+    # The stalled work registered its own pid, and that process was dead when
+    # the sink ran.
+    assert_received {:at_sink, _, call, alive_at_sink, 0}
+    assert is_pid(call) and call != self(), inspect(call)
     refute alive_at_sink
 
     assert :ok ==
@@ -225,7 +228,8 @@ defmodule Elzoo.AiTextDeadlineTest do
     {delivery, elapsed, _} = dispatch(c, ctx, "drip", 3_000)
     assert {:outcome, _, {:unknown, :timeout}} = delivery
     assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
-    assert_received {:at_sink, _, alive_at_sink, ticks_at_sink}
+    assert_received {:at_sink, _, call, alive_at_sink, ticks_at_sink}
+    assert is_pid(call) and call != self(), inspect(call)
     refute alive_at_sink
     # 2,000 ms of 250 ms steps: about 8 ticks before the stop.
     assert ticks_at_sink >= 4, inspect(ticks_at_sink)
