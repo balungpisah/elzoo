@@ -17120,10 +17120,10 @@
       "id": "integration/ai-text-anthropic",
       "job": "ELZ-079",
       "note": "Anthropic Messages API provider of integration/ai-text through req_llm 1.31's documented provider-callback API: anthropic-version 2026-10-21, max_retries 0, one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); key only from the injected Need as api_key; sampling not declared; structured output through output_config.format; cache hint mapped to cache_control markers (system and tools, at most one message, 5m or 1h) or refused, a message breakpoint marking exactly the named message at its index in req_llm's wire list (each run of consecutive tool results one message) and a tool result before the end of its run refused unsupported_feature; image input declared: a user parts message as one message of text and base64 image blocks in order, refused unsupported_feature for a model whose llm_db input modalities lack image or a cache breakpoint on the parts message, and too_large for an image over the documented 10 MB base64 limit; usage and cache counters from the raw usage map with absent fields :unknown; documented error statuses mapped to the interface's failure tags.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-anthropic/piece.json",
-      "manifest_sha256": "b06fb2bc50ff36af76aaf810883c50e894bb02f5b30a948283a4b0dd2727e923",
+      "manifest_sha256": "fffa6f32be23b3dc81ae724da2b95daf0f9116c53dcbc09348e0751ca226ae6f",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
