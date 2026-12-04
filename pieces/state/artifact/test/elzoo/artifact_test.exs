@@ -2249,4 +2249,79 @@ defmodule Elzoo.ArtifactTest do
 
   test "R7 sweep_unrecorded/4 removes objects with no record and keeps recorded ones",
     do: R.sweep(s3_memory())
+
+  test "ELZ-531 incremental membership splits keep the new root usable" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: 16, checkpoint_chunk_records: 4, checkpoint_fanout: 4}
+    tenant = "membership-insert"
+    c = caller(tenant)
+    stream = Record.index_stream(tenant)
+    scope = %{tenant: tenant, artifact_id: nil}
+    store = Elzoo.DurableLog.Store
+    tree = Elzoo.Artifact.CheckpointTree
+
+    for number <- 1..16 do
+      assert {:ok, %{version: 1}} = Artifact.stage(art, c, "id-#{number}", H.input("bytes"))
+    end
+
+    assert {:ok, head} = store.read(m.store, :head, [stream])
+
+    assert {:ok, root} =
+             store.read(m.store, :latest_checkpoint, [
+               stream,
+               tree.root_version(:membership, :anchor)
+             ])
+
+    assert {:ok, before} = tree.load(m.store, stream, scope, :membership, root, head)
+    assert length(checkpoint_leaves(before)) == 4
+
+    for number <- 17..32 do
+      assert {:ok, %{version: 1}} = Artifact.stage(art, c, "id-#{number}", H.input("bytes"))
+    end
+
+    assert {:ok, head} = store.read(m.store, :head, [stream])
+
+    assert {:ok, root} =
+             store.read(m.store, :latest_checkpoint, [
+               stream,
+               tree.root_version(:membership, :incremental)
+             ])
+
+    assert {:ok, current} = tree.load(m.store, stream, scope, :membership, root, head)
+    assert current.node.count == 32
+    assert length(checkpoint_leaves(current)) > length(checkpoint_leaves(before))
+    for number <- 1..32, do: assert(tree.member?(current, "id-#{number}"))
+    refute tree.member?(current, "id-33")
+  end
+
+  test "ELZ-531 rejects a non-root node whose children leave a gap" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("child-partition")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    store = Elzoo.DurableLog.Store
+    root_version = Artifact.checkpoint_version() + 0xFFFFFF
+
+    for number <- 1..8 do
+      assert {:ok, %{version: ^number}} = Artifact.put(art, c, id, H.input("bytes"))
+    end
+
+    assert {:ok, %{model: model} = root} =
+             store.read(m.store, :read_checkpoint, [stream, 16, root_version])
+
+    assert <<1, 1, 1, _::binary-size(30), 1::64, 4::64, _::64, 16::64, index::32, _::binary>> =
+             model
+
+    child_version = Artifact.checkpoint_version() + index
+    assert {:ok, child} = store.read(m.store, :read_checkpoint, [stream, 16, child_version])
+    H.corrupt_row(m.store, stream, 1, %{digest: <<0::256>>})
+    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+
+    child_model = binary_replace(child.model, 33, <<2::64>>)
+    alter_checkpoint(m.store, stream, 16, child_version, %{child | model: child_model})
+    root_model = binary_replace(model, 69, :crypto.hash(:sha256, child_model))
+    alter_checkpoint(m.store, stream, 16, root_version, %{root | model: root_model})
+    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.head(art, c, id)
+  end
 end
