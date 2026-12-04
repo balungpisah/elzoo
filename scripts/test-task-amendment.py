@@ -603,6 +603,26 @@ class AmendmentCheck(unittest.TestCase):
         out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
         self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
 
+    # Sol review: a fence closes only with its own character, at least as long, and nothing after it (CommonMark).
+
+    def test_an_acceptance_line_inside_a_longer_or_indented_fence_is_printed(self):
+        for label, opening, inner, closing in (
+            ("shorter backtick line inside a longer fence", "````", "```", "````"),
+            ("tilde line inside a backtick fence", "```", "~~~", "```"),
+            ("backtick line with text inside a fence", "```", "``` not a close", "```"),
+            ("indented fence in a list item", "     ```", "", "     ```"),
+            ("longer closing fence", "~~~", "", "~~~~~"),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                fenced = opening + "\n" + (inner + "\n" if inner else "") + "1. The first"
+                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + fenced)
+                           .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
+                out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+                self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
+                self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
+                self.assertNotIn("CHANGES ACCEPTANCE: 3.", out)
+
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 
     def test_a_duplicate_key_in_the_plan_file_is_refused(self):

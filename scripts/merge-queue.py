@@ -1182,6 +1182,18 @@ class Queue:
         a queue run left stale (it died between its merge and its issue update) is found before the next merge."""
         if self.started:
             return
+        try:
+            self.start_checks()
+        except StopRun:
+            raise
+        except QueueError as error:
+            # Sol review: a failed start-up check stops the run, also with --continue-on-failure: the next pull
+            # request would otherwise be merged in the same invocation after a later check passed.
+            raise StopRun(str(error)) from error
+        self.started = True
+
+    def start_checks(self):
+        """The checks of `start`; any failure raises."""
         # Pre-review note 4: --live reads this checkout's plan, so the checkout must be the current main, clean.
         root = str(ROADMAP.parent.parent)
         main = self.api("git/ref/heads/main")["object"]["sha"]
@@ -1198,7 +1210,6 @@ class Queue:
             detail = "; ".join(rows) if rows else (result.stderr.strip() or result.stdout.strip())[:500]
             raise QueueError(f"Queue not started: python3 scripts/check-roadmap.py --live fails: {detail}. "
                              "Set each named issue body to its task file on main (docs/development/13-coordinator.md)")
-        self.started = True
 
     def stale_rows(self):
         """Each published row of this checkout's plan whose live issue body has another SHA-256, as `ELZ-NNN (#n)`."""
@@ -1308,8 +1319,15 @@ class Queue:
         commit, read it back and compare its SHA-256 with the merged row. Any failure stops the run."""
         issue, path = result.issue, result.path
         repair = f"gh issue edit {issue} -R {REPO} --body-file <(git show {merge_sha}:{path})"
-        expected = "unknown"
+        # The head file's hash, which the merged row must hold; replaced by the merged row's once it is read.
+        expected = result.digest or "unknown"
         try:
+            # Sol review: the merge commit must be on main before the body is set; GitHub can report a merge of the
+            # unchanged head into a base that changed between the last read and the merge call.
+            main = self.api("git/ref/heads/main")["object"]["sha"]
+            require(valid_sha(main), "Invalid canonical main SHA")
+            status = self.api(f"compare/{merge_sha}...{main}").get("status")
+            require(status in ("identical", "ahead"), f"the merge commit {merge_sha} is not on main ({status})")
             self.text("git", "fetch", "origin", "refs/heads/main:refs/remotes/origin/main")
             data = AMENDMENT.blob(self.git, merge_sha, path)
             _ids, rows = AMENDMENT.jobs_of(AMENDMENT.blob(self.git, merge_sha, PLAN), merge_sha)
@@ -1464,7 +1482,8 @@ class Queue:
                 self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
                           f"#{amendment.issue}: the merge of PR #{number} is not "
                           f"confirmed ({error}); if it merged, repair: gh issue edit {amendment.issue} -R {REPO} "
-                          f"--body-file <(git show <merge SHA>:{amendment.path}); then run python3 "
+                          f"--body-file <(git show <merge SHA>:{amendment.path}); "
+                          f"expected sha256={amendment.digest}; then run python3 "
                           "scripts/check-roadmap.py --live on main", flush=True)
                 raise StopRun(f"PR #{number}: merge of an amendment not confirmed ({error}); the run stops") from error
             try:
@@ -1475,7 +1494,9 @@ class Queue:
                 self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
                           f"#{amendment.issue}: the evidence of the merge {merge_sha} "
                           f"could not be printed ({error}); repair: gh issue edit {amendment.issue} -R {REPO} "
-                          f"--body-file <(git show {merge_sha}:{amendment.path})", flush=True)
+                          f"--body-file <(git show {merge_sha}:{amendment.path}); "
+                          f"expected sha256={amendment.digest}; then run python3 "
+                          "scripts/check-roadmap.py --live on main", flush=True)
                 raise StopRun(f"PR #{number}: merged as {merge_sha}; the run stops") from error
             if amendment.kind == "amendment":
                 self.update_issue_body(amendment, merge_sha)

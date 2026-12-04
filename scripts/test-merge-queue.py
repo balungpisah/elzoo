@@ -171,6 +171,8 @@ class Fake:
         self.suppress_new_run = False
         self.duplicate_job = False
         self.unconfirmed_merge = False
+        # Sol review: what GitHub's compare of the merge commit with main answers ("ahead": main contains it).
+        self.compare_status = "ahead"
         self.gleam_missing = False
         self.gleam_changes = {}
         self.gleam_job_changes = {}
@@ -447,6 +449,8 @@ class Fake:
                 body = json.loads(Path(argv[6]).read_text(encoding="utf-8"))["body"]
                 self.patches.append((number, body))
                 self.issue_bodies[number] = body
+            elif path.startswith(f"repos/{queue.REPO}/compare/"):
+                out = {"status": self.compare_status}
             elif path.startswith(f"repos/{queue.REPO}/issues?state=all"):
                 out = self.issue_pages
             elif "/issues/comments/" in path:
@@ -3915,8 +3919,10 @@ class TaskAmendment(unittest.TestCase):
                                      git=self.fake.git)
                 with self.assertRaises(queue.StopRun):
                     self.q.process(79)
+                # Sol review: the line carries the hash that the repaired body must have.
+                expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
                 self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "repair:" in m
-                                    for m in self.fake.messages), self.fake.messages)
+                                    and expected in m for m in self.fake.messages), self.fake.messages)
 
     def test_an_unconfirmed_merge_stops_the_cli_also_with_continue_on_failure(self):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
@@ -3933,6 +3939,52 @@ class TaskAmendment(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(1, queue.main(["79", "80", "--continue-on-failure"], queue=Two()))
         self.assertEqual([79], processed)
+
+    # Sol review: a failed start-up check stops the CLI run, also with --continue-on-failure.
+
+    def test_a_failed_start_up_check_stops_the_cli_also_with_continue_on_failure(self):
+        self.head()
+        self.fake.live_code = 1
+        processed = []
+        real = self.q
+        fake = self.fake
+
+        class Two:
+            def process(inner, number):
+                processed.append(number)
+                try:
+                    return real.process(79)
+                finally:
+                    fake.live_code = 0  # a later check would pass
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(1, queue.main(["79", "80", "--continue-on-failure"], queue=Two()))
+        self.assertEqual([79], processed)
+        self.assertFalse(self.fake.merged)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    # Sol review: the merge commit must be on main before the issue body is set.
+
+    def test_a_merge_commit_that_is_not_on_main_stops_the_run_before_any_patch(self):
+        for status in ("diverged", "behind"):
+            with self.subTest(status=status):
+                self.setUp()
+                self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.review()
+                self.fake.compare_status = status
+                with self.assertRaises(queue.StopRun):
+                    self.q.process(79)
+                self.assertTrue(self.fake.merged)
+                self.assertEqual([], self.fake.patches)
+                expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "is not on main" in m
+                                    and expected in m for m in self.fake.messages), self.fake.messages)
+        # control: on main, the body is set once
+        self.setUp()
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        self.q.process(79)
+        self.assertEqual(1, len(self.fake.patches))
 
     def test_an_unconfirmed_merge_without_an_amendment_stays_an_ordinary_refusal(self):
         self.head()
@@ -4155,7 +4207,9 @@ class TaskAmendment(unittest.TestCase):
                 finally:
                     queue.tempfile.NamedTemporaryFile = saved
                 self.assertTrue(self.fake.merged)
-                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") for m in self.fake.messages))
+                expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
+                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and expected in m
+                                    for m in self.fake.messages), self.fake.messages)
 
     def test_a_git_timeout_while_the_merged_file_is_read_stops_the_run(self):
         # Carbon note 2: the queue's own Git (the amendment check's runner) times out after the merge.

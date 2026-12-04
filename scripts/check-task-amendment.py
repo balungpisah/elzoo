@@ -76,7 +76,10 @@ NUMBERED = re.compile(r"[0-9]+[.)]")
 # Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
 HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-FENCE = re.compile(r"^ {0,3}(```|~~~)")
+# A fence opens with three or more backticks or tildes and closes only with a line of the same character, at least as
+# long, and nothing else (CommonMark). Any indent is accepted: a fence in a list item is code too, and reading more text
+# as fenced only reports more acceptance lines as changed (fail closed).
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -250,12 +253,13 @@ def visible(text):
     text = COMMENT.sub(lambda match: "\n" * match.group(0).count("\n"), text)
     out, fence = [], None
     for line in text.split("\n"):
-        opening = FENCE.match(line)
-        if fence is None and opening:
-            fence = opening.group(1)
+        found = FENCE.match(line)
+        if fence is None and found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+            fence = found.group(1)
             out.append("")
         elif fence is not None:
-            if line.strip().startswith(fence):
+            if found and found.group(1)[0] == fence[0] and len(found.group(1)) >= len(fence) \
+                    and not found.group(2).strip():
                 fence = None
             out.append("")
         else:
