@@ -380,18 +380,28 @@ chunk per position. It validates the witness at R when retained. When a
 page ends at or beyond the seeded ID count, it also reads the actual
 tail through the sampled revision and a membership path for each
 distinct tail ID, sharing checkpoints across paths. The page then loads
-each ID as `head/4` does. The automatic index writer reads the tail and
-its membership paths, plus the right edge when it appends positions.
+each ID as `head/4` does. An eligible writer with a usable seed reads
+the tail and its membership paths, plus the right edge when it adds
+positions.
 It rewrites the affected paths and publishes the membership root first.
 Depth, fanout and path sharing affect the cost. The checkpoint threshold
 targets a short tail without a hard bound.
 
-An index page validates the root, the nodes and chunks it reads, and the
-rows it reads. Damage in unread children can be carried forward by
-path-copy writes until a full load encounters it. An unusable seed
-triggers fallback. An unpruned fallback reads from sequence 1.
-`versions/3`, `compact/3` and `compact_index/2` read the full selected
-tree.
+An index page validates the roots, nodes, chunks and rows it reads.
+Path-copy writes can carry damage in unread children until a full load
+encounters it. If a required membership read fails, recovery verifies the
+complete position tree and deduplicates the sampled tail using its IDs.
+This traversal reads at most 2,048 position child checkpoints. A needed
+2,049th child makes `list` return `{:error, :index_repair_limit}` without
+replaying rows or writing checkpoints. `stage` still tries its best-effort
+index append and skips the checkpoint. An eligible write from a fully
+verified recovery view attempts to rebuild both trees, with membership
+published first. An unusable position seed within the budget uses the retained
+anchor fallback or replays an unpruned index from sequence 1.
+
+`versions/3` and `compact/3` read the full selected artifact tree.
+`compact_index/2` reads the full index and verifies both full anchors
+before retention.
 Until ELZ-534, `reap/3` and `delete_all/3` also read the full view and
 retry deletes for every deleted record. This revision does not write
 `artifact_absent` confirmations.
@@ -554,18 +564,24 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   MinIO exercise the seed and tail counts, lifecycle equivalence and a
   retention race. Memory cases exercise the binary layout, path-copy
   writes, model bytes, membership, rejected seeds and bounded splits.
+- ELZ-533 pins visited index paths and sampled rows at 100 and 5,000 IDs
+  on Memory and PostgreSQL. Memory cases also exercise pagination across
+  the write threshold, the stage writer, witness and membership damage,
+  and the position verification budget.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
 
-- ELZ-533 (2026-12-04) narrows the index damage rule to the roots, nodes,
+- ELZ-533 (#1270), **breaking**. Index pages check the roots, nodes,
   chunks and rows the page reads. Seeded pages read their positions and
   read tail rows and membership paths when they end at or beyond the
   seeded ID count. Automatic index checkpoint writers use the affected
   paths. Only a page that reads the tail can attempt an automatic
-  checkpoint. No data migration is needed. Set `checkpoint_rows: :never`
+  checkpoint. Membership recovery can return `{:error, :index_repair_limit}`
+  at the position verification cap. No data migration is needed. Set
+  `checkpoint_rows: :never`
   to disable automatic writes. Reads still probe both root keys. A
   root-free, unpruned stream reads from sequence 1.
 

@@ -1912,13 +1912,14 @@ defmodule Elzoo.Artifact do
       with {:ok, rows} <- seed_rows(art, stream, :position, head, tree, head.revision),
            {:ok, tail} <- index_tail(rows, [], fold_with_limits(art)) do
         ids = include_stage(tail, mode)
+        view = stream_view(stream, scope, head, tree, nil, rows)
 
-        case index_members(art, stream, scope, head, tree, ids) do
+        case index_members(art, view, ids) do
           {:ok, members} ->
-            select_index_page(stream, scope, head, tree, members, rows, ids, mode, write?)
+            select_index_page(view, members, ids, mode, write?)
 
           :invalid ->
-            recover_index(stream, scope, head, tree, rows)
+            recover_index(view)
 
           :retained ->
             :retained
@@ -1927,20 +1928,19 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp index_members(art, stream, scope, head, tree, ids) do
-    with {:ok, members} <- read_membership(art, stream, scope, head, tree, :partial),
+  defp index_members(art, view, ids) do
+    with {:ok, members} <-
+           read_membership(art, view.stream, view.scope, view.head, view.tree, :partial),
          do: CheckpointTree.select_members(members, ids)
   end
 
-  defp select_index_page(stream, scope, head, tree, members, rows, ids, mode, write?) do
+  defp select_index_page(view, members, ids, mode, write?) do
     new_ids = Enum.reject(ids, &CheckpointTree.member?(members, &1))
-    positions = index_positions(tree.node.count, mode, write? and new_ids != [])
+    positions = index_positions(view.tree.node.count, mode, write? and new_ids != [])
 
-    with {:ok, tree} <- CheckpointTree.select(tree, positions) do
-      view = stream_view(stream, scope, head, tree, members, rows)
-
+    with {:ok, tree} <- CheckpointTree.select(view.tree, positions) do
       {:ok,
-       view
+       %{view | tree: tree, membership: members}
        |> Map.delete(:rows)
        |> Map.merge(%{
          partial?: true,
@@ -1952,11 +1952,10 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp recover_index(stream, scope, head, tree, rows) do
-    case CheckpointTree.complete(tree, @max_index_repair_children) do
+  defp recover_index(view) do
+    case CheckpointTree.complete(view.tree, @max_index_repair_children) do
       {:ok, position} ->
-        view = stream_view(stream, scope, head, position, nil, rows)
-        {:ok, %{view | replace_tree?: true}}
+        {:ok, %{view | tree: position, replace_tree?: true}}
 
       :limit ->
         {:error, :index_repair_limit}

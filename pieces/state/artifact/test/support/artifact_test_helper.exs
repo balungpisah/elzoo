@@ -3031,14 +3031,14 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     total_full = child_reads(position) + child_reads(membership) + 1
     assert total_full == if(size == 100, do: 35, else: 1671)
 
-    counted = %{art | store: CountingStore.wrap(art.store, self())}
-    repeats = Enum.take(ids, 6)
+    counted = observe_index_checkpoints(art, stream)
+    repeats = Enum.take(ending, -6)
     new = Enum.map(1..9, &"tail-#{&1}")
 
     [within, at_end, beyond, controlled] =
       if size == 100,
-        do: [{4, 0}, {5, 1}, {4, 12}, {4, 16}],
-        else: [{7, 0}, {9, 1}, {8, 40}, {8, 55}]
+        do: [{4, 0}, {5, 1}, {4, 12}, {4, 14}],
+        else: [{7, 0}, {9, 1}, {8, 39}, {8, 56}]
 
     assert_page(counted, caller, stream, position, membership, 40, inside,
       cursor: 60,
@@ -3182,7 +3182,7 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     caller = H.caller("index-writer-#{Record.stage_segment()}")
     stream = Record.index_stream(caller.tenant)
     ids = Enum.map(1..100, &"id-#{&1}")
-    counted = %{art | store: CountingStore.wrap(store, self())}
+    counted = observe_index_checkpoints(art, stream)
     append_ids(store, stream, Enum.drop(ids, -1))
 
     assert {:ok, %{version: 1}} =
@@ -3201,16 +3201,15 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     assert {:ok, %{version: 1}} =
              Artifact.stage(counted, caller, List.last(new_ids), H.input("new"))
 
-    position_reads = selected_reads(position.children, [100])
+    position_reads = selected_checkpoints(position, [100])
+    member_reads = selected_checkpoints(membership, Enum.map(old_ids ++ new_ids, &member_key/1))
+    assert {length(position_reads), length(member_reads)} == {2, 11}
+    membership_root = {membership.sequence, membership.checkpoint.fold_version}
 
-    membership_reads =
-      selected_reads(membership.children, Enum.map(old_ids ++ new_ids, &member_key/1))
-
-    checkpoint_reads = 1 + position_reads + membership_reads
     assert_received {:store, :head, ^stream}
     for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
     assert_received {:store, :read, ^stream, 16}
-    for _ <- 1..checkpoint_reads, do: assert_received({:store, :read_checkpoint, ^stream})
+    assert_checkpoint_reads(stream, position_reads ++ [membership_root | member_reads])
     refute_received {:store, _, ^stream}
     refute_received {:store, :read, ^stream, _}
 
@@ -3233,8 +3232,8 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     {member_models, position_models} =
       Enum.split_with(original ++ written, &(&1.fold_version >= member_root))
 
-    assert_model_budget(member_models, membership, 116)
-    assert_model_budget(position_models, position, 116)
+    assert_model_budget(member_models, membership, 116, {7_441, 349_128})
+    assert_model_budget(position_models, position, 116, {4_800, 239_850})
   end
 
   def replaced_witness(%{art: base}) do
@@ -3317,8 +3316,10 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     assert Enum.filter(Enum.map(written, & &1.fold_version), &(&1 in roots)) == roots
     revision = head.revision + 16
     assert Enum.all?(written, &(&1.sequence == revision))
+
     assert {:ok, %{low_water: 32, revision: ^revision} = fresh} =
              Store.read(art.store, :head, [stream])
+
     position = load_full(art, caller, stream, fresh, :position)
     members = load_full(art, caller, stream, fresh, :membership)
     assert position.values == Enum.map(1..32, &"id-#{&1}") ++ ["new"]
@@ -3338,7 +3339,10 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
 
     refute_received {:damaged_checkpoint_read, _, _}
     revision = head.revision + 16
-    roots = for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :incremental)
+
+    roots =
+      for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :incremental)
+
     assert Enum.map(index_writes(stream), & &1.fold_version) == roots
 
     fresh = %{head | revision: revision}
@@ -3377,8 +3381,18 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     refute_received {:store, :read_checkpoint, ^stream}
     refute_received {:checkpoint_write, %{stream: ^stream}}
 
-    assert {:ok, %{low_water: 0, revision: 1042}} = Store.read(art.store, :head, [stream])
+    before = size + 16
+    assert {:ok, %{low_water: 0, revision: ^before}} = Store.read(art.store, :head, [stream])
     assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+
+    assert {:ok, %{version: 1}} =
+             Artifact.stage(counted, caller, "after-budget-refusal", H.input("staged"))
+
+    assert {:ok, %{low_water: 0, revision: after_stage}} = Store.read(art.store, :head, [stream])
+    assert after_stage == before + 1
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+    key = CheckpointTree.root_version(:position, :anchor)
+    assert {:ok, %{sequence: ^size}} = Store.read(art.store, :latest_checkpoint, [stream, key])
   end
 
   defp damage_fixture(base, mode) do
@@ -3386,7 +3400,10 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     caller = H.caller("index-damage-#{Record.stage_segment()}")
     stream = Record.index_stream(caller.tenant)
     ids = Enum.map(2..32, &"id-#{&1}")
-    assert {:ok, first} = Artifact.put(%{art | checkpoint_rows: :never}, caller, "id-1", H.input("first"))
+
+    assert {:ok, first} =
+             Artifact.put(%{art | checkpoint_rows: :never}, caller, "id-1", H.input("first"))
+
     append_ids(art.store, stream, ids)
     for id <- ["id-31", "id-32", "new"], do: append_artifact(art.store, first, id)
 
@@ -3440,7 +3457,7 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     {art, caller, Record.index_stream(caller.tenant)}
   end
 
-  defp assert_model_budget(checkpoints, tree, rows) do
+  defp assert_model_budget(checkpoints, tree, rows, counts) do
     models = Enum.map(checkpoints, & &1.model)
     total = models |> Enum.map(&byte_size/1) |> Enum.sum()
 
@@ -3449,8 +3466,9 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
 
     depth = tree.node.level + 1
 
-    assert total > 0
-    assert total <= 2 * (rows + 1) * (largest_chunk + depth * (33 + 100 * tree.node.fanout))
+    bound = 2 * (rows + 1) * (largest_chunk + depth * (33 + 100 * tree.node.fanout))
+    assert {total, bound} == counts
+    assert total <= bound
   end
 
   defp index_writes(stream, acc \\ []) do
@@ -3501,22 +3519,52 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     refute_received {:checkpoint_write, %{stream: ^stream}}
 
     positions = (offset + 1)..min(offset + limit, position.node.count)//1
-    position_reads = selected_reads(position.children, positions)
-    member_keys = if tail, do: Enum.map(tail, &member_key/1), else: []
-    membership_reads = if tail, do: 1 + selected_reads(membership.children, member_keys), else: 0
-    assert {position_reads, membership_reads} == Keyword.fetch!(opts, :path_reads)
+    position_reads = selected_checkpoints(position, positions)
 
+    membership_reads =
+      if tail do
+        root = {membership.sequence, membership.checkpoint.fold_version}
+        [root | selected_checkpoints(membership, Enum.map(tail, &member_key/1))]
+      else
+        []
+      end
+
+    assert {length(position_reads), length(membership_reads)} == Keyword.fetch!(opts, :path_reads)
     assert_received {:store, :head, ^stream}
     for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
 
     rows = if tail, do: length(tail) + 1, else: 1
     assert_received {:store, :read, ^stream, ^rows}
-
-    for _ <- 1..(position_reads + membership_reads)//1,
-        do: assert_received({:store, :read_checkpoint, ^stream})
-
+    assert_checkpoint_reads(stream, position_reads ++ membership_reads)
     refute_received {:store, _, ^stream}
     refute_received {:store, :read, ^stream, _}
+  end
+
+  defp observe_index_checkpoints(art, stream) do
+    observer = self()
+
+    hook = fn
+      :read_checkpoint, [^stream, sequence, version] ->
+        send(observer, {:index_checkpoint_read, stream, sequence, version})
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    %{art | store: CountingStore.wrap(art.store, observer, hook)}
+  end
+
+  defp assert_checkpoint_reads(stream, expected) do
+    reads =
+      Enum.map(expected, fn _ ->
+        assert_received {:store, :read_checkpoint, ^stream}
+        assert_received {:index_checkpoint_read, ^stream, sequence, version}
+        {sequence, version}
+      end)
+
+    assert Enum.sort(reads) == Enum.sort(expected)
+    refute_received {:index_checkpoint_read, ^stream, _, _}
   end
 
   defp child_reads(tree) do
@@ -3526,14 +3574,20 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     end)
   end
 
-  defp selected_reads(children, keys) do
-    Enum.reduce(children, 0, fn %{entry: %{first: first, last: last}} = child, count ->
+  defp selected_checkpoints(tree, keys) do
+    for entry <- selected_entries(tree.children, keys) do
+      {entry.sequence, CheckpointTree.child_version(tree.node.kind, entry.index)}
+    end
+  end
+
+  defp selected_entries(children, keys) do
+    Enum.flat_map(children, fn %{entry: %{first: first, last: last} = entry} = child ->
       inside = Enum.filter(keys, &(&1 >= first and &1 <= last))
 
       case {inside, child} do
-        {[], _} -> count
-        {_, %{children: nested}} -> count + 1 + selected_reads(nested, inside)
-        {_, _} -> count + 1
+        {[], _} -> []
+        {_, %{children: nested}} -> [entry | selected_entries(nested, inside)]
+        {_, _} -> [entry]
       end
     end)
   end
