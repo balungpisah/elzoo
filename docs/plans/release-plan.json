@@ -17756,11 +17756,11 @@
     {
       "id": "runtime/durable-unit",
       "job": "ELZ-117",
-      "note": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls. Recovery runs in the started Unit (handle_continue), so start_link/1 returns once options are valid and a recovery failure is the Unit's exit: its reason reaches a link or monitor set before it and a call already waiting; a later call exits with :noproc.",
+      "note": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls. Recovery runs in the started Unit (handle_continue), so start_link/1 returns once options are valid and a recovery failure is the Unit's exit: its reason reaches a link or monitor set before it and a call already waiting; a later call to the exited pid or to an unbound name exits with :noproc, while a name a replacement holds reaches the replacement.",
       "baseline_status": "not in baseline (new row, RC-45)",
       "disposition": "ready-contract",
       "manifest": "pieces/runtime/durable-unit/piece.json",
-      "manifest_sha256": "00018dc3054d93ecded0cbca762dca11c2da1030e270e9292a9fed5414ad7c60",
+      "manifest_sha256": "31849da1af18a37873200aa4dc33182c490f283159a8103657fa7eab21cd90f3",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

@@ -8,7 +8,7 @@
   "providers": ["elixir", "otp"],
   "dependencies": ["core/operator", "state/event-log", "state/checkpoint", "state/outbox"],
   "applications": ["crypto"],
-  "contract": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls. Recovery runs in the started Unit (handle_continue), so start_link/1 returns once options are valid and a recovery failure is the Unit's exit: its reason reaches a link or monitor set before it and a call already waiting; a later call exits with :noproc.",
+  "contract": "One Unit's input-before-transition recording, committed-result recovery, FIFO completed-input identity retention and zero-or-one committed outbox offers through the ready Store, Writer, Checkpoint and Outbox boundaries; step/4 and snapshot/2 take an optional call limit that also bounds the step's own Writer calls. Recovery runs in the started Unit (handle_continue), so start_link/1 returns once options are valid and a recovery failure is the Unit's exit: its reason reaches a link or monitor set before it and a call already waiting; a later call to the exited pid or to an unbound name exits with :noproc, while a name a replacement holds reaches the replacement.",
   "limits": [
     "Finite DU1–DU8 scenarios, not universal recovery or exactly-once proofs; no new Cure law for the shell.",
     "Input-identity retention does not bound log/witness memory or recovery time; no pruning or checkpoint witness truncation. Evicted IDs may apply again.",

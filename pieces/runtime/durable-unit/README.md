@@ -15,17 +15,18 @@ the existing pinned Cure compiler. No new Cure law is supplied for this shell.
 startup, optional `name` registration and a **transient** restart policy.
 
 **Startup and recovery.** `start_link/1` returns once the options are valid
-(invalid options are still `{:error, :invalid_options}`). Recovery (the
-Writer's start and stream replay, the model read, the replay of a pending input
-through the operator and the first offer pass) runs in the started Unit, in
+(invalid options are still `{:error, :invalid_options}`). Recovery (the Writer's
+start and stream replay, the model read, the replay of a pending input through
+the operator and the first offer pass) runs in the started Unit, in
 `handle_continue/2`, before any call or input is handled: calls and inputs that
 arrive meanwhile wait in its mailbox. A recovery failure is the Unit's exit with
 the reason listed below. That reason reaches a link or monitor set before the
 exit, its supervisor, and a call already waiting in the Unit's mailbox; a linked
 caller that does not trap exits receives that exit. A call made after the exit
-exits with `:noproc`, not that reason. A stop during
-recovery takes at most the shutdown policy (5,000 ms, then a kill). To wait for
-recovery, make any call, for example `snapshot/2`.
+to the exited pid, or to a name no process holds, exits with `:noproc`, not that
+reason; a call to a name a replacement Unit holds again reaches the replacement.
+A stop during recovery takes at most the shutdown policy (5,000 ms, then a
+kill). To wait for recovery, make any call, for example `snapshot/2`.
 Required fixed-at-start settings, with no defaults:
 
 - `store`: conforming `{module, config}` Store configured using `fold(opts)`
