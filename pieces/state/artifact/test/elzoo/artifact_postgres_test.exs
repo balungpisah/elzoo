@@ -79,6 +79,28 @@ defmodule Elzoo.ArtifactPostgresTest do
                  fn -> H.database_guard!(UnreachableRepo) end
   end
 
+  @tag timeout: 180_000
+  test "ELZ-531 PostgreSQL seeded reads account for the tail", %{pg: pg} do
+    for count <- [0, 3_000], mode <- [:automatic, :compact] do
+      Elzoo.Artifact.CheckpointScenarios.history_cost(pg, count, mode)
+    end
+  end
+
+  test "ELZ-531 PostgreSQL retains through a full anchor during an append", %{pg: pg} do
+    Elzoo.Artifact.CheckpointScenarios.retention_race(pg)
+  end
+
+  test "ELZ-531 PostgreSQL seeded and full views give matching lifecycle results", %{pg: pg} do
+    prefix = H.schema!(TestRepo)
+    on_exit(fn -> H.drop!(TestRepo, prefix) end)
+    reference = H.pg(TestRepo, prefix, pg.art.object_store)
+    Elzoo.Artifact.CheckpointScenarios.equal_views(pg, reference)
+  end
+
+  test "ELZ-531 PostgreSQL compaction tolerates append and detects retention races", %{pg: pg} do
+    Elzoo.Artifact.CheckpointScenarios.compact_outcomes(pg)
+  end
+
   test "P1 durable lifecycle: put, head, get, versions, delete on the real Store", %{
     pg: %{art: art}
   } do

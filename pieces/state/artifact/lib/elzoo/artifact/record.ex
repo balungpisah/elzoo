@@ -10,8 +10,8 @@ defmodule Elzoo.Artifact.Record do
   carries the *full* version record plus its resulting `state`/`state_at`.
   Self-contained rows do not establish complete lifecycle history: prefix
   retention can erase a higher version or a deletion without leaving a gap
-  in version numbers. The caller requires `low_water == 0` and validates
-  every sequence through the sampled Store revision before trusting a fold.
+  in version numbers. The caller validates every sampled sequence above
+  a verified checkpoint seed, or the full history when no seed exists.
   An artifact stream is `artifact/<tenant>/<artifact_id>`;
   the tenant index is `artifact-index/<tenant>` of `artifact_index` records
   (best-effort, duplicates deduplicated at read).
@@ -200,18 +200,20 @@ defmodule Elzoo.Artifact.Record do
 
   @doc false
   def fold(rows, fold_spec, seed) do
+    seed = seed |> Map.put(:damage, []) |> Map.put_new(:changed, MapSet.new())
+
     rows
-    |> Enum.reduce(Map.put(seed, :damage, []), &row(&1, &2, fold_spec))
+    |> Enum.reduce(seed, &row(&1, &2, fold_spec))
     |> finish()
   end
 
   defp row(row, acc, fold_spec) do
     case event(row, fold_spec) do
       {:record, rec} ->
-        apply_record(acc, rec)
+        apply_record(mark_changed(acc, rec.version), rec)
 
       {:absent, observed} ->
-        apply_absent(acc, observed, row.sequence)
+        apply_absent(mark_changed(acc, observed.version), observed, row.sequence)
 
       :foreign ->
         acc
@@ -317,24 +319,23 @@ defmodule Elzoo.Artifact.Record do
       damage: acc.damage,
       committed: acc.committed,
       absent_at: acc.absent_at,
+      changed: acc.changed,
       max_version: versions |> Map.keys() |> Enum.max(fn -> 0 end)
     }
   end
 
+  defp mark_changed(acc, version), do: %{acc | changed: MapSet.put(acc.changed, version)}
   defp damage(acc, diag), do: %{acc | damage: [diag | acc.damage]}
 
   @doc """
   A necessary fold check, after the caller has validated complete sequence
   coverage through the sampled Store revision. Version contiguity alone
   cannot detect a lost highest version or a lost lifecycle transition.
-  Without an artifact-specific history checkpoint, any retained prefix is
-  refused, including an entirely retained stream.
+  A retained prefix requires a verified checkpoint seed at or above the
+  Store's low-water mark.
   """
-  def complete?(%{versions: versions, max_version: max}, low_water) do
-    contiguous =
-      versions |> Map.keys() |> Enum.sort() == Enum.to_list(1..max//1)
-
-    contiguous and low_water == 0
+  def complete?(%{versions: versions, max_version: max}, low_water, seed_revision \\ 0) do
+    map_size(versions) == max and seed_revision >= low_water
   end
 
   @doc "Decode an artifact row into `{:record, record}`, `{:absent, observation}`, `:foreign` or `:unreadable`. Rows of kinds this Piece does not own (including `artifact_index` rows, which live on their own stream) are `:foreign` (skipped, never damage)."

@@ -38,7 +38,7 @@ defmodule Elzoo.Artifact do
   ready Store's `confirm/5` by nonce) reveals the truth on the next call.
   """
 
-  alias Elzoo.Artifact.{Record, Telemetry}
+  alias Elzoo.Artifact.{CheckpointTree, Record, Telemetry}
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{Codec, Store}
   alias Elzoo.ObjectStore.Config
@@ -66,6 +66,9 @@ defmodule Elzoo.Artifact do
 
   @doc "Artifact kinds to merge into the consumer's fold (all `:non_state_bearing`)."
   def kinds, do: Record.kinds()
+
+  @doc "Reserved Store fold version for the incremental artifact and position roots."
+  def checkpoint_version, do: CheckpointTree.checkpoint_version()
 
   @doc """
   Build the Piece. Options:
@@ -168,7 +171,7 @@ defmodule Elzoo.Artifact do
 
       checkpoint_rows != :never and
           not (is_integer(Map.get(limits, :max_checkpoint_bytes)) and
-                 limits.max_checkpoint_bytes >= limits.max_record_bytes + 1_024) ->
+                   limits.max_checkpoint_bytes >= limits.max_record_bytes + 1_024) ->
         {:error, {:invalid, :max_checkpoint_bytes}}
 
       not is_list(object_opts) ->
@@ -316,7 +319,7 @@ defmodule Elzoo.Artifact do
   end
 
   defp stage_record(art, view, rec) do
-    case append(art, view.stream, view.head.revision, [
+    case append(art, view, [
            {Record.staged(), Record.version(), Record.payload(rec)}
          ]) do
       {:committed, _} ->
@@ -630,7 +633,8 @@ defmodule Elzoo.Artifact do
         {:error, reason} ->
           {:error, reason}
 
-        {:ok, ids} ->
+        {:ok, %{ids: ids} = view} ->
+          maybe_checkpoint(art, view, :position)
           now = art.clock.()
           offset = cursor || 0
 
@@ -776,16 +780,16 @@ defmodule Elzoo.Artifact do
       {reaped, interruption} =
         due
         |> Enum.chunk_every(art.limits.max_batch_size)
-        |> Enum.reduce_while({[], view.head.revision, nil}, fn batch, {acc, expected, _} ->
+        |> Enum.reduce_while({[], view, nil}, fn batch, {acc, append_view, _} ->
           specs =
             Enum.map(batch, fn rec ->
               deleted = %{rec | state: :deleted, state_at: now}
               {Record.deleted(), Record.version(), Record.payload(deleted)}
             end)
 
-          case append(art, view.stream, expected, specs) do
-            {:committed, target} -> {:cont, {acc ++ batch, target, nil}}
-            {:error, _} = failure -> {:halt, {acc, expected, failure}}
+          case append(art, append_view, specs) do
+            {:committed, next} -> {:cont, {acc ++ batch, next, nil}}
+            {:error, _} = failure -> {:halt, {acc, append_view, failure}}
           end
         end)
         |> then(fn {committed_recs, _expected, failure} -> {committed_recs, failure} end)
@@ -990,22 +994,22 @@ defmodule Elzoo.Artifact do
     result =
       due
       |> Enum.chunk_every(art.limits.max_batch_size)
-      |> Enum.reduce_while({:ok, view.head.revision, moved}, fn batch, {:ok, expected, acc} ->
+      |> Enum.reduce_while({:ok, view, moved}, fn batch, {:ok, append_view, acc} ->
         specs =
           Enum.map(batch, fn {rec, _cause} ->
             {Record.deleted(), Record.version(),
              Record.payload(%{rec | state: :deleted, state_at: now})}
           end)
 
-        case append(art, view.stream, expected, specs) do
-          {:committed, target} -> {:cont, {:ok, target, acc ++ batch}}
+        case append(art, append_view, specs) do
+          {:committed, next} -> {:cont, {:ok, next, acc ++ batch}}
           {:error, reason} -> {:halt, {:error, reason, acc}}
         end
       end)
 
     case result do
-      {:ok, revision, moved} ->
-        {view, moved, refused, nil, revision, tries}
+      {:ok, append_view, moved} ->
+        {view, moved, refused, nil, append_view.head.revision, tries}
 
       {:error, {:commit_failed, %{expected: _, observed: _}} = reason, moved} ->
         if tries > 0 do
@@ -1220,7 +1224,7 @@ defmodule Elzoo.Artifact do
       {:GoTo, next} ->
         transitioned = %{rec | state: state_name(next), state_at: now}
 
-        case append(art, view.stream, view.head.revision, [
+        case append(art, view, [
                {kind, Record.version(), Record.payload(transitioned)}
              ]) do
           {:committed, _} ->
@@ -1343,12 +1347,24 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp append(art, stream, expected, specs) do
+  defp append(art, view, specs) do
+    %{stream: stream, head: %{revision: expected}} = view
+
     case Record.rows(stream, expected, specs, art.fold, art.limits) do
       {:ok, rows, request} ->
         case Store.write(art.store, :append, [stream, expected, rows, []], request) do
-          {:committed, _} = committed ->
-            committed
+          {:committed, revision} ->
+            next = %{view | head: %{view.head | revision: revision}, digest: List.last(rows).digest}
+
+            next =
+              if art.checkpoint_rows == :never do
+                next
+              else
+                folded = Record.fold(rows, fold_with_limits(art), view.folded)
+                maybe_checkpoint(art, %{next | folded: folded}, :artifact)
+              end
+
+            {:committed, next}
 
           {:conflict, %{expected: e, observed: o}} ->
             {:error, {:commit_failed, %{expected: e, observed: o}}}
@@ -1373,31 +1389,227 @@ defmodule Elzoo.Artifact do
 
   defp load(art, tenant, artifact_id) do
     stream = Record.stream(tenant, artifact_id)
+    scope = %{tenant: tenant, artifact_id: artifact_id}
 
-    with {:ok, head} <- store_head(art, stream),
-         :ok <- check_prefix(head),
-         {:ok, rows} <- store_rows(art, stream, 1, head.revision) do
-      folded = Record.fold(rows, fold_with_limits(art))
+    with {:ok, view} <- load_stream(art, stream, scope, :artifact, true) do
+      folds = fold_with_limits(art)
 
-      case check_fold(folded, head.low_water) do
-        :ok -> {:ok, %{stream: stream, head: head, folded: folded}}
-        {:error, _} = failure -> failure
+      folded =
+        if view.tree do
+          Record.fold(view.rows, folds, artifact_seed(view.tree.values))
+        else
+          Record.fold(view.rows, folds)
+        end
+
+      case check_fold(folded, view.head.low_water, tree_revision(view.tree)) do
+        :ok -> {:ok, view |> Map.delete(:rows) |> Map.put(:folded, folded)}
+        {:error, _} = error -> error
       end
     end
   end
+
+  defp artifact_seed(values) do
+    Enum.reduce(values, %{versions: %{}, committed: MapSet.new(), absent_at: %{}}, fn item, acc ->
+      version = item.record.version
+
+      %{
+        versions: Map.put(acc.versions, version, item.record),
+        committed: if(item.committed, do: MapSet.put(acc.committed, version), else: acc.committed),
+        absent_at:
+          if(item.absent_at,
+            do: Map.put(acc.absent_at, version, item.absent_at),
+            else: acc.absent_at
+          )
+      }
+    end)
+  end
+
+  defp load_stream(art, stream, scope, kind, restart?) do
+    with {:ok, head} <- store_head(art, stream),
+         {:ok, newest} <- latest_root(art, stream, kind) do
+      result =
+        case seed_stream(art, stream, scope, kind, head, newest) do
+          :invalid -> fallback_stream(art, stream, scope, kind, head)
+          result -> result
+        end
+
+      case result do
+        :retained when restart? ->
+          load_stream(art, stream, scope, kind, false)
+
+        :retained ->
+          with {:ok, fresh} <- store_head(art, stream) do
+            case fallback_stream(art, stream, scope, kind, fresh) do
+              :retained -> incomplete_prefix()
+              result -> result
+            end
+          end
+
+        result ->
+          result
+      end
+    end
+  end
+
+  defp latest_root(art, stream, kind) do
+    incremental_key = CheckpointTree.root_version(kind, :incremental)
+    anchor_key = CheckpointTree.root_version(kind, :anchor)
+
+    with {:ok, incremental} <- Store.read(art.store, :latest_checkpoint, [stream, incremental_key]),
+         {:ok, anchor} <- Store.read(art.store, :latest_checkpoint, [stream, anchor_key]) do
+      {candidate, key} =
+        case {incremental, anchor} do
+          {%{sequence: i}, %{sequence: a}} when is_integer(i) and is_integer(a) and i > a ->
+            {incremental, incremental_key}
+
+          {_, %{sequence: a}} when is_integer(a) ->
+            {anchor, anchor_key}
+
+          {%{sequence: i}, absent} when is_integer(i) and absent in [:none, :absent] ->
+            {incremental, incremental_key}
+
+          _ ->
+            {nil, nil}
+        end
+
+      case candidate do
+        %{fold_version: ^key} -> {:ok, candidate}
+        _ -> {:ok, nil}
+      end
+    else
+      {:error, :caller_transaction} = error -> error
+      {:error, :malformed} -> {:error, {:store_damaged, :malformed_reply}}
+      {:error, _} -> {:error, :store_unavailable}
+    end
+  end
+
+  defp fallback_stream(art, stream, scope, _kind, %{low_water: 0} = head) do
+    with {:ok, rows} <- store_rows(art, stream, 1, head.revision, nil) do
+      {:ok, stream_view(stream, scope, head, nil, nil, rows)}
+    end
+  end
+
+  defp fallback_stream(art, stream, scope, kind, head) do
+    version = CheckpointTree.root_version(kind, :anchor)
+
+    case Store.read(art.store, :read_checkpoint, [stream, head.low_water, version]) do
+      {:ok, %{fold_version: ^version} = anchor} ->
+        case seed_stream(art, stream, scope, kind, head, anchor) do
+          :invalid -> incomplete_prefix()
+          {:ok, view} -> {:ok, %{view | replace_tree?: true}}
+          result -> result
+        end
+
+      {:ok, :absent} ->
+        case store_head(art, stream) do
+          {:ok, %{low_water: low_water}} when low_water > head.low_water -> :retained
+          _ -> incomplete_prefix()
+        end
+
+      {:error, :caller_transaction} = error ->
+        error
+
+      _ ->
+        incomplete_prefix()
+    end
+  end
+
+  defp seed_stream(art, stream, scope, kind, head, checkpoint) do
+    with {:ok, tree} <- CheckpointTree.load(art.store, stream, scope, kind, checkpoint, head),
+         {:ok, membership} <- read_membership(art, stream, scope, head, tree) do
+      {start, witness} =
+        if tree.sequence > head.low_water do
+          validator = &witness_valid?(kind, &1, fold_with_limits(art))
+          {tree.sequence, {tree.witness, validator}}
+        else
+          {tree.sequence + 1, nil}
+        end
+
+      case store_rows(art, stream, start, head.revision, witness) do
+        {:ok, [_witness | rows]} when not is_nil(witness) ->
+          {:ok, stream_view(stream, scope, head, tree, membership, rows)}
+
+        {:ok, rows} ->
+          {:ok, stream_view(stream, scope, head, tree, membership, rows)}
+
+        result ->
+          result
+      end
+    end
+  end
+
+  defp read_membership(_art, _stream, _scope, _head, %{node: %{kind: :artifact}}),
+    do: {:ok, nil}
+
+  defp read_membership(art, stream, scope, head, tree) do
+    family =
+      if tree.checkpoint.fold_version == CheckpointTree.root_version(:position, :anchor),
+        do: :anchor,
+        else: :incremental
+
+    version = CheckpointTree.root_version(:membership, family)
+
+    with {:ok, %{fold_version: ^version} = checkpoint} <-
+           Store.read(art.store, :read_checkpoint, [stream, tree.sequence, version]),
+         {:ok, membership} <-
+           CheckpointTree.load(art.store, stream, scope, :membership, checkpoint, head),
+         true <-
+           membership.sequence == tree.sequence and membership.witness == tree.witness and
+             MapSet.new(membership.values) == MapSet.new(tree.values) do
+      {:ok, membership}
+    else
+      {:ok, :absent} ->
+        case Store.read(art.store, :head, [stream]) do
+          {:ok, %{low_water: low_water}} when low_water > tree.sequence -> :retained
+          _ -> :invalid
+        end
+
+      :retained ->
+        :retained
+
+      _ ->
+        :invalid
+    end
+  end
+
+  defp witness_valid?(:artifact, row, fold), do: Record.event(row, fold) != :unreadable
+  defp witness_valid?(:position, row, fold), do: Record.index_event(row, fold) != :unreadable
+
+  defp stream_view(stream, scope, head, tree, membership, rows) do
+    digest =
+      case List.last(rows) do
+        nil -> tree && tree.witness
+        row -> row.digest
+      end
+
+    %{
+      stream: stream,
+      scope: scope,
+      head: head,
+      tree: tree,
+      membership: membership,
+      rows: rows,
+      digest: digest,
+      replace_tree?: false
+    }
+  end
+
+  defp tree_revision(nil), do: 0
+  defp tree_revision(tree), do: tree.sequence
+  defp incomplete_prefix, do: {:error, {:store_damaged, :incomplete_prefix}}
 
   # Fail closed on persisted damage. Sequence coverage and low_water are
   # checked before folding; contiguous version numbers cannot detect all
   # erased lifecycle transitions or a lost highest version. `info.first` is
   # the earliest damage diagnostic `{:unreadable, seq}`,
   # `{:inconsistent_version, v}` or `{:illegal_transition, v}`.
-  defp check_fold(%{damage: []} = folded, low_water) do
-    if Record.complete?(folded, low_water),
+  defp check_fold(%{damage: []} = folded, low_water, seed_revision) do
+    if Record.complete?(folded, low_water, seed_revision),
       do: :ok,
       else: {:error, {:store_damaged, :incomplete_prefix}}
   end
 
-  defp check_fold(%{damage: damage}, _low_water) do
+  defp check_fold(%{damage: damage}, _low_water, _seed_revision) do
     {:error, {:store_damaged, %{count: length(damage), first: List.last(damage)}}}
   end
 
@@ -1413,38 +1625,35 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  # No artifact-specific checkpoint preserves version/lifecycle history.
-  # A generic Store checkpoint is insufficient, so pruning is fail-closed.
-  defp check_prefix(%{low_water: 0}), do: :ok
-  defp check_prefix(_), do: {:error, {:store_damaged, :incomplete_prefix}}
+  defp store_rows(art, stream, from, revision, witness),
+    do: store_rows(art, stream, from, revision, witness, [])
 
-  defp store_rows(art, stream, from, revision), do: store_rows(art, stream, from, revision, [])
-
-  defp store_rows(_art, _stream, from, revision, acc) when from > revision,
+  defp store_rows(_art, _stream, from, revision, _witness, acc) when from > revision,
     do: {:ok, Enum.reverse(acc)}
 
-  defp store_rows(art, stream, from, revision, acc) do
-    # Bound the last page to the sampled revision. A newer head from a
-    # concurrent append is allowed, but its new rows are for the next load.
+  defp store_rows(art, stream, from, revision, witness, acc) do
     limit = min(@page, revision - from + 1)
 
     case Log.read(art.store, stream, from, limit) do
+      {:ok, _rows, %{low_water: low_water}} when low_water >= from ->
+        :retained
+
       {:ok, rows, head} ->
-        with :ok <- check_prefix(head),
+        with :ok <- check_witness(rows, art, stream, from, witness),
              true <- head.revision >= revision,
              true <- rows != [] and length(rows) <= limit,
              :ok <- check_rows(rows, art, stream, from) do
-          store_rows(art, stream, from + length(rows), revision, Enum.reverse(rows, acc))
+          store_rows(art, stream, from + length(rows), revision, nil, Enum.reverse(rows, acc))
         else
           false -> {:error, {:store_damaged, :incomplete_history}}
-          {:error, _} = failure -> failure
+          failure -> failure
         end
 
       {:error, :caller_transaction} ->
         {:error, :caller_transaction}
 
       {:error, {:pruned, _}} ->
-        {:error, {:store_damaged, :incomplete_prefix}}
+        :retained
 
       {:error, :malformed} ->
         {:error, {:store_damaged, :malformed_reply}}
@@ -1453,6 +1662,14 @@ defmodule Elzoo.Artifact do
         {:error, :store_unavailable}
     end
   end
+
+  defp check_witness(_rows, _art, _stream, _from, nil), do: :ok
+
+  defp check_witness([%{digest: digest} = row | _], art, stream, from, {digest, validate}) do
+    if check_rows([row], art, stream, from) == :ok and validate.(row), do: :ok, else: :invalid
+  end
+
+  defp check_witness(_rows, _art, _stream, _from, _witness), do: :invalid
 
   defp check_rows(rows, art, stream, from) do
     rows
@@ -1475,7 +1692,15 @@ defmodule Elzoo.Artifact do
   defp index(art, tenant, artifact_id, at) do
     stream = Record.index_stream(tenant)
 
-    with {:ok, head} <- store_head(art, stream),
+    snapshot =
+      if art.checkpoint_rows != :never do
+        case index_rows(art, tenant) do
+          {:ok, view} -> view
+          _ -> nil
+        end
+      end
+
+    with {:ok, head} <- if(snapshot, do: {:ok, snapshot.head}, else: store_head(art, stream)),
          {:ok, rows, request} <-
            Record.rows(
              stream,
@@ -1483,8 +1708,20 @@ defmodule Elzoo.Artifact do
              [{Record.index_kind(), Record.version(), Record.index_payload(artifact_id, at)}],
              art.fold,
              art.limits
-           ) do
-      Store.write(art.store, :append, [stream, head.revision, rows, []], request)
+           ),
+         {:committed, revision} <-
+           Store.write(art.store, :append, [stream, head.revision, rows, []], request),
+         %{} = snapshot <- snapshot do
+      ids = if artifact_id in snapshot.ids, do: snapshot.ids, else: snapshot.ids ++ [artifact_id]
+
+      next = %{
+        snapshot
+        | head: %{head | revision: revision},
+          digest: List.last(rows).digest,
+          ids: ids
+      }
+
+      maybe_checkpoint(art, next, :position)
     end
 
     :ok
@@ -1500,35 +1737,296 @@ defmodule Elzoo.Artifact do
   # built on an incomplete id set.
   defp index_rows(art, tenant) do
     stream = Record.index_stream(tenant)
-    fold = fold_with_limits(art)
+    scope = %{tenant: tenant, artifact_id: nil}
 
-    with {:ok, head} <- store_head(art, stream),
-         :ok <- check_prefix(head),
-         {:ok, rows} <- store_rows(art, stream, 1, head.revision) do
-      result =
-        Enum.reduce_while(rows, {:ok, {[], MapSet.new()}}, fn row, {:ok, {acc, seen}} ->
-          case Record.index_event(row, fold) do
-            {:index, id, _at} ->
-              if MapSet.member?(seen, id),
-                do: {:cont, {:ok, {acc, seen}}},
-                else: {:cont, {:ok, {[id | acc], MapSet.put(seen, id)}}}
+    with {:ok, view} <- load_stream(art, stream, scope, :position, true) do
+      seeded = if view.tree, do: view.tree.values, else: []
 
-            :foreign ->
-              {:cont, {:ok, {acc, seen}}}
-
-            :unreadable ->
-              {:halt,
-               {:error,
-                {:store_damaged, %{count: 1, first: {:unreadable, Map.get(row, :sequence)}}}}}
-          end
-        end)
-
-      case result do
-        {:ok, {ids, _seen}} -> {:ok, ids |> Enum.reverse()}
-        {:error, _} = failure -> failure
+      case index_tail(view.rows, seeded, fold_with_limits(art)) do
+        {:ok, ids} -> {:ok, view |> Map.delete(:rows) |> Map.put(:ids, seeded ++ ids)}
+        error -> error
       end
     end
   end
+
+  defp index_tail(rows, seeded, fold) do
+    result =
+      Enum.reduce_while(rows, {[], MapSet.new(seeded)}, fn row, {acc, seen} ->
+        case Record.index_event(row, fold) do
+          {:index, id, _at} ->
+            if MapSet.member?(seen, id),
+              do: {:cont, {acc, seen}},
+              else: {:cont, {[id | acc], MapSet.put(seen, id)}}
+
+          :foreign ->
+            {:cont, {acc, seen}}
+
+          :unreadable ->
+            {:halt, {:error, {:store_damaged, %{count: 1, first: {:unreadable, row.sequence}}}}}
+        end
+      end)
+
+    case result do
+      {ids, seen} when is_list(ids) and is_struct(seen, MapSet) -> {:ok, Enum.reverse(ids)}
+      error -> error
+    end
+  end
+
+  defp maybe_checkpoint(%{checkpoint_rows: :never}, view, _kind), do: view
+
+  defp maybe_checkpoint(art, view, kind) do
+    rows_since = view.head.revision - tree_revision(view.tree)
+
+    if rows_since >= art.checkpoint_rows do
+      case checkpoint(art, view, kind, :automatic) do
+        {:ok, :written, tree, membership} ->
+          updated = %{view | tree: tree, membership: membership, replace_tree?: false}
+
+          case kind do
+            :artifact -> put_in(updated.folded.changed, MapSet.new())
+            :position -> updated
+          end
+
+        _ ->
+          view
+      end
+    else
+      view
+    end
+  end
+
+  defp checkpoint(art, view, kind, trigger) do
+    result =
+      case kind do
+        :artifact -> checkpoint_artifact(art, view, trigger)
+        :position -> checkpoint_index(art, view, trigger)
+      end
+
+    {outcome, stats} =
+      case result do
+        {:ok, outcome, _tree, _membership, stats} -> {outcome, stats}
+        {:error, _reason, stats} -> {:failed, stats}
+      end
+
+    Telemetry.checkpoint(
+      view.scope,
+      kind,
+      trigger,
+      outcome,
+      Map.merge(stats, %{
+        sequence: view.head.revision,
+        rows_since: view.head.revision - tree_revision(view.tree)
+      })
+    )
+
+    case result do
+      {:ok, status, tree, membership, _stats} -> {:ok, status, tree, membership}
+      {:error, reason, _stats} -> {:error, reason}
+    end
+  end
+
+  defp checkpoint_artifact(art, view, trigger) do
+    items = CheckpointTree.artifact_items(view.folded)
+    previous = if trigger == :automatic and not view.replace_tree?, do: view.tree
+
+    changed =
+      Enum.filter(items, fn {version, _item} -> MapSet.member?(view.folded.changed, version) end)
+
+    case write_tree(art, view, :artifact, items, previous, changed) do
+      {:ok, status, tree, stats} -> {:ok, status, tree, nil, stats}
+      error -> error
+    end
+  end
+
+  defp checkpoint_index(art, view, trigger) do
+    previous = if trigger == :automatic and not view.replace_tree?, do: view.tree
+    previous_membership = if previous, do: view.membership
+    position_items = CheckpointTree.position_items(view.ids)
+    membership_items = CheckpointTree.membership_items(view.ids)
+    tail = Enum.drop(position_items, if(previous, do: previous.node.count, else: 0))
+    new_members = tail |> Enum.map(&elem(&1, 1)) |> CheckpointTree.membership_items()
+
+    with {:ok, status, members, member_stats} <-
+           write_tree(art, view, :membership, membership_items, previous_membership, new_members),
+         {:ok, members} <-
+           verified_membership(art, view, status, members, previous_membership, membership_items) do
+      case write_tree(art, view, :position, position_items, previous, tail) do
+        {:ok, status, tree, stats} ->
+          {:ok, status, tree, members, combined_stats(member_stats, stats)}
+
+        {:error, reason, stats} ->
+          {:error, reason, combined_stats(member_stats, stats)}
+      end
+    else
+      {:error, reason} -> {:error, reason, %{chunks_written: 0, nodes_written: 0, depth: 0}}
+      error -> error
+    end
+  end
+
+  defp verified_membership(_art, _view, :written, members, _previous, _items), do: {:ok, members}
+
+  defp verified_membership(art, view, :exists, _members, previous, items) do
+    family = if previous, do: :incremental, else: :anchor
+
+    with {:ok, members} <- read_checkpoint_tree(art, view, :membership, family),
+         true <- members.witness == view.digest and members.values == Enum.map(items, &elem(&1, 1)) do
+      {:ok, members}
+    else
+      _ -> {:error, :checkpoint_conflict}
+    end
+  end
+
+  defp combined_stats(left, right) do
+    %{
+      chunks_written: left.chunks_written + right.chunks_written,
+      nodes_written: left.nodes_written + right.nodes_written,
+      depth: max(left.depth, right.depth)
+    }
+  end
+
+  defp write_tree(art, view, kind, items, previous, updates) do
+    CheckpointTree.write(
+      art,
+      view.stream,
+      view.scope,
+      kind,
+      view.head.revision,
+      view.digest,
+      items,
+      previous,
+      updates
+    )
+  end
+
+  @doc """
+  Compact the caller's artifact stream through a verified full checkpoint.
+  Access terms are checked by operations on the artifact's content. This
+  operation uses the caller's tenant to select the stream.
+  """
+  def compact(art, caller, artifact_id) do
+    with :ok <- check_caller(caller),
+         :ok <- check_segment(:artifact_id, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id),
+         false <- view.folded.max_version == 0 do
+      compact_view(art, view, :artifact, CheckpointTree.artifact_items(view.folded))
+    else
+      true -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  @doc "Compact the caller's index through verified full position and membership trees."
+  def compact_index(art, caller) do
+    with :ok <- check_caller(caller),
+         {:ok, view} <- index_rows(art, caller.tenant) do
+      if view.ids == [],
+        do: {:ok, %{stream: view.stream, retained_through: 0, revision: view.head.revision}},
+        else: compact_view(art, view, :position, CheckpointTree.position_items(view.ids))
+    end
+  end
+
+  defp compact_view(art, view, kind, items) do
+    through = view.head.revision
+    anchor = CheckpointTree.root_version(kind, :anchor)
+
+    if (view.head.low_water == through and view.tree) &&
+         view.tree.checkpoint.fold_version == anchor do
+      compacted(view.stream, through)
+    else
+      case ensure_anchor(art, view, kind, items) do
+        :ok -> retain(art, view.stream, view.head.low_water, through)
+        :retained -> {:error, :contended}
+        :invalid -> {:error, {:store_damaged, :checkpoint}}
+        :absent -> {:error, {:store_damaged, :checkpoint}}
+        error -> error
+      end
+    end
+  end
+
+  defp ensure_anchor(art, view, kind, items) do
+    case verify_anchor(art, view, kind, items) do
+      :absent ->
+        case compact_checkpoint(art, view, kind) do
+          {:ok, _, _, _} ->
+            verify_anchor(art, view, kind, items)
+
+          {:error, {:invalid, :checkpoint_conflict}} = conflict ->
+            case verify_anchor(art, view, kind, items) do
+              :absent -> conflict
+              verified -> verified
+            end
+
+          error ->
+            error
+        end
+
+      verified ->
+        verified
+    end
+  end
+
+  defp verify_anchor(art, view, kind, items) do
+    with {:ok, tree} <- read_checkpoint_tree(art, view, kind, :anchor),
+         true <- tree.witness == view.digest and tree.values == Enum.map(items, &elem(&1, 1)),
+         {:ok, _membership} <- read_membership(art, view.stream, view.scope, view.head, tree) do
+      :ok
+    else
+      false -> :invalid
+      error -> error
+    end
+  end
+
+  defp compact_checkpoint(art, view, kind) do
+    case checkpoint(art, view, kind, :compact) do
+      {:error, reason} when reason in [:store_unavailable, :caller_transaction] -> {:error, reason}
+      {:error, reason} -> {:error, {:invalid, reason}}
+      result -> result
+    end
+  end
+
+  defp read_checkpoint_tree(art, view, kind, family) do
+    version = CheckpointTree.root_version(kind, family)
+
+    case Store.read(art.store, :read_checkpoint, [view.stream, view.head.revision, version]) do
+      {:ok, %{fold_version: ^version} = checkpoint} ->
+        CheckpointTree.load(art.store, view.stream, view.scope, kind, checkpoint, view.head)
+
+      {:ok, :absent} ->
+        :absent
+
+      {:error, :caller_transaction} = error ->
+        error
+
+      {:error, :unavailable} ->
+        {:error, :store_unavailable}
+
+      _ ->
+        :invalid
+    end
+  end
+
+  defp retain(_art, stream, through, through), do: compacted(stream, through)
+
+  defp retain(art, stream, expected, through) do
+    nonce = :crypto.strong_rand_bytes(16)
+    request = Codec.receipt(:retain, stream, expected, through, nonce)
+
+    result =
+      case Store.write(art.store, :retain, [stream, expected, through, nonce], request) do
+        {:indeterminate, _} -> Log.confirm_retention(art.store, request)
+        other -> other
+      end
+
+    case result do
+      {:committed, ^through} -> compacted(stream, through)
+      {:conflict, _} -> {:error, :contended}
+      {:rejected, reason} -> {:error, {:invalid, reason}}
+      _ -> {:error, :store_unavailable}
+    end
+  end
+
+  defp compacted(stream, through),
+    do: {:ok, %{stream: stream, retained_through: through, revision: through}}
 
   # ── validation ───────────────────────────────────────────────────────
 
