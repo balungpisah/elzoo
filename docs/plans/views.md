@@ -598,7 +598,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-540](https://github.com/balungpisah/elzoo/issues/1299) | V2 / later | ELZ-539 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-541](https://github.com/balungpisah/elzoo/issues/1305) | V2 / later | none | published 2026-12-03 | coordinator one-PR path (owner-approved process change); coordinator owns independent review and merge queue |
 | [ELZ-556](https://github.com/balungpisah/elzoo/issues/1366) | V2 / later | ELZ-542 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-556, ELZ-463, ELZ-495 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-570](https://github.com/balungpisah/elzoo/issues/1457) | V2 / later | ELZ-495, ELZ-542 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-543](https://github.com/balungpisah/elzoo/issues/1309) | V2 / later | ELZ-542, ELZ-556, ELZ-463, ELZ-495, ELZ-570 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-545](https://github.com/balungpisah/elzoo/issues/1317) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-546](https://github.com/balungpisah/elzoo/issues/1325) | V2 / later | ELZ-543 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-548](https://github.com/balungpisah/elzoo/issues/1332) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -7510,6 +7511,16 @@ Publication copy: [tasks/ELZ-567-wave4-native-input-block-reason.md](../../tasks
 ELZ-568 — state/event-log and integration/sql attest an unchanged committed prefix
 
 Publication copy: [tasks/ELZ-568-store-prefix-identity.md](../../tasks/ELZ-568-store-prefix-identity.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-570
+
+ELZ-570 — CI: prepare the evidence readers for the root-a matrix
+
+Publication copy: [tasks/ELZ-570-root-shard-readers.md](../../tasks/ELZ-570-root-shard-readers.md).
 
 **Product aims:** P09.
 
