@@ -30,6 +30,17 @@ own `max_retries`, so the Piece passes `req_http_options: [max_retries: 0,
 receive_timeout: ms]`. Observed with the pinned version (probes in the task work
 record): a stubbed timeout or 500 gave 4 requests without the setting and 1 with
 it, with or without the halting steps. Tests check each protection on its own.
+`receive_timeout` is Req's per-wait inactivity bound (one wait for socket data),
+not a call bound; the interface's `total_timeout_ms`
+(`integration/ai-embedding`, ELZ-478, through `runtime/bounded-call`) starts
+stopping the call at that bound. An answer or crash of the call that reaches the
+guard before the work is ended wins, in either form, including one queued behind
+the stop; under a named supervisor that includes one given in the 500 ms window
+in which the guard, under ordinary scheduling, waits for the supervisor to end
+the work before killing it directly (ELZ-507 P4). Otherwise the call's process
+is ended, within ELZ-507's Limits (a long native call, a remote supervisor's
+distribution channel), and that stops the exchange, because `call/2` runs
+`Req.request/1` synchronously in it.
 
 ## Needs
 
@@ -123,7 +134,8 @@ failed/dispatched/retryable and not redispatched by default.
 ## Grounding and limits
 
 - **Stub evidence only (R5).** Every scenario runs against an in-process
-  function plug answering in OpenAI's documented formats; no live call, no real
+  function plug answering in OpenAI's documented formats, except one deadline
+  test that uses a disposable loopback socket on 127.0.0.1; no live call, no real
   key. The stubs prove conformance to the pinned documented format only, never
   current live behaviour, embedding quality, cost, latency or rate limits.
 - **Type/contract check.** Every captured request is validated with `jsv`
@@ -142,7 +154,18 @@ failed/dispatched/retryable and not redispatched by default.
   own; malformed 2xx; redaction in results, inspect, owner state, debug logs and
   `req_llm` telemetry; ambient keys (environment, application configuration, a
   `.env` file across an application restart) never used; a source audit of this
-  Piece's own files; the Install configuration line.
+  Piece's own files; the Install configuration line; the kit's deadline
+  scenario with `deadline_options/0` (a plug that records the request and
+  sleeps in steps of `drip_interval_ms/0` for 20 s gives `unknown{timeout}`
+  with one request, within 3,000 ms, and the plug's process, registered by the
+  plug itself, is observed dead inside the sink: `check_deadline/4` returns
+  `:ok`); and a loopback socket that sends a 200
+  chunked head and then one body byte every 250 ms: with `receive_timeout_ms`
+  1,000 the call is still running after 2,000 ms (the per-wait bound does not
+  end a drip), and only the kill ends it: Finch reports no receive end before
+  the kill, the call is still running at the shutdown, the drip's last
+  successful send is within 500 ms of the kill, and the server sees the
+  connection closed after the kill and within 1,000 ms of it.
 - **Upstream contracts.** OpenAI embeddings API as documented (named, not
   proved), including the unit length of its embeddings (the interface verifies
   the norm instead of assuming it); `req_llm` 1.30.0 translation and
@@ -155,6 +178,11 @@ failed/dispatched/retryable and not redispatched by default.
   (construction only). Control `not_applicable`.
 
 ## Changes
+
+- ELZ-479 (#1114, non-breaking): the provider is now tested against the
+  interface's total deadline, which starts stopping the call (the kit's
+  deadline scenario and a loopback drip). The code is unchanged. Take this revision together with the
+  `integration/ai-embedding` revision from ELZ-478 or later.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
   (`mix.lock`: req_llm 1.31.0, llm_db 2026.11.6). Catalogue change for the two
