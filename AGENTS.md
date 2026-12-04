@@ -14,7 +14,9 @@ One task is one branch, one worktree, one worker and one pull request.
 
 1. This file.
 2. [CONTEXT.md](CONTEXT.md): the vocabulary.
-3. Your task: the GitHub issue body. It is the Contract of the task.
+3. Your task: the GitHub issue body. It is the Contract of the task. If your
+   pull request amends your task's text (section 4), the task file at your
+   head is the text under review.
 4. `piece.json` and `README.md` of each Piece that the task names.
 
 Open one of these only when the task touches its subject:
@@ -102,7 +104,8 @@ a pull request is open.
 ## 3. Lanes: how many workers stay safe
 
 **Your lane.** `pieces/<family>/<name>/**` of your Piece, and each path that
-the task body lists.
+the task body lists; and your own task file and your job row's
+`issue_body_sha256`, only for an amendment under section 4.
 
 **Shared paths.** `mix.exs`, `mix.lock`, `config/`, `lib/`, the root `test/`,
 `pieces/test_helper.exs`, `scripts/`, `.github/`, the directory of another
@@ -165,9 +168,47 @@ agent writes in a worktree at a time.
 
 ## 4. Build
 
-- The issue body decides scope and acceptance. If it is wrong or incomplete,
-  stop and comment on the issue. Do not weaken a Contract or a test to get a
-  green result.
+- The issue body decides scope and acceptance. Do not weaken a Contract or a
+  test to get a green result.
+- **Amending your task's text (ELZ-544).** If the text is wrong or incomplete,
+  stop and comment on the issue with the passage and the reason. A correction
+  of your own task's text may then ride in your pull request.
+  - **What changes.** Only text below the `- Dependencies:` line. The lines
+    from the title to the Dependencies line stay as they are, and that line
+    stays the file's one and only Dependencies line, in the strict form
+    `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN`. Use only `\n`
+    line breaks and no control character other than tab. For fenced code use
+    only a line of three or more backticks at column 0, closed by the same
+    backticks alone; any other fence-like line is refused, and outside such a
+    fence so is a line that starts with `<` (raw HTML) or holds an HTML
+    comment marker or a details or summary tag anywhere, also in inline code. Set `issue_body_sha256` in your job
+    row of `docs/plans/release-plan.json` to the SHA-256 of the new file, in
+    the same pull request (the check reads the net change of the pull
+    request). Change no other field of the row and no other task's file or
+    row.
+  - **What still needs a publication.** A change of the Dependencies line, the
+    title or any line above the Dependencies line, the task's paths or outputs,
+    or another task's text. A pull request
+    that changes only the task file, the plan file and the generated views is
+    a publication too, and is refused.
+  - **Narrowing needs the coordinator.** An amendment that removes or narrows
+    an acceptance item, a negative control or a Contract rule needs the
+    coordinator's decision as a comment on the issue, and the `Amended:` line
+    (section 5) cites it by its URL. The queue requires that citation whenever
+    an acceptance line or a negative-control line is removed or changed.
+  - **When.** Commit the amendment before the ready mark. A later text change
+    needs the coordinator to give the branch back, and a second review pass.
+  - **No self-weakening.** Never amend a text to make a failing test or a
+    missing case pass. That is still "do not weaken a Contract or a test to
+    get a green result".
+
+  `scripts/check-task-amendment.py` checks in the plan job what a machine can
+  check of the first two points: which task files and job-row fields change,
+  the title and the Dependencies line, the hash, and that the text has no line
+  break other than a newline and no control character other than tab. The task's paths and
+  outputs are prose: the reviewer checks them. The queue runs its own copy of
+  the check before the merge, and counts a review record only from an owner,
+  member or collaborator of the repository.
 - Cure owns new pure decisions when it fits. Elixir/OTP and maintained
   libraries own runtime and integration work. A pure Operator does no I/O.
   Effects go through Adapters with declared Needs.
@@ -341,6 +382,7 @@ this body, and leave out a line that does not apply:
     ELZ-###: <outcome in one sentence>
     Closes #<issue number>
     Contract: <unchanged | what changed>
+    Amended: <each changed passage of the task file, quoted or named by its heading, and its reason (a finding, a fact of main with file and line, or the coordinator's comment)> | none
     Local gate: <each command and its exit code>
     Proof: <named Cure laws that Cure checked>
     Type check: <the checker and what it checked>
@@ -351,6 +393,10 @@ this body, and leave out a line that does not apply:
     Limits: <claims that this task does not make>
     Shared paths: <each path outside the Piece directory, or none>
     Friction: <a step that cost time and gave nothing, or none>
+
+Write `Amended: ` exactly so, at the start of a line, one item per line
+(repeat the line for each item); the queue reads no other form and no
+continuation lines.
 
 Keep the five kinds of grounding apart. A test is not a proof. A monitor is
 not a proof. An upstream contract is not our proof. Write "selected law
@@ -385,11 +431,39 @@ exact-head requirements, or hosted checks on a new head.
   names, and you record each command and its exit code in the review comment.
 - For a `NOTE`: correct it if that is quick. If not, open a follow-up issue or
   decline it in one line.
+- **An amended task text (section 4).** When the pull request amends its task
+  text, the reviewer also judges every changed passage against its stated
+  reason, and against the original text. A passage that weakens acceptance
+  without the coordinator's comment is a `BLOCKER`. The `Reviewed:` line then
+  reads `Reviewed: <SHA> (code and amended task text)`, with the full
+  40-character SHA of the exact head, and the Findings line names each passage
+  it accepts or refuses. A second pass reads
+  `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
+  ` (code and amended task text)` when the text changed in its range. The
+  queue reads records by an owner, member or collaborator of the repository:
+  every comment with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:`.
+  Each must have the five lines once each, full SHAs and the verdict
+  `no blocker open` or `blockers open` exactly, or it refuses the merge. A
+  reviewer is the comment's author login with its `Reviewer:` line. Its records
+  form a chain in posting order: a full record, then passes (`second pass`,
+  `third pass`, ...) that start where its previous record ends, also after a
+  merge of `main` (start at the previous record's SHA, not at the merge);
+  `blockers open` records are part of the chain, and a later full record
+  starts a new one. The merge needs one reviewer whose
+  newest record reads `no blocker open` and ends at the exact head, with the
+  mark on every record of its chain whose range changes the task file; no
+  reviewer whose newest record reads `blockers open`; and no unmarked pass
+  over a range that changes the task file. After the last review, nobody but
+  the queue merges `main` into the pull request: any other merge needs a new
+  record. A text change after the reviewed
+  SHA is a change of reviewed code: it gets the second pass. The automated reviewer and the
+  hosted checks run on the head that carries the amendment, because the
+  amendment is committed before the ready mark.
 - The record is one pull request comment for each pass. Write no review file.
   Use these five lines:
 
       Reviewer: <role>; <model>[, same model, different session (no other model family available)]
-      Reviewed: <SHA> | second pass <first reviewed SHA>..<head>
+      Reviewed: <SHA>[ (code and amended task text)] | second pass <first reviewed SHA>..<head>[ (code and amended task text)]
       Findings: <BLOCKER or NOTE, each with file and line> | none
       Tests: <commands that the reviewer ran, and exit codes> | reviewer could not run tests; worker ran <command>: exit <code>
       Verdict: <no blocker open | blockers open>
@@ -480,11 +554,18 @@ worker with no coordinator takes the coordinator role for its own pull request.
 
 - Mark a pull request ready before merging it; a draft is not eligible to merge.
 
+    git fetch origin && git checkout --detach origin/main
     python3 scripts/merge-queue.py <PR number> [<PR number> ...]
+
+The queue runs only from a clean checkout of the current `main`: check it out
+before each run, also right after one, because the run's merges move `main`.
 
 The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
-hosted check on the exact head and then merges with a merge commit. The
+hosted check on the exact head and then merges with a merge commit. After it
+merges a pull request that amended its task text, the queue sets the issue
+body to the merged task file (a new task's issue of the one-PR path is only
+verified: its body must already be the new file before the merge). The
 required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
 
 **Text-only change** (owner decision, 2026-12-03, ELZ-554). A pull request
