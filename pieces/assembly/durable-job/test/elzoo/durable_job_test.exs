@@ -60,6 +60,9 @@ defmodule Elzoo.DurableJobTest do
       f = flow(prefix, unquote(backend))
       assert submit(f, "k1") == {:ok, %{phase: :submitted}}
       assert DurableJob.status(f.queue, "k1") |> elem(1) |> Map.get(:phase) == :submitted
+      # #1125: a key no request can hold is not found, as before the lookup.
+      assert DurableJob.status(f.queue, "") == {:error, :not_found}
+      assert DurableJob.cancel(f.queue, "", "operator") == {:error, :not_found}
       assert {:ok, %{acked: [_], skipped: []}} = relay!(f.queue)
       poll(fn -> phase(f, "k1") == :succeeded end)
       assert kinds(f.store, run_stream(f, "k1")) == ~w(accepted attempt_started succeeded)

@@ -136,7 +136,9 @@ defmodule Elzoo.ArtifactTest do
       Artifact.get(art, c, aid, version),
       Artifact.delete(art, c, aid, version),
       Artifact.abort(art, c, %{artifact_id: aid, version: version}),
-      Artifact.status(art, c, %{artifact_id: aid, version: version})
+      Artifact.status(art, c, %{artifact_id: aid, version: version}),
+      Artifact.delete_all(art, c, aid),
+      Artifact.sweep_unrecorded(art, c, aid)
     ]
 
     assert Enum.all?(results, &(&1 == {:error, :invalid})), inspect(results)
@@ -947,7 +949,7 @@ defmodule Elzoo.ArtifactTest do
     probe = %{
       proto
       | artifact_id: "size",
-        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256)
+        object_key: Record.object_key(c.tenant, "size", 1, proto.sha256, Record.stage_segment())
     }
 
     base = byte_size(Record.payload(probe))
@@ -1010,6 +1012,42 @@ defmodule Elzoo.ArtifactTest do
              )
 
     assert byte_size(Record.payload(final)) == 4_096
+  end
+
+  test "R12 the decoder refuses a current-layout key of another tenant or a malformed segment" do
+    {m, _fake} = fake_memory()
+    c = caller("keys")
+    assert {:ok, rec} = Artifact.put(m.art, c, "keyed", %{bytes: "data"})
+    spec = Map.put(H.fold(), :limits, H.limits())
+    {rows, _} = H.stream_rows(m.store, Record.stream(c.tenant, "keyed"))
+    sha = rec.sha256
+    seg = String.duplicate("a", 32)
+    dir = "artifacts/#{c.tenant}/keyed/v#{rec.version}/"
+
+    rekey = fn row, key ->
+      data = row.payload |> Jason.decode!() |> Map.put("object_key", key)
+      changed = %{row | payload: Jason.encode!(data)}
+      %{changed | digest: Elzoo.DurableLog.digest(changed)}
+    end
+
+    for row <- rows do
+      assert {:record, %{object_key: key}} = Record.event(row, spec)
+      assert key =~ ~r|\A#{Regex.escape(dir)}[0-9a-f]{32}/#{sha}\z|
+      assert {:record, _} = Record.event(rekey.(row, dir <> seg <> "/" <> sha), spec)
+
+      for bad <- [
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{seg}/#{sha}",
+            "artifacts/other-tenant/keyed/v#{rec.version}/#{sha}",
+            dir <> String.duplicate("a", 31) <> "/" <> sha,
+            dir <> String.duplicate("a", 33) <> "/" <> sha,
+            dir <> String.duplicate("A", 32) <> "/" <> sha,
+            dir <> String.duplicate("g", 32) <> "/" <> sha,
+            dir <> String.duplicate("a", 30) <> "/-/" <> sha,
+            dir <> seg <> "/" <> sha <> "/x"
+          ] do
+        assert :unreadable = Record.event(rekey.(row, bad), spec), bad
+      end
+    end
   end
 
   test "L31 published timestamp keys roundtrip exactly and drive expiry and retention" do
@@ -1132,6 +1170,91 @@ defmodule Elzoo.ArtifactTest do
     assert_history_refused(m, fake, c, aid, :any)
   end
 
+  # ── ELZ-520: what a list page reads ──────────────────────────────────
+
+  # The Store calls the process saw since the last drain: `{op, stream} => count` for head
+  # reads and read calls, and `stream => rows` for the rows read.
+  defp drain_store_calls(acc \\ %{calls: %{}, rows: %{}}) do
+    receive do
+      {:store, :head, stream} ->
+        drain_store_calls(%{acc | calls: Map.update(acc.calls, {:head, stream}, 1, &(&1 + 1))})
+
+      {:store, :read, stream, n} ->
+        drain_store_calls(%{
+          acc
+          | calls: Map.update(acc.calls, {:read, stream}, 1, &(&1 + 1)),
+            rows: Map.update(acc.rows, stream, n, &(&1 + n))
+        })
+    after
+      0 -> acc
+    end
+  end
+
+  test "L35 a list page reads the tenant index and each listed artifact's whole stream, as head/4 does" do
+    {m, _fake} = fake_memory()
+    c = caller("pagecost")
+    index = Record.index_stream(c.tenant)
+
+    # The long artifact first (so it is the first index id), 200 versions, padded past 1,000
+    # rows with foreign rows so that its load takes two read calls; then 20 short ones.
+    for n <- 1..200, do: assert({:ok, _} = Artifact.put(m.art, c, "long", H.input("v#{n}")))
+    for _ <- 1..601, do: H.append_foreign!(m.store, Record.stream(c.tenant, "long"))
+    short = for n <- 1..20, do: "short-#{String.pad_leading("#{n}", 2, "0")}"
+    for aid <- short, do: assert({:ok, _} = Artifact.put(m.art, c, aid, H.input(aid)))
+    ids = ["long" | short]
+
+    revision = fn aid ->
+      {:ok, head} = Elzoo.DurableLog.Store.read(m.store, :head, [Record.stream(c.tenant, aid)])
+      head.revision
+    end
+
+    {:ok, index_head} = Elzoo.DurableLog.Store.read(m.store, :head, [index])
+    assert revision.("long") == 1_001 and index_head.revision == 220
+    for aid <- short, do: assert(revision.(aid) == 2)
+
+    counting = %{m.art | store: Elzoo.Artifact.CountingStore.wrap(m.art.store, self())}
+    drain_store_calls()
+
+    # Each listed artifact: one head read and ceil(revision / 1000) read calls of its stream;
+    # the index: one head read and ceil(index rows / 1000) read calls; no other stream.
+    assert {:ok, %{entries: entries, cursor: nil}} = Artifact.list(counting, c, 21, nil)
+    assert Enum.map(entries, & &1.artifact_id) == ids
+    page = drain_store_calls()
+
+    expected =
+      Map.new(
+        [{{:head, index}, 1}, {{:read, index}, 1}] ++
+          Enum.flat_map(ids, fn aid ->
+            stream = Record.stream(c.tenant, aid)
+            [{{:head, stream}, 1}, {{:read, stream}, div(revision.(aid) + 999, 1000)}]
+          end)
+      )
+
+    assert page.calls == expected
+    assert page.rows[index] == 220
+    artifact_rows = Map.delete(page.rows, index)
+    # 1,001 rows of the long artifact (400 of its own) and 2 of each short one.
+    assert artifact_rows[Record.stream(c.tenant, "long")] == 1_001
+    assert Enum.sum(Map.values(artifact_rows)) == 1_001 + 20 * 2
+
+    # The rows a page decodes are the rows head/4 decodes for each listed artifact.
+    per_head =
+      for aid <- ids do
+        assert {:ok, _} = Artifact.head(counting, c, aid)
+        drain_store_calls().rows |> Map.values() |> Enum.sum()
+      end
+
+    assert Enum.sum(Map.values(artifact_rows)) == Enum.sum(per_head)
+
+    # A page that lists only a short artifact after the long one decodes none of its rows.
+    assert {:ok, %{entries: [%{artifact_id: "short-01"}], cursor: 2}} =
+             Artifact.list(counting, c, 1, 1)
+
+    later = drain_store_calls()
+    refute Map.has_key?(later.rows, Record.stream(c.tenant, "long"))
+    assert later.rows[Record.stream(c.tenant, "short-01")] == 2
+  end
+
   # ── ELZ-487: put/5 aborts what it abandons; delete_all/3 ────────────
 
   alias Elzoo.Artifact.DeleteAllScenarios, as: E
@@ -1215,4 +1338,46 @@ defmodule Elzoo.ArtifactTest do
               {:GoTo, :VDeleted}
           )
   end
+
+  # ── ELZ-491: the staging record before the object put; sweep_unrecorded/4 ─
+
+  alias Elzoo.Artifact.RecordFirstScenarios, as: R
+
+  test "R1 a stage that loses its record append writes no byte (#1133)",
+    do: R.stage_race(s3_memory())
+
+  test "R2 put/5 through the same race records every key", do: R.put_race(s3_memory())
+
+  test "R3 no object put without a staging record; a landed record without an object is reaped" do
+    {m, pid} = fake_memory()
+    R.no_put_without_record(m, pid)
+  end
+
+  test "R4 refused, acknowledged and unknown object puts after the record" do
+    {m, pid} = fake_memory()
+    R.upload_outcomes(m, pid)
+  end
+
+  test "R5 a staged object never committed is reaped with its bytes",
+    do: R.staged_never_committed(s3_memory())
+
+  test "R6 a staging record of the base revision still commits, reads and deletes",
+    do: R.old_record_shape(s3_memory())
+
+  test "R8 a never-committed version is unsettled until staging_ttl_ms, object present or absent" do
+    {m, pid} = fake_memory()
+    R.never_committed_unsettled(m, pid)
+  end
+
+  test "R11 a commit before the stage's own PUT finds nothing under the stage's key",
+    do: R.commit_before_own_put(s3_memory())
+
+  test "R10 sweep_unrecorded/4 keeps a legacy orphan that a stage may still claim",
+    do: R.sweep_keeps_claimable(s3_memory())
+
+  test "R9 sweep_unrecorded/4 fails closed before it deletes anything",
+    do: R.sweep_fails_closed(s3_memory())
+
+  test "R7 sweep_unrecorded/4 removes objects with no record and keeps recorded ones",
+    do: R.sweep(s3_memory())
 end

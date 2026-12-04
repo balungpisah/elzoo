@@ -29,7 +29,13 @@ defmodule Elzoo.DurableJob.Run do
   end
 
   def limits, do: %{max_record_bytes: 4_096, max_batch_size: 2, max_checkpoint_bytes: 65_536}
-  def submission_fold, do: %{store_fold() | initial: %{}, reduce: &__MODULE__.reduce_submission/4}
+
+  @doc """
+  Fold of the submission stream. It validates each appended request and keeps
+  no state (model `nil`): uniqueness of job keys is the Store's lookup key
+  index, read with `Elzoo.DurableLog.lookup/5` (ELZ-455).
+  """
+  def submission_fold, do: %{store_fold() | initial: nil, reduce: &__MODULE__.reduce_submission/4}
 
   def run_fold,
     do: %{
@@ -132,13 +138,43 @@ defmodule Elzoo.DurableJob.Run do
   end
 
   def reduce_submission(model, "requested", 1, payload) do
-    request = decode!(payload)
-    key = request["job_key"]
-    if not job_key?(key) or Map.has_key?(model, key), do: raise(ArgumentError, "bad submission")
-    Map.put(model, key, digest(request))
+    if not job_key?(decode!(payload)["job_key"]), do: raise(ArgumentError, "bad submission")
+    model
   end
 
   def reduce_submission(_, _, _, _), do: raise(ArgumentError, "not a submission record")
+
+  @doc """
+  The request digest of a submission record found by lookup, or `:error`
+  when it is not a version-1 `requested` record whose payload is a request
+  for `key`.
+  """
+  def submission(row, key) do
+    case submission_request(row) do
+      {:ok, %{"job_key" => ^key} = request} -> {:ok, digest(request)}
+      _ -> :error
+    end
+  end
+
+  @doc """
+  The job key of a version-1 `requested` record, or `:error` for any other
+  record (another kind or version, or a payload without a valid job key).
+  """
+  def submission_key(row) do
+    case submission_request(row) do
+      {:ok, %{"job_key" => key}} -> {:ok, key}
+      :error -> :error
+    end
+  end
+
+  defp submission_request(%{kind: "requested", schema_version: 1, payload: payload}) do
+    case Jason.decode(payload) do
+      {:ok, %{"job_key" => key} = request} -> if job_key?(key), do: {:ok, request}, else: :error
+      _ -> :error
+    end
+  end
+
+  defp submission_request(_), do: :error
 
   def terminal?(phase), do: phase in @terminal
 

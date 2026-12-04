@@ -2,15 +2,21 @@
 defmodule Elzoo.DurableJob.Submitter do
   @moduledoc """
   ELZ-010-owned process serializing submits for one queue onto the submission
-  stream `jobs/<queue>`. Its ELZ-009 Writer fold holds every submitted job_key
-  and request digest (memory grows with distinct keys; stated limit), so
-  duplicate and conflicting submits are answered before appending. A second
-  Submitter for the same queue is fenced by the stream CAS. Traps exits so a
-  Writer that stops on an indeterminate write is replaced lazily.
+  stream `jobs/<queue>`. Each `requested` record carries its job_key as its
+  lookup key (ELZ-455), so a submit or `known?` is one indexed Store lookup
+  and the Store refuses a second record with the same key; nothing grows with
+  the number of keys. The Writer starts at the head (`start: :head`) and
+  replays nothing. A second Submitter for the same queue is fenced by the
+  stream CAS. Traps exits so a Writer that stops on an indeterminate write is
+  replaced lazily.
   """
   use GenServer
   alias Elzoo.DurableJob.Run
-  alias Elzoo.DurableLog.Writer
+  alias Elzoo.DurableLog, as: Log
+  alias Elzoo.DurableLog.{Store, Writer}
+
+  # A key looked up only to learn whether the Store has lookup keys.
+  @probe "elzoo-durable-job-migration-probe"
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
@@ -38,15 +44,14 @@ defmodule Elzoo.DurableJob.Submitter do
 
   @impl true
   def handle_call({:known, key}, _, state) do
-    case ensure(state) do
-      {:ok, state} ->
-        case model(state) do
-          {:ok, model} -> {:reply, {:ok, Map.has_key?(model, key)}, state}
-          :exit -> {:reply, {:error, :unavailable}, drop(state)}
-        end
-
-      {:error, reason, state} ->
-        {:reply, {:error, reason}, state}
+    with {:ok, state} <- ensure(state) do
+      case find(state, key) do
+        {:ok, :absent} -> {:reply, {:ok, false}, state}
+        {:ok, _digest} -> {:reply, {:ok, true}, state}
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    else
+      {:error, reason, state} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -65,9 +70,10 @@ defmodule Elzoo.DurableJob.Submitter do
     with {:ok, state} <- ensure(state) do
       key = request["job_key"]
 
-      case model(state) do
-        :exit -> {{:error, :unavailable}, drop(state)}
-        {:ok, model} -> submit_new(state, request, rounds, key, Map.fetch(model, key))
+      case find(state, key) do
+        {:ok, :absent} -> submit_new(state, request, rounds, key, :error)
+        {:ok, digest} -> submit_new(state, request, rounds, key, {:ok, digest})
+        {:error, reason} -> {{:error, reason}, state}
       end
     else
       {:error, reason, state} -> {{:error, reason}, state}
@@ -90,9 +96,11 @@ defmodule Elzoo.DurableJob.Submitter do
       :error ->
         payload = Run.encode(request)
 
-        case append(state, payload) do
+        case append(state, payload, key) do
           {:committed, _} -> {{:ok, %{phase: :submitted}}, state}
           {:conflict, _} -> submit_loop(state, request, rounds - 1)
+          # Another Submitter committed this key first; the next round finds it.
+          {:rejected, :duplicate_lookup_key} -> submit_loop(state, request, rounds - 1)
           {:indeterminate, info} -> {{:indeterminate, info}, %{state | writer: nil}}
           {:rejected, reason} -> {{:error, {:rejected, reason}}, state}
           {:exit, cause} -> {{:indeterminate, unknown(state, key, cause)}, drop(state)}
@@ -102,10 +110,10 @@ defmodule Elzoo.DurableJob.Submitter do
 
   # The append was sent: an exit (timeout) leaves its commit unknown. The
   # Writer is killed so a late reply cannot reach a replaced Writer.
-  defp append(state, payload) do
+  defp append(state, payload, key) do
     Writer.append(
       state.writer,
-      [{"requested", Run.version(), payload}],
+      [{"requested", Run.version(), payload, key}],
       [{"jobs", payload}],
       state.writer_timeout
     )
@@ -124,10 +132,34 @@ defmodule Elzoo.DurableJob.Submitter do
 
   defp drop(state), do: state
 
-  defp model(state) do
-    {:ok, Writer.snapshot(state.writer).model}
-  catch
-    :exit, _ -> :exit
+  # The request digest of the committed submission of `key`, or :absent: one
+  # indexed Store lookup. A row that fails validation or whose payload is not
+  # a request for `key` is :damaged.
+  defp find(state, key) do
+    case Log.lookup(state.store, state.stream, key, Run.submission_fold(), Run.limits()) do
+      {:ok, :absent} ->
+        {:ok, :absent}
+
+      {:ok, row} ->
+        case Run.submission(row, key) do
+          {:ok, digest} -> {:ok, digest}
+          :error -> {:error, :damaged}
+        end
+
+      {:error, {:damaged, _}} ->
+        {:error, :damaged}
+
+      # A key that no request can hold (submit refuses it before the lookup)
+      # is not stored: known? is {:ok, false}, as before ELZ-455.
+      {:error, :invalid_lookup_key} ->
+        {:ok, :absent}
+
+      {:error, :lookup_unsupported} ->
+        {:error, :unmigrated}
+
+      {:error, _} ->
+        {:error, :unavailable}
+    end
   end
 
   defp ensure(%{writer: pid} = state) when is_pid(pid), do: {:ok, state}
@@ -137,10 +169,14 @@ defmodule Elzoo.DurableJob.Submitter do
            store: state.store,
            stream: state.stream,
            fold: Run.submission_fold(),
-           limits: Run.limits()
+           limits: Run.limits(),
+           start: :head
          ) do
       {:ok, pid} ->
-        {:ok, %{state | writer: pid}}
+        case migrated(state) do
+          :ok -> {:ok, %{state | writer: pid}}
+          {:error, reason} -> {:error, reason, drop(%{state | writer: pid})}
+        end
 
       {:error, reason} ->
         receive do
@@ -150,6 +186,56 @@ defmodule Elzoo.DurableJob.Submitter do
         end
 
         {:error, init_error(reason), state}
+    end
+  end
+
+  # At each Writer start: a stream written before lookup keys (ELZ-455) whose
+  # keys were not backfilled would let a duplicate of an old key through. A
+  # backfill sets every key of a stream at once, so the last record decides:
+  # its job_key must find that same record (its sequence). A Store without
+  # lookup keys is refused the same way. Only the last record is checked.
+  defp migrated(state) do
+    lookup = &Log.lookup(state.store, state.stream, &1, Run.submission_fold(), Run.limits())
+
+    case Store.read(state.store, :head, [state.stream]) do
+      {:ok, %{revision: revision, low_water: low}} when revision <= low ->
+        case lookup.(@probe) do
+          {:ok, _} -> :ok
+          {:error, :lookup_unsupported} -> {:error, :unmigrated}
+          {:error, _} -> {:error, :unavailable}
+        end
+
+      {:ok, head} ->
+        with {:ok, key} <- last_key(state, head.revision) do
+          case lookup.(key) do
+            {:ok, %{sequence: sequence}} when sequence == head.revision -> :ok
+            {:ok, _} -> {:error, :unmigrated}
+            {:error, :lookup_unsupported} -> {:error, :unmigrated}
+            {:error, {:damaged, _}} -> {:error, :damaged}
+            {:error, _} -> {:error, :unavailable}
+          end
+        end
+
+      {:error, _} ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp last_key(state, revision) do
+    case Store.read(state.store, :read_at, [state.stream, revision]) do
+      {:ok, row, _} when is_map(row) ->
+        with :ok <- Log.validate_row(row, Run.submission_fold(), Run.limits()),
+             {:ok, key} <- Run.submission_key(row) do
+          {:ok, key}
+        else
+          _ -> {:error, :damaged}
+        end
+
+      {:ok, :absent, _} ->
+        {:error, :damaged}
+
+      _ ->
+        {:error, :unavailable}
     end
   end
 

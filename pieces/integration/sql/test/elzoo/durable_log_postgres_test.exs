@@ -10,10 +10,12 @@ defmodule Elzoo.DurableLog.PostgresTest do
   alias Elzoo.DurableLog.{
     Codec,
     Conformance,
+    Memory,
     Postgres,
     PostgresHarness,
     Record,
     Store,
+    TestLookupMigration,
     TestMigration,
     TestRepo,
     UnreachableRepo,
@@ -111,6 +113,7 @@ defmodule Elzoo.DurableLog.PostgresTest do
     prefix = "elzoo_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
     :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+    :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
     store = PostgresHarness.attach(TestRepo, prefix, fold(), @limits, controller)
 
     on_exit(fn ->
@@ -141,6 +144,291 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
+  for {{name, _}, index} <- Enum.with_index(Conformance.lookup_checks(), 1) do
+    test "#1125 L#{index} #{name} against PostgreSQL", %{store: store} do
+      opts = %{
+        fold: fold(),
+        limits: @limits,
+        record: {"added", 1, "event"},
+        destination: "sink",
+        encode: &Integer.to_string/1,
+        hook: &PostgresHarness.hook/3
+      }
+
+      check = Keyword.fetch!(Conformance.lookup_checks(), unquote(name))
+      assert :ok == check.(fn -> {store, opts} end)
+    end
+  end
+
+  # Rows written straight to the table (bypassing append), so a test can put a
+  # keyed row where append never would: below low_water or above the head.
+  defp raw_keyed(prefix, stream, sequence, key) do
+    SQL.query!(
+      TestRepo,
+      "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest, lookup_key) VALUES ($1, $2, 'added', 1, 'event', $3, $4, $5)",
+      [stream, sequence, <<sequence::128>>, :crypto.hash(:sha256, "#{sequence}"), key],
+      log: false
+    )
+  end
+
+  defp keyed(seq, nonce, key), do: Map.put(row(seq, nonce), :lookup_key, key)
+
+  test "#1125 lookup's own statement uses the unique key index on a populated table", %{
+    store: {_, opts},
+    prefix: prefix
+  } do
+    # 20,000 keyed rows in one stream and 20,000 in others, then ANALYZE: the
+    # planner has a real choice (the primary key covers stream and sequence).
+    for {stream, offset} <- [{"big", 0}, {"other", 20_000}] do
+      SQL.query!(
+        TestRepo,
+        "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest, lookup_key) " <>
+          "SELECT $1, g, 'added', 1, 'event', decode(lpad(to_hex(g), 32, '0'), 'hex'), sha256(int8send(g)), 'k-' || (g + $2) FROM generate_series(1, 20000) g",
+        [stream, offset],
+        log: false
+      )
+
+      SQL.query!(
+        TestRepo,
+        "INSERT INTO #{prefix}.elzoo_log_heads (stream, revision) VALUES ($1, 20000)",
+        [stream],
+        log: false
+      )
+    end
+
+    SQL.query!(TestRepo, "ANALYZE #{prefix}.elzoo_log_records", [], log: false)
+    SQL.query!(TestRepo, "ANALYZE #{prefix}.elzoo_log_heads", [], log: false)
+    statement = Postgres.lookup_sql(opts)
+
+    plan = fn sql, params ->
+      SQL.query!(TestRepo, sql, params, log: false).rows |> List.flatten() |> Enum.join("\n")
+    end
+
+    # The custom plan for one key (parameters bound, no planner setting
+    # changed), then the generic plan, forced for one transaction.
+    assert plan.("EXPLAIN " <> statement, ["big", "k-7"]) =~ "elzoo_log_records_lookup_key"
+
+    # The generic plan, which a prepared statement may settle on, forced with
+    # SET LOCAL plan_cache_mode = force_generic_plan: its parameter stays the
+    # placeholder $1, and it still uses the unique key index.
+    {:ok, generic} =
+      TestRepo.transaction(fn ->
+        SQL.query!(TestRepo, "SET LOCAL plan_cache_mode = force_generic_plan", [], log: false)
+        SQL.query!(TestRepo, "PREPARE elzoo_lookup(text, text) AS " <> statement, [], log: false)
+        result = plan.("EXPLAIN EXECUTE elzoo_lookup('big', 'k-9')", [])
+        SQL.query!(TestRepo, "DEALLOCATE elzoo_lookup", [], log: false)
+        result
+      end)
+
+    assert generic =~ "$1"
+    assert generic =~ "elzoo_log_records_lookup_key"
+
+    assert {:ok, %{sequence: 7, lookup_key: "k-7"}} =
+             Postgres.lookup({Postgres, opts}, "big", "k-7")
+  end
+
+  test "#1125 lookup never returns a row at or below low_water", %{store: s, prefix: prefix} do
+    n = <<5::128>>
+    rows = [keyed(1, n, "a"), keyed(2, n, "b")]
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, rows, [])
+    assert {:committed, 1} = Postgres.put_checkpoint(s, checkpoint(Enum.take(rows, 1)))
+    assert {:committed, 1} = Postgres.retain(s, "pg", 0, 1, <<6::128>>)
+    # A keyed row left below the new low_water (as an earlier retention could
+    # leave one): the bound, not its absence, keeps it out.
+    raw_keyed(prefix, "pg", 1, "a")
+    assert Postgres.lookup(s, "pg", "a") == {:ok, :absent}
+    assert {:ok, %{sequence: 2}} = Postgres.lookup(s, "pg", "b")
+  end
+
+  test "#1125 lookup never returns a row above the head revision", %{store: s, prefix: prefix} do
+    assert {:committed, 1} = Postgres.append(s, "pg", 0, [keyed(1, <<5::128>>, "a")], [])
+    # A keyed row above the committed head: never committed state.
+    raw_keyed(prefix, "pg", 3, "above")
+    assert Postgres.lookup(s, "pg", "above") == {:ok, :absent}
+    assert {:ok, %{sequence: 1}} = Postgres.lookup(s, "pg", "a")
+  end
+
+  test "#1125 the unique key index itself refuses a second row with one key in one stream", %{
+    prefix: prefix
+  } do
+    # Written straight to the table, past the append's own held-key check, so
+    # only the index can refuse the second row; another stream may reuse it.
+    raw_keyed(prefix, "uniq", 1, "same")
+
+    assert_raise Postgrex.Error, ~r/elzoo_log_records_lookup_key/, fn ->
+      raw_keyed(prefix, "uniq", 2, "same")
+    end
+
+    raw_keyed(prefix, "uniq-other", 1, "same")
+    # rows without a key are not constrained
+    for seq <- 3..4,
+        do:
+          SQL.query!(
+            TestRepo,
+            "INSERT INTO #{prefix}.elzoo_log_records (stream, sequence, kind, schema_version, payload, nonce, digest) VALUES ('uniq', $1, 'added', 1, 'event', $2, $3)",
+            [seq, <<seq::128>>, :crypto.hash(:sha256, "#{seq}")],
+            log: false
+          )
+  end
+
+  test "#1125 a key held only by a row outside the committed window is not a duplicate", %{
+    store: s,
+    prefix: prefix
+  } do
+    n = <<5::128>>
+    rows = [keyed(1, n, "a"), keyed(2, n, "b")]
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, rows, [])
+    assert {:committed, 1} = Postgres.put_checkpoint(s, checkpoint(Enum.take(rows, 1)))
+    assert {:committed, 1} = Postgres.retain(s, "pg", 0, 1, <<6::128>>)
+
+    # Rows written past the Store: one below the new low_water, one above the
+    # head. Neither is committed state, so neither holds its key (as in
+    # Memory, whose key index holds only committed, unpruned appends) ...
+    raw_keyed(prefix, "pg", 1, "below")
+    raw_keyed(prefix, "pg", 9, "above")
+
+    for key <- ["below", "above"] do
+      assert Postgres.lookup(s, "pg", key) == {:ok, :absent}
+      # ... so a keyed append is not refused as a duplicate; the unique index
+      # still refuses the physical collision, and nothing is written.
+      assert {:conflict, %{expected: 2, observed: :unknown}} =
+               Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, key)], [])
+
+      assert {:ok, %{revision: 2}} = Postgres.head(s, "pg")
+    end
+
+    # A key held by a committed record in the window is a duplicate.
+    assert {:rejected, :duplicate_lookup_key} =
+             Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "b")], [])
+
+    assert {:committed, 3} = Postgres.append(s, "pg", 2, [keyed(3, <<7::128>>, "c")], [])
+
+    # The ceiling is the expected revision, not the revision after the CAS: a
+    # row written past the Store at the sequence this append takes (inside
+    # the new revision, above the old one) does not hold its key either.
+    mid = fn seq, nonce, key -> Map.put(row(seq, nonce, "mid"), :lookup_key, key) end
+
+    assert {:committed, 2} =
+             Postgres.append(s, "mid", 0, [mid.(1, n, "a"), mid.(2, n, "b")], [])
+
+    raw_keyed(prefix, "mid", 3, "inside")
+
+    assert {:conflict, %{expected: 2, observed: :unknown}} =
+             Postgres.append(s, "mid", 2, [mid.(3, <<7::128>>, "inside")], [])
+
+    assert {:ok, %{revision: 2}} = Postgres.head(s, "mid")
+  end
+
+  test "#1125 concurrent appends of one key at one expected revision: one commits, the rest are CAS conflicts",
+       %{store: s} do
+    n = <<5::128>>
+    assert {:committed, 2} = Postgres.append(s, "pg", 0, [keyed(1, n, "a"), keyed(2, n, "b")], [])
+
+    results =
+      1..8
+      |> Task.async_stream(
+        fn i -> Postgres.append(s, "pg", 2, [keyed(3, <<100 + i::128>>, "same")], []) end,
+        max_concurrency: 8,
+        timeout: 30_000
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    # Decided by the head compare-and-set: each loser observes revision 3,
+    # never the unique-index fallback (observed :unknown).
+    assert Enum.count(results, &(&1 == {:committed, 3})) == 1
+    losers = Enum.reject(results, &(&1 == {:committed, 3}))
+    assert length(losers) == 7
+    assert Enum.all?(losers, &match?({:conflict, %{expected: 2, observed: 3}}, &1)), inspect(losers)
+  end
+
+  test "#1125 the lookup_key CHECK refuses an empty or a 513-octet key at the SQL boundary", %{
+    prefix: prefix
+  } do
+    for key <- ["", String.duplicate("k", 513)] do
+      assert_raise Postgrex.Error, ~r/elzoo_record_lookup_key_bounds/, fn ->
+        raw_keyed(prefix, "check", 1, key)
+      end
+    end
+
+    raw_keyed(prefix, "check", 1, String.duplicate("k", 512))
+
+    # Octets, not characters: 257 two-byte characters (514 octets) are refused,
+    # 256 of them (512 octets) are accepted.
+    assert_raise Postgrex.Error, ~r/elzoo_record_lookup_key_bounds/, fn ->
+      raw_keyed(prefix, "check", 2, String.duplicate("é", 257))
+    end
+
+    raw_keyed(prefix, "check", 2, String.duplicate("é", 256))
+  end
+
+  test "#1125 Memory and PostgreSQL answer an invalid stream or key the same way", %{store: s} do
+    pid = start_supervised!({Memory, fold: fold(), limits: @limits})
+    memory = Memory.store(pid)
+
+    for {stream, key} <- [
+          {"pg", ""},
+          {"pg", <<0>>},
+          {"pg", <<255>>},
+          {"pg", String.duplicate("k", 513)},
+          {"pg", String.duplicate("é", 257)},
+          {"", "k"},
+          {<<0>>, "k"},
+          {String.duplicate("s", 201), "k"}
+        ] do
+      # Refused by the static check: the answer, and no statement at all.
+      {result, events} = queries(fn -> Postgres.lookup(s, stream, key) end)
+      assert {stream, key, result, events} == {stream, key, {:ok, :absent}, []}
+      assert {stream, key, Memory.lookup(memory, stream, key)} == {stream, key, {:ok, :absent}}
+    end
+  end
+
+  test "#1125 a database without LookupMigration keeps every operation and refuses keys", %{
+    store: s
+  } do
+    prefix = "elzoo_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
+
+    try do
+      :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+      old = read_store(prefix, nil)
+      assert {:committed, 1} = Postgres.append(old, "pg", 0, [row(1)], [])
+      assert {:ok, [read], %{revision: 1}} = Postgres.read(old, "pg", 1, 10)
+      assert read.digest == row(1).digest
+      assert {:error, :lookup_unsupported} = Postgres.lookup(old, "pg", "k")
+      assert {:error, :lookup_unsupported} = Log.lookup(old, "pg", "k", fold(), @limits)
+
+      keyed = Map.put(row(2, <<2::128>>), :lookup_key, "k")
+      assert {:rejected, :lookup_unsupported} = Postgres.append(old, "pg", 1, [keyed], [])
+      assert {:ok, %{revision: 1}} = Postgres.head(old, "pg")
+      assert {:ok, :absent, _} = Postgres.read_at(old, "pg", 2)
+      assert {:committed, 2} = Postgres.append(old, "pg", 1, [row(2, <<2::128>>)], [])
+
+      :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+
+      assert {:committed, 3} =
+               Postgres.append(
+                 old,
+                 "pg",
+                 2,
+                 [%{keyed | sequence: 3, digest: row(3, <<2::128>>).digest}],
+                 []
+               )
+
+      assert {:ok, %{sequence: 3, lookup_key: "k"}} = Log.lookup(old, "pg", "k", fold(), @limits)
+
+      :ok = Ecto.Migrator.down(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+      assert {:error, :lookup_unsupported} = Postgres.lookup(old, "pg", "k")
+      assert {:ok, rows, %{revision: 3}} = Postgres.read(old, "pg", 1, 10)
+      assert Enum.map(rows, & &1.sequence) == [1, 2, 3]
+      :ok = Ecto.Migrator.up(TestRepo, 2, TestLookupMigration, prefix: prefix, log: false)
+      assert {:ok, :absent} = Postgres.lookup(old, "pg", "k")
+    after
+      SQL.query!(TestRepo, "DROP SCHEMA #{Postgres.identifier(prefix)} CASCADE", [], log: false)
+    end
+
+    assert {:ok, :absent} = Postgres.lookup(s, "pg", "k")
+  end
+
   test "D11 Repo/pool restart preserves checkpoint fold and pending identities", %{store: s} do
     rows = [row(1), row(2)]
     items = Enum.map(rows, &Outbox.new("pg", &1.sequence, 1, "sink", "effect", &1.nonce))
@@ -158,7 +446,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
 
     assert Outbox.pending(s, "pg", 10) == {:ok, pending}
     {:ok, writer} = start_writer(s)
-    assert Writer.snapshot(writer) == before
+    # Test-only read of the Writer's replay state.
+    assert :sys.get_state(writer).replay == before
   end
 
   test "K6/D15 real first head INSERT and existing-head CAS stay unknown before late COMMIT", %{
@@ -475,7 +764,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
                  pending: Postgres.pending(s, "pg", 10),
                  read_ack: Postgres.read_ack(s, hd(items).idempotency_key),
                  read_maintenance_retain: Postgres.read_maintenance(s, "pg", :retain),
-                 read_maintenance_repair: Postgres.read_maintenance(s, "pg", :repair_torn_tail)
+                 read_maintenance_repair: Postgres.read_maintenance(s, "pg", :repair_torn_tail),
+                 lookup: Postgres.lookup(s, "pg", "k")
                ]
 
                {first, results, SQL.query!(TestRepo, "SELECT 2", [], log: false).rows}
@@ -666,7 +956,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
       read_checkpoint: fn -> Postgres.read_checkpoint(s, "pg", 1, 1) end,
       pending: fn -> Postgres.pending(s, "pg", 10) end,
       read_ack: fn -> Postgres.read_ack(s, hd(items).idempotency_key) end,
-      read_maintenance: fn -> Postgres.read_maintenance(s, "pg", :retain) end
+      read_maintenance: fn -> Postgres.read_maintenance(s, "pg", :retain) end,
+      lookup: fn -> Postgres.lookup(s, "pg", "k") end
     ]
   end
 
@@ -677,7 +968,8 @@ defmodule Elzoo.DurableLog.PostgresTest do
       read_checkpoint: "elzoo_checkpoints",
       pending: "elzoo_outbox",
       read_ack: "elzoo_outbox",
-      read_maintenance: "elzoo_log_heads"
+      read_maintenance: "elzoo_log_heads",
+      lookup: "elzoo_log_records"
     ]
 
   test "one_statement_reads_are_one_query: each changed read sends one SELECT, no transaction",
@@ -1397,6 +1689,237 @@ defmodule Elzoo.DurableLog.PostgresTest do
       assert drain_store_reads([]) ==
                [:head, :latest_checkpoint] ++ List.duplicate(:read_checkpoint, probes) ++ [:read]
     end
+  end
+
+  # ELZ-524: the harness names what failed; the quote_all_identifiers Need of the host's Repo.
+  @unreachable "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+
+  defp quote_repo(repo, types, value) do
+    start_supervised!(
+      {repo,
+       url: @url, pool_size: 1, types: types, parameters: [quote_all_identifiers: value], log: false}
+    )
+  end
+
+  @tag capture_log: true
+  test "harness_names_the_type_bootstrap_failure" do
+    quote_repo(Elzoo.DurableLog.QuoteOnRepo, Elzoo.DurableLog.QuoteOnTypes, "on")
+
+    error =
+      assert_raise RuntimeError, fn ->
+        PostgresHarness.reachable!(Elzoo.DurableLog.QuoteOnRepo)
+      end
+
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "can not be handled"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+  end
+
+  @tag capture_log: true
+  test "harness_keeps_unreachable_for_connection_errors" do
+    password = "pw-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
+    url =
+      @url
+      |> URI.parse()
+      |> Map.merge(%{port: 1, userinfo: "elzoo_test:" <> password})
+      |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> PostgresHarness.reachable!(UnreachableRepo) end
+    assert error.message == @unreachable
+    refute error.message =~ password
+  end
+
+  test "need_option_works" do
+    quote_repo(Elzoo.DurableLog.QuoteOffRepo, Elzoo.DurableLog.QuoteOffTypes, "off")
+    repo = Elzoo.DurableLog.QuoteOffRepo
+    assert :ok = PostgresHarness.reachable!(repo)
+    assert %{rows: [[1]]} = SQL.query!(repo, "SELECT 1", [], log: false)
+    assert %{rows: [["off"]]} = SQL.query!(repo, "SHOW quote_all_identifiers", [], log: false)
+  end
+
+  test "failure_message_rules" do
+    connection = %DBConnection.ConnectionError{message: "tcp connect (localhost:1): refused"}
+    assert PostgresHarness.failure_message({:error, connection}) == @unreachable
+    assert PostgresHarness.failure_message(connection) == @unreachable
+
+    types = %Postgrex.QueryError{
+      message: "type int4 can not be handled by the types module Postgrex.DefaultTypes"
+    }
+
+    assert PostgresHarness.failure_message({:error, types}) ==
+             "PostgreSQL test database refused the first query: Postgrex.QueryError: a type can not be handled by the types module; quote_all_identifiers may be on for this role or database; see the integration/sql README"
+
+    assert PostgresHarness.failure_message(types) ==
+             PostgresHarness.failure_message({:error, types})
+
+    assert PostgresHarness.failure_message(%Postgrex.QueryError{message: "other"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    assert PostgresHarness.failure_message(%ArgumentError{message: "bad argument"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    assert PostgresHarness.failure_message(%Postgrex.Error{postgres: %{pg_code: "nope"}}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
+
+    for {reason, kind} <- [
+          {%{a: 1}, "map"},
+          {[a: 1], "list"},
+          {{:a, 1}, "tuple"},
+          {"text", "binary"},
+          {1, "other"}
+        ] do
+      assert PostgresHarness.failure_message({:error, reason}) ==
+               "PostgreSQL test database refused the first query: a reason of kind " <> kind
+    end
+
+    server = %Postgrex.Error{postgres: %{code: :invalid_password, pg_code: "28P01"}}
+
+    assert PostgresHarness.failure_message({:error, server}) ==
+             "PostgreSQL test database refused the first query: Postgrex.Error (SQLSTATE condition invalid_password)"
+
+    assert PostgresHarness.failure_message({:error, :timeout}) ==
+             "PostgreSQL test database refused the first query: a reason of kind atom"
+  end
+
+  # Every path of failure_message/1, fed a failure that carries a synthetic database URL, user and
+  # password: none of them reaches the message.
+  test "failure_message_never_copies_a_credential" do
+    user = "u" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    password = "p" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    url = "ecto://#{user}:#{password}@db.internal:5432/app"
+    secrets = [url, user, password, "db.internal"]
+
+    cases = [
+      %RuntimeError{message: "could not start: " <> url},
+      %ArgumentError{message: "password " <> password},
+      %Postgrex.QueryError{
+        message: "type #{password} can not be handled by the types module #{user}.Types (#{url})"
+      },
+      %Postgrex.QueryError{message: "relation #{user} does not exist " <> password},
+      %Postgrex.Error{
+        message: url,
+        postgres: %{
+          code: :invalid_password,
+          pg_code: "28P01",
+          message: ~s(password authentication failed for user "#{user}"),
+          user: user
+        }
+      },
+      %Postgrex.Error{postgres: %{pg_code: password, message: password}},
+      %DBConnection.ConnectionError{message: url},
+      %{__exception__: true, __struct__: String.to_atom(password), message: url},
+      %{url: url, password: password},
+      [username: user, password: password, url: url],
+      {:bad_config, url, password},
+      url,
+      String.to_atom(password),
+      fn -> password end
+    ]
+
+    for reason <- cases, input <- [reason, {:error, reason}] do
+      message = PostgresHarness.failure_message(input)
+      assert message =~ "PostgreSQL test database" or message == @unreachable
+
+      for secret <- secrets do
+        refute message =~ secret, "#{inspect(input)} leaked a secret into #{inspect(message)}"
+      end
+    end
+  end
+
+  # No module is named or called: an exception module that is not loaded stays unloaded (its
+  # on-load code does not run), a loaded module's own __struct__/0 is not called, and a loaded
+  # module that only exports exception/1 is not named. Each is described by its kind only.
+  test "failure_message_never_names_or_calls_a_module" do
+    tag = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    dir = Path.join(System.tmp_dir!(), "elz524_" <> tag)
+    File.mkdir_p!(dir)
+    unloaded = Module.concat(Elzoo.DurableLog, "UnloadedError" <> tag)
+    plain = Module.concat(Elzoo.DurableLog, "PlainModule" <> tag)
+    callback = Module.concat(Elzoo.DurableLog, "StructCallback" <> tag)
+    loaded_key = {__MODULE__, :on_load, tag}
+    called_key = {__MODULE__, :struct_called, tag}
+
+    [{^unloaded, beam}] =
+      Code.compile_string("""
+      defmodule #{inspect(unloaded)} do
+        defexception message: "unloaded"
+        @on_load :mark
+        def mark, do: :persistent_term.put(#{inspect(loaded_key)}, true)
+      end
+      """)
+
+    File.write!(Path.join(dir, Atom.to_string(unloaded) <> ".beam"), beam)
+    :code.purge(unloaded)
+    :code.delete(unloaded)
+    :code.purge(unloaded)
+    true = :code.add_patha(String.to_charlist(dir))
+
+    on_exit(fn ->
+      :code.del_path(String.to_charlist(dir))
+      File.rm_rf!(dir)
+      :persistent_term.erase(loaded_key)
+      :persistent_term.erase(called_key)
+    end)
+
+    [{^plain, _}] =
+      Code.compile_string("""
+      defmodule #{inspect(plain)} do
+        def exception(_), do: :not_an_exception
+      end
+      """)
+
+    [{^callback, _}] =
+      Code.compile_string("""
+      defmodule #{inspect(callback)} do
+        def __struct__ do
+          :persistent_term.put(#{inspect(called_key)}, true)
+          %{__struct__: __MODULE__, __exception__: true, message: "x"}
+        end
+
+        def exception(_), do: __struct__()
+        def message(_), do: "x"
+      end
+      """)
+
+    :persistent_term.erase(loaded_key)
+    assert :code.is_loaded(unloaded) == false
+    assert {:file, _} = :code.is_loaded(plain)
+    assert {:file, _} = :code.is_loaded(callback)
+
+    for module <- [unloaded, plain, callback],
+        reason <- [
+          %{__exception__: true, __struct__: module, message: "x"},
+          {:error, %{__exception__: true, __struct__: module, message: "x"}}
+        ] do
+      message = PostgresHarness.failure_message(reason)
+
+      assert message ==
+               "PostgreSQL test database refused the first query: a reason of kind exception"
+
+      refute message =~ inspect(module)
+    end
+
+    assert :code.is_loaded(unloaded) == false
+    assert :persistent_term.get(loaded_key, false) == false
+    assert :persistent_term.get(called_key, false) == false
+
+    assert PostgresHarness.failure_message(%ArgumentError{message: "x"}) ==
+             "PostgreSQL test database refused the first query: a reason of kind exception"
   end
 
   defp drain_store_reads(acc) do

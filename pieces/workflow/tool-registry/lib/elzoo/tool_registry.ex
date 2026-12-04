@@ -7,6 +7,7 @@ defmodule Elzoo.ToolRegistry do
   """
   alias Elzoo.AiText.Request
   alias Elzoo.PayloadSchema
+  alias Elzoo.PayloadSchema.Untrusted
 
   @kinds ~w(pinned_skill host_listing other)
   @callables %{"adapter" => :adapter, "nested" => :nested}
@@ -51,12 +52,23 @@ defmodule Elzoo.ToolRegistry do
   @doc "As `resolve/2`, comparing the version that the caller holds for the name."
   def resolve(snapshot, name, version), do: decide(snapshot, name, true, version)
 
-  @doc "The one argument check before dispatch, with the argument Port of the tool."
+  @doc """
+  The one argument check before dispatch, with the argument Port of the tool:
+  the argument bounds of `Elzoo.PayloadSchema.check/3`, then the descriptor
+  schema, which is untrusted, through `Elzoo.PayloadSchema.Untrusted` (a
+  short-lived worker bounded by reductions and heap, with a wall-clock
+  backstop).
+  """
   def check(%{alias: name, version: version, input_schema: schema}, arguments) do
     port = port(name, version)
 
-    with {:ok, checked} <- PayloadSchema.build(port, schema),
-         :ok <- PayloadSchema.check(checked, port, arguments) do
+    # The argument bounds of `PayloadSchema.check/3` (JSON representation, depth
+    # 32, 65,536 encoded bytes) stay, checked against a schema that accepts any
+    # JSON value; then the bounded check against the untrusted schema.
+    with {:ok, any} <- PayloadSchema.build(port, %{}),
+         :ok <- PayloadSchema.check(any, port, arguments),
+         {:ok, checked} <- Untrusted.build(schema),
+         :ok <- Untrusted.check(checked, arguments) do
       :ok
     else
       {:error, reason} -> {:error, {:validator_disagreement, reason}}
@@ -140,6 +152,7 @@ defmodule Elzoo.ToolRegistry do
       (is_nil(d["description"]) or (is_binary(d["description"]) and String.valid?(d["description"]))) and
       (is_nil(d["annotations"]) or (plain_map?(d["annotations"]) and json?(d["annotations"]))) and
       plain_map?(d["input_schema"]) and json?(d["input_schema"]) and
+      match?({:ok, _}, Untrusted.build(d["input_schema"])) and
       match?(
         {:ok, _},
         PayloadSchema.build(port(alias_of(id, d["name"]), version(d)), d["input_schema"])
