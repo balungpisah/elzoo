@@ -2621,7 +2621,8 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
   end
 
   def sweep_cost(%{art: base}, version_count, depth) do
-    {art, c, id, stream, _revision} = packed_seed(base, version_count, "selective-sweep")
+    label = "selective-sweep-" <> Record.stage_segment()
+    {art, c, id, stream, _revision} = packed_seed(base, version_count, label)
     assert {:ok, %{record: first}} = Artifact.get(art, c, id, 1)
     assert {:ok, _} = Artifact.delete(art, c, id, 9)
 
