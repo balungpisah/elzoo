@@ -630,7 +630,13 @@ refuses anyway.
 - **Acceptance changes.** Each line of the `## Acceptance` section, and each line that contains "negative control",
   that the head removes or changes is printed: `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. Lines are read as a
   reader of the rendered issue sees them: a line inside an HTML comment or a fenced code block is not visible, so an
-  acceptance line put inside one counts as removed. An added line is not printed, except an added Acceptance line that
+  acceptance line put inside one counts as removed. Only one fence form is read: a line of three or more backticks at
+  column 0 (an info string without backticks allowed), closed by the same backticks alone. Any other fence-like line
+  (indented, after a tab, a list or quote marker, tildes, a closing line with anything after it, a fence-like line
+  inside a fence or an HTML comment) and an unclosed fence refuse the file, naming the line: a reader of the full
+  Markdown rules keeps missing cases, and a refusal hides nothing. On `main` eight task files use another form (tildes
+  in ELZ-245, 246, 247 and 249; a fence indented in a list item in ELZ-329, 345, 525 and 550); their corrections are
+  publications. An added line is not printed, except an added Acceptance line that
   opens or closes an HTML comment or a `<details>` or `<summary>` block.
 
 It prints `ELZOO TASK AMENDMENT: none`, or `ELZOO TASK AMENDMENT: <task file>` with the acceptance lines; a refusal

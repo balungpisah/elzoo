@@ -590,7 +590,7 @@ class AmendmentCheck(unittest.TestCase):
     # Gemini Carbon B7: a commented-out or fenced acceptance line counts as removed.
 
     def test_a_commented_out_or_fenced_acceptance_line_is_printed(self):
-        for opening, closing in (("<!--", "-->"), ("```", "```"), ("~~~", "~~~")):
+        for opening, closing in (("<!--", "-->"), ("```", "```"), ("````text", "````")):
             with self.subTest(opening=opening):
                 self.setUp()
                 self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + opening + "\n1. The first")
@@ -603,35 +603,21 @@ class AmendmentCheck(unittest.TestCase):
         out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
         self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
 
-    # Sol review, two passes: fenced code blocks as CommonMark 0.31.2 defines them. Each case replaces the three
-    # acceptance lines; the expected set names those that the check must print as removed or changed.
+    # Sol review, three passes, and the coordinator's decision: only the simple fence form is read, a line of three
+    # or more backticks at column 0 closed by the same backticks alone; every other fence-like line refuses the file.
 
-    def test_fences_follow_commonmark(self):
+    def test_only_the_simple_fence_form_is_read(self):
         one, two, three = ("1. The first acceptance line.", "2. The second acceptance line.",
                            "3. Negative control: break the code, see the test fail, restore.")
-        cases = (
-            ("backtick fence", f"```\n{one}\n{two}\n```\n{three}", {1, 2}),
-            ("tilde fence", f"~~~\n{one}\n~~~\n{two}\n{three}", {1}),
-            ("a shorter delimiter inside a longer fence", f"````\n{one}\n```\n{two}\n````\n{three}", {1, 2}),
-            ("a longer closing fence", f"~~~\n{one}\n~~~~~\n{two}\n{three}", {1}),
-            ("the other character inside a fence", f"```\n{one}\n~~~\n{two}\n```\n{three}", {1, 2}),
-            ("an opening fence indented three spaces", f"   ```\n{one}\n```\n{two}\n{three}", {1}),
-            ("four spaces before an opener: no fence", f"    ```\n\n{one}\n{two}\n{three}", set()),
-            ("a four-space delimiter inside a fence does not close it",
-             f"```\n{one}\n    ```\n{two}\n```\n{three}", {1, 2}),
-            ("a delimiter and a no-break space does not close", f"```\n{one}\n```\u00a0\n{two}\n```\n{three}", {1, 2}),
-            ("a delimiter and text does not close", f"```\n{one}\n``` x\n{two}\n```\n{three}", {1, 2}),
-            ("a delimiter and spaces or a tab closes", f"```\n{one}\n```  \t\n{two}\n{three}", {1}),
-            ("a backtick in a backtick info string: no fence", f"``` a`b\n\n{one}\n{two}\n{three}", set()),
-            ("an unclosed fence runs to the end", f"```\n{one}\n{two}\n{three}", {1, 2, 3}),
-            ("a comment marker inside a fence is literal", f"```\n<!--\n```\n{one}\n{two}\n{three}", set()),
-            ("a fence marker inside a comment is literal", f"<!--\n```\n-->\n{one}\n```\n{two}\n{three}", {2, 3}),
-            ("a fence in a list item", f"- item\n\n  ```\n  {one}\n  ```\n{two}\n{three}", {1}),
-            ("a fence in a list item ends with the item", f"- item\n\n  ```\n{one}\n{two}\n{three}", set()),
-            ("a fence in a block quote", f"> ```\n> {one}\n> ```\n{two}\n{three}", {1}),
-        )
         original = f"{one}\n{two}\n{three}"
-        for label, section, expected in cases:
+        accepted = (
+            ("backtick fence", f"```\n{one}\n{two}\n```\n{three}", {1, 2}),
+            ("an info string", f"```elixir\n{one}\n```\n{two}\n{three}", {1}),
+            ("four backticks closed by four", f"````\n{one}\n````\n{two}\n{three}", {1}),
+            ("a comment marker inside a fence is literal", f"```\n<!--\n```\n{one}\n{two}\n{three}", set()),
+            ("a backtick line inside text, not at the start", f"{one} Use ``` here.\n{two}\n{three}", {1}),
+        )
+        for label, section, expected in accepted:
             with self.subTest(label):
                 self.setUp()
                 self.amend(OWN_TEXT.replace(original, section))
@@ -639,6 +625,38 @@ class AmendmentCheck(unittest.TestCase):
                 printed = {number for number, line in ((1, one), (2, two), (3, three))
                            if "ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: " + line in out.split("\n")}
                 self.assertEqual(expected, printed, out)
+        refused = (
+            ("tilde fence", f"~~~\n{one}\n~~~\n{two}\n{three}", "line 13: a fence other than backticks at column 0"),
+            ("an opening fence indented three spaces", f"   ```\n{one}\n```\n{two}\n{three}", "line 13: a fence other"),
+            ("four spaces before a delimiter", f"    ```\n\n{one}\n{two}\n{three}", "line 13: a fence other"),
+            ("a tab before a delimiter", f"\t```\n{one}\n```\n{two}\n{three}", "line 13: a fence other"),
+            ("a fence in a list item", f"- item\n\n  ```\n  {one}\n  ```\n{two}\n{three}", "line 15: a fence other"),
+            ("a tab-indented fence in a list", f"- item\n\t```\n{one}\n\t```\n{two}\n{three}", "line 14: a fence other"),
+            ("a fence after a list marker", f"- ```\n{one}\n```\n{two}\n{three}", "line 13: a fence other"),
+            ("a fence in a block quote", f"> ```\n> {one}\n> ```\n{two}\n{three}", "line 13: a fence other"),
+            ("a shorter delimiter inside a longer fence", f"````\n{one}\n```\n{two}\n````\n{three}",
+             "line 15: a fence-like line inside a fence that is not its closing line"),
+            ("a longer closing line", f"```\n{one}\n`````\n{two}\n{three}", "line 15: a fence-like line inside a fence"),
+            ("the other character inside a fence", f"```\n{one}\n~~~\n{two}\n```\n{three}",
+             "line 15: a fence-like line inside a fence"),
+            ("a four-space delimiter inside a fence", f"```\n{one}\n    ```\n{two}\n```\n{three}",
+             "line 15: a fence-like line inside a fence"),
+            ("a quote-prefixed delimiter inside a fence", f"```\n{one}\n> ```\n{two}\n```\n{three}",
+             "line 15: a fence-like line inside a fence"),
+            ("a delimiter and a no-break space", f"```\n{one}\n```\u00a0\n{two}\n```\n{three}",
+             "line 15: a fence-like line inside a fence"),
+            ("a delimiter and text", f"```\n{one}\n``` x\n{two}\n```\n{three}", "line 15: a fence-like line inside a fence"),
+            ("a delimiter and spaces", f"```\n{one}\n```  \n{two}\n{three}", "line 15: a fence-like line inside a fence"),
+            ("a backtick in the info string", f"``` a`b\n\n{one}\n{two}\n{three}", "line 13: a fence other"),
+            ("an unclosed fence", f"```\n{one}\n{two}\n{three}", "a fence opened with ``` is not closed"),
+            ("a fence marker inside a comment", f"<!--\n```\n-->\n{one}\n```\n{two}\n{three}",
+             "line 14: a fence-like line inside an HTML comment"),
+        )
+        for label, section, message in refused:
+            with self.subTest(label):
+                self.setUp()
+                self.amend(OWN_TEXT.replace(original, section))
+                self.assertRefused(OWN + ": " + message)
 
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 

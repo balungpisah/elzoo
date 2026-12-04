@@ -75,15 +75,14 @@ LINK_TARGET = re.compile(r"\]\([^()]*\)")
 NUMBERED = re.compile(r"[0-9]+[.)]")
 # Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
 HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
-# Fenced code blocks as CommonMark 0.31.2 defines them: an opening fence is three or more backticks or tildes, indented
-# 0 to 3 spaces within its container (a backtick fence's info string has no backtick); the closing fence is the same
-# character, at least as long, indented 0 to 3 spaces, with nothing after it but spaces or tabs; a fence that is not
-# closed runs to the end of its container (a list item or a block quote) or of the document. Inside a fence, HTML
-# comment markers are literal text.
-OPEN_FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
-CLOSE_FENCE = re.compile(r"^(`{3,}|~{3,})[ \t]*$")
-QUOTE = re.compile(r"^(?: {0,3}>[ ]?)+")
-LIST_ITEM = re.compile(r"^([-+*]|[0-9]{1,9}[.)])( {1,4})(?=\S)")
+# Fenced code (coordinator decision after the Sol review's third pass): only the simple form that task files use is
+# read, a line of three or more backticks at column 0 (an info string allowed, with no backtick in it), closed by a line
+# of the same backticks and nothing else. Any other fence-like line anywhere in the file (indented, after a tab, a list
+# marker or a quote marker, tildes, a closing line with anything after it, a fence-like line inside a fence or inside
+# an HTML comment) and a fence left open refuse the file: a hand-written CommonMark reader keeps missing cases, and
+# refusing is the only reading under which nothing can hide a change.
+FENCE_LIKE = re.compile(r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+[ \t>]*)*(`{3,}|~{3,})")
+SIMPLE_OPEN = re.compile(r"^(`{3,})[^`]*$")
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -251,46 +250,33 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def visible(text):
+def visible(text, label="the task file"):
     """The text as a reader of the rendered issue sees it: HTML comments removed, and lines inside fenced code blocks
-    replaced by blank lines, so that a commented-out or fenced acceptance line counts as removed (pre-review B7). One
-    pass over the lines, in CommonMark's order: inside a fence nothing but its closing fence (or the end of its
-    container) counts; outside one, a comment hides text up to its end, and a fence opens only where no comment is
-    open."""
-    out, fence, comment, lists = [], None, False, []
-    for line in text.split("\n"):
-        quote = QUOTE.match(line)
-        depth = quote.group(0).count(">") if quote else 0
-        rest = line[quote.end():] if quote else line
-        content = rest.lstrip(" ")
-        indent = len(rest) - len(content)
+    replaced by blank lines, so that a commented-out or fenced acceptance line counts as removed (pre-review B7). Only
+    the simple fence form is read (see FENCE_LIKE); any other fence-like line raises Refused, naming the line."""
+    def refuse(number, line, why):
+        raise Refused(f"{label}: line {number}: {why}: {line[:80]!r}; use only a line of three or more backticks at "
+                      "column 0, closed by the same backticks alone")
+
+    out, fence, comment = [], None, False
+    for number, line in enumerate(text.split("\n"), 1):
+        like = FENCE_LIKE.match(line)
         if fence is not None:
-            char, length, fence_depth, container = fence
-            if depth >= fence_depth and not (content and indent < container):
-                closing = CLOSE_FENCE.match(content)
-                if closing and indent - container <= 3 and closing.group(1)[0] == char \
-                        and len(closing.group(1)) >= length:
-                    fence = None
-                out.append("")
-                continue
-            fence = None  # its container ended: this line is read as ordinary text
-        if not comment and content:
-            # the list items that contain this line: those whose content column it reaches
-            while lists and indent < lists[-1]:
-                lists.pop()
-            container = lists[-1] if lists else 0
-            item = LIST_ITEM.match(content) if indent - container <= 3 else None
-            if item:
-                lists.append(indent + item.end())
-                container, inner = indent + item.end(), content[item.end():]
-                inner_indent = 0
-            else:
-                inner, inner_indent = content, indent - container
-            opening = OPEN_FENCE.match(inner)
-            if opening and 0 <= inner_indent <= 3 and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
-                fence = (opening.group(1)[0], len(opening.group(1)), depth, container)
-                out.append("")
-                continue
+            if like:
+                if line != fence:
+                    refuse(number, line, "a fence-like line inside a fence that is not its closing line")
+                fence = None
+            out.append("")
+            continue
+        if like:
+            if comment:
+                refuse(number, line, "a fence-like line inside an HTML comment")
+            opening = SIMPLE_OPEN.match(line)
+            if not opening:
+                refuse(number, line, "a fence other than backticks at column 0")
+            fence = opening.group(1)
+            out.append("")
+            continue
         shown, position = [], 0
         while position <= len(line):
             if comment:
@@ -306,14 +292,16 @@ def visible(text):
                 shown.append(line[position:start])
                 comment, position = True, start + 4
         out.append("".join(shown))
+    if fence is not None:
+        raise Refused(f"{label}: a fence opened with {fence} is not closed; close it with the same backticks alone")
     return "\n".join(out)
 
 
-def acceptance_lines(text):
+def acceptance_lines(text, label="the task file"):
     """The visible lines of the `## Acceptance` section and every visible line that contains "negative control";
     blank lines left out."""
     found, inside = [], False
-    for line in visible(text).split("\n"):
+    for line in visible(text, label).split("\n"):
         if ACCEPTANCE.match(line):
             inside = True
             continue
@@ -324,12 +312,12 @@ def acceptance_lines(text):
     return found
 
 
-def removed_acceptance(base_text, head_text):
+def removed_acceptance(base_text, head_text, label="the task file"):
     """The base's acceptance lines that the head removes or changes, in base order (an added line is not one), then
     each added acceptance line that hides or folds text (an HTML comment or a details block)."""
-    left = Counter(acceptance_lines(head_text))
+    left = Counter(acceptance_lines(head_text, label))
     gone = []
-    for line in acceptance_lines(base_text):
+    for line in acceptance_lines(base_text, "the base's " + label):
         if left[line]:
             left[line] -= 1
         else:
@@ -499,6 +487,11 @@ def check(git, base, head, branch):
         if len(readers) > 1:
             faults.append(f"{own_path} must have exactly one - Dependencies: line, has {len(readers)} lines that "
                           f"read as one: {readers[1]}")
+        # Only the simple fence form; any other fence-like line refuses (the coordinator's decision, Sol third pass).
+        try:
+            visible(head_text, own_path)
+        except Refused as error:
+            faults.append(str(error))
         # The hash matches.
         digest = hashlib.sha256(head_data).hexdigest()
         if row is None:
@@ -515,7 +508,7 @@ def check(git, base, head, branch):
         issue = row.get("issue")
         return Result("amendment", path=own_path, issue=issue if type(issue) is int else None, job=own,
                       new_row=new_row, title=row.get("title"), digest=digest,
-                      acceptance=removed_acceptance(base_text, head_text) if base_data is not None else [])
+                      acceptance=removed_acceptance(base_text, head_text, own_path) if base_data is not None else [])
     except Refused as error:
         return Result("refused", faults=[str(error)])
     except (UnicodeDecodeError, OSError, subprocess.TimeoutExpired, ValueError) as error:

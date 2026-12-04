@@ -177,7 +177,9 @@ agent writes in a worktree at a time.
     from the title to the Dependencies line stay as they are, and that line
     stays the file's one and only Dependencies line, in the strict form
     `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN`. Use only `\n`
-    line breaks and no control character other than tab. Set `issue_body_sha256` in your job
+    line breaks and no control character other than tab. For fenced code use
+    only a line of three or more backticks at column 0, closed by the same
+    backticks alone; any other fence-like line is refused. Set `issue_body_sha256` in your job
     row of `docs/plans/release-plan.json` to the SHA-256 of the new file, in
     the same pull request (the check reads the net change of the pull
     request). Change no other field of the row and no other task's file or
