@@ -29,23 +29,25 @@ create body), `max_submission_bytes`, `max_item_bytes` (at most 65,536),
 `page_size` (1..1,000), `max_line_bytes`, `max_scan_bytes`,
 `receive_timeout_ms` (1..600,000, default 120,000: the provider's inactivity
 bound of one wait for data), `store_timeout_ms` (1..60,000, default 5,000: one
-submission-store fetch runs through `runtime/bounded-call` and is ended at this
-bound) and
+submission-store fetch runs through `runtime/bounded-call` in the plain form on
+the send task's node, and its stop begins at this bound) and
 `total_timeout_ms` (1..3,600,000, default 600,000: the whole of each provider
-call; no ordering rule against `receive_timeout_ms`), and the optional
+call, whose stop begins at this bound; no ordering rule against
+`receive_timeout_ms`), and the optional
 `call_supervisor`: `nil` (the default), `:owner`, a pid or a name of a
 `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
 `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
 both atoms; any other value is `{:error, :configuration}`), which names where
-each provider call and the store fetch run (below). Fixed for the Config's
-lifetime.
+each provider call runs (below); the store fetch always runs on the send task's
+node. Fixed for the Config's lifetime.
 
 **Total bound of each provider call.** `submit/2`, `cancel/2`, `status/2` and
 `results/3` each run through `runtime/bounded-call` (ELZ-507) with
 `timeout_ms` = `total_timeout_ms`, in a process of its own, never in the caller
 (the send task for the two writes, the host's process for the two reads); this
-Piece keeps no guard of its own. The store fetch runs the same way with
-`store_timeout_ms` (Submit, below). Where the call runs:
+Piece keeps no guard of its own. The store fetch runs through it too, with
+`store_timeout_ms`, but always in the plain form on the send task's node
+(Submit, below). Where a provider call runs:
 
 - `call_supervisor: nil`: the plain form, `Elzoo.BoundedCall.run(fun,
   timeout_ms)`. It takes no slot of any supervisor, and no supervisor's stop
@@ -57,23 +59,28 @@ Piece keeps no guard of its own. The store fetch runs the same way with
 - A pid or a name: `supervisor:` that value. On `{:error, :not_started}` (the
   value does not name a live local `Task.Supervisor`, the supervisor is at
   `max_children` or absent, or the start did not commit; the callback never
-  ran, ELZ-507 P8b, P8c), the plain form runs with the time left, so the
-  callback runs once and no error of the first attempt reaches the caller.
-  Each call that runs under a supervisor is a temporary child of it and takes
-  one of its slots while it runs.
+  ran, ELZ-507 P8b, P8c), the plain form runs with the time left of
+  `total_timeout_ms`, so the callback runs at most once and no error of the
+  first attempt reaches the caller; after the deadline no time is left, and
+  that run never starts the callback (ELZ-507 P4). Each call that runs under a
+  supervisor is a temporary child of it and takes one of its slots while it
+  runs; a call in the plain form takes none.
 - The bound covers the start of the call under a supervisor too (ELZ-507
   P6a).
 
 The results: `{:ok, value}` is the callback's answer, handled as before.
 `{:error, :crashed}` (a raise, throw or exit inside the callback, or an end of
 its process before it answered) is `adapter_error` for the writes and
-`{:error, :provider_error}` for the reads. `{:error, :timeout}` is
+`{:error, :provider_error}` for the reads. The stop of a call begins at the
+deadline. A call whose answer or crash has not reached its guard when the
+guard acts on the stop is ended and gives `{:error, :timeout}`:
 `{:unknown, :timeout, %{orphans: []}}` for submit, `{:unknown, :timeout}` for
 cancel and `{:error, :timeout}` for status and results (the caller keeps its
-join unchanged). The bound covers the upload of the create body too, which a
-receive timeout does not. Under a named supervisor, an answer or crash that
-the call gives inside the 500 ms window after the deadline is returned
-instead of the timeout (ELZ-507 P4).
+join unchanged). An answer or crash that reaches the guard before it acts on
+the stop, or behind the stop, is returned instead, in both forms; under a
+named supervisor, so is one given inside the 500 ms window after the deadline
+(ELZ-507 P4). The bound covers the upload of the create body too, which a
+receive timeout does not.
 
 What the caller, the call and a named supervisor get is
 `runtime/bounded-call`'s, cited by its property names:
@@ -124,9 +131,11 @@ pid or a registered name; a function or any other term is refused, so the Config
 (the owner's `adapter_context`) cannot hold staged bytes or a closure capturing
 them. Inside the send task, before the credential is read, the Adapter fetches
 the body for its intent key, binding digest and manifest digest through
-`runtime/bounded-call` under `store_timeout_ms`, as for a provider call (the
-same `call_supervisor` mapping). The send task keeps no reply, `:DOWN` or
-`:EXIT` message of the fetch. A store that blocks, raises, exits, is killed or
+`runtime/bounded-call` under `store_timeout_ms`, always in the plain form on
+the send task's node, whatever `call_supervisor` names: a store registered by
+name on that node is found as before, and the intent key and digests do not
+leave that node. The send task keeps no reply, `:DOWN` or `:EXIT` message of
+the fetch. A store that blocks, raises, exits, is killed or
 answers anything but `{:ok, bytes}` with binary `bytes` is the same local
 failure as a missing body. With the fetched body the Adapter checks its length
 and SHA-256 against the manifest and hands **exactly those bytes** to the
@@ -290,12 +299,18 @@ the socket closed by the client). The kit keeps no stub server and no process.
   has its own `store_timeout_ms`). A multi-step provider killed during a
   submit cannot report its orphans: the overrun reports `orphans: []`. No such
   provider exists in this repository.
-- Return time: a call can last beyond its bound by at most
-  `runtime/bounded-call`'s second bound of 5,000 ms (ELZ-507 P6a), whatever the
-  supervisor does. With a pid or a name, a `:not_started` that arrives late
-  (at most about 3,000 ms after the deadline) is followed by the plain run with
+- Return time: each `runtime/bounded-call` run returns within its own
+  deadline plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the
+  supervisor does. The store fetch, and a provider call with `nil` or
+  `:owner`, is one run. With a pid or a name, the supervised run of a provider
+  call can give `:not_started` as late as about 3,000 ms after the deadline
+  (the guard's cleanup bound); the caller then makes a second, plain run with
   the time left, which after the deadline is none: that run never starts the
-  callback (ELZ-507 P4) and returns within its own second bound.
+  callback (ELZ-507 P4), and it has its own cleanup and second bound. The
+  credential Need and the checks of the answer run outside these bounds. With
+  a remote supervisor, a full distribution buffer can suspend the guard and
+  the caller, and a receive deadline does not run during that suspension
+  (ELZ-507 Limits).
 - The caller's death is seen through a monitor, so the callback may run
   briefly after it (ELZ-507 P5 and Limits). The callback's process is down
   before a normal return (ELZ-507 P6) except as ELZ-507's Limits state: a
@@ -303,8 +318,9 @@ the socket closed by the client). The kit keeps no stub server and no process.
   past the second bound the caller returns without having seen it end.
 - The credential on a remote node: with `call_supervisor` as a remote pid, as
   `{name, node}` for another node, or as a name that `GenServer.whereis/1`
-  resolves to a pid on another node, the callback runs on that node,
-  unchecked, with its arguments, the credential included. A remote callback
+  resolves to a pid on another node, the provider callback runs on that node,
+  unchecked, with its arguments, the credential and (for submit) the create
+  body included; the store fetch stays on the send task's node. A remote callback
   that traps exits can keep running there across a partition, and its slot
   release is not confirmed (ELZ-507 Limits).
 - A direct kill of the named supervisor does not wait for the call, and
@@ -318,19 +334,29 @@ the socket closed by the client). The kit keeps no stub server and no process.
 
 - ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
   results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
-  default 600,000), and the new optional `call_supervisor` names where its
-  guard starts. What breaks:
-  1. A submit, cancel, status or results call that runs longer than
-     `total_timeout_ms` (600,000 by default) in total now ends at the bound.
+  default 600,000), and the new optional `call_supervisor` names where it
+  runs. Described as it stands since ELZ-513 moved the bound onto
+  `runtime/bounded-call` (that change added no break of its own). What breaks:
+  1. A submit, cancel, status or results call that has not answered when its
+     stop begins, at `total_timeout_ms` (600,000 by default), is ended and now
+     gives the timeout result, unless its answer or crash reaches the guard
+     before the guard has ended it: one queued before the guard acts on the
+     stop (in both forms), or under a named supervisor one given inside the
+     500 ms window after the deadline, is returned instead (ELZ-507 P4).
      Before, an upload had no time bound, and a receive only had the per-wait
      bound.
-  2. The four provider callbacks run in a process linked only to a guard,
-     not in the caller. By default the guard is started with
-     `spawn_monitor/1`: the callback ends after the caller, and no
-     supervisor's stop waits for it.
-  3. With `call_supervisor`, each call in flight takes one child slot of the
-     named `Task.Supervisor`. If the caller also runs under it, `max_children`
-     caps concurrent calls at about half.
+  2. The four provider callbacks run in a process of their own, not in the
+     caller: `runtime/bounded-call`'s work process, linked to its guard and,
+     under a named supervisor, that supervisor's child. By default (the plain
+     form) no supervisor's stop waits for it. Its process is down before the
+     caller returns (ELZ-507 P6, within ELZ-507's Limits); a caller that dies
+     while a call is in flight is seen through a monitor, so the callback may
+     briefly outlive it (ELZ-507 P5).
+  3. With `call_supervisor`, each call that runs under the named
+     `Task.Supervisor` takes one child slot of it while it runs. A call that
+     runs in the plain form instead (the supervisor at `max_children`, among
+     the fallback cases above) takes no slot, and no stop of that supervisor
+     waits for it.
 
   How to move:
   1. Set `total_timeout_ms` (up to 3,600,000) for large submissions or deep

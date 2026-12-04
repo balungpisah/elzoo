@@ -1381,8 +1381,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
   end
 
   # The send of `r` in a process of its own (trapping exits when `trap`):
-  # its result, its leftover reply, :DOWN and :EXIT messages 100 ms after the
-  # return, and its trap-exit flag.
+  # its result, its whole mailbox 100 ms after the return, and its trap-exit
+  # flag; it then waits for :done.
   defp send_in_process(r, trap) do
     test = self()
 
@@ -1390,7 +1390,11 @@ defmodule Elzoo.AiBatchDeadlineTest do
       if trap, do: Process.flag(:trap_exit, true)
       result = Elzoo.AiBatch.SubmitAdapter.send_effect(r)
       Process.sleep(100)
-      send(test, {:sent, self(), result, leftovers(), Process.info(self(), :trap_exit)})
+
+      send(
+        test,
+        {:sent, self(), result, Process.info(self(), :messages), Process.info(self(), :trap_exit)}
+      )
 
       receive do
         :done -> :ok
@@ -1398,47 +1402,41 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end)
   end
 
-  # The result of a send whose body is missing (the existing S8 scenario).
-  defp missing_body_result(ctx) do
-    c = store_config(ctx, {Staging, ctx.staging}, [])
+  @items length(Conformance.submission("m")["items"])
+  @missing {:unknown, :provider_error, %{orphans: []}}
 
-    pid =
-      send_in_process(submit_request(c, ctx, "missing-#{System.unique_integer()}", false), false)
-
-    assert_receive {:sent, ^pid, result, [], _}, 5_000
-    send(pid, :done)
-    refute_received :credential_read
-    assert calls(:submit) == 0
-    flush()
-    result
-  end
-
-  test "B31 submit_store_fetch_leaves_no_message: answered, raising, exiting and silent store fetches leave a trapping caller no message",
+  test "B31 submit_store_fetch_leaves_no_message: answered, raising, exiting and silent store fetches leave a trapping caller an empty mailbox; the exact delivered outcomes",
        ctx do
-    missing = missing_body_result(ctx)
-
     for {store, bounds, expected} <- [
           {{Staging, ctx.staging}, [], :answer},
-          {{RaisingStore, self()}, [], missing},
-          {{ExitingStore, self()}, [], missing},
-          {{Elzoo.AiBatch.SilentStore, self()}, [store_timeout_ms: 50], missing}
+          {{RaisingStore, self()}, [], :missing},
+          {{ExitingStore, self()}, [], :missing},
+          {{Elzoo.AiBatch.SilentStore, self()}, [store_timeout_ms: 50], :missing}
         ] do
       c = store_config(ctx, store, bounds)
       r = submit_request(c, ctx, "b31-#{inspect(store)}", true)
+      key = r.key
       pid = send_in_process(r, true)
-      assert_receive {:sent, ^pid, result, left, trap}, 5_000
+      assert_receive {:sent, ^pid, result, messages, trap}, 5_000
       send(pid, :done)
-      assert left == [], inspect({store, left})
+      assert messages == {:messages, []}, inspect({store, messages})
       assert trap == {:trap_exit, true}
+      assert_receive {AiBatch, ^key, {:outcome, "att-1", outcome}}, 1_000
 
       case expected do
         :answer ->
           assert is_map(result), inspect(result)
+
+          assert {:submitted,
+                  %{job_ref: %{provider_job_id: "job-1"}, item_count: @items, orphans: []}} =
+                   outcome
+
           assert calls(:submit) == 1
           assert_received :credential_read
 
-        missing ->
-          assert result == missing, inspect({store, result})
+        :missing ->
+          assert result == {:error, :adapter_error, :ai_batch}, inspect({store, result})
+          assert outcome == @missing, inspect({store, outcome})
           assert calls(:submit) == 0
           refute_received :credential_read
       end
@@ -1449,11 +1447,24 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
   test "B32 submit_store_fetch_killed: a store fetch killed in its process is the missing-body result; the non-trapping caller lives",
        ctx do
-    missing = missing_body_result(ctx)
+    # The existing S8 result for a body that was never staged.
+    c = store_config(ctx, {Staging, ctx.staging}, [])
+    r = submit_request(c, ctx, "b32-missing", false)
+    key = r.key
+    pid = send_in_process(r, false)
+    assert_receive {:sent, ^pid, missing, {:messages, []}, _}, 5_000
+    send(pid, :done)
+    assert_receive {AiBatch, ^key, {:outcome, "att-1", @missing}}, 1_000
+
     c = store_config(ctx, {KillingStore, self()}, [])
-    pid = send_in_process(submit_request(c, ctx, "b32", true), false)
-    assert_receive {:sent, ^pid, result, _left, {:trap_exit, false}}, 5_000
+    r = submit_request(c, ctx, "b32", true)
+    key = r.key
+    pid = send_in_process(r, false)
+    assert_receive {:sent, ^pid, result, messages, {:trap_exit, false}}, 5_000
     assert result == missing
+    assert result == {:error, :adapter_error, :ai_batch}
+    assert messages == {:messages, []}
+    assert_receive {AiBatch, ^key, {:outcome, "att-1", @missing}}, 1_000
     assert Process.alive?(pid)
     send(pid, :done)
     assert calls(:submit) == 0
@@ -1477,13 +1488,16 @@ defmodule Elzoo.AiBatchDeadlineTest do
   # A status read in a process of its own that reports its result, its
   # elapsed time, its messages and its monitors; the test waits for it with
   # its own bound.
-  defp probe(c) do
+  defp probe(c), do: probe_run(fn -> AiBatch.status(c, @job) end)
+
+  # `fun` (a read or a send) in a process of its own, reported as probe/1 is.
+  defp probe_run(fun) do
     test = self()
 
     owned(
       spawn(fn ->
         started = System.monotonic_time(:millisecond)
-        result = AiBatch.status(c, @job)
+        result = fun.()
         elapsed = System.monotonic_time(:millisecond) - started
 
         send(
@@ -1517,14 +1531,19 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
   end
 
-  # Claims to be a Task.Supervisor. On {:start_task, args, _, _} it starts the
-  # real child with `apply(Task.Supervised, :start_link, args)`, lets it
-  # identify itself, reports it, and answers `reply.(child, caller)`. It
-  # answers the release, {:terminate_child, pid}, by ending that pid and
-  # replying :ok (or {:error, :not_found}).
-  defp stand_in(test, reply) do
+  # Claims to be a Task.Supervisor. It traps exits, so it lives on through
+  # its child's exit. On {:start_task, args, _, _} it starts the real child
+  # with `apply(Task.Supervised, :start_link, args)`, lets it identify itself,
+  # reports it, and answers `reply.(child, caller)`; `{:delay, ms, answer}`
+  # answers after `ms`. It reports the release, {:terminate_child, pid}, as
+  # {:release, pid} and answers it by ending that pid and replying :ok (or
+  # {:error, :not_found}); with `release: :silent` it never answers it.
+  defp stand_in(test, reply, opts \\ []) do
+    release = Keyword.get(opts, :release, :answer)
+
     pid =
       spawn(fn ->
+        Process.flag(:trap_exit, true)
         Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
         send(test, :stand_in_ready)
 
@@ -1533,8 +1552,17 @@ defmodule Elzoo.AiBatchDeadlineTest do
             {:ok, child} = apply(Task.Supervised, :start_link, args)
             settle(child)
             send(test, {:child, child})
-            GenServer.reply(from, reply.(child, caller))
-            stand_in_loop([child])
+
+            case reply.(child, caller) do
+              {:delay, ms, answer} ->
+                Process.sleep(ms)
+                GenServer.reply(from, answer)
+
+              answer ->
+                GenServer.reply(from, answer)
+            end
+
+            stand_in_loop(test, [child], release)
         end
       end)
 
@@ -1542,33 +1570,51 @@ defmodule Elzoo.AiBatchDeadlineTest do
     owned(pid)
   end
 
-  defp stand_in_loop(children) do
+  defp stand_in_loop(test, children, release) do
     receive do
       {:"$gen_call", from, {:terminate_child, pid}} ->
-        if pid in children do
-          Process.unlink(pid)
-          Process.exit(pid, :kill)
-          GenServer.reply(from, :ok)
-        else
-          GenServer.reply(from, {:error, :not_found})
+        send(test, {:release, pid})
+
+        cond do
+          release == :silent ->
+            :ok
+
+          pid in children ->
+            Process.unlink(pid)
+            Process.exit(pid, :kill)
+            GenServer.reply(from, :ok)
+
+          true ->
+            GenServer.reply(from, {:error, :not_found})
         end
 
-        stand_in_loop(children -- [pid])
+        stand_in_loop(test, children -- [pid], release)
 
       _ ->
-        stand_in_loop(children)
+        stand_in_loop(test, children, release)
     end
   end
 
-  # Waits until `pid`'s message queue holds at least `n` messages.
-  defp await_queue(pid, n) do
-    case Process.info(pid, :message_queue_len) do
-      {:message_queue_len, len} when len >= n ->
+  # Waits, within `ms`, until the suspended guard's queue holds the caller's
+  # stop (`{ref, :stop}`, runtime/bounded-call's stop message); fails the
+  # test otherwise.
+  defp await_stop(guard, ms) do
+    await_stop_until(guard, System.monotonic_time(:millisecond) + ms)
+  end
+
+  defp await_stop_until(guard, until) do
+    {:messages, messages} = Process.info(guard, :messages)
+
+    cond do
+      Enum.any?(messages, &match?({ref, :stop} when is_reference(ref), &1)) ->
         :ok
 
-      _ ->
+      System.monotonic_time(:millisecond) >= until ->
+        flunk("no stop reached the guard: #{inspect(messages)}")
+
+      true ->
         Process.sleep(10)
-        await_queue(pid, n)
+        await_stop_until(guard, until)
     end
   end
 
@@ -1578,15 +1624,28 @@ defmodule Elzoo.AiBatchDeadlineTest do
     Enum.each(links, &Process.unlink/1)
   end
 
+  defp other_loop(seen) do
+    receive do
+      {:dump, ref, pid} ->
+        send(pid, {ref, Enum.reverse(seen)})
+        other_loop(seen)
+
+      m ->
+        other_loop([m | seen])
+    end
+  end
+
   test "B33 start_reply_names_another_process (#1340 case 1): the start does not commit; the plain form makes the one call; the named process gets nothing",
        ctx do
     test = self()
 
+    # Records every message it receives and every exit signal (it traps
+    # exits); {:dump, ref, pid} is answered with what it recorded before it.
     other =
       owned(
         spawn(fn ->
-          Stream.repeatedly(fn -> receive(do: (m -> send(test, {:other_got, m}))) end)
-          |> Stream.run()
+          Process.flag(:trap_exit, true)
+          other_loop([])
         end)
       )
 
@@ -1597,9 +1656,14 @@ defmodule Elzoo.AiBatchDeadlineTest do
     assert {messages, monitors} == {{:messages, []}, {:monitors, []}}
     assert calls(:status) == 1
     assert_receive {:child, child}, 1_000
-    _ = down(child)
+    # The uncommitted child was released through the stand-in, which lived on.
+    assert_received {:release, ^child}
+    refute Process.alive?(child)
+    assert Process.alive?(sup)
+    ref = make_ref()
+    send(other, {:dump, ref, self()})
+    assert_receive {^ref, []}, 1_000
     assert Process.alive?(other)
-    refute_received {:other_got, _}
     flush()
   end
 
@@ -1644,7 +1708,9 @@ defmodule Elzoo.AiBatchDeadlineTest do
       assert result == {:ok, %{state: :ending}}
       assert calls(:status) == 1
       assert_receive {:child, child}, 1_000
-      _ = down(child)
+      assert_received {:release, ^child}
+      refute Process.alive?(child)
+      assert Process.alive?(sup)
     end
 
     dying = owned(dying_supervisor(test))
@@ -1652,6 +1718,11 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {result, _} = probed(1_000 + @second_bound + @margin)
     assert result == {:ok, %{state: :ending}}
     assert calls(:status) == 1
+    # The real child that the dying stand-in started never ran the callback
+    # and has ended.
+    assert_receive {:first_guard, child}, 1_000
+    _ = down(child)
+    refute Process.alive?(dying)
     flush()
   end
 
@@ -1705,40 +1776,37 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
     runs =
       for extra <- [[], [call_supervisor: sup]] do
-        {extra, fn c -> probe(c) end}
+        {extra, fn c -> {probe(c), nil} end}
       end ++
         [
           {[],
            fn c ->
              req = direct_cancel(c, "b37-cancel")
-
-             owned(
-               spawn(fn ->
-                 send(
-                   test,
-                   {:probed, Elzoo.AiBatch.CancelAdapter.send_effect(req), 0, {:messages, []},
-                    {:monitors, []}}
-                 )
-               end)
-             )
+             {probe_run(fn -> Elzoo.AiBatch.CancelAdapter.send_effect(req) end), req.key}
            end}
         ]
 
     for {{extra, run}, i} <- Enum.with_index(runs) do
       c = config(ctx, entered(test), @short ++ extra)
-      run.(c)
+      {_prober, key} = run.(c)
       assert_receive {:entered, callback, guard}, 5_000
       :erlang.suspend_process(guard)
-      # The stop from the reader, at the bound.
-      await_queue(guard, 1)
+      # The stop from the caller, at the bound.
+      await_stop(guard, 1_000 + @margin)
       send(callback, :go)
       _ = down(callback)
       :erlang.resume_process(guard)
-      {result, _} = probed(@second_bound + @margin)
+      {result, elapsed} = probed(@second_bound + @margin)
+      assert elapsed >= 1_000 and elapsed <= 1_000 + @second_bound, inspect(elapsed)
 
-      if i < 2,
-        do: assert(result == {:ok, %{state: :ending}}, inspect({extra, result})),
-        else: assert(is_map(result), inspect(result))
+      if i < 2 do
+        assert result == {:ok, %{state: :ending}}, inspect({extra, result})
+      else
+        assert is_map(result), inspect(result)
+
+        assert_receive {AiBatch, ^key, {:outcome, "att-1", {:cancelled, :ending}}},
+                       1_000
+      end
     end
 
     assert calls(:status) == 2
@@ -1788,7 +1856,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
       if phase == :stop_wait do
         :erlang.suspend_process(guard)
-        await_queue(guard, 1)
+        await_stop(guard, 1_000 + @margin)
       end
 
       killed_at = System.monotonic_time(:millisecond)
@@ -1824,6 +1892,162 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
 
     assert calls(:status) == 2
+    flush()
+  end
+
+  ## The budget at the start and at the fallback (ELZ-507 P4, P6a)
+
+  test "B41 a start refused 800 ms into the budget: the plain run gets only the time left of total_timeout_ms",
+       ctx do
+    test = self()
+    sup = stand_in(test, fn _child, _caller -> {:delay, 800, {:error, :max_children}} end)
+    probe(config(ctx, stall(test), @short ++ [call_supervisor: sup]))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:error, :timeout}
+    # About 1,000 ms; a full new budget for the plain run would give about
+    # 1,800 ms.
+    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    assert calls(:status) == 1
+    flush()
+  end
+
+  test "B42 a release the stand-in never answers exhausts the budget: a timeout within the second bound and no callback",
+       ctx do
+    test = self()
+    sup = stand_in(test, fn _child, _caller -> {:ok, nil} end, release: :silent)
+    probe(config(ctx, fn op, arg -> answer(op, arg) end, @short ++ [call_supervisor: sup]))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    # The :not_started comes only after the guard's cleanup bound, past the
+    # deadline, so no time is left and the plain run never starts the callback.
+    assert result == {:error, :timeout}
+    assert elapsed <= 1_000 + @second_bound + @margin, inspect(elapsed)
+    assert_received {:child, child}
+    assert_received {:release, ^child}
+    refute Process.alive?(child)
+    assert calls(:status) == 0
+    flush()
+  end
+
+  test "B43 a start still pending in a suspended Task.Supervisor at the bound is a timeout; the late start never invokes the callback",
+       ctx do
+    {:ok, sup} = Task.Supervisor.start_link()
+    :erlang.suspend_process(sup)
+    probe(config(ctx, fn op, arg -> answer(op, arg) end, @short ++ [call_supervisor: sup]))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:error, :timeout}
+    assert elapsed < 1_000 + @margin, inspect(elapsed)
+    :erlang.resume_process(sup)
+    # The late child links to a guard that is gone, returns without running
+    # the callback and ends; ELZ-507 lets it end after the return.
+    assert no_children(sup, 2_000)
+    refute_receive {:call, :status, _}, 500
+    assert calls(:status) == 0
+    flush()
+  end
+
+  defp no_children(sup, ms) do
+    cond do
+      Task.Supervisor.children(sup) == [] -> true
+      ms <= 0 -> false
+      true -> Process.sleep(20) && no_children(sup, ms - 20)
+    end
+  end
+
+  ## The store fetch with a remote supervisor
+
+  # A loopback peer node with this build's code paths and the test helper
+  # loaded; the local node is started with distribution.
+  defp peer! do
+    unless Node.alive?() do
+      _ = System.cmd("epmd", ["-daemon", "-address", "127.0.0.1"])
+      name = :"elzoo_ai_batch_test_#{System.unique_integer([:positive])}@127.0.0.1"
+
+      case Node.start(name, name_domain: :longnames) do
+        {:ok, _} -> on_exit(fn -> Node.stop() end)
+        other -> flunk("distribution did not start on 127.0.0.1: #{inspect(other)}")
+      end
+    end
+
+    {:ok, peer, node} =
+      :peer.start_link(%{
+        name: :"elzoo_ai_batch_peer_#{System.unique_integer([:positive])}",
+        host: ~c"127.0.0.1",
+        longnames: true,
+        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      })
+
+    # The peer may already be gone when the test ends.
+    on_exit(fn ->
+      try do
+        :peer.stop(peer)
+      catch
+        _, _ -> :ok
+      end
+    end)
+
+    {:ok, _} = rpc!(node, Application, :ensure_all_started, [:elixir])
+    helper = Path.expand("../support/ai_batch_test_helper.exs", __DIR__)
+    _ = rpc!(node, Code, :require_file, [helper])
+    node
+  end
+
+  # Every call to the peer is bounded locally.
+  defp rpc!(node, m, f, a), do: :erpc.call(node, m, f, a, 10_000)
+
+  test "B44 a store registered by name on the caller's node with a remote Task.Supervisor: the fetch stays local, the submit runs on the peer",
+       ctx do
+    test = self()
+    node = peer!()
+
+    {_pid, _} =
+      rpc!(node, Code, :eval_string, [
+        "{:ok, p} = Task.Supervisor.start_link(name: :b44_remote_sup); Process.unlink(p); p"
+      ])
+
+    :ok = rpc!(node, :persistent_term, :put, [{Elzoo.AiBatch.RemoteScript, :test}, test])
+    store = :b44_store
+    start_supervised!({Staging, [name: store]}, id: :b44_store)
+
+    opts =
+      Keyword.merge(options(ctx, &Elzoo.AiBatch.RemoteScript.respond/2),
+        submissions: {Staging, store},
+        credentials: fn -> {:ok, @secret} end
+      )
+
+    for target <- [{:b44_remote_sup, node}] do
+      {:ok, c} =
+        AiBatch.configure(opts ++ Conformance.deadline_options() ++ [call_supervisor: target])
+
+      {:ok, a} =
+        AiBatch.admit_submit(
+          c,
+          Conformance.submit_declaration(Conformance.submission(@model), "b44", 10_000)
+        )
+
+      :ok = Staging.put(store, a)
+
+      r = %{
+        context: c,
+        key: a.key,
+        attempt_id: "att-1",
+        arguments: a.arguments,
+        binding: Elzoo.AiBatch.TestSubmitBinding.__effect_intent_binding__().digest
+      }
+
+      key = a.key
+      result = Elzoo.AiBatch.SubmitAdapter.send_effect(r)
+      assert is_map(result), inspect(result)
+
+      assert_receive {AiBatch, ^key,
+                      {:outcome, "att-1",
+                       {:submitted, %{job_ref: %{provider_job_id: "job-1"}, orphans: []}}}},
+                     1_000
+
+      assert_received {:remote_call, :submit, call, ^node}
+      refute rpc!(node, Process, :alive?, [call])
+      assert calls(:submit) == 1
+    end
+
     flush()
   end
 end

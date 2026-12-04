@@ -86,26 +86,30 @@ defmodule Elzoo.AiBatch do
     call, including skipped lines);
   - `receive_timeout_ms`: 1..600,000, default 120,000;
   - `store_timeout_ms`: 1..60,000, default 5,000 (one submission-store fetch,
-    run through `runtime/bounded-call`, never linked to the caller, and ended
-    at the bound);
+    run through `runtime/bounded-call` in the plain form on the send task's
+    node, never linked to it, whose stop begins at this bound);
   - `total_timeout_ms`: 1..3,600,000, default 600,000: the whole of each
     provider call (`submit`, `cancel`, `status`, `results`), run in a process
     of its own through `runtime/bounded-call` (never the caller, never linked
-    to it) and ended at the bound. `receive_timeout_ms` stays the
-    provider's inactivity bound of one wait for data; no ordering rule binds
-    the two.
+    to it), whose stop begins at this bound (ELZ-507 P4).
+    `receive_timeout_ms` stays the provider's inactivity bound of one wait for
+    data; no ordering rule binds the two.
 
-  `call_supervisor` (optional) names where each provider call and the store
-  fetch run, through `runtime/bounded-call`: `nil` (the default; the plain
-  form, which takes no slot of any supervisor and which no supervisor's stop
-  waits for), `:owner` (the `Task.Supervisor` at the head of the caller's
-  `$ancestors`, else the plain form), a pid, or a name of a `Task.Supervisor`
-  (an atom other than `nil`, `true`, `false` and `:owner`, `{:global, n}`,
-  `{:via, mod, n}` with `mod` an atom, or `{name, node}` with both atoms).
-  With it, each call in flight is one temporary child of that supervisor, and
-  an orderly stop of that supervisor waits for the call to end (ELZ-507 P9); a
-  pid or a name whose start does not commit runs the plain form once with the
-  time left. Any other value is refused.
+  `call_supervisor` (optional) names where each provider call runs, through
+  `runtime/bounded-call`: `nil` (the default; the plain form, which takes no
+  slot of any supervisor and which no supervisor's stop waits for), `:owner`
+  (the `Task.Supervisor` at the head of the caller's `$ancestors`, else the
+  plain form), a pid, or a name of a `Task.Supervisor` (an atom other than
+  `nil`, `true`, `false` and `:owner`, `{:global, n}`, `{:via, mod, n}` with
+  `mod` an atom, or `{name, node}` with both atoms). With it, each call that
+  runs under that supervisor is a temporary child of it and takes one of its
+  slots while it runs, and an orderly stop of that supervisor waits for the
+  call to end (ELZ-507 P9); a pid or a name whose start does not commit (also
+  a supervisor at `max_children`) runs the plain form once with the time left,
+  which after the deadline is none. A remote pid, `{name, node}` for another
+  node, or a name that resolves to a pid on another node runs the provider
+  call, credential included, on that node, unchecked. The store fetch always
+  runs on the send task's node. Any other value is refused.
 
   Fixed for the Config's lifetime; no hot update.
   """
@@ -445,7 +449,7 @@ defmodule Elzoo.AiBatch do
   def status(%Config{} = c, job_ref) do
     with {:ok, ref} <- job_ref(c, job_ref),
          {:ok, secret} <- credential(c) do
-      case bounded(c, c.total_timeout_ms, fn ->
+      case bounded(c, fn ->
              c.provider.status(ref.provider_job_id, call_opts(c, secret))
            end) do
         {:error, :timeout} ->
@@ -496,7 +500,7 @@ defmodule Elzoo.AiBatch do
         max_scan_bytes: c.max_scan_bytes
       }
 
-      case bounded(c, c.total_timeout_ms, fn ->
+      case bounded(c, fn ->
              c.provider.results(ref.provider_job_id, page_opts, call_opts(c, secret))
            end) do
         {:error, :timeout} ->
@@ -574,22 +578,23 @@ defmodule Elzoo.AiBatch do
   end
 
   @doc false
-  # One provider callback (or the store fetch, with `store_timeout_ms`) through
-  # `runtime/bounded-call`: `{:ok, value}`, `{:error, :crashed}` or
+  # One provider callback through `runtime/bounded-call` under
+  # `total_timeout_ms` (the store fetch runs in the plain form, see
+  # `Elzoo.AiBatch.SubmitAdapter`): `{:ok, value}`, `{:error, :crashed}` or
   # `{:error, :timeout}`. `call_supervisor: nil` is the plain form, `:owner` is
   # `supervisor: :owner`, and a pid or a name is `supervisor:` that value with
   # the plain form on the time left after `{:error, :not_started}` (the
   # callback never ran, ELZ-507 P8b).
-  def bounded(%Config{call_supervisor: nil}, timeout_ms, fun),
-    do: Elzoo.BoundedCall.run(fun, timeout_ms)
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: nil}, fun),
+    do: Elzoo.BoundedCall.run(fun, total)
 
-  def bounded(%Config{call_supervisor: :owner}, timeout_ms, fun),
-    do: Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: :owner)
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: :owner}, fun),
+    do: Elzoo.BoundedCall.run(fun, total, supervisor: :owner)
 
-  def bounded(%Config{call_supervisor: sup}, timeout_ms, fun) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: sup}, fun) do
+    deadline = System.monotonic_time(:millisecond) + total
 
-    case Elzoo.BoundedCall.run(fun, timeout_ms, supervisor: sup) do
+    case Elzoo.BoundedCall.run(fun, total, supervisor: sup) do
       {:error, :not_started} ->
         Elzoo.BoundedCall.run(fun, max(deadline - System.monotonic_time(:millisecond), 0))
 
