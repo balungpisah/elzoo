@@ -14215,7 +14215,7 @@
     },
     {
       "id": "ELZ-479",
-      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -14240,7 +14240,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "185b09408bfed5971771f857999cf770a8a848662ea0892adf8d0eb9f3bda601"
+      "issue_body_sha256": "b1308c41f8ae547493d56ca7d46b725a841242ed52ee17f04186242bfc820c42"
     },
     {
       "id": "ELZ-480",
