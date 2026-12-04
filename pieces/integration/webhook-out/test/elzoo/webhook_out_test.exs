@@ -23,6 +23,8 @@ defmodule Elzoo.WebhookOutTest do
     TestBinding
   }
 
+  alias Elzoo.WebhookOut.Adapter
+
   @t0 1_800_000_000_000
   @public {93, 184, 215, 14}
   @host "hooks.example.com"
@@ -616,6 +618,143 @@ defmodule Elzoo.WebhookOutTest do
       assert d2.try == 2 and d2.admission.key != d1.admission.key
       assert {:ok, %{state: :delivered, try: 2}} = status(b, d1)
       assert length(requests(ctx)) == 3
+    end
+  end
+
+  # ---------------------------------------------------------------- ELZ-509: runtime/bounded-call
+
+  # The effect-intent request of attempt 1 of a claimed try, as the intent owner builds it.
+  defp effect_request(b, t) do
+    {:ok, descriptor} = WebhookOut.Binding.load(TestBinding)
+    key = t.admission.key
+
+    %{
+      key: key,
+      attempt: 1,
+      attempt_id: key <> "/attempt/1",
+      arguments: t.admission.arguments,
+      binding: descriptor.digest,
+      context: b
+    }
+  end
+
+  # A claimed try of a fresh event to one plain endpoint.
+  defp claimed!(b, event_id) do
+    assert {:ok, %{deliveries: 1}} = enqueue(b, event_id, %{"a" => 1})
+    assert {:ok, [t]} = claim(b)
+    t
+  end
+
+  # The receiver holds each request until the test sends :go to the request process.
+  defp hold(ctx, status) do
+    test = self()
+
+    respond(ctx, fn _n, _headers, _body ->
+      send(test, {:holding, self()})
+
+      receive do
+        :go -> status
+      end
+    end)
+  end
+
+  # Runs `call` in a spawned caller (trapping exits when asked); returns the caller and its
+  # monitor. await_caller/1 gives the result and the messages held 100 ms after the return.
+  defp in_caller(call, trap) do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        Process.flag(:trap_exit, trap)
+        result = call.()
+        Process.sleep(100)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:caller_done, self(), result, messages})
+      end)
+
+    {caller, Process.monitor(caller)}
+  end
+
+  defp await_caller({caller, ref}) do
+    receive do
+      {:caller_done, ^caller, result, messages} ->
+        assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+        {result, messages}
+
+      {:DOWN, ^ref, :process, ^caller, reason} ->
+        flunk("the caller died: #{inspect(reason)}")
+    after
+      30_000 -> flunk("the caller did not return")
+    end
+  end
+
+  describe "ELZ-509: the POST through runtime/bounded-call" do
+    test "post_leaves_no_message", %{ctx: ctx} do
+      # 2,000 ms, so that the held case reaches the receiver's hold before its deadline.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 2_000)
+      assert {:ok, :applied} = register(b, endpoint("plain"))
+
+      cases = [
+        {fn -> script(ctx, [200]) end, :delivered, nil},
+        {fn -> script(ctx, [500]) end, {:error, :retryable, :webhook_out}, "failed:retryable"},
+        {fn -> hold(ctx, 200) end, {:error, :timed_out, :webhook_out}, "unknown:timed_out"}
+      ]
+
+      for {{reply, expected, observed}, i} <- Enum.with_index(cases) do
+        reply.()
+        t = claimed!(b, "evt-nm#{i}")
+        req = effect_request(b, t)
+        {result, messages} = await_caller(in_caller(fn -> Adapter.send_effect(req) end, true))
+
+        case expected do
+          :delivered -> assert %{"outcome" => "completed"} = result, "#{i}"
+          error -> assert result == error, "#{i}"
+        end
+
+        refute Enum.any?(messages, fn
+                 {:EXIT, _, _} -> true
+                 {:DOWN, _, _, _, _} -> true
+                 {ref, _} when is_reference(ref) -> true
+                 _ -> false
+               end),
+               "#{i}: #{inspect(messages)}"
+
+        if observed, do: assert(observed in Enum.map(observations(ctx), &Enum.at(&1, 2)))
+        # The timed-out POST was held by the receiver, not stopped before it was sent.
+        if i == 2, do: assert_received({:holding, _})
+      end
+    end
+
+    test "killed_post", %{ctx: ctx} do
+      # The deadline (60,000 ms) cannot pass first: the kill, not a timeout, ends the POST.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 60_000)
+      assert {:ok, :applied} = register(b, endpoint("plain"))
+      hold(ctx, 200)
+      t = claimed!(b, "evt-killed")
+      req = effect_request(b, t)
+      caller = in_caller(fn -> Adapter.send_effect(req) end, false)
+      assert_receive {:holding, post}, 10_000
+      Process.exit(post, :kill)
+      assert {{:error, :transport, :webhook_out}, []} = await_caller(caller)
+      assert [[1, 1, "unknown:transport", false]] = observations(ctx)
+    end
+
+    test "caller_death_stops_post", %{ctx: ctx} do
+      # The deadline (60,000 ms) lies past the 5,000 ms window below, so only the caller's
+      # death can end the held POST within it.
+      {:ok, b} = hooks(ctx, send_timeout_ms: 60_000)
+      assert {:ok, :applied} = register(b, endpoint("plain"))
+      hold(ctx, 200)
+      t = claimed!(b, "evt-orphan")
+      req = effect_request(b, t)
+      {caller, caller_ref} = in_caller(fn -> Adapter.send_effect(req) end, false)
+      assert_receive {:holding, post}, 10_000
+      ref = Process.monitor(post)
+      killed_at = System.monotonic_time(:millisecond)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^post, _}, 5_000
+      assert System.monotonic_time(:millisecond) - killed_at < 5_000
     end
   end
 

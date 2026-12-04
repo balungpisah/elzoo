@@ -23,8 +23,8 @@ which meets the `{:ok, bearer_token}` rule of [`integration/mcp-client`](../mcp-
 
 Select `integration/oauth-client` with `mix elzoo.take`; the copy is owned by the consuming
 application. See [consuming](../../../docs/consuming.md). Piece dependencies:
-`state/tenant-isolation`, `integration/secrets`, `integration/egress-policy` and
-`integration/encryption`. Providers: `req` 0.7.5, `jason` 1.4.5, `ecto_sql` 3.14.0, `postgrex`
+`state/tenant-isolation`, `integration/secrets`, `integration/egress-policy`,
+`integration/encryption` and `runtime/bounded-call`. Providers: `req` 0.7.5, `jason` 1.4.5, `ecto_sql` 3.14.0, `postgrex`
 0.23.0, `elixir` and OTP `crypto`; the tests also use `plug` (the local authorization server is
 a Req function plug) and `telemetry`. Exact versions and claim-level grounding are in
 [piece.json](piece.json).
@@ -86,7 +86,8 @@ and one request map with exactly the listed keys.
     `[plug: stub]`). The Piece sets `retry: false`, `redirect: false`, `compressed: false`,
     `raw: true`, its body collector and `receive_timeout` after the host's options, so they
     cannot be turned back on. It never sets `connect_options`;
-  - `exchange_timeout_ms` (1..30,000, default 10,000): the bound of every exchange;
+  - `exchange_timeout_ms` (1..30,000, default 10,000): the deadline of every exchange, which
+    starts its stop (step 5 says when the call returns);
   - optional `refresh_deadline`: a map with exactly `lock_wait_ms`, `overhead_ms` and
     `persistence_reserve_ms`, all positive integer milliseconds. The reserve must not exceed
     the overhead, and `lock_wait_ms + exchange_timeout_ms + overhead_ms` must not exceed
@@ -158,14 +159,21 @@ POST of `application/x-www-form-urlencoded` to the provider's endpoint:
    `client_secret` in the body, `none` as `client_id` in the body. A failure is
    `:secret_unavailable`, before any byte.
 4. The transport Need with the resolved `%{host, port, addresses}`; a failure is `:egress`.
-5. Exactly one Req request, with retries, redirects and compression off, in a task that the
-   Piece kills (`Task.shutdown/2`, `:brutal_kill`) when it has not answered within
-   `exchange_timeout_ms`. The Piece never repeats an exchange inside one call.
+5. Exactly one Req request, with retries, redirects and compression off, run through
+   `runtime/bounded-call` under `exchange_timeout_ms`. It leaves no reply, `:DOWN` or `:EXIT`
+   message in the caller, a request process that crashes or is killed is a stopped exchange
+   (as one stopped at the bound), and the caller's death stops it. `exchange_timeout_ms`
+   starts the stop: the request process is killed when bounded-call's guard acts on it, so
+   the call normally returns just after the deadline, and at the latest
+   `exchange_timeout_ms` plus 5,000 ms (bounded-call's second bound, reached when its guard
+   is suspended). The call returns only after the request process has ended, except for one
+   inside a long native call, which can outlast that bound (bounded-call's Limits). The
+   Piece never repeats an exchange inside one call.
 
 Its result is one of:
 
 - **refused**: a 4xx; for a refresh, an `error` of `invalid_grant` is its own case;
-- **unknown**: a 5xx, a 3xx (not followed), a transport error, or the task stopped at the bound;
+- **unknown**: a 5xx, a 3xx (not followed), a transport error, or the exchange stopped at the bound;
 - **malformed**: a 2xx whose body is not a JSON object of at most 65,536 bytes with a non-empty
   `access_token` of at most 4,096 bytes, `token_type` `bearer` (ASCII case-insensitive), an
   integer `expires_in` of 1..31,536,000 when present, an optional `refresh_token` of 1..4,096
@@ -239,8 +247,9 @@ failure is `:unavailable` and says nothing about whether a write committed.
 - Without `refresh_deadline`, and for operations other than `access_token/3`, the existing
   Repo timeout Need applies. The Repo's `:timeout` (DBConnection's default is 15,000 ms)
   must exceed the time a call holds
-  its transaction: the pool queue wait, the row-lock wait, `exchange_timeout_ms` and the time of
-  the Secrets, resolver, sealing key and transport Needs. These transactions run in
+  its transaction: the pool queue wait, the row-lock wait, `exchange_timeout_ms` plus the return
+  delay after it (normally none; up to 5,000 ms, bounded-call's second bound, when its guard is
+  suspended) and the time of the Secrets, resolver, sealing key and transport Needs. These transactions run in
   `Elzoo.TenantIsolation.transact/3`, which sets no transaction timeout of its own, so the Repo's
   value bounds the whole checkout, from the queue on. Otherwise DBConnection disconnects the
   connection at that deadline while the exchange is still in flight, and the server rolls the
@@ -249,7 +258,12 @@ failure is `:unavailable` and says nothing about whether a write committed.
   `:reauthorization_required`.
 - For opt-in `access_token/3`, the host must bound pool wait, its Needs and local work within
   the overhead, including response processing, persistence and commit within the post-dispatch
-  reserve. A pre-dispatch check cannot enforce those bounds or recover a result lost after dispatch.
+  reserve. The reserve, `persistence_reserve_ms`, must also hold the return delay after the
+  exchange's deadline (up to 5,000 ms, bounded-call's second bound, when its guard is
+  suspended): at the latest permitted dispatch only `exchange_timeout_ms +
+  persistence_reserve_ms` remains, so that delay is taken from the reserve before processing,
+  persistence and commit. A pre-dispatch check cannot enforce those bounds or recover a result
+  lost after dispatch.
 - The trusted clock, the resolver, the Secrets context, the sealing key Needs and the transport
   Need are host Needs. The transport must connect only to one of the given addresses with SNI
   and `Host` set to `host`; the Piece cannot check that.

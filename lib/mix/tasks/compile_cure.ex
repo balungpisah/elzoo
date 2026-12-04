@@ -11,11 +11,19 @@ defmodule Mix.Tasks.Compile.Cure do
   ELZ-046: the manifest carries a sha256 fingerprint of named inputs: every
   source path and content, the nearest `Cure.toml` of each source, the sorted
   source roots, the project `mix.lock`, every file in the loaded Cure `ebin`,
-  this module's BEAM md5, and the Elixir, OTP and ERTS versions. The compile is
+  this module's BEAM md5, the Elixir, OTP and ERTS versions, and whether Cure
+  warnings are fatal (ELZ-463, below). The compile is
   skipped only when the fingerprint matches, every listed BEAM exists, and
   `--force` was not given. A mismatch on any named input recompiles. The
   fingerprint covers these inputs only; it is not a proof that no other input
   exists.
+
+  ELZ-463: Cure warnings are fatal when `--warnings-as-errors` is given or the
+  project sets `elixirc_options: [warnings_as_errors: true]`. The compiler then
+  compiles every source of the run, prints each warning with its source file and
+  fails; a failed run copies no BEAM and writes no manifest, so the next run
+  compiles again. Without either setting the warnings are printed and the
+  compile succeeds.
   """
 
   use Mix.Task.Compiler
@@ -27,6 +35,7 @@ defmodule Mix.Tasks.Compile.Cure do
   @impl Mix.Task.Compiler
   def run(args) do
     force? = "--force" in args
+    fatal? = warnings_as_errors?(args)
 
     source_roots =
       Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
@@ -45,7 +54,7 @@ defmodule Mix.Tasks.Compile.Cure do
       {:ok, []}
     else
       ensure_cure_started!()
-      fingerprint = fingerprint(sources, source_roots)
+      fingerprint = fingerprint(sources, source_roots, fatal?)
 
       if not force? and skip?(previous, fingerprint, output_dir) do
         Mix.shell().info(
@@ -56,12 +65,17 @@ defmodule Mix.Tasks.Compile.Cure do
         add_code_path!(output_dir)
         {:ok, []}
       else
-        compile!(sources, source_roots, output_dir, previous.modules, fingerprint)
+        compile!(sources, source_roots, output_dir, previous.modules, fingerprint, fatal?)
       end
     end
   end
 
-  defp compile!(sources, source_roots, output_dir, previous_modules, fingerprint) do
+  defp warnings_as_errors?(args) do
+    options = Mix.Project.config() |> Keyword.get(:elixirc_options, [])
+    "--warnings-as-errors" in args or Keyword.get(options, :warnings_as_errors, false) == true
+  end
+
+  defp compile!(sources, source_roots, output_dir, previous_modules, fingerprint, fatal?) do
     sources = dependency_order(sources)
 
     # compile_file/2 is the stable standalone source-to-BEAM API for this
@@ -73,20 +87,29 @@ defmodule Mix.Tasks.Compile.Cure do
     File.mkdir_p!(stage)
 
     try do
-      Enum.each(sources, fn source ->
-        case Cure.Compiler.compile_file(source,
-               output_dir: stage,
-               source_roots: source_roots,
-               emit_events: false
-             ) do
-          {:ok, module, warnings} ->
-            Enum.each(warnings, &Mix.shell().info("Cure warning #{source}: #{inspect(&1)}"))
-            Mix.shell().info("Compiled #{source} -> #{module}")
+      warned =
+        Enum.flat_map(sources, fn source ->
+          case Cure.Compiler.compile_file(source,
+                 output_dir: stage,
+                 source_roots: source_roots,
+                 emit_events: false
+               ) do
+            {:ok, module, warnings} ->
+              Enum.each(warnings, &Mix.shell().info("Cure warning #{source}: #{inspect(&1)}"))
+              Mix.shell().info("Compiled #{source} -> #{module}")
+              Enum.map(warnings, &{source, &1})
 
-          {:error, reason} ->
-            Mix.raise("Failed to compile #{source}: #{inspect(reason)}")
-        end
-      end)
+            {:error, reason} ->
+              Mix.raise("Failed to compile #{source}: #{inspect(reason)}")
+          end
+        end)
+
+      if fatal? and warned != [] do
+        Mix.raise(
+          "Cure compilation failed due to warnings while warnings are errors:\n" <>
+            Enum.map_join(warned, "\n", fn {source, w} -> "  #{source}: #{inspect(w)}" end)
+        )
+      end
 
       beams = Path.wildcard(Path.join(stage, "Cure.*.beam"))
       modules = Enum.map(beams, &(&1 |> Path.basename(".beam") |> String.to_atom()))
@@ -113,10 +136,11 @@ defmodule Mix.Tasks.Compile.Cure do
   end
 
   @doc false
-  def fingerprint(sources, source_roots) do
+  def fingerprint(sources, source_roots, fatal?) do
     lines =
       [
         @manifest_version,
+        "warnings_as_errors=#{fatal?}",
         "elixir=" <> System.version(),
         "otp=" <> List.to_string(:erlang.system_info(:otp_release)),
         "erts=" <> List.to_string(:erlang.system_info(:version)),

@@ -6,7 +6,7 @@ defmodule Elzoo.Checkpoint do
   defstruct [:stream, :sequence, :fold_version, :model, :cursor, :seen, :nonce, :digest]
 
   def take(writer, stream, version, encode) when is_pid(writer),
-    do: GenServer.call(writer, {:checkpoint, stream, version, encode})
+    do: Log.Writer.checkpoint(writer, stream, version, encode)
 
   def take({store, state, limits}, stream, version, encode) do
     try do
