@@ -186,6 +186,21 @@ class Fake:
         self.protection = {"enabled": True, "required_status_checks": {
             "checks": [{"app_id": 15368, "context": "check-hosted"}, {"app_id": 15368, "context": "gleam-hosted"}],
             "contexts": ["check-hosted", "gleam-hosted"], "enforcement_level": "non_admins"}}
+        self.settings = {
+            "required_status_checks": {
+                "strict": False,
+                "checks": copy.deepcopy(self.protection["required_status_checks"]["checks"]),
+                "contexts": ["check-hosted", "gleam-hosted"],
+            },
+            "enforce_admins": {"enabled": True},
+            "restrictions": {"users": [{"login": "queue-user"}], "teams": [], "apps": []},
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
+        }
+        self.approval_policy = {"approval_policy": "all_external_contributors"}
+        self.settings_errors = {}
+        self.settings_reads = 0
+        self.settings_later = None
         self.branch = None             # None: the main branch with self.protection; else the raw body
         self.check_runs = {}           # name -> listings; the n-th listing of a name shows the n-th, the last repeats
         self.check_run_pages = None    # raw pages instead
@@ -482,6 +497,8 @@ class Fake:
                 body = self.readback_body if self.readback_body is not None else self.issue_bodies.get(number, "")
                 out = {"number": number, "body": body}
             elif argv[2:4] == ["user", "--jq"]:
+                if "user" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["user"])
                 out = self.login
             elif "/workflows/symbolic-check.yml/runs?" in path and "head_sha=" in path and "event=" not in path:
                 runs = [r for r in (self.pr_runs or []) if isinstance(r, dict)]
@@ -534,6 +551,15 @@ class Fake:
                 out = [{"workflow_runs": runs}]  # malformed bodies are passed through as they are
             elif path.endswith("git/ref/heads/main"):
                 out = {"object": {"sha": self.canonical_main}}
+            elif path.endswith("/branches/main/protection"):
+                self.settings_reads += 1
+                if "protection" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["protection"])
+                out = self.settings_later if self.settings_reads > 1 and self.settings_later is not None else self.settings
+            elif path.endswith("/actions/permissions/fork-pr-contributor-approval"):
+                if "approval" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["approval"])
+                out = self.approval_policy
             elif path.endswith("/branches/main"):
                 out = self.branch if self.branch is not None else {"name": "main", "protected": True,
                                                                     "protection": self.protection}
@@ -658,6 +684,70 @@ class Fake:
 
     def commands(self, prefix):
         return [call for call in self.calls if call[:len(prefix)] == prefix]
+
+
+class QueueSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake()
+        self.q = self.fake.make_queue()
+
+    def refuses(self, field):
+        with self.assertRaisesRegex(queue.QueueError, field):
+            self.q.process(79)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    def test_settings_match_in_standalone_mode_and_at_merge(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(0, queue.main(["--check-settings"], queue=self.q))
+        self.assertEqual("ELZOO SETTINGS OK\n", stdout.getvalue())
+        self.assertFalse(self.fake.commands(["gh", "pr"]))
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual(3, self.fake.settings_reads)
+
+    def test_refuses_each_protection_drift(self):
+        for path, value, diagnostic in (
+                (("required_status_checks", "checks", 0, "context"), "other", "required_status_checks.checks"),
+                (("required_status_checks", "checks", 1, "app_id"), 1, "app_id"),
+                (("required_status_checks", "checks"), [], "required_status_checks.checks"),
+                (("required_status_checks", "strict"), True, "required_status_checks.strict"),
+                (("required_status_checks", "contexts"), ["check-hosted", "gleam-hosted", "extra"],
+                 "required_status_checks.contexts"),
+                (("enforce_admins", "enabled"), False, "enforce_admins.enabled"),
+                (("allow_force_pushes", "enabled"), True, "allow_force_pushes.enabled"),
+                (("allow_deletions", "enabled"), True, "allow_deletions.enabled"),
+                (("restrictions", "users"), [{"login": "someone-else"}], "restrictions.users"),
+                (("restrictions", "users"), [{"login": "queue-user"}, {"login": "someone-else"}], "restrictions.users"),
+                (("restrictions", "teams"), [{"slug": "maintainers"}], "restrictions.teams"),
+                (("restrictions", "apps"), [{"slug": "automation"}], "restrictions.apps"),
+                (("restrictions",), None, "restrictions")):
+            with self.subTest(path=path, value=value):
+                self.setUp()
+                field = self.fake.settings
+                for key in path[:-1]:
+                    field = field[key]
+                field[path[-1]] = value
+                self.refuses(diagnostic)
+
+    def test_refuses_another_fork_approval_policy(self):
+        self.fake.approval_policy["approval_policy"] = "first_time_contributors"
+        self.refuses("approval_policy")
+
+    def test_refuses_failed_settings_reads(self):
+        for field, endpoint in (("protection", "branches/main/protection"),
+                                ("approval", "actions/permissions/fork-pr-contributor-approval"),
+                                ("user", "restrictions.users")):
+            for code in (403, 404):
+                with self.subTest(endpoint=endpoint, code=code):
+                    self.setUp()
+                    self.fake.settings_errors[field] = f"gh api exited 1: HTTP {code}"
+                    self.refuses(f"{endpoint}.*HTTP {code}")
+
+    def test_settings_changed_during_ci_wait_refuse_before_merge(self):
+        self.fake.settings_later = copy.deepcopy(self.fake.settings)
+        self.fake.settings_later["enforce_admins"]["enabled"] = False
+        self.refuses("enforce_admins.enabled")
 
 
 class QueueTest(unittest.TestCase):

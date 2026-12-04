@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   gleam-hosted:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -35,6 +34,17 @@ jobs:
           test "$ID" = ubuntu
           test "$VERSION_ID" = 24.04
           echo "Hosted runner: $RUNNER_NAME"
+      - name: Refuse a fork pull request
+        working-directory: /
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "fork pull requests are not checked; push the change to a task/ELZ-### branch of this repository"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

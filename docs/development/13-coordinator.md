@@ -141,7 +141,13 @@
      publication that also edits an existing catalogue row (for example a
      deferred row that becomes planned) gets the full check.
 
-     Run the commands again immediately before the merge. Then merge
+     Also check the settings and the publication pull request's repository before merging, including for text-only
+     publications. The first command must print `ELZOO SETTINGS OK` and the second must print `false`:
+
+         python3 scripts/merge-queue.py --check-settings
+         gh pr view <PR number> -R balungpisah/elzoo --json isCrossRepository --jq .isCrossRepository
+
+     Run the applicable commands again immediately before the merge. Then merge
      with
      `gh pr merge <PR number> -R balungpisah/elzoo --merge --match-head-commit <green head SHA>`.
      `main` can still move between the commands and the merge. The queue has
