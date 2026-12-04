@@ -45,6 +45,10 @@ owner's priorities and the live task bodies decide what is built.
   cleanup assumptions, missing classifier laws and registry identity concerns; reviewing before
   implementation can expose these before the design is built. Source: the ELZ-027, ELZ-028,
   ELZ-029 and ELZ-031 early-review records under `docs/work/`.
+- **Superseded by ELZ-544** (the two rules below): a correction of a task's text now rides in
+  that task's own pull request, checked by `scripts/check-task-amendment.py`, and the queue sets
+  the issue body after the merge; a body is edited only after the merge that carries its file and
+  hash. See `AGENTS.md` section 4 and the coordinator guide. The old rules are kept as history.
 - A change to a live issue body is proposed as exact before/after text on the issue before the
   edit and decided by the main coordinator; the editing worker syncs the task copy bytewise
   and the roadmap hash in the same commit. Live-body edits are one per approved round per
