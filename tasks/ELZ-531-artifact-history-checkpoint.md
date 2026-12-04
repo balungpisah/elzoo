@@ -71,10 +71,11 @@ confirm each fact on the base you start from. If one differs, stop and ask.
   fold version (`Elzoo.Scheduler.Ledger.checkpoint_version/0`), writes
   through `Elzoo.Checkpoint.take/4` in tuple form with `cursor:
   {R, false, []}` and `seen: %{R => digest_of_row_R}`, its own seed check
-  (`Ledger.usable_checkpoint/4`: valid, same stream, own version, `low_water
-  <= R <= revision`, exact cursor, the single witness, strict snapshot
-  decode, and the witness equal to the stored row R while R > `low_water`),
-  and `compact/2` that writes, reads back, verifies, then retains.
+  (`Ledger.usable_checkpoint/4`: valid, same stream, own version,
+  `low_water <= R <= revision`, exact cursor, the single witness, strict
+  snapshot decode, and the witness equal to the stored row R while
+  R > `low_water`), and `compact/2` that writes, reads back, verifies,
+  then retains.
 - The Store's checkpoint key is `(stream, sequence, fold_version)`;
   `fold_version` must satisfy `Codec.small_uint?/1` (1..2_147_483_647), and
   the PostgreSQL column is `integer` (`integration/sql` migration,

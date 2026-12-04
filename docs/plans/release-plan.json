@@ -15320,7 +15320,7 @@
       ],
       "issue": 1241,
       "url": "https://github.com/balungpisah/elzoo/issues/1241",
-      "issue_body_sha256": "858cc324f5614b2f57cba3efdb93129cd89073e56017eef945917d6af4152a76"
+      "issue_body_sha256": "75f88add09b42792bf7ce990c9ed5aaa36c3ec4087c15d1a908c627e4e156e4b"
     },
     {
       "id": "ELZ-518",
@@ -15551,7 +15551,7 @@
       ],
       "issue": 1255,
       "url": "https://github.com/balungpisah/elzoo/issues/1255",
-      "issue_body_sha256": "20fb436edc8ff6455edf7aab552720ecb491fd1c63fac2550847e4d6906a724e"
+      "issue_body_sha256": "bfa8dc1c5899c19b692152bfe6a0a060e96234fb721ab947f370525ce20c2d61"
     },
     {
       "id": "ELZ-526",
@@ -15730,7 +15730,7 @@
       ],
       "issue": 1268,
       "url": "https://github.com/balungpisah/elzoo/issues/1268",
-      "issue_body_sha256": "3a2b76263fbf63c2e3c24ad4655c8d6087ed8b83ae4769a3895b6cc5cecbfa5e"
+      "issue_body_sha256": "8e27bfed71e95caefc1dea388c3f541c2b9d5894b640eb7b42eb04fcca55d232"
     },
     {
       "id": "ELZ-532",
@@ -16099,11 +16099,11 @@
       ],
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
-      "issue_body_sha256": "fbc66f0ddae9f847ea49297ee566b94b41dd621f44c89aaa197b32d346880791"
+      "issue_body_sha256": "188a4d1ddd599773329efbdd9c697d748401785d3cbb6e8d625c65e4c2cbe600"
     },
     {
       "id": "ELZ-545",
-      "title": "ELZ-545 \u2014 workflow/skill: the differential test declares a finite time limit in both modes",
+      "title": "ELZ-545 \u2014 workflow/skill: independently bounded differential cases preserve both samples",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -16126,7 +16126,7 @@
       ],
       "issue": 1317,
       "url": "https://github.com/balungpisah/elzoo/issues/1317",
-      "issue_body_sha256": "ac8723c8acc1d505011ce88b7fcce432feac53daba7fa4222bbdd688b82241b1"
+      "issue_body_sha256": "d67c57165bc1bc7f4e448e9029900f1ce8102bb1b04e7f3e28867bf6b199a921"
     },
     {
       "id": "ELZ-546",
@@ -17808,10 +17808,10 @@
       "job": "ELZ-028",
       "note": "Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, which refuse lease record kinds, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity.",
       "baseline_status": "deferred",
-      "disposition": "ready-contract on task branch; task acceptance separate",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/lease/piece.json",
-      "manifest_sha256": "e6d7c2b1feb8dedd516faea88788231667b87add30960e00269e318d2e8098f1"
+      "manifest_sha256": "00863efb9a9def1e81dac8a8561f17938fe5be1b8ebc489cb44330f7753bddbb"
     },
     {
       "id": "state/outbox",

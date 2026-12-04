@@ -1,19 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/lease_test_helper.exs", __DIR__)
 
-# The ready integration/sql harness (hooks for the Store conformance checks K1–K11),
-# located in the repository layout or in the copied consumer layout.
-[
-  Path.expand(
-    "../../../../integration/sql/test/support/durable_log_postgres_test_helper.exs",
-    __DIR__
-  ),
-  Path.expand("../support/durable_log_postgres_test_helper.exs", __DIR__)
-]
-|> Enum.find(&File.exists?/1)
-|> case do
-  nil -> raise "integration/sql test support not found: state/lease depends on integration/sql"
-  path -> Code.require_file(path)
+Postgrex.Types.define(Elzoo.Lease.QuoteOnTypes, [], [])
+
+defmodule Elzoo.Lease.QuoteOnRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
 # ELZ-551: a Repo whose sessions start with a search_path that names a prefix ahead of pg_catalog.
@@ -823,6 +814,128 @@ defmodule Elzoo.LeasePostgresTest do
 
     assert :ok = TestHelper.database_guard!(TestRepo)
   end
+
+  test "schema_check_ignores_session_quoting", %{store: store} do
+    with_session_quoting(fn ->
+      assert {:ok, backend} = Lease.Postgres.new(store, [])
+      assert quote_setting() == "on"
+
+      assert :ok = Lease.Postgres.schema_check(backend)
+      assert quote_setting() == "on"
+
+      assert {:ok, lease} = TestHelper.pg_lease(store)
+      assert {:held, %{live: %{revision: 1}}} = Lease.claim(lease, "quoted", "alice", 60 * @minute)
+      assert quote_setting() == "on"
+
+      assert {:renewed, %{held: %{"quoted" => %{live: %{revision: 2}}}}} =
+               Lease.renew(lease, "alice", ["quoted"], 60 * @minute)
+
+      assert quote_setting() == "on"
+
+      [_, renewed] = TestHelper.rows(store, "quoted")
+
+      assert {:committed, 2} =
+               Lease.Postgres.confirm(backend, store, "quoted", 1, renewed.nonce, [renewed])
+
+      assert quote_setting() == "on"
+    end)
+  end
+
+  test "schema_check_inside_caller_transaction", %{store: store} do
+    assert {:ok, backend} = Lease.Postgres.new(store, [])
+
+    assert {:ok, :ok} =
+             TestRepo.transaction(fn ->
+               query!("SET LOCAL quote_all_identifiers = on")
+               query!("SET LOCAL search_path = pg_catalog, public")
+               path = query!("SHOW search_path").rows
+
+               assert :ok = Lease.Postgres.schema_check(backend)
+               assert quote_setting() == "on"
+               assert query!("SHOW search_path").rows == path
+
+               # The restoration must also run when both catalog reads are empty.
+               missing = %{backend | prefix: backend.prefix <> "_absent"}
+               assert {:error, {:schema, _}} = Lease.Postgres.schema_check(missing)
+               assert quote_setting() == "on"
+               assert query!("SHOW search_path").rows == path
+               :ok
+             end)
+  end
+
+  test "schema_check_still_refuses a changed column and a dropped constraint", %{
+    store: store,
+    prefix: prefix
+  } do
+    assert {:ok, backend} = Lease.Postgres.new(store, [])
+    heads = "#{Postgres.identifier(prefix)}.elzoo_log_heads"
+
+    with_session_quoting(fn ->
+      query!("ALTER TABLE #{heads} ALTER COLUMN low_water TYPE integer")
+
+      assert {:error, {:schema, %{heads: %{columns: columns}}}} =
+               Lease.Postgres.schema_check(backend)
+
+      assert columns.missing == [{"low_water", "bigint", "NO", "0"}]
+      assert columns.unexpected == [{"low_water", "integer", "NO", "0"}]
+
+      query!("ALTER TABLE #{heads} ALTER COLUMN low_water TYPE bigint")
+      assert :ok = Lease.Postgres.schema_check(backend)
+
+      query!("ALTER TABLE #{heads} DROP CONSTRAINT elzoo_head_bounds")
+
+      assert {:error, {:schema, %{heads: %{constraints: constraints}}}} =
+               Lease.Postgres.schema_check(backend)
+
+      assert [{"elzoo_head_bounds", "c", _}] = constraints.missing
+      assert constraints.unexpected == []
+      assert quote_setting() == "on"
+    end)
+  end
+
+  @tag capture_log: true
+  test "guard_names_the_failure" do
+    repo = Elzoo.Lease.QuoteOnRepo
+
+    start_supervised!(
+      {repo,
+       url: TestHelper.url!(),
+       pool_size: 1,
+       parameters: [quote_all_identifiers: "on"],
+       types: Elzoo.Lease.QuoteOnTypes,
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> TestHelper.database_guard!(repo) end
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+
+    :ok = stop_supervised(repo)
+
+    assert_raise RuntimeError, ~r/ELZOO_TEST_DATABASE_URL is unreachable/, fn ->
+      TestHelper.database_guard!(repo)
+    end
+  end
+
+  defp with_session_quoting(fun) do
+    TestRepo.checkout(fn ->
+      query!("SET quote_all_identifiers = on")
+
+      try do
+        fun.()
+      after
+        query!("RESET quote_all_identifiers")
+      end
+    end)
+  end
+
+  defp quote_setting do
+    [[value]] = query!("SHOW quote_all_identifiers").rows
+    value
+  end
+
+  defp query!(statement), do: SQL.query!(TestRepo, statement, [], log: false)
 
   test "LS23 OD-1a: the complete migration v1 shape is pinned; any other shape fails closed with no write, also after construction",
        %{store: store, prefix: prefix} do

@@ -132,8 +132,18 @@ rules of the coordinator guide. The queue already refuses a branch that is not `
   line that contains "negative control", that the head removes or changes:
   `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. The lines are read as a reader of the rendered issue
   sees them: a line inside an HTML comment or a fenced code block is not visible, so an acceptance line put
-  inside one counts as removed and is printed. An added line is not printed, except an added line of the
-  `## Acceptance` section that opens or closes an HTML comment or a `<details>` or `<summary>` block.
+  inside one counts as removed and is printed. Only one fence form is read: a line of three or more
+  backticks at column 0 (an info string without a backtick allowed), closed by the same backticks alone. An
+  HTML comment is read only when it opens within a line; it may then span later lines up to its `-->`, and a
+  line that is only that closing marker is allowed. Any other fence-like line (indented,
+  after a tab, a list or quote marker, tildes, a closing line with anything after it, a fence-like line
+  inside a fence or inside an HTML comment), a fence left open, and any line outside a fence whose text
+  starts with `<` after its indent and any list or quote markers refuse the file, naming the line: a reader
+  of the full Markdown rules keeps missing cases (an HTML block such as `<pre>` makes a fence literal), and
+  a refusal hides nothing. The markers are found by linear scans, never by a regex that can backtrack. An
+  added line is not printed, except an added line of the `## Acceptance` section that the rule allows and
+  that holds an HTML comment marker (`<!--` within the line, or `-->`, also a line that is only `-->`) or a
+  `<details>` or `<summary>` marker (opening or closing).
 - **Output.** It prints one of:
   - `ELZOO TASK AMENDMENT: not a task branch`, exit 0;
   - `ELZOO TASK AMENDMENT: none`;
@@ -302,9 +312,23 @@ This task's own pull request must not amend its own task text. The queue that me
      - a one-PR row that names another task's file, a file outside `tasks/`, a file that exists at the base,
        another row's issue, or an issue that is not a positive integer; a one-PR file whose line 1 is not the
        row's title; a branch under `task/` that does not match, or a padded ID;
-     - a plan file with a duplicate key.
-   - **Accepted, with an acceptance line printed:** an acceptance line put inside an HTML comment or a code
-     fence; an added HTML comment or details block in `## Acceptance`.
+     - a plan file with a duplicate key;
+     - a fence other than backticks at column 0 (tildes, indented three spaces, four spaces, after a tab, in a
+       list item, after a list marker, in a block quote, a backtick in the info string), a fence-like line inside
+       a fence that is not its closing line (a shorter or longer delimiter, the other character, a four-space or
+       quote-prefixed delimiter, a delimiter with a no-break space, text or spaces after it), a fence-like line
+       inside an HTML comment, and a fence left open (naming its opening line);
+     - a line that starts with raw HTML: a `<pre>` block around a fence, a comment line, a `<details>` element,
+       indented, after a list or quote marker, after a tab.
+   - **Accepted, with an acceptance line printed:** an acceptance line put inside a column-0 backtick fence (with
+     or without an info string), or inside an HTML comment opened within a line and closed on a later line by a
+     line that is only `-->`; an added line of `## Acceptance` that holds an HTML comment or a `<details>` marker
+     within it. Accepted with no existing acceptance line printed (each an addition that leaves the existing
+     acceptance lines intact): a comment marker inside an added fence, raw HTML inside an added fence or within
+     an added line.
+   - **Read in linear time:** eleven adversarial lines (ten of about 60,000 characters and one short: thematic
+     breaks, list and quote markers with spaces and tabs, a long digit run, `<` and spaces, many `<`, backticks,
+     comment markers) are each read in under one second.
    - **Queue cases** (`scripts/test-merge-queue.py`): an `Amended:` line in another form, empty, or `none`, with
      each line break that `str.splitlines` knows, is refused; a review record by an author who is not an owner,
      member or collaborator, with the verdict `blockers open`, with a newer `blockers open` record of the same
