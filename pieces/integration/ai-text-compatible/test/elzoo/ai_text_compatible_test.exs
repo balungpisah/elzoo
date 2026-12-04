@@ -8,8 +8,9 @@ end
 
 defmodule Elzoo.AiText.CompatibleTest do
   # Every exchange goes to an in-process function plug (or a recording Req
-  # adapter) returned by the transport Need; names resolve through a resolver
-  # double. No socket is opened and no real key is used.
+  # adapter) returned by the transport Need, except the tests that use a
+  # disposable loopback socket on 127.0.0.1; names resolve through a resolver
+  # double. No real key is used.
   use ExUnit.Case, async: false
 
   alias Elzoo.AiText
@@ -129,19 +130,24 @@ defmodule Elzoo.AiText.CompatibleTest do
     e
   end
 
-  defp config(endpoint) do
+  defp config(endpoint, opts \\ []) do
     {:ok, c} =
       AiText.configure(
-        binding: Elzoo.AiText.CompatibleTest.Binding,
-        tenant: "tenant-a",
-        provider: Compatible,
-        provider_config: endpoint,
-        credentials: fn -> {:ok, @key} end,
-        models: Enum.map(table(), & &1.id) ++ ["unlisted"],
-        max_output_tokens: 4096,
-        receive_timeout_ms: 5000,
-        artifacts: Conformance.image_need(),
-        sink: Sink.to_pid(self())
+        Keyword.merge(
+          [
+            binding: Elzoo.AiText.CompatibleTest.Binding,
+            tenant: "tenant-a",
+            provider: Compatible,
+            provider_config: endpoint,
+            credentials: fn -> {:ok, @key} end,
+            models: Enum.map(table(), & &1.id) ++ ["unlisted"],
+            max_output_tokens: 4096,
+            receive_timeout_ms: 5000,
+            artifacts: Conformance.image_need(),
+            sink: Sink.to_pid(self())
+          ],
+          Keyword.take(opts, [:receive_timeout_ms, :total_timeout_ms, :sink])
+        )
       )
 
     c
@@ -895,5 +901,251 @@ defmodule Elzoo.AiText.CompatibleTest do
 
     assert {caps.provider, caps.wire_surface, caps.reasoning} ==
              {"openai-compatible", "chat_completions", []}
+  end
+
+  ## The interface's total deadline (ELZ-473; the reproduction of #1114)
+
+  # A disposable loopback server. Every connection reports the request it
+  # reads, so a second request on any connection is counted. The first
+  # connection then sends a 200 chunked head and one body byte every
+  # `interval` ms, `count` times; it reports the first sign of the client's
+  # close (a failed send, or a passive recv that returns an error) with its
+  # time and the bytes it had sent. Any later connection gets a short complete
+  # answer, so a follow-up through a host pool can show that a slot is free.
+  defp drip_server(interval, count) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, {_, port}} = :inet.sockname(listener)
+    parent = self()
+    acceptor = spawn(fn -> accept(listener, parent, interval, count, :drip) end)
+
+    on_exit(fn ->
+      Process.exit(acceptor, :kill)
+      :gen_tcp.close(listener)
+    end)
+
+    port
+  end
+
+  defp accept(listener, parent, interval, count, mode) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        handler =
+          spawn(fn ->
+            receive do
+              :go -> serve(socket, parent, interval, count, mode)
+            end
+          end)
+
+        :ok = :gen_tcp.controlling_process(socket, handler)
+        send(handler, :go)
+        accept(listener, parent, interval, count, :answer)
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp serve(socket, parent, interval, count, :drip) do
+    {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+    send(parent, {:server_request, self()})
+    :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+    drip(socket, parent, interval, count, 0)
+  end
+
+  defp serve(socket, parent, _interval, _count, :answer) do
+    {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+    send(parent, {:server_request, self()})
+    :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+    :gen_tcp.recv(socket, 0, 5000)
+  end
+
+  defp drip(_socket, _parent, _interval, 0, _sent), do: :ok
+
+  defp drip(socket, parent, interval, n, sent) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        case :gen_tcp.recv(socket, 0, interval) do
+          {:error, :timeout} -> drip(socket, parent, interval, n - 1, sent + 1)
+          {:error, reason} -> closed(parent, reason, sent + 1)
+          {:ok, _} -> drip(socket, parent, interval, n - 1, sent + 1)
+        end
+
+      {:error, reason} ->
+        closed(parent, reason, sent)
+    end
+  end
+
+  defp closed(parent, reason, sent),
+    do: send(parent, {:server_closed, reason, System.monotonic_time(:millisecond), sent})
+
+  # The transport Need of the reproduction: real Finch (`Req.Finch.run/1`)
+  # over the loopback socket, at the same path. The endpoint keeps its https
+  # base URL and checked addresses; only the adapter's connection moves.
+  defp loopback(port, extra) do
+    fn _target ->
+      {:ok,
+       [
+         adapter: fn req ->
+           Req.Finch.run(%{req | url: URI.parse("http://127.0.0.1:#{port}#{req.url.path}")})
+         end
+       ] ++ extra}
+    end
+  end
+
+  # A sink that stamps the delivery's time, inside the delivery.
+  defp stamped_sink(test) do
+    fn key, delivery ->
+      send(test, {:delivered, key, delivery, System.monotonic_time(:millisecond)})
+      :ok
+    end
+  end
+
+  @total 2_000
+
+  # One call through the interface and the EffectIntent owner, then the
+  # server's view. The delivery must come by 3,000 ms after :dispatch, and the
+  # server must see the client close by 1,000 ms after the delivery.
+  defp deadline_case(ctx, interval, count, receive_timeout_ms, extra) do
+    port = drip_server(interval, count)
+
+    opts =
+      Keyword.merge(Conformance.deadline_options(),
+        receive_timeout_ms: receive_timeout_ms,
+        sink: stamped_sink(self())
+      )
+
+    assert Keyword.fetch!(opts, :total_timeout_ms) == @total
+    c = config(endpoint!(loopback(port, extra)), opts)
+    [%{id: id}] = Conformance.deadline_scenarios()
+    ref = "ref-#{System.unique_integer([:positive])}"
+
+    {:ok, a} =
+      AiText.admission(c, Conformance.declaration(Conformance.request(id, @kit), ref, 10_000))
+
+    pid = owner(c, a, ctx)
+    key = a.key
+
+    # Req 0.7.5 warns that a function adapter is deprecated; the warning is
+    # kept out of the test output, as in test 5.
+    {{started, delivery, delivered}, _warning} =
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        started = System.monotonic_time(:millisecond)
+        {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+        wait = max(started + 3_000 - System.monotonic_time(:millisecond), 0)
+        assert_receive {:delivered, ^key, delivery, delivered}, wait
+        {started, delivery, delivered}
+      end)
+
+    wait = max(delivered + 1_000 - System.monotonic_time(:millisecond), 0)
+    assert_receive {:server_closed, reason, closed_at, sent}, wait
+    requests = server_requests()
+
+    %{
+      id: id,
+      port: port,
+      delivery: delivery,
+      requests: requests,
+      elapsed: delivered - started,
+      # The close the server saw: a client close, at or after the total
+      # deadline (so not an earlier inactivity timeout) and within 1,000 ms
+      # of the delivery, after the body had kept dripping up to the deadline.
+      stopped:
+        reason in [:closed, :econnreset] and closed_at >= started + @total and
+          closed_at <= delivered + 1_000,
+      sent: sent,
+      closed_after_dispatch: closed_at - started
+    }
+  end
+
+  # The checks every socket case shares: exactly one HTTP request at the
+  # server, a delivery 2,000 to 3,000 ms after :dispatch, and a body that kept
+  # dripping up to the deadline.
+  defp assert_deadline_run(r, interval) do
+    assert r.requests == 1, inspect(r)
+    assert r.elapsed >= @total and r.elapsed <= 3_000, inspect(r)
+    assert r.sent >= div(@total, interval) - 1, inspect(r)
+  end
+
+  defp server_requests(n \\ 0) do
+    receive do
+      {:server_request, _} -> server_requests(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Receive-timeout settings: the first and third cases set it far above the
+  # total, so in this fixture Req's inactivity timeout cannot beat the
+  # configured total; the issue's shape keeps
+  # #1114's 1,000 ms, with gaps of 400 ms that never reach it.
+  @far_above 600_000
+
+  @tag :deadline_socket
+  test "8 a dripping endpoint (one body byte every 250 ms over real Finch) is stopped by the interface's total deadline: unknown{timeout} with one request, the client's close seen by the server at or after the deadline (kit deadline scenario)",
+       ctx do
+    drip = Conformance.drip_interval_ms()
+    r = deadline_case(ctx, drip, div(20_000, drip), @far_above, [])
+    assert_deadline_run(r, drip)
+
+    assert Conformance.check_deadline(r.id, r.delivery, r.requests, %{
+             elapsed_ms: r.elapsed,
+             exchange_stopped: r.stopped
+           }) == :ok,
+           inspect(r)
+  end
+
+  @tag :deadline_socket
+  test "8 the issue's shape: 20 chunks 400 ms apart with receive_timeout_ms 1,000 and total_timeout_ms 2,000 give unknown{timeout} within 3,000 ms, not after about 8,000 ms",
+       ctx do
+    r = deadline_case(ctx, 400, 20, 1_000, [])
+    assert {:outcome, _, {:unknown, :timeout}} = r.delivery
+    assert_deadline_run(r, 400)
+    assert r.stopped, inspect(r)
+  end
+
+  @tag :deadline_socket
+  test "8 host pool: the stalled call is checked out of the Finch pool that the transport Need names, its connection is closed within 1,000 ms of the delivery, and the pool's one slot serves a bounded follow-up",
+       ctx do
+    pool = :"elz475_pool_#{System.unique_integer([:positive])}"
+    start_supervised!({Finch, name: pool, pools: %{default: [size: 1, count: 1]}})
+    test = self()
+    handler = "elz475-checkout-#{System.unique_integer([:positive])}"
+
+    # telemetry logs an info line for a local-function handler; kept out.
+    ExUnit.CaptureLog.capture_log(fn ->
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:finch, :queue, :stop],
+          fn _, _, %{name: name, pool: pool_pid}, _ ->
+            send(test, {:checkout, name, pool_pid})
+          end,
+          nil
+        )
+    end)
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    drip = Conformance.drip_interval_ms()
+    r = deadline_case(ctx, drip, div(20_000, drip), @far_above, finch: [name: pool])
+    assert_deadline_run(r, drip)
+
+    # The stalled request was checked out of the named pool, and of no other.
+    assert_received {:checkout, ^pool, pool_pid}
+    refute_received {:checkout, _, _}
+
+    assert Conformance.check_deadline(r.id, r.delivery, r.requests, %{
+             elapsed_ms: r.elapsed,
+             exchange_stopped: r.stopped
+           }) == :ok,
+           inspect(r)
+
+    # The pool has one connection slot. A follow-up to the same server gets
+    # it within 1,000 ms only if the stalled call released it.
+    assert {:ok, %Finch.Response{status: 200}} =
+             Finch.build(:get, "http://127.0.0.1:#{r.port}/again")
+             |> Finch.request(pool, pool_timeout: 1_000, receive_timeout: 1_000)
+
+    assert_received {:checkout, ^pool, ^pool_pid}
   end
 end
