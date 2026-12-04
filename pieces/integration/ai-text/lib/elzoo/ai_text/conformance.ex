@@ -33,6 +33,19 @@ defmodule Elzoo.AiText.Conformance do
   Need double that answers that reference, and realizes stub `:text`. The kit
   checks the completion; the provider's test checks that its wire request
   carries the `image/0` bytes.
+
+  Deadline scenario (`deadline_scenarios/0`, apart from `scenarios/0`):
+  `:stall_past_total` with stub meaning `:stall`. The provider's test merges
+  `deadline_options/0` (`receive_timeout_ms` 1,000, `total_timeout_ms` 2,000)
+  into its `configure/1` options. Its stub records the request, then keeps the
+  response open past 10 × `total_timeout_ms`: a function plug sleeps in steps of
+  `drip_interval_ms/0`; a loopback socket sends a 200 head and then one chunked
+  body byte every `drip_interval_ms/0`, so no single wait reaches the receive
+  timeout. The test measures `elapsed_ms` from `:dispatch` to the sink delivery
+  and observes `exchange_stopped` by the time the delivery arrived: for a plug,
+  the process that ran the plug is dead; for a socket, the client closed the
+  connection. It passes both to `check_deadline/4`. The kit keeps no stub
+  server and no process.
   """
 
   @text "Conformance reply."
@@ -106,6 +119,12 @@ defmodule Elzoo.AiText.Conformance do
     }
   ]
 
+  @deadline_scenarios [%{id: :stall_past_total, stub: :stall, extra: %{}}]
+  @deadline_options [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
+  @drip_interval_ms 250
+  # The total bound of `deadline_options/0` plus a margin for scheduling.
+  @deadline_margin_ms 1_000
+
   def text, do: @text
   def scenarios, do: @scenarios
   def ids, do: Enum.map(@scenarios, & &1.id)
@@ -131,7 +150,17 @@ defmodule Elzoo.AiText.Conformance do
     end
   end
 
-  def scenario(id), do: Enum.find(@scenarios ++ @image_scenarios, &(&1.id == id))
+  @doc "The deadline scenario, apart from `scenarios/0` (see the module documentation)."
+  def deadline_scenarios, do: @deadline_scenarios
+
+  @doc "The `configure/1` options of a deadline scenario."
+  def deadline_options, do: @deadline_options
+
+  @doc "The step, in ms, of a stalling or dripping stub; below the receive timeout of `deadline_options/0`."
+  def drip_interval_ms, do: @drip_interval_ms
+
+  def scenario(id),
+    do: Enum.find(@scenarios ++ @image_scenarios ++ @deadline_scenarios, &(&1.id == id))
 
   @doc "The scenario's request object (the interface's request JSON) for `model`."
   def request(id, model) do
@@ -177,11 +206,37 @@ defmodule Elzoo.AiText.Conformance do
   """
   def check(id, delivery, requests) do
     cond do
-      scenario(id) == nil -> {:error, id, :unknown_scenario}
-      requests != 1 -> {:error, id, {:requests, requests}}
-      true -> expect(id, outcome(delivery)) |> result(id)
+      Enum.find(@scenarios ++ @image_scenarios, &(&1.id == id)) == nil ->
+        {:error, id, :unknown_scenario}
+
+      requests != 1 ->
+        {:error, id, {:requests, requests}}
+
+      true ->
+        expect(id, outcome(delivery)) |> result(id)
     end
   end
+
+  @doc """
+  Checks a deadline scenario: the sink delivery, the number of HTTP requests the
+  stub observed, the time from `:dispatch` to the delivery and whether the
+  exchange had stopped (see the module documentation). Returns `:ok` or
+  `{:error, scenario, reason}`.
+  """
+  def check_deadline(id, delivery, requests, %{elapsed_ms: e, exchange_stopped: stopped}) do
+    total = Keyword.fetch!(@deadline_options, :total_timeout_ms)
+
+    cond do
+      not Enum.any?(@deadline_scenarios, &(&1.id == id)) -> {:error, id, :unknown_scenario}
+      requests != 1 -> {:error, id, {:requests, requests}}
+      outcome(delivery) != {:unknown, :timeout} -> {:error, id, :outcome}
+      not (is_integer(e) and e <= total + @deadline_margin_ms) -> {:error, id, :elapsed}
+      stopped != true -> {:error, id, :exchange_running}
+      true -> :ok
+    end
+  end
+
+  def check_deadline(id, _, _, _), do: {:error, id, :observation}
 
   defp outcome({:outcome, _attempt, outcome}), do: outcome
   defp outcome(other), do: {:no_outcome, other}

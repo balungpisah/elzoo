@@ -8,9 +8,10 @@ Code.require_file("support/cure_consumer_case_test_helper.exs", __DIR__)
 # concurrent consumer VMs on two cores hit the 120 s limit.
 #
 # ELZ-153: `new_piece_consumer` is excluded by default. test/export_test.exs holds one such test for each
-# ready ID that has no per-ID consumer; only the small gate (`mix check --piece`) includes it, for the
-# IDs that the change adds. The full check and its five parts never run these tests: the aggregate
-# consumer already holds every ready Piece.
+# ready ID that has no per-ID consumer; only the small gate (`mix check --piece`) and affected mode include
+# it, for every ready ID that the change touches (ELZ-463: also one that was ready at the base). The full
+# check and its five parts never run these tests: they have no base, and the aggregate consumer already
+# holds every ready Piece.
 #
 # ELZ-218: a default `assert_receive` asserts that a message arrives, not a time. 5,000 ms as ELZ-189 chose;
 # `refute_receive_timeout` keeps its default.

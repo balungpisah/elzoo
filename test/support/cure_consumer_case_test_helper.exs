@@ -482,6 +482,80 @@ defmodule Elzoo.CureConsumerCase do
   end
 
   @doc """
+  ELZ-463: the `:timeout` tag of each test in `files`, as ExUnit compiled it: `[{file, timeout}]` with `file`
+  as given, in file order; a test without the tag is left out. So module attribute scope, nested modules and
+  conditionals are Elixir's own answer, not a reading of the source. A file that the running suite has loaded
+  (a full check or one of its parts loads every test file) is read from its modules. The others are compiled
+  in a child VM with ExUnit started but not running any test (`mix run --no-start`, the root
+  test/support helper, then `Kernel.ParallelCompiler.require/2`); an error there fails the caller.
+  """
+  def declared_timeouts(files, root \\ File.cwd!()) do
+    absolute = Map.new(files, &{Path.expand(&1, root), &1})
+    loaded = timeouts_of(for {module, _} <- :code.all_loaded(), do: module)
+    missing = absolute |> Map.keys() |> Enum.reject(&Map.has_key?(loaded, &1)) |> Enum.sort()
+    found = if missing == [], do: loaded, else: Map.merge(loaded, child_timeouts(missing, root))
+
+    for file <- files,
+        timeout <- Map.fetch!(found, Path.expand(file, root)),
+        do: {file, timeout}
+  end
+
+  @doc false
+  def timeouts_of(modules, files \\ []) do
+    for module <- modules,
+        function_exported?(module, :__ex_unit__, 0),
+        test <- module.__ex_unit__().tests,
+        reduce: Map.new(files, &{&1, []}) do
+      found ->
+        timeouts = if Map.has_key?(test.tags, :timeout), do: [test.tags.timeout], else: []
+        Map.update(found, test.tags.file, timeouts, &(&1 ++ timeouts))
+    end
+  end
+
+  # The child runs through `owned_cmd/3`, as a consumer VM does: when the calling test ends, also when ExUnit
+  # kills it on its limit, the child and its descendants are stopped, and then its scratch directory is removed.
+  defp child_timeouts(files, root) do
+    dir = create_destination!()
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+
+    try do
+      script = Path.join(dir, "timeouts.exs")
+      out = Path.join(dir, "timeouts.bin")
+      helper = Path.join(root, "test/support/cure_consumer_case_test_helper.exs")
+
+      File.write!(script, """
+      [out | files] = System.argv()
+      {:ok, _} = Application.ensure_all_started(:ex_unit)
+      Code.require_file(#{inspect(helper)})
+      {:ok, modules, _} = Kernel.ParallelCompiler.require(files, return_diagnostics: true)
+      File.write!(out, :erlang.term_to_binary(Elzoo.CureConsumerCase.timeouts_of(modules, files)))
+      """)
+
+      {output, status} =
+        owned_cmd(
+          "mix",
+          ["run", "--no-compile", "--no-start", "--no-deps-check", script, out | files],
+          cd: root,
+          env: [{"MIX_ENV", "test"}]
+        )
+
+      unless status == 0 and File.exists?(out),
+        do:
+          raise(
+            "compiling #{length(files)} test files for their timeouts failed (exit #{status}):\n#{output}"
+          )
+
+      :erlang.binary_to_term(File.read!(out))
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  @doc """
+  ELZ-463: the consumer compiles its copied `lib/` with `elixirc_options: [warnings_as_errors: true]`
+  (`project/3`) and runs its tests with `--warnings-as-errors`, so a call into a module that the copied
+  closure lacks fails the suite instead of passing as an "is undefined" warning.
+
   ELZ-289: runs the consumer's own `mix test` in a fresh VM and returns its output. Status 0 alone does not
   show that the suite finished: the VM exits 0 on SIGTERM (`init:stop/0`), and a nested suite prints the
   same `Result: N passed` line as the consumer's own summary. So the bootstrap prints a line with a token of
@@ -492,17 +566,25 @@ defmodule Elzoo.CureConsumerCase do
     finished = "ELZOO CONSUMER SUITE FINISHED " <> Base.encode16(:crypto.strong_rand_bytes(8))
 
     # ELZ-542: `compile_only: true` compiles the consumer (warnings are errors) instead of running its tests;
-    # `slowest_modules: n` adds `--slowest-modules n` to the inner run and prints its summary on success too.
+    # ELZ-463: both test commands run with `--warnings-as-errors`. `slowest_modules: n` adds
+    # `--slowest-modules n` to the inner run and prints its summary on success too.
     command =
       cond do
         opts[:compile_only] ->
           ["compile", "--warnings-as-errors", "--no-deps-check"]
 
         n = opts[:slowest_modules] ->
-          ["test", "--no-deps-check", "--slowest-modules", Integer.to_string(n) | inner_tests]
+          [
+            "test",
+            "--no-deps-check",
+            "--warnings-as-errors",
+            "--slowest-modules",
+            Integer.to_string(n)
+            | inner_tests
+          ]
 
         true ->
-          ["test", "--no-deps-check" | inner_tests]
+          ["test", "--no-deps-check", "--warnings-as-errors" | inner_tests]
       end
 
     File.write!(bootstrap, """
@@ -837,7 +919,7 @@ defmodule Elzoo.CureConsumerCase do
     """
     defmodule Consumer.MixProject do
       use Mix.Project
-      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
+      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], elixirc_options: [warnings_as_errors: true], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
       def application, do: [extra_applications: #{inspect(applications)}]
     end
     """

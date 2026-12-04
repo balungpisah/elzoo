@@ -163,7 +163,7 @@ defmodule Elzoo.RunHostProfileTest do
   alias Elzoo.{EffectIntent, Lease, PayloadSchema, RunHost}
   alias Elzoo.DurableLog.Memory
   alias Elzoo.RunApprovalRelease, as: Owner
-  alias Elzoo.RunHost.Ai
+  alias Elzoo.RunHost.{Ai, ManualTime}
   alias Elzoo.RunHostProfileTest.{AltBinding, AltProvider, ProfilePattern, ToolBinding}
 
   setup_all do
@@ -174,6 +174,14 @@ defmodule Elzoo.RunHostProfileTest do
   setup do
     Process.flag(:trap_exit, true)
     :ok
+  end
+
+  defp traces(acc) do
+    receive do
+      {:trace, _, _, _} = m -> traces([m | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   describe "multi_provider_ai" do
@@ -790,6 +798,65 @@ defmodule Elzoo.RunHostProfileTest do
                RunHost.result(host, :local_e2e, scope(spec), limits())
 
       assert :ok = RunHost.reap(host, :local_e2e)
+    end
+
+    test "a local_work outcome's lease admission is taken on the host's node_time (ELZ-506)" do
+      env = memory()
+      test = self()
+      start_supervised!({ManualTime, 1_000_000})
+      {host, _} = host(env, notify() ++ [node_time: ManualTime])
+      base = spec("local-time", stub([]))
+
+      local_binding = %{
+        id: "local",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn _ -> %{estimate: 5, unit: "tokens", deadline_ms: clock() + 600_000} end,
+        work: fn action -> {ProfilePattern, :blocked_work, [test, action["payload"]]} end
+      }
+
+      action = %{
+        "id" => "lw1",
+        "kind" => "local_work",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"computed" => 7}
+      }
+
+      spec =
+        base
+        |> Map.put(:pattern, {ProfilePattern, :step, %{phase: :new, actions: [action]}})
+        |> Map.put(:bindings, Map.put(base.bindings, "local_work", local_binding))
+
+      :erlang.trace(host, true, [:receive, {:tracer, self()}])
+      assert :ok = RunHost.start_run(host, :local_time, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :local_time, "start", start_input(), verified(spec))
+
+      assert_receive {:local_work_started, work_pid}, 5_000
+
+      # The outcome is admitted by the worker's reading of the lease (admit_lease), 10 ms
+      # after the caller's admission on the manual time.
+      ManualTime.advance(10)
+      send(work_pid, :finish)
+      assert_receive {:terminal, :local_time, :completed}, 5_000
+      :erlang.trace(host, false, [:receive])
+      delivered = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^delivered}, 1_000
+
+      readings =
+        for {:trace, ^host, :receive,
+             {:"$gen_call", {from, _}, {:reading, :local_time, _, t0, {:ok, r}}}} <-
+              traces([]),
+            from != test,
+            do: {t0, r.sampled_by}
+
+      assert [_ | _] = readings
+      assert Enum.all?(readings, &(&1 == {1_000_010, 1_000_010}))
+      assert :ok = RunHost.reap(host, :local_time)
     end
 
     test "local_work completion after lease seizure is refused before reaching the engine and leaves the Unit journal unchanged" do

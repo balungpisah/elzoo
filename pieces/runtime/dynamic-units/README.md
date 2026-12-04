@@ -41,16 +41,28 @@ OTP 29.1.3. No package/pin change or new Cure law is supplied for this OTP shell
 ## API and idle lifecycle
 
 - `start(server, identity)` returns `{:ok, pid}` for its existing or newly
-  recovered child. Duplicate start preserves state and refreshes idle time.
+  recovered child; for a new child the reply waits for its first answer (a
+  snapshot), so `{:ok, pid}` names a Unit that has recovered. A Unit that ends
+  before its first answer gives `{:error, :start_failed}` when it ended with a
+  terminal reason (`:normal`, `:shutdown`, `{:shutdown, _}`), else
+  `{:error, :busy}`. Duplicate start preserves state and refreshes idle time;
+  a start of an identity that is starting waits for the same answer.
 - `find(server, identity)` returns `{:ok, pid}` or `:not_found` without creation
-  or idle refresh. A PID is a snapshot, not a lease.
+  or idle refresh, and `{:error, :busy}` while the identity is starting. A PID
+  is a snapshot, not a lease.
 - `stop(server, identity)` is explicit sleep: `:ok` means the owned child has
   terminated and its specification is removed, or it was already absent.
   It uses `DynamicSupervisor.terminate_child/2` with the Unit's published shutdown
-  policy. There is no tombstone, drain, deletion or checkpoint-before-stop.
+  policy. A stop of a starting identity stops its child as soon as the child
+  exists: when the `unit_options` callback or the child's start is still in
+  flight, the stop replies after it reports, and each waiting start gets
+  `{:error, :busy}`. There is no tombstone, drain, deletion or checkpoint-before-stop.
 - `route(server, identity, {:durable_unit_input, input_id, input})` validates
   identity/tuple/ID, wakes if absent, and sends the tuple unchanged. It then
-  calls `DurableUnit.snapshot(pid)` from the same controller. Every normally
+  calls `DurableUnit.snapshot(pid, 5_000)` from the same per-route process that
+  sent it. While the identity is starting, `route/3` returns `{:error, :busy}`
+  and sends nothing; a route that wakes an absent identity waits for its first
+  answer. Every normally
   returned term is opaque application state, including error-shaped tuples:
   discard it and reply `{:ok, :routed}`. Barrier exit/timeout returns
   `{:indeterminate, :delivery}`, without resend or replacement wake in that call.
@@ -65,12 +77,25 @@ These pre-send errors refuse without delivery; after a send, barrier failure
 is indeterminate, not safe rejection.
 
 `start/2`, `find/2`, `stop/2` and `route/3` wait up to 60,000 ms for the
-directory. They take no limit operand or option. A start can hold the directory
-while its Unit replays its journal, and every other call waits behind it. One
-observation, not a bound: on a worker host, a restart of a Unit near the control
-bound of `assembly/run-engine` (834 journal rows) took 3.0 to 4.9 s inside one
-start. No bound on the time of a replay is claimed. A caller that needs a shorter
-wait runs the call in a process of its own and gives up the wait there
+directory. They take no limit operand or option. The directory waits for no
+identity's `unit_options` callback, child start, first answer or route barrier:
+each runs in a per-call process that the directory monitors and does not link,
+and reports to it. A start's reply waits for the new Unit's first answer; how
+long `DurableUnit.start_link/1` takes is `runtime/durable-unit`'s Contract. A
+stop of a starting or busy Unit holds the shared child supervisor, and so every
+directory call that asks it, for at most the Unit's shutdown policy (5,000 ms,
+then a kill) from the moment the supervisor takes the request:
+`DynamicSupervisor.terminate_child/2` waits inside the supervisor, behind any
+child start or restart that already occupies it. After a Unit's exit, the
+directory reads the supervisor's children in a reconcile helper, so an
+unattended restart whose `init/1` occupies the supervisor holds no other
+identity (that identity is `:busy` meanwhile). This holds only while no call
+asks about that identity: a `find/2`, `start/2` or `route/3` of an identity
+whose exit is being reconciled reads the supervisor in the directory, so it
+and every call after it wait while that restart's `init/1` runs.
+A Unit that never gives its first answer stays starting (`find/2` and `route/3`
+`:busy`, no idle timer) until a stop ends it. A caller that needs a shorter wait
+runs the call in a process of its own and gives up the wait there
 (`Task.async/1`, then `Task.yield/2` and `Task.shutdown/2`). When a call ends by
 the limit, or the caller stops waiting, the caller knows nothing about whether the
 operation was done, and the directory goes on with it. After a start that
@@ -82,7 +107,12 @@ A Unit-rejected input may still be routed; only synchronous DurableUnit step's
 applied/duplicate reply establishes a committed result. No second intake form,
 acknowledgement protocol, persistence or duplicate step invocation is added.
 
-Start, route, stop and idle expiry serialize in the controller. Deadlines reset
+The controller orders its own bookkeeping; a start's callback, child start and
+first answer, and a route's send and barrier, run in per-call processes. Two
+routes from different callers to one identity have no order between them; one
+caller's routes are ordered, since each returns after its barrier. A route
+process answers its caller itself and then reports, so the directory refreshes
+the deadline after the answer. Deadlines reset
 after successful creation, explicit start of an existing child, completed route
 barrier and successful abnormal replacement. Find, refusal and failed route do
 not refresh them. **Idle measures directory operations**, not Unit activity:
@@ -90,10 +120,15 @@ direct step/info sends, outbox work and external async work are unobserved.
 Callers needing sleep coordination must route through this directory. Timers
 use monotonic deadlines and per-incarnation/admission tokens; stale idle, DOWN
 and startup notifications cannot remove a replacement. If stop/expiry wins,
-route wakes only after confirmed termination or refuses before send. Slow
-recovery, transition or termination may block this small directory, and each call
-waits behind it for at most its 60,000 ms limit; there is no throughput or exact
-wall-clock sleep guarantee.
+route wakes only after confirmed termination or refuses before send. No idle
+expiry acts on an identity with an outstanding route barrier; an expiry that
+came meanwhile acts when the route process reports. A stop's
+`terminate_child/2` and the directory's supervisor reads may still wait for a
+Unit whose own start runs inside the supervisor (today `DurableUnit.init/1`
+recovers there); there is no throughput or exact wall-clock sleep guarantee. A
+cancelled start, or one whose per-start process died while its child start may
+have been in flight, is remembered by generation: a child it produces later is
+stopped, never left without an entry.
 
 The one Piece-local child-start seam calls published DurableUnit.start_link
 and announces each successful PID. Only the child spec's start MFA changes;
@@ -105,8 +140,15 @@ including conflict and transition failure, do not cause directory retry loops.
 A later explicit start is fresh admission and retains the Unit's reconciliation
 Need after uncertain Store writes.
 
-Monitor/timer/identity bookkeeping is bounded by admitted child slots and removed
-after confirmed terminal stop. Sleeping identities leave no directory record.
+Monitor/timer/identity bookkeeping is bounded by admitted child slots plus the
+identities whose start, restart barrier, reconciliation or settlement is in
+flight, and is removed after confirmed terminal stop. Per-call work (a waiting
+start or stop, an outstanding route) is held only for caller processes that are
+alive, one record per caller, plus one route record per outstanding barrier;
+a caller that gave up its wait is dropped at the next join. A start whose
+starter died while its child start may have been in flight is settled once (the
+supervisor answers again, then the Registry shows its child, which is
+stopped); nothing of it remains. Sleeping identities leave no directory record.
 This bound excludes mailbox backlog, Store history and application state.
 Sleep stops a process; it does not cancel business actions or prove an external
 Effect did not run. No durable directory/mailbox, arbitrary child types, cluster
@@ -124,18 +166,71 @@ An append returning `{:conflict, observed}` causes RC-45 to stop with `{:shutdow
 
 ## Grounding and operations
 
-The nine named tests DY1–DY9 cover concurrent/independent identity admission
+The named tests DY1–DY9 cover concurrent/independent identity admission
 and validation; route/stop/expiry and death interleavings with opaque snapshots;
 capacity through startup/termination/recovery barriers; abnormal recovery and
 named shutdown/intensity; sleep/wake and idle refresh; independent local domains
 contending through Store CAS; bounded binary lifecycle/infrastructure reset; and
-calls that wait past the 5,000 ms default behind a held start (DY8: a start, a
-second start of the same identity, a find and a stop) and behind a held route
-wake (DY9).
+a held `unit_options` callback that holds no other identity (DY8, for a start,
+and DY9, for a route's wake). Six more name the start and route rules:
+start_waits_for_first_answer_not_the_directory, stop_ends_a_starting_unit,
+unit_that_ends_before_its_first_answer, route_barrier_does_not_hold_the_directory,
+stop_during_callback_leaves_no_child and orphan_of_a_dead_starter_is_stopped.
+Further tests name the review cases, among them
+a_replacement_does_not_answer_the_first_admissions_waiters,
+a_cancelled_start_that_then_fails_is_busy,
+a_stop_with_a_known_pid_does_not_wait_for_the_starter,
+a_unit_down_during_settlement_keeps_it_settling,
+a_waking_routes_delivery_survives_its_caller,
+a_replacement_starts_with_no_routes_of_the_old_unit,
+an_explicit_call_about_a_restarting_identity_and_an_unrelated_call,
+repeated_stops_of_one_living_caller_hold_one_record,
+a_cancelled_starts_child_announced_then_ended_terminally_is_busy and
+a_settlement_read_before_a_childs_exit_keeps_it. The test module writes down the
+directory's state table for one identity: each state (absent; starting before
+the child's announcement, with or without a waiting stop; announced; first-answer
+barrier; live; reconciling; settling) against each event (start and stop calls,
+the supervisor's announcements, the starter's report, the barrier's report, the
+Unit's DOWN, a helper's or waiting caller's DOWN, the reconcile and settle
+reports), with the next state, the reply to the calling caller and the reply
+owed to every other waiting start and stop; a start's `{:ok, pid}` names the
+incarnation the table follows. The test process plays the directory by calling its callbacks, so it explores
+branches at synchronized callback boundaries, not every legal timing. Fifteen
+cases, one per template (every_explored_ordering_follows_the_state_table 1 to
+15), each starting from a setup (a start with its announcement and report
+pending; a start whose callback fails; a live Unit; a start whose starter dies
+while its child start is in the supervisor) and a set of actions (a stop call, a
+second start, the first start caller's death, the waiting stop caller's death,
+the Unit's terminal or abnormal end, an abnormal end whose exit the supervisor
+processes only when next asked, a terminal end likewise whose reconcile read the
+supervisor serves before it processes the exit, and a live entry's idle
+deadline). Before each choice the driver settles the asynchronous effects of the
+last step: a running first-answer barrier's report (so the Unit's death can be
+scheduled before or after that report is delivered, but not between the
+barrier's snapshot and its report), the starter's report, a reconcile or settle
+helper's read reaching the proxy that holds it, the DOWN of a watched Unit or a
+waiting caller that has ended, a supervisor restart after an abnormal end, and
+the Registry's cleanup (so, outside that one terminal template, a reconcile read
+always sees the supervisor after it processed the exit); a callback may also
+read the supervisor, or take queued announcements, within the step. It then
+branches over the oldest pending directory message of each sender, the held
+helper read, the supervisor's processing of a held exit, and each unused action
+whose precondition holds. A schedule ends when no step remains enabled. An
+earlier step can disable an unused template action. A message stale at the head
+of its sender is delivered at once. A replayed prefix step that is not available
+fails the run. The cases explore 19,608 branches in about 130 s in all. Every
+transition is checked against the table and every reply against what the table
+owes that caller (the Unit pid included); at the end, every caller that still
+lives and waits must have been answered (a caller that died is owed nothing),
+and no child is left without an entry. That is a test of these templates and
+branches, not a proof, and not of other templates, several identities, routes,
+or idle expiry beside a route, which the other tests cover.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the
-default limit restored on `start/2`, `find/2` or `route/3`, DY8 or DY9 fails.
+first-answer barrier, the `unit_options` callback or the route barrier back in
+the directory, the start, DY8 and route-barrier scenarios fail; with a cancelled
+generation's announcement ignored, the dead-starter scenario keeps its orphan.
 Finite scenario results are tests, not universal recovery or exactly-once proofs.
 Same-sender ordering, Registry, supervisor capacity/transient restart/intensity
 and monotonic timers are upstream contracts, not locally proved laws.
@@ -151,3 +246,18 @@ is Apache-2.0; rerun/adapt evidence after customization.
 
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
+- ELZ-516: a start and a route run outside the directory, so one Unit's slow
+  start, callback or barrier holds no other identity (#1203, part 1 of 3).
+  Breaking:
+  - A Unit that ends before its first answer gives `{:error, :start_failed}`
+    (terminal end) or `{:error, :busy}`, not `{:ok, pid}`; `start/2` replies
+    after the new Unit's first answer.
+  - `find/2` and `route/3` answer `{:error, :busy}` while an identity is
+    starting, including a supervisor restart until its first answer; `route/3`
+    then sends nothing.
+  - DY8's rule (every call waits behind a start) is gone: a slow
+    `unit_options` callback or a slow route barrier no longer holds other
+    identities. Two routes from different callers to one identity have no
+    order between them.
+  To move: treat `:busy` as today's declared start uncertainty and retry a
+  start, find or route later.

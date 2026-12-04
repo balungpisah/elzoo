@@ -213,7 +213,9 @@ failed/dispatched/retryable and not redispatched by default.
 ## Grounding and limits
 
 - **Stub evidence only (R5).** Every scenario runs against an in-process function
-  plug; no live call, no real key. The stubs prove conformance to the pinned
+  plug, except two tests that use a disposable loopback socket on 127.0.0.1
+  (O16, the receive bound, and O19, the deadline test); no live call, no real
+  key. The stubs prove conformance to the pinned
   documented format only, never current live behaviour, cache hits or savings,
   output quality, latency or rate limits.
 - **Type/contract check.** `test/fixtures/openai/responses.schema.json` is a
@@ -250,7 +252,37 @@ failed/dispatched/retryable and not redispatched by default.
   output and tool choice; finish and status mapping; error statuses and a
   redirect with one request each; timeout with one request; malformed 2xx;
   redaction in results, inspect, owner state, debug logs and `req_llm`
-  telemetry; ambient keys never used; a source audit of this Piece's own files.
+  telemetry; ambient keys never used; a source audit of this Piece's own files;
+  the kit's deadline scenario (O18) through the owner path, with
+  `deadline_options/0`: a plug that records the request, puts its process
+  where the sink can see it and sleeps in steps of `drip_interval_ms/0` for
+  20 s gives `unknown{timeout}` with one request, and the sink, when it runs,
+  stamps the time (within 3,000 ms of `:dispatch`, the receive bounded by
+  that) and sees the plug's process ended: `check_deadline/4` returns `:ok`.
+  Separately, a direct `call/2` on a loopback socket (O19) that sends a
+  200 chunked head and then one body byte every 250 ms: with
+  `receive_timeout_ms` 1,000 the call is still running after 2,000 ms while
+  the body keeps dripping (the per-wait bound does not end a drip), and once
+  the test kills the call's process the server sees the connection closed
+  after the kill began and within 1,000 ms of it (native monotonic time).
+- **The bound.** `receive_timeout_ms` is the per-wait inactivity bound that Req
+  applies (one wait for socket data), not a call bound. `call/2` runs
+  `Req.request/1` synchronously in its own process, which `integration/ai-text`
+  (ELZ-473) runs through `runtime/bounded-call`: the first run with
+  `timeout_ms` = `total_timeout_ms` and, after a named supervisor's
+  `:not_started`, a plain run with the time left, which after the deadline
+  never starts the call. The stop of the call begins at the run's deadline. An
+  answer or crash of the call that reaches the guard before the process is
+  ended wins, including one queued behind the stop; otherwise the call is
+  `unknown{timeout}` and its process is ended (ELZ-507 P4). Each run's process
+  is down before that run returns (ELZ-507 P6), and each
+  `runtime/bounded-call` run returns within its own deadline plus its second
+  bound of 5,000 ms (ELZ-507 P6a), whatever the supervisor does, within
+  ELZ-507's Limits; the `integration/ai-text` README gives the return time of
+  the call part of the send and those Limits. The two observations above are
+  this Piece's evidence: the owner path ends a stalled plug's process, and
+  ending the process of a direct call closes its connection. No test here
+  observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** OpenAI Responses API semantics as documented in the
   pinned document (named, not proved); `req_llm` 1.30.0 encoding, routing and
   provider-callback API; `llm_db` 2026.11.0 model metadata; Req 0.7.5 steps and
@@ -264,6 +296,13 @@ failed/dispatched/retryable and not redispatched by default.
   Control `not_applicable`.
 
 ## Changes
+
+- ELZ-477 (#1114, non-breaking): the provider is now tested against the
+  interface's total deadline (the kit's deadline scenario through the owner
+  path, and a direct call on a dripping loopback socket that the test kills).
+  No behavior of this Piece changes; the code is unchanged. Take this
+  revision together with the `integration/ai-text` revision from ELZ-473 or
+  later: the test uses `deadline_scenarios/0`.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
   (`mix.lock`: req_llm 1.31.0, llm_db 2026.11.6). Catalogue change for the one
