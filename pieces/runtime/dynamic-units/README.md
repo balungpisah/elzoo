@@ -187,19 +187,32 @@ an_explicit_call_about_a_restarting_identity_and_an_unrelated_call,
 repeated_stops_of_one_living_caller_hold_one_record,
 a_cancelled_starts_child_announced_then_ended_terminally_is_busy and
 a_settlement_read_before_a_childs_exit_keeps_it. The test module writes down the
-directory's state table for one identity: each state (absent, starting before or
-after the child's announcement, cancelled, first-answer barrier, live,
-reconciling, settling) against each event (start and stop calls, the
-supervisor's announcements, the starter's and barrier's reports, the Unit's
-DOWN, a helper's or waiting caller's DOWN, the reconcile and settle reports),
-with the next state and the reply owed to each waiting start and stop.
-every_ordering_follows_the_state_table runs the start, stop and settle paths in
-every order of those events that OTP's same-sender ordering allows (2,674
-orderings, with terminal, abnormal and supervisor-delayed Unit ends), against
-real supervisor, Registry, starter and Unit processes, and checks every
-transition and reply against the table and that no child is left without an
-entry. The test process plays the directory by calling its callbacks, so the
-order is chosen, not raced; that is a test of these orderings, not a proof.
+directory's state table for one identity: each state (absent; starting before
+the child's announcement, with or without a waiting stop; announced; first-answer
+barrier; live; reconciling; settling) against each event (start and stop calls,
+the supervisor's announcements, the starter's report, the barrier's report, the
+Unit's DOWN, a helper's or waiting caller's DOWN, the reconcile and settle
+reports), with the next state, the reply to the calling caller and the reply
+owed to every other waiting start and stop; a start's `{:ok, pid}` names the
+incarnation the table follows. every_explored_ordering_follows_the_state_table
+explores 14 templates: a setup (a start with its announcement and report
+pending; a start whose callback fails; a live Unit; a start whose starter dies
+while its child start is in the supervisor) and a set of actions (a stop call, a
+second start, the first start caller's death, the waiting stop caller's death,
+the Unit's terminal or abnormal end, or an abnormal end whose exit the
+supervisor processes only when next asked). It runs every schedule in which,
+at each point, the next step is the oldest pending directory message of any
+sender, a reconcile or settle helper's supervisor read (held by a proxy until
+scheduled), the supervisor's processing of a held exit, or an unused action whose
+precondition holds: 19,600 schedules, about 130 s. A replayed step that is not
+available fails the run. Every transition is checked against the table, every
+caller's replies against what the table owes it (the Unit pid included), and at
+the end that each caller was answered and no child is left without an entry.
+The test process plays the directory by calling its callbacks, so the order is
+chosen, not raced, and a message stale at the head of its sender is delivered at
+once. That is a test of these templates and schedules, not a proof, and not of
+other templates, several identities, routes or idle expiry, which the other tests
+cover.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the
