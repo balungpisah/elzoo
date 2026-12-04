@@ -615,6 +615,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-564](https://github.com/balungpisah/elzoo/issues/1416) | V2 / later | ELZ-544 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-565](https://github.com/balungpisah/elzoo/issues/1417) | V2 / later | ELZ-504, ELZ-505, ELZ-560 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-566](https://github.com/balungpisah/elzoo/issues/1414) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-567](https://github.com/balungpisah/elzoo/issues/1420) | V2 / later | ELZ-566 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7488,6 +7489,16 @@ Publication copy: [tasks/ELZ-565-run-engine-finish-room-setup-budget.md](../../t
 ELZ-566 — Wave 4 native-input fencing checks live engine name resolution
 
 Publication copy: [tasks/ELZ-566-wave4-native-input-fence-live-registry.md](../../tasks/ELZ-566-wave4-native-input-fence-live-registry.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-567
+
+ELZ-567 — Wave 4 preserves the native-input block reason while fencing its children
+
+Publication copy: [tasks/ELZ-567-wave4-native-input-block-reason.md](../../tasks/ELZ-567-wave4-native-input-block-reason.md).
 
 **Product aims:** P09.
 

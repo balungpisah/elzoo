@@ -16628,6 +16628,29 @@
       "issue": 1414,
       "url": "https://github.com/balungpisah/elzoo/issues/1414",
       "issue_body_sha256": "06022ec592fd4788c29250fe21dd7c1d4a6011aa6f7a7fe52c064d69ed65bbaa"
+    },
+    {
+      "id": "ELZ-567",
+      "title": "ELZ-567 \u2014 Wave 4 preserves the native-input block reason while fencing its children",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-566"
+      ],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-567-wave4-native-input-block-reason.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1420,
+      "url": "https://github.com/balungpisah/elzoo/issues/1420",
+      "issue_body_sha256": "d9374e05a45448a6fe8dab61ea0964effc222f5c0662062befb44a735770caa8"
     }
   ],
   "entries": [
