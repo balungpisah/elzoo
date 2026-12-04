@@ -607,6 +607,14 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-553](https://github.com/balungpisah/elzoo/issues/1348) | V2 / later | ELZ-480 | withdrawn 2026-12-03: superseded for integration/ai-batch by published ELZ-513 (owner decision: #1340 is fixed through runtime/bounded-call, ELZ-507); issue #1348 closed as not planned; pull request #1357 closed unmerged, branch kept; no remaining output; not to be claimed | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-555](https://github.com/balungpisah/elzoo/issues/1363) | V2 / later | none | published 2026-12-03 | repair of a red main (coordinator exception, wave-1 approval); one claimed task worker; coordinator owns independent review and merge |
 | [ELZ-557](https://github.com/balungpisah/elzoo/issues/1383) | V2 / later | none | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-559](https://github.com/balungpisah/elzoo/issues/1410) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-560](https://github.com/balungpisah/elzoo/issues/1415) | V2 / later | ELZ-504, ELZ-505 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-561](https://github.com/balungpisah/elzoo/issues/1411) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-562](https://github.com/balungpisah/elzoo/issues/1412) | V2 / later | ELZ-546 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-563](https://github.com/balungpisah/elzoo/issues/1413) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-564](https://github.com/balungpisah/elzoo/issues/1416) | V2 / later | ELZ-544 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-565](https://github.com/balungpisah/elzoo/issues/1417) | V2 / later | ELZ-504, ELZ-505, ELZ-560 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-566](https://github.com/balungpisah/elzoo/issues/1414) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7404,3 +7412,83 @@ Publication copy: [tasks/ELZ-558-knowledge-ingest-call-down-wait.md](../../tasks
 **Product aims:** P09.
 
 **Acceptance:** The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).
+
+### ELZ-559
+
+ELZ-559 — assembly/knowledge-ingest waits for the send under the selected supervisor
+
+Publication copy: [tasks/ELZ-559-knowledge-ingest-settles-selected-supervisor.md](../../tasks/ELZ-559-knowledge-ingest-settles-selected-supervisor.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-560
+
+ELZ-560 — assembly/run-engine exercises committed-input eviction with a small real FIFO
+
+Publication copy: [tasks/ELZ-560-run-engine-eviction-fixture-retention.md](../../tasks/ELZ-560-run-engine-eviction-fixture-retention.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-561
+
+ELZ-561 — assembly/run-host traces the held-read case before sending the start input
+
+Publication copy: [tasks/ELZ-561-run-host-trace-held-read-start.md](../../tasks/ELZ-561-run-host-trace-held-read-start.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-562
+
+ELZ-562 — state/audit-log exercises isolated ownership refusals with a disposable admin connection
+
+Publication copy: [tasks/ELZ-562-audit-log-admin-owner-controls.md](../../tasks/ELZ-562-audit-log-admin-owner-controls.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-563
+
+ELZ-563 — assembly/http-job distinguishes the total timer from early transport failures
+
+Publication copy: [tasks/ELZ-563-http-job-slow-drip-control.md](../../tasks/ELZ-563-http-job-slow-drip-control.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-564
+
+ELZ-564 — the documentation-read guard recognizes Mix task source paths
+
+Publication copy: [tasks/ELZ-564-ci-doc-guard-mix-task-literals.md](../../tasks/ELZ-564-ci-doc-guard-mix-task-literals.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-565
+
+ELZ-565 — assembly/run-engine bounds the finish-room fixture's status wait
+
+Publication copy: [tasks/ELZ-565-run-engine-finish-room-setup-budget.md](../../tasks/ELZ-565-run-engine-finish-room-setup-budget.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-566
+
+ELZ-566 — Wave 4 native-input fencing checks live engine name resolution
+
+Publication copy: [tasks/ELZ-566-wave4-native-input-fence-live-registry.md](../../tasks/ELZ-566-wave4-native-input-fence-live-registry.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
