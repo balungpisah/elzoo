@@ -15118,7 +15118,7 @@
       ],
       "issue": 1234,
       "url": "https://github.com/balungpisah/elzoo/issues/1234",
-      "issue_body_sha256": "9b6ebcf1e45983966dfe01323097a7d6ed97e39946e1af0391d38c84b8a0dba3"
+      "issue_body_sha256": "4a1fd1fdc4e2fd42861380bf00c0ef75d7909ac3ee2d338db58e923f74c006cd"
     },
     {
       "id": "ELZ-511",
@@ -15147,7 +15147,7 @@
       ],
       "issue": 1235,
       "url": "https://github.com/balungpisah/elzoo/issues/1235",
-      "issue_body_sha256": "2eddc7e53f2bd9219a3d58593fd9f86a40d30f4ce5af8c20992f91aed63ac620"
+      "issue_body_sha256": "31c0edf333b7b6392eaea5d12ceae380f6718e7e2f12a7ef2f87738c88cb81ab"
     },
     {
       "id": "ELZ-512",
@@ -17556,12 +17556,12 @@
     {
       "id": "state/audit-log",
       "job": "ELZ-055",
-      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction.",
+      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction. verify/3, read-only and always rolled back, also binds the write path and Carbonite's configuration row to this version's triggers and five function bodies and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
       "baseline_status": "deferred",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
+      "manifest_sha256": "14719f09ab89677ac85de3b3d80c2e20ff785e95fc413c17f16f752a6288caec"
     },
     {
       "id": "state/checkpoint",
