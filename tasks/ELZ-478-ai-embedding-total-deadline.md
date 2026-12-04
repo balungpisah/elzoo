@@ -76,8 +76,11 @@ separate total bound beside the inactivity bound, with the vocabulary of
   - What the send task, the call and a named supervisor get is
     `runtime/bounded-call`'s: no link to the send task and its trap-exit
     flag untouched (P1), no message or monitor left (P2), a crash as a result
-    (P3), the bound with a result held at the stop taken (P4), the send
-    task's death stops the call (P5), down before return (P6), `$callers`
+    (P3), the bound, with an answer held at the stop or given inside the
+    500 ms window after the deadline of a supervised call returned (P4), the
+    call ended once the send task is down, which it may briefly outlive
+    (P5), the call's process down before a normal return within ELZ-507's
+    Limits (P6), `$callers`
     (P7), the work as the named supervisor's child (supervised variant), a
     single start with identification (P8b, P8c), the work watched through a
     monitor (E-2), and an orderly stop of the named supervisor waits for the
@@ -87,18 +90,38 @@ separate total bound beside the inactivity bound, with the vocabulary of
     is inherited:
     - The bound covers `call/2` only: the credential Need, `translate/2`,
       `decode/2` and the response checks run outside it.
-    - Return time: the send can last beyond `total_timeout_ms`, by at most
-      `runtime/bounded-call`'s second bound of 5,000 ms (P6a), whatever the
-      supervisor does. On the named-supervisor path, a `:not_started` that
-      arrives late (at most about 3,000 ms after the deadline, the guard's
-      cleanup bound) is followed by the plain run with the time left plus
-      its own second bound.
-    - Under a named supervisor the call may still run, and its answer be
-      returned, for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
-    - The credential on a remote node: a remote pid or `{name, node}` is used
-      as given, unchecked, and the call then runs on that node with the
-      call's arguments, the credential included (ELZ-507: "the work runs on
-      that node").
+    - Return time: each `runtime/bounded-call` run returns within its own
+      deadline plus its second bound of 5,000 ms (P6a), whatever the
+      supervisor does. With `nil` and `:owner` the send makes one run, so
+      the call part of the send returns within `total_timeout_ms` +
+      5,000 ms. With a pid or a name, the supervised run can give
+      `:not_started` as late as about 3,000 ms after the deadline (the
+      guard's cleanup bound); the send then makes a second, plain run with
+      the time left, which after the deadline is none: that run never starts
+      the call (ELZ-507 P4), and it has its own cleanup and second bound.
+      The credential Need, `translate/2`, `decode/2` and the response checks
+      run outside these bounds. With a remote supervisor, a full
+      distribution buffer can suspend the guard and the send task, and a
+      receive deadline does not run during that suspension, so the bounds
+      hold only as far as the distribution channel lets them run (ELZ-507
+      Limits).
+    - Under a named supervisor the call may still run, and its answer or
+      crash be returned, for up to 500 ms after `total_timeout_ms`
+      (ELZ-507 P4).
+    - The send task's death is seen through a monitor, so the call may run
+      briefly after it (ELZ-507 P5 and Limits).
+    - The call's process is down before a normal return (ELZ-507 P6) except
+      as ELZ-507's Limits state: a call inside a long native call ends only
+      when that call returns, and past the second bound the send returns
+      without having seen it end.
+    - The credential on a remote node: with `call_supervisor` as a remote
+      pid, as `{name, node}` for another node, or as a name
+      (`{:global, n}`, `{:via, mod, n}`) that `GenServer.whereis/1`
+      resolves to a pid on another node, the call runs on that node,
+      unchecked, with the call's arguments, the credential included
+      (ELZ-507: a remote value is used as given and "the work runs on that
+      node"). A host that keeps the credential on its own node names a local
+      supervisor.
     - A remote partition: a remote call that traps exits can keep running
       there, holding its provider connection and the credential, and its
       slot release is not confirmed (ELZ-507 Limits).
@@ -108,7 +131,12 @@ separate total bound beside the inactivity bound, with the vocabulary of
   - `decode/2` and the interface's checks run afterwards in the send task.
   - The call options stay `%{credential, receive_timeout_ms}`.
 - `Elzoo.AiEmbedding.Provider` docs:
-  - `call/2` runs in a process that the interface kills at `total_timeout_ms`.
+  - `call/2` runs in a process of its own through `runtime/bounded-call`,
+    whose stop begins at `total_timeout_ms` and ends the process unless its
+    answer or crash has already reached the guard: one queued before the
+    guard acts on the stop (in both forms), or under a named supervisor one
+    given inside the 500 ms window after the deadline, is still taken
+    (ELZ-507 P4).
   - It must do its whole exchange in that process, or in processes linked to
     it, so that the kill stops the exchange and frees its connection.
   - `receive_timeout_ms` is the inactivity bound of one wait.
@@ -134,14 +162,25 @@ separate total bound beside the inactivity bound, with the vocabulary of
   - Grounding: update.
   - Add this **breaking** entry to `## Changes` (the section is created by
     ELZ-535). What breaks:
-    1. A provider call that runs longer than `total_timeout_ms` (600,000 by
-       default) in total is now `{:unknown, :timeout}`.
+    1. A provider call that has not answered when its stop begins, at
+       `total_timeout_ms` (600,000 by default), is ended and is now
+       `{:unknown, :timeout}`, unless its answer or crash reaches the guard
+       before the guard has ended it: one queued before the guard acts on
+       the stop (in both forms), or under a named supervisor one given
+       inside the 500 ms window after the deadline, is returned instead
+       (ELZ-507 P4).
     2. `call/2` runs in a process of its own through `runtime/bounded-call`,
-       not in the send task itself. By default (the plain form) the call
-       ends after the send task, and no supervisor's stop waits for it.
-    3. With `call_supervisor`, each call in flight takes one child slot of
-       the named `Task.Supervisor`. If the send task also runs under it,
-       `max_children` caps concurrent sends at about half.
+       not in the send task itself. By default (the plain form) no
+       supervisor's stop waits for it. Its process is down before the send
+       returns (ELZ-507 P6, within ELZ-507's Limits); a send task that dies
+       while the call is in flight is seen through a monitor, so the call
+       may briefly outlive it (ELZ-507 P5).
+    3. With `call_supervisor`, each call that runs under the named
+       `Task.Supervisor` takes one child slot of it while it runs. When that
+       supervisor is at `max_children` (also when the send tasks under it
+       fill it), the call runs in the plain form instead, with the time left
+       of `total_timeout_ms` (after the deadline none, and the call does not
+       start): no slot, and no stop of that supervisor waits for it.
 
     How to move:
     1. Set `total_timeout_ms` (up to 3,600,000) if calls legitimately run
