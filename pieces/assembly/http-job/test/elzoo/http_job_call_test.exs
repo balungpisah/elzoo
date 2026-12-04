@@ -121,6 +121,16 @@ defmodule Elzoo.HttpJobCallTest do
     assert Call.run(:owner, 1_000, run) == {:error, :call_unavailable}
     refute_received :ran
 
+    # Absent, with another pool registered under the name nil (possible on OTP through
+    # :erlang.register/2): the call is still refused and does not run in that pool.
+    other = start_supervised!({Task.Supervisor, max_children: 1}, id: :nil_pool)
+    true = :erlang.register(nil, other)
+    on_exit(fn -> if :erlang.whereis(nil) != :undefined, do: :erlang.unregister(nil) end)
+    assert Call.run(:owner, 1_000, run) == {:error, :call_unavailable}
+    refute_received :ran
+    assert Task.Supervisor.children(other) == []
+    true = :erlang.unregister(nil)
+
     # Full: a one-slot pool registered as :owner, its slot held.
     start_supervised!({Task.Supervisor, name: :owner, max_children: 1}, id: :owner_pool)
     first = Task.async(fn -> Call.run(:owner, @bound, held(test)) end)
