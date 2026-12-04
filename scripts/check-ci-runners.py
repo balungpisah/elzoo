@@ -368,6 +368,11 @@ REPORT_STEP_IF = ("      - name: Report container resource observations", "     
 SPIKE_CLASS_STEP = """      - name: Classify a spike change
         id: spike
         run: python3 scripts/ci-change-class.py github-spike"""
+# ELZ-544: the amendment check of a task pull request (scripts/check-task-amendment.py github) and its guard test run
+# in the plan job on every event, before the roadmap check; neither step has an if:, so a failure fails the plan job.
+AMENDMENT_STEP = """      - name: Check the task amendment
+        run: python3 scripts/check-task-amendment.py github"""
+AMENDMENT_TEST_STEP = "      - run: python3 scripts/test-task-amendment.py"
 # ELZ-542: the plan job computes the aggregate shards (its outputs feed the matrix) and runs the partition's tests.
 AGGREGATE_PLAN_STEP = """      - name: Plan the aggregate shards
         id: shards
@@ -754,6 +759,12 @@ for file in files:
                     pinned_tokens.append(starts[0] + 3)
                 for pinned_step in PLAN_PINNED:
                     pin(pinned_step)
+                roadmap_at = [i for i in block if lines[i] == ROADMAP_STEP.split('\n')[0]]
+                for pinned_step in (AMENDMENT_STEP, AMENDMENT_TEST_STEP):
+                    at = pin(pinned_step)
+                    if at is not None and (len(roadmap_at) != 1 or at > roadmap_at[0]):
+                        errors.append(f'{file}: the pinned step "{pinned_step.split(chr(10))[0].strip()[2:]}" '
+                                      f'must come before the roadmap check ({name})')
                 expected_ifs = PLAN_STEP_IFS
             elif role == 'work':
                 # ELZ-110: one pinned runtime install now separates checkout from the intact S3 block.

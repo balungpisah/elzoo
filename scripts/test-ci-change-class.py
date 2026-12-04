@@ -1231,5 +1231,47 @@ class SpikeClass(unittest.TestCase):
             {"GITHUB_EVENT_NAME": "pull_request"}, FakeRun(stdout="not a merge")))
 
 
+class AmendedTaskText(unittest.TestCase):
+    """ELZ-544: a task pull request that amends its own task text (its task file and its plan row) is classified by its
+    code, never as documentation only: full for code outside the Pieces, Piece-only for code of a Piece."""
+    TEXT = [file_entry("tasks/ELZ-100-own-task.md"), file_entry("docs/plans/release-plan.json")]
+
+    def test_root_code_with_its_own_task_file_and_the_plan_is_not_docs_only_and_keeps_the_full_check(self):
+        entries = [file_entry("lib/elzoo/x.ex")] + self.TEXT
+        self.assertFalse(cc.docs_only(entries))
+        self.assertEqual((False, []), cc.piece_only(entries))
+
+    def test_piece_code_with_its_own_task_file_and_the_plan_is_piece_only_and_keeps_the_small_gate(self):
+        entries = [file_entry("pieces/family/name/lib/x.ex")] + self.TEXT
+        self.assertFalse(cc.docs_only(entries))
+        self.assertEqual((True, ["family/name"]), cc.piece_only(entries))
+
+    def test_the_same_in_a_real_repository_through_the_range_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=temp, check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+                git("config", key, value)
+            for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", "lib/elzoo/x.ex",
+                         "pieces/family/name/lib/x.ex"):
+                Path(temp, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(temp, path).write_text("old\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for code, piece in (("lib/elzoo/x.ex", (False, [])), ("pieces/family/name/lib/x.ex", (True, ["family/name"]))):
+                with self.subTest(code=code):
+                    git("checkout", "-q", "-B", "task", base)
+                    for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", code):
+                        Path(temp, path).write_text("new\n")
+                    git("commit", "-q", "-am", "head")
+                    head = git("rev-parse", "HEAD")
+                    with contextlib.chdir(temp):
+                        self.assertFalse(cc.classify_range(base, head))
+                        self.assertEqual(piece, cc.classify_piece_range(base, head))
+
+
 if __name__ == "__main__":
     unittest.main()
