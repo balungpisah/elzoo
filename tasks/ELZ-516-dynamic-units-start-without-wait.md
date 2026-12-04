@@ -112,12 +112,23 @@ differs, stop and ask.
   live Unit), a route process sends the message to the Unit and then calls
   `DurableUnit.snapshot(pid, 5_000)`. Sender and caller are the same process,
   so OTP same-sender ordering, the README's barrier rule, still holds. The
-  directory replies `{:ok, :routed}` or `{:indeterminate, :delivery}` when that
-  process reports, and refreshes the idle deadline only on a completed barrier,
-  as today. While a route barrier is outstanding, the identity is live for
-  `find/2` and `start/2`. No idle expiry acts on an identity with an
-  outstanding route barrier; its deadline is armed again when the route process
-  reports.
+  route process replies directly to its caller when the barrier returns or
+  exits, with `{:ok, :routed}` or `{:indeterminate, :delivery}`, and then
+  reports completion to the directory. The reply can arrive before the
+  directory's idle bookkeeping. While a route barrier is outstanding, the
+  identity is live for `find/2` and `start/2`, and idle expiry waits. The
+  directory monitors the route process and retires the outstanding route
+  when the process reports or dies, for the same Unit incarnation. Only a
+  normally completed barrier of that incarnation refreshes the idle deadline.
+  A route process that ends without reporting is answered
+  `{:indeterminate, :delivery}` by the directory if its caller is still
+  unanswered, and does not refresh the deadline. A caller that stops
+  waiting does not cancel the operation, including a route that started a
+  wake. A replacement Unit starts with no outstanding route of the old one,
+  and a report for an old Unit cannot change a replacement's deadline. An
+  expiry that came while routes were outstanding acts once the last one is
+  retired, for that incarnation, if no successful refresh has superseded
+  it.
 - **README.** Replace the hold sentences (67-80, 92-96) with what is now true:
   - the directory waits for no identity's callback, start, first answer or
     route barrier; a start's reply waits for the new Unit's first answer;
@@ -212,6 +223,11 @@ failure bound, not as the claim. Record the measured times in the PR.
    step, `route(d, "held", msg)` is unanswered while `start(d, "other")` and
    `find(d, "other")` return. After 5,000 ms the route returns
    `{:indeterminate, :delivery}`, as today.
+   The route answers from its route process; the test establishes that the
+   route's snapshot call is queued at the held Unit before it starts the other
+   calls. While the barrier is outstanding, `start(d, "held")` returns
+   `{:ok, unit}` as well, and the route's `{:indeterminate, :delivery}`
+   arrives with the directory suspended.
 7. **`stop_during_callback_leaves_no_child`**: with the `unit_options` callback
    held for "held" (DY8's hold), `stop(d, "held")` from another process, then
    release the callback. The stop returns `:ok`, each waiting start returns
