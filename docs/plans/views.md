@@ -521,7 +521,9 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-466](https://github.com/balungpisah/elzoo/issues/1145) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-467](https://github.com/balungpisah/elzoo/issues/1146) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-468](https://github.com/balungpisah/elzoo/issues/1147) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-544](https://github.com/balungpisah/elzoo/issues/1312) | V2 / later | ELZ-542, ELZ-463 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-489](https://github.com/balungpisah/elzoo/issues/1168) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-526](https://github.com/balungpisah/elzoo/issues/1256) | V2 / later | ELZ-489 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-544](https://github.com/balungpisah/elzoo/issues/1312) | V2 / later | ELZ-542, ELZ-463, ELZ-526 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-469](https://github.com/balungpisah/elzoo/issues/1148) | V2 / later | ELZ-463, ELZ-459, ELZ-464, ELZ-465, ELZ-466, ELZ-467, ELZ-468, ELZ-544 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-470](https://github.com/balungpisah/elzoo/issues/1149) | V2 / later | ELZ-416 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-538](https://github.com/balungpisah/elzoo/issues/1297) | V2 / later | ELZ-470 | published 2026-12-03 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -551,7 +553,6 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-486](https://github.com/balungpisah/elzoo/issues/1165) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-487](https://github.com/balungpisah/elzoo/issues/1166) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-488](https://github.com/balungpisah/elzoo/issues/1167) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-489](https://github.com/balungpisah/elzoo/issues/1168) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-490](https://github.com/balungpisah/elzoo/issues/1169) | V2 / later | none | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-491](https://github.com/balungpisah/elzoo/issues/1170) | V2 / later | ELZ-487 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-493](https://github.com/balungpisah/elzoo/issues/1173) | V2 / later | ELZ-470, ELZ-538, ELZ-539 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -584,7 +585,6 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-523](https://github.com/balungpisah/elzoo/issues/1247) | V2 / later | ELZ-459 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-524](https://github.com/balungpisah/elzoo/issues/1254) | V2 / later | ELZ-454 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-525](https://github.com/balungpisah/elzoo/issues/1255) | V2 / later | ELZ-519, ELZ-524, ELZ-551 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-526](https://github.com/balungpisah/elzoo/issues/1256) | V2 / later | ELZ-489 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-527](https://github.com/balungpisah/elzoo/issues/1257) | V2 / later | ELZ-488, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-528](https://github.com/balungpisah/elzoo/issues/1258) | V2 / later | ELZ-491, ELZ-520, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-529](https://github.com/balungpisah/elzoo/issues/1259) | V2 / later | ELZ-455, ELZ-524 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |

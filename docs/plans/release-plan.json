@@ -16085,7 +16085,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-542",
-        "ELZ-463"
+        "ELZ-463",
+        "ELZ-526"
       ],
       "status": "published 2026-12-03",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -16099,7 +16100,7 @@
       ],
       "issue": 1312,
       "url": "https://github.com/balungpisah/elzoo/issues/1312",
-      "issue_body_sha256": "fbc66f0ddae9f847ea49297ee566b94b41dd621f44c89aaa197b32d346880791"
+      "issue_body_sha256": "ca7f07736d56cc84eb4f523c3667363305a55e7aa629425f3a59bc40e5ee0868"
     },
     {
       "id": "ELZ-545",
