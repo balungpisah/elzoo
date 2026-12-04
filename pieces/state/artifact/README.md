@@ -326,8 +326,8 @@ cross-tenant sharing. The tenant index is best-effort.
 `checkpoint_rows` defaults to 64 and accepts 16 through 100,000 or
 `:never`. After an eligible committed append, the writer attempts a
 checkpoint at the configured distance from its loaded root. `stage` also
-attempts an index checkpoint after its index append commits. `list` can
-write an index checkpoint at the revision it sampled. Failed or skipped
+attempts an index checkpoint after its index append commits. A `list` page
+that reads the tail can write an index checkpoint at its sampled revision. Failed or skipped
 writes, direct Store appends, concurrency, rejected roots and disabled
 writes can leave a longer tail. `:never` disables the automatic writers.
 Reads still probe both root keys, so the old damage rule holds only on a
@@ -374,8 +374,24 @@ also reads the paths for distinct versions at or below the sampled
 maximum named by listed keys in either supported layout. These paths share
 checkpoints with each other and with the fresh load's tail paths.
 
+A successful seeded `list` page reads the position root, the path nodes
+and the nonempty position chunks that overlap the page, at most one
+chunk per position. It validates the witness at R when retained. When a
+page ends at or beyond the seeded ID count, it also reads the actual
+tail through the sampled revision and a membership path for each
+distinct tail ID, sharing checkpoints across paths. The page then loads
+each ID as `head/4` does. The automatic index writer reads the tail and
+its membership paths, plus the right edge when it appends positions.
+It rewrites the affected paths and publishes the membership root first.
+Depth, fanout and path sharing affect the cost. The checkpoint threshold
+targets a short tail without a hard bound.
+
+An index page validates the root, the nodes and chunks it reads, and the
+rows it reads. Damage in unread children can be carried forward by
+path-copy writes until a full load encounters it. An unusable seed
+triggers fallback. An unpruned fallback reads from sequence 1.
 `versions/3`, `compact/3` and `compact_index/2` read the full selected
-tree. The tenant index page and writer still read the full index view.
+tree.
 Until ELZ-534, `reap/3` and `delete_all/3` also read the full view and
 retry deletes for every deleted record. This revision does not write
 `artifact_absent` confirmations.
@@ -388,7 +404,8 @@ Overflow fails the checkpoint attempt and preserves the previous root.
 Every successful incremental tree write over T actual rows has a
 model-byte estimate of `2 × (T + 1) × (B + d × (33 + 100 × F))`, where B
 is its largest written chunk model, d is resulting depth and F is
-effective fanout. Add both family estimates for the index. This estimate
+effective fanout. For the index, use the actual distinct tail IDs handled
+by each tree in place of T and add the two family estimates. This estimate
 excludes full writes and abandoned partial writes. The Store's signed
 32-bit fold version and the reserved sub-ranges cap a single write at
 8,388,607 children per family and sequence.
@@ -466,10 +483,8 @@ a delete is `:deleted` whether or not the key was there; `complete` counts `:del
 `:absent` as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
-durability/fsync is the provider's contract. A `list` page loads the entire
-tenant index view, then loads each listed ID as `head/4` does, using
-selective artifact paths when seeded. The index does not carry access
-terms or the artifact head.
+durability/fsync is the provider's contract. Access terms and the artifact
+head come from each artifact stream.
 The index and artifact streams continue to commit independently.
 
 Before uploading, `stage` measures every encoded lifecycle state and upload
@@ -544,6 +559,15 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- ELZ-533 (2026-12-04) narrows the index damage rule to the roots, nodes,
+  chunks and rows the page reads. Seeded pages read their positions and
+  read tail rows and membership paths when they end at or beyond the
+  seeded ID count. Automatic index checkpoint writers use the affected
+  paths. Only a page that reads the tail can attempt an automatic
+  checkpoint. No data migration is needed. Set `checkpoint_rows: :never`
+  to disable automatic writes. Reads still probe both root keys. A
+  root-free, unpruned stream reads from sequence 1.
 
 - ELZ-532 (#1269), **breaking**. A selective operation detects damage in
   the root, the children it reads and the sampled tail. An incremental

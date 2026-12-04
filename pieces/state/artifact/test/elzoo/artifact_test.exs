@@ -1362,8 +1362,9 @@ defmodule Elzoo.ArtifactTest do
     refute Map.has_key?(later.rows, Record.stream(c.tenant, "long"))
     assert later.rows[Record.stream(c.tenant, "short-01")] == 2
 
-    # A verified anchor for each stream seeds the same page. The index
-    # reads six chunks per family and the linked membership root.
+    # A verified anchor for each stream seeds the same page. The page ends
+    # exactly at the seeded count, so it reads the membership root as well
+    # as the position chunks. The tail contains no membership key to look up.
     seeded = %{counting | checkpoint_chunk_records: 4}
     for aid <- ids, do: assert({:ok, _} = Artifact.compact(seeded, c, aid))
     assert {:ok, _} = Artifact.compact_index(seeded, c)
@@ -1382,7 +1383,7 @@ defmodule Elzoo.ArtifactTest do
     end
 
     assert calls.calls[{:read_checkpoint, long}] == 1
-    assert calls.calls[{:read_checkpoint, index}] == 13
+    assert calls.calls[{:read_checkpoint, index}] == 7
     for aid <- short, do: assert(calls.calls[{:read_checkpoint, Record.stream(c.tenant, aid)}] == 1)
   end
 
@@ -2798,5 +2799,35 @@ defmodule Elzoo.ArtifactTest do
   test "ELZ-532 the read after a threshold stage seeds from the new root" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveScenarios.threshold_root(m)
+  end
+
+  test "ELZ-533 seeded index pages read their positions and distinct tail membership paths" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.page_cost(m, size)
+    end
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-533 seeded and root-free pages agree across tail deduplication and a threshold write" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.equal_pages(m, size)
+    end
+  end
+
+  test "ELZ-533 an inside page rejects a replaced index witness" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.replaced_witness(m)
+  end
+
+  test "ELZ-533 an index page rejects a mismatched membership count" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.mismatched_membership_count(m)
+  end
+
+  test "ELZ-533 a staged index write reads only its right edge and tail membership paths" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.writer(m)
   end
 end
