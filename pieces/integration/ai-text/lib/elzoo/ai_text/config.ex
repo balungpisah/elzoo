@@ -16,10 +16,14 @@ defmodule Elzoo.AiText.Config do
   ]
   # Optional keys of Contract amendment 2; struct!/2 callers that name only the
   # enforced keys get no artifact Need, so a request with image parts is refused.
+  # The total bound and call_supervisor (ELZ-473) are optional for the same
+  # reason: Elzoo.AiBatch.text_config/1 builds this struct with struct!/2.
   defstruct @enforce_keys ++
               [
                 artifacts: nil,
-                image_bounds: %{max_image_bytes: 5_242_880, max_total_image_bytes: 20_971_520}
+                image_bounds: %{max_image_bytes: 5_242_880, max_total_image_bytes: 20_971_520},
+                total_timeout_ms: 600_000,
+                call_supervisor: nil
               ]
 
   defimpl Inspect do
