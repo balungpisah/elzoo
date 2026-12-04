@@ -99,6 +99,95 @@ class Allowlist(unittest.TestCase):
                 self.assertFalse(cc.docs_only([file_entry("docs/a.md"), (old, new, "M", "docs/link")]))
 
 
+def text_raw(*entries):
+    """ELZ-554: Git's `--raw -z` output with canonical object names: an added file has the zero old name, a deleted
+    file the zero new one."""
+    return "".join(f":{old} {new} {Z if status == 'A' else H} {Z if status == 'D' else 'b' * 40} {status}\x00{path}\x00"
+                   for old, new, status, path in entries)
+
+
+class TextOnly(unittest.TestCase):
+    """ELZ-554: a text-only change is task texts and the three plan files, in canonical status and mode pairs."""
+    PLAN = ("docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd")
+    ADDED = ("000000", "100644", "A", "tasks/ELZ-999-new.md")
+    DELETED = ("100644", "000000", "D", "tasks/ELZ-998-old.md")
+
+    def test_task_texts_and_plan_files_are_text_only(self):
+        for label, entries in (
+                ("task modified", [file_entry("tasks/a.md")]),
+                ("task added", [self.ADDED]),
+                ("task deleted", [self.DELETED]),
+                ("release plan alone", [file_entry("docs/plans/release-plan.json")]),
+                ("task with the three plan files", [file_entry("tasks/a.md")] + [file_entry(p) for p in self.PLAN])):
+            with self.subTest(label=label):
+                self.assertTrue(cc.text_only(entries))
+                self.assertTrue(cc.text_only_output(text_raw(*entries)))
+                self.assertTrue(cc.docs_only(entries))     # a strict subset of the documentation allowlist
+
+    def test_any_other_path_is_not_text_only(self):
+        for other in ("docs/x.md", "AGENTS.md", "README.md", "LEDGER.md", "registry/catalogue.json",
+                      "docs/consuming.md", "docs/plans/views.md.bak", "docs/plans/other.json", "docs/tasks/a.md",
+                      "tasks", "tasks/", "tasks//a.md", "tasks/../scripts/x.py", "scripts/x.py", "lib/x.ex",
+                      "tasks/a.md\nscripts/x.py"):
+            with self.subTest(other=other):
+                self.assertFalse(cc.text_only([file_entry(other)]))
+                self.assertFalse(cc.text_only([file_entry("tasks/a.md"), file_entry(other)]))
+                self.assertFalse(cc.text_only_output(text_raw(file_entry("tasks/a.md"), file_entry(other))))
+
+    def test_only_canonical_status_and_mode_pairs_are_text_only(self):
+        for old, new, status in (("100755", "100755", "M"), ("000000", "100755", "A"), ("100644", "100755", "M"),
+                                 ("100755", "100644", "M"), ("120000", "120000", "M"), ("000000", "120000", "A"),
+                                 ("100644", "120000", "T"), ("160000", "160000", "M"), ("000000", "160000", "A"),
+                                 ("000000", "000000", "M"), ("100644", "100644", "A"), ("100644", "100644", "D"),
+                                 ("000000", "100644", "M"), ("100644", "000000", "M"), ("100644", "100644", "T"),
+                                 ("100644", "000000", "A"), ("000000", "100644", "D")):
+            with self.subTest(old=old, new=new, status=status):
+                entry = (old, new, status, "tasks/a.md")
+                self.assertFalse(cc.text_only([entry]))
+                self.assertFalse(cc.text_only([file_entry("tasks/b.md"), entry]))
+                self.assertFalse(cc.text_only_output(text_raw(file_entry("tasks/b.md"), entry)))
+
+    def test_a_rename_from_docs_into_tasks_is_not_text_only(self):
+        # --no-renames: a rename is a deletion of the old path and an addition of the new one.
+        output = text_raw(("100644", "000000", "D", "docs/a.md"), ("000000", "100644", "A", "tasks/a.md"))
+        self.assertFalse(cc.text_only_output(output))
+        self.assertTrue(cc.docs_only_output(output))
+
+    def test_malformed_output_is_never_text_only(self):
+        # Shapes that the ordinary parser reads, or that a lax parser would read; the text-only parser refuses each.
+        good = text_raw(file_entry("tasks/a.md"))
+        b = "b" * 40
+        for label, output in (
+                ("empty", ""),
+                ("not a string", None),
+                ("missing the final NUL", good[:-1]),
+                ("a newline after the status", f":100644 100644 {H} {b} M\n\x00tasks/a.md\x00"),
+                ("a trailing space in the header", f":100644 100644 {H} {b} M \x00tasks/a.md\x00"),
+                ("an addition with two nonzero modes", f":100644 100644 {H} {b} A\x00tasks/a.md\x00"),
+                ("an addition with a nonzero old name", f":000000 100644 {H} {b} A\x00tasks/a.md\x00"),
+                ("a deletion with a nonzero new name", f":100644 000000 {H} {b} D\x00tasks/a.md\x00"),
+                ("a modification with a zero name", f":100644 100644 {Z} {b} M\x00tasks/a.md\x00"),
+                ("the same path twice", good + good),
+                ("odd number of fields", good + f":100644 100644 {H} {b} M\x00"),
+                ("abbreviated names", ":100644 100644 aaaaaaa bbbbbbb M\x00tasks/a.md\x00"),
+                ("uppercase names", f":100644 100644 {'A' * 40} {b} M\x00tasks/a.md\x00"),
+                ("rename record", f":100644 100644 {H} {b} R100\x00tasks/a.md\x00tasks/b.md\x00"),
+                ("lowercase status", f":100644 100644 {H} {b} m\x00tasks/a.md\x00"),
+                ("no colon", f"100644 100644 {H} {b} M\x00tasks/a.md\x00"),
+                ("garbage", "garbage")):
+            with self.subTest(label=label):
+                self.assertFalse(cc.text_only_output(output))
+
+    def test_the_command_line_and_the_range_fail_closed(self):
+        lines = []
+        good = text_raw(file_entry("tasks/a.md"))
+        self.assertTrue(cc.classify_text_range(H, "b" * 40, FakeRun(good)))
+        self.assertFalse(cc.classify_text_range(H, "b" * 40, FakeRun(good, returncode=128)))
+        self.assertFalse(cc.classify_text_range(H, "b" * 40, FakeRun(error=OSError("no git"))))
+        self.assertFalse(cc.classify_text_range("-x", "b" * 40, FakeRun(good)))
+        self.assertEqual(2, cc.main(["text-only", H], out=lines.append))
+
+
 class ParseRaw(unittest.TestCase):
     def test_valid_output(self):
         entries = cc.parse_raw(raw(file_entry("docs/a.md"), ("000000", "100644", "A", "tasks/b.md")))
@@ -278,6 +367,35 @@ class GitRepository(unittest.TestCase):
             return cc.classify_range(base, head)
         finally:
             os.chdir(cwd)
+
+    def text_range(self, base, head):
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            return cc.classify_text_range(base, head)
+        finally:
+            os.chdir(cwd)
+
+    def test_real_git_output_of_task_texts_and_plan_files_is_text_only(self):
+        # ELZ-554: the strict text-only parser reads Git's real output (added, modified, deleted).
+        self.write("tasks/old.md", "o\n")
+        self.write("docs/plans/release-plan.json", "{}\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "texts")
+        base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-qc", "text")
+        self.write("tasks/new.md", "n\n")
+        self.write("docs/plans/release-plan.json", "{\"a\": 1}\n")
+        self.git("rm", "-q", "tasks/old.md")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "text")
+        head = self.git("rev-parse", "HEAD")
+        self.assertTrue(self.text_range(base, head))
+        self.write("tasks/run.sh", "x\n")
+        os.chmod(Path(self.dir) / "tasks/run.sh", 0o755)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "executable")
+        self.assertFalse(self.text_range(base, self.git("rev-parse", "HEAD")))
 
     def test_a_documentation_merge_is_documentation_only(self):
         self.branch(lambda: (self.write("docs/b.md", "b\n"), self.write("tasks/ELZ-1.md", "t\n")))

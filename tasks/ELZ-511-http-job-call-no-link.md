@@ -81,7 +81,12 @@ by message. A 30,000 ms wait is only the failure bound.
 4. **`slot_free_on_return`**: on `max_children: 1`, 200 consecutive calls each
    return `{:ok, _}`. This keeps the existing ELZ-274 test green.
 5. Every existing test of the Piece passes: `mix test pieces/assembly/http-job/test`
-   exits 0.
+   exits 0. Two of them reach into the removed code and change only there:
+   the slow-drip test's source mutation anchors on the
+   `Elzoo.BoundedCall.run/3` line instead of `Task.yield(task, timeout)`,
+   and the stream-size test injects a total bound of 4,294,967,295 instead
+   of `:infinity` (`runtime/bounded-call` takes an integer bound). Each
+   keeps its assertion and its mutation.
 6. Negative control, a temporary edit that is reverted: restore
    `Task.Supervisor.async` / `Task.yield` / `release/2`. Group 1 finds
    `{:EXIT, pid, :normal}` messages, and group 2's non-trapping caller dies
