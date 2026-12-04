@@ -7,7 +7,6 @@ import sys
 # ELZ-069: the repository has one lane, GitHub-hosted. The self-hosted jobs, the lane variable ELZOO_CI_LANE and the
 # tier input are gone; no workflow reads `vars`. Each workflow has exactly one job whose `if:` line is pinned here.
 HOSTED_BACKEND_GATE = """    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}"""
-HOSTED_GLEAM_GATE = """    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"""
 # A hosted job runs on the one GitHub-hosted label below, without a job container. Its header lines
 # below runs-on are pinned exactly: token permissions, time limit, environment and the database service.
 HOSTED_LABEL = "runs-on: ubuntu-24.04"
@@ -37,7 +36,7 @@ HOSTED_AGG_HEADER = """    permissions:
 WORK_IF = "    if: ${{ needs.check-plan.outputs.run == 'true' }}"
 WORK_NEEDS = "    needs: check-plan"
 PIECE_IF = "    if: ${{ needs.check-plan.outputs.piece == 'true' }}"
-AGG_IF = ("    if: ${{ always() && (" + HOSTED_BACKEND_GATE.split("${{ ", 1)[1].rsplit(" }}", 1)[0] + ") }}")
+AGG_IF = "    if: ${{ always() }}"
 AGG_NEEDS = "    needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db, check-consumers, check-piece, check-spike]"
 WORK_JOBS = {"check-root": "root-a", "check-root-b": "root-b", "check-aggregate": "aggregate",
              "check-consumers-db": "consumers-db", "check-consumers": "consumers"}
@@ -182,7 +181,7 @@ expected = {
         ("check-hosted", [AGG_IF, AGG_NEEDS], HOSTED_LABEL, HOSTED_AGG_HEADER, "aggregate"),
     ],
     "symbolic-gleam.yml": [
-        ("gleam-hosted", [HOSTED_GLEAM_GATE], HOSTED_LABEL, HOSTED_GLEAM_HEADER, "gleam"),
+        ("gleam-hosted", [], HOSTED_LABEL, HOSTED_GLEAM_HEADER, "gleam"),
     ],
 }
 # ELZ-058: the decision step is the only backend step that sees the job token, and the heavy steps after it
@@ -304,6 +303,20 @@ FULL_MARKER = "ELZOO CHECK PASSED"
 PART_MARKERS = ("ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED", "ELZOO AGGREGATE SHARD PASSED",
                 "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED", "ELZOO PIECE CHECK PASSED",
                 "ELZOO ROOT SUITE PASSED")
+FORK_REFUSAL_STEP = """      - name: Refuse a fork pull request
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "fork pull requests are not checked; push the change to a task/ELZ-### branch of this repository"
+            exit 1
+          fi"""
+GLEAM_FORK_REFUSAL_STEP = FORK_REFUSAL_STEP.replace(
+    "        env:", "        working-directory: /\n        env:", 1
+)
+
 AGG_STEP = """      - name: Require every job
         env:
           PLAN: ${{ needs.check-plan.result }}
@@ -689,10 +702,19 @@ for file in files:
                     and len(lines[i]) - len(lines[i].lstrip(' ')) <= 4]
             if late:
                 errors.append(f'{file}: a hosted job must end with its steps list ({name}): {lines[late[0]].strip()}')
+        if name in ('check-hosted', 'gleam-hosted'):
+            refusal = (GLEAM_FORK_REFUSAL_STEP if name == 'gleam-hosted' else FORK_REFUSAL_STEP).split('\n')
+            refusal_at = next_step if next_step is not None else e
+            refusal_end = refusal_at + len(refusal)
+            if any(lines[i].strip() for i in range(after_gate, refusal_at)):
+                errors.append(f'{file}: the identity gate step must end at its pinned text, right before the refusal step ({name})')
+            if (lines[refusal_at:refusal_end] != refusal
+                    or refusal_end >= e or not lines[refusal_end].startswith('      - ')):
+                errors.append(f'{file}: the pinned fork refusal must immediately follow the identity gate ({name})')
         if file.name == 'symbolic-gleam.yml':
-            # Step-level conditions could switch off a Gleam gate or check; only the job-level gate may use if:.
+            # Conditions could switch off the refusal or a Gleam check.
             for i in block:
-                if i != h + 1 and i not in skip and re.match(r'\s*(?:-\s+)?if\s*:', lines[i]):
+                if i not in skip and re.match(r'\s*(?:-\s+)?if\s*:', lines[i]):
                     errors.append(f'{file}: unreviewed if: key ({name}): {lines[i].strip()}')
             pin = HOSTED_GLEAM_CHECKOUT.split('\n')
             found = [i for i in block if re.match(r'\s*(?:-\s+)?uses\s*:\s*actions/checkout@', lines[i])]
@@ -705,22 +727,17 @@ for file in files:
             if (len(found) != 1 or lines[found[0] + len(pin):found[0] + len(pin) + len(runtime)] != runtime
                     or len(after_pin) <= len(runtime) or not after_pin[len(runtime)].startswith('      - ')):
                 errors.append(f'{file}: the pinned runtime step must immediately follow checkout ({name})')
-            # ELZ-432: the Gleam tests run on the pinned OTP only if the BEAM is set up before any of them, so the
-            # job's steps start with exactly the identity gate, the checkout, the runtime and the BEAM setup step.
+            # The refusal runs before checkout. Runtime and BEAM setup follow checkout back to back.
             beam = GLEAM_BEAM_STEP.split('\n')
             step_starts = [i for i in range(steps[0] + 1, e) if lines[i].startswith('      - ') and i not in skip] \
                 if len(steps) == 1 else []
-            if (len(found) != 1 or len(step_starts) < 4
-                    or step_starts[:4] != [steps[0] + 1, found[0], found[0] + len(pin), found[0] + len(pin) + len(runtime)]
-                    or lines[step_starts[3]:step_starts[3] + len(beam)] != beam):
+            if (len(found) != 1 or len(step_starts) < 5
+                    or step_starts[:5] != [steps[0] + 1, refusal_at, refusal_end, found[0] + len(pin),
+                                           found[0] + len(pin) + len(runtime)]
+                    or step_starts[2] != found[0]
+                    or lines[step_starts[4]:step_starts[4] + len(beam)] != beam):
                 errors.append(f'{file}: the pinned BEAM setup step must immediately follow the runtime step, '
-                              f'after only the identity, checkout and runtime steps ({name})')
-            # The identity gate's run: block would carry any line appended to it to before checkout and the BEAM
-            # setup, a `#` line included (a shell comment still expands ${{ }}): from the end of its pinned text to
-            # checkout only empty lines may stand. Checkout, runtime and BEAM setup are pinned back to back above.
-            gate_end = steps[0] + 1 + len(HOSTED_GLEAM_GATE_STEP.split('\n')) if len(steps) == 1 else e
-            if len(found) != 1 or found[0] < gate_end or any(lines[i].strip() for i in range(gate_end, found[0])):
-                errors.append(f'{file}: the identity gate step must end at its pinned text, right before checkout ({name})')
+                              f'after only the identity, fork refusal, checkout and runtime steps ({name})')
         if file.name == 'symbolic-check.yml':
             # ELZ-073: the pinned steps and conditions depend on the role of the job.
             def pin(step_text):
@@ -795,10 +812,10 @@ for file in files:
                     errors.append(f'{file}: the pinned spike job is missing or changed ({name})')
                 expected_ifs = [("      - name: Check the Ash spike", "        if: ${{ needs.check-plan.outputs.ash == 'true' }}")]
             else:
-                pin(AGG_STEP)
-                step_starts = [i for i in block if lines[i].startswith('      - ') and i > steps[0]]
-                if len(step_starts) != 2:
-                    errors.append(f'{file}: the aggregating job has exactly the identity step and the pinned step ({name})')
+                require_at = pin(AGG_STEP)
+                step_starts = [i for i in block if lines[i].startswith('      - ') and len(steps) == 1 and i > steps[0]]
+                if len(steps) != 1 or step_starts != [steps[0] + 1, refusal_at, require_at]:
+                    errors.append(f'{file}: the aggregating job has exactly the identity, fork refusal and require steps ({name})')
                 expected_ifs = []
             # Any if: key other than the reviewed 8-space step-level lines (a header-form `- if:`, or another
             # indentation) is outside the convention; the job-level gate sits at h + 1.
