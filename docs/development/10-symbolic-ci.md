@@ -629,22 +629,18 @@ refuses anyway.
   `issue` is a positive integer that no other row has.
 - **Acceptance changes.** Each line of the `## Acceptance` section, and each line that contains "negative control",
   that the head removes or changes is printed: `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. Lines are read as a
-  reader of the rendered issue sees them: a line inside an HTML comment or a fenced code block is not visible, so an
-  acceptance line put inside one counts as removed. Only one fence form is read: a line of three or more backticks at
-  column 0 (an info string without backticks allowed), closed by the same backticks alone. Any other fence-like line
-  (indented, after a tab, a list or quote marker, tildes, a closing line with anything after it, a fence-like line
-  inside a fence or an HTML comment) and an unclosed fence refuse the file, naming the line: a reader of the full
-  Markdown rules keeps missing cases, and a refusal hides nothing. On `main` eight task files use another form (tildes
-  in ELZ-245, 246, 247 and 249; a fence indented in a list item in ELZ-329, 345, 525 and 550); their corrections are
-  publications. For the same reason any line outside a fence whose text starts with `<` (after its indent and any list
-  or quote markers) is refused: an HTML block such as `<pre>` would make the reader and the rendered issue disagree.
-  A comment or element opened within a line is still read (it hides text up to its end). On `main` nine task files
-  have such a line, each a code span continued onto a new line (ELZ-137, 222, 223, 524, 530, 531, 541, 547 and 550;
-  only ELZ-531 is open); no task file uses an HTML comment line. The markers are found by linear scans, so a long line
-  is read in linear time. Markup inside a fence, and a comment marker inside a code span, is literal text and is
-  never read or reported. A comment marker on a line where a code span may still be open (a backtick run with no
-  closing run on that line, or on an earlier line of the same paragraph) refuses the file. An added line is not printed, except an added Acceptance line that
-  opens or closes an HTML comment or a `<details>` or `<summary>` block.
+  reader of the rendered issue sees them: a line inside a fenced code block is not visible, so an acceptance line put
+  inside one counts as removed. Only one fence form is read: a line of three or more backticks at column 0 (an info
+  string without backticks allowed), closed by the same backticks alone. Outside such a fence the file is refused,
+  naming the line, when a line is fence-like in any other way (indented, after a tab, a list or quote marker, tildes,
+  a closing line with anything after it), when a fence is left open, when a line's text starts with `<` after its
+  indent and any list or quote markers (an HTML block such as a pre block would make the reader and the rendered issue
+  disagree), and when a line holds an HTML comment marker or a details or summary tag anywhere, after NFKC
+  normalisation, removal of format characters and combining marks, and case folding. No code span is read, so such
+  markup appears only inside a fence. A reader of the full Markdown rules keeps missing cases (escaped backticks,
+  look-alike accents, comments that open and close again), and a refusal hides nothing. Each line is read in one
+  linear pass. An added line is not printed. On `main` 17 of 554 task files are refused, all of merged tasks except
+  ELZ-544's own, which amendment 72 corrects; a correction of one of the others is a publication.
 
 It prints `ELZOO TASK AMENDMENT: none`, or `ELZOO TASK AMENDMENT: <task file>` with the acceptance lines; a refusal
 prints one `ELZOO TASK AMENDMENT REFUSED: <fault>` line per fault and exits 1, which fails the plan job. Any doubt (a

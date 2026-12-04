@@ -73,15 +73,16 @@ EMPHASIS = set("*_~")
 TAG = re.compile(r"<[^<>]*>")
 LINK_TARGET = re.compile(r"\]\([^()]*\)")
 NUMBERED = re.compile(r"[0-9]+[.)]")
-# Fenced code and raw HTML (coordinator decisions after the Sol review's third and fourth passes): only the simple
+# Fenced code and HTML (coordinator decisions after the Sol review's third, fourth and sixth passes): only the simple
 # fence form that task files use is read, a line of three or more backticks at column 0 (an info string allowed, with
-# no backtick in it), closed by a line of the same backticks and nothing else. Any other fence-like line anywhere in the
-# file (indented, after a tab, a list marker or a quote marker, tildes, a closing line with anything after it, a
-# fence-like line inside a fence or inside an HTML comment), a fence left open, and any line outside a fence whose text
-# starts with `<` after its indent and container markers (an HTML block, such as <pre>, would put this reader out of
-# step with the rendered issue) refuse the file: a hand-written CommonMark reader keeps missing cases, and refusing is
-# the only reading under which nothing can hide a change. The markers are found by linear scans, never by a regex
-# that can backtrack.
+# no backtick in it), closed by a line of the same backticks and nothing else. Outside such a fence the file is refused
+# when a line is fence-like in any other way (indented, after a tab, a list marker or a quote marker, tildes, a
+# closing line with anything after it), when a fence is left open, when a line's text starts with `<` after its indent
+# and container markers (an HTML block such as <pre>), and when a line holds an HTML comment marker (`<!--` or `-->`) or
+# a details or summary tag anywhere, after NFKC normalisation, removal of format characters and combining marks, and
+# case folding. Inline code does not matter: no code span is parsed. A hand-written Markdown reader keeps missing cases
+# (escaped backticks, look-alike accents, comments that open and close again), and refusing is the only reading under
+# which nothing can hide a change. Every line is read in one linear pass, never by a regex that can backtrack.
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -292,92 +293,39 @@ def simple_opening(line):
     return line[:n] if n >= 3 and "`" not in line[n:] else None
 
 
-def code_spans(line):
-    """The code spans of one line, as (start, end) ranges, and whether a backtick run on it has no closing run of the
-    same length on the line. One pass collects the backtick runs; each opening run is matched to the next run of the
-    same length through a per-length cursor that only moves forward, so the line is read in linear time."""
-    runs, i, n = [], 0, len(line)
-    while i < n:
-        if line[i] == "`":
-            j = i
-            while j < n and line[j] == "`":
-                j += 1
-            runs.append((i, j))
-            i = j
-        else:
-            i += 1
-    by_length, cursor = {}, {}
-    for index, (start, end) in enumerate(runs):
-        by_length.setdefault(end - start, []).append(index)
-    spans, unmatched, index = [], False, 0
-    while index < len(runs):
-        length = runs[index][1] - runs[index][0]
-        same, position = by_length[length], cursor.get(length, 0)
-        while position < len(same) and same[position] <= index:
-            position += 1
-        cursor[length] = position
-        if position < len(same):
-            closing = same[position]
-            spans.append((runs[index][0], runs[closing][1]))
-            index = closing + 1
-        else:
-            unmatched, index = True, index + 1
-    return spans, unmatched
-
-
-def outside_code(line):
-    """The line with the text of its code spans replaced by spaces, and whether a backtick run on it is unmatched."""
-    spans, unmatched = code_spans(line)
-    if not spans:
-        return line, unmatched
-    parts, position = [], 0
-    for start, end in spans:
-        parts.append(line[position:start])
-        parts.append(" " * (end - start))
-        position = end
-    parts.append(line[position:])
-    return "".join(parts), unmatched
-
-
-def hides(line):
-    """Whether a line opens or closes an HTML comment or a details or summary element (pre-review note 2). A linear
-    scan: after each `<`, optional whitespace, an optional `/`, optional whitespace, then the element name."""
-    # Devin review of 1ffcc206: a marker inside a code span is literal text.
-    lower = outside_code(line)[0].lower()
-    if "<!--" in lower or "-->" in lower:
+def markup(line):
+    """Whether the line holds an HTML comment marker or a details or summary tag anywhere, after `fold`. One pass: the
+    markers by substring search, and after each `<` optional whitespace, an optional `/`, optional whitespace, then
+    the tag name and a character that is not a letter, digit or underscore (or the end)."""
+    text = fold(line)
+    if "<!--" in text or "-->" in text:
         return True
-    i, n = lower.find("<"), len(lower)
+    i, n = text.find("<"), len(text)
     while i >= 0:
         j = i + 1
-        while j < n and lower[j].isspace():
+        while j < n and text[j].isspace():
             j += 1
-        if j < n and lower[j] == "/":
+        if j < n and text[j] == "/":
             j += 1
-            while j < n and lower[j].isspace():
+            while j < n and text[j].isspace():
                 j += 1
         for name in ("details", "summary"):
             end = j + len(name)
-            if lower.startswith(name, j) and (end == n or not (lower[end].isalnum() or lower[end] == "_")):
+            if text.startswith(name, j) and (end == n or not (text[end].isalnum() or text[end] == "_")):
                 return True
-        i = lower.find("<", i + 1)
+        i = text.find("<", max(i + 1, j))
     return False
 
 
 def visible(text, label="the task file"):
-    """See `read`: the visible text."""
-    return "\n".join(read(text, label)[0])
-
-
-def read(text, label="the task file"):
-    """The text as a reader of the rendered issue sees it: HTML comments removed, and lines inside fenced code blocks
-    replaced by blank lines, so that a commented-out or fenced acceptance line counts as removed (pre-review B7). Only
-    the simple fence form is read, and no raw HTML line (see `container_end`); any other fence-like line, and any line
-    outside a fence that starts with `<`, raises Refused, naming the line."""
+    """The text as a reader of the rendered issue sees it: lines inside fenced code blocks replaced by blank lines, so
+    that a fenced acceptance line counts as removed (pre-review B7). Only the simple fence form is read, and no HTML
+    (see the rule above `ACCEPTANCE`); anything else raises Refused, naming the line."""
     def refuse(number, line, why, rule="use only a line of three or more backticks at column 0, closed by the same "
                "backticks alone"):
         raise Refused(f"{label}: line {number}: {why}: {line[:80]!r}; {rule}")
 
-    out, fenced, fence, opened, comment, open_span = [], set(), None, 0, False, False
+    out, fence, opened = [], None, 0
     for number, line in enumerate(text.split("\n"), 1):
         like = fence_like(line)
         if fence is not None:
@@ -385,53 +333,25 @@ def read(text, label="the task file"):
                 if line != fence:
                     refuse(number, line, "a fence-like line inside a fence that is not its closing line")
                 fence = None
-            fenced.add(number - 1)
             out.append("")
             continue
         if like:
-            if comment:
-                refuse(number, line, "a fence-like line inside an HTML comment")
             fence, opened = simple_opening(line), number
             if fence is None:
                 refuse(number, line, "a fence other than backticks at column 0")
-            fenced.add(number - 1)
-            open_span = False
             out.append("")
             continue
         if html_like(line):
             refuse(number, line, "a line that starts with raw HTML",
                    "start no line with `<` (reflow it, or put the text in backticks within a line)")
-        # Devin review of 1ffcc206: a comment marker inside a code span is literal text. A code span that does not
-        # close on its line may close on a later line of the paragraph, so a comment marker on such a line, or on a
-        # later line of the same paragraph, refuses the file (fail closed).
-        if not line.strip():
-            open_span = False
-        scan, unmatched = (line, False) if comment else outside_code(line)
-        if not comment and (unmatched or open_span) and ("<!--" in line or "-->" in line):
-            refuse(number, line, "an HTML comment marker on a line where a code span may be open",
-                   "close every code span on its own line, or write the marker in a closed code span")
-        open_span = open_span or unmatched
-        shown, position = [], 0
-        while position <= len(line):
-            if comment:
-                end = scan.find("-->", position)
-                if end < 0:
-                    break
-                comment, position = False, end + 3
-                scan = outside_code(line[position:])[0].rjust(len(line))  # code spans after the comment
-            else:
-                start = scan.find("<!--", position)
-                if start < 0:
-                    shown.append(line[position:])
-                    break
-                shown.append(line[position:start])
-                comment, position = True, start + 4
-                scan = line
-        out.append("".join(shown))
+        if markup(line):
+            refuse(number, line, "an HTML comment marker or a details or summary tag outside a fence",
+                   "show such markup only inside a fence of backticks at column 0")
+        out.append(line)
     if fence is not None:
         raise Refused(f"{label}: line {opened}: the fence opened with {fence} is not closed; close it with the same "
                       "backticks alone")
-    return out, fenced
+    return "\n".join(out)
 
 
 def acceptance_lines(text, label="the task file"):
@@ -450,8 +370,8 @@ def acceptance_lines(text, label="the task file"):
 
 
 def removed_acceptance(base_text, head_text, label="the task file"):
-    """The base's acceptance lines that the head removes or changes, in base order (an added line is not one), then
-    each added acceptance line that hides or folds text (an HTML comment or a details block)."""
+    """The base's acceptance lines that the head removes or changes, in base order (an added line is not one). An
+    added line can hide or fold no text: HTML comments and details blocks refuse the file outside a fence."""
     left = Counter(acceptance_lines(head_text, label))
     gone = []
     for line in acceptance_lines(base_text, "the base's " + label):
@@ -459,31 +379,7 @@ def removed_acceptance(base_text, head_text, label="the task file"):
             left[line] -= 1
         else:
             gone.append(line)
-    before = Counter(line for line in raw_section(base_text))
-    for line in raw_section(head_text):
-        if before[line]:
-            before[line] -= 1
-        elif hides(fold(line)) and line not in gone:
-            gone.append(line)
     return gone
-
-
-def raw_section(text, label="the task file"):
-    """The lines of the `## Acceptance` section as written, comments included; fence lines are left out (Devin review
-    of 1ffcc206: markup in a code example is literal)."""
-    fenced = read(text, label)[1]
-    found, inside = [], False
-    for index, line in enumerate(text.split("\n")):
-        if index in fenced:
-            continue
-        if ACCEPTANCE.match(line):
-            inside = True
-            continue
-        if HEADING.match(line):
-            inside = False
-        if inside and line.strip():
-            found.append(line)
-    return found
 
 
 def check(git, base, head, branch):

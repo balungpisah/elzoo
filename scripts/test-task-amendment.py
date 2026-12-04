@@ -419,18 +419,6 @@ class AmendmentCheck(unittest.TestCase):
 
     # Note 2: hidden acceptance text is an acceptance change.
 
-    def test_an_added_html_comment_or_details_block_in_acceptance_is_printed(self):
-        # A comment or element opened within a line is read and printed; since the Sol review's fourth pass a line
-        # that starts with one is refused (see test_a_line_that_starts_with_raw_html_is_refused).
-        for opening, closing in ((" <!--", "-->"), (" <details>", "end </details>")):
-            with self.subTest(opening=opening):
-                self.setUp()
-                self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line." + opening)
-                           .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
-                out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-                self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line." + opening, out)
-                self.assertIn("CHANGES ACCEPTANCE: " + closing, out)
-
     # Note 6: rules that had no test.
 
     def test_its_own_file_added_although_the_base_has_its_row(self):
@@ -591,19 +579,15 @@ class AmendmentCheck(unittest.TestCase):
 
     # Gemini Carbon B7: a commented-out or fenced acceptance line counts as removed.
 
-    def test_a_commented_out_or_fenced_acceptance_line_is_printed(self):
-        for opening, closing in ((" <!--", "-->"), ("\n```", "```"), ("\n````text", "````")):
+    def test_a_fenced_acceptance_line_is_printed(self):
+        for opening, closing in (("```", "```"), ("````text", "````")):
             with self.subTest(opening=opening):
                 self.setUp()
-                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line." + opening + "\n1. The first")
+                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + opening + "\n1. The first")
                            .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
                 out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
                 self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
                 self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
-        self.setUp()
-        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line. <!-- not this -->"))
-        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-        self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
 
     # Sol review, three passes, and the coordinator's decision: only the simple fence form is read, a line of three
     # or more backticks at column 0 closed by the same backticks alone; every other fence-like line refuses the file.
@@ -652,7 +636,7 @@ class AmendmentCheck(unittest.TestCase):
             ("a backtick in the info string", f"``` a`b\n\n{one}\n{two}\n{three}", "line 13: a fence other"),
             ("an unclosed fence", f"```\n{one}\n{two}\n{three}", "line 13: the fence opened with ``` is not closed"),
             ("a fence marker inside a comment", f"Text <!--\n```\n-->\n{one}\n```\n{two}\n{three}",
-             "line 14: a fence-like line inside an HTML comment"),
+             "line 13: an HTML comment marker or a details or summary tag outside a fence"),
         )
         for label, section, message in refused:
             with self.subTest(label):
@@ -704,8 +688,9 @@ class AmendmentCheck(unittest.TestCase):
             "many angle brackets": "< /" * (width // 3),
             "backticks": "`" * width,
             "comment markers": "<!-" * (width // 3),
-            "backtick runs of growing length": "".join("`" * k + "a" for k in range(1, 340)),
-            "single backticks and markers": "`<!--" * (width // 5),
+            "many closed comments": "x " + "<!---->" * (width // 7),
+            "many tag openers and spaces": "x " + "< / " * (width // 4),
+            "many details tags": "x " + "<details>" * (width // 9),
         }
         for label, line in lines.items():
             with self.subTest(label):
@@ -730,38 +715,37 @@ class AmendmentCheck(unittest.TestCase):
         out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
         self.assertNotIn("CHANGES ACCEPTANCE", out)
 
-    def test_a_comment_marker_in_a_code_span_is_literal(self):
-        # The base names the marker in a code span; a later acceptance line changed is still seen.
-        base = OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line, without `<!--`.")
-        self.base_text(base)
-        self.amend(base.replace("2. The second acceptance line.", "2. The second line, weaker."))
-        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-        self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
-        # an added line that only names a marker in a code span is not a hiding line
-        self.setUp()
-        self.amend(OWN_TEXT.replace("3. Negative control", "2a. Never write `<!--` or `<details>` here.\n3. Negative control"))
-        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-        self.assertNotIn("CHANGES ACCEPTANCE", out)
-        # a real comment after a closed code span still hides
-        self.setUp()
-        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The `first` <!-- acceptance line. -->"))
-        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-        self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
+    # Sol review, sixth pass, and the coordinator's decision: no code span is parsed. An HTML comment marker or a
+    # details or summary tag anywhere on a line outside a fence refuses the file, after NFKC normalisation, removal
+    # of format characters and combining marks, and case folding.
 
-    def test_a_comment_marker_where_a_code_span_may_be_open_is_refused(self):
+    def test_html_comment_markers_and_details_tags_outside_a_fence_are_refused(self):
+        one, two = "1. The first acceptance line.", "2. The second acceptance line."
+        message = "an HTML comment marker or a details or summary tag outside a fence"
         for label, section, number in (
-            ("an unmatched backtick and a marker on one line", "1. The first `acceptance <!-- line.", 13),
-            ("a span opened on the line before", "1. The first `acceptance\nline <!-- x --> here.", 14),
-            ("a closing marker on a later line", "1. The first `acceptance\nline. -->", 14),
+            ("an acceptance line put inside a comment", f"0. A trivial line. <!--\n{one}\n-->\n{two}", 13),
+            ("a comment within a line", f"{one} <!-- not this -->\n{two}", 13),
+            ("a closing marker alone", f"{one}\n-->\n{two}", 14),
+            ("a details element within a line", f"{one} <details>\n{two} </details>", 13),
+            ("a closing summary tag", f"{one} </ Summary >\n{two}", 13),
+            ("a comment opener in a code span", f"{one} Never write `<!--` here.\n{two}", 13),
+            ("after an escaped backtick", f"{one} \\`code <!-- hidden --> text.\n{two}", 13),
+            ("between fullwidth grave accents", f"{one} \uff40<details>\uff40 x\n{two}", 13),
+            ("a fullwidth less-than sign", f"{one} \uff1c!-- x\n{two}", 13),
+            ("a small less-than sign", f"{one} \ufe64details\ufe65\n{two}", 13),
+            ("a format character inside the opener", f"{one} <!\u200b-- x\n{two}", 13),
+            ("comments that open and close again", f"{one} a <!-- x --> b <!-- y --> c\n{two}", 13),
+            ("in upper case", f"{one} <DETAILS open>\n{two}", 13),
         ):
             with self.subTest(label):
                 self.setUp()
-                self.amend(OWN_TEXT.replace("1. The first acceptance line.", section))
-                self.assertRefused(f"{OWN}: line {number}: an HTML comment marker on a line where a code span may be open")
-        # a blank line ends the paragraph, so a later comment is read again
+                self.amend(OWN_TEXT.replace(f"{one}\n{two}", section))
+                self.assertRefused(f"{OWN}: line {number}: {message}")
+        # inside a column-0 fence such markup is literal, and other inline HTML is no marker
         self.setUp()
-        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first `acceptance\n\nA note <!-- x -->.\n1. The first acceptance line."))
-        self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.amend(OWN_TEXT.replace(one, f"```html\n<details>\n<!-- x -->\n</details>\n```\n{one} A <b>bold</b> word, <detail> and <summarize>."))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
 
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 
