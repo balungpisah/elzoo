@@ -103,7 +103,19 @@ request and:
    `connect_options` beside a `finch` option);
 2. merges the transport Need's options;
 3. merges `retry: false`, `redirect: false` and the interface's receive timeout
-   last, and never sets `connect_options` (`Req.merge/2` would replace the
+   (Req's per-wait inactivity bound; the interface runs the call through
+   `runtime/bounded-call`, the first run with `timeout_ms` =
+   `total_timeout_ms` and, after a named supervisor's `:not_started`, a plain
+   run with the time left, which after the deadline never starts the call: the
+   stop begins at the run's deadline, an answer or crash of the call that
+   reaches the guard before its process is ended wins, including one queued
+   behind the stop, and otherwise the call is `unknown{timeout}` and its
+   process is ended (ELZ-507 P4); each run's process is down before that run
+   returns (ELZ-507 P6), and each `runtime/bounded-call` run returns within its
+   own deadline plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the
+   supervisor does, within ELZ-507's Limits; the `integration/ai-text` README
+   gives the return time of the call part of the send and those Limits) last,
+   and never sets `connect_options` (`Req.merge/2` would replace the
    host's as a whole). A keyword `finch` option from the host keeps its pool
    name and settings but loses its own `receive_timeout`: Req 0.7.5 merges that
    one after the top-level timeout (`Req.Finch.build/1`), so it would override
@@ -199,8 +211,9 @@ source `:unknown`. `total_tokens` is not used.
 
 - **Stub evidence only.** Every scenario runs against an in-process function
   plug (or a recording Req adapter) that the transport Need returns, with a
-  resolver double; one receive-bound test uses a disposable loopback socket; no
-  live call, no real key. The endpoint's actual
+  resolver double; four tests use a disposable loopback socket on 127.0.0.1 (the
+  receive-bound test, and the three deadline tests, whose transport Need runs
+  real Finch to it); no live call, no real key. The endpoint's actual
   behaviour is the host's or tenant's: the stubs show conformance to the
   documented Chat Completions shape only. A compatible endpoint may differ from
   it.
@@ -222,12 +235,54 @@ source `:unknown`. `total_tokens` is not used.
   request; each status, a timeout and malformed bodies with one request each; a
   body over 4 MiB stopped while received for a 200, 400, 429 and 503, with one
   request each, and a live chunked transfer stopped by Req/Finch on a
-  disposable loopback socket (the one socket in the tests); replayed tool
+  disposable loopback socket; replayed tool
   history refused for a model without tools; the output schema and tools on
   the wire; a host `finch` pool's own `receive_timeout` removed; malformed
-  messages (empty, no `content`, not `assistant`); usage fields; redaction. Negative controls under temporary edits: skipping the table's
-  feature check sends a request, and keeping `req_llm`'s `finch` option fails
-  the `connect_options` case.
+  messages (empty, no `content`, not `assistant`); usage fields; redaction.
+  The interface's total deadline (#1114's reproduction, through the owner
+  path, `total_timeout_ms` 2,000): the endpoint keeps its `https` base URL and
+  resolver double, and the transport Need returns an `adapter` that sends the
+  request over real Finch (`Req.Finch.run/1`) to a loopback socket at the same
+  path. A sink stamps each delivery's time, and the test waits for it at most
+  3,000 ms after `:dispatch`. The server reports the request of every
+  connection it accepts, so a second request on any connection is counted,
+  and the first client close it sees with its time and the body bytes it had
+  sent. Every case requires exactly one request, the delivery 2,000 to
+  3,000 ms after `:dispatch`, and the body still dripping up to the deadline.
+  - Kit deadline scenario: one body byte every 250 ms and
+    `receive_timeout_ms` 600,000, far above the total, so in this fixture
+    Req's inactivity timeout cannot beat the configured total. The result is `unknown{timeout}` with one request,
+    delivered 2,000 to 3,000 ms after `:dispatch`, after the body kept dripping
+    up to the deadline. The server saw the client close at or after the
+    deadline and within 1,000 ms of the delivery. `check_deadline/4` returns
+    `:ok`.
+  - The issue's shape: 20 chunks 400 ms apart with `receive_timeout_ms` 1,000.
+    The result is `unknown{timeout}` 2,000 to 3,000 ms after `:dispatch`, not
+    after about 8,000 ms, with the same close observation.
+  - Host pool: the transport Need also returns `finch: [name: pool]` for a
+    Finch pool of one connection that the test starts. Finch's
+    `[:finch, :queue, :stop]` event shows the stalled request checked out of
+    that pool and of no other. The shared checks and the kit check pass as
+    above. A follow-up
+    request to the same server through that pool, with `pool_timeout` 1,000,
+    then gets the one slot, so the stalled call kept no slot of the host's
+    pool. The follow-up starts after the request count is taken.
+
+  The three run in one launch with `--repeat-until-failure 10`. Negative
+  controls under temporary edits:
+  - skipping the table's feature check sends a request;
+  - keeping `req_llm`'s `finch` option fails the `connect_options` case;
+  - running `call/2` directly in `integration/ai-text`'s send task (no bound)
+    gives no delivery within the 3,000 ms wait in all three cases;
+  - the same plus a 100 ms Req receive timeout gives an early
+    `unknown{timeout}` (111 to 240 ms) that all three cases refuse;
+  - dropping the host's `finch` option after the transport Need's options
+    fails the host-pool case on the pool's checkout;
+  - a second HTTP request sent 100 ms into the call fails the first two
+    cases on the request count, and the host-pool case on a second checkout
+    of its one-slot pool, where the duplicate waits for the slot;
+  - a server that sends one body byte and then only waits for the close fails
+    all three cases on the bytes sent up to the deadline.
 - **Upstream.** `req_llm` 1.30.0 Chat Completions encoding through the LM
   Studio provider and its documented provider-callback API; Req 0.7.5 steps,
   `Req.Request.drop_options/2`, `Req.merge/2` option validation and the `:plug`
@@ -248,6 +303,16 @@ source `:unknown`. `total_tokens` is not used.
   event. Config `supported` (construction only). Control `not_applicable`.
 
 ## Changes
+
+- ELZ-475 (#1114, non-breaking): when a call to a dripping or stalled endpoint
+  reaches the interface's `total_timeout_ms`, its stop begins there (ELZ-507
+  P4; the per-run return time and the other limits, named fallback and
+  distribution backpressure among them, are in the `integration/ai-text`
+  README), and that is evidenced here (the issue's
+  reproduction through the owner path over real Finch, the kit's deadline
+  scenario and a host Finch pool). No behavior of this Piece changes; the code
+  is unchanged. Take this revision together with the `integration/ai-text`
+  revision from ELZ-473 or later.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
   (`mix.lock`: req_llm 1.31.0). The Piece builds its LM Studio model from the
