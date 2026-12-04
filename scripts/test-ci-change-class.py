@@ -1002,7 +1002,7 @@ class AllowlistGuard(unittest.TestCase):
             source.parent.mkdir(parents=True)
             mix_sources = [
                 'File.read!("lib/mix/tasks/check.ex")',
-                "File.read!(lib/mix/tasks/check-v2_0.parser.exs)",
+                "File.read!(~s(lib/mix/tasks/check-v2_0.parser.exs))",
             ]
             task_reads = {
                 'File.read!("tasks/x.md")': "tasks/x.md",
