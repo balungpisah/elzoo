@@ -784,7 +784,8 @@ defmodule Elzoo.ProviderStreamTest do
       # only link is its bounded-call guard, which is suspended so that it
       # cannot end the sink call itself.
       [proxy, exchange | _] = callers(sink)
-      {:links, [guard]} = Process.info(proxy, :links)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [sink]
       :erlang.suspend_process(guard)
       Process.exit(exchange, :kill)
 
@@ -842,8 +843,10 @@ defmodule Elzoo.ProviderStreamTest do
       # The sink call's bounded-call guard and the call's scope (the sink's
       # only link) are both suspended.
       [proxy, exchange | _] = callers(sink)
-      {:links, [guard]} = Process.info(proxy, :links)
-      {:links, [cleanup]} = Process.info(sink, :links)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [sink]
+      {:links, sink_links} = Process.info(sink, :links)
+      [cleanup] = sink_links -- [proxy]
       :erlang.suspend_process(guard)
       :erlang.suspend_process(cleanup)
       Process.exit(exchange, :kill)
@@ -875,7 +878,8 @@ defmodule Elzoo.ProviderStreamTest do
       caller = in_caller(holding_sink(test), settings, origin, false)
       assert_receive {:credentials, worker}, 30_000
       [exchange | _] = callers(worker)
-      {:links, [scope]} = Process.info(worker, :links)
+      {:links, worker_links} = Process.info(worker, :links)
+      [scope] = worker_links -- [exchange]
       :erlang.suspend_process(scope)
       Process.exit(exchange, :kill)
 
@@ -899,8 +903,10 @@ defmodule Elzoo.ProviderStreamTest do
       caller = in_caller(sink, settings, origin, false)
       assert_receive {:held, 0, held}, 30_000
       [proxy, exchange | _] = callers(held)
-      {:links, [guard]} = Process.info(proxy, :links)
-      {:links, [scope]} = Process.info(held, :links)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [held]
+      {:links, held_links} = Process.info(held, :links)
+      [scope] = held_links -- [proxy]
       :erlang.suspend_process(guard)
       :erlang.suspend_process(scope)
       Process.exit(exchange, :kill)
@@ -986,6 +992,75 @@ defmodule Elzoo.ProviderStreamTest do
       {:ok, child} = Elzoo.ProviderStream.scope_child(scope, fn -> send(test, {:acted, self()}) end)
       assert_receive {:acted, ^child}, 5_000
       assert_received {^ref, :child, ^child}
+      Elzoo.ProviderStream.scope_end(scope)
+    end
+
+    test "a start queued past its requester's end runs nothing" do
+      test = self()
+
+      # The scope holds a start request while its requester (a sink call) is
+      # killed, as bounded-call does at the acknowledgement bound.
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+      :erlang.suspend_process(pid)
+
+      requester =
+        spawn(fn -> Elzoo.ProviderStream.scope_child(scope, fn -> send(test, :ran) end) end)
+
+      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
+      ref = Process.monitor(requester)
+      Process.exit(requester, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^requester, :killed}, 5_000
+      :erlang.resume_process(pid)
+      refute_receive :ran, 300
+      Elzoo.ProviderStream.scope_end(scope)
+      refute_received :ran
+
+      # A requester that ends between the scope's check and the child's go: the
+      # child body runs nothing.
+      gone = spawn(fn -> :ok end)
+      gone_ref = Process.monitor(gone)
+      assert_receive {:DOWN, ^gone_ref, :process, ^gone, _}, 5_000
+      go = make_ref()
+
+      body =
+        spawn(fn ->
+          Elzoo.ProviderStream.scope_body(go, gone, [], fn -> send(test, :ran) end)
+        end)
+
+      send(body, {go, :go})
+      refute_receive :ran, 300
+    end
+
+    test "a child that does not trap exits ends with its requester at once" do
+      test = self()
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+
+      requester =
+        spawn(fn ->
+          {:ok, child} =
+            Elzoo.ProviderStream.scope_child(scope, fn -> receive do: (:never -> :ok) end)
+
+          # Watches its child from the start, so an early end is reported
+          # with its reason instead of a bare :noproc below.
+          early = Process.monitor(child)
+          send(test, {:child, child})
+
+          receive do
+            {:DOWN, ^early, :process, _, why} -> send(test, {:ended_early, why})
+          end
+
+          receive do: (:never -> :ok)
+        end)
+
+      assert_receive {:child, child}, 5_000
+      ref = Process.monitor(child)
+      refute_received {:ended_early, _}
+      # The scope is suspended, so only the child's link to its requester can
+      # end it.
+      :erlang.suspend_process(pid)
+      Process.exit(requester, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 1_000
+      :erlang.resume_process(pid)
       Elzoo.ProviderStream.scope_end(scope)
     end
 

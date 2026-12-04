@@ -174,19 +174,16 @@ defmodule Elzoo.ProviderStream do
   # children: child pid => the monitor of its requester. A child waits for its
   # go, which the scope sends only after it has told the caller the child's
   # pid, so the caller knows every child that may run anything.
-  defp scope({caller, tell} = owner, watch_caller, children) do
+  defp scope(owner, watch_caller, children) do
     receive do
       {:start, from, ref, fun, callers} ->
-        watch = Process.monitor(from)
-        go = make_ref()
-
-        child =
-          spawn_link(fn -> scope_body(go, from, callers, fun) end)
-
-        send(caller, {tell, :child, child})
-        send(child, {go, :go})
-        send(from, {ref, :started, child})
-        scope(owner, watch_caller, Map.put(children, child, watch))
+        if Process.alive?(from) do
+          start(owner, watch_caller, children, {from, ref, fun, callers})
+        else
+          # The requester ended (a sink call stopped at its bound) while its
+          # start was queued: nothing is started for it.
+          scope(owner, watch_caller, children)
+        end
 
       {:EXIT, child, _} ->
         {watch, children} = Map.pop(children, child)
@@ -205,14 +202,38 @@ defmodule Elzoo.ProviderStream do
     end
   end
 
+  defp start({caller, tell} = owner, watch_caller, children, {from, ref, fun, callers}) do
+    watch = Process.monitor(from)
+    go = make_ref()
+    child = spawn_link(fn -> scope_body(go, from, callers, fun) end)
+    send(caller, {tell, :child, child})
+    send(child, {go, :go})
+    send(from, {ref, :started, child})
+    scope(owner, watch_caller, Map.put(children, child, watch))
+  end
+
   @doc false
   # The body of a scope child: it runs nothing until the scope's go, which the
-  # scope sends only after it has told the caller the child's pid. Public only
-  # for tests.
+  # scope sends only after it has told the caller the child's pid. Then it
+  # links itself to its requester and runs only if that requester is alive, so
+  # a requester that ended meanwhile (a sink call stopped at its bound) gets
+  # nothing run, and one killed later takes a child that does not trap exits
+  # with it at once. Public only for tests.
   def scope_body(go, from, callers, fun) do
     receive do: ({^go, :go} -> :ok)
-    Process.put(:"$callers", [from | callers])
-    fun.()
+
+    if linked?(from) do
+      Process.put(:"$callers", [from | callers])
+      fun.()
+    else
+      :not_run
+    end
+  end
+
+  defp linked?(from) do
+    Process.link(from) and Process.alive?(from)
+  catch
+    _, _ -> false
   end
 
   # Refuses every later start, kills every child and waits for their exits.

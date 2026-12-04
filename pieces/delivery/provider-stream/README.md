@@ -24,7 +24,16 @@ waits up to 5,000 ms for their exits, and exits. The scope tells
 `run/3`'s process each child's pid before that child runs anything. That is one
 small message per sink call (one per offered frame), held in `run/3`'s mailbox
 until `run/3` takes them all just before it returns, so a long stream holds as
-many until then; none is left after the return. `run/3`
+many until then; none is left after the return. A start whose requester has
+ended (a sink call stopped at its acknowledgement bound while its start was
+queued) is refused, and a child, after its go, links itself to its requester
+and runs only if that requester is alive. So a sink never runs for a frame the
+loop has stopped waiting for, and a child that does not trap exits ends with
+its requester at once. A child that traps exits survives that link's signal:
+if its requester ends after the child's check, it runs until the scope handles
+the requester's end and kills it (one step of the scope under ordinary
+scheduling), and at the latest until `run/3` kills every child before it
+returns. `run/3`
 returns only after the scope is gone (a scope that has not ended 1,000 ms after
 that bound is killed) and after it has itself killed every child it was told
 of, which a child that traps exits cannot resist, and seen each end within
