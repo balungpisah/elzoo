@@ -795,16 +795,14 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   defp traced(fun, opts \\ []) do
     caller = self()
     before = Process.info(caller, [:monitors, :messages, :links, :trap_exit])
-    marker = make_ref()
-    collector = trace(caller, opts[:action] || fn _, _ -> :ok end, opts[:flags] || [])
+    entry = {Untrusted, :run, 3}
+    :erlang.trace_pattern(entry, [{:_, [], [{:exception_trace}]}], [:local])
+    collector = trace(caller, opts[:action] || fn _, _ -> :ok end, [:call])
 
     try do
       result =
         try do
-          result = fun.()
-          send(caller, marker)
-          assert_receive ^marker
-          result
+          fun.()
         after
           :erlang.trace(caller, false, [:all])
         end
@@ -831,13 +829,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
       assert length(children) == Keyword.get(opts, :children, 2)
 
-      {before_return, [_ | _]} =
-        Enum.split_while(events, &(not match?({:trace_ts, ^caller, :send, ^marker, _, _}, &1)))
-
-      for pid <- children do
-        assert Enum.any?(before_return, &match?({:trace_ts, ^pid, :exit, _, _}, &1)),
-               "#{inspect(pid)} had no exit event before the call returned"
-      end
+      assert_exits_before_return(events, caller, entry)
 
       for [worker, guard] <- Enum.chunk_every(children, 2),
           {:trace_ts, ^guard, :send, {_, :result, _} = answer, ^caller, _} <- events do
@@ -852,8 +844,36 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       if check = opts[:events], do: check.(events, children)
       result
     after
+      :erlang.trace_pattern(entry, false, [:local])
       Process.exit(collector, :kill)
     end
+  end
+
+  defp assert_exits_before_return(events, caller, entry) do
+    {pending, _exited} =
+      Enum.reduce(events, {[], MapSet.new()}, fn
+        {:trace_ts, ^caller, :spawn, pid, _, _}, {pending, exited} ->
+          {[pid | pending], exited}
+
+        {:trace_ts, pid, :exit, _, _}, {pending, exited} ->
+          {pending, MapSet.put(exited, pid)}
+
+        {:trace_ts, ^caller, kind, ^entry, _, _}, {pending, exited}
+        when kind in [:return_from, :exception_from] ->
+          assert pending != []
+
+          for pid <- pending do
+            assert MapSet.member?(exited, pid),
+                   "#{inspect(pid)} had no exit event before the call returned"
+          end
+
+          {[], exited}
+
+        _, state ->
+          state
+      end)
+
+    assert pending == [], "no return or exception trace for children #{inspect(pending)}"
   end
 
   test "the worker's copy counts toward the heap cap" do
@@ -969,7 +989,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
              )
   end
 
-  defp held_guard(fun) do
+  defp held_guard(fun, waiting_functions, finish \\ fn _ -> :ok end) do
     test = self()
 
     hold = fn
@@ -982,7 +1002,10 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
 
     caller =
-      spawn(fn -> send(test, {:returned, Untrusted.run(fun, [], %{guard: hold})}) end)
+      spawn(fn ->
+        result = traced(fn -> Untrusted.run(fun, [], %{guard: hold}) end)
+        send(test, {:returned, result})
+      end)
 
     assert_receive {:held, guard}, 30_000
 
@@ -994,7 +1017,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             current_function: {Untrusted, function, _},
             monitors: [{:process, ^guard}]
           ] ->
-            function in [:wait_down, :await]
+            function in waiting_functions
 
           nil ->
             flunk("caller returned while guard was held")
@@ -1006,6 +1029,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
       refute_received {:returned, _}
       assert Process.alive?(guard)
+      finish.(guard)
     after
       send(guard, :release)
     end
@@ -1018,9 +1042,18 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   test "run/2 does not return while its guard is alive, on the answer and on the overrun path" do
     %{max_reductions: max} = Untrusted.limits()
 
-    assert {:ok, 3} = held_guard(fn -> 1 + 2 end)
-    assert :overrun = held_guard(fn -> burn(max * 2) end)
-    assert :overrun = held_guard(fn -> exit(:boom) end)
+    assert {:ok, 3} = held_guard(fn -> 1 + 2 end, [:wait_down])
+    assert :overrun = held_guard(fn -> burn(max * 2) end, [:wait_down, :await])
+    assert :overrun = held_guard(fn -> exit(:boom) end, [:wait_down, :await])
+  end
+
+  test "a guard killed after forwarding a reply still causes an overrun" do
+    kill = fn guard ->
+      Process.exit(guard, :kill)
+      refute Process.alive?(guard)
+    end
+
+    assert :overrun = held_guard(fn -> :done end, [:wait_down], kill)
   end
 
   test "options other than backstop_ms are refused, so no test hook is reachable through them" do
@@ -1197,25 +1230,58 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   test "external kills during check are budget_exceeded" do
     {:ok, checked} = build(fan_out_schema())
     caller = self()
+    evidence = make_ref()
+    %{max_reductions: max} = Untrusted.limits()
 
     for target <- [:worker, :guard] do
       kill_on_work = fn
         {:trace_ts, ^caller, :send, {_, :work, _}, worker, _}, acc ->
-          [guard, ^worker] = spawned(acc, caller)
-          Process.exit(if(target == :worker, do: worker, else: guard), :kill)
+          case target do
+            :worker ->
+              kill_suspended_worker(worker, caller, evidence)
+
+            :guard ->
+              [guard, ^worker] = spawned(acc, caller)
+              Process.exit(guard, :kill)
+          end
 
         _, _ ->
           :ok
       end
 
+      check = fn ->
+        result = Untrusted.check(checked, %{}, backstop_ms: 600_000)
+
+        if target == :worker do
+          assert_receive {^evidence, [status: :suspended, reductions: reductions], false}, 5_000
+          assert reductions < max
+        end
+
+        result
+      end
+
       assert {:error, :budget_exceeded} =
-               traced(fn -> Untrusted.check(checked, %{}) end,
+               traced(check,
                  action: kill_on_work,
                  events: fn events, [worker, guard] ->
                    assert exit_reason(events, if(target == :worker, do: worker, else: guard)) ==
                             :killed
                  end
                )
+    end
+  end
+
+  # Freeze the worker below the caller's reduction threshold. The liveness
+  # query after the kill delivers the tracer's earlier signals to the worker.
+  defp kill_suspended_worker(worker, caller, evidence) do
+    :erlang.suspend_process(worker)
+
+    try do
+      state = Process.info(worker, [:status, :reductions])
+      Process.exit(worker, :kill)
+      send(caller, {evidence, state, Process.alive?(worker)})
+    after
+      if Process.alive?(worker), do: :erlang.resume_process(worker)
     end
   end
 
@@ -1287,7 +1353,6 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
                      Untrusted.check(checked, %{}, backstop_ms: 600_000)
           end
         end,
-        flags: [:call],
         children: 70,
         events: fn events, _ ->
           timer_calls = Enum.filter(events, &match?({:trace_ts, _, :call, {:timer, _, _}, _}, &1))
@@ -1972,7 +2037,6 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     try do
       assert {:ok, :done} =
                traced(fn -> Untrusted.run(fn -> :done end) end,
-                 flags: [:call],
                  events: fn events, [_, guard] ->
                    assert Enum.any?(events, fn
                             {:trace_ts, ^guard, :call,

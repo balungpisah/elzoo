@@ -247,8 +247,9 @@ waits for that link before starting work.
 - **Memory:** The worker starts with a **4,194,304-word** `:max_heap_size` cap
   (shared binaries included, `kill: true`, no error log). The caller sends
   the inputs directly to the worker, including the schema on a build or the
-  compiled schema and value on a check. The worker collects garbage with the
-  inputs live before it starts to enforce the cap. The collection can hold
+  compiled schema and value on a check. Copying the message can temporarily
+  exceed the cap before garbage collection enforces it. The worker collects
+  garbage with the inputs live before it starts work. The collection can hold
   the input and space for the new heap at once, so an input below the cap
   can still exceed the budget. A list of 650,000 elements (1,300,000 words by
   `:erts_debug.flat_size/1`, under a third of the cap) passes the array check
