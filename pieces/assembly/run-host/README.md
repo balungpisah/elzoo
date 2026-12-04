@@ -1201,10 +1201,10 @@ Cure outcome table and the engine's results.
   limit: a host that takes longer makes `input/5` or `control/5` exit with that timeout
   instead of returning `{:error, :unavailable}`.
 - A provider request already on the wire is not recalled by a teardown.
-- The keep-alive touches the Unit through the directory: a directory busy for longer
-  than three quarters of `idle_ms` (for example while it starts a Unit that replays a
-  long journal) can still let a Unit sleep under a call in flight, and its reopening
-  settles that call `lost_outcome`.
+- The keep-alive touches the Unit through the directory. A directory busy for longer
+  than three quarters of `idle_ms`, for example while it waits for a busy Unit to
+  shut down, can still let a Unit sleep under a call in flight. Reopening the Unit
+  then settles that call as `lost_outcome`.
 - An engine call that ends only by the engine's 60 s call limit holds the worker that
   long: a due wake, an input after a control, and a caller's input or control after any
   engine input whose read failed, wait for it.
