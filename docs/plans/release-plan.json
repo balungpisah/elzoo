@@ -14064,7 +14064,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "3b8446624f1f41984ea074fa13cff13fae885c75bcc645abc24b9fd15ff3ce28"
+      "issue_body_sha256": "c37a6066ed5ea19e475ea3c60be7e9f95b35f14aba4d1b6ec3a73d696ebb8a63"
     },
     {
       "id": "ELZ-474",
@@ -15176,7 +15176,7 @@
       ],
       "issue": 1236,
       "url": "https://github.com/balungpisah/elzoo/issues/1236",
-      "issue_body_sha256": "e7d7df57b7b24780915e7dad8d3104293a31831318297aae6531b89af6a1cc78"
+      "issue_body_sha256": "ad10e044d6c11b44a4f680386b1b868ea405e62bba36d62274bb322bae43fbc2"
     },
     {
       "id": "ELZ-513",
@@ -15206,7 +15206,7 @@
       ],
       "issue": 1237,
       "url": "https://github.com/balungpisah/elzoo/issues/1237",
-      "issue_body_sha256": "78ee0f50bebd7eaefd9323b89457be2b41520d67d0de63ef8fdc3d0e195364cf"
+      "issue_body_sha256": "b187634aaff1408813b4d22e7ed51f4a50212e1a5dd3af071d03d5f494fed7e3"
     },
     {
       "id": "ELZ-514",
@@ -15290,7 +15290,7 @@
       ],
       "issue": 1240,
       "url": "https://github.com/balungpisah/elzoo/issues/1240",
-      "issue_body_sha256": "55f6c6197c0c85046918c77a419958c5fc0613d31f20f0810cca4993932a1e19"
+      "issue_body_sha256": "862a60bebeb782b6fa9930456a483173f697bb133f3106bf070f195db18dd352"
     },
     {
       "id": "ELZ-517",
@@ -17079,11 +17079,11 @@
     {
       "id": "integration/ai-batch",
       "job": "ELZ-085",
-      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms, overrun unknown{timeout} or {:error, :timeout}; status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms through runtime/bounded-call, whose stop begins at the bound: an overrun is unknown{timeout} or {:error, :timeout} unless an answer or crash reaches the guard first (ELZ-507 P4); status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "b5994fbb6613d554480aaf52b734a0c30a655a4104be317b705dd3019d0403e8",
+      "manifest_sha256": "f53ec4efe5930cfb380501ee35158abb8f9ed38dfc8cac2636fd46bda971126e",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
@@ -17139,11 +17139,11 @@
     {
       "id": "integration/ai-embedding",
       "job": "ELZ-080",
-      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced; overrun unknown{timeout}); outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
+      "manifest_sha256": "6987c8f5b2c0f565e94485c88aff7f2760c6f7a3e490a9757d470d526591da88",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {

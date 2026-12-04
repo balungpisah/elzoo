@@ -733,14 +733,22 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert [%{outcome: :unknown}] = attempts(env, t, r)
     assert length(Script.calls(env.script)) == 1
 
-    # no delivery within the (shortened) wait: the call is dead before the job returns
+    # no delivery within the (shortened) wait: the call ends with the job
     r2 = submit!(env, t, doc(env, t, "hang", source_ref: "hang"))
     Script.script(env.script, [:hang])
     Harness.drain(env)
     assert %{state: :failed, reason: :embedding_unknown} = status(env, t, r2)
     assert [%{outcome: :unknown}] = attempts(env, t, r2)
     assert length(Script.calls(env.script)) == 2
-    refute Enum.any?(Script.pids(env.script), &Process.alive?/1)
+    Enum.each(Script.pids(env.script), &assert_down/1)
+  end
+
+  # The call process ends within @down_ms: a bounded wait for its :DOWN (a
+  # process that has already ended gives :noproc at once).
+  @down_ms 5_000
+  defp assert_down(pid) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, @down_ms
   end
 
   test "3 resubmit after an unknown or an exhausted batch starts the next attempt", ctx do
@@ -833,15 +841,21 @@ defmodule Elzoo.KnowledgeIngestTest do
   end
 
   test "3 a send still running when the step's deadline kills the work is killed with it", ctx do
-    env = env(ctx, seam: %{deadlines: %{embed: 500}})
+    # The step's deadline leaves room for the step's database work before the
+    # provider call (issue #1380: a 500 ms deadline could expire first).
+    deadline = 2_000
+    env = env(ctx, seam: %{deadlines: %{embed: deadline}})
     t = tenant()
     r = submit!(env, t, doc(env, t, "deadline"))
     Script.script(env.script, [:hang])
     Harness.drain_once(env)
     Harness.drain_once(env)
-    # the job returned after the kill; the call is already dead and the attempt :pending
+    # the job returned after the kill; the call ends with it and the attempt is :pending
+    assert Script.pids(env.script) != [],
+           "no scripted call started within the embed step deadline of #{deadline} ms"
+
     assert [pid] = Script.pids(env.script)
-    refute Process.alive?(pid)
+    assert_down(pid)
     assert [%{outcome: :pending}] = attempts(env, t, r)
     assert [[_, "retryable", _, 1]] = jobs(env, "embed")
     Harness.drain(env)

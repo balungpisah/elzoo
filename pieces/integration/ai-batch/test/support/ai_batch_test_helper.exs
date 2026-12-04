@@ -159,3 +159,17 @@ defmodule Elzoo.AiBatch.TestHelper do
     )
   end
 end
+
+defmodule Elzoo.AiBatch.RemoteScript do
+  # The provider answer for the connected-node test: it runs on the other node,
+  # reports its process and node to the test set there with :persistent_term,
+  # and answers.
+  def respond(op, _arg) do
+    send(:persistent_term.get({__MODULE__, :test}), {:remote_call, op, self(), node()})
+
+    case op do
+      :submit -> {:ok, %{provider_job_id: "job-1", orphans: []}}
+      :status -> {:ok, :ending}
+    end
+  end
+end
