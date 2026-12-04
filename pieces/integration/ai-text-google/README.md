@@ -221,7 +221,8 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
 ## Grounding and limits
 
 - **Stub evidence only (ELZ-087's rule: no live API spend).** Every scenario
-  runs against an in-process function plug; no live call, no real key. The
+  runs against an in-process function plug, except one deadline test (G9) that
+  uses a disposable loopback socket on 127.0.0.1; no live call, no real key. The
   stubs show conformance to the documented format as fetched, never live
   behaviour, output quality, latency, safety filtering, rate limits or prices.
 - **Type/contract check.** `test/fixtures/google/generate-content-request.schema.json`
@@ -245,7 +246,24 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
   malformed and oversized bodies, timeout and closed transport, one request
   each; models and provider terms refused before any request; redaction;
   ambient keys never used; fixture provenance; a source audit of this Piece's
-  own files.
+  own files;
+  the kit's deadline scenario (G8) with `deadline_options/0` (a plug that
+  records the request, reports its process and sleeps in steps of
+  `drip_interval_ms/0` for 20 s gives `unknown{timeout}` with one request,
+  within 3,000 ms of `:dispatch` and with the plug's process dead:
+  `check_deadline/4` returns `:ok`); and a loopback socket (G9) that
+  sends a 200 chunked head and then one body byte every 250 ms: with
+  `receive_timeout_ms` 1,000 the call is still running after 2,000 ms (the
+  per-wait bound does not end a drip), and once the call's process is killed
+  the server sees the connection closed within 1,000 ms.
+- **The bound.** `receive_timeout_ms` is the per-wait inactivity bound that Req
+  applies (one wait for socket data), not a call bound. The interface's
+  `total_timeout_ms` bounds the call: `call/2` runs `Req.request/1`
+  synchronously in its own process, which `integration/ai-text` (ELZ-473) runs
+  through `runtime/bounded-call`; its stop begins at `total_timeout_ms` and
+  ends that process, and with it the exchange and its connection, unless the
+  call's answer or crash reaches the guard first (ELZ-507 P4). The return time
+  and the other limits of that bound are in the `integration/ai-text` README.
 - **Upstream contracts.** Gemini API semantics as documented on the pages named
   above (named, not proved); `req_llm` 1.30.0 Google encoding and
   provider-callback API; `llm_db` 2026.11.0 model metadata; Req 0.7.5 steps and
@@ -258,6 +276,12 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
   only). Control `not_applicable`.
 
 ## Changes
+
+- ELZ-476 (#1114, non-breaking): the provider is now tested against the
+  interface's total deadline (the kit's deadline scenario and a loopback
+  drip). No behavior of this Piece changes; the code is unchanged. Take this
+  revision together with the `integration/ai-text` revision from ELZ-473 or
+  later: the test uses `deadline_scenarios/0`.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
   (`mix.lock`: req_llm 1.31.0, llm_db 2026.11.6). Catalogue change for the one

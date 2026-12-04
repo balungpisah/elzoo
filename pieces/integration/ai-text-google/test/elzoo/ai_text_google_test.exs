@@ -52,7 +52,8 @@ defmodule Elzoo.AiText.GoogleTest do
           credentials: Keyword.get(opts, :credentials, fn -> {:ok, @key} end),
           models: Keyword.get(opts, :models, [@model]),
           max_output_tokens: 4096,
-          receive_timeout_ms: 5000,
+          receive_timeout_ms: Keyword.get(opts, :receive_timeout_ms, 5000),
+          total_timeout_ms: Keyword.get(opts, :total_timeout_ms, 600_000),
           sink: Sink.to_pid(self())
         ] ++ if(opts[:artifacts], do: [artifacts: opts[:artifacts]], else: [])
       )
@@ -1067,5 +1068,104 @@ defmodule Elzoo.AiText.GoogleTest do
     assert section =~ "\nconfig :req_llm, load_dotenv: false\n"
     assert section =~ "merges no configuration"
     assert section =~ "does not prove a consumer's configuration"
+  end
+
+  ## The interface's total deadline (ELZ-473)
+
+  # Stub meaning :stall: the function plug records the request, sends the
+  # process it runs in to the test, then sleeps in steps of drip_interval_ms/0
+  # for 20 s. Req runs the plug in the process of call/2.
+  defp stall(test) do
+    fn _body ->
+      send(test, {:plug, self()})
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      stub_for(:text)
+    end
+  end
+
+  test "G8 the kit's deadline scenario ends unknown{timeout} at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-473)",
+       ctx do
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {agent, plug} = GoogleStub.start(stall(self()))
+      c = config(plug, Conformance.deadline_options())
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiText.admission(c, Conformance.declaration(Conformance.request(id, @model), ref, 10_000))
+
+      pid = owner(c, a, ctx)
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      key = a.key
+      assert_receive {AiText, ^key, delivery}, 10_000
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert_received {:plug, plug_pid}
+      stopped = not Process.alive?(plug_pid)
+      requests = length(GoogleStub.requests(agent))
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
+  end
+
+  test "G9 a body that drips one byte every 250 ms is not ended by the 1,000 ms per-wait receive timeout, and killing the call's process closes the connection (loopback socket)" do
+    # Translated before the server's accept wait starts: the first model
+    # lookup of a fresh node can take seconds.
+    {:ok, neutral, _} =
+      Elzoo.AiText.Request.decode(Jason.encode!(Conformance.request(:text_completion, @model)))
+
+    {:ok, wire} = Google.translate(neutral, nil)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    # The construction-time HTTPS check stays intact: only the translated
+    # wire's config is pointed at the loopback listener.
+    wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
+    parent = self()
+
+    server =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        send(parent, {:head_sent, self()})
+        drip(socket, div(20_000, 250), parent)
+      end)
+
+    on_exit(fn -> if Process.alive?(server), do: Process.exit(server, :kill) end)
+
+    # A test harness only; the interface runs call/2 through runtime/bounded-call.
+    task = Task.async(fn -> Google.call(wire, %{credential: @key, receive_timeout_ms: 1_000}) end)
+
+    assert_receive {:head_sent, ^server}, 5000
+    assert Task.yield(task, 2_000) == nil
+    # The server stamps the close it sees; a close before the kill fails here.
+    killed_at = System.monotonic_time(:millisecond)
+    Task.shutdown(task, :brutal_kill)
+    assert_receive {:closed, reason, closed_at}, 1_000
+    assert reason in [:closed, :econnreset]
+    assert closed_at >= killed_at, "the connection closed before the kill"
+  end
+
+  # Sends one chunked body byte every 250 ms; reports the first sign of the
+  # client's close: a failed send or a passive recv that returns an error.
+  defp drip(_socket, 0, _parent), do: :ok
+
+  defp drip(socket, n, parent) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        case :gen_tcp.recv(socket, 0, 250) do
+          {:error, :timeout} -> drip(socket, n - 1, parent)
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+          {:ok, _} -> drip(socket, n - 1, parent)
+        end
+
+      {:error, reason} ->
+        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+    end
   end
 end
