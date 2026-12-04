@@ -170,6 +170,10 @@ defmodule Elzoo.HttpJob.Fixture do
         mode == :hold ->
           Process.sleep(5000)
 
+        match?({:observed_drip, _, _}, mode) ->
+          {:observed_drip, receiver, exchange} = mode
+          observed_drip(s, receiver, exchange, method, path)
+
         mode == :drip ->
           :gen_tcp.send(s, "HTTP/1.1 200 OK\r\ncontent-length: 80\r\nconnection: close\r\n\r\n")
 
@@ -228,6 +232,40 @@ defmodule Elzoo.HttpJob.Fixture do
       end
     after
       :gen_tcp.close(s)
+    end
+  end
+
+  defp observed_drip(socket, receiver, exchange, method, path) do
+    chunks = 20
+
+    send(
+      receiver,
+      {exchange, :entered, self(), {method, path}, System.monotonic_time(:millisecond)}
+    )
+
+    result =
+      with :ok <-
+             :gen_tcp.send(
+               socket,
+               "HTTP/1.1 200 OK\r\ncontent-length: #{chunks}\r\nconnection: close\r\n\r\n"
+             ) do
+        drip_body(socket, receiver, exchange, chunks, 0)
+      end
+
+    send(receiver, {exchange, :finished, result})
+  end
+
+  defp drip_body(_, _, _, 0, _), do: :complete
+
+  defp drip_body(socket, receiver, exchange, remaining, delay) do
+    receive do
+      {^exchange, :stop} -> :stopped
+    after
+      delay ->
+        with :ok <- :gen_tcp.send(socket, "x") do
+          send(receiver, {exchange, :progress, System.monotonic_time(:millisecond)})
+          drip_body(socket, receiver, exchange, remaining - 1, 55)
+        end
     end
   end
 

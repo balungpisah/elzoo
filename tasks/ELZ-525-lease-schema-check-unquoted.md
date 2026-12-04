@@ -15,16 +15,18 @@ both have merged.
 A change of the ready Piece `state/lease` under the same Piece ID, in
 `pieces/state/lease/**`. One Piece directory, no shared path.
 
-Facts checked on `main` at `8b3fb9a1`. Confirm each when you start. If one
+Facts checked after ELZ-551 merged. Confirm each when you start. If one
 differs, stop and ask.
 
-- `Elzoo.Lease.Postgres` pins migration v1's shape as text "exactly as
-  PostgreSQL renders them" (`lib/elzoo/lease/postgres.ex` 32-60). `shape/1`
-  (97-115) reads it in two statements:
-  - `information_schema.columns.data_type` and `column_default`;
-  - `pg_get_constraintdef(c.oid)`.
-
-  `compare_shape/3` (121-) compares by equality.
+- `Elzoo.Lease.Postgres` pins migration v1's shape as text as PostgreSQL renders it.
+  `shape/1` calls `catalog/1`, which reads eight column fields (including
+  `information_schema.columns.data_type` and `column_default`), reads constraints
+  via `pg_get_constraintdef(c.oid)`, and reads `server_version_num`.
+  The column and constraint reads qualify their catalog names and operators.
+  The constraint statement pins `search_path` to `pg_catalog` while it renders
+  constraints and restores it inside the statement. `compare_shape/3` uses
+  the resulting text and the server version to check the pins and the optional
+  lookup group.
 - The check runs in `new/2` (79), in `schema_check/1` (84, public), and
   before every holder write (`store_write/7`, 239) and every `confirm/6`
   (253).
@@ -39,47 +41,35 @@ differs, stop and ask.
 - With a role- or database-level setting, Postgrex fails before this code runs
   (#1250). The defect is reached through a
   session-level `SET` (for example a Repo `after_connect`).
-- The test helper's `database_guard!/1`
-  (`test/support/lease_test_helper.exs` 63-96) turns every error into
-  "ELZOO_TEST_DATABASE_URL is unreachable", the same misleading message as
-  integration/sql's harness.
+- The test helper's `database_guard!/1` reports failed
+  `SELECT current_database()` replies and rescued exceptions other than
+  RuntimeError as "ELZOO_TEST_DATABASE_URL is unreachable". It re-raises
+  RuntimeErrors, including its own database-name refusals. ELZ-524's
+  integration/sql harness distinguishes a connection error from a rejected
+  first query with `PostgresHarness.failure_message/1`.
 
 ## The change
 
-- **Both shape reads become one statement** that saves the caller's
-  `quote_all_identifiers`, sets it off, reads, and sets the saved value back.
-  Each step is a `MATERIALIZED` CTE that the next one reads, the shape of
-  ELZ-489's `stream_index_state/2` (pull request #1185) and ELZ-490's (pull
-  request #1182):
-
-  ```
-  WITH saved AS MATERIALIZED (SELECT current_setting('quote_all_identifiers') AS value),
-       unquoted AS MATERIALIZED (SELECT set_config('quote_all_identifiers', 'off', true) FROM saved),
-       cols AS MATERIALIZED (SELECT … FROM unquoted, information_schema.columns c WHERE …),
-       cons AS MATERIALIZED (SELECT … pg_get_constraintdef(c.oid) … FROM unquoted, pg_constraint c … WHERE …),
-       restored AS MATERIALIZED (SELECT set_config('quote_all_identifiers', saved.value, true)
-                                 FROM saved, (SELECT count(*) FROM cols) a, (SELECT count(*) FROM cons) b)
-  SELECT … FROM restored, …
-  ```
-
-  Checked by hand on PostgreSQL 19.0 with a session `SET … = on`: the CTE
-  reads `text`, `PRIMARY KEY (stream)` and `CHECK ((n >= 0))` unquoted, and
-  `SHOW quote_all_identifiers` is still `on` afterwards. It also stays `on`
-  inside an explicit transaction with `SET LOCAL … = on`. If the statement
-  raises, its transaction is aborted and the rollback restores the setting.
-  The pins, including the optional lookup group, and `compare_shape/3` are unchanged.
-- **The test helper's guard** names what failed. In both places where it
-  raises "unreachable" today (the `SELECT current_database()` reply and the
-  final `rescue`), it raises
-  `Elzoo.DurableLog.PostgresHarness.failure_message/1` of the error or
-  exception instead. `lease_postgres_test.exs` already loads that harness (it
-  looks in the repository layout, then in the copied consumer layout). The
-  helper must load it itself, with the same two-path lookup, before its own
-  module is compiled. Otherwise the call is an undefined-module warning in
-  `lease_test.exs`, which loads the helper but not the harness, and warnings
-  are errors in the gate. Its own
-  `RuntimeError`s (the database-name checks) pass through unchanged. The
-  message never includes the URL or a credential.
+- **Both shape reads become one statement.** Keep the catalog name and operator
+  qualifications, the eight column fields and the `catalog/1` return shape.
+  Save both session settings in a materialized CTE, then turn off
+  `quote_all_identifiers` in a dependent materialized CTE. Materialize the columns
+  under the caller's `search_path` before a dependent CTE pins `search_path` to
+  `pg_catalog`. Materialize the constraints after the pin. Restore both saved
+  settings after consuming the constraints, and make the final result consume
+  the restoration even if either or both catalog reads are empty. Use
+  transaction-local settings so rollback restores them if the statement fails.
+  Keep the pins, including the optional lookup group, and `compare_shape/3`
+  unchanged.
+- **The test helper's guard** formats errors and exceptions from
+  `SELECT current_database()` with
+  `Elzoo.DurableLog.PostgresHarness.failure_message/1`. Ecto repository lookup
+  raises a RuntimeError for a stopped Repo, so resolve the Repo before the
+  query and classify its absence as a connection failure. The guard's own
+  database-name RuntimeErrors pass through unchanged. Move the existing
+  two-path harness lookup to the shared helper before its module is compiled,
+  so both test files can load it without an undefined-module warning.
+  The diagnostic never includes the URL or a credential.
 - **README** "Boundary and limits", at the OD-1a paragraph (about line 100):
   the check reads the catalog with `quote_all_identifiers` off inside its own
   statement and leaves the caller's setting unchanged, so a session that sets
@@ -87,17 +77,19 @@ differs, stop and ask.
   claim names the new scenarios. No `## Changes` entry: a correct schema that
   was refused is now accepted, and nothing that was accepted is refused.
 - The `entries` row in `docs/plans/release-plan.json` gets the new
-  `manifest_sha256` and `note` (keep its primary `job`). Then regenerate the
-  index files.
+  `manifest_sha256`, the `note` equal to the manifest Contract, and
+  `disposition: ready-contract` per AGENTS.md (keep its primary `job`).
+  Then regenerate the index files.
 
 Paths: `pieces/state/lease/**`, its `entries` row, and the generated
 `LEDGER.md`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`.
 
 ## Acceptance
 
-In `test/elzoo/lease_postgres_test.exs`, on a checked-out connection of the
-test Repo (`TestRepo.checkout/1`), which ends with `RESET
-quote_all_identifiers`.
+In `test/elzoo/lease_postgres_test.exs`. Cases 1 and 3 use
+`TestRepo.checkout/1` and end with `RESET quote_all_identifiers`. Case 2
+uses the connection checked out by `TestRepo.transaction/1` and its
+transaction-local setting. Case 4 uses a dedicated Repo.
 
 1. **`schema_check_ignores_session_quoting`**: with `SET quote_all_identifiers
    = on` on the connection:
@@ -119,11 +111,12 @@ quote_all_identifiers`.
 5. Every existing test of the Piece passes: `mix test pieces/state/lease/test`
    exits 0, on the worker's own PostgreSQL.
 6. Negative controls, temporary edits that are reverted, each recorded:
-   - restore today's two plain shape reads: group 1 gives
-     `{:error, {:schema, _}}`;
-   - drop the `restored` step: group 2's `SHOW` inside the caller's
-     transaction is `off` after `schema_check/1` (group 1, in autocommit, does
-     not show it: a `set_config(…, true)` ends with its statement).
+   - restore the pre-change `catalog/1`, including ELZ-551's constraint
+    statement with its `search_path` pin: group 1 gives `{:error, {:schema, _}}`;
+  - omit only the `quote_all_identifiers` restoration, retaining the
+    `search_path` restoration: group 2's `SHOW` inside the caller's transaction
+    is `off` after `schema_check/1`. Autocommit ends the local setting with
+    the statement.
 7. `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0 (local: durable state, concurrency), a green exact-head
    `check-piece`, and one review.
