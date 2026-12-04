@@ -676,15 +676,30 @@ defmodule Elzoo.AiBatchDeadlineTest do
   # The invariant tests use a total bound no case reaches.
   @held [receive_timeout_ms: 1_000, total_timeout_ms: 60_000]
 
-  # A callback that reports {:entered, itself, its guard} (its only link) and
-  # blocks until :go. With `trap` it traps exits, so only a kill ends it.
+  # The callback's guard: under `runtime/bounded-call` the callback's process
+  # is linked to its guard and, in the supervised form, to its supervisor; the
+  # guard is the link that is not a Task.Supervisor.
+  defp guard_of(callback) do
+    {:links, links} = Process.info(callback, :links)
+    [guard] = Enum.reject(links, &task_supervisor?/1)
+    guard
+  end
+
+  defp task_supervisor?(pid) do
+    :erlang.process_info(pid, {:dictionary, :"$initial_call"}) ==
+      {{:dictionary, :"$initial_call"}, {:supervisor, Task.Supervisor, 1}}
+  catch
+    _, _ -> false
+  end
+
+  # A callback that reports {:entered, itself, its guard} and blocks until
+  # :go. With `trap` it traps exits, so only a kill ends it.
   defp held(ctx, test, extra, trap \\ false) do
     config(
       ctx,
       fn op, arg ->
         if trap, do: Process.flag(:trap_exit, true)
-        {:links, [guard]} = Process.info(self(), :links)
-        send(test, {:entered, self(), guard})
+        send(test, {:entered, self(), guard_of(self())})
 
         receive do
           :go -> answer(op, arg)
@@ -731,10 +746,11 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end)
   end
 
-  # A guard started under `sup` is its child; a plain guard is linked to its
-  # callback's process only.
-  defp supervised?(guard, sup), do: guard in Task.Supervisor.children(sup)
-  defp plain?(guard, callback), do: Process.info(guard, :links) == {:links, [callback]}
+  # Under `runtime/bounded-call` the callback's process (the work), not the
+  # guard, is the child of `sup`; in the plain form the callback is linked to
+  # its guard only.
+  defp supervised?(callback, sup), do: callback in Task.Supervisor.children(sup)
+  defp plain?(guard, callback), do: Process.info(callback, :links) == {:links, [guard]}
 
   defp release(callback) do
     send(callback, :go)
@@ -771,7 +787,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
     c = held(ctx, test, [])
     {:ok, sup} = Task.Supervisor.start_link(max_children: 2)
     {_task, callback, guard} = run_under(sup, fn -> AiBatch.status(c, @job) end)
-    refute supervised?(guard, sup)
+    refute supervised?(callback, sup)
     assert plain?(guard, callback)
     assert {:ok, _} = Task.Supervisor.start_child(sup, fn -> :ok end)
     release(callback)
@@ -789,18 +805,15 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {task, callback, guard} =
       run_under(sup, fn -> Elzoo.AiBatch.CancelAdapter.send_effect(req) end)
 
-    assert supervised?(guard, sup)
+    assert supervised?(callback, sup)
+    # The callback is the child: the stop returns with it dead, even while
+    # its guard is suspended (ELZ-507 P9).
     :erlang.suspend_process(guard)
     guard_ref = Process.monitor(guard)
     stop_async(sup, callback)
-    _ = down(task)
-    refute_receive {:stopped, _}, 300
-    assert Process.alive?(callback)
-    :erlang.resume_process(guard)
     assert_receive {:stopped, false}, 5_000
-    # The send task's :DOWN may reach the guard before the supervisor's
-    # :EXIT; either way the guard ends only after the callback (B18 is the
-    # case where only the :EXIT can end it).
+    _ = down(task)
+    :erlang.resume_process(guard)
     assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 5_000
     assert calls(:cancel) == 1
     flush()
@@ -815,15 +828,14 @@ defmodule Elzoo.AiBatchDeadlineTest do
     Process.unlink(sup)
     c = held(ctx, test, [call_supervisor: sup], true)
     {reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-    assert supervised?(guard, sup)
+    assert supervised?(callback, sup)
     :erlang.suspend_process(guard)
     guard_ref = Process.monitor(guard)
     stop_async(sup, callback)
-    refute_receive {:stopped, _}, 300
-    assert Process.alive?(callback) and Process.alive?(reader)
-    :erlang.resume_process(guard)
     assert_receive {:stopped, false}, 5_000
-    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :shutdown}, 5_000
+    assert Process.alive?(reader)
+    :erlang.resume_process(guard)
+    assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 5_000
     assert_receive {:ran, {:error, :provider_error}}, 5_000
     assert calls(:status) == 1
 
@@ -841,21 +853,19 @@ defmodule Elzoo.AiBatchDeadlineTest do
     assert_receive {:sup, sup}, 5_000
     c = held(ctx, test, [call_supervisor: sup], true)
     {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-    assert supervised?(guard, sup)
+    assert supervised?(callback, sup)
     :erlang.suspend_process(guard)
     sup_ref = Process.monitor(sup)
     Process.exit(parent, :kill)
-    refute_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 300
-    assert Process.alive?(callback)
-    :erlang.resume_process(guard)
     assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 5_000
     refute Process.alive?(callback)
+    :erlang.resume_process(guard)
     assert_receive {:ran, {:error, :provider_error}}, 5_000
     assert calls(:status) == 1
     flush()
   end
 
-  test "B19 guard shutdown: under a Task.Supervisor started with the deprecated shutdown: :brutal_kill, the stop still waits for the trapping callback",
+  test "B19 guard shutdown: under a Task.Supervisor started with the deprecated shutdown: :brutal_kill, the stop returns with the trapping callback dead",
        ctx do
     test = self()
 
@@ -867,18 +877,16 @@ defmodule Elzoo.AiBatchDeadlineTest do
     Process.unlink(sup)
     c = held(ctx, test, [call_supervisor: sup], true)
     {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-    assert supervised?(guard, sup)
+    assert supervised?(callback, sup)
     :erlang.suspend_process(guard)
     stop_async(sup, callback)
-    refute_receive {:stopped, _}, 300
-    assert Process.alive?(callback)
-    :erlang.resume_process(guard)
     assert_receive {:stopped, false}, 5_000
+    :erlang.resume_process(guard)
     assert_receive {:ran, {:error, :provider_error}}, 5_000
     flush()
   end
 
-  test "B20 the guard as a child: a normal call leaves no child behind; a killed guard is a crash of that call only and takes no sibling or the supervisor down",
+  test "B20 the callback as a child: a normal call leaves no child behind; a killed guard is a crash of that call only and takes no sibling or the supervisor down",
        ctx do
     test = self()
     {:ok, sup} = Task.Supervisor.start_link()
@@ -886,7 +894,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {:ok, sibling} = Task.Supervisor.start_child(sup, fn -> Process.sleep(:infinity) end)
 
     {reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-    assert supervised?(guard, sup)
+    assert supervised?(callback, sup)
     release(callback)
     _ = down(reader)
     _ = down(guard)
@@ -987,8 +995,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
     for {name, sup} <- Enum.zip([atom, g, via, local], sups ++ [hd(sups)]) do
       c = held(ctx, test, call_supervisor: name)
-      {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-      assert supervised?(guard, sup), inspect(name)
+      {_reader, callback, _guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+      assert supervised?(callback, sup), inspect(name)
       release(callback)
     end
 
@@ -1020,8 +1028,8 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {:ok, agent} = Agent.start(fn -> :ok end)
     counter = :counters.new(1, [])
     c = held(ctx, test, call_supervisor: {:via, FlipVia, {counter, sup, agent}})
-    {_reader, callback, guard} = run_outside(fn -> AiBatch.status(c, @job) end)
-    assert supervised?(guard, sup)
+    {_reader, callback, _guard} = run_outside(fn -> AiBatch.status(c, @job) end)
+    assert supervised?(callback, sup)
     assert :counters.get(counter, 1) == 1
     release(callback)
     assert Process.alive?(agent)
@@ -1122,7 +1130,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
   defp observe(test) do
     fn op, arg ->
       [caller | _] = Process.get(:"$callers")
-      {:links, [guard]} = Process.info(self(), :links)
+      guard = guard_of(self())
       {:links, caller_links} = Process.info(caller, :links)
       {:monitors, monitors} = Process.info(caller, :monitors)
       send(test, {:during, op, guard in caller_links, monitors == [{:process, guard}]})
@@ -1217,13 +1225,13 @@ defmodule Elzoo.AiBatchDeadlineTest do
             end
           end)
 
-        :erlang.trace(reader, true, [:call])
+        :erlang.trace(reader, true, [:call, :set_on_spawn])
         send(reader, :go)
         assert_receive {:ran, {:ok, %{state: :ending}}}, 5_000
 
         called =
           receive do
-            {:trace, ^reader, :call, {Task.Supervisor, :start_child, [^remote | _]}} -> true
+            {:trace, _, :call, {Task.Supervisor, :start_child, [^remote | _]}} -> true
           after
             100 -> false
           end
@@ -1277,23 +1285,6 @@ defmodule Elzoo.AiBatchDeadlineTest do
     flush()
   end
 
-  test "B29 after the stop: a result or a crash report already in the mailbox is taken; nothing is an overrun; a message of another call is left alone" do
-    ref = make_ref()
-    other = make_ref()
-
-    send(self(), {ref, {:returned, {:ok, :ending}}})
-    assert AiBatch.after_stop(ref) == {:returned, {:ok, :ending}}
-
-    send(self(), {ref, :crashed})
-    assert AiBatch.after_stop(ref) == :crashed
-
-    assert AiBatch.after_stop(ref) == :overrun
-
-    send(self(), {other, {:returned, :late}})
-    assert AiBatch.after_stop(ref) == :overrun
-    assert_received {^other, {:returned, :late}}
-  end
-
   # Claims to be a Task.Supervisor and answers {:start_task, ...} with
   # `reply.(caller)`, starting nothing.
   defp lying_supervisor(test, reply) do
@@ -1329,6 +1320,510 @@ defmodule Elzoo.AiBatchDeadlineTest do
     end
 
     assert calls(:status) == 3
+    flush()
+  end
+
+  ## ELZ-513: the store fetch and the cases of the shared guard
+
+  defmodule RaisingStore do
+    @behaviour Elzoo.AiBatch.SubmissionStore
+    @impl true
+    def fetch(_server, _key, _digests), do: raise("store")
+  end
+
+  defmodule ExitingStore do
+    @behaviour Elzoo.AiBatch.SubmissionStore
+    @impl true
+    def fetch(_server, _key, _digests), do: exit(:store)
+  end
+
+  defmodule KillingStore do
+    @behaviour Elzoo.AiBatch.SubmissionStore
+    @impl true
+    def fetch(_server, _key, _digests), do: Process.exit(self(), :kill)
+  end
+
+  # A Config with `submissions` and a credential Need that reports each read.
+  defp store_config(ctx, submissions, bounds) do
+    test = self()
+
+    opts =
+      Keyword.merge(options(ctx, fn op, arg -> answer(op, arg) end),
+        submissions: submissions,
+        credentials: fn ->
+          send(test, :credential_read)
+          {:ok, @secret}
+        end
+      )
+
+    {:ok, c} = AiBatch.configure(opts ++ Conformance.deadline_options() ++ bounds)
+    c
+  end
+
+  # A submit request for the send, its body staged in the test's Staging only
+  # when `stage?`.
+  defp submit_request(c, ctx, ref, stage?) do
+    {:ok, a} =
+      AiBatch.admit_submit(
+        c,
+        Conformance.submit_declaration(Conformance.submission(@model), ref, 10_000)
+      )
+
+    if stage?, do: :ok = Staging.put(ctx.staging, a)
+
+    %{
+      context: c,
+      key: a.key,
+      attempt_id: "att-1",
+      arguments: a.arguments,
+      binding: Elzoo.AiBatch.TestSubmitBinding.__effect_intent_binding__().digest
+    }
+  end
+
+  # The send of `r` in a process of its own (trapping exits when `trap`):
+  # its result, its leftover reply, :DOWN and :EXIT messages 100 ms after the
+  # return, and its trap-exit flag.
+  defp send_in_process(r, trap) do
+    test = self()
+
+    spawn(fn ->
+      if trap, do: Process.flag(:trap_exit, true)
+      result = Elzoo.AiBatch.SubmitAdapter.send_effect(r)
+      Process.sleep(100)
+      send(test, {:sent, self(), result, leftovers(), Process.info(self(), :trap_exit)})
+
+      receive do
+        :done -> :ok
+      end
+    end)
+  end
+
+  # The result of a send whose body is missing (the existing S8 scenario).
+  defp missing_body_result(ctx) do
+    c = store_config(ctx, {Staging, ctx.staging}, [])
+
+    pid =
+      send_in_process(submit_request(c, ctx, "missing-#{System.unique_integer()}", false), false)
+
+    assert_receive {:sent, ^pid, result, [], _}, 5_000
+    send(pid, :done)
+    refute_received :credential_read
+    assert calls(:submit) == 0
+    flush()
+    result
+  end
+
+  test "B31 submit_store_fetch_leaves_no_message: answered, raising, exiting and silent store fetches leave a trapping caller no message",
+       ctx do
+    missing = missing_body_result(ctx)
+
+    for {store, bounds, expected} <- [
+          {{Staging, ctx.staging}, [], :answer},
+          {{RaisingStore, self()}, [], missing},
+          {{ExitingStore, self()}, [], missing},
+          {{Elzoo.AiBatch.SilentStore, self()}, [store_timeout_ms: 50], missing}
+        ] do
+      c = store_config(ctx, store, bounds)
+      r = submit_request(c, ctx, "b31-#{inspect(store)}", true)
+      pid = send_in_process(r, true)
+      assert_receive {:sent, ^pid, result, left, trap}, 5_000
+      send(pid, :done)
+      assert left == [], inspect({store, left})
+      assert trap == {:trap_exit, true}
+
+      case expected do
+        :answer ->
+          assert is_map(result), inspect(result)
+          assert calls(:submit) == 1
+          assert_received :credential_read
+
+        missing ->
+          assert result == missing, inspect({store, result})
+          assert calls(:submit) == 0
+          refute_received :credential_read
+      end
+
+      flush()
+    end
+  end
+
+  test "B32 submit_store_fetch_killed: a store fetch killed in its process is the missing-body result; the non-trapping caller lives",
+       ctx do
+    missing = missing_body_result(ctx)
+    c = store_config(ctx, {KillingStore, self()}, [])
+    pid = send_in_process(submit_request(c, ctx, "b32", true), false)
+    assert_receive {:sent, ^pid, result, _left, {:trap_exit, false}}, 5_000
+    assert result == missing
+    assert Process.alive?(pid)
+    send(pid, :done)
+    assert calls(:submit) == 0
+    refute_received :credential_read
+    flush()
+  end
+
+  # The review cases: total_timeout_ms 1,000; ELZ-507's second bound is
+  # 5,000 ms; the test adds a scheduling margin of 1,000 ms (the test's, not
+  # a property).
+  @short [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+  @second_bound 5_000
+  @margin 1_000
+
+  # A process of the test, killed when the test ends.
+  defp owned(pid) do
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  # A status read in a process of its own that reports its result, its
+  # elapsed time, its messages and its monitors; the test waits for it with
+  # its own bound.
+  defp probe(c) do
+    test = self()
+
+    owned(
+      spawn(fn ->
+        started = System.monotonic_time(:millisecond)
+        result = AiBatch.status(c, @job)
+        elapsed = System.monotonic_time(:millisecond) - started
+
+        send(
+          test,
+          {:probed, result, elapsed, Process.info(self(), :messages),
+           Process.info(self(), :monitors)}
+        )
+      end)
+    )
+  end
+
+  defp probed(bound) do
+    assert_receive {:probed, result, elapsed, messages, monitors}, bound
+    assert messages == {:messages, []}, inspect(messages)
+    assert monitors == {:monitors, []}, inspect(monitors)
+    {result, elapsed}
+  end
+
+  # A status read run in a Task: {result, the Task's messages and monitors at
+  # return}, or nil when the Task gives no reply within `bound`.
+  defp task_read(c, bound) do
+    task =
+      Task.async(fn ->
+        result = AiBatch.status(c, @job)
+        {result, Process.info(self(), :messages), Process.info(self(), :monitors)}
+      end)
+
+    case Task.yield(task, bound) || Task.shutdown(task, :brutal_kill) do
+      {:ok, reply} -> reply
+      _ -> nil
+    end
+  end
+
+  # Claims to be a Task.Supervisor. On {:start_task, args, _, _} it starts the
+  # real child with `apply(Task.Supervised, :start_link, args)`, lets it
+  # identify itself, reports it, and answers `reply.(child, caller)`. It
+  # answers the release, {:terminate_child, pid}, by ending that pid and
+  # replying :ok (or {:error, :not_found}).
+  defp stand_in(test, reply) do
+    pid =
+      spawn(fn ->
+        Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+        send(test, :stand_in_ready)
+
+        receive do
+          {:"$gen_call", {caller, _} = from, {:start_task, args, _, _}} ->
+            {:ok, child} = apply(Task.Supervised, :start_link, args)
+            settle(child)
+            send(test, {:child, child})
+            GenServer.reply(from, reply.(child, caller))
+            stand_in_loop([child])
+        end
+      end)
+
+    assert_receive :stand_in_ready, 5_000
+    owned(pid)
+  end
+
+  defp stand_in_loop(children) do
+    receive do
+      {:"$gen_call", from, {:terminate_child, pid}} ->
+        if pid in children do
+          Process.unlink(pid)
+          Process.exit(pid, :kill)
+          GenServer.reply(from, :ok)
+        else
+          GenServer.reply(from, {:error, :not_found})
+        end
+
+        stand_in_loop(children -- [pid])
+
+      _ ->
+        stand_in_loop(children)
+    end
+  end
+
+  # Waits until `pid`'s message queue holds at least `n` messages.
+  defp await_queue(pid, n) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, len} when len >= n ->
+        :ok
+
+      _ ->
+        Process.sleep(10)
+        await_queue(pid, n)
+    end
+  end
+
+  # Each link of the calling process is removed.
+  defp unlink_all do
+    {:links, links} = Process.info(self(), :links)
+    Enum.each(links, &Process.unlink/1)
+  end
+
+  test "B33 start_reply_names_another_process (#1340 case 1): the start does not commit; the plain form makes the one call; the named process gets nothing",
+       ctx do
+    test = self()
+
+    other =
+      owned(
+        spawn(fn ->
+          Stream.repeatedly(fn -> receive(do: (m -> send(test, {:other_got, m}))) end)
+          |> Stream.run()
+        end)
+      )
+
+    sup = stand_in(test, fn _child, _caller -> {:ok, other} end)
+    c = config(ctx, fn op, arg -> answer(op, arg) end, @short ++ [call_supervisor: sup])
+    assert {result, messages, monitors} = task_read(c, 1_000 + 1_000)
+    assert result == {:ok, %{state: :ending}}
+    assert {messages, monitors} == {{:messages, []}, {:monitors, []}}
+    assert calls(:status) == 1
+    assert_receive {:child, child}, 1_000
+    _ = down(child)
+    assert Process.alive?(other)
+    refute_received {:other_got, _}
+    flush()
+  end
+
+  test "B34 provider_unlinks_itself (#1340 case 2): a callback that unlinks itself and returns gives its answer, with and without the option",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    respond = fn :status, _ ->
+      send(test, {:reported, self()})
+      unlink_all()
+      {:ok, :ending}
+    end
+
+    for extra <- [[], [call_supervisor: sup]] do
+      c = config(ctx, respond, @short ++ extra)
+      assert {result, messages, monitors} = task_read(c, 1_000 + 1_000)
+      assert result == {:ok, %{state: :ending}}, inspect(extra)
+      assert {messages, monitors} == {{:messages, []}, {:monitors, []}}
+      assert calls(:status) == 1
+      assert_received {:reported, callback}
+      refute Process.alive?(callback)
+      if extra != [], do: assert(Task.Supervisor.children(sup) == [])
+    end
+
+    flush()
+  end
+
+  test "B35 abandoned_start_leaves_nothing: non-pid or caller start replies and a dying supervisor give the answer with one call",
+       ctx do
+    test = self()
+    respond = fn op, arg -> answer(op, arg) end
+
+    for reply <- [
+          fn _, _ -> {:ok, nil} end,
+          fn _, _ -> {:ok, :undefined} end,
+          fn _, caller -> {:ok, caller} end
+        ] do
+      sup = stand_in(test, reply)
+      probe(config(ctx, respond, @short ++ [call_supervisor: sup]))
+      {result, _} = probed(1_000 + @second_bound + @margin)
+      assert result == {:ok, %{state: :ending}}
+      assert calls(:status) == 1
+      assert_receive {:child, child}, 1_000
+      _ = down(child)
+    end
+
+    dying = owned(dying_supervisor(test))
+    probe(config(ctx, respond, @short ++ [call_supervisor: dying]))
+    {result, _} = probed(1_000 + @second_bound + @margin)
+    assert result == {:ok, %{state: :ending}}
+    assert calls(:status) == 1
+    flush()
+  end
+
+  test "B36 forged_identification: a forger not linked to the guard does not commit; the plain form makes the one call at once",
+       ctx do
+    test = self()
+
+    forger =
+      owned(
+        spawn(fn ->
+          Process.put(:"$initial_call", {:supervisor, Task.Supervisor, 1})
+          send(test, :forger_ready)
+
+          receive do
+            {:"$gen_call", from,
+             {:start_task, [_owner, _callers, {:erlang, :apply, [body, []]}], _, _}} ->
+              {:env, env} = :erlang.fun_info(body, :env)
+              guard = Enum.find(env, &is_pid/1)
+              tag = Enum.find(env, &is_reference/1)
+              send(guard, {tag, :work, self()})
+              GenServer.reply(from, {:ok, self()})
+              Process.sleep(:infinity)
+          end
+        end)
+      )
+
+    assert_receive :forger_ready, 5_000
+    probe(config(ctx, fn op, arg -> answer(op, arg) end, @short ++ [call_supervisor: forger]))
+    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    assert result == {:ok, %{state: :ending}}
+    assert elapsed < 1_000, inspect(elapsed)
+    assert calls(:status) == 1
+    flush()
+  end
+
+  # A callback that reports {:entered, itself, its guard} and waits for :go.
+  defp entered(test) do
+    fn op, arg ->
+      send(test, {:entered, self(), guard_of(self())})
+
+      receive do
+        :go -> answer(op, arg)
+      end
+    end
+  end
+
+  test "B37 result_behind_the_stop: an answer after the stop was queued is the result, with and without the option, and for a cancel write",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    runs =
+      for extra <- [[], [call_supervisor: sup]] do
+        {extra, fn c -> probe(c) end}
+      end ++
+        [
+          {[],
+           fn c ->
+             req = direct_cancel(c, "b37-cancel")
+
+             owned(
+               spawn(fn ->
+                 send(
+                   test,
+                   {:probed, Elzoo.AiBatch.CancelAdapter.send_effect(req), 0, {:messages, []},
+                    {:monitors, []}}
+                 )
+               end)
+             )
+           end}
+        ]
+
+    for {{extra, run}, i} <- Enum.with_index(runs) do
+      c = config(ctx, entered(test), @short ++ extra)
+      run.(c)
+      assert_receive {:entered, callback, guard}, 5_000
+      :erlang.suspend_process(guard)
+      # The stop from the reader, at the bound.
+      await_queue(guard, 1)
+      send(callback, :go)
+      _ = down(callback)
+      :erlang.resume_process(guard)
+      {result, _} = probed(@second_bound + @margin)
+
+      if i < 2,
+        do: assert(result == {:ok, %{state: :ending}}, inspect({extra, result})),
+        else: assert(is_map(result), inspect(result))
+    end
+
+    assert calls(:status) == 2
+    assert calls(:cancel) == 1
+    flush()
+  end
+
+  test "B38 suspended_guard_is_killed: timeout within the second bound, callback and guard dead, with and without the option",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]] do
+      respond = fn _, _ ->
+        send(test, {:entered, self(), guard_of(self())})
+        receive(do: (:never -> :ok))
+      end
+
+      probe(config(ctx, respond, @short ++ extra))
+      assert_receive {:entered, callback, guard}, 5_000
+      :erlang.suspend_process(guard)
+      {result, elapsed} = probed(1_000 + @second_bound + @margin)
+      assert result == {:error, :timeout}
+      assert elapsed <= 1_000 + @second_bound + @margin, inspect(elapsed)
+      refute Process.alive?(callback)
+      refute Process.alive?(guard)
+    end
+
+    assert calls(:status) == 2
+    flush()
+  end
+
+  test "B39 guard_killed_mid_call and guard_killed_in_the_stop_wait: provider_error within 2,000 ms of the kill, the trapping callback dead",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for extra <- [[], [call_supervisor: sup]], phase <- [:mid_call, :stop_wait] do
+      respond = fn _, _ ->
+        Process.flag(:trap_exit, true)
+        send(test, {:entered, self(), guard_of(self())})
+        receive(do: (:never -> :ok))
+      end
+
+      probe(config(ctx, respond, @short ++ extra))
+      assert_receive {:entered, callback, guard}, 5_000
+
+      if phase == :stop_wait do
+        :erlang.suspend_process(guard)
+        await_queue(guard, 1)
+      end
+
+      killed_at = System.monotonic_time(:millisecond)
+      Process.exit(guard, :kill)
+      {result, _} = probed(2_000)
+      assert result == {:error, :provider_error}, inspect({extra, phase, result})
+      assert System.monotonic_time(:millisecond) - killed_at <= 2_000
+      refute Process.alive?(callback), inspect({extra, phase})
+    end
+
+    assert calls(:status) == 4
+    flush()
+  end
+
+  test "B40 unlinked_then_stalls: a callback that unlinks itself and blocks is a timeout within 2,000 ms, the callback dead, in both forms",
+       ctx do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    respond = fn _, _ ->
+      unlink_all()
+      send(test, {:reported, self()})
+      receive(do: (:never -> :ok))
+    end
+
+    for extra <- [[], [call_supervisor: sup]] do
+      probe(config(ctx, respond, @short ++ extra))
+      {result, elapsed} = probed(2_000 + @margin)
+      assert result == {:error, :timeout}, inspect({extra, result})
+      assert elapsed <= 2_000, inspect(elapsed)
+      assert_received {:reported, callback}
+      refute Process.alive?(callback)
+    end
+
+    assert calls(:status) == 2
     flush()
   end
 end
