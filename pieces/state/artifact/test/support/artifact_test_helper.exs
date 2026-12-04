@@ -3326,6 +3326,82 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     assert MapSet.new(members.values) == MapSet.new(position.values)
   end
 
+  def repair_pruned_membership(%{art: base}) do
+    {art, caller, stream, head, membership} = damage_fixture(base, :retained)
+    store = art.store
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    position = load_full(art, caller, stream, head, :position)
+
+    # Updating both membership branches at 48 keeps the root readable
+    # after retention through 47 but leaves older descendants.
+    additions =
+      for %{first: first, last: last} <- membership.node.entries do
+        Enum.find_value(1..128, fn number ->
+          id = "post-floor-#{number}"
+          if member_key(id) in first..last, do: id
+        end)
+      end
+
+    assert Enum.all?(additions, &is_binary/1)
+    append_ids(store, stream, additions ++ List.duplicate("id-1", 15 - length(additions)))
+    assert {:ok, %{retained_through: 47}} = Artifact.compact_index(art, caller)
+    append_ids(store, stream, ["id-1"])
+    assert {:ok, %{digest: witness}, head} = Store.read(store, :read_at, [stream, 48])
+
+    positions = CheckpointTree.position_items(position.values ++ additions)
+    members = CheckpointTree.membership_items(position.values ++ additions)
+    added_members = CheckpointTree.membership_items(additions)
+    count = length(positions)
+
+    assert {:ok, :written, position, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :position,
+               48,
+               witness,
+               positions,
+               position,
+               positions,
+               count
+             )
+
+    assert {:ok, :written, membership, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :membership,
+               48,
+               witness,
+               members,
+               membership,
+               added_members,
+               count
+             )
+
+    assert Enum.map(membership.node.entries, & &1.sequence) == [48, 48]
+    key = CheckpointTree.root_version(:membership, :incremental)
+    assert {:ok, checkpoint} = Store.read(store, :read_checkpoint, [stream, 48, key])
+    assert :invalid = CheckpointTree.load(store, stream, scope, :membership, checkpoint, head)
+
+    id =
+      Enum.find(position.values, fn candidate ->
+        membership.children
+        |> member_path(member_key(candidate))
+        |> Enum.any?(&(&1.entry.sequence < 47))
+      end)
+
+    assert is_binary(id)
+    append_ids(store, stream, [id])
+    counted = observe_index_checkpoints(art, stream)
+
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, count)
+    key = CheckpointTree.child_version(:position, hd(position.node.entries).index)
+    assert_received {:index_checkpoint_read, ^stream, 48, ^key}
+  end
+
   def carry_membership_damage(%{art: base}) do
     {art, caller, stream, head, membership} = damage_fixture(base, :unpruned)
     path = member_path(membership.children, member_key("id-1"))

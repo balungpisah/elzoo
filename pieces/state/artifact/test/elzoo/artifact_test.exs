@@ -2833,6 +2833,11 @@ defmodule Elzoo.ArtifactTest do
     end
   end
 
+  test "ELZ-533 recovers from a pruned membership child below a readable root" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_pruned_membership(m)
+  end
+
   test "ELZ-533 index writes carry unread membership damage until full compaction encounters it" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveIndexScenarios.carry_membership_damage(m)

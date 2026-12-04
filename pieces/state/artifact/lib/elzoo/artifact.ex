@@ -1918,7 +1918,7 @@ defmodule Elzoo.Artifact do
           {:ok, members} ->
             select_index_page(view, members, ids, mode, write?)
 
-          :invalid ->
+          reason when reason in [:invalid, :pruned_child] ->
             recover_index(view)
 
           :retained ->
