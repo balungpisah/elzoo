@@ -1439,7 +1439,7 @@ runs; a push run whose log could not be read is left out):
 | `integration/sql` | 32 | 11.9 s | 15.6 s | 29.5 s | 120 s | 4.1 |
 | `integration/jobs` | 32 | 5.6 s | 6.2 s | 8.8 s | 120 s | 13.6 |
 
-The failed run is the slowest of the 32 for every consumer (`state/scheduler` 40.7 s, `assembly/durable-job` 97.9 s,
+The failed run is the slowest of the 32 for every other consumer (`state/scheduler` 40.7 s, `assembly/durable-job` 97.9 s,
 `integration/sql` 29.5 s). The `integration/ai-text` total is not printed there, since ExUnit kills the test at the limit,
 so its time is at least 120 s. A fit of the 31 printed totals against each sibling puts it at about 115 s, which the cut-off
 bounds from below at 120 s (the fit leaves the range of the data). The rule of ELZ-062 and ELZ-153 (the largest measured
