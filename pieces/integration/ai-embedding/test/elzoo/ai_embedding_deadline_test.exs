@@ -213,7 +213,8 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
           assert {:error, :adapter_error, :ai_embedding} == send_effect(config(fail))
           drain()
 
-          # A sender with either trap-exit flag keeps it, and gets no :EXIT.
+          # A sender with either trap-exit flag keeps it, and its mailbox is
+          # empty after the return.
           for trap <- [false, true] do
             r = req(config(fail), "fail-#{i}-#{trap}")
             test = self()
@@ -221,13 +222,18 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
             spawn(fn ->
               Process.flag(:trap_exit, trap)
               result = Adapter.send_effect(r)
-              send(test, {:trapped, result, Process.info(self(), :trap_exit), leftovers()})
+
+              send(
+                test,
+                {:trapped, result, Process.info(self(), :trap_exit),
+                 Process.info(self(), :messages)}
+              )
             end)
 
             assert_receive {:trapped, result, flag, left}, 5_000
             assert result == {:error, :adapter_error, :ai_embedding}
             assert flag == {:trap_exit, trap}, inspect({kind, trap})
-            assert left == [], inspect({kind, trap, left})
+            assert left == {:messages, []}, inspect({kind, trap, left})
             drain()
           end
         end)
@@ -496,18 +502,6 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
     after
       0 -> :ok
     end
-  end
-
-  # The calling process's reply, :DOWN and :EXIT messages.
-  defp leftovers do
-    {:messages, messages} = Process.info(self(), :messages)
-
-    Enum.filter(messages, fn
-      {:EXIT, _, _} -> true
-      {:DOWN, _, _, _, _} -> true
-      {ref, _} when is_reference(ref) -> true
-      _ -> false
-    end)
   end
 
   # ---- call_supervisor, through runtime/bounded-call -------------------

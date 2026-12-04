@@ -197,10 +197,13 @@ accepting that the first request may have been processed. Only
 `credentials_unavailable` is retried automatically, after `:rearm`, within the
 policy and the deadline; `unknown` is never retried, in every policy mode.
 
-A provider call that has not answered by `total_timeout_ms` is the tag
-`timeout`, like a transport timeout after the request was sent. Under a named
-supervisor, an answer or crash that the call gives inside the 500 ms window
-after the deadline is returned instead (ELZ-507 P4).
+The stop of a provider call begins at `total_timeout_ms`. A call whose answer
+or crash has not reached its guard when the guard acts on the stop is ended and
+is the tag `timeout`, like a transport timeout after the request was sent. An
+answer or crash that reaches the guard before it acts on the stop, or behind
+the stop, is returned instead, in both forms; under a named supervisor, so is
+one that the call gives inside the 500 ms window after the deadline, while the
+supervisor ends it (ELZ-507 P4).
 
 ## Conformance kit
 
@@ -280,13 +283,19 @@ no stub server and no process.
   owner's Control; a deadline cannot erase a dispatched call.
 - The total bound covers `call/2` only: the credential Need, `translate/2`,
   `decode/2` and the response checks run outside it.
-- Return time: the send can last beyond `total_timeout_ms`, by at most
-  `runtime/bounded-call`'s second bound of 5,000 ms (ELZ-507 P6a), whatever the
-  supervisor does. With a pid or a name, a `:not_started` that arrives late
-  (at most about 3,000 ms after the deadline, the guard's cleanup bound) is
-  followed by the plain run with the time left, which after the deadline is
-  none: that run never starts the call (ELZ-507 P4) and returns within its own
-  second bound.
+- Return time: each `runtime/bounded-call` run returns within its own
+  deadline plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the
+  supervisor does. With `nil` and `:owner` the send makes one run, so the call
+  part of the send returns within `total_timeout_ms` + 5,000 ms. With a pid or
+  a name, the supervised run can give `:not_started` as late as about
+  3,000 ms after the deadline (the guard's cleanup bound); the send then makes
+  a second, plain run with the time left, which after the deadline is none:
+  that run never starts the call (ELZ-507 P4), and it has its own cleanup and
+  second bound. The credential Need, `translate/2`, `decode/2` and the
+  response checks run outside these bounds. With a remote supervisor, a full
+  distribution buffer can suspend the guard and the send task, and a receive
+  deadline does not run during that suspension, so the bounds hold only as far
+  as the distribution channel lets them run (ELZ-507 Limits).
 - Under a named supervisor the call may still run, and its answer or crash be
   returned, for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
 - The send task's death is seen through a monitor, so the call may run briefly
@@ -324,16 +333,24 @@ no stub server and no process.
 - ELZ-478 (#1114, breaking): each provider call is bounded in total by the new
   `total_timeout_ms` (1..3,600,000, default 600,000), and `call_supervisor`
   takes effect. What breaks:
-  1. A provider call that runs longer than `total_timeout_ms` (600,000 by
-     default) in total is now `{:unknown, :timeout}`.
+  1. A provider call that has not answered when its stop begins, at
+     `total_timeout_ms` (600,000 by default), is ended and is now
+     `{:unknown, :timeout}`, unless its answer or crash reaches the guard
+     before the guard has ended it: one queued before the guard acts on the
+     stop (in both forms), or under a named supervisor one given inside the
+     500 ms window after the deadline, is returned instead (ELZ-507 P4).
   2. `call/2` runs in a process of its own through `runtime/bounded-call`,
-     not in the send task itself. By default (the plain form) the call ends
-     after the send task, and no supervisor's stop waits for it.
+     not in the send task itself. By default (the plain form) no
+     supervisor's stop waits for it. Its process is down before the send
+     returns (ELZ-507 P6, within ELZ-507's Limits); a send task that dies
+     while the call is in flight is seen through a monitor, so the call may
+     briefly outlive it (ELZ-507 P5).
   3. With `call_supervisor`, each call that runs under the named
      `Task.Supervisor` takes one child slot of it while it runs. When that
      supervisor is at `max_children` (also when the send tasks under it fill
-     it), the call runs in the plain form instead: no slot, and no stop of
-     that supervisor waits for it.
+     it), the call runs in the plain form instead, with the time left of
+     `total_timeout_ms` (after the deadline none, and the call does not
+     start): no slot, and no stop of that supervisor waits for it.
 
   How to move:
   1. Set `total_timeout_ms` (up to 3,600,000) if calls legitimately run

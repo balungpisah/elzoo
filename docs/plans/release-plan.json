@@ -17100,7 +17100,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "327f919e56efb73e7c440c87343c6426fd4bd4d525df7cca42847323eea38e63",
+      "manifest_sha256": "6987c8f5b2c0f565e94485c88aff7f2760c6f7a3e490a9757d470d526591da88",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {

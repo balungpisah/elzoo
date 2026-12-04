@@ -42,9 +42,9 @@ defmodule Elzoo.AiEmbedding do
   32,768), `max_request_bytes` (1..65,536, default 65,536; the canonical payload
   bound), `receive_timeout_ms` (1..600,000, default 60,000: the provider's
   inactivity bound of one wait for data), `total_timeout_ms` (1..3,600,000,
-  default 600,000: the whole provider call, enforced through
-  `runtime/bounded-call`, which ends the call at the bound, ELZ-507 P4; no
-  ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
+  default 600,000: the whole provider call, through `runtime/bounded-call`,
+  whose stop begins at this bound, ELZ-507 P4; no ordering rule against
+  `receive_timeout_ms`) and `call_supervisor` (see
   below). Fixed for the Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
 
