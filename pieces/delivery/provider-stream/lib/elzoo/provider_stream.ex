@@ -67,7 +67,10 @@ defmodule Elzoo.ProviderStream do
   # call: they run only as its children, started through it. The scope kills a
   # requester's children when that requester ends, and on the caller's death or
   # at run/3's return it refuses new children, kills all it has, waits for their
-  # exits and exits. run/3 returns only after the scope is gone (bounded).
+  # exits and exits. The scope tells the caller each child's pid before that
+  # child runs anything; once the scope is gone (or killed at its bound), the
+  # caller kills every child it was told of and awaits its end, bounded, so a
+  # child that traps exits is also dead when run/3 returns.
   defp bounded(body, model, sink, c, deadline, seam) do
     scope = scope_start(self())
 
@@ -90,19 +93,25 @@ defmodule Elzoo.ProviderStream do
   @scope_ms 5_000
 
   @doc false
-  # Starts the scope of one call; it watches `caller`. Public only for tests.
+  # Starts the scope of one call; it watches `caller` and tells it each child's
+  # pid as {ref, :child, pid}. Returns {scope, ref}. Public only for tests.
   def scope_start(caller) do
-    spawn(fn ->
-      Process.flag(:trap_exit, true)
-      scope(Process.monitor(caller), %{})
-    end)
+    ref = make_ref()
+
+    pid =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        scope({caller, ref}, Process.monitor(caller), %{})
+      end)
+
+    {pid, ref}
   end
 
   @doc false
   # Runs `fun` as a child of `scope` and returns {:ok, pid}, or :refused once
   # the scope is closing or gone. The child's $callers starts with the
   # requester, whose end also ends the child. Public only for tests.
-  def scope_child(scope, fun) do
+  def scope_child({scope, _}, fun) do
     ref = Process.monitor(scope)
     send(scope, {:start, self(), ref, fun, Process.get(:"$callers", [])})
 
@@ -121,48 +130,79 @@ defmodule Elzoo.ProviderStream do
   end
 
   @doc false
-  # Closes `scope` and waits until it is gone: its own wait is bounded by
+  # Closes the scope and waits until it is gone: its own wait is bounded by
   # @scope_ms, and a scope that has not ended 1,000 ms after that is killed.
+  # Then every child the scope told of is killed (a kill cannot be trapped)
+  # and its end awaited, up to @scope_ms; every :child message is consumed.
   # Public only for tests.
-  def scope_end(scope) do
-    ref = Process.monitor(scope)
+  def scope_end({scope, ref}) do
+    down = Process.monitor(scope)
     send(scope, :close)
 
     receive do
-      {:DOWN, ^ref, :process, _, _} -> :ok
+      {:DOWN, ^down, :process, _, _} -> :ok
     after
       @scope_ms + 1_000 ->
         Process.exit(scope, :kill)
-        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+        receive do: ({:DOWN, ^down, :process, _, _} -> :ok)
+    end
+
+    # The scope sent every :child message before it ended, so all are here.
+    children = told(ref, [])
+    watched = Enum.map(children, &{&1, Process.monitor(&1)})
+    Enum.each(children, &Process.exit(&1, :kill))
+    last = System.monotonic_time(:millisecond) + @scope_ms
+
+    Enum.each(watched, fn {_, monitor} ->
+      receive do
+        {:DOWN, ^monitor, :process, _, _} -> :ok
+      after
+        max(last - System.monotonic_time(:millisecond), 0) ->
+          Process.demonitor(monitor, [:flush])
+      end
+    end)
+  end
+
+  defp told(ref, children) do
+    receive do
+      {^ref, :child, pid} -> told(ref, [pid | children])
+    after
+      0 -> children
     end
   end
 
-  # children: child pid => the monitor of its requester.
-  defp scope(caller, children) do
+  # children: child pid => the monitor of its requester. A child waits for its
+  # go, which the scope sends only after it has told the caller the child's
+  # pid, so the caller knows every child that may run anything.
+  defp scope({caller, tell} = owner, watch_caller, children) do
     receive do
       {:start, from, ref, fun, callers} ->
         watch = Process.monitor(from)
+        go = make_ref()
 
         child =
           spawn_link(fn ->
+            receive do: ({^go, :go} -> :ok)
             Process.put(:"$callers", [from | callers])
             fun.()
           end)
 
+        send(caller, {tell, :child, child})
+        send(child, {go, :go})
         send(from, {ref, :started, child})
-        scope(caller, Map.put(children, child, watch))
+        scope(owner, watch_caller, Map.put(children, child, watch))
 
       {:EXIT, child, _} ->
         {watch, children} = Map.pop(children, child)
         if watch, do: Process.demonitor(watch, [:flush])
-        scope(caller, children)
+        scope(owner, watch_caller, children)
 
-      {:DOWN, ^caller, :process, _, _} ->
+      {:DOWN, ^watch_caller, :process, _, _} ->
         closing(children)
 
       {:DOWN, watch, :process, _, _} ->
         for {child, ^watch} <- children, do: Process.exit(child, :kill)
-        scope(caller, children)
+        scope(owner, watch_caller, children)
 
       :close ->
         closing(children)

@@ -853,27 +853,83 @@ defmodule Elzoo.ProviderStreamTest do
       resume(cleanup)
     end
 
+    # Forced close: the scope cannot act, run/3 kills it at its bound, and the
+    # link's exit signal alone would leave a child that traps exits alive.
+
+    test "forced close: an HTTP worker whose credentials Need traps exits is dead at return" do
+      test = self()
+
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {:credentials, self()})
+        receive do: (:go -> {:ok, "test-key"})
+      end
+
+      settings =
+        Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000, credentials: trapping)
+
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:credentials, worker}, 30_000
+      [exchange | _] = callers(worker)
+      {:links, [scope]} = Process.info(worker, :links)
+      :erlang.suspend_process(scope)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(worker)
+      resume(scope)
+    end
+
+    test "forced close: a sink that traps exits is dead at return" do
+      test = self()
+
+      sink = fn frame ->
+        Process.flag(:trap_exit, true)
+        send(test, {:held, frame.seq, self()})
+        Process.sleep(:infinity)
+      end
+
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(sink, settings, origin, false)
+      assert_receive {:held, 0, held}, 30_000
+      [proxy, exchange | _] = callers(held)
+      {:links, [guard]} = Process.info(proxy, :links)
+      {:links, [scope]} = Process.info(held, :links)
+      :erlang.suspend_process(guard)
+      :erlang.suspend_process(scope)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(held)
+      resume(guard)
+      resume(scope)
+    end
+
     # The reviewer's orderings, on the scope itself (scope_start/1,
     # scope_child/2 and scope_end/1 are public only for these tests).
 
     test "a sink asked for after the scope began closing is refused and never runs" do
       test = self()
-      scope = Elzoo.ProviderStream.scope_start(self())
-      ref = Process.monitor(scope)
-      :erlang.suspend_process(scope)
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+      ref = Process.monitor(pid)
+      :erlang.suspend_process(pid)
       # The close is queued first, then a start request from a late sink call.
       _closer = spawn(fn -> Elzoo.ProviderStream.scope_end(scope) end)
-      wait_until(fn -> queued?(scope, :close) end)
+      wait_until(fn -> queued?(pid, :close) end)
 
       _late =
         spawn(fn ->
           send(test, {:late, Elzoo.ProviderStream.scope_child(scope, fn -> send(test, :ran) end)})
         end)
 
-      wait_until(fn -> Process.info(scope, :message_queue_len) == {:message_queue_len, 2} end)
-      :erlang.resume_process(scope)
+      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 2} end)
+      :erlang.resume_process(pid)
       assert_receive {:late, :refused}, 5_000
-      assert_receive {:DOWN, ^ref, :process, ^scope, _}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
       refute_received :ran
     end
 
@@ -892,7 +948,8 @@ defmodule Elzoo.ProviderStreamTest do
               receive do: (:never -> :ok)
             end)
 
-          send(test, {:scope, scope, child})
+          {pid, _} = scope
+          send(test, {:scope, pid, child})
           receive do: (:end -> Elzoo.ProviderStream.scope_end(scope))
         end)
 
