@@ -25,6 +25,7 @@ defmodule Elzoo.AiEmbedding do
     :max_input_bytes,
     :max_request_bytes,
     :receive_timeout_ms,
+    :total_timeout_ms,
     :call_supervisor,
     :sink
   ]
@@ -39,24 +40,31 @@ defmodule Elzoo.AiEmbedding do
   `Elzoo.AiEmbedding.Sink`), optional `max_inputs` (1..2048 and at most the
   provider's own limit, default 128), `max_input_bytes` (1..65,536, default
   32,768), `max_request_bytes` (1..65,536, default 65,536; the canonical payload
-  bound), `receive_timeout_ms` (1..600,000, default 60,000) and
-  `call_supervisor` (see below). Fixed for the Config's lifetime; no hot
-  update. The norm tolerance is fixed by the Contract
+  bound), `receive_timeout_ms` (1..600,000, default 60,000: the provider's
+  inactivity bound of one wait for data), `total_timeout_ms` (1..3,600,000,
+  default 600,000: the whole provider call, through `runtime/bounded-call`,
+  whose stop begins at this bound, ELZ-507 P4; no ordering rule against
+  `receive_timeout_ms`) and `call_supervisor` (see
+  below). Fixed for the Config's lifetime; no hot update. The norm tolerance is fixed by the Contract
   (`Elzoo.AiEmbedding.Descriptor.tolerance/0`), not a setting.
 
-  `call_supervisor` (optional, default `nil`): a `Task.Supervisor` that a
-  provider call must not outlive, given as a pid, a name (an atom,
-  `{:global, n}`, `{:via, mod, n}` or `{name, node}`), or `:owner` (the
-  `Task.Supervisor` at the head of the send task's `$ancestors`). On this
-  revision the value is validated and kept and has no other effect, because
-  every provider call runs inside the send task. So for a send that runs as a
-  task of a `Task.Supervisor` (as the EffectIntent owner's sends do), a stop
-  of that supervisor by `Supervisor.stop/1`, by its parent's stop or by its
-  parent's death returns only after the send task, and with it the call, has
-  ended, whatever the child shutdown. A direct kill of that supervisor does
-  not wait. For a named supervisor that the send does not run under, this
-  revision gives no guarantee. A pid or a name is not resolved here; any other
-  value is `{:error, :configuration}`.
+  `call_supervisor` (optional, default `nil`) names where each provider call
+  runs, through `runtime/bounded-call`: `nil` (the plain form; no supervisor's
+  stop waits for the call), `:owner` (the `Task.Supervisor` at the head of the
+  send task's `$ancestors`, else the plain form), a pid, or a name of a
+  `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
+  `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
+  both atoms). With it, each call in flight is a temporary child of that
+  supervisor, and an orderly stop of that supervisor (`Supervisor.stop/1`,
+  its parent's stop or death) returns only after the call has ended; a direct
+  kill of it does not wait. A value that does not name a live local
+  `Task.Supervisor`, a supervisor at `max_children`, or a start that does not
+  commit, is followed by the plain form with the time left; a remote pid,
+  `{name, node}` for another node, or a name that resolves to a pid on
+  another node is used unchecked, and the call, credential included, runs
+  there.
+  The bound covers the start too. Any other value is
+  `{:error, :configuration}`. The README call path has the details.
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
@@ -79,6 +87,8 @@ defmodule Elzoo.AiEmbedding do
            Keyword.get(opts, :max_request_bytes, 65_536),
          timeout when is_integer(timeout) and timeout in 1..600_000 <-
            Keyword.get(opts, :receive_timeout_ms, 60_000),
+         total when is_integer(total) and total in 1..3_600_000 <-
+           Keyword.get(opts, :total_timeout_ms, 600_000),
          call_supervisor = Keyword.get(opts, :call_supervisor),
          true <- call_supervisor?(call_supervisor) do
       {:ok,
@@ -93,6 +103,7 @@ defmodule Elzoo.AiEmbedding do
          max_input_bytes: per,
          max_request_bytes: max,
          receive_timeout_ms: timeout,
+         total_timeout_ms: total,
          call_supervisor: call_supervisor,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)

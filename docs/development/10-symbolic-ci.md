@@ -73,8 +73,11 @@ is sorted. `K = length(heavy) + n`. A `heavy` ID that is not ready, a duplicate 
 not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (the tests and `mix check`) and
 `scripts/aggregate-shards.py` (the plan job, the queue, the skip decision) apply the rule; a root test in
 `test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
-`K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
+As ready non-heavy IDs are added, `K` grows by one whenever their count passes a multiple of `shard_size`.
+At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
 `["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+At ELZ-556, `shard_size` is 35 and `heavy` is `["assembly/checked-command", "assembly/run-engine"]`, giving `K = 7`,
+because shard 5 warned three times (#1358) and the measured times put shard 2 over budget on a slow runner too.
 
 **A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
 limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
@@ -136,6 +139,12 @@ shard 4 418 s, shard 5 867 s; their jobs took 9.2, 15.2, 11.2, 11.4 and 18.3 min
 warning. The run's wall time was 38.6 minutes, set by `check-root` (36.9 minutes); the aggregate is off the critical
 path. Main's push wall time before ELZ-542, with the single aggregate job: 39.9, 40.0 and 46.1 minutes (push runs
 47070430883, 47075352586 and 47076609586).
+
+**ELZ-556 measurement.** In hosted run 47209613030 at head `7280262b`, shard totals (with `mix setup` seconds)
+were 254.8 (50), 617.0 (74), 377.0 (52), 234.4 (52), 471.7 (50), 574.0 (59) and 322.8 (70); shards 2 and 7
+ran on slow-class runners. The largest measured or scaled slow-runner total was 832.3 s, and all seven shard jobs
+passed without a budget warning. The run wall time was 50 min 26 s; the full run failed on the unrelated
+`integration/ai-text` consumer timeout (#1352).
 
 ## Spike-only pull requests (ELZ-158)
 
@@ -737,22 +746,41 @@ consumer. The report says so in its `LIMIT:` line, and the success marker is
 part and affected markers. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
 `scripts/check-roadmap.py` checks them in the plan job.
 
-**Consumer of an added Piece (ELZ-153, owner decision on issue #328).** A ready Piece that the change adds and that
-has no per-ID consumer in the inventory (`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its
-own. A Piece is added when it is a ready ID at the head and not a ready ID at `BASE`: `piece_changes` reads
-`pieces/<id>/piece.json` from the commit `BASE`, and no file there, or a status other than `ready`, means added (key
-`added` of its result). The export of the dependency closure is planned, written and compiled as for every consumer
-(`assert_cure_consumer`). The inner `mix test` gets only the test files of the added ID: the `*_test.exs` files below
-`test/` in the `files` list of its `piece.json`. The test files of its dependencies are copied and not loaded.
-`export_test.exs` holds one test with the tag `new_piece_consumer` for each ready ID outside the inventory,
-`test/test_helper.exs` excludes that tag, and only piece mode passes `--include new_piece_consumer:<ID>`, for the
-added IDs. So the full check, its five parts and affected mode never run these tests (the aggregate consumer holds
-every ready Piece). A changed Piece that was ready at `BASE` gets no such consumer, and neither does a dependant; the
-test arguments of such a change are the ones of before ELZ-153. The report names the IDs in its line
-`Added ready IDs without a per-ID consumer, ...`.
+**Consumer of a changed Piece (ELZ-153, owner decision on issue #328; ELZ-463).** Each ready Piece that the change
+touches (a ready ID at the head) and that has no per-ID consumer in the inventory
+(`Elzoo.CheckSelection.consumer_ids/0`) runs once in a copied consumer of its own, whether or not it was ready at
+`BASE` (ELZ-463; before it, only an added Piece did). `piece_changes` still reports the added IDs (key `added`: no
+`pieces/<id>/piece.json` at `BASE`, or a status other than `ready` there). The export of the dependency closure is
+planned, written and compiled as for every consumer (`assert_cure_consumer`). The inner `mix test` gets only the test
+files of the changed ID: the `*_test.exs` files below `test/` in the `files` list of its `piece.json`. The test files
+of its dependencies are copied and not loaded. `export_test.exs` holds one test with the tag `new_piece_consumer` for
+each ready ID outside the inventory, `test/test_helper.exs` excludes that tag, and piece mode and affected mode pass
+`--include new_piece_consumer:<ID>` for the changed ready IDs of their diff (affected mode also when a shared path
+selects everything). The full check and its five parts have no base and never run these tests (the aggregate shards
+hold every ready Piece). A dependant gets no such consumer. The report names the IDs in its line `Changed ready IDs
+without a per-ID consumer, ...`.
 
-Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`. No other limit
-changed. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
+**Warnings in the copied consumer (ELZ-463).** Every copied consumer compiles with
+`elixirc_options: [warnings_as_errors: true]` (`Elzoo.CureConsumerCase.project/3`) and runs `mix test
+--warnings-as-errors` (both test commands of `run_consumer_suite!/6`, with and without `--slowest-modules`; the
+compile-only run of the whole-catalogue test is `mix compile --warnings-as-errors`), and the copied Cure compiler fails
+on a Cure warning under that option. So a call into a module
+that the copied closure lacks, an "is undefined" warning in the root-free consumer, fails the consumer suite.
+
+Each of these tests has a limit of 300 s, the value that ELZ-062 set for `assembly/durable-job`, unless the table of
+per-ID entries in `Elzoo.CheckSelection` (`lib/elzoo/check_selection.ex`, `own_consumer_limits/0`) gives its ID its own
+limit (ELZ-463, #1302). Each entry holds the ID's measured own-consumer total and its limit. The limit is the largest
+of 300 s, the longest limit that one test of the Piece declares, and twice the measured total, rounded up to whole 5
+minutes, and at most 3,600 s (half of the hosted `check-piece` job's 120 minutes). The comment above the table records
+the measurements. A guard test in `test/export_test.exs` recomputes each entry's limit and fails when it differs, when
+an ID outside the table declares a test limit above 300 s or a test without a bound, or when a limit is above the cap.
+It reads each test's `:timeout` tag as ExUnit compiled it, not the source: from the loaded modules in a full check or
+one of its parts, and otherwise from a child VM that compiles the test files with ExUnit started but running no test
+(`Elzoo.CureConsumerCase.declared_timeouts/2`).
+When the own consumers of one small gate add up to more than 3,600 s, `mix check --piece` prints
+`ELZOO OWN CONSUMERS OVER BUDGET: <s> s > 3600 s ids=<IDs>` (as a `::warning` line in a hosted run) and runs them
+anyway. Inside the copied consumer each test still stops at its own declared limit; a consumer that exceeds its
+own-consumer limit still fails. The ELZ-153 basis of the 300 s default follows. The basis is the rule of the task and one measurement. The rule: the largest measured total decides; at most
 80 s keeps the default limit of 120 s, more than 80 s and at most 200 s gives 300 s, more than 200 s delivers nothing
 (80 s and 200 s are two thirds of the limit above them: a margin for a slower hosted runner, not a measured ratio).
 The measurement: five existing IDs that stand for a new Piece, three runs each, one at a time, on a developer host.
@@ -813,12 +841,11 @@ evidence uses the separately authorized reviewed implementation PR; the PR #219 
 `check-piece` ran, also when the merge is classified as documentation only. So each small-gate merge gets the full
 check on `main`.
 
-**Limits.** The small gate is a selected check, not the full check. The aggregate consumer, the root tests that are
+**Limits.** The small gate is a selected check, not the full check. The aggregate shards, the root tests that are
 not in the list (for example a root test that loads a Piece example or module directly) and the Ash spike run only
-in the full check on `main`. Two things about the export stay unseen before the merge (ELZ-153). A changed Piece
-that was ready at the base and has no per-ID consumer is not exported on its own: a test of it that fails only in a
-copied consumer is seen on `main`. In the consumer of an added Piece the tests of its dependencies do not run; their
-sources are copied and compiled. The aggregate consumer of the full check covers both.
+in the full check on `main`. One thing about the export stays unseen before the merge (ELZ-153, ELZ-463): in the
+consumer of a changed Piece the tests of its dependencies do not run; their sources are copied and compiled. The
+aggregate shards of the full check cover it.
 Measured for ELZ-219 on 2026-11-15 at commit `25d7c8edcb36` (`origin/main`): one launch of
 `mix test test/export_test.exs --only new_piece_consumer` on a developer host that ran other Mix workers at the same
 time (a developer-host time, not a hosted time). It selected the 80 tests that the count predicts (108 ready entries,

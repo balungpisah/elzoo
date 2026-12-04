@@ -91,16 +91,14 @@ defmodule Elzoo.AiEmbedding.Adapter do
     provider = c.provider
     call_opts = %{credential: secret, receive_timeout_ms: c.receive_timeout_ms}
 
-    case provider.call(wire, call_opts) do
-      {:ok, exchange} ->
-        case provider.decode(exchange, request) do
-          {:ok, raw} -> complete(c, request, raw)
-          {:failure, tag} -> {:failure, provider_tag(tag), %{}}
-          {:failure, tag, meta} -> {:failure, provider_tag(tag), meta(meta)}
-          _ -> {:failure, :malformed_response, %{}}
-        end
+    case bounded_call(c, fn -> provider.call(wire, call_opts) end) do
+      {:error, :timeout} ->
+        {:failure, :timeout, %{}}
 
-      {:transport, _} = t ->
+      {:ok, {:ok, exchange}} ->
+        decode(c, provider, request, exchange)
+
+      {:ok, {:transport, _} = t} ->
         {:failure, provider_tag(provider.classify_failure(t)), %{}}
 
       _ ->
@@ -110,6 +108,43 @@ defmodule Elzoo.AiEmbedding.Adapter do
     _ -> {:failure, :adapter_error, %{}}
   catch
     _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  # `call/2` runs through `runtime/bounded-call` under `total_timeout_ms`
+  # (Req's receive timeout bounds only one wait for data): never linked to the
+  # send task, its process down when this returns as ELZ-507 P6 and its Limits
+  # state (ELZ-507 P1 to P9). With
+  # `call_supervisor` the call is a child of that `Task.Supervisor`
+  # (`:owner`: the head of the send task's `$ancestors`). A named supervisor
+  # that gives `:not_started` (`fun` never ran) is followed by the plain form
+  # with the time left, so `call/2` runs once and no error of the first
+  # attempt reaches the send.
+  defp bounded_call(%Config{total_timeout_ms: total, call_supervisor: nil}, fun),
+    do: Elzoo.BoundedCall.run(fun, total)
+
+  defp bounded_call(%Config{total_timeout_ms: total, call_supervisor: :owner}, fun),
+    do: Elzoo.BoundedCall.run(fun, total, supervisor: :owner)
+
+  defp bounded_call(%Config{total_timeout_ms: total, call_supervisor: sup}, fun) do
+    deadline = System.monotonic_time(:millisecond) + total
+
+    case Elzoo.BoundedCall.run(fun, total, supervisor: sup) do
+      {:error, :not_started} ->
+        left = max(deadline - System.monotonic_time(:millisecond), 0)
+        Elzoo.BoundedCall.run(fun, left)
+
+      result ->
+        result
+    end
+  end
+
+  defp decode(c, provider, request, exchange) do
+    case provider.decode(exchange, request) do
+      {:ok, raw} -> complete(c, request, raw)
+      {:failure, tag} -> {:failure, provider_tag(tag), %{}}
+      {:failure, tag, meta} -> {:failure, provider_tag(tag), meta(meta)}
+      _ -> {:failure, :malformed_response, %{}}
+    end
   end
 
   defp provider_tag(tag), do: if(tag in Outcome.provider_tags(), do: tag, else: :adapter_error)
