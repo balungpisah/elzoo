@@ -10,7 +10,8 @@ end
 
 defmodule Elzoo.AiEmbedding.OpenAITest do
   # Every exchange goes to an in-process function plug through Req's :plug option
-  # (no network, stub keys only). Each scenario names its boundary.
+  # (no network, stub keys only), except E12, which drips a body from a
+  # disposable loopback socket on 127.0.0.1. Each scenario names its boundary.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
@@ -729,7 +730,7 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
         {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
         :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
         send(parent, {:socket, socket})
-        drip(socket, 80, parent)
+        drip(socket, 80, parent, nil)
       end)
 
     wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
@@ -741,31 +742,58 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
 
     assert_receive {:socket, _socket}, 5_000
     assert Task.yield(task, 2_000) == nil
-    # The server stamps the close it sees: it must come after the kill, so an
-    # early close (before the call's process was killed) fails here.
+    # Only the kill may end the call: the shutdown finds the call running (no
+    # reply, so Req's own inactivity timeout did not end it first), the drip
+    # was still sending when the kill began, and the server sees the close
+    # after the kill and within 1,000 ms of it.
     killed_at = System.monotonic_time(:millisecond)
-    Task.shutdown(task, :brutal_kill)
-    assert_receive {:closed, reason, closed_at}, 1_000
+    assert Task.shutdown(task, :brutal_kill) == nil
+    assert_receive {:closed, reason, closed_at, last_sent}, 1_000
     assert reason in [:closed, :econnreset]
     assert closed_at >= killed_at, "the connection closed before the kill"
+    assert closed_at - killed_at <= 1_000, inspect(closed_at - killed_at)
+    assert last_sent >= killed_at - 2 * 250, "the drip had stopped before the kill"
     Process.unlink(server)
     Process.exit(server, :kill)
   end
 
-  # Sends one chunked body byte every 250 ms; reports the first failed send.
-  defp drip(_socket, 0, _parent), do: :ok
+  # Sends one chunked body byte every 250 ms on a fixed schedule, whatever
+  # the client sends meanwhile (a leftover request packet is read and
+  # dropped); reports the first sign of the close with the time of the last
+  # successful send.
+  defp drip(_socket, 0, _parent, _last), do: :ok
 
-  defp drip(socket, n, parent) do
+  defp drip(socket, n, parent, last) do
     case :gen_tcp.send(socket, "1\r\nx\r\n") do
       :ok ->
-        case :gen_tcp.recv(socket, 0, 250) do
-          {:error, :timeout} -> drip(socket, n - 1, parent)
-          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
-          {:ok, _} -> drip(socket, n - 1, parent)
+        sent = System.monotonic_time(:millisecond)
+
+        case read_until(socket, sent + 250) do
+          :ok ->
+            drip(socket, n - 1, parent, sent)
+
+          {:error, reason} ->
+            send(parent, {:closed, reason, System.monotonic_time(:millisecond), sent})
         end
 
       {:error, reason} ->
-        send(parent, {:closed, reason, System.monotonic_time(:millisecond)})
+        send(parent, {:closed, reason, System.monotonic_time(:millisecond), last})
+    end
+  end
+
+  # Reads (and drops) what arrives until `until`; :ok at `until`, or the
+  # socket's error.
+  defp read_until(socket, until) do
+    left = until - System.monotonic_time(:millisecond)
+
+    if left <= 0 do
+      :ok
+    else
+      case :gen_tcp.recv(socket, 0, left) do
+        {:ok, _} -> read_until(socket, until)
+        {:error, :timeout} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 end

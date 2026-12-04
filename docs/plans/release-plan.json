@@ -17153,7 +17153,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding-openai/piece.json",
-      "manifest_sha256": "881dfcdd1249d90094e684267e685b1289e5395203f31558ae4f0288dc47257f",
+      "manifest_sha256": "6b661c44b40965ec8c1aa943ee13b01feaf354c3a0827f9c2c11b8cf355d1ca3",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {

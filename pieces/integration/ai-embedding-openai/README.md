@@ -31,11 +31,16 @@ receive_timeout: ms]`. Observed with the pinned version (probes in the task work
 record): a stubbed timeout or 500 gave 4 requests without the setting and 1 with
 it, with or without the halting steps. Tests check each protection on its own.
 `receive_timeout` is Req's per-wait inactivity bound (one wait for socket data),
-not a call bound. The interface's `total_timeout_ms` (`integration/ai-embedding`,
-ELZ-478, through `runtime/bounded-call`) bounds the whole call: its stop begins
-at that bound, and the call's process is ended unless its own answer or crash
-reaches the guard first (ELZ-507 P4). Ending that process stops the exchange,
-because `call/2` runs `Req.request/1` synchronously in it.
+not a call bound; the interface's `total_timeout_ms`
+(`integration/ai-embedding`, ELZ-478, through `runtime/bounded-call`) starts
+stopping the call at that bound. An answer or crash of the call that reaches the
+guard before the work is ended wins, in either form, including one queued behind
+the stop; under a named supervisor that includes one given in the 500 ms window
+in which the guard, under ordinary scheduling, waits for the supervisor to end
+the work before killing it directly (ELZ-507 P4). Otherwise the call's process
+is ended, within ELZ-507's Limits (a long native call, a remote supervisor's
+distribution channel), and that stops the exchange, because `call/2` runs
+`Req.request/1` synchronously in it.
 
 ## Needs
 
@@ -173,8 +178,8 @@ failed/dispatched/retryable and not redispatched by default.
 ## Changes
 
 - ELZ-479 (#1114, non-breaking): the provider is now tested against the
-  interface's total deadline (the kit's deadline scenario and a loopback
-  drip). The code is unchanged. Take this revision together with the
+  interface's total deadline, which starts stopping the call (the kit's
+  deadline scenario and a loopback drip). The code is unchanged. Take this revision together with the
   `integration/ai-embedding` revision from ELZ-478 or later.
 
 - ELZ-416 (2026-11-26): the Contract names req_llm 1.31 instead of 1.30
