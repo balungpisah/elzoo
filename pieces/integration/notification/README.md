@@ -171,6 +171,20 @@ MIT, gen_smtp BSD-2-Clause, ranch ISC, idna MIT.
 
 ## Changes
 
+- ELZ-510: the SMTP session runs through `runtime/bounded-call` under
+  `transport_supervisor`, so it leaves no reply, `:DOWN` or `:EXIT` message in
+  the caller, and a killed session is the `MailCrashed` row instead of killing a
+  caller that does not trap exits. Every result keeps its row, but the deadline
+  guarantee changes: `send_timeout_ms` now starts the stop, the supervisor is
+  asked to end the session and the session is killed if it has not ended 500 ms
+  after bounded-call's guard asks, so under ordinary scheduling a session result
+  that arrives inside that window (an acceptance, a refusal or a credential
+  row) is the result instead of `unknown{deadline}`; and `send_effect/1` can
+  return up to 5,000 ms after the deadline (bounded-call's second bound, when
+  its guard is suspended or the supervisor does not answer). How to move: a
+  host that sized an owner or job timeout on `send_timeout_ms` allows that
+  return delay, and does not read `unknown{deadline}` as proof that no SMTP
+  reply came after the deadline.
 - ELZ-416 (2026-11-26): the SMTP adapter is Swoosh 1.30.0 (before 1.29.3); the
   Piece's tests pass on it. A consumer moves its lock to swoosh 1.30.0 with this
   revision. No code or API change.

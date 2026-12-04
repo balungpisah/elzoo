@@ -39,10 +39,11 @@ defmodule Elzoo.Notification.Transport do
     _, _ -> {:MailCrashed, :MailMalformed, nil}
   end
 
-  # The configured supervisor as given: a name is resolved to its registered process, so the
-  # name :owner never selects bounded-call's :owner mode (which could run the session outside
-  # this pool); an unregistered :owner becomes nil, which bounded-call refuses as not started.
-  defp pool(:owner), do: GenServer.whereis(:owner)
+  # The configured supervisor as given. The name :owner goes as {:owner, node()}, which
+  # bounded-call resolves on this node to the process registered as :owner and refuses as
+  # not started when none is, so it never selects bounded-call's :owner mode (which could run
+  # the session outside this pool) and never looks up any other name.
+  defp pool(:owner), do: {:owner, node()}
   defp pool(supervisor), do: supervisor
 
   defp session(c, settings, key, message) do

@@ -456,6 +456,16 @@ defmodule Elzoo.NotificationTest do
     assert send_one(absent) == {:error, :adapter_error, :smtp}
     refute_received :need_called
 
+    # Absent, with another pool registered under the name nil (possible on OTP through
+    # :erlang.register/2): still the crash row, and the Need does not run in that pool.
+    other = start_supervised!({Task.Supervisor, max_children: 1}, id: :nil_pool)
+    true = :erlang.register(nil, other)
+    on_exit(fn -> if :erlang.whereis(nil) != :undefined, do: :erlang.unregister(nil) end)
+    assert send_one(absent) == {:error, :adapter_error, :smtp}
+    refute_received :need_called
+    assert Task.Supervisor.children(other) == []
+    true = :erlang.unregister(nil)
+
     # Full: a one-slot pool registered as :owner, its slot held by a blocked session.
     start_supervised!({Task.Supervisor, name: :owner, max_children: 1}, id: :owner_pool)
     held = loopback(:accept, %{ctx | tasks: :owner}, credentials: blocking_credentials())
