@@ -1,4 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
+
+# integration/sql test support in the repository and in a copied consumer.
+[
+  Path.expand(
+    "../../../../integration/sql/test/support/durable_log_postgres_test_helper.exs",
+    __DIR__
+  ),
+  Path.expand("../support/durable_log_postgres_test_helper.exs", __DIR__)
+]
+|> Enum.find(&File.exists?/1)
+|> case do
+  nil -> raise "integration/sql test support not found: state/artifact depends on integration/sql"
+  path -> Code.require_file(path)
+end
+
+# Postgrex caches types by server and types module. Isolate the quote-on bootstrap.
+Postgrex.Types.define(Elzoo.Artifact.QuoteOnTypes, [], [])
+
+defmodule Elzoo.Artifact.QuoteOnRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.Artifact.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -32,7 +54,7 @@ defmodule Elzoo.Artifact.TestHelper do
   per test and the fail-closed database guard.
   """
   alias Ecto.Adapters.SQL
-  alias Elzoo.DurableLog.{Memory, Postgres}
+  alias Elzoo.DurableLog.{Memory, Postgres, PostgresHarness}
   alias Elzoo.Artifact
 
   @epoch 1_800_000_000_000
@@ -341,14 +363,7 @@ defmodule Elzoo.Artifact.TestHelper do
     if expect && expect != parsed,
       do: raise("ELZOO_TEST_DATABASE_EXPECT does not match the configured database: fail closed")
 
-    actual =
-      case SQL.query(repo, "SELECT current_database()", [], timeout: 2_000, log: false) do
-        {:ok, %{rows: [[name]]}} ->
-          name
-
-        _ ->
-          raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
-      end
+    actual = database_name!(repo)
 
     if actual != parsed,
       do: raise("effective database differs from the configured one: fail closed")
@@ -357,12 +372,21 @@ defmodule Elzoo.Artifact.TestHelper do
       do: raise("effective database differs from the expectation: fail closed")
 
     :ok
-  rescue
-    e in RuntimeError ->
-      reraise e, __STACKTRACE__
+  end
 
-    _ ->
-      raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+  defp database_name!(repo) do
+    result =
+      try do
+        SQL.query(repo, "SELECT current_database()", [], timeout: 2_000, log: false)
+      rescue
+        exception -> {:raised, exception}
+      end
+
+    case result do
+      {:ok, %{rows: [[name]]}} -> name
+      {:raised, exception} -> raise PostgresHarness.failure_message(exception)
+      error -> raise PostgresHarness.failure_message(error)
+    end
   end
 
   def url!,
