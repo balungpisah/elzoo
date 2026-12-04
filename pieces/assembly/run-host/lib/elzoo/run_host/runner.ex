@@ -409,7 +409,7 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   defp confirm(s, until) do
-    {t0, read} = LeaseCheck.lease_reading(s.c.lease, s.stream, s.c.owner_id, until)
+    {t0, read} = LeaseCheck.lease_reading(s.c.lease, s.stream, s.c.owner_id, until, s.c.node_time)
 
     case host(s, {:claim_read, t0, read}) do
       :confirmed ->
@@ -471,11 +471,11 @@ defmodule Elzoo.RunHost.Runner do
   # read, so a loss that its first status shows is the reading).
   defp authorize(s) do
     %{host: host, run_ref: run_ref, token: token, stream: key} = s
-    %{lease: lease, owner_id: owner} = s.c
+    %{lease: lease, owner_id: owner, node_time: node_time} = s.c
 
     fn request, generation ->
       with {:ok, until} <- GenServer.call(host, {:cutoff, run_ref, token}),
-           {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until),
+           {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until, node_time),
            :granted <- GenServer.call(host, {:authorize, run_ref, token, t0, read}) do
         if request.revision == 0 and generation == 0,
           do: :fresh,
@@ -1297,7 +1297,7 @@ defmodule Elzoo.RunHost.Runner do
   defp admit_lease(s) do
     with {:ok, _worker, %{lease: lease, key: key, owner: owner, until: until} = snapshot} <-
            GenServer.call(s.host, {:admission, s.run_ref}),
-         {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until) do
+         {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until, snapshot.node_time) do
       case LeaseCheck.lease_state(read, owner, until) do
         :live ->
           case GenServer.call(s.host, {:reading, s.run_ref, snapshot.token, t0, read}) do

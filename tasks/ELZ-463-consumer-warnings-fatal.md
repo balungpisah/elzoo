@@ -127,20 +127,29 @@ alone before its merge.
      `check-piece`, because `test/test_helper.exs` excludes their tag
      everywhere else. A Piece whose limit would exceed the cap must shrink
      its suite. Its limit is not raised past the cap.
-   - Declared limits: the guard reads `@tag timeout:` and
-     `@moduletag timeout:` in each test file that the Piece's `piece.json`
-     lists. It accepts a literal integer, or a module attribute of the same
-     file that holds one. A test limit chosen by an environment variable
-     (`workflow/skill`'s differential test, issue #1315) counts with its
-     default-mode value, the mode in which an own consumer runs it. The test
-     file names that value in a `@default_limit_ms` attribute, and the guard
-     reads it. A limit the guard cannot read, and `:infinity`, count as no
-     bound declared. For such a test the entry rests on the measured total
-     alone: the test gives no bound of its own, so only the own-consumer
-     limit cuts off a hang in it. If the task for #1315 merges before this
-     one, `workflow/skill` gets a table entry only when the rule requires one
-     (its declared default-mode limit, or twice its measured own-consumer
-     total, above 300 s).
+   - Declared limits: the guard takes each test's `:timeout` tag as ExUnit
+     compiled it, for every test in the test files (`test/**/*_test.exs`)
+     that the Piece's `piece.json` lists. So `@tag`, `@moduletag` and
+     `@describetag`, module attribute scope, nested modules and conditionals
+     count as Elixir evaluates them, not as the source reads. A file that
+     the running suite has loaded (a full check and each of its parts load
+     every test file) is read from its loaded modules. A file it has not
+     loaded (a run narrowed to some files, such as a small gate) is
+     compiled in a child VM that starts ExUnit but runs no test, with the
+     root test support helper loaded and no test service, before the guard
+     reads its modules. The child is a process that the guard's test owns:
+     it ends when that test ends, also when ExUnit kills the test on its
+     limit. A file that does not compile fails the guard. A test limit
+     chosen by an environment variable (`workflow/skill`'s differential
+     test, issue #1315) counts with the value it compiles to in that run;
+     an own consumer runs without that variable, so this is its
+     default-mode value. An integer counts as declared; `:infinity` counts
+     as no bound declared. For such a test the entry rests on the measured
+     total alone: the test gives no bound of its own, so only the
+     own-consumer limit cuts off a hang in it. If the task for #1315 merges
+     before this one, `workflow/skill` gets a table entry only when the rule
+     requires one (its declared default-mode limit, or twice its measured
+     own-consumer total, above 300 s).
    - The guard test in `test/export_test.exs` checks, for every ready ID
      outside the inventory:
      - an ID outside the table declares no test limit above the default and
@@ -262,6 +271,17 @@ It also merges after ELZ-554, which changes `AGENTS.md` and `docs/development/10
     Run that ID's own consumer alone: it fails with `ExUnit.TimeoutError`
     after the default limit of 300 s. So a consumer that really hangs is
     still cut off and reported.
+  - (d) In a test file of a small ready ID outside the table, set a module
+    attribute to 600,000 and use it in a `@tag timeout:` in two places:
+    after a nested module that sets the same attribute to 1,000, and after
+    an `if` that would set it to 1,000 but does not run. The guard fails
+    and names the 600,000 ms limit. A fixture test of the reader covers
+    the same two cases and the tag forms; with the child compiling
+    nothing, it fails.
+  - (e) The reader's child ends with its owner: an owner test that ExUnit
+    kills on its limit while the child compiles leaves no child process
+    running. Negative control: with the child started without the owned
+    cleanup, it keeps running after its owner is killed.
 - The over-budget line of `mix check --piece`: in `test/check_selection_test.exs`, a
   Piece-only change of two table IDs whose limits add up to more than
   3,600 s selects both own consumers and prints the line naming both IDs. A
