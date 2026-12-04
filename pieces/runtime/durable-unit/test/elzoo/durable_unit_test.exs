@@ -779,6 +779,10 @@ defmodule Elzoo.DurableUnitTest do
        ctx do
     winner = start(ctx.opts)
     loser = start(ctx.opts)
+    # Both have recovered (recovery runs after start_link/1 returns) before the winner steps; a
+    # loser still recovering would instead finish the winner's pending input itself (the test
+    # above).
+    assert DurableUnit.snapshot(loser) == DurableUnit.snapshot(winner)
     assert {:ok, :applied} = DurableUnit.step(winner, "A", {3, 5, true})
     ref = Process.monitor(loser)
     assert {:error, :durable_unit_conflict} = DurableUnit.step(loser, "losing", {9, 9, true})
@@ -814,6 +818,28 @@ defmodule Elzoo.DurableUnitTest do
     recovered = start(ctx.opts)
     assert DurableUnit.snapshot(recovered) == 99
     refute_receive {:transition, ^recovered, _, _}
+  end
+
+  test "a recovery that finishes another Unit's pending input and loses its CAS stops with exact conflict",
+       ctx do
+    winner = start(ctx.opts)
+    initial = DurableUnit.snapshot(winner)
+    probe(%{block: true})
+    call_step(winner, "A", {3, 5, true})
+    assert_receive {:transition, ^winner, ^initial, {3, 5, true}}
+    # The winner's input is recorded and pending while it evaluates; a second Unit on the same
+    # stream recovers now and finishes that pending input itself.
+    loser = start(ctx.opts)
+    ref = Process.monitor(loser)
+    assert_receive {:transition, ^loser, ^initial, {3, 5, true}}
+    send(winner, :continue)
+    assert_receive {:reply, {:ok, :applied}}
+    send(loser, :continue)
+    # Its recovery loses the CAS: it stops before it serves any call, with no losing result.
+    assert_receive {:DOWN, ^ref, :process, ^loser, {:shutdown, :durable_unit_conflict}}
+    probe(%{block: false})
+    assert DurableUnit.snapshot(winner) == initial * 3 + 5
+    assert Enum.count(contents(ctx.store), &match?({"result", 1, _}, &1)) == 1
   end
 
   test "DU8 poison/format refusal, transient shutdown, storage uncertainty and unrelated messages",
