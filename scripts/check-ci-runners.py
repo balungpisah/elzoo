@@ -665,8 +665,8 @@ for file in files:
         block = range(h, e)
         job_ranges.append(block)
         if lines[h + 1:h + 1 + len(head)] != head:
-            expected = ", ".join(line.strip() for line in head)
-            errors.append(f'{file}: {name}: expected job header {expected}')
+            expected_header = ", ".join(line.strip() for line in head)
+            errors.append(f'{file}: {name}: expected job header {expected_header}')
         selectors = [i for i in block if re.match(r'\s*(?:-\s*)?runs-on\s*:', lines[i])]
         if (len(selectors) != 1 or selectors[0] in skip or selectors[0] != h + 1 + len(head)
                 or lines[selectors[0]] != '    ' + runs_on):

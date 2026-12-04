@@ -152,6 +152,17 @@ class RunnerPolicyTest(unittest.TestCase):
                            "if: ${{ always() && (" + gate.removeprefix("if: ${{ ").removesuffix(" }}") + ") }}")
         self.assertIn("check-hosted: expected job header if: ${{ always() }}", self.check(1).stderr)
 
+    def test_backend_header_error_does_not_hide_gleam_refusal_error(self):
+        self.change_in_job("symbolic-check.yml", "check-hosted", "if: ${{ always() }}",
+                           "if: ${{ !cancelled() }}")
+        step = self.fork_refusal_step("symbolic-gleam.yml")
+        self.change_in_job("symbolic-gleam.yml", "gleam-hosted", step, step.replace("exit 1", "exit 0"))
+
+        diagnostics = self.check(1).stderr
+        self.assertIn("check-hosted: expected job header if: ${{ always() }}", diagnostics)
+        self.assertIn("symbolic-gleam.yml: the pinned fork refusal must immediately follow the identity gate "
+                      "(gleam-hosted)", diagnostics)
+
     def test_gleam_hosted_cannot_add_a_job_condition(self):
         self.change_in_job("symbolic-gleam.yml", "gleam-hosted", "    runs-on:",
                            "    if: ${{ true }}\n    runs-on:")
