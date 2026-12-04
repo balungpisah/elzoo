@@ -703,9 +703,12 @@ Cure, which is allowed.
 Paths: `pieces/state/artifact/**`, its `entries` row in
 `docs/plans/release-plan.json` (`manifest_sha256` and `note` equal to
 `contract`; primary `job` kept), and the generated index files (`LEDGER.md`,
-`docs/plans/views.md`, `docs/plans/dependencies.mmd`). There is no change to
-`state/checkpoint`, `state/event-log` or `integration/sql`. New external
-dependencies: none.
+`docs/plans/views.md`, `docs/plans/dependencies.mmd`). Also update
+`pieces/state/recipe-store/test/support/recipe_store_test_helper.exs`:
+delegate the ready Store's checkpoint reads and writes from the existing
+test Store to its inner Store. Keep the hooks and assertions of the dependent
+Memory and PostgreSQL tests. There is no change to `state/checkpoint`,
+`state/event-log` or `integration/sql`. New external dependencies: none.
 
 ## Acceptance
 
