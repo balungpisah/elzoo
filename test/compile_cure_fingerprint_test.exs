@@ -142,6 +142,18 @@ defmodule Elzoo.CompileCureFingerprintTest do
     assert String.to_charlist(ctx.ebin) in :code.get_path()
   end
 
+  # ELZ-463: whether Cure warnings are fatal is an input of the fingerprint, so a run without the setting
+  # cannot make a later run with it look up to date (and the other way round).
+  test "a changed warnings_as_errors setting recompiles", ctx do
+    assert compile(ctx) == :compiled
+    assert compile(ctx) == :skipped
+    assert compile(ctx, [], ["--warnings-as-errors"]) == :compiled
+    assert compile(ctx, [], ["--warnings-as-errors"]) == :skipped
+    assert compile(ctx, elixirc_options: [warnings_as_errors: true]) == :skipped
+    assert compile(ctx) == :compiled
+    assert compile(ctx, elixirc_options: [warnings_as_errors: true]) == :compiled
+  end
+
   test "a changed source-root list recompiles", ctx do
     assert compile(ctx) == :compiled
     assert compile(ctx) == :skipped
