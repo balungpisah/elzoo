@@ -704,6 +704,8 @@ class AmendmentCheck(unittest.TestCase):
             "many angle brackets": "< /" * (width // 3),
             "backticks": "`" * width,
             "comment markers": "<!-" * (width // 3),
+            "backtick runs of growing length": "".join("`" * k + "a" for k in range(1, 340)),
+            "single backticks and markers": "`<!--" * (width // 5),
         }
         for label, line in lines.items():
             with self.subTest(label):
@@ -714,6 +716,52 @@ class AmendmentCheck(unittest.TestCase):
                 except module.Refused:
                     pass
                 self.assertLess(time.monotonic() - started, 1.0, label)
+
+    # Devin review of 1ffcc206: markup in a code example or a code span is literal text.
+
+    def base_text(self, text):
+        self.repo.write(OWN, text)
+        self.repo.write_plan(self.own_row(issue_body_sha256=sha(text)))
+        self.base = self.repo.commit("a base with this text")
+
+    def test_markup_in_an_added_fenced_example_is_not_an_acceptance_change(self):
+        example = "```html\n<details>\n<!-- a sample -->\n</details>\n```\n"
+        self.amend(OWN_TEXT.replace("3. Negative control", example + "3. Negative control"))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertNotIn("CHANGES ACCEPTANCE", out)
+
+    def test_a_comment_marker_in_a_code_span_is_literal(self):
+        # The base names the marker in a code span; a later acceptance line changed is still seen.
+        base = OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line, without `<!--`.")
+        self.base_text(base)
+        self.amend(base.replace("2. The second acceptance line.", "2. The second line, weaker."))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
+        # an added line that only names a marker in a code span is not a hiding line
+        self.setUp()
+        self.amend(OWN_TEXT.replace("3. Negative control", "2a. Never write `<!--` or `<details>` here.\n3. Negative control"))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertNotIn("CHANGES ACCEPTANCE", out)
+        # a real comment after a closed code span still hides
+        self.setUp()
+        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The `first` <!-- acceptance line. -->"))
+        out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+        self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
+
+    def test_a_comment_marker_where_a_code_span_may_be_open_is_refused(self):
+        for label, section, number in (
+            ("an unmatched backtick and a marker on one line", "1. The first `acceptance <!-- line.", 13),
+            ("a span opened on the line before", "1. The first `acceptance\nline <!-- x --> here.", 14),
+            ("a closing marker on a later line", "1. The first `acceptance\nline. -->", 14),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                self.amend(OWN_TEXT.replace("1. The first acceptance line.", section))
+                self.assertRefused(f"{OWN}: line {number}: an HTML comment marker on a line where a code span may be open")
+        # a blank line ends the paragraph, so a later comment is read again
+        self.setUp()
+        self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first `acceptance\n\nA note <!-- x -->.\n1. The first acceptance line."))
+        self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
 
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 
