@@ -13776,7 +13776,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "5ea2b58776e2e36a99c10ca33ceb4d8b56032b782ce2bbbfdf3ff40ae25f4d44"
+      "issue_body_sha256": "d5eac527219bbefce8a5f38f871dcec500646382fbf0b42c6c11e5f04c323297"
     },
     {
       "id": "ELZ-464",
@@ -14064,7 +14064,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "3b8446624f1f41984ea074fa13cff13fae885c75bcc645abc24b9fd15ff3ce28"
+      "issue_body_sha256": "c37a6066ed5ea19e475ea3c60be7e9f95b35f14aba4d1b6ec3a73d696ebb8a63"
     },
     {
       "id": "ELZ-474",
@@ -14093,7 +14093,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "9196edb15f37af58b39809963b5db8b5bd091d3e33c37302a3781127f4fbaafd"
+      "issue_body_sha256": "289e8622f089c053c673d18dc2f45a56ba3662885d0508c16afd295a868abd75"
     },
     {
       "id": "ELZ-475",
@@ -14122,7 +14122,7 @@
       ],
       "issue": 1154,
       "url": "https://github.com/balungpisah/elzoo/issues/1154",
-      "issue_body_sha256": "4262f4a8dcb5a89c3a3581333bdae6b23e81ab935b56c6bdd3e6f3f31135d764"
+      "issue_body_sha256": "b9604d8afa173db384d6b5107b269dc83a8f84e7a19434ac6a014d230a3ec497"
     },
     {
       "id": "ELZ-476",
@@ -14151,7 +14151,7 @@
       ],
       "issue": 1155,
       "url": "https://github.com/balungpisah/elzoo/issues/1155",
-      "issue_body_sha256": "ca232508710c4bc44d421b7260b9ee207d832556e7a903b7f9da2924c501ffff"
+      "issue_body_sha256": "08c30b5248fba3f9dda6967545fccd899f44b1c93bdd4eb122de5a61dcc480c7"
     },
     {
       "id": "ELZ-477",
@@ -14180,7 +14180,7 @@
       ],
       "issue": 1156,
       "url": "https://github.com/balungpisah/elzoo/issues/1156",
-      "issue_body_sha256": "6c25c52914f3e711969d41ebd7789530575b972abe915d3c4566badc0f173a77"
+      "issue_body_sha256": "e9ca8416fb82365af06408132e7016500b27c8f4de0816b5286759b218dccbaf"
     },
     {
       "id": "ELZ-478",
@@ -14211,11 +14211,11 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "b1cd5ac27e684b37c73f755debe6103879d01a1eb6efeaf95dc411640ad3a4c4"
+      "issue_body_sha256": "741c781f3139dc1f446b497f90fc7d977ff8841db4b3257843fb624e26dfc215"
     },
     {
       "id": "ELZ-479",
-      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -14240,7 +14240,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "185b09408bfed5971771f857999cf770a8a848662ea0892adf8d0eb9f3bda601"
+      "issue_body_sha256": "b1308c41f8ae547493d56ca7d46b725a841242ed52ee17f04186242bfc820c42"
     },
     {
       "id": "ELZ-480",
@@ -15118,7 +15118,7 @@
       ],
       "issue": 1234,
       "url": "https://github.com/balungpisah/elzoo/issues/1234",
-      "issue_body_sha256": "9b6ebcf1e45983966dfe01323097a7d6ed97e39946e1af0391d38c84b8a0dba3"
+      "issue_body_sha256": "4a1fd1fdc4e2fd42861380bf00c0ef75d7909ac3ee2d338db58e923f74c006cd"
     },
     {
       "id": "ELZ-511",
@@ -15147,7 +15147,7 @@
       ],
       "issue": 1235,
       "url": "https://github.com/balungpisah/elzoo/issues/1235",
-      "issue_body_sha256": "2eddc7e53f2bd9219a3d58593fd9f86a40d30f4ce5af8c20992f91aed63ac620"
+      "issue_body_sha256": "31c0edf333b7b6392eaea5d12ceae380f6718e7e2f12a7ef2f87738c88cb81ab"
     },
     {
       "id": "ELZ-512",
@@ -15176,7 +15176,7 @@
       ],
       "issue": 1236,
       "url": "https://github.com/balungpisah/elzoo/issues/1236",
-      "issue_body_sha256": "e7d7df57b7b24780915e7dad8d3104293a31831318297aae6531b89af6a1cc78"
+      "issue_body_sha256": "970c826eb08271c1fac8dbff9bef8498227e728fa2754d20a6b103c9bbb377c2"
     },
     {
       "id": "ELZ-513",
@@ -15206,7 +15206,7 @@
       ],
       "issue": 1237,
       "url": "https://github.com/balungpisah/elzoo/issues/1237",
-      "issue_body_sha256": "78ee0f50bebd7eaefd9323b89457be2b41520d67d0de63ef8fdc3d0e195364cf"
+      "issue_body_sha256": "b187634aaff1408813b4d22e7ed51f4a50212e1a5dd3af071d03d5f494fed7e3"
     },
     {
       "id": "ELZ-514",
@@ -15290,7 +15290,7 @@
       ],
       "issue": 1240,
       "url": "https://github.com/balungpisah/elzoo/issues/1240",
-      "issue_body_sha256": "55f6c6197c0c85046918c77a419958c5fc0613d31f20f0810cca4993932a1e19"
+      "issue_body_sha256": "862a60bebeb782b6fa9930456a483173f697bb133f3106bf070f195db18dd352"
     },
     {
       "id": "ELZ-517",
@@ -17079,11 +17079,11 @@
     {
       "id": "integration/ai-batch",
       "job": "ELZ-085",
-      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms, overrun unknown{timeout} or {:error, :timeout}; status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms through runtime/bounded-call, whose stop begins at the bound: an overrun is unknown{timeout} or {:error, :timeout} unless an answer or crash reaches the guard first (ELZ-507 P4); status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "b5994fbb6613d554480aaf52b734a0c30a655a4104be317b705dd3019d0403e8",
+      "manifest_sha256": "f53ec4efe5930cfb380501ee35158abb8f9ed38dfc8cac2636fd46bda971126e",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
@@ -17109,21 +17109,21 @@
     {
       "id": "integration/ai-text",
       "job": "ELZ-079",
-      "note": "Provider-neutral text-model interface: request (ordered text messages, user messages of text and image parts by state/artifact reference for a provider that declares image_input (Contract amendment 2), tools, tool_choice, output schema, max output tokens, stop sequences, optional sampling, reasoning level, cache hint, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{content, tool_proposals, structured, finish, usage, provenance} | refused{credentials_unavailable | input_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; throttled and overloaded are failed/dispatched/retryable and not redispatched by default (Contract amendment 1); image parts resolved through a host artifact read Need and checked against the record's size and content hash and declared bounds before translation, input_unavailable at admission as a local refusal and at dispatch as an attested no-send; an image of zero bytes that passes those checks is invalid_request at admission (at dispatch the attested no-send input_unavailable), so no provider is sent an empty image; only credentials_unavailable and input_unavailable are attested no-send and retried under delivery/retry-timeout; tool proposals are inert data, malformed ones marked; structured output validated; output and tool schemas are built and checked only by core/payload-schema's bounded Elzoo.PayloadSchema.Untrusted checker (JSV, absent/2020-12/draft-07 dialects, local JSON Pointer references, no in-place reference cycle, a work-bounded worker (20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved worker)): a schema it refuses is invalid_request at admission, and a check over budget is schema_mismatch; volatile result sink; provider behaviour and conformance kit.",
+      "note": "Provider-neutral text-model interface: request (ordered text messages, user messages of text and image parts by state/artifact reference for a provider that declares image_input (Contract amendment 2), tools, tool_choice, output schema, max output tokens, stop sequences, optional sampling, reasoning level, cache hint, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced through runtime/bounded-call, whose stop begins at the bound: an answer or crash of the call that reaches the guard before the work is ended wins, otherwise unknown{timeout}, ELZ-507 P4); outcomes completed{content, tool_proposals, structured, finish, usage, provenance} | refused{credentials_unavailable | input_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; throttled and overloaded are failed/dispatched/retryable and not redispatched by default (Contract amendment 1); image parts resolved through a host artifact read Need and checked against the record's size and content hash and declared bounds before translation, input_unavailable at admission as a local refusal and at dispatch as an attested no-send; an image of zero bytes that passes those checks is invalid_request at admission (at dispatch the attested no-send input_unavailable), so no provider is sent an empty image; only credentials_unavailable and input_unavailable are attested no-send and retried under delivery/retry-timeout; tool proposals are inert data, malformed ones marked; structured output validated; output and tool schemas are built and checked only by core/payload-schema's bounded Elzoo.PayloadSchema.Untrusted checker (JSV, absent/2020-12/draft-07 dialects, local JSON Pointer references, no in-place reference cycle, a work-bounded worker (20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved worker)): a schema it refuses is invalid_request at admission, and a check over budget is schema_mismatch; volatile result sink; provider behaviour and conformance kit.",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text/piece.json",
-      "manifest_sha256": "518f4ab5def595f9e93a08bd8d15af5446533755a60ecda66bfa2af40bd1bd5e",
+      "manifest_sha256": "3450cd0f9e98006029e7a35b3ba3e977d07a1937b45a01fbf528fb27540dc264",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
       "id": "integration/ai-text-anthropic",
       "job": "ELZ-079",
       "note": "Anthropic Messages API provider of integration/ai-text through req_llm 1.31's documented provider-callback API: anthropic-version 2026-10-21, max_retries 0, one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); key only from the injected Need as api_key; sampling not declared; structured output through output_config.format; cache hint mapped to cache_control markers (system and tools, at most one message, 5m or 1h) or refused, a message breakpoint marking exactly the named message at its index in req_llm's wire list (each run of consecutive tool results one message) and a tool result before the end of its run refused unsupported_feature; image input declared: a user parts message as one message of text and base64 image blocks in order, refused unsupported_feature for a model whose llm_db input modalities lack image or a cache breakpoint on the parts message, and too_large for an image over the documented 10 MB base64 limit; usage and cache counters from the raw usage map with absent fields :unknown; documented error statuses mapped to the interface's failure tags.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-anthropic/piece.json",
-      "manifest_sha256": "b06fb2bc50ff36af76aaf810883c50e894bb02f5b30a948283a4b0dd2727e923",
+      "manifest_sha256": "fffa6f32be23b3dc81ae724da2b95daf0f9116c53dcbc09348e0751ca226ae6f",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
@@ -17131,29 +17131,29 @@
       "job": "ELZ-087",
       "note": "OpenAI Responses API provider of integration/ai-text through req_llm 1.31's documented provider-callback API, for the evidenced model gpt-6.1-terra only (other models refused invalid_request; the req_llm route is asserted to be POST /v1/responses): max_retries 0, store false, one HTTP exchange with the body bounded to 4 MiB of wire bytes while received (an oversized response of any status is unknown{malformed_response}) and every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); max_output_tokens below 16 refused; key only from the injected Need as api_key; sampling and stop sequences not declared; no caller provider option; structured output through text.format json_schema; image input declared: a user message of parts sent as one user input message with the parts in order, text as input_text and each image as input_image with a base64 data URL of its bytes and detail auto, a cache breakpoint on a parts message refused unsupported_feature; reasoning none, low, medium, high, max sent as reasoning.effort; a tool result with is_error true refused; cache hint mapped to a prompt_cache_key derived from tenant and local key, explicit-mode prompt_cache_options with TTL 30m or 12h and prompt_cache_breakpoint markers on exactly the addressed system and user parts, or refused; usage and cache counters from named fields of the pinned ResponseUsage with absent fields :unknown; status failed unknown; error statuses mapped to the interface's failure tags.",
       "baseline_status": "not in baseline (new row, ELZ-087)",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-openai/piece.json",
-      "manifest_sha256": "15331598d74c52c9d1668a46b51c504913f929d9f17e408e329b967e71270601"
+      "manifest_sha256": "3eb25f90adb4d86e261e2a314664076e61969c24bfc6f8c8136eb7c6bcec7db6"
     },
     {
       "id": "integration/ai-embedding",
       "job": "ELZ-080",
-      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced; overrun unknown{timeout}); outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
+      "manifest_sha256": "6987c8f5b2c0f565e94485c88aff7f2760c6f7a3e490a9757d470d526591da88",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
       "id": "integration/ai-embedding-openai",
       "job": "ELZ-080",
       "note": "OpenAI embeddings provider of integration/ai-embedding through req_llm 1.31's documented provider-callback API (prepare_request(:embedding) then Req.request): POST /v1/embeddings with input always an array, encoding_format float and dimensions only when requested; req_http_options max_retries 0; one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm decode or error value); key only from the injected Need as api_key; models text-embedding-3-small (1536, reducible 1..1536) and text-embedding-3-large (3072, reducible 1..3072); input_type unspecified only; declared provider option user; items passed on as listed for the interface's checks; usage prompt_tokens as input_uncached_tokens with cache and output :unknown; provenance with the served model and x-request-id; documented error statuses mapped to the interface's failure tags (429 throttled; 503 and, by the family rule, 529 overloaded).",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding-openai/piece.json",
-      "manifest_sha256": "d22e773653f39b4c4493ea42c69d57144ca7b27ef6b26b9b3037b4fbe66f0c69",
+      "manifest_sha256": "275ae3b043f2c80b879f362f696add2be84a236874bf436f1e634a6098ff6e1d",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
@@ -17556,12 +17556,12 @@
     {
       "id": "state/audit-log",
       "job": "ELZ-055",
-      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction.",
+      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction. verify/3, read-only and always rolled back, also binds the write path and Carbonite's configuration row to this version's triggers and five function bodies and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
       "baseline_status": "deferred",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
+      "manifest_sha256": "14719f09ab89677ac85de3b3d80c2e20ff785e95fc413c17f16f752a6288caec"
     },
     {
       "id": "state/checkpoint",
@@ -18171,17 +18171,17 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-google/piece.json",
-      "manifest_sha256": "bc7fd504b52f0ff807f3de01705289a667480334c7e5fd920cb243b1876bd1cb"
+      "manifest_sha256": "3f36d5a51df1dceaef9b5ca62533e04910d5354632a075b896e29caf46dc9f16"
     },
     {
       "id": "integration/ai-text-compatible",
       "job": "ELZ-374",
-      "note": "OpenAI-compatible Chat Completions provider of integration/ai-text at one HTTPS base URL per endpoint: endpoint/1 takes exactly base_url (https, 1..2048 bytes, no userinfo, query or fragment), an egress policy, its resolver Need, a transport Need given %{host, port, addresses} returning {:ok, req_options} and a model table of 1..64 unique ids of 1..256 bytes of UTF-8 without a control character (C0, DEL or C1) with features from tools, structured_output, stop_sequences, sampling and image_input; shape refusals are :invalid with no resolver call, then one Elzoo.EgressPolicy.resolve/3 gives {:egress, reason} or an endpoint holding the checked host, port and addresses (fixed for its lifetime; inspect shows no Need). translate/2 is pure: a non-endpoint term or a model outside the table invalid_request, a feature the table does not declare for the model unsupported_feature (replayed tool calls or tool results count as tools), a tool result with is_error true unsupported_feature, more than 4 stop sequences invalid_request, else a Chat Completions body through req_llm 1.31's LM Studio provider with each image as a data: URL. call/2 makes exactly one exchange: the transport Need's options (a failing, raising or non-keyword answer is {:transport, :unavailable} before any byte, classified transport by ai-text) replace req_llm's dropped finch option (a host finch option keeps its pool but not its own receive_timeout), then retry false, redirect false and the receive timeout, max_retries 0, the key only in the authorization header, every response halted by an Elzoo step with the body bounded to 4 MiB of wire bytes while received. decode/2 reads the documented chat.completion object (one choice whose message has role assistant and a content key; refusal, stop, length, tool_calls, content_filter, other finishes), usage from the documented usage object with absent fields :unknown, and the status table of integration/ai-text-openai with Retry-After seconds for 429 and 503.",
+      "note": "OpenAI-compatible Chat Completions provider of integration/ai-text at one HTTPS base URL per endpoint: endpoint/1 takes exactly base_url (https, 1..2048 bytes, no userinfo, query or fragment), an egress policy, its resolver Need, a transport Need given %{host, port, addresses} returning {:ok, req_options} and a model table of 1..64 unique ids of 1..256 bytes of UTF-8 without a control character (C0, DEL or C1) with features from tools, structured_output, stop_sequences, sampling and image_input; shape refusals are :invalid with no resolver call, then one Elzoo.EgressPolicy.resolve/3 gives {:egress, reason} or an endpoint holding the checked host, port and addresses (fixed for its lifetime; inspect shows no Need). translate/2 is pure: a non-endpoint term or a model outside the table invalid_request, a feature the table does not declare for the model unsupported_feature (replayed tool calls or tool results count as tools), a tool result with is_error true unsupported_feature, more than 4 stop sequences invalid_request, else a Chat Completions body through req_llm 1.31's LM Studio provider with each image as a data: URL. call/2 makes exactly one exchange: the transport Need's options (a failing, raising or non-keyword answer is {:transport, :unavailable} before any byte, classified transport by ai-text) replace req_llm's dropped finch option (a host finch option keeps its pool but not its own receive_timeout), then retry false, redirect false and the receive timeout (per-wait; the interface's total_timeout_ms bounds the call), max_retries 0, the key only in the authorization header, every response halted by an Elzoo step with the body bounded to 4 MiB of wire bytes while received. decode/2 reads the documented chat.completion object (one choice whose message has role assistant and a content key; refusal, stop, length, tool_calls, content_filter, other finishes), usage from the documented usage object with absent fields :unknown, and the status table of integration/ai-text-openai with Retry-After seconds for 429 and 503.",
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-compatible/piece.json",
-      "manifest_sha256": "6cb2d9bd9a33b34d2ce0a4744a47e3ccc030471b73d6329f88ffbf9acdfb1997"
+      "manifest_sha256": "86f652f27788682e280bd35fb9f76a231e33d3ea0286ab82778e17ce0b4c5c80"
     }
   ],
   "schema_version": 1,

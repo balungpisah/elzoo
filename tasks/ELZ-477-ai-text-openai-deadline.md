@@ -13,11 +13,21 @@ On `main`, `Elzoo.AiText.OpenAI.call/2` passes the interface's `receive_timeout_
 `receive_timeout`. That is its only time setting, and it bounds each wait for
 socket data, not the call (#1114). #1114 confirmed this for this provider by
 reading the code only. After ELZ-473, the interface
-runs `call/2` in a process linked only to an unlinked guard, and the
-guard kills it at `total_timeout_ms`. The
+runs `call/2` through `runtime/bounded-call` in a process of its own: the
+first run with `timeout_ms` = `total_timeout_ms` and, after a named
+supervisor's `:not_started`, a plain run with the time left, which after the
+deadline never starts the call. The stop begins at the run's deadline: an
+answer or crash of the call that reaches the guard before the process is ended
+wins, including one queued behind the stop; otherwise the call is
+`unknown{timeout}` and its process is ended (ELZ-507 P4). Each run's process is
+down before that run returns (ELZ-507 P6), and each `runtime/bounded-call` run
+returns within its own deadline plus its second bound of 5,000 ms (ELZ-507
+P6a), whatever the supervisor does, within ELZ-507's Limits; the
+`integration/ai-text` README gives the return time of the call part of the
+send and those Limits. The
 interface's provider docs then require `call/2` to do its whole exchange in
-that process. This task proves, for this provider, that the kill ends the
-exchange and closes the connection. It also measures the root cause on this
+that process. This task records two separate observations for this provider: through the owner path, a stalled function plug's process has ended when the sink delivery runs; and on a loopback socket, ending the process of a direct `call/2` closes the
+exchange's connection. It also measures the root cause on this
 provider's own Req configuration.
 
 The provider's code needs no change. `call/2` calls `Req.request/1`
@@ -40,8 +50,8 @@ Under the existing Piece ID `integration/ai-text-openai`:
   - Run `OpenAI.call/2` with `receive_timeout_ms: 1_000` inside `Task.async/1`.
   - Assert that `Task.yield(task, 2_000)` returns `nil`.
   - After `Task.shutdown(task, :brutal_kill)`, assert within 1,000 ms that the server sees the close: a passive `:gen_tcp.recv` returns `{:error, :closed}`, or a send returns `{:error, :closed}` or `{:error, :econnreset}` (as `ai_text_anthropic_bound_test.exs` already accepts).
-- README: in "Grounding and limits", add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): one deadline test uses a loopback socket; still no live call. Add a line
-  naming the bound: the interface's `total_timeout_ms` ends each call;
+- README: in "Grounding and limits", add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): name each test of this Piece that uses a loopback socket, the deadline test among them; still no live call. Add a line
+  naming the bound: the interface's `total_timeout_ms` bounds each call (through `runtime/bounded-call`, whose stop begins at that bound, ELZ-507 P4; the return time and the other limits are the `integration/ai-text` README's);
   `receive_timeout_ms` is the per-wait inactivity bound that Req applies.
 - `## Changes` entry, **non-breaking** (no behavior of this Piece changes).
   Text: the provider is now tested against the interface's total deadline.
