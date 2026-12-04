@@ -17606,10 +17606,10 @@
       "job": "ELZ-028",
       "note": "Single-owner leases fenced by the record revision over the ready Store: lease records live in the guarded stream as self-contained non_state_bearing records; claim, hold, renew, release, seize, claim_expired, status, the holder's fenced write and the terminal complete, which refuse lease record kinds, each as one atomic step on the Adapter (PostgreSQL: one transaction under the head row lock with clock_timestamp() sampled under that lock; Memory: one serialized owner section with a manual clock), with the pure Cure classification, reading, regression gate and decision tables. Sampled-time liveness; revision fencing, not identity.",
       "baseline_status": "deferred",
-      "disposition": "ready-contract on task branch; task acceptance separate",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/lease/piece.json",
-      "manifest_sha256": "e6d7c2b1feb8dedd516faea88788231667b87add30960e00269e318d2e8098f1"
+      "manifest_sha256": "1f89ec1012e17592e623470e78a6eb3bead1be2e45f81b22a08bee366a65366f"
     },
     {
       "id": "state/outbox",
