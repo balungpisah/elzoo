@@ -10,7 +10,8 @@ end
 
 defmodule Elzoo.AiEmbedding.OpenAITest do
   # Every exchange goes to an in-process function plug through Req's :plug option
-  # (no network, stub keys only). Each scenario names its boundary.
+  # (no network, stub keys only), except E12, which drips a body from a
+  # disposable loopback socket on 127.0.0.1. Each scenario names its boundary.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
@@ -638,5 +639,185 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
     assert section =~ "\nconfig :req_llm, load_dotenv: false\n"
     assert section =~ "merges no configuration"
     assert section =~ "does not prove a consumer's configuration"
+  end
+
+  ## The interface's total deadline (ELZ-478)
+
+  # Stub meaning :stall: the function plug records the request, reports the
+  # process it runs in, then sleeps in steps of drip_interval_ms/0 for 20 s.
+  defp stall(obs) do
+    fn _body ->
+      me = self()
+      Agent.update(obs, fn _ -> me end)
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      OpenAIStub.ok(OpenAIStub.list([], @model))
+    end
+  end
+
+  test "E11 the kit's deadline scenario: a stalled call ends unknown{timeout} at the interface's total deadline with one request and the plug's process dead (conformance kit, ELZ-478)",
+       ctx do
+    test = self()
+
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {:ok, obs} = Agent.start_link(fn -> nil end)
+      {agent, plug} = OpenAIStub.start(stall(obs))
+
+      # The plug's process, as the plug registered it, and whether it is alive
+      # when the interface delivers the outcome.
+      sink = fn key, delivery ->
+        plug_pid = Agent.get(obs, & &1)
+        send(test, {:at_sink, plug_pid, is_pid(plug_pid) and Process.alive?(plug_pid)})
+        send(test, {AiEmbedding, key, delivery})
+        :ok
+      end
+
+      {:ok, c} =
+        AiEmbedding.configure(
+          [
+            binding: Elzoo.AiEmbedding.OpenAITest.Binding,
+            tenant: "tenant-a",
+            provider: OpenAI,
+            provider_config: %{plug: plug},
+            credentials: fn -> {:ok, @key} end,
+            models: [@model],
+            sink: sink
+          ] ++ Conformance.deadline_options()
+        )
+
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiEmbedding.admission(
+          c,
+          Conformance.declaration(Conformance.request(id, @model, nil), ref, 10_000)
+        )
+
+      pid = owner(c, a, ctx)
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      key = a.key
+      assert_receive {AiEmbedding, ^key, delivery}, 3_000
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert_received {:at_sink, plug_pid, alive_at_sink}
+      assert is_pid(plug_pid) and plug_pid != self(), inspect(plug_pid)
+      stopped = not alive_at_sink
+      requests = length(OpenAIStub.requests(agent))
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
+  end
+
+  test "E12 a loopback body that drips one byte every 250 ms is not ended by the 1,000 ms per-wait bound, and killing the call closes the connection (socket)" do
+    # Translated first: the first model lookup of a fresh node can take
+    # seconds, and the server's accept wait starts only after it.
+    {:ok, request, _} =
+      Elzoo.AiEmbedding.Request.decode(Jason.encode!(request()))
+
+    {:ok, wire} = OpenAI.translate(request, nil)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    parent = self()
+
+    server =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        send(parent, {:socket, socket})
+        drip(socket, 80, parent, nil)
+      end)
+
+    wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
+
+    # Finch emits its receive events synchronously, before it closes a
+    # connection on an error such as its own inactivity timeout; any such event
+    # before the kill means the call ended the exchange itself.
+    handler = "e12-finch-recv-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach_many(
+        handler,
+        [[:finch, :recv, :stop], [:finch, :recv, :exception]],
+        &__MODULE__.finch_recv_event/4,
+        parent
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    task =
+      Task.async(fn ->
+        OpenAI.call(wire, %{credential: @key, receive_timeout_ms: 1_000})
+      end)
+
+    assert_receive {:socket, _socket}, 5_000
+    assert Task.yield(task, 2_000) == nil
+    # Only the kill may end the call: the shutdown finds the call running (no
+    # reply, so Req's own inactivity timeout did not end it first), the drip
+    # was still sending when the kill began, and the server sees the close
+    # after the kill and within 1,000 ms of it.
+    killed_at = System.monotonic_time(:millisecond)
+    shutdown = Task.shutdown(task, :brutal_kill)
+    refute_received {:finch_recv, _, _}, "Finch ended the receive before the kill"
+    assert shutdown == nil
+    assert_receive {:closed, reason, closed_at, last_sent}, 1_000
+    assert reason in [:closed, :econnreset]
+    assert closed_at >= killed_at, "the connection closed before the kill"
+    assert closed_at - killed_at <= 1_000, inspect(closed_at - killed_at)
+    assert is_integer(last_sent), "no send succeeded"
+    assert last_sent >= killed_at - 2 * 250, "the drip had stopped before the kill"
+    Process.unlink(server)
+    Process.exit(server, :kill)
+  end
+
+  @doc false
+  # Telemetry handler of E12: reports each Finch receive end to the test.
+  def finch_recv_event(event, _measurements, metadata, test) do
+    send(test, {:finch_recv, event, Map.get(metadata, :error) || Map.get(metadata, :reason)})
+  end
+
+  # Sends one chunked body byte every 250 ms on a fixed schedule, whatever
+  # the client sends meanwhile (a leftover request packet is read and
+  # dropped); reports the first sign of the close with the time of the last
+  # successful send.
+  defp drip(_socket, 0, _parent, _last), do: :ok
+
+  defp drip(socket, n, parent, last) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        sent = System.monotonic_time(:millisecond)
+
+        case read_until(socket, sent + 250) do
+          :ok ->
+            drip(socket, n - 1, parent, sent)
+
+          {:error, reason} ->
+            send(parent, {:closed, reason, System.monotonic_time(:millisecond), sent})
+        end
+
+      {:error, reason} ->
+        send(parent, {:closed, reason, System.monotonic_time(:millisecond), last})
+    end
+  end
+
+  # Reads (and drops) what arrives until `until`; :ok at `until`, or the
+  # socket's error.
+  defp read_until(socket, until) do
+    left = until - System.monotonic_time(:millisecond)
+
+    if left <= 0 do
+      :ok
+    else
+      case :gen_tcp.recv(socket, 0, left) do
+        {:ok, _} -> read_until(socket, until)
+        {:error, :timeout} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
 end

@@ -252,14 +252,14 @@ classifier guard `scripts/test-ci-change-class.py`, the tests
 of each changed Piece and of each ready Piece that depends on it, the root
 tests that read the index, and the per-ID consumers of those IDs. One of the
 root tests plans the export of every ready Piece together. A ready Piece that
-the change adds (ready at the head, not a ready ID at the base) and that has
-no per-ID consumer runs once in a copied consumer of its own: its dependency
-closure is copied and compiled, and only its own tests run there, with a limit
-of 300 s for that test. The gate still does not see two things. A changed
-Piece that was ready at the base and has no per-ID consumer is not exported on
-its own before the merge. The tests of the dependencies do not run in the
-consumer of the new Piece. It is a selected check, not the full check. It
-refuses a change with any other path.
+the change touches and that has no per-ID consumer runs once in a copied
+consumer of its own: its dependency closure is copied and compiled, and only
+its own tests run there, with a limit of 300 s for that test, or the ID's own
+limit from the table in `Elzoo.CheckSelection`. Compile warnings
+(Elixir and Cure) are errors in every copied consumer. The gate still does not
+see one thing: the tests of the dependencies do not run in the consumer of the
+changed Piece. It is a selected check, not the full check. It refuses a change
+with any other path.
 
 For a change of shared executable paths, the local gate is:
 
@@ -312,7 +312,8 @@ when the classifier says otherwise. The hosted classifier gives the strict
 shape (added planned catalogue rows and their generated ledger rows, no edit
 of an existing row) the docs-only check (ELZ-277). Hosted classification, full
 hosted checks when selected, and publication main-green/freeze rules remain
-unchanged.
+unchanged: a planned-only publication changes the catalogue, so it is not a
+text-only change (section 7) and keeps them.
 
 Each push to a pull request starts the hosted check on the new head:
 
@@ -484,9 +485,24 @@ worker with no coordinator takes the coordinator role for its own pull request.
 The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
 hosted check on the exact head and then merges with a merge commit. The
-required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except the classified repair path in the coordinator guide.
+required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
 
-- Reuse qualifying push-check evidence, including for non-task plan-only and publication merges; branch name does not decide reuse. Require the exact head and tree, the current base for PR evidence, the latest successful complete attempt and GitHub-hosted identity. A docs-only short check also requires local docs-only classification and a completed green push run on the first parent; selected Piece evidence never skips the full main check. Keep the coordinator's main-green guards and merge paths unchanged (see [CI guide](docs/development/10-symbolic-ci.md)).
+**Text-only change** (owner decision, 2026-12-03, ELZ-554). A pull request
+whose every changed path is a file under `tasks/`, or one of
+`docs/plans/release-plan.json`, `docs/plans/views.md` and
+`docs/plans/dependencies.mmd`, each with the modes `100644` or `000000`, and
+nothing else, merges as soon as its own checks on its exact head are green and
+its independent review is complete. It does not wait for the newest push run
+of `main` to be green, and a red push run of `main` does not freeze it. It
+keeps the review of section 6, one publication or amendment pull request open
+at a time, `behind_by` `0` (merge `main` first), no merge while a queue run is
+in progress, and the coordinator merges (coordinator guide, step 3). A change
+of `registry/catalogue.json` or `LEDGER.md` is not text-only: the Registry and
+the root tests read them, and their short check runs no Registry test. Where a
+task text published before ELZ-554 makes a text-only change wait for a green
+`main`, this rule replaces that line.
+
+- Reuse qualifying push-check evidence, including for non-task plan-only and publication merges; branch name does not decide reuse. Require the exact head and tree, the current base for PR evidence, the latest successful complete attempt and GitHub-hosted identity. A docs-only short check also requires local docs-only classification, and the push run after the merge skips only on a completed green push run of the first parent; a text-only change (above) merges without one. Selected Piece evidence never skips the full main check. Keep the coordinator's main-green guards and merge paths unchanged, except that a text-only change does not wait for them (see [CI guide](docs/development/10-symbolic-ci.md)).
 
 For a spike-only pull request, the queue accepts the spike marker only when
 its own classifier agrees, with hosted exact-head evidence, no other marker
@@ -496,7 +512,7 @@ window below apply. The full check runs on main after the merge.
 For a Piece-only pull request, the queue accepts the small gate only when its
 own classification also says Piece-only. It does not wait for the push run of
 `main`. The push run on `main` after the merge is the full check. Before a small-gate merge, the queue permits at most four outstanding first-parent commits after the newest covering green push run of `main`; at five it refuses until a newer covering green run. The coordinator also waits for a green `main` before each publication
-([coordinator](docs/development/13-coordinator.md)).
+that is not a text-only change ([coordinator](docs/development/13-coordinator.md)).
 
 If the queue stops on a conflict, or on a red check of the index files after
 it updated the branch, the coordinator repairs the branch or gives it back to

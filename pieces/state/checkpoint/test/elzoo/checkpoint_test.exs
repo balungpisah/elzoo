@@ -419,4 +419,19 @@ defmodule Elzoo.CheckpointTest do
                checkpoint: failing
              )
   end
+
+  test "ELZ-523 take/4 with the pid of a Writer started without the hook is refused", %{
+    store: s
+  } do
+    {:ok, writer} =
+      Writer.start_link(store: s, stream: "s", fold: fold(), limits: @limits)
+
+    Process.unlink(writer)
+    on_exit(fn -> if Process.alive?(writer), do: GenServer.stop(writer) end)
+
+    assert Checkpoint.take(writer, "s", 1, &Integer.to_string/1) ==
+             {:rejected, :checkpoint_not_configured}
+
+    assert Process.alive?(writer)
+  end
 end
