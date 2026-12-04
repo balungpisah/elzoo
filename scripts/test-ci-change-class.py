@@ -838,8 +838,9 @@ def documentation_literals(root):
         relative = path.relative_to(root).as_posix()
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             text = line.strip()
-            line = PIECE_README_PATH.sub("", line)
+            # Match Mix token boundaries before removing any other path.
             line = MIX_TASK_PATH.sub("", line)
+            line = PIECE_README_PATH.sub("", line)
             for pattern in LITERALS:
                 for match in pattern.finditer(line):
                     hits.setdefault((relative, text), []).append((match.group(1).rstrip(".,;:"), number))
@@ -998,7 +999,8 @@ class AllowlistGuard(unittest.TestCase):
     def test_mix_task_sources_do_not_mask_task_documentation(self):
         with tempfile.TemporaryDirectory(prefix="elzoo-class-scratch-") as directory:
             scratch = Path(directory)
-            source = scratch / "lib/mix/tasks/sample.ex"
+            relative = "lib/mix/tasks/sample.ex"
+            source = scratch / relative
             source.parent.mkdir(parents=True)
             mix_sources = [
                 'File.read!("lib/mix/tasks/check.ex")',
@@ -1009,21 +1011,28 @@ class AllowlistGuard(unittest.TestCase):
                 'File.read!("../../tasks/x.md")': "tasks/x.md",
                 'File.read!("#{root}/tasks/x.md")': "tasks/x.md",
                 'Path.join([root, "tasks"])': "tasks",
-                'sources = ["lib/mix/tasks/check.ex", "tasks/x.md"]': "tasks/x.md",
                 'File.read!("tasks/archive/lib/mix/tasks/check.ex.md")':
                     "tasks/archive/lib/mix/tasks/check.ex.md",
                 'File.read!("lib/mix/tasks/check.ex/child")': "tasks/check.ex/child",
+                'File.read!("archive/lib/mix/tasks/check.ex")': "tasks/check.ex",
+                'File.read!("lib/mix/tasks/check+local.ex")': "tasks/check+local.ex",
+                'File.read!("pieces/a/b/README.mdlib/mix/tasks/check.ex")': "tasks/check.ex",
+                'File.read!("lib/mix/tasks/check.expieces/a/b/README.md")': "tasks/check.ex",
             }
-            source.write_text("\n".join([*mix_sources, *task_reads]) + "\n")
+            mixed = 'sources = ["lib/mix/tasks/check.ex", "tasks/x.md"]'
+            source.write_text("\n".join([*mix_sources, *task_reads, mixed]) + "\n")
 
             hits = documentation_literals(scratch)
             for line in mix_sources:
                 with self.subTest(line=line):
-                    self.assertNotIn(("lib/mix/tasks/sample.ex", line), hits)
+                    self.assertNotIn((relative, line), hits)
 
             for number, (line, literal) in enumerate(task_reads.items(), len(mix_sources) + 1):
                 with self.subTest(line=line):
-                    self.assertIn((literal, number), hits.get(("lib/mix/tasks/sample.ex", line), []))
+                    self.assertIn((literal, number), hits.get((relative, line), []))
+
+            mixed_number = len(mix_sources) + len(task_reads) + 1
+            self.assertEqual([("tasks/x.md", mixed_number), ("tasks", mixed_number)], hits[(relative, mixed)])
 
     def test_a_clean_scratch_tree_and_look_alikes_are_not_reported(self):
         scratch = Path(tempfile.mkdtemp(prefix="elzoo-class-scratch-"))
