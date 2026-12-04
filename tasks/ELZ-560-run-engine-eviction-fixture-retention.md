@@ -13,5 +13,5 @@ Paths: `pieces/assembly/run-engine/test/elzoo/run_engine_test.exs` and `pieces/a
 ## Scenarios and acceptance
 
 1. Use the real Store and keep the gate barrier, caller timeout, committed original input and pre-eviction duplicate. Assert that the original input ID has left the live Unit's completed-input FIFO before resubmitting it, for example by inspecting the Unit state via `:sys.get_state/1` in the test. Keep the post-eviction `{:ok, :applied}`, unchanged request count and waiting slot, and absence of another gate invocation.
-2. Negative control: temporarily run the loop one entry short of the FIFO capacity. The focused test fails at the explicit FIFO assertion with the original ID still retained. Record the failure and revert the edit.
+2. Negative control: temporarily reduce the loop to a count that leaves the original ID in the FIFO. The focused test fails at the explicit FIFO assertion with the original ID still retained. Record the failure and revert the edit.
 3. Report the new count of extra commits and the isolated test duration. Repeat the focused case in a single `--repeat-until-failure` launch. Run `mix test pieces/assembly/run-engine/test` and `git diff --check`. Use the section 5 small gate, exact-head `check-piece` and section 6 review covering committed identity and concurrency.
