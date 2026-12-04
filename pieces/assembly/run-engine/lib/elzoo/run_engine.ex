@@ -1983,7 +1983,7 @@ defmodule Elzoo.RunEngine do
         pending_local: []
       }
 
-      snapshot = DurableUnit.snapshot(pid)
+      snapshot = DurableUnit.snapshot(pid, @call_limit)
       configure = %{version: protocol_version, kind: :configure, control: control}
 
       # A fresh or rollover configuration is admitted only with the room for a stop, like
@@ -2840,7 +2840,7 @@ defmodule Elzoo.RunEngine do
          {before, s} = read_state(s),
          :ok <- actual_room(before, record),
          held = s.work,
-         result = DurableUnit.step(s.unit, id, record) do
+         result = DurableUnit.step(s.unit, id, record, @call_limit) do
       s = %{s | state: nil}
 
       case result do
@@ -5407,7 +5407,7 @@ defmodule Elzoo.RunEngine do
   defp do_commit(s, id, record) do
     held = s.work
 
-    case DurableUnit.step(s.unit, id, record) do
+    case DurableUnit.step(s.unit, id, record, @call_limit) do
       {:ok, :applied} ->
         {:ok, :applied, closed_work(%{s | state: nil, appended: true}, held, id)}
 
