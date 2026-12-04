@@ -795,8 +795,9 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   defp traced(fun, opts \\ []) do
     caller = self()
     before = Process.info(caller, [:monitors, :messages, :links, :trap_exit])
+    Code.ensure_loaded!(Untrusted)
     entry = {Untrusted, :run, 3}
-    :erlang.trace_pattern(entry, [{:_, [], [{:exception_trace}]}], [:local])
+    assert :erlang.trace_pattern(entry, [{:_, [], [{:exception_trace}]}], [:local]) == 1
     collector = trace(caller, opts[:action] || fn _, _ -> :ok end, [:call])
 
     try do
