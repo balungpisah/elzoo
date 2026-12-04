@@ -1332,6 +1332,25 @@ to administrators. The queue refuses forks and checks repository settings at sta
 The coordinator runs `python3 scripts/merge-queue.py --check-settings` for a standalone settings check. The queue
 identity must also refuse fork pull requests when using the publication merge path.
 
+**Current settings (ELZ-495).** The coordinator updated branch protection on 2026-12-04 and read back these settings.
+
+| Setting | Value |
+| --- | --- |
+| Required status checks on `main` | `check-hosted` and `gleam-hosted`, both with GitHub Actions `app_id` 15368 |
+| Require branches to be up to date | Off (`strict: false`) |
+| Enforce for administrators | On |
+| Restricted users | One, the authenticated queue identity returned by `GET user` |
+| Restricted teams and apps | Both empty |
+| Required pull request reviews | `null` |
+| Allow force pushes and deletions | Both off |
+| Required signatures and linear history | Both off |
+| Required conversation resolution | Off |
+| Branch lock and block creations | Both off |
+| Allow fork syncing | Off |
+| Fork pull request approval | `all_external_contributors` |
+
+The standalone `python3 scripts/merge-queue.py --check-settings` check returned `ELZOO SETTINGS OK`.
+
 The owner rejected a required approving review. The queue identity opens the pull requests, GitHub refuses
 approval by the author, and independent reviewers record their verdicts in comments.
 
