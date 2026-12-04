@@ -86,12 +86,13 @@ defmodule Elzoo.AiBatch do
     call, including skipped lines);
   - `receive_timeout_ms`: 1..600,000, default 120,000;
   - `store_timeout_ms`: 1..60,000, default 5,000 (one submission-store fetch,
-    run through `runtime/bounded-call` in the plain form on the send task's
-    node, never linked to it, whose stop begins at this bound);
+    run through `runtime/bounded-call` in the plain form, invoked on the send
+    task's node, never linked to it, whose stop begins at this bound);
   - `total_timeout_ms`: 1..3,600,000, default 600,000: the whole of each
     provider call (`submit`, `cancel`, `status`, `results`), run in a process
     of its own through `runtime/bounded-call` (never the caller, never linked
-    to it), whose stop begins at this bound (ELZ-507 P4).
+    to it), whose stop begins at this bound; an answer or crash that reaches
+    the guard before the work is ended wins (ELZ-507 P4).
     `receive_timeout_ms` stays the provider's inactivity bound of one wait for
     data; no ordering rule binds the two.
 
@@ -108,8 +109,9 @@ defmodule Elzoo.AiBatch do
   a supervisor at `max_children`) runs the plain form once with the time left,
   which after the deadline is none. A remote pid, `{name, node}` for another
   node, or a name that resolves to a pid on another node runs the provider
-  call, credential included, on that node, unchecked. The store fetch always
-  runs on the send task's node. Any other value is refused.
+  call, credential included, on that node, unchecked. The Adapter always
+  invokes the store fetch on the send task's node. Any other value is
+  refused.
 
   Fixed for the Config's lifetime; no hot update.
   """

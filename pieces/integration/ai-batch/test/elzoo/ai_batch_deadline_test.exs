@@ -1928,7 +1928,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
     flush()
   end
 
-  test "B43 a start still pending in a suspended Task.Supervisor at the bound is a timeout; the late start never invokes the callback",
+  test "B43 a start request queued in a suspended Task.Supervisor at the bound is a timeout; the late start never invokes the callback",
        ctx do
     {:ok, sup} = Task.Supervisor.start_link()
     :erlang.suspend_process(sup)
@@ -1936,6 +1936,12 @@ defmodule Elzoo.AiBatchDeadlineTest do
     {result, elapsed} = probed(1_000 + @second_bound + @margin)
     assert result == {:error, :timeout}
     assert elapsed < 1_000 + @margin, inspect(elapsed)
+    # The start request reached the suspended supervisor and waits there.
+    {:messages, queued} = Process.info(sup, :messages)
+
+    assert Enum.any?(queued, &match?({:"$gen_call", _, {:start_task, _, _, _}}, &1)),
+           inspect(queued)
+
     :erlang.resume_process(sup)
     # The late child links to a guard that is gone, returns without running
     # the callback and ends; ELZ-507 lets it end after the return.

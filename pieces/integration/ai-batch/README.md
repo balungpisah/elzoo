@@ -71,24 +71,24 @@ Piece keeps no guard of its own. The store fetch runs through it too, with
 The results: `{:ok, value}` is the callback's answer, handled as before.
 `{:error, :crashed}` (a raise, throw or exit inside the callback, or an end of
 its process before it answered) is `adapter_error` for the writes and
-`{:error, :provider_error}` for the reads. The stop of a call begins at the
-deadline. A call whose answer or crash has not reached its guard when the
-guard acts on the stop is ended and gives `{:error, :timeout}`:
+`{:error, :provider_error}` for the reads. The stop of a call begins at its deadline. An answer or crash that reaches the
+guard before the work is ended wins, in either form, including one queued
+behind the stop; otherwise the call gives `{:error, :timeout}`:
 `{:unknown, :timeout, %{orphans: []}}` for submit, `{:unknown, :timeout}` for
 cancel and `{:error, :timeout}` for status and results (the caller keeps its
-join unchanged). An answer or crash that reaches the guard before it acts on
-the stop, or behind the stop, is returned instead, in both forms; under a
-named supervisor, so is one given inside the 500 ms window after the deadline
-(ELZ-507 P4). The bound covers the upload of the create body too, which a
-receive timeout does not.
+join unchanged). Under a named supervisor the guard ordinarily gives the
+supervisor up to 500 ms to end the work before it kills it directly, so a
+supervised call may still answer in that window. Crossing the deadline is
+therefore not a guaranteed failure (ELZ-507 P4). The bound covers the upload of the create body
+too, which a receive timeout does not.
 
 What the caller, the call and a named supervisor get is
 `runtime/bounded-call`'s, cited by its property names:
 - no link to the caller, whose trap-exit flag is never read or changed (P1);
 - no reply, `:DOWN` or `:EXIT` message and no monitor left in the caller (P2);
 - a crash as a result (P3);
-- the bound, with an answer held at the stop or given inside the 500 ms window
-  of a supervised call returned (P4);
+- the bound: the stop begins at the deadline, and an answer or crash that
+  reaches the guard before the work is ended wins (P4);
 - the call ended once the caller is down, which it may briefly outlive (P5);
 - the callback's process down before a normal return, within the Limits below
   (P6, with P6a and P6b);
@@ -131,13 +131,17 @@ pid or a registered name; a function or any other term is refused, so the Config
 (the owner's `adapter_context`) cannot hold staged bytes or a closure capturing
 them. Inside the send task, before the credential is read, the Adapter fetches
 the body for its intent key, binding digest and manifest digest through
-`runtime/bounded-call` under `store_timeout_ms`, always in the plain form on
-the send task's node, whatever `call_supervisor` names: a store registered by
-name on that node is found as before, and the intent key and digests do not
-leave that node. The send task keeps no reply, `:DOWN` or `:EXIT` message of
-the fetch. A store that blocks, raises, exits, is killed or
-answers anything but `{:ok, bytes}` with binary `bytes` is the same local
-failure as a missing body. With the fetched body the Adapter checks its length
+`runtime/bounded-call` under `store_timeout_ms`, always in the plain form:
+the Adapter invokes `module.fetch/3` on the send task's node, whatever
+`call_supervisor` names, so a store registered by name on that node is found
+as before. Where the intent key and digests go from there is the
+host-supplied store's decision (a remote `server` pid, for example, receives
+them). The send task keeps no reply, `:DOWN` or `:EXIT` message of the fetch.
+A store that blocks, raises, exits, is killed or answers anything but
+`{:ok, bytes}` with binary `bytes` before its process is ended is the same
+local failure as a missing body; the fetch's stop begins at
+`store_timeout_ms`, and an answer that reaches the guard before the fetch
+process is ended is still taken (ELZ-507 P4). With the fetched body the Adapter checks its length
 and SHA-256 against the manifest and hands **exactly those bytes** to the
 provider's `submit/2`; nothing is translated or encoded at dispatch. A missing or
 substituted body sends nothing and is reported `unknown{provider_error}`: the
@@ -184,8 +188,9 @@ provider in this slice offers a caller tag or receipt to reconcile by.
 ### Status and results
 
 `status/2` returns `{:ok, %{state: job_state}}` or `{:error, reason}`,
-`reason` in `read_reasons/0` (`timeout` when the provider call overran
-`total_timeout_ms`). `results/4` returns `{:ok, %{items, next, join}}`
+`reason` in `read_reasons/0` (`timeout` when the provider call's stop, which
+begins at `total_timeout_ms`, ended it before its answer reached the guard;
+see "Total bound of each provider call"). `results/4` returns `{:ok, %{items, next, join}}`
 or `{:error, reason}`, `reason` in `results_reasons/0` (adds `malformed_page`,
 `result_line_limit`, `result_scan_limit`).
 
@@ -277,7 +282,13 @@ the socket closed by the client). The kit keeps no stub server and no process.
   operation and is never linked to the guard; an exit signal from another
   process does not end the call; the store fetch leaves a trapping caller no
   message whether it answers, raises, exits or never answers, and a fetch
-  killed in its process is the missing-body result with the caller alive; the
+  killed in its process is the missing-body result with the caller alive; a
+  start refused 800 ms into the budget leaves the plain run only the time
+  left; a release that is never answered exhausts the budget with no
+  callback; a start still pending in a suspended `Task.Supervisor` at the
+  bound is a timeout, and the late start never invokes the callback; a store
+  registered by name on the caller's node is found while the submit runs on a
+  loopback peer under a remote `Task.Supervisor`; the
   review cases of the shared guard (`start_reply_names_another_process`,
   `provider_unlinks_itself`, `abandoned_start_leaves_nothing`,
   `forged_identification`, `result_behind_the_stop`,
@@ -320,7 +331,8 @@ the socket closed by the client). The kit keeps no stub server and no process.
   `{name, node}` for another node, or as a name that `GenServer.whereis/1`
   resolves to a pid on another node, the provider callback runs on that node,
   unchecked, with its arguments, the credential and (for submit) the create
-  body included; the store fetch stays on the send task's node. A remote callback
+  body included; the Adapter invokes the store fetch on the send task's
+  node. A remote callback
   that traps exits can keep running there across a partition, and its slot
   release is not confirmed (ELZ-507 Limits).
 - A direct kill of the named supervisor does not wait for the call, and
@@ -337,12 +349,13 @@ the socket closed by the client). The kit keeps no stub server and no process.
   default 600,000), and the new optional `call_supervisor` names where it
   runs. Described as it stands since ELZ-513 moved the bound onto
   `runtime/bounded-call` (that change added no break of its own). What breaks:
-  1. A submit, cancel, status or results call that has not answered when its
-     stop begins, at `total_timeout_ms` (600,000 by default), is ended and now
-     gives the timeout result, unless its answer or crash reaches the guard
-     before the guard has ended it: one queued before the guard acts on the
-     stop (in both forms), or under a named supervisor one given inside the
-     500 ms window after the deadline, is returned instead (ELZ-507 P4).
+  1. The stop of a submit, cancel, status or results call now begins at
+     `total_timeout_ms` (600,000 by default). An answer or crash that reaches
+     the guard before the work is ended wins, in either form, including one
+     queued behind the stop; otherwise the call gives the timeout result.
+     Under a named supervisor the guard ordinarily gives the supervisor up to
+     500 ms to end the work before it kills it directly, so crossing the
+     deadline is not a guaranteed failure (ELZ-507 P4).
      Before, an upload had no time bound, and a receive only had the per-wait
      bound.
   2. The four provider callbacks run in a process of their own, not in the

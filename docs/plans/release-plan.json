@@ -17083,7 +17083,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "5f39d0fac5847cce630a6fb0164608696b63706925c9987d0e49fda5831d7b6b",
+      "manifest_sha256": "f53ec4efe5930cfb380501ee35158abb8f9ed38dfc8cac2636fd46bda971126e",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {

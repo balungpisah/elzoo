@@ -183,11 +183,13 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
 
   # The store fetch runs through `runtime/bounded-call` in the plain form
   # under `store_timeout_ms`, in a process of its own on the send task's node,
-  # never linked to the caller, whatever `call_supervisor` names: a store
-  # registered by name on this node is found as before, and the intent key and
-  # digests stay on this node. A store that blocks, raises, exits, is killed or
-  # answers otherwise is the same local failure as a missing body (nothing
-  # sent, no credential read), and the caller keeps no message of the fetch.
+  # never linked to the caller, whatever `call_supervisor` names: this Adapter
+  # invokes `module.fetch/3` on this node, so a store registered by name here
+  # is found as before; where the key and digests go from there is the
+  # host-supplied store's decision. A store that blocks, raises, exits, is
+  # killed or answers otherwise before the fetch process is ended is the same
+  # local failure as a missing body (nothing sent, no credential read), and
+  # the caller keeps no message of the fetch.
   defp fetch(%Config{submissions: {module, server}} = c, key, binding_digest, manifest_digest) do
     digests = %{binding_digest: binding_digest, manifest_digest: manifest_digest}
 
