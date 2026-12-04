@@ -15,7 +15,7 @@ Select `state/artifact` with `mix elzoo.take`; the dependency-closed copy is
 owned by the consuming application, without `Elzoo.Application`. See
 [consuming](../../../docs/consuming.md). Piece dependencies:
 `state/event-log`, `integration/sql`, `integration/object-store`,
-`integration/crypto` (recipe). Providers: `cure`, `jason`, `ecto_sql`,
+`integration/crypto` (recipe), and `state/checkpoint`. Providers: `cure`, `jason`, `ecto_sql`,
 `postgrex`, `req`, `req_s3`, `telemetry`, `elixir`, `otp`; exact versions,
 source lists and claim-level grounding are in [piece.json](piece.json).
 Cure is a build-time compiler; the compiled tables run without
@@ -86,10 +86,10 @@ self-contained `:non_state_bearing` records under head-revision CAS:
 `artifact_staged`, `artifact_committed` and `artifact_deleted` each carry
 the *full* version record plus its resulting `state`/`state_at`. These rows
 do not establish complete history after pruning: a lost highest version or
-deletion can leave contiguous surviving version numbers. Artifact streams
-require `low_water == 0` and every validated sequence `1..sampled_revision`;
-any prefix retention is refused. A generic Store checkpoint does not preserve
-the artifact history needed to recover it. A second stream
+deletion can leave contiguous surviving version numbers. Artifact loads
+use a verified checkpoint tree or validate the full unpruned history.
+`compact/3` creates a verified full anchor before retaining past rows.
+A second stream
 `artifact-index/<tenant>` holds `artifact_index` entries appended
 best-effort on every `stage` and deduplicated at read.
 
@@ -188,7 +188,8 @@ field} | {:integrity_mismatch, info} | {:commit_failed, info} |
 `reconcile_put`/`commit` resolves them by verification.
 
 `{:store_damaged, info}` is the fail-closed answer to unreadable persisted
-state: `info` is `:incomplete_prefix` for any nonzero Store `low_water`,
+state. `info` is `:incomplete_prefix` when the Store has a retained prefix
+and no usable seed, or
 `:incomplete_history` for a truncated read through the sampled committed
 revision, `:malformed_reply` for a malformed Store reply, or
 `%{count, first}` naming a sequence/validation or fold diagnostic
@@ -199,7 +200,12 @@ state edge. Reads, staging, version allocation and `list` treat damaged
 state as a typed failure — never as absent, never as a valid filtered
 page. Malformed, missing, duplicated, reordered or wrong-stream rows are
 refused before object reads, uploads or Store writes. A concurrent append
-after the sampled revision belongs to the next load; it is not a history gap.
+after the sampled revision belongs to the next load. A seeded load skips
+rows before the selected root R. It validates row R against the witness if
+R is above `low_water`. When R equals `low_water`, row R was pruned. A
+missing, invalid or mismatched witness rejects the seed. With no usable
+seed an unpruned load reads from sequence 1. Damage limited to skipped
+rows leaves the seeded answer unchanged.
 
 `new_version` requires at least one recorded version (any state) of the
 artifact, else `:not_found`; `put` allocates `max_version + 1` (`v1` for a
@@ -219,13 +225,15 @@ bounded opaque tag (UTF-8, no NUL, ≤ 256 bytes, default
 ## Operations and limits
 
 - telemetry: **supported** — declared in-bundle family `[:elzoo, :artifact,
-  staged | committed | deleted | integrity_failure]` with bounded
-  measurements (`size_bytes`, `version`) and metadata (`tenant`,
-  `artifact_id`, `upload`/`cause`/`object`/`via` atoms); no bytes, keys,
-  credentials or hashes in events. See `Elzoo.Artifact.Telemetry`.
+  staged | committed | deleted | integrity_failure | checkpoint]`.
+  Checkpoint attempts report `sequence`, `rows_since`, `chunks_written`,
+  `nodes_written` and `depth`, with tenant, artifact ID (nil for the index),
+  stream, trigger and outcome. Events carry no bytes, keys, credentials or
+  hashes. See `Elzoo.Artifact.Telemetry`.
 - config: **supported** — construction-time bindings and bounds
   (`max_bytes`, `max_metadata_bytes`, `staging_ttl_ms`, `hash_format`,
-  `object_opts`); a change is a new value, no hot reconfiguration.
+  `object_opts`, `checkpoint_rows`, `checkpoint_chunk_records`,
+  `checkpoint_fanout`). Create a new value to change a setting.
 - control: **supported** — `delete`, `reap` and `abort` are recorded
   durable state transitions with applied/refused/failed results; no pause
   or drain claims.
@@ -286,7 +294,8 @@ is kept and counted in `kept`: a copy of an earlier revision uploads such a key
 before it appends its record of that version, and that append can still land
 while no record holds the version. The maximum never goes down: records are
 only appended (`delete`, `reap` and `delete_all` append `:deleted` records),
-and a retained prefix or a missing row fails every load closed. So once a load
+and a retained prefix without a usable seed or a missing row in the sampled
+tail fails the load closed. So once a load
 has seen `max_version` at or above a key's version, a record holds that
 version, the earlier copy's append can no longer land, and a later sweep
 deletes the key. This holds while copies of an earlier revision still run. A
@@ -305,19 +314,73 @@ boundaries): the record comes first, and an object that never arrived or a
 record that never committed is a staging version that `status` exposes and
 `reap`/`delete_all` remove; no presigned-URL lifecycle management, malware scanning,
 streaming upload (single-shot `put`), cross-store replication or
-cross-tenant sharing; the tenant index is best-effort; Store prefix
-retention is unsupported and fails closed as `{:store_damaged, :incomplete_prefix}`;
-no artifact-history checkpoint is supplied: every operation on an
-artifact (`stage`, `commit`, `abort`, `put`, `new_version`, `head`,
-`get`, `versions`, `delete`, `reap`, `status` and each `list` entry)
-reads and validates every row ever written to that artifact's stream,
-at most three rows per version (staged, committed, deleted), and the
-stream never shrinks: `delete` and `reap` add rows, and prefix retention
-fails closed. The cost of one operation therefore grows linearly with
-the number of versions ever written under that `artifact_id`. Use a new
-`artifact_id` for an unbounded series of contents, as
-`state/recipe-store` (one id per content hash) and
-`workflow/tool-result-limit` (one id per effect key) do.
+cross-tenant sharing. The tenant index is best-effort.
+
+### History checkpoints
+
+`checkpoint_rows` defaults to 64 and accepts 16 through 100,000 or
+`:never`. After an eligible committed append, the writer attempts a
+checkpoint at the configured distance from its loaded root. `stage` also
+attempts an index checkpoint after its index append commits. `list` can
+write an index checkpoint at the revision it sampled. Failed or skipped
+writes, direct Store appends, concurrency, rejected roots and disabled
+writes can leave a longer tail. `:never` disables the automatic writers.
+Reads still probe both root keys, so the old damage rule holds only on a
+root-free, unpruned stream.
+
+`checkpoint_chunk_records` defaults to 64 and accepts 1 through 4,096.
+`checkpoint_fanout` defaults to 64 and accepts 2 through 256. The writer
+fits each leaf and node within the Store's `max_checkpoint_bytes`.
+Automatic checkpointing requires `max_checkpoint_bytes` of at least
+`max_record_bytes + 1_024`. The full checked size includes model bytes,
+stream bytes and 131 bytes of Store framing and digest. If a new handle
+lowers either layout limit below the loaded tree's limit, an automatic
+path-copy attempt fails and the committed operation retains its result.
+Existing checkpoints remain readable. After the stream advances,
+`compact/3` and `compact_index/2` can write full trees under the new limits.
+
+An artifact checkpoint contains every version's latest record, including
+deleted records, the ever-committed flag and the confirmation stamp.
+Index checkpoints contain the first-seen position tree and a membership
+tree keyed by the first eight bytes of SHA-256, with equal keys in the
+same leaf. Membership is published before the position root. Keep fold
+versions `0x41000000..0x41FFFFFF` and `0x42000000..0x42FFFFFF` reserved
+for Artifact. The former serves artifacts and index positions, the
+latter index membership.
+
+On a successful seeded load, each operation reads the full selected tree,
+the sampled tail and the witness if retained. An unpruned fallback reads
+from 1. ELZ-532 narrows artifact reads, except for operations that require
+the full view (including `versions/3` and `compact/3`). ELZ-533 narrows the
+index read and writer. Until ELZ-534, `reap/3` and `delete_all/3` scan the
+full view and retry deletes for every deleted record. No operation in
+ELZ-531 writes an `artifact_absent` confirmation.
+
+Depth counts node levels, including the root. With packed 64-entry nodes
+and 64 records per chunk, depths one, two and three cover 4,096, 262,144
+and 16,777,216 artifact versions. Incremental trees can be deeper than a
+packed full tree. Their encoded level cap permits 256 node levels.
+Overflow fails the checkpoint attempt and preserves the previous root.
+Every successful incremental tree write over T actual rows has a
+model-byte estimate of `2 × (T + 1) × (B + d × (33 + 100 × F))`, where B
+is its largest written chunk model, d is resulting depth and F is
+effective fanout. Add both family estimates for the index. This estimate
+excludes full writes and abandoned partial writes. The Store's signed
+32-bit fold version and the reserved sub-ranges cap a single write at
+8,388,607 children per family and sequence.
+
+`compact(art, caller, artifact_id)` and `compact_index(art, caller)` write
+full anchors and verify them before pruning through their sampled revision
+R. They return `{:ok, %{stream: stream, retained_through: R, revision: R}}`
+on success. A revision-zero index has no history to compact. An index
+with committed rows but no artifact IDs returns
+`{:error, {:invalid, :empty_index}}` and leaves its history intact.
+The caller's tenant selects the stream. Artifact access terms
+do not gate compaction, so a same-tenant caller denied on content can
+still prune. The full-history fallback is then gone. Rows and superseded
+checkpoints stay until explicit compaction. Current roots can still
+reference older-sequence children.
+
 `put` aborts the version it staged when the commit fails definitely: a lost
 commit CAS (before its bounded retry stages the next version and when the
 retries are spent), an object mismatch or size mismatch at verification, an
@@ -379,17 +442,10 @@ a delete is `:deleted` whether or not the key was there; `complete` counts `:del
 `:absent` as removed. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
-durability/fsync is the provider's contract. A `list` page reads the whole
-tenant index stream (every `artifact_index` row of the tenant, one per
-`stage` call, deduplicated at read), then loads the full stream of each id
-on the page exactly as `head/4` does (one Store head read and one read per
-1,000 rows, every row decoded and validated), so a page costs up to `limit`
-artifact loads, each linear in that artifact's recorded history (at most
-three rows per version), plus the index read; the streams are never pruned
-(the retention rule above), so both costs only grow. The index does not
-carry the head: the head and its access terms live only in the artifact
-stream, the fail-closed rule needs every row of it, and the index commits
-separately from that stream.
+durability/fsync is the provider's contract. A `list` page loads the entire
+tenant index view, then uses one full artifact view per listed ID, as
+`head/4` does. The index does not carry access terms or the artifact head.
+The index and artifact streams continue to commit independently.
 
 Before uploading, `stage` measures every encoded lifecycle state and upload
 outcome with the maximum valid `state_at` timestamp (`2^63 - 1`). The Store
@@ -454,11 +510,34 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   ELZ-487 scenarios on this Store; PR1–PR11 the ELZ-491 ones; P4 also shows
   `delete_all` and `sweep_unrecorded` refusing a caller transaction before any
   object-store request.
+- ELZ-531 lists finite checkpoint cases in the manifest. PostgreSQL and
+  MinIO exercise the seed and tail counts, lifecycle equivalence and a
+  retention race. Memory cases exercise the binary layout, path-copy
+  writes, model bytes, membership, rejected seeds and bounded splits.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- ELZ-531 (#1268), **breaking**. An artifact or index checkpoint changes
+  damage detection for its skipped prefix. Verified full compaction can
+  retain old rows, which earlier copies refuse to read. Automatic writes
+  are on by default. Add the `state/checkpoint` dependency and merge the
+  new `artifact_absent` kind from `Artifact.kinds/0` into the fold. An
+  older copy whose fold lacks that kind refuses a stream that contains it.
+  Every Store supplied to Artifact must implement `latest_checkpoint/3`.
+  Artifact calls it for both root keys on every load, including with
+  `checkpoint_rows: :never`. A Store with no root returns `{:ok, :none}`.
+  The ready Memory and PostgreSQL Stores already implement the checkpoint
+  callbacks. In a custom Store or test wrapper, implement or forward
+  `latest_checkpoint/3`, `read_checkpoint/4`, and `put_checkpoint/2`.
+  Explicit compaction also uses `retain/5`. The Store term is the first
+  argument to each callback. Existing unpruned streams
+  need no migration. Raise the Store checkpoint limit to the floor, or
+  disable automatic writes with
+  `checkpoint_rows: :never`. To preserve the old damage rule, keep streams
+  root-free and unpruned and avoid both compact calls.
 
 - ELZ-487 (2026-12-02): new `delete_all/3` removes every version of an
   artifact, staging ones included, and its bytes, with a `complete` flag;

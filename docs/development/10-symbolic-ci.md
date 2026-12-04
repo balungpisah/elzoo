@@ -1251,9 +1251,10 @@ run and the variable. There is one lane.
 **Jobs.** At ELZ-069 `symbolic-check.yml` had five jobs (since ELZ-073: `check-plan`, `check-root`,
 `check-consumers-db`, `check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a
 sixth, `check-piece`, for the small gate; the current jobs are in "Current five-part full check"; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
-on the one label `ubuntu-24.04`, without a job container, and run for a push to `main`, a manual run
-(`workflow_dispatch`, no inputs) and a pull request from the same repository (a fork pull request skips them).
-`scripts/check-ci-runners.py` pins their `if:` lines and their header lines exactly: token permissions, time limit,
+on the one label `ubuntu-24.04`, without a job container. A push to `main`, a manual run (`workflow_dispatch`, no
+inputs), or a same-repository pull request follows the usual job selection. A fork pull request runs only the
+two required jobs, which stop at the refusal step described below.
+`scripts/check-ci-runners.py` pins their job conditions and header lines exactly: token permissions, time limit,
 `ERL_FLAGS`, and for the work jobs the Postgres service container (image pinned by digest, health check; since ELZ-084
 the pgvector image, see "PostgreSQL service with the pgvector extension (ELZ-084)"). It rejects
 every other label (`ubuntu-latest`, larger runners, expressions), any `self-hosted` text, any `labels:` list on a job,
@@ -1323,9 +1324,35 @@ the self-hosted jobs. If the hosted lane fails and cannot be repaired quickly, t
 The revert is the rare path: the hosted lane carried every merge from 2026-11-09 WIB. If required checks are set again
 (ELZ-059), they name the hosted jobs, so a return to the self-hosted lane also needs the required checks changed.
 
-**Required checks.** `check-hosted` and `gleam-hosted` are not required checks at present (see "Branch protection
-change"). When they are set again, a skipped job counts as passing, and a pull request from a fork skips them. The merge queue is the gate: it needs a run on the exact
-head with the complete job unit and the identity rules above, and no fork pull request is queued.
+**Fork pull requests (ELZ-495).** The required jobs `check-hosted` and `gleam-hosted` check runner identity
+first, then fail in `Refuse a fork pull request` when the head repository differs or is missing. GitHub counts
+a conditionally skipped job as passing a required check. GitHub also runs the pull request's workflows, which
+a fork can edit. Branch protection therefore restricts merges into `main` to the queue identity and applies
+to administrators. The queue refuses forks and checks repository settings at startup and before merging.
+The coordinator runs `python3 scripts/merge-queue.py --check-settings` for a standalone settings check. The queue
+identity must also refuse fork pull requests when using the publication merge path.
+
+**Current settings (ELZ-495).** The coordinator updated branch protection on 2026-12-04 and read back these settings.
+
+| Setting | Value |
+| --- | --- |
+| Required status checks on `main` | `check-hosted` and `gleam-hosted`, both with GitHub Actions `app_id` 15368 |
+| Require branches to be up to date | Off (`strict: false`) |
+| Enforce for administrators | On |
+| Restricted users | One, the authenticated queue identity returned by `GET user` |
+| Restricted teams and apps | Both empty |
+| Required pull request reviews | `null` |
+| Allow force pushes and deletions | Both off |
+| Required signatures and linear history | Both off |
+| Required conversation resolution | Off |
+| Branch lock and block creations | Both off |
+| Allow fork syncing | Off |
+| Fork pull request approval | `all_external_contributors` |
+
+The standalone `python3 scripts/merge-queue.py --check-settings` check returned `ELZOO SETTINGS OK`.
+
+The owner rejected a required approving review. The queue identity opens the pull requests, GitHub refuses
+approval by the author, and independent reviewers record their verdicts in comments.
 
 **Time limit.** The work jobs have `timeout-minutes: 120`, the plan job 20, the spike job 30 and the aggregating job 10. A cold-cache run on a comparable 4 to 5 vCPU machine took
 72 minutes (see "History"), and the first run on `main` starts with an empty `elzoo-hosted-v1` cache.
