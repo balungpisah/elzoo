@@ -603,25 +603,42 @@ class AmendmentCheck(unittest.TestCase):
         out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
         self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
 
-    # Sol review: a fence closes only with its own character, at least as long, and nothing after it (CommonMark).
+    # Sol review, two passes: fenced code blocks as CommonMark 0.31.2 defines them. Each case replaces the three
+    # acceptance lines; the expected set names those that the check must print as removed or changed.
 
-    def test_an_acceptance_line_inside_a_longer_or_indented_fence_is_printed(self):
-        for label, opening, inner, closing in (
-            ("shorter backtick line inside a longer fence", "````", "```", "````"),
-            ("tilde line inside a backtick fence", "```", "~~~", "```"),
-            ("backtick line with text inside a fence", "```", "``` not a close", "```"),
-            ("indented fence in a list item", "     ```", "", "     ```"),
-            ("longer closing fence", "~~~", "", "~~~~~"),
-        ):
+    def test_fences_follow_commonmark(self):
+        one, two, three = ("1. The first acceptance line.", "2. The second acceptance line.",
+                           "3. Negative control: break the code, see the test fail, restore.")
+        cases = (
+            ("backtick fence", f"```\n{one}\n{two}\n```\n{three}", {1, 2}),
+            ("tilde fence", f"~~~\n{one}\n~~~\n{two}\n{three}", {1}),
+            ("a shorter delimiter inside a longer fence", f"````\n{one}\n```\n{two}\n````\n{three}", {1, 2}),
+            ("a longer closing fence", f"~~~\n{one}\n~~~~~\n{two}\n{three}", {1}),
+            ("the other character inside a fence", f"```\n{one}\n~~~\n{two}\n```\n{three}", {1, 2}),
+            ("an opening fence indented three spaces", f"   ```\n{one}\n```\n{two}\n{three}", {1}),
+            ("four spaces before an opener: no fence", f"    ```\n\n{one}\n{two}\n{three}", set()),
+            ("a four-space delimiter inside a fence does not close it",
+             f"```\n{one}\n    ```\n{two}\n```\n{three}", {1, 2}),
+            ("a delimiter and a no-break space does not close", f"```\n{one}\n```\u00a0\n{two}\n```\n{three}", {1, 2}),
+            ("a delimiter and text does not close", f"```\n{one}\n``` x\n{two}\n```\n{three}", {1, 2}),
+            ("a delimiter and spaces or a tab closes", f"```\n{one}\n```  \t\n{two}\n{three}", {1}),
+            ("a backtick in a backtick info string: no fence", f"``` a`b\n\n{one}\n{two}\n{three}", set()),
+            ("an unclosed fence runs to the end", f"```\n{one}\n{two}\n{three}", {1, 2, 3}),
+            ("a comment marker inside a fence is literal", f"```\n<!--\n```\n{one}\n{two}\n{three}", set()),
+            ("a fence marker inside a comment is literal", f"<!--\n```\n-->\n{one}\n```\n{two}\n{three}", {2, 3}),
+            ("a fence in a list item", f"- item\n\n  ```\n  {one}\n  ```\n{two}\n{three}", {1}),
+            ("a fence in a list item ends with the item", f"- item\n\n  ```\n{one}\n{two}\n{three}", set()),
+            ("a fence in a block quote", f"> ```\n> {one}\n> ```\n{two}\n{three}", {1}),
+        )
+        original = f"{one}\n{two}\n{three}"
+        for label, section, expected in cases:
             with self.subTest(label):
                 self.setUp()
-                fenced = opening + "\n" + (inner + "\n" if inner else "") + "1. The first"
-                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + fenced)
-                           .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
+                self.amend(OWN_TEXT.replace(original, section))
                 out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-                self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
-                self.assertIn("CHANGES ACCEPTANCE: 2. The second acceptance line.", out)
-                self.assertNotIn("CHANGES ACCEPTANCE: 3.", out)
+                printed = {number for number, line in ((1, one), (2, two), (3, three))
+                           if "ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: " + line in out.split("\n")}
+                self.assertEqual(expected, printed, out)
 
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 

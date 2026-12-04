@@ -303,11 +303,15 @@
   (or `NOT VERIFIED` for a new task's issue of the one-PR path), it has
   stopped the run before the next pull request. First
   `git fetch origin && git checkout --detach origin/main`, so that the merge
-  commit is here and the checkout is the current `main`. Then run the repair
-  command that it printed (it sets the body from the task file at the merge
-  commit), read the body back and compare its hash with the one it printed,
-  then run `python3 scripts/check-roadmap.py --live`; start the next queue run
-  only when it passes. **When the queue refuses to start** with
+  commit is here and the checkout is the current `main`. The queue prints a
+  repair command only when it confirmed that the merge commit is on `main`:
+  then run it (it sets the body from the task file at the merge commit), read
+  the body back and compare its hash with the one it printed. When it printed
+  "edit no issue body" instead, the merge is not confirmed on `main`: edit no
+  body; check the pull request and `main`, and once the merge commit is on
+  `main`, set the body of the row that `--live` names to its task file on
+  `main`. In both cases run `python3 scripts/check-roadmap.py --live` last;
+  start the next queue run only when it passes. **When the queue refuses to start** with
   "Queue not started: ... --live fails", set each named issue body to its task
   file on `main` in the same way, and start it again.
 

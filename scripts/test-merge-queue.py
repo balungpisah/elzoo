@@ -3919,10 +3919,12 @@ class TaskAmendment(unittest.TestCase):
                                      git=self.fake.git)
                 with self.assertRaises(queue.StopRun):
                     self.q.process(79)
-                # Sol review: the line carries the hash that the repaired body must have.
+                # Sol review: the line carries the hash that the repaired body must have; second pass: with the
+                # merge not confirmed on main, it prints no body edit at all.
                 expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
-                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "repair:" in m
+                self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "edit no issue body" in m
                                     and expected in m for m in self.fake.messages), self.fake.messages)
+                self.assertFalse(any("gh issue edit" in m for m in self.fake.messages), self.fake.messages)
 
     def test_an_unconfirmed_merge_stops_the_cli_also_with_continue_on_failure(self):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
@@ -3963,6 +3965,34 @@ class TaskAmendment(unittest.TestCase):
         self.assertFalse(self.fake.merged)
         self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
 
+    def test_a_malformed_start_up_response_stops_the_cli_also_with_continue_on_failure(self):
+        # Sol review, second pass: an incomplete first main-ref response, then a valid one.
+        self.head()
+        processed = []
+        real = self.q
+        original = real.api
+        calls = {"main": 0}
+
+        def api(path):
+            if path == "git/ref/heads/main" and not calls["main"]:
+                calls["main"] += 1
+                return {"object": {}}
+            return original(path)
+
+        real.api = api
+
+        class Two:
+            def process(inner, number):
+                processed.append(number)
+                return real.process(number)
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(1, queue.main(["79", "80", "--continue-on-failure"], queue=Two()))
+        self.assertEqual([79], processed)
+        self.assertIn("Queue not started", err.getvalue())
+        self.assertFalse(self.fake.merged)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
     # Sol review: the merge commit must be on main before the issue body is set.
 
     def test_a_merge_commit_that_is_not_on_main_stops_the_run_before_any_patch(self):
@@ -3979,6 +4009,8 @@ class TaskAmendment(unittest.TestCase):
                 expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
                 self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and "is not on main" in m
                                     and expected in m for m in self.fake.messages), self.fake.messages)
+                # second pass: an off-main merge never directs the operator to change the body
+                self.assertFalse(any("gh issue edit" in m for m in self.fake.messages), self.fake.messages)
         # control: on main, the body is set once
         self.setUp()
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
@@ -4210,6 +4242,9 @@ class TaskAmendment(unittest.TestCase):
                 expected = "expected sha256=" + digest(OWN_TEXT.replace("Close the gap.", "Close it."))
                 self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT UPDATED #900") and expected in m
                                     for m in self.fake.messages), self.fake.messages)
+                if label == "evidence":
+                    # Sol review, second pass: the merge is not yet confirmed on main, so no body edit is printed.
+                    self.assertFalse(any("gh issue edit" in m for m in self.fake.messages), self.fake.messages)
 
     def test_a_git_timeout_while_the_merged_file_is_read_stops_the_run(self):
         # Carbon note 2: the queue's own Git (the amendment check's runner) times out after the merge.

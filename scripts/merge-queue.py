@@ -1186,10 +1186,12 @@ class Queue:
             self.start_checks()
         except StopRun:
             raise
-        except QueueError as error:
-            # Sol review: a failed start-up check stops the run, also with --continue-on-failure: the next pull
-            # request would otherwise be merged in the same invocation after a later check passed.
-            raise StopRun(str(error)) from error
+        except (QueueError, KeyError, TypeError, ValueError, AttributeError, OSError) as error:
+            # Sol review: any failed start-up check, also a malformed or unexpected response, stops the run, also
+            # with --continue-on-failure: the next pull request would otherwise be merged in the same invocation
+            # after a later check passed.
+            raise StopRun(f"Queue not started: {error}" if not str(error).startswith("Queue not started")
+                          else str(error)) from error
         self.started = True
 
     def start_checks(self):
@@ -1318,7 +1320,8 @@ class Queue:
         """ELZ-544: after a confirmed merge of an amendment, set the task's issue body to the task file at the merge
         commit, read it back and compare its SHA-256 with the merged row. Any failure stops the run."""
         issue, path = result.issue, result.path
-        repair = f"gh issue edit {issue} -R {REPO} --body-file <(git show {merge_sha}:{path})"
+        # Sol review, second pass: the repair command is printed only once the merge commit is confirmed on main.
+        repair = None
         # The head file's hash, which the merged row must hold; replaced by the merged row's once it is read.
         expected = result.digest or "unknown"
         try:
@@ -1328,6 +1331,7 @@ class Queue:
             require(valid_sha(main), "Invalid canonical main SHA")
             status = self.api(f"compare/{merge_sha}...{main}").get("status")
             require(status in ("identical", "ahead"), f"the merge commit {merge_sha} is not on main ({status})")
+            repair = f"gh issue edit {issue} -R {REPO} --body-file <(git show {merge_sha}:{path})"
             self.text("git", "fetch", "origin", "refs/heads/main:refs/remotes/origin/main")
             data = AMENDMENT.blob(self.git, merge_sha, path)
             _ids, rows = AMENDMENT.jobs_of(AMENDMENT.blob(self.git, merge_sha, PLAN), merge_sha)
@@ -1351,8 +1355,11 @@ class Queue:
                 AttributeError) as error:
             # The one-PR path never sets the body: a failed read-back there is NOT VERIFIED (pre-review pass 3).
             self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if result.new_row else 'NOT UPDATED'} #{issue}: {error}; "
-                      f"repair: {repair}; "
-                      f"expected sha256={expected}; then run python3 scripts/check-roadmap.py --live on main",
+                      + (f"repair: {repair}; expected sha256={expected}; then run python3 scripts/check-roadmap.py "
+                         "--live on main" if repair else
+                         f"it is not confirmed on main, so edit no issue body; expected sha256={expected}; once the "
+                         "merge commit is on main, run python3 scripts/check-roadmap.py --live on main, which names "
+                         "the row to set"),
                       flush=True)
             raise StopRun(f"Issue #{issue} body not updated after merge {merge_sha}; the run stops") from error
         # The one-PR path's issue was checked before the merge and is never set: it is only verified here.
@@ -1481,10 +1488,11 @@ class Queue:
                 # body is then stale, so the run stops before the next pull request.
                 self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
                           f"#{amendment.issue}: the merge of PR #{number} is not "
-                          f"confirmed ({error}); if it merged, repair: gh issue edit {amendment.issue} -R {REPO} "
-                          f"--body-file <(git show <merge SHA>:{amendment.path}); "
-                          f"expected sha256={amendment.digest}; then run python3 "
-                          "scripts/check-roadmap.py --live on main", flush=True)
+                          f"confirmed ({error}); "
+                          # Sol review, second pass: no body edit is printed before the merge is confirmed on main.
+                          "it is not confirmed on main, so edit no issue body; "
+                          f"expected sha256={amendment.digest}; once the merge commit is on main, run python3 "
+                          "scripts/check-roadmap.py --live on main, which names the row to set", flush=True)
                 raise StopRun(f"PR #{number}: merge of an amendment not confirmed ({error}); the run stops") from error
             try:
                 self.merged_evidence(number, run_id, pr, merge_sha, mode, jobs, gleam_job, why)
@@ -1493,10 +1501,10 @@ class Queue:
                     raise
                 self.emit(f"ELZOO ISSUE BODY {'NOT VERIFIED' if amendment.new_row else 'NOT UPDATED'} "
                           f"#{amendment.issue}: the evidence of the merge {merge_sha} "
-                          f"could not be printed ({error}); repair: gh issue edit {amendment.issue} -R {REPO} "
-                          f"--body-file <(git show {merge_sha}:{amendment.path}); "
-                          f"expected sha256={amendment.digest}; then run python3 "
-                          "scripts/check-roadmap.py --live on main", flush=True)
+                          f"could not be printed ({error}); "
+                          "it is not confirmed on main, so edit no issue body; "
+                          f"expected sha256={amendment.digest}; once the merge commit is on main, run python3 "
+                          "scripts/check-roadmap.py --live on main, which names the row to set", flush=True)
                 raise StopRun(f"PR #{number}: merged as {merge_sha}; the run stops") from error
             if amendment.kind == "amendment":
                 self.update_issue_body(amendment, merge_sha)
