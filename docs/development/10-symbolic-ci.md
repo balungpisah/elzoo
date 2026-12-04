@@ -636,7 +636,12 @@ refuses anyway.
   inside a fence or an HTML comment) and an unclosed fence refuse the file, naming the line: a reader of the full
   Markdown rules keeps missing cases, and a refusal hides nothing. On `main` eight task files use another form (tildes
   in ELZ-245, 246, 247 and 249; a fence indented in a list item in ELZ-329, 345, 525 and 550); their corrections are
-  publications. An added line is not printed, except an added Acceptance line that
+  publications. For the same reason any line outside a fence whose text starts with `<` (after its indent and any list
+  or quote markers) is refused: an HTML block such as `<pre>` would make the reader and the rendered issue disagree.
+  A comment or element opened within a line is still read (it hides text up to its end). On `main` nine task files
+  have such a line, each a code span continued onto a new line (ELZ-137, 222, 223, 524, 530, 531, 541, 547 and 550;
+  only ELZ-531 is open); no task file uses an HTML comment line. The markers are found by linear scans, so a long line
+  is read in linear time. An added line is not printed, except an added Acceptance line that
   opens or closes an HTML comment or a `<details>` or `<summary>` block.
 
 It prints `ELZOO TASK AMENDMENT: none`, or `ELZOO TASK AMENDMENT: <task file>` with the acceptance lines; a refusal

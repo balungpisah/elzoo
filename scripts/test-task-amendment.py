@@ -420,13 +420,15 @@ class AmendmentCheck(unittest.TestCase):
     # Note 2: hidden acceptance text is an acceptance change.
 
     def test_an_added_html_comment_or_details_block_in_acceptance_is_printed(self):
-        for opening, closing in (("<!--", "-->"), ("<details>", "</details>")):
+        # A comment or element opened within a line is read and printed; since the Sol review's fourth pass a line
+        # that starts with one is refused (see test_a_line_that_starts_with_raw_html_is_refused).
+        for opening, closing in ((" <!--", "-->"), (" <details>", "end </details>")):
             with self.subTest(opening=opening):
                 self.setUp()
-                self.amend(OWN_TEXT.replace("2. The second", opening + "\n2. The second")
+                self.amend(OWN_TEXT.replace("1. The first acceptance line.", "1. The first acceptance line." + opening)
                            .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
                 out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
-                self.assertIn("CHANGES ACCEPTANCE: " + opening, out)
+                self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line." + opening, out)
                 self.assertIn("CHANGES ACCEPTANCE: " + closing, out)
 
     # Note 6: rules that had no test.
@@ -590,10 +592,10 @@ class AmendmentCheck(unittest.TestCase):
     # Gemini Carbon B7: a commented-out or fenced acceptance line counts as removed.
 
     def test_a_commented_out_or_fenced_acceptance_line_is_printed(self):
-        for opening, closing in (("<!--", "-->"), ("```", "```"), ("````text", "````")):
+        for opening, closing in ((" <!--", "-->"), ("\n```", "```"), ("\n````text", "````")):
             with self.subTest(opening=opening):
                 self.setUp()
-                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line.\n" + opening + "\n1. The first")
+                self.amend(OWN_TEXT.replace("1. The first", "0. A trivial line." + opening + "\n1. The first")
                            .replace("acceptance line.\n3.", "acceptance line.\n" + closing + "\n3."))
                 out = self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
                 self.assertIn("CHANGES ACCEPTANCE: 1. The first acceptance line.", out)
@@ -648,8 +650,8 @@ class AmendmentCheck(unittest.TestCase):
             ("a delimiter and text", f"```\n{one}\n``` x\n{two}\n```\n{three}", "line 15: a fence-like line inside a fence"),
             ("a delimiter and spaces", f"```\n{one}\n```  \n{two}\n{three}", "line 15: a fence-like line inside a fence"),
             ("a backtick in the info string", f"``` a`b\n\n{one}\n{two}\n{three}", "line 13: a fence other"),
-            ("an unclosed fence", f"```\n{one}\n{two}\n{three}", "a fence opened with ``` is not closed"),
-            ("a fence marker inside a comment", f"<!--\n```\n-->\n{one}\n```\n{two}\n{three}",
+            ("an unclosed fence", f"```\n{one}\n{two}\n{three}", "line 13: the fence opened with ``` is not closed"),
+            ("a fence marker inside a comment", f"Text <!--\n```\n-->\n{one}\n```\n{two}\n{three}",
              "line 14: a fence-like line inside an HTML comment"),
         )
         for label, section, message in refused:
@@ -657,6 +659,61 @@ class AmendmentCheck(unittest.TestCase):
                 self.setUp()
                 self.amend(OWN_TEXT.replace(original, section))
                 self.assertRefused(OWN + ": " + message)
+
+    # Sol review, fourth pass, and the coordinator's decision: raw HTML can put the reader out of step with the
+    # rendered issue (a <pre> block makes a column-0 fence literal), so a line that starts with `<` is refused.
+
+    def test_a_line_that_starts_with_raw_html_is_refused(self):
+        one, two = "1. The first acceptance line.", "2. The second acceptance line."
+        for label, section, number in (
+            ("a pre block around a fence", f"<pre>\n```\n</pre>\n{one}\n```\n{two}", 13),
+            ("a comment line", f"<!--\n{one}\n-->\n{two}", 13),
+            ("a details element", f"<details>\n{one}\n</details>\n{two}", 13),
+            ("indented", f"{one}\n   <div>\n{two}", 14),
+            ("after a list marker", f"- <pre>\n{one}\n{two}", 13),
+            ("in a block quote", f"> <pre>\n{one}\n{two}", 13),
+            ("a tab before it", f"{one}\n\t<!-- x -->\n{two}", 14),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                self.amend(OWN_TEXT.replace(f"{one}\n{two}", section))
+                self.assertRefused(f"{OWN}: line {number}: a line that starts with raw HTML")
+        # inside a fence it is code; within a line it is inline and read as before
+        self.setUp()
+        self.amend(OWN_TEXT.replace(one, f"```\n<pre>\n```\n{one} A <b>bold</b> word."))
+        self.assertAccepted("ELZOO TASK AMENDMENT: " + OWN)
+
+    # Sol review, fourth pass: the markers are found by linear scans; a long adversarial line is read in bounded time.
+
+    def test_long_adversarial_lines_are_read_in_bounded_time(self):
+        import importlib.util
+        import time
+        spec = importlib.util.spec_from_file_location("check_task_amendment", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        width = 60000
+        lines = {
+            "thematic break": "- " * (width // 2),
+            "thematic break with two blanks": "-  " * (width // 3),
+            "markers with a space and a tab": "- \t" * (width // 3) + "x",
+            "a short thematic break with two blanks": "-  " * 40,
+            "spaces and markers": " \t>" * (width // 3) + "x",
+            "list markers": "1. " * (width // 3) + "x",
+            "a long digit run": "1" * width + ". x",
+            "angle brackets and spaces": "<" + " " * width + "x",
+            "many angle brackets": "< /" * (width // 3),
+            "backticks": "`" * width,
+            "comment markers": "<!-" * (width // 3),
+        }
+        for label, line in lines.items():
+            with self.subTest(label):
+                text = OWN_TEXT.replace("Change the code.", "Change the code.\n\n" + line)
+                started = time.monotonic()
+                try:
+                    module.removed_acceptance(OWN_TEXT, text, OWN)
+                except module.Refused:
+                    pass
+                self.assertLess(time.monotonic() - started, 1.0, label)
 
     # Gemini Carbon note 4: a duplicate key in the plan file is refused.
 

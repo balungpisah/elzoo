@@ -73,16 +73,15 @@ EMPHASIS = set("*_~")
 TAG = re.compile(r"<[^<>]*>")
 LINK_TARGET = re.compile(r"\]\([^()]*\)")
 NUMBERED = re.compile(r"[0-9]+[.)]")
-# Pre-review note 2: added lines in the Acceptance section that hide or fold text count as changes of acceptance.
-HIDING = re.compile(r"<!--|-->|<\s*/?\s*details\b|<\s*/?\s*summary\b", re.IGNORECASE)
-# Fenced code (coordinator decision after the Sol review's third pass): only the simple form that task files use is
-# read, a line of three or more backticks at column 0 (an info string allowed, with no backtick in it), closed by a line
-# of the same backticks and nothing else. Any other fence-like line anywhere in the file (indented, after a tab, a list
-# marker or a quote marker, tildes, a closing line with anything after it, a fence-like line inside a fence or inside
-# an HTML comment) and a fence left open refuse the file: a hand-written CommonMark reader keeps missing cases, and
-# refusing is the only reading under which nothing can hide a change.
-FENCE_LIKE = re.compile(r"^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+[ \t>]*)*(`{3,}|~{3,})")
-SIMPLE_OPEN = re.compile(r"^(`{3,})[^`]*$")
+# Fenced code and raw HTML (coordinator decisions after the Sol review's third and fourth passes): only the simple
+# fence form that task files use is read, a line of three or more backticks at column 0 (an info string allowed, with
+# no backtick in it), closed by a line of the same backticks and nothing else. Any other fence-like line anywhere in the
+# file (indented, after a tab, a list marker or a quote marker, tildes, a closing line with anything after it, a
+# fence-like line inside a fence or inside an HTML comment), a fence left open, and any line outside a fence whose text
+# starts with `<` after its indent and container markers (an HTML block, such as <pre>, would put this reader out of
+# step with the rendered issue) refuse the file: a hand-written CommonMark reader keeps missing cases, and refusing is
+# the only reading under which nothing can hide a change. The markers are found by linear scans, never by a regex
+# that can backtrack.
 ACCEPTANCE = re.compile(r"^##\s+Acceptance\s*$")
 HEADING = re.compile(r"^##\s")
 MAX_CHARS = 65536
@@ -250,17 +249,84 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+def container_end(line):
+    """The index after the line's leading spaces, tabs, quote markers and list markers (`-`, `+`, `*`, or 1 to 9 ASCII
+    digits and `.` or `)`, each followed by a space or a tab). Each character is read at most twice."""
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c in " \t>":
+            i += 1
+        elif c in "-+*" and i + 1 < n and line[i + 1] in " \t":
+            i += 2
+        elif c in "0123456789":
+            j = i
+            while j < n and j - i < 9 and line[j] in "0123456789":
+                j += 1
+            if j + 1 < n and line[j] in ".)" and line[j + 1] in " \t":
+                i = j + 2
+            else:
+                break
+        else:
+            break
+    return i
+
+
+def fence_like(line):
+    """Whether the line's text, after its indent and container markers, starts with three backticks or tildes."""
+    i = container_end(line)
+    return line.startswith("```", i) or line.startswith("~~~", i)
+
+
+def html_like(line):
+    """Whether the line's text, after its indent and container markers, starts with `<`."""
+    i = container_end(line)
+    return i < len(line) and line[i] == "<"
+
+
+def simple_opening(line):
+    """The backticks of a simple opening fence (three or more at column 0, then no backtick), or None."""
+    n = 0
+    while n < len(line) and line[n] == "`":
+        n += 1
+    return line[:n] if n >= 3 and "`" not in line[n:] else None
+
+
+def hides(line):
+    """Whether a line opens or closes an HTML comment or a details or summary element (pre-review note 2). A linear
+    scan: after each `<`, optional whitespace, an optional `/`, optional whitespace, then the element name."""
+    lower = line.lower()
+    if "<!--" in lower or "-->" in lower:
+        return True
+    i, n = lower.find("<"), len(lower)
+    while i >= 0:
+        j = i + 1
+        while j < n and lower[j].isspace():
+            j += 1
+        if j < n and lower[j] == "/":
+            j += 1
+            while j < n and lower[j].isspace():
+                j += 1
+        for name in ("details", "summary"):
+            end = j + len(name)
+            if lower.startswith(name, j) and (end == n or not (lower[end].isalnum() or lower[end] == "_")):
+                return True
+        i = lower.find("<", i + 1)
+    return False
+
+
 def visible(text, label="the task file"):
     """The text as a reader of the rendered issue sees it: HTML comments removed, and lines inside fenced code blocks
     replaced by blank lines, so that a commented-out or fenced acceptance line counts as removed (pre-review B7). Only
-    the simple fence form is read (see FENCE_LIKE); any other fence-like line raises Refused, naming the line."""
-    def refuse(number, line, why):
-        raise Refused(f"{label}: line {number}: {why}: {line[:80]!r}; use only a line of three or more backticks at "
-                      "column 0, closed by the same backticks alone")
+    the simple fence form is read, and no raw HTML line (see `container_end`); any other fence-like line, and any line
+    outside a fence that starts with `<`, raises Refused, naming the line."""
+    def refuse(number, line, why, rule="use only a line of three or more backticks at column 0, closed by the same "
+               "backticks alone"):
+        raise Refused(f"{label}: line {number}: {why}: {line[:80]!r}; {rule}")
 
-    out, fence, comment = [], None, False
+    out, fence, opened, comment = [], None, 0, False
     for number, line in enumerate(text.split("\n"), 1):
-        like = FENCE_LIKE.match(line)
+        like = fence_like(line)
         if fence is not None:
             if like:
                 if line != fence:
@@ -271,12 +337,14 @@ def visible(text, label="the task file"):
         if like:
             if comment:
                 refuse(number, line, "a fence-like line inside an HTML comment")
-            opening = SIMPLE_OPEN.match(line)
-            if not opening:
+            fence, opened = simple_opening(line), number
+            if fence is None:
                 refuse(number, line, "a fence other than backticks at column 0")
-            fence = opening.group(1)
             out.append("")
             continue
+        if html_like(line):
+            refuse(number, line, "a line that starts with raw HTML",
+                   "start no line with `<` (reflow it, or put the text in backticks within a line)")
         shown, position = [], 0
         while position <= len(line):
             if comment:
@@ -293,7 +361,8 @@ def visible(text, label="the task file"):
                 comment, position = True, start + 4
         out.append("".join(shown))
     if fence is not None:
-        raise Refused(f"{label}: a fence opened with {fence} is not closed; close it with the same backticks alone")
+        raise Refused(f"{label}: line {opened}: the fence opened with {fence} is not closed; close it with the same "
+                      "backticks alone")
     return "\n".join(out)
 
 
@@ -326,7 +395,7 @@ def removed_acceptance(base_text, head_text, label="the task file"):
     for line in raw_section(head_text):
         if before[line]:
             before[line] -= 1
-        elif HIDING.search(fold(line)) and line not in gone:
+        elif hides(fold(line)) and line not in gone:
             gone.append(line)
     return gone
 
