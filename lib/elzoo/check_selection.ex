@@ -13,6 +13,11 @@ defmodule Elzoo.CheckSelection do
   @postgres_consumer_ids ~w(integration/sql integration/jobs assembly/durable-job integration/ai-text state/scheduler)
   @parts ~w(root-a root-b aggregate consumers-db consumers)
 
+  # ELZ-542: the constants of the aggregate shards; scripts/aggregate-shards.py reads the same file and the same rule.
+  @aggregate_shards_file "test/support/aggregate_shards.json"
+  # The tags of the aggregate part: one test per shard (`aggregate_shard: I`) and the whole-catalogue test.
+  @aggregate_tags ~w(aggregate_shard aggregate_whole)
+
   # ELZ-129: fixed slow files from the baseline module profile. Root-a keeps the rest and the Ash spike.
   @root_b_tests ~w(test/export_test.exs test/install_configuration_test.exs test/registry_test.exs
                    test/elzoo_take_task_test.exs pieces/assembly/run-engine/test/elzoo/run_engine_test.exs
@@ -31,8 +36,8 @@ defmodule Elzoo.CheckSelection do
   #   consumers (filtered by tag, as in affected mode); export_test.exs asserts that all four modules are loaded.
   #   ELZ-152: export_test.exs also plans the export of every ready ID into one destination.
   #   ELZ-153: it also holds one consumer test (tag `new_piece_consumer`) for each ready ID outside the inventory
-  #   above. test/test_helper.exs excludes that tag; only `test_args/1` of piece mode includes it, for the IDs that
-  #   the change adds.
+  #   above. test/test_helper.exs excludes that tag; `test_args/1` of piece and affected mode includes it, for the
+  #   changed ready IDs (ELZ-463: also one that was ready at the base).
   # docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:
   # scripts/check-roadmap.py checks them in the plan job of the workflow.
   @piece_root_tests ~w(test/registry_test.exs test/install_configuration_test.exs test/elzoo_take_task_test.exs
@@ -40,6 +45,100 @@ defmodule Elzoo.CheckSelection do
                        test/consumer_group_b_test.exs test/consumer_group_c_test.exs)
 
   def consumer_ids, do: @consumer_ids
+
+  # ELZ-463 (#1302): the limit of the copied consumer of its own (the `new_piece_consumer` tests of
+  # test/export_test.exs) is 300 s unless this table gives the ID its own. Each entry holds the ID's measured
+  # own-consumer total and its limit, both in ms. The limit is the largest of 300 s, the longest limit that
+  # one test of the Piece declares and twice the total, rounded up to whole 5 minutes, and at most
+  # `@own_consumer_cap_ms`, half of the hosted check-piece job's 120 minutes (`own_consumer_rule/2`); the guard
+  # test in test/export_test.exs recomputes it. Each total is the largest of three runs of the ID's own
+  # consumer, each alone and one at a time, on the shared 8-core developer host (Elixir 1.20.5, OTP 29.1.3),
+  # with `mix test test/export_test.exs --trace --include new_piece_consumer:<ID> --only new_piece_consumer:<ID>`,
+  # exit 0 each. The one-minute load did not stay below the 8 cores through any ID's three runs, so the runs
+  # are at the lowest load seen; each run gives its commit and its one-minute load at start -> end:
+  # - assembly/checked-command: 741.0 s (3f4aa533, 12.1 -> 5.8), 662.6 s (3f4aa533, 5.8 -> 21.3),
+  #   519.7 s (3f4aa533, 21.3 -> 6.3).
+  # - assembly/run-engine: 1,602.4 s (76520267, 27.4 -> 12.4), 1,147.1 s (76520267, 11.3 -> 7.4),
+  #   975.3 s (3f4aa533, 3.3 -> 8.1).
+  # - assembly/run-host: 392.9 s (76520267, 12.4 -> 13.5), 356.9 s (76520267, 11.9 -> 11.3),
+  #   313.7 s (3f4aa533, 5.2 -> 3.3).
+  # - delivery/room: 613.5 s (76520267, 13.8 -> 17.4), 478.6 s (76520267, 28.0 -> 11.9),
+  #   335.9 s (3f4aa533, 6.5 -> 5.2).
+  # - integration/text-chunking: 15.8 s (76520267, 14.7 -> 13.2), 12.7 s (76520267, 12.3 -> 13.3),
+  #   8.3 s (3f4aa533, 6.5 -> 6.0).
+  # - state/conversation (after ELZ-547; its PostgreSQL test of 100,000 messages declares 1,500,000 ms):
+  #   963.0 s (8e04e2b4, 8.7 -> 12.7), 716.2 s (8e04e2b4, 12.7 -> 6.7), 689.8 s (8e04e2b4, 6.7 -> 7.0).
+  # - state/recipe-store: 285.6 s (76520267, 11.7 -> 13.7), 451.3 s (76520267, 13.3 -> 28.0),
+  #   191.7 s (3f4aa533, 6.0 -> 6.5).
+  # - workflow/skill (its differential test declares timeout :infinity, so its entry rests on the measured
+  #   total alone): 96.6 s (76520267, 13.7 -> 14.1), 84.1 s (76520267, 5.1 -> 12.3), 62.2 s (3f4aa533,
+  #   6.3 -> 6.5).
+  # No hosted check-piece run prints these IDs' own-consumer totals at their current tests; the hosted point of
+  # reference is assembly/checked-command's whole Piece suite of 294.6 s in check-piece run 46264697002.
+  @own_consumer_default_ms 300_000
+  @own_consumer_cap_ms 3_600_000
+  @own_consumer_limits %{
+    "assembly/checked-command" => %{total_ms: 741_000, limit_ms: 1_800_000},
+    "assembly/run-engine" => %{total_ms: 1_602_400, limit_ms: 3_300_000},
+    "assembly/run-host" => %{total_ms: 392_900, limit_ms: 900_000},
+    "delivery/room" => %{total_ms: 613_500, limit_ms: 1_500_000},
+    "integration/text-chunking" => %{total_ms: 15_800, limit_ms: 600_000},
+    "state/conversation" => %{total_ms: 963_000, limit_ms: 2_100_000},
+    "state/recipe-store" => %{total_ms: 451_300, limit_ms: 1_200_000},
+    "workflow/skill" => %{total_ms: 96_600, limit_ms: 300_000}
+  }
+
+  def own_consumer_default_ms, do: @own_consumer_default_ms
+  def own_consumer_cap_ms, do: @own_consumer_cap_ms
+  def own_consumer_limits, do: @own_consumer_limits
+
+  @doc "The own-consumer limit of `id` in ms: its table entry, or the default."
+  def own_consumer_limit(id) do
+    case @own_consumer_limits do
+      %{^id => %{limit_ms: limit}} -> limit
+      _ -> @own_consumer_default_ms
+    end
+  end
+
+  @doc "The rule of the table: the largest of the default, the declared limit and twice the total, up to 5 minutes."
+  def own_consumer_rule(declared_ms, total_ms) do
+    raw = Enum.max([@own_consumer_default_ms, declared_ms, 2 * total_ms])
+    div(raw + 299_999, 300_000) * 300_000
+  end
+
+  @doc """
+  ELZ-463: the over-budget line of a selection, or nil. A small gate runs the own consumers of the changed IDs
+  one after another; when their limits add up to more than the cap, `mix check --piece` prints this line before
+  it runs any test, and runs them anyway.
+  """
+  def over_budget_line(%{new_piece_consumers: ids}) when ids != [] do
+    total = ids |> Enum.map(&own_consumer_limit/1) |> Enum.sum()
+
+    if total > @own_consumer_cap_ms,
+      do:
+        "ELZOO OWN CONSUMERS OVER BUDGET: #{div(total, 1000)} s > #{div(@own_consumer_cap_ms, 1000)} s " <>
+          "ids=#{Enum.join(ids, ",")}"
+  end
+
+  def over_budget_line(_), do: nil
+
+  @doc """
+  ELZ-463: what `mix check` prints about a selection before it runs any test: the report and, when the own
+  consumers are over the budget, the over-budget line, with a `::warning::` copy in a hosted run
+  (`GITHUB_ACTIONS=true`). The gate runs the selected tests either way.
+  """
+  def announce(selection, hosted? \\ System.get_env("GITHUB_ACTIONS") == "true") do
+    IO.puts(report(selection))
+
+    if line = over_budget_line(selection) do
+      IO.puts(line)
+      if hosted?, do: IO.puts("::warning::" <> line)
+    end
+
+    :ok
+  end
+
+  def aggregate_tags, do: @aggregate_tags
   def postgres_consumer_ids, do: @postgres_consumer_ids
   def parts, do: @parts
   def piece_root_tests, do: @piece_root_tests
@@ -50,6 +149,109 @@ defmodule Elzoo.CheckSelection do
   the tests of the full check; test/export_test.exs checks the partition over the loaded suite.
   """
   def part(part) when part in @parts, do: %{mode: :part, part: part}
+
+  @doc """
+  ELZ-542: shard `I` of `K` of the aggregate part, as `mix check --part aggregate --shard I/K` runs it. Returns
+  `{:ok, selection}` or `{:error, reason}`: `K` must equal the count of `aggregate_shards/1` and `I` must be in `1..K`.
+  """
+  def aggregate_part(registry, spec) when is_binary(spec) do
+    shards = aggregate_shards(registry)
+    count = length(shards)
+
+    case Regex.run(~r/\A([1-9][0-9]*)\/([1-9][0-9]*)\z/, spec) do
+      [_, i, k] ->
+        {i, k} = {String.to_integer(i), String.to_integer(k)}
+
+        cond do
+          k != count ->
+            {:error, "aggregate shard count mismatch: plan K=#{k}, registry K=#{count}"}
+
+          i > count ->
+            {:error, "aggregate shard #{i} is outside 1..#{count}"}
+
+          true ->
+            ids = Enum.at(shards, i - 1)
+
+            {:ok,
+             %{
+               mode: :part,
+               part: "aggregate",
+               shard: i,
+               count: count,
+               ids: ids,
+               digest: shard_digest(ids)
+             }}
+        end
+
+      nil ->
+        {:error, "malformed --shard #{inspect(spec)}: expected I/K with positive integers"}
+    end
+  end
+
+  @doc """
+  ELZ-542: the aggregate shards, a list of sorted ID lists, from the ready IDs sorted by ID and the constants of
+  `test/support/aggregate_shards.json`: first one shard for each `heavy` ID, in list order; then the other ready
+  IDs dealt round-robin over `ceil(count / shard_size)` shards (the ID at sorted index `i` goes to shard `i rem n`).
+  A `heavy` ID that is not ready, a duplicate `heavy` entry and a `shard_size` that is not a positive integer raise.
+  scripts/aggregate-shards.py applies the same rule; test/check_selection_test.exs compares the two.
+  """
+  def aggregate_shards(registry, constants \\ aggregate_constants()) do
+    shard_partition(ready_ids(registry), constants)
+  end
+
+  def aggregate_constants(root \\ File.cwd!()) do
+    root |> Path.join(@aggregate_shards_file) |> File.read!() |> Jason.decode!()
+  end
+
+  def shard_partition(ready, %{"shard_size" => size, "heavy" => heavy} = constants)
+      when map_size(constants) == 2 do
+    unless is_integer(size) and size > 0,
+      do: raise(ArgumentError, "shard_size must be a positive integer, not #{inspect(size)}")
+
+    unless is_list(heavy) and Enum.all?(heavy, &is_binary/1),
+      do: raise(ArgumentError, "heavy must be a list of IDs")
+
+    case heavy -- Enum.uniq(heavy) do
+      [] ->
+        :ok
+
+      duplicates ->
+        raise ArgumentError, "duplicate heavy entry: #{Enum.join(Enum.uniq(duplicates), ", ")}"
+    end
+
+    ready = Enum.sort(ready)
+
+    case Enum.reject(heavy, &(&1 in ready)) do
+      [] -> :ok
+      missing -> raise ArgumentError, "heavy ID that is not ready: #{Enum.join(missing, ", ")}"
+    end
+
+    rest = ready -- heavy
+    n = div(length(rest) + size - 1, size)
+
+    dealt =
+      for j <- 0..(n - 1)//1 do
+        rest
+        |> Enum.with_index()
+        |> Enum.filter(fn {_id, i} -> rem(i, n) == j end)
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.sort()
+      end
+
+    Enum.map(heavy, &[&1]) ++ dealt
+  end
+
+  def shard_partition(_ready, constants),
+    do:
+      raise(
+        ArgumentError,
+        "the constants must hold exactly shard_size and heavy: #{inspect(constants)}"
+      )
+
+  @doc "ELZ-542: the SHA-256 (lower-case hex) of the sorted IDs joined by newlines, as in the shard's marker."
+  def shard_digest(ids) do
+    :crypto.hash(:sha256, Enum.join(Enum.sort(ids), "\n")) |> Base.encode16(case: :lower)
+  end
 
   def full(registry) do
     plan(registry, :full, ready_ids(registry), @consumer_ids, "full check (default)")
@@ -73,15 +275,22 @@ defmodule Elzoo.CheckSelection do
         end
       end)
 
+    # ELZ-463: every changed ready ID outside the inventory runs once in a copied consumer of its own, also
+    # when a shared path makes the run select everything.
+    own = own_consumers(for {:ok, id} <- mapped, do: id)
+
     case Enum.find(mapped, &match?({:unknown, _}, &1)) do
       {:unknown, path} ->
         fallback(registry, "shared or unmapped path: #{inspect(path)}")
+        |> Map.put(:new_piece_consumers, own)
 
       nil ->
         changed = MapSet.new(mapped, fn {:ok, id} -> id end)
         affected = dependants(registry, changed)
         selected = Enum.filter(@consumer_ids, &MapSet.member?(affected, &1))
+
         plan(registry, :affected, Enum.sort(affected), selected, "changed Pieces and dependants")
+        |> Map.put(:new_piece_consumers, own)
     end
   end
 
@@ -143,8 +352,8 @@ defmodule Elzoo.CheckSelection do
   the affected ready IDs. The aggregate consumer never runs here. A changed directory that is not a ready ID (a new
   Piece) has no dependants and no consumer; its own tests run. A ready ID that the change adds (`added` of
   `piece_changes/3`) and that is outside the inventory gets a copied consumer of its own, in which only its own
-  tests run (`new_piece_consumers`, ELZ-153). A changed Piece that was ready at the base gets none, and neither
-  does a dependant.
+  tests run (`new_piece_consumers`, ELZ-153). ELZ-463: so does every other changed ready ID outside the
+  inventory, also one that was ready at the base; a dependant gets none.
   """
   def piece(registry, %{pieces: [_ | _] = ids} = changes, root \\ File.cwd!()) do
     ready = ready_ids(registry)
@@ -172,16 +381,14 @@ defmodule Elzoo.CheckSelection do
       affected: affected,
       selected: Enum.sort(selected),
       skipped: Enum.sort(@consumer_ids -- selected),
-      new_piece_consumers:
-        Enum.sort(
-          for id <- Map.get(changes, :added, []),
-              id in changed_ready,
-              id not in @consumer_ids,
-              do: id
-        ),
+      new_piece_consumers: own_consumers(changed_ready),
       test_paths: piece_tests ++ @piece_root_tests
     }
   end
+
+  # The changed ready IDs (ready at the head) that have no per-ID consumer in the inventory.
+  defp own_consumers(changed_ready),
+    do: changed_ready |> Enum.uniq() |> Enum.reject(&(&1 in @consumer_ids)) |> Enum.sort()
 
   # ELZ-153: the changed IDs that are no ready ID in the base commit. `pieces/<id>/piece.json` is read from the
   # commit itself: no such file, a file that is not JSON and a status other than `ready` all mean "not ready at
@@ -320,15 +527,25 @@ defmodule Elzoo.CheckSelection do
 
   # An include wins over the default exclusion of test/test_helper.exs, for the named IDs only.
   def test_args(%{mode: :piece, skipped: skipped, new_piece_consumers: own, test_paths: paths}) do
-    ["--warnings-as-errors", "--exclude", "aggregate_consumer"] ++
+    ["--warnings-as-errors"] ++
+      Enum.flat_map(@aggregate_tags, &["--exclude", &1]) ++
       Enum.flat_map(skipped, &["--exclude", "consumer_id:#{&1}"]) ++
       Enum.flat_map(own, &["--include", "new_piece_consumer:#{&1}"]) ++ paths
   end
 
-  def test_args(%{mode: :affected, skipped: skipped, aggregate: aggregate}) do
+  def test_args(%{mode: :affected, skipped: skipped, aggregate: aggregate} = selection) do
     ["--warnings-as-errors"] ++
-      if(aggregate, do: [], else: ["--exclude", "aggregate_consumer"]) ++
-      Enum.flat_map(skipped, &["--exclude", "consumer_id:#{&1}"])
+      if(aggregate, do: [], else: Enum.flat_map(@aggregate_tags, &["--exclude", &1])) ++
+      Enum.flat_map(skipped, &["--exclude", "consumer_id:#{&1}"]) ++
+      Enum.flat_map(
+        Map.get(selection, :new_piece_consumers, []),
+        &["--include", "new_piece_consumer:#{&1}"]
+      )
+  end
+
+  def test_args(%{mode: :part, part: "aggregate", shard: shard}) do
+    %{include: include, exclude: []} = part_filters("aggregate", shard)
+    ["--warnings-as-errors"] ++ Enum.flat_map(include, &["--only", &1])
   end
 
   def test_args(%{mode: :part, part: part}) do
@@ -351,7 +568,7 @@ defmodule Elzoo.CheckSelection do
     do: %{
       include: [],
       exclude:
-        ["consumer_id", "aggregate_consumer"] ++ Enum.map(@root_b_tests, &"file:#{Path.expand(&1)}")
+        ["consumer_id" | @aggregate_tags] ++ Enum.map(@root_b_tests, &"file:#{Path.expand(&1)}")
     }
 
   def part_filters("root-b") do
@@ -360,12 +577,14 @@ defmodule Elzoo.CheckSelection do
     %{
       include: [],
       exclude:
-        ["consumer_id", "aggregate_consumer"] ++
+        ["consumer_id" | @aggregate_tags] ++
           Enum.map(files -- @root_b_tests, &"file:#{Path.expand(&1)}")
     }
   end
 
-  def part_filters("aggregate"), do: %{include: ["aggregate_consumer"], exclude: []}
+  # ELZ-542: the aggregate part as a whole is every shard test and the whole-catalogue test; `mix check` runs it one
+  # shard at a time (`part_filters/2`), and shard 1 also runs the whole-catalogue test.
+  def part_filters("aggregate"), do: %{include: @aggregate_tags, exclude: []}
 
   def part_filters("consumers-db"),
     do: %{
@@ -378,6 +597,23 @@ defmodule Elzoo.CheckSelection do
       include: Enum.map(@consumer_ids -- @postgres_consumer_ids, &"consumer_id:#{&1}"),
       exclude: []
     }
+
+  def part_filters("aggregate", shard) when is_integer(shard) and shard > 0,
+    do: %{
+      include: ["aggregate_shard:#{shard}"] ++ if(shard == 1, do: ["aggregate_whole"], else: []),
+      exclude: []
+    }
+
+  def report(%{mode: :part, part: "aggregate", shard: shard, count: count, ids: ids}) do
+    "ELZOO CHECK SELECTION: part aggregate, shard #{shard}/#{count}\n" <>
+      "Shard IDs (#{length(ids)}): #{inspect(ids, limit: :infinity)}\n" <>
+      if(shard == 1,
+        do: "Whole-catalogue test: selected (every ready ID compiled and started together)\n",
+        else: ""
+      ) <>
+      "LIMIT: one shard of the aggregate part (#{count} shards; the whole-catalogue test runs in shard 1); " <>
+      "the full check is the five parts #{Enum.join(@parts, ", ")} together."
+  end
 
   def report(%{mode: :part, part: part}) do
     "ELZOO CHECK SELECTION: part #{part}\n" <>
@@ -393,19 +629,19 @@ defmodule Elzoo.CheckSelection do
       "Affected ready IDs (changed and dependants): #{inspect(selection.affected, limit: :infinity)}",
       "Selected consumer IDs (#{length(selection.selected)}): #{inspect(selection.selected, limit: :infinity)}",
       "Skipped consumer IDs (#{length(selection.skipped)}): #{inspect(selection.skipped, limit: :infinity)}",
-      "Added ready IDs without a per-ID consumer, each run in a copied consumer of its own with its own tests " <>
+      "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own with its own tests " <>
         "only (#{length(selection.new_piece_consumers)}): #{inspect(selection.new_piece_consumers, limit: :infinity)}",
       "Test paths: #{inspect(selection.test_paths, limit: :infinity)}",
-      "Aggregate consumer: not run in piece mode",
+      "Aggregate shards and whole-catalogue test: not run in piece mode",
       "Ash spike: not run in piece mode",
       "Guard before the tests: " <>
         Enum.map_join(guards(selection), "; ", fn {name, command, args} ->
           "#{name} (#{Enum.join([command | args], " ")})"
         end),
       "LIMIT: a selected check, not the full check: only the test paths above run (unselected per-ID consumers " <>
-        "excluded; the consumer of an added Piece runs the tests of that Piece only; a changed Piece that was " <>
-        "ready at the base gets no such consumer); the aggregate consumer, the other root tests and the Ash " <>
-        "spike do not run. The full check runs on main after the merge."
+        "excluded; the own consumer of a changed Piece runs the tests of that Piece only, and a dependant gets " <>
+        "none); the aggregate shards, the other root tests and the Ash spike do not run. The full check runs " <>
+        "on main after the merge."
     ]
     |> Enum.join("\n")
   end
@@ -420,7 +656,12 @@ defmodule Elzoo.CheckSelection do
       "Skipped consumer IDs (#{length(selection.skipped)}): #{inspect(selection.skipped, limit: :infinity)}",
       "Ready IDs without a fixed per-ID consumer: #{inspect(selection.without_consumer, limit: :infinity)}",
       "Affected ready IDs outside selected consumer closures: #{inspect(selection.uncovered, limit: :infinity)}",
-      "Aggregate consumer: #{if selection.aggregate, do: "selected (all ready IDs)", else: "skipped"}; #{selection.aggregate_reason}",
+      if(selection.mode == :affected,
+        do:
+          "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own: " <>
+            inspect(Map.get(selection, :new_piece_consumers, []), limit: :infinity)
+      ),
+      "Aggregate shards and whole-catalogue test: #{if selection.aggregate, do: "selected (all ready IDs)", else: "skipped"}; #{selection.aggregate_reason}",
       "OTP-only consumer and all root tests: selected",
       if(selection.mode == :affected,
         do:
@@ -428,13 +669,17 @@ defmodule Elzoo.CheckSelection do
         else: "Full consumer coverage requested."
       )
     ]
+    |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end
 
   def success_marker(%{mode: :full}), do: "ELZOO CHECK PASSED"
   def success_marker(%{mode: :part, part: "root-a"}), do: "ELZOO ROOT A SUITE PASSED"
   def success_marker(%{mode: :part, part: "root-b"}), do: "ELZOO ROOT B SUITE PASSED"
-  def success_marker(%{mode: :part, part: "aggregate"}), do: "ELZOO AGGREGATE CONSUMER PASSED"
+
+  def success_marker(%{mode: :part, part: "aggregate", shard: shard, count: count, digest: digest}),
+    do: "ELZOO AGGREGATE SHARD PASSED #{shard}/#{count} ids=#{digest}"
+
   def success_marker(%{mode: :part, part: "consumers-db"}), do: "ELZOO CONSUMERS DB PASSED"
   def success_marker(%{mode: :part, part: "consumers"}), do: "ELZOO CONSUMERS PASSED"
 

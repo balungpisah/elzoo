@@ -14,7 +14,14 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
    `Elzoo.AiText.Binding`, fixing the provider account), tenant, provider module
    and its construction term, the injected credential Need (a zero-arity
    function returning `{:ok, key}`), the model allowlist, bounds (request bytes,
-   output-token cap, receive timeout), the result sink and, for image input,
+   output-token cap, the receive timeout `receive_timeout_ms`, 1..600,000,
+   default 120,000, the provider's inactivity bound of one wait for data, and
+   the total timeout `total_timeout_ms`, 1..3,600,000, default 600,000, the
+   bound of the whole provider call; no ordering rule binds the two), the
+   optional `call_supervisor` (`nil` by default, `:owner`, a pid, or a
+   `Task.Supervisor` name: an atom other than `nil`, `true`, `false` and
+   `:owner`, `{:global, n}`, `{:via, mod, n}` or `{name, node}`; any other
+   value is `{:error, :configuration}`), the result sink and, for image input,
    the optional artifact read Need and image bounds (see "Image input"). Fixed
    for its lifetime; no hot reconfiguration.
 2. `Elzoo.AiText.admission/2` takes a `core/effect` declaration (untrusted,
@@ -31,7 +38,50 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
    checks, resolves each image part through the artifact Need (any failure is
    the attested no-send `input_unavailable`), calls the provider's pure
    `translate/2`, then the credential Need, exactly one `call/2`, and
-   `decode/2` or `classify_failure/1`. The Adapter never retries.
+   `decode/2` or `classify_failure/1`. The Adapter never retries. The one
+   `call/2` runs through `runtime/bounded-call` (ELZ-507) with `timeout_ms` =
+   `total_timeout_ms`, in a process of its own, never in the send task; this
+   Piece keeps no guard of its own. A provider does its whole exchange in that
+   process (or in processes linked to it), so ending it stops the exchange and
+   frees its connection. Where the call runs:
+   - `call_supervisor: nil`: the plain form,
+     `Elzoo.BoundedCall.run(fun, total_timeout_ms)`. It takes no slot of any
+     supervisor, and no supervisor's stop waits for the call.
+   - `:owner`: `supervisor: :owner`, the `Task.Supervisor` at the head of the
+     send task's `$ancestors`; `runtime/bounded-call` runs the plain form
+     itself when there is none or it refuses the start.
+   - A pid or a name: `supervisor:` that value. On `{:error, :not_started}`
+     (the value does not name a live local `Task.Supervisor`, the supervisor
+     is at `max_children` or absent, or the start did not commit; the call
+     never ran, ELZ-507 P8b, P8c), the plain form runs with the time left of
+     `total_timeout_ms`, so `call/2` runs at most once (none when no time is
+     left, ELZ-507 P4) and no error of the first attempt reaches the send. Each call that runs under a supervisor is a
+     temporary child of it and takes one of its slots while it runs.
+
+   `{:ok, result}` is handled as before; `{:error, :crashed}` (a raise, throw
+   or exit inside `call/2`, or an end of its process before it answered) is
+   the tag `adapter_error` (Contract outcome `unknown{provider_error}`,
+   delivery result `unknown / unknown / unclassified`); `{:error, :timeout}`
+   is the tag `timeout` (Contract outcome `unknown{timeout}`, delivery result
+   `timed_out / unknown / unclassified`). The stop of the call begins at
+   `total_timeout_ms`. An answer or crash of the call that reaches the guard
+   before the work is ended wins, in either form, including one queued behind
+   the stop; otherwise the call gives the tag `timeout`. Under a supervisor (a
+   named one, or `:owner` that resolved to one) the guard ordinarily gives the
+   supervisor up to 500 ms to end the work before it kills it directly, so
+   crossing the deadline is not a guaranteed failure (ELZ-507 P4, subject to
+   its cleanup Limits). A fallback with no time left does no provider work.
+   What the send
+   task, the call and a named supervisor get is `runtime/bounded-call`'s, cited
+   by its property names: no link to the send task and its trap-exit flag
+   untouched (P1); no message or monitor left (P2); a crash as a result (P3);
+   the bound (P4); the call ended once the send task is down, which it may
+   briefly outlive (P5); the call's process down before a normal return,
+   within the Limits below (P6, with P6a and P6b); `$callers` (P7); a single
+   start with identification (P8b, P8c); the call watched through a monitor
+   (E-2); an orderly stop of the named supervisor waits for the call (P9).
+   `decode/2` and the interface's checks run afterwards in the send task; the
+   call options stay `%{credential, receive_timeout_ms}`.
 4. The typed outcome goes to the **volatile result sink** once per attempt
    (`{:outcome, attempt_id, outcome}`, or `{:sink_failed, attempt_id}` when that
    call failed). The completed envelope holds only the response id, an outcome
@@ -90,6 +140,11 @@ result, because no provider supplies a replay-safe ground.
 ## Invariants
 
 - One call sends at most one HTTP request (the provider's `call/2`).
+- Each provider call's stop begins at `total_timeout_ms`. An answer or crash
+  of the call that reaches the guard before the work is ended wins, in either
+  form, including one queued behind the stop; otherwise the call is
+  `unknown{timeout}` and its process is ended (ELZ-507 P4, above); the return
+  time is under "Grounding, operations and limits".
 - The credential comes only from the injected Need, is shape-checked before the
   provider is called, and never appears in a result, error, inspect value, log,
   event or EffectIntent state; prompts and outputs never appear in errors or
@@ -99,8 +154,19 @@ result, because no provider supplies a replay-safe ground.
   tool, or not matching the declared schema is returned with `malformed` set and
   `arguments: nil` (the raw text is kept), never dropped or repaired.
 - A structured output is returned `{:valid, value}` only after validation
-  against the requested schema (`jsv`, draft 2020-12, no remote references),
-  otherwise `{:invalid, reason}`.
+  against the requested schema, otherwise `{:invalid, reason}`.
+- Request schemas (`output_schema` and each tool `input_schema`) are treated as
+  untrusted, because a tool schema is often copied from an MCP server's
+  discovery: they are built and checked only by `Elzoo.PayloadSchema.Untrusted`
+  from `core/payload-schema` (JSV 0.28.1; no `$schema` or 2020-12 is checked as
+  2020-12, draft-07 as draft-07; only local JSON Pointer references; no
+  in-place reference cycle such as `{"$ref":"#"}`; no anchors or dynamic
+  references; at most 1,048,576 encoded bytes and 64 levels), in a short-lived
+  worker bounded by work, not by load (20,000,000 reductions and a
+  4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved
+  worker). A schema it refuses is `refused{invalid_request}` at
+  admission; a validation over the budget is a mismatch (`malformed:
+  :schema_mismatch`, `{:invalid, :schema_mismatch}`).
 - A 2xx without a response id or a recognized stop reason, or with an invalid
   usage value, is `unknown{malformed_response}`.
 - A usage counter the provider did not report is `:unknown`, never zero.
@@ -185,6 +251,17 @@ a provider that declares `:image_input` only: a text part and a PNG image part
 stub responses and the observed request count; the kit has no ExUnit or
 test-only dependency and imports no provider fixture.
 
+`deadline_scenarios/0` holds `:stall_past_total` apart from `scenarios/0`: the
+provider's test merges `deadline_options/0` (`receive_timeout_ms` 1,000,
+`total_timeout_ms` 2,000) into its `configure/1` options, its stub keeps the
+response open past 10 × `total_timeout_ms` (a plug that sleeps in steps of
+`drip_interval_ms/0`, 250, or a loopback socket that sends a 200 head and one
+chunked body byte every `drip_interval_ms/0`), and `check_deadline/4` requires
+one request, `{:unknown, :timeout}` within 3,000 ms of `:dispatch` and the
+exchange stopped (the plug's process dead, or the socket closed by the
+client). `scenario/1` and `request/2` resolve the deadline id too; `check/3`
+refuses it.
+
 ## Grounding, operations and limits
 
 - Type/contract check: pinned Cure compiles the outcome decision; the
@@ -199,15 +276,174 @@ test-only dependency and imports no provider fixture.
   resolution in order, capability and Need refusals, bounds at their edges,
   integrity failures, the dispatch-time no-send and its retry, parts refusals,
   the `:image_input` conformance scenario), configuration and redaction.
-  Finite scenarios, not proofs.
-- Upstream contracts: the ready `core/effect`, `delivery/effect-intent` and
-  `delivery/retry-timeout` Contracts; `jsv` 0.27.0; Jason; Cure, Elixir 1.20.4
+  Tests (`test/elzoo/ai_text_deadline_test.exs`), through the adapter: a call
+  that never returns and a call that ticks below the receive timeout both end
+  `unknown{timeout}` within 3,000 ms of `:dispatch`, with the call's process
+  observed dead inside the sink, the drip's ticks made before the delivery and
+  none after it; a call within the bound gives the completed envelope (the
+  seal aside, each authenticated by its own Config) and sink outcome of an
+  immediate answer; a raise, throw or exit inside the call and a kill of its
+  process are the tag `adapter_error` with no credential in the logs, and a
+  sender with either trap-exit flag keeps it and an empty mailbox; the
+  `total_timeout_ms` and `call_supervisor` edges, and a `struct!/2` Config
+  that names only the enforced keys; the kit's deadline scenario, constants
+  and check; by default the call takes no slot; with `call_supervisor:
+  :owner`, and with a named supervisor that the send does not run under,
+  `Supervisor.stop/1` returns with the call's process dead while its guard is
+  suspended; a pid or a name that does not start the call runs it once in the
+  plain form; a start refused 800 ms into the budget leaves the plain run only
+  the time left; a start request queued in a suspended supervisor at the
+  bound is a timeout whose late start never calls the provider; a release
+  that the supervisor never answers exhausts the budget with no provider
+  call. Finite scenarios, not proofs.
+- Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
+  `delivery/retry-timeout` and `runtime/bounded-call` Contracts (ELZ-507: its
+  properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2, and its
+  Limits); `jsv` 0.28.1 through `core/payload-schema`; Jason; Cure, Elixir 1.20.4
   and OTP 29.1.2 (`:crypto` HMAC).
 - Telemetry `planned` (no Elzoo event; provider libraries may emit their own).
   Config `supported` at construction only. Control `not_applicable`: dispatch,
   rearm and expiry are the EffectIntent owner's Control; a deadline cannot erase
   a dispatched call.
+- The total bound covers `call/2` only. Credential reading, artifact
+  resolution, `translate/2`, `decode/2` and the interface's checks run outside
+  it, so a send task can last longer than `total_timeout_ms` by the time of
+  ELZ-470's checker per tool proposal and per structured output (bounded by
+  its work bound of 20,000,000 reductions, with a 30,000 ms default
+  `backstop_ms` per build and per check as the wall-clock limit), plus the time
+  of the credential and artifact Needs.
+- Return time: each `runtime/bounded-call` run returns within its own deadline
+  plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the supervisor
+  does. With `nil` and `:owner` the send makes one run, so the call part of
+  the send returns within `total_timeout_ms` + 5,000 ms. With a pid or a name,
+  the supervised run can give `:not_started` as late as about 3,000 ms after
+  the deadline (the guard's cleanup bound); the send then makes a second,
+  plain run with the time left, which after the deadline is none: that run
+  never starts the call (ELZ-507 P4), and it has its own cleanup and second
+  bound. With a remote supervisor, a full distribution buffer can suspend the
+  guard and the send task, and a receive deadline does not run during that
+  suspension (ELZ-507 Limits).
+- Under a supervisor (a named one, or `:owner` that resolved to one) the guard
+  ordinarily gives the supervisor up to 500 ms to end the work before it kills
+  it directly, so a supervised call may still answer in that window (ELZ-507
+  P4 and its cleanup Limits).
+- The send task's death is seen through a monitor, so the call may run briefly
+  after it (ELZ-507 P5 and Limits). The call's process is down before a normal
+  return (ELZ-507 P6) except as ELZ-507's Limits state: a call inside a long
+  native call ends only when that call returns, and past the second bound the
+  send returns without having seen it end.
+- The credential on a remote node: with `call_supervisor` as a remote pid, as
+  `{name, node}` for another node, or as a name (`{:global, n}`,
+  `{:via, mod, n}`) that `GenServer.whereis/1` resolves to a pid on another
+  node, the call runs on that node, unchecked, with the call's arguments, the
+  credential included. A remote call that traps exits can keep running there
+  across a partition, and its slot release is not confirmed (ELZ-507 Limits).
+  A host that keeps the credential on its own node names a local supervisor.
+- What does not wait: a direct kill of the named supervisor does not wait for
+  the call, and `:owner` that falls back to the plain form gives no P9
+  (ELZ-507 P9 and Limits).
 - Not supplied: streaming (the chunk shape is fixed in the core), batch,
   document, audio and video input and image output, inline image bytes,
   provider-executed tools, routing, fallback, pricing,
   metering, conversation storage, agent loops.
+
+## Changes
+
+- **ELZ-472** (#1113): request schemas are built and checked by
+  `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` checker
+  (new dependency) instead of direct, unbounded JSV calls in the caller's
+  process; `Elzoo.AiText.Schema` keeps its functions, arities and result
+  shapes. Declared dialects: the same set is accepted (no `$schema`, 2020-12
+  and `http://` draft-07, each with or without `#`), plus the `https://`
+  draft-07 spelling, now read as draft-07; draft-04, draft-06, 2019-09 and the
+  unversioned `http(s)://json-schema.org/schema` stay refused. What breaks: a
+  request whose `output_schema` or a tool `input_schema` has any of the
+  following is now `refused{invalid_request}` at admission
+  (`integration/ai-batch` items too, since it admits each item through
+  `Elzoo.AiText.check/2`):
+  - an in-place reference cycle, for example `{"$ref":"#"}`,
+    `{"allOf":[{"$ref":"#"}]}` or a two-node `definitions` cycle (JSV alone
+    accepted these);
+  - a `$ref` other than a local, unambiguous JSON Pointer to a schema,
+    including `jsv:module:` references (which JSV's built-in resolvers would
+    resolve by calling the module), `#/` alone and a `~` not followed by `0`
+    or `1`;
+  - a `$ref` whose target is a name map itself, for example `#/properties`;
+  - an `$anchor` or dynamic-reference key, or a `$schema` key below the root;
+  - an `x-jsv-cast` or `jsv-cast` key anywhere (ELZ-538; JSV would load the
+    named module and call its `__jsv__/2`);
+  - a `$ref`, `$id` or `$schema` inside the value of a `const` or `enum`
+    keyword;
+  - a `$id` that contains `#` or is not a string, an absolute `$id` not in
+    reserialised form, a relative `$id` below the root without an enclosing
+    base that has an authority, a network-path root `$id`, or a second
+    subschema registering the same resolved `$id` with different content (in
+    draft-07 also an equal copy with a sibling `$ref`); and, since ELZ-539, a
+    `$ref` that resolves to the root member named `""`, a draft-07
+    `additionalItems` that has a `$id` beside a list-valued `items`, and a
+    `$id` inside `examples` data. Other `$id` uses are accepted as before,
+    with references inside a `$id` subschema resolved against it; a relative
+    root `$id` such as `CreateIssueInput` is accepted;
+  - a member named `$id` or `$ref` of a name map (`properties`,
+    `patternProperties`, `$defs`, `definitions`, `dependentSchemas`,
+    `dependencies`, `dependentRequired`), whatever its value (ELZ-539);
+  - a draft-07 subschema with a list-valued `prefixItems` beside `items`
+    (ELZ-539: JSV would read it as 2020-12 and skip the draft-07 `items`
+    check);
+  - a `$ref` whose target lies inside `const`, `enum`, `default` or
+    `examples` data (ELZ-539: JSV would build that data as a schema);
+  - more than 1,048,576 encoded bytes (above this Piece's 65,536-byte
+    canonical request bound, so no request within that bound is refused for
+    schema size) or more than 64 levels;
+  - a build that exceeds the checker's budget.
+
+  A validation that exceeds the checker's budget is `schema_mismatch`: a tool
+  proposal is `malformed: :schema_mismatch`, a structured output
+  `{:invalid, :schema_mismatch}`. A build over budget where the Adapter or
+  `integration/ai-batch` rebuilds a schema that built at admission is also
+  reported as that mismatch. For a provider with its own cycle check,
+  `{"$ref":"#"}` is now `invalid_request` from this interface instead of the
+  provider's `unsupported_feature` (the `integration/ai-text-google` G3 case
+  accepts either, ELZ-492). How to move: fix such schemas before the request
+  (drop a `$id` from the places above, rename a root key `""`, rename a
+  property or definition named `$id` or `$ref`, under draft-07 drop
+  `prefixItems`, which draft-07 ignores, or declare 2020-12 and convert the
+  array keywords, and for a `$ref` that targets a schema inside `const`,
+  `enum`, `default` or `examples` data, copy that schema under `$defs` or
+  `definitions`, point the `$ref` at the copy, and keep the `const`, `enum`,
+  `default` or `examples` value exactly as it was, so the values it admits do
+  not change; after renaming or moving any target, update the `$ref`s that
+  point at it);
+  recopy `core/payload-schema` and `core/port` at this revision (ELZ-539 or
+  later), together with this Piece.
+- **ELZ-473** (#1114, breaking): each provider call is bounded in total by
+  the new `total_timeout_ms` (1..3,600,000, default 600,000), and the new
+  optional `call_supervisor` names where it runs. What breaks:
+  1. The stop of a provider call now begins at `total_timeout_ms` (600,000
+     by default). An answer or crash of the call that reaches the guard
+     before the work is ended wins, in either form, including one queued
+     behind the stop; otherwise the call gives `{:unknown, :timeout}`,
+     delivery result `timed_out / unknown / unclassified`. Under a supervisor
+     the guard ordinarily gives it up to 500 ms to end the work before it
+     kills it directly, so crossing the deadline is not a guaranteed failure
+     (ELZ-507 P4). Before, a call ran on while each wait for data stayed
+     shorter than `receive_timeout_ms`.
+  2. `call/2` now runs through `runtime/bounded-call` in a process of its
+     own, not in the send task itself. By default (the plain form) no
+     supervisor's stop waits for it. Its process is down before the send
+     returns (ELZ-507 P6, within ELZ-507's Limits); a send task that dies
+     while the call is in flight is seen through a monitor, so the call may
+     briefly outlive it (ELZ-507 P5). With `call_supervisor`, a call that runs
+     under the named `Task.Supervisor` is its child and takes one of its
+     slots while it runs; when that supervisor is at `max_children`, the call
+     runs in the plain form with the time left of `total_timeout_ms` (after
+     the deadline none, and the call does not start).
+
+  How to move:
+  1. A host whose calls legitimately run longer than 600,000 ms (for example
+     a provider that streams through `on_stream`) sets `total_timeout_ms`, up
+     to 3,600,000.
+  2. A host-written provider that does its HTTP exchange in a process it
+     starts without a link, or that depends on `self()` being the send task,
+     moves that work into the calling process.
+  3. Recopy each provider Piece at its revision from this set of tasks.

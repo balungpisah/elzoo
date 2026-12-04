@@ -34,13 +34,17 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     "https://json-schema.org/draft-07/schema",
     "https://json-schema.org/draft-07/schema#"
   ]
-  @reserved ~w($anchor $dynamicAnchor $dynamicRef $recursiveRef $recursiveAnchor)
+  # Refused anywhere in the document, literal data and names included: anchor
+  # and dynamic-reference keys, and JSV's cast keywords, which make
+  # `JSV.build/2` load the module they name and call its `__jsv__/2`.
+  @reserved ~w($anchor $dynamicAnchor $dynamicRef $recursiveRef $recursiveAnchor x-jsv-cast jsv-cast)
   @in_place_lists ~w(allOf anyOf oneOf)
   @in_place_single ~w(not if then else)
   @in_place_maps ~w(dependentSchemas dependencies)
-  # Keywords whose value maps names to subschemas: its keys are names, not
-  # keywords, so a property named `const` or `enum` is a schema like any other.
-  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies)
+  # Keywords whose value maps names to subschemas (or, for
+  # `dependentRequired`, to lists of names): its keys are names, not keywords,
+  # so a property named `const` or `enum` is a schema like any other.
+  @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies dependentRequired)
 
   @doc """
   The budgets of one build or check: `%{max_bytes:, max_depth:, heap_words:,
@@ -248,12 +252,13 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   # Returns `{:ok, root}` or `{:error, class}`, the class naming the rule
   # (README "Untrusted schemas") that refused the schema.
-  defp compile(schema) do
+  defp compile(schema, mode \\ :build) do
     with {:shape, true} <- {:shape, is_map(schema) and not is_struct(schema)},
          {:json, :ok} <- {:json, json(schema, 1)},
          {:json, {:ok, encoded}} <- {:json, Jason.encode(schema)},
          {:size, true} <- {:size, byte_size(encoded) <= @max_bytes},
          {:dialect, {:ok, schema}} <- {:dialect, dialect(schema)},
+         {:dialect, :ok} <- {:dialect, draft07_keywords(schema)},
          {:refs, {:ok, refs}} <-
            {:refs, refs(schema, [], {[], false, [], false}, {draft07?(schema), false}, [])},
          {:ids, :ok} <- {:ids, unique_ids(schema)},
@@ -265,6 +270,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       jsv_schema = canonical(schema, [], targets, false)
 
       case JSV.build(jsv_schema, resolver: [], formats: false, atoms: false, warnings: :silence) do
+        {:ok, _root} when mode == :scan -> {:ok, jsv_schema, targets}
         {:ok, root} -> {:ok, root}
         _ -> {:error, :jsv_copy}
       end
@@ -278,10 +284,26 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   @doc false
+  # For tests: `{:ok, copy, targets}` for a schema `build/1` accepts, where
+  # `copy` is the canonical copy JSV builds and `targets` maps the path of
+  # each `$ref` (reversed segments) to the target path the scan resolved; or
+  # `{:error, class}` as `explain/1` names it.
+  def scan(schema) do
+    case run(fn -> compile(schema, :scan) end) do
+      {:ok, {:ok, copy, targets}} -> {:ok, copy, targets}
+      {:ok, {:error, class}} -> {:error, class}
+      :overrun -> {:error, :budget}
+    end
+  end
+
+  @doc false
   # The refusal class of `build/1` for tests: `:accepted`, `:budget` or one of
   # `:shape`, `:json`, `:size`, `:dialect`, `:refs`, `:ids`, `:targets`,
-  # `:cycle` (the README's refusal rules), or `:jsv_copy` / `:exception`,
-  # which no schema should reach.
+  # `:cycle` (the README's refusal rules), `:jsv_copy` (a schema that passes
+  # every rule and that `JSV.build/2` still refuses: an intended library-side
+  # refusal, for example a 2020-12 list-valued `items`) or `:exception` (an
+  # unexpected raise inside the scan or JSV). All of them but `:accepted` and
+  # `:budget` are refusals (`:invalid_schema`), not overruns.
   def explain(schema, opts \\ []) do
     case run(fn -> compile(schema) end, opts) do
       {:ok, {:ok, _}} -> :accepted
@@ -335,6 +357,31 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   defp draft07?(schema), do: Map.get(schema, "$schema", "") =~ "draft-07"
 
+  # Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
+  # vocabulary fall back to the 2020-12 one: a list-valued `prefixItems`
+  # beside `items` replaces the draft-07 array check
+  # (`JSV.Vocabulary.V202012.Applicator` `finalize_items/1`), which then
+  # validates no element. So a draft-07 subschema with both is refused; a
+  # `prefixItems` alone, or one that is not a list (JSV registers no validator
+  # for it), is ignored, as draft-07 reads it. Literal data (`const`, `enum`,
+  # `default`, `examples`) is not walked, and no pointer may target it.
+  defp draft07_keywords(schema) do
+    if draft07?(schema) and prefix_beside_items?(schema, false), do: :error, else: :ok
+  end
+
+  defp prefix_beside_items?(%{} = map, names) do
+    (not names and is_list(map["prefixItems"]) and is_map_key(map, "items")) or
+      Enum.any?(map, fn
+        {key, _} when key in ["const", "enum", "default", "examples"] and not names -> false
+        {key, value} -> prefix_beside_items?(value, not names and key in @name_maps)
+      end)
+  end
+
+  defp prefix_beside_items?(list, _names) when is_list(list),
+    do: Enum.any?(list, &prefix_beside_items?(&1, false))
+
+  defp prefix_beside_items?(_, _), do: false
+
   # Every `$ref` in the document (conservatively, also inside literal data),
   # as `{holder path, resource base path, parsed local JSON Pointer}`. A map
   # with a `$id` starts a new resource: `#...` references below it resolve
@@ -349,6 +396,14 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp refs(%{} = map, path, {base, base_id, _, _} = bases, {draft07, names}, acc) do
     inner =
       case Map.fetch(map, "$id") do
+        # In a name map (`properties`, `$defs`, `dependentRequired`, ...) `$id`
+        # and `$ref` are names. A member named either is refused (a reserved-name
+        # policy), rather than read as an identity or a reference: a string
+        # `$id` there was read as the map's identity and dropped from the copy,
+        # which disagrees with JSV wherever JSV uses the member.
+        _ when names and (is_map_key(map, "$id") or is_map_key(map, "$ref")) ->
+          :error
+
         {:ok, id} when is_binary(id) ->
           if String.contains?(id, "#"), do: :error, else: {path, true, base, base_id}
 
@@ -387,10 +442,25 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         {key, value}, {:ok, acc} when key in ["const", "enum"] and not names ->
           if literal?(value), do: {:cont, {:ok, acc}}, else: {:halt, :error}
 
+        # JSV 0.28.1 does not register a `$id` inside `examples` data, but a
+        # pointer into that data takes its namespace from the `$id`, so
+        # `JSV.build/2` refuses such a schema: a `$id` there is refused.
+        {"examples", value}, {:ok, acc} when not names ->
+          if has_id?(value) do
+            {:halt, :error}
+          else
+            case refs(value, ["examples" | path], inner, {draft07, false}, acc) do
+              {:ok, acc} -> {:cont, {:ok, acc}}
+              :error -> {:halt, :error}
+            end
+          end
+
         {"$ref", "#" <> fragment}, {:ok, acc} ->
-          case pointer(fragment) do
-            {:ok, target} -> {:cont, {:ok, [{path, ref_base, target} | acc]}}
-            :error -> {:halt, :error}
+          with {:ok, target} <- pointer(fragment),
+               false <- into_literal?(Enum.reverse(ref_base) ++ target) do
+            {:cont, {:ok, [{path, ref_base, target} | acc]}}
+          else
+            _ -> {:halt, :error}
           end
 
         {"$ref", _}, _ ->
@@ -458,19 +528,20 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           {base, state}
       end
 
-    if base == :error do
-      :error
-    else
-      Enum.reduce_while(map, {:ok, state}, fn
-        {key, _}, acc when key in ["const", "enum"] and not names ->
-          {:cont, acc}
+    cond do
+      base == :error ->
+        :error
 
-        {key, value}, {:ok, state} ->
-          case ids(value, base, not names and key in @name_maps, state) do
-            {:ok, state} -> {:cont, {:ok, state}}
-            :error -> {:halt, :error}
-          end
-      end)
+      # Draft-07 in JSV 0.28.1: beside a list-valued `items`, an
+      # `additionalItems` with a `$id` is built as an alias, and JSV then
+      # validates no element of the array (`JSV.Vocabulary.V7.Applicator`).
+      state.draft07 and not names and is_list(Map.get(map, "items")) and
+        is_map(Map.get(map, "additionalItems")) and
+          is_map_key(Map.get(map, "additionalItems"), "$id") ->
+        :error
+
+      true ->
+        ids_children(map, base, names, state)
     end
   end
 
@@ -484,6 +555,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   defp ids(_, _, _, state), do: {:ok, state}
+
+  defp ids_children(map, base, names, state) do
+    Enum.reduce_while(map, {:ok, state}, fn
+      {key, _}, acc when key in ["const", "enum"] and not names ->
+        {:cont, acc}
+
+      {key, value}, {:ok, state} ->
+        case ids(value, base, not names and key in @name_maps, state) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          :error -> {:halt, :error}
+        end
+    end)
+  end
 
   # A relative root `$id` (for example `CreateIssueInput`) is an opaque key, as
   # JSV 0.28.1 builds it. A relative `$id` below the root needs an enclosing
@@ -506,6 +590,29 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   rescue
     _ -> :error
   end
+
+  # True when the (forward) path passes through the value of a `const`,
+  # `enum`, `default` or `examples` keyword (not a property of that name): a
+  # pointer into annotation or literal data. JSV builds such a target as a
+  # schema, but the scan's other rules do not walk that data as one, so the
+  # pointer is refused.
+  defp into_literal?(path) do
+    path
+    |> Enum.reduce_while(false, fn
+      segment, names when is_binary(segment) ->
+        if not names and segment in ["const", "enum", "default", "examples"],
+          do: {:halt, :literal},
+          else: {:cont, not names and segment in @name_maps}
+
+      _index, _names ->
+        {:cont, false}
+    end)
+    |> Kernel.==(:literal)
+  end
+
+  defp has_id?(%{} = map), do: is_map_key(map, "$id") or Enum.any?(Map.values(map), &has_id?/1)
+  defp has_id?(list) when is_list(list), do: Enum.any?(list, &has_id?/1)
+  defp has_id?(_), do: false
 
   # Literal data with no key that the rewritten copy would change.
   defp literal?(%{} = map),
@@ -590,7 +697,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp resolve_all(schema, refs) do
     Enum.reduce_while(refs, {:ok, %{}}, fn {from, base, segments}, {:ok, acc} ->
       with {:ok, target} <- locate(get_in_path(schema, Enum.reverse(base)), segments, base),
-           false <- name_map?(target) do
+           false <- name_map?(target),
+           # The root member named "": its only pointer, `#/`, is the root to
+           # JSV 0.28.1 (`JSV.Ref`), so no canonical copy can name it.
+           false <- target == [""] do
         {:cont, {:ok, Map.put(acc, from, target)}}
       else
         _ -> {:halt, :error}

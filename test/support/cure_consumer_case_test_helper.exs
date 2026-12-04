@@ -180,11 +180,15 @@ defmodule Elzoo.CureConsumerCase do
     # ELZ-153: the consumer of an added Piece (small gate) gives the inner run only the test files that
     # the plan wrote for that ID. The closure is planned, written and compiled as for every consumer; the
     # test files of its dependencies stay on disk and are not loaded. No option: every test file runs.
+    # ELZ-542: an aggregate shard gives a list of IDs; the inner run takes the test files of each of them.
     inner_tests =
       case Keyword.fetch(opts, :only_tests_of) do
-        {:ok, id} -> own_test_files!(plan, id)
+        {:ok, id} when is_binary(id) -> own_test_files!(plan, id)
+        {:ok, [_ | _] = own} -> own |> Enum.flat_map(&own_test_files!(plan, &1)) |> Enum.uniq()
         :error -> []
       end
+
+    compile_only? = Keyword.get(opts, :compile_only, false)
 
     # Reuse only compiled upstream dependency artifacts. A fresh VM gets no
     # elzoo ebin, project sources, or runtime application. The fixture keeps
@@ -210,11 +214,16 @@ defmodule Elzoo.CureConsumerCase do
         paths,
         inner_tests,
         if(ai_text_only?, do: @no_provider_check, else: ""),
-        label
+        label,
+        Keyword.take(opts, [:slowest_modules, :compile_only])
       )
 
-    assert output =~ "passed"
-    refute output =~ "0 tests"
+    # ELZ-542: the whole-catalogue consumer compiles and starts every ready Piece; it runs no inner test.
+    unless compile_only? do
+      assert output =~ "passed"
+      refute output =~ "0 tests"
+    end
+
     refute File.exists?(Path.join(ctx.destination, "lib/elzoo/application.ex"))
 
     if ai_text_only? do
@@ -467,23 +476,122 @@ defmodule Elzoo.CureConsumerCase do
 
     if ai_text_only?,
       do: assert(output =~ "ai-text consumer: no provider module, ReqLLM or Plug loadable")
+
+    # ELZ-542: the inner run's summary lines (with `--slowest-modules`, the slowest modules) for the caller.
+    suite_summary(output)
   end
 
   @doc """
+  ELZ-463: the `:timeout` tag of each test in `files`, as ExUnit compiled it: `[{file, timeout}]` with `file`
+  as given, in file order; a test without the tag is left out. So module attribute scope, nested modules and
+  conditionals are Elixir's own answer, not a reading of the source. A file that the running suite has loaded
+  (a full check or one of its parts loads every test file) is read from its modules. The others are compiled
+  in a child VM with ExUnit started but not running any test (`mix run --no-start`, the root
+  test/support helper, then `Kernel.ParallelCompiler.require/2`); an error there fails the caller.
+  """
+  def declared_timeouts(files, root \\ File.cwd!()) do
+    absolute = Map.new(files, &{Path.expand(&1, root), &1})
+    loaded = timeouts_of(for {module, _} <- :code.all_loaded(), do: module)
+    missing = absolute |> Map.keys() |> Enum.reject(&Map.has_key?(loaded, &1)) |> Enum.sort()
+    found = if missing == [], do: loaded, else: Map.merge(loaded, child_timeouts(missing, root))
+
+    for file <- files,
+        timeout <- Map.fetch!(found, Path.expand(file, root)),
+        do: {file, timeout}
+  end
+
+  @doc false
+  def timeouts_of(modules, files \\ []) do
+    for module <- modules,
+        function_exported?(module, :__ex_unit__, 0),
+        test <- module.__ex_unit__().tests,
+        reduce: Map.new(files, &{&1, []}) do
+      found ->
+        timeouts = if Map.has_key?(test.tags, :timeout), do: [test.tags.timeout], else: []
+        Map.update(found, test.tags.file, timeouts, &(&1 ++ timeouts))
+    end
+  end
+
+  # The child runs through `owned_cmd/3`, as a consumer VM does: when the calling test ends, also when ExUnit
+  # kills it on its limit, the child and its descendants are stopped, and then its scratch directory is removed.
+  defp child_timeouts(files, root) do
+    dir = create_destination!()
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+
+    try do
+      script = Path.join(dir, "timeouts.exs")
+      out = Path.join(dir, "timeouts.bin")
+      helper = Path.join(root, "test/support/cure_consumer_case_test_helper.exs")
+
+      File.write!(script, """
+      [out | files] = System.argv()
+      {:ok, _} = Application.ensure_all_started(:ex_unit)
+      Code.require_file(#{inspect(helper)})
+      {:ok, modules, _} = Kernel.ParallelCompiler.require(files, return_diagnostics: true)
+      File.write!(out, :erlang.term_to_binary(Elzoo.CureConsumerCase.timeouts_of(modules, files)))
+      """)
+
+      {output, status} =
+        owned_cmd(
+          "mix",
+          ["run", "--no-compile", "--no-start", "--no-deps-check", script, out | files],
+          cd: root,
+          env: [{"MIX_ENV", "test"}]
+        )
+
+      unless status == 0 and File.exists?(out),
+        do:
+          raise(
+            "compiling #{length(files)} test files for their timeouts failed (exit #{status}):\n#{output}"
+          )
+
+      :erlang.binary_to_term(File.read!(out))
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  @doc """
+  ELZ-463: the consumer compiles its copied `lib/` with `elixirc_options: [warnings_as_errors: true]`
+  (`project/3`) and runs its tests with `--warnings-as-errors`, so a call into a module that the copied
+  closure lacks fails the suite instead of passing as an "is undefined" warning.
+
   ELZ-289: runs the consumer's own `mix test` in a fresh VM and returns its output. Status 0 alone does not
   show that the suite finished: the VM exits 0 on SIGTERM (`init:stop/0`), and a nested suite prints the
   same `Result: N passed` line as the consumer's own summary. So the bootstrap prints a line with a token of
   this run after `mix test` returns, and only a run with status 0 and that line passes.
   """
-  def run_consumer_suite!(destination, paths, inner_tests, prelude, label) do
+  def run_consumer_suite!(destination, paths, inner_tests, prelude, label, opts \\ []) do
     bootstrap = Path.join(destination, "isolated.exs")
     finished = "ELZOO CONSUMER SUITE FINISHED " <> Base.encode16(:crypto.strong_rand_bytes(8))
+
+    # ELZ-542: `compile_only: true` compiles the consumer (warnings are errors) instead of running its tests;
+    # ELZ-463: both test commands run with `--warnings-as-errors`. `slowest_modules: n` adds
+    # `--slowest-modules n` to the inner run and prints its summary on success too.
+    command =
+      cond do
+        opts[:compile_only] ->
+          ["compile", "--warnings-as-errors", "--no-deps-check"]
+
+        n = opts[:slowest_modules] ->
+          [
+            "test",
+            "--no-deps-check",
+            "--warnings-as-errors",
+            "--slowest-modules",
+            Integer.to_string(n)
+            | inner_tests
+          ]
+
+        true ->
+          ["test", "--no-deps-check", "--warnings-as-errors" | inner_tests]
+      end
 
     File.write!(bootstrap, """
     unless :code.which(Elzoo.Registry) == :non_existing and :code.which(:"Cure.Elzoo.Core") == :non_existing,
       do: raise("Elzoo leaked into the consumer code path")
     #{prelude}
-    Mix.CLI.main(#{inspect(["test", "--no-deps-check" | inner_tests], limit: :infinity)})
+    Mix.CLI.main(#{inspect(command, limit: :infinity)})
     IO.puts(#{inspect(finished)})
     """)
 
@@ -503,7 +611,32 @@ defmodule Elzoo.CureConsumerCase do
            "the consumer VM exited 0, but its own mix test did not finish (no #{finished} line):\n" <>
              output
 
+    if opts[:slowest_modules], do: IO.puts("#{label} inner summary:\n" <> suite_summary(output))
+
     output
+  end
+
+  @doc """
+  ELZ-542: the consumer's own summary: the lines from its last `Finished in` line up to, not including, the
+  bootstrap's finished token (with `--slowest-modules`, the slowest modules and their times). Empty when the
+  output holds no such line (a compile-only consumer).
+  """
+  def suite_summary(output) do
+    lines = String.split(output, "\n")
+
+    case Enum.reduce(Enum.with_index(lines), nil, fn {line, i}, last ->
+           if String.starts_with?(line, "Finished in "), do: i, else: last
+         end) do
+      nil ->
+        ""
+
+      start ->
+        lines
+        |> Enum.drop(start)
+        |> Enum.take_while(&(not String.starts_with?(&1, "ELZOO CONSUMER SUITE FINISHED ")))
+        |> Enum.join("\n")
+        |> String.trim_trailing()
+    end
   end
 
   # ELZ-289: `System.cmd/3` (stderr merged into stdout, `:cd` and `:env` as there) for a consumer VM that the
@@ -786,7 +919,7 @@ defmodule Elzoo.CureConsumerCase do
     """
     defmodule Consumer.MixProject do
       use Mix.Project
-      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
+      def project, do: [app: :consumer, version: "0.1.0", prune_code_paths: false, test_ignore_filters: [~r/test_helper.exs$/], elixirc_options: [warnings_as_errors: true], #{compilers} deps: #{inspect(dependencies, limit: :infinity)}]
       def application, do: [extra_applications: #{inspect(applications)}]
     end
     """

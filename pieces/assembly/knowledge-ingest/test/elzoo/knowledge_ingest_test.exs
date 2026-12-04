@@ -733,14 +733,22 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert [%{outcome: :unknown}] = attempts(env, t, r)
     assert length(Script.calls(env.script)) == 1
 
-    # no delivery within the (shortened) wait: the call is dead before the job returns
+    # no delivery within the (shortened) wait: the call ends with the job
     r2 = submit!(env, t, doc(env, t, "hang", source_ref: "hang"))
     Script.script(env.script, [:hang])
     Harness.drain(env)
     assert %{state: :failed, reason: :embedding_unknown} = status(env, t, r2)
     assert [%{outcome: :unknown}] = attempts(env, t, r2)
     assert length(Script.calls(env.script)) == 2
-    refute Enum.any?(Script.pids(env.script), &Process.alive?/1)
+    Enum.each(Script.pids(env.script), &assert_down/1)
+  end
+
+  # The call process ends within @down_ms: a bounded wait for its :DOWN (a
+  # process that has already ended gives :noproc at once).
+  @down_ms 5_000
+  defp assert_down(pid) do
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, @down_ms
   end
 
   test "3 resubmit after an unknown or an exhausted batch starts the next attempt", ctx do
@@ -833,15 +841,21 @@ defmodule Elzoo.KnowledgeIngestTest do
   end
 
   test "3 a send still running when the step's deadline kills the work is killed with it", ctx do
-    env = env(ctx, seam: %{deadlines: %{embed: 500}})
+    # The step's deadline leaves room for the step's database work before the
+    # provider call (issue #1380: a 500 ms deadline could expire first).
+    deadline = 2_000
+    env = env(ctx, seam: %{deadlines: %{embed: deadline}})
     t = tenant()
     r = submit!(env, t, doc(env, t, "deadline"))
     Script.script(env.script, [:hang])
     Harness.drain_once(env)
     Harness.drain_once(env)
-    # the job returned after the kill; the call is already dead and the attempt :pending
+    # the job returned after the kill; the call ends with it and the attempt is :pending
+    assert Script.pids(env.script) != [],
+           "no scripted call started within the embed step deadline of #{deadline} ms"
+
     assert [pid] = Script.pids(env.script)
-    refute Process.alive?(pid)
+    assert_down(pid)
     assert [%{outcome: :pending}] = attempts(env, t, r)
     assert [[_, "retryable", _, 1]] = jobs(env, "embed")
     Harness.drain(env)
@@ -851,6 +865,98 @@ defmodule Elzoo.KnowledgeIngestTest do
     Harness.drain(env)
     assert %{state: :indexed} = status(env, t, r)
     refute Script.overlap?(env.script)
+  end
+
+  test "3 a host embedding list with call_supervisor is refused, whatever its value", ctx do
+    env = env(ctx)
+    o = Harness.opts(env)
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    for v <- [nil, :owner, sup, :a_name, {:global, :x}, {:via, Registry, {:r, :x}}, {:x, node()}] do
+      opts = Keyword.put(o, :embedding, Harness.embedding(env.script, call_supervisor: v))
+      assert KI.new(opts) == {:error, :invalid}, inspect(v)
+    end
+  end
+
+  test "3 the dispatch's embedding Config names the step's task supervisor as call_supervisor",
+       ctx do
+    env = env(ctx)
+    t = tenant()
+    r = submit!(env, t, doc(env, t, "call supervisor"))
+    {:ok, sup} = Task.Supervisor.start_link()
+    Hooks.on(env.hooks, :task_supervisor, fn _ -> {:override, sup} end)
+    :erlang.trace_pattern({Elzoo.AiEmbedding, :configure, 1}, true, [:local])
+    :erlang.trace(:all, true, [:call])
+
+    try do
+      Harness.drain(env)
+    after
+      :erlang.trace(:all, false, [:call])
+      :erlang.trace_pattern({Elzoo.AiEmbedding, :configure, 1}, false, [:local])
+    end
+
+    assert %{state: :indexed} = status(env, t, r)
+    # Every trace message of the run reaches this process before the marker.
+    configured = traced_configure(:erlang.trace_delivered(:all), [])
+    dispatched = Enum.filter(configured, &(&1[:tenant] == t))
+    assert [opts] = dispatched
+    assert Keyword.get_values(opts, :call_supervisor) == [sup]
+  end
+
+  defp traced_configure(marker, acc) do
+    receive do
+      {:trace, _, :call, {Elzoo.AiEmbedding, :configure, [opts]}} ->
+        traced_configure(marker, [opts | acc])
+
+      {:trace_delivered, :all, ^marker} ->
+        Enum.reverse(acc)
+    end
+  end
+
+  test "3 a stop of the named task supervisor returns only after the provider call has ended",
+       ctx do
+    env = env(ctx)
+
+    {:ok, c} =
+      Harness.config(env, embedding: Harness.embedding(env.script, receive_timeout_ms: 1_000))
+
+    Harness.register(env, c)
+    env = %{env | c: c}
+    t = tenant()
+    r = submit!(env, t, doc(env, t, "stop"))
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+    Hooks.on(env.hooks, :task_supervisor, fn _ -> {:override, sup} end)
+    Script.script(env.script, [:hang])
+    test = self()
+
+    drainer =
+      spawn(fn -> send(test, {:drained, Harness.drain_once(env) && Harness.drain_once(env)}) end)
+
+    drainer_ref = Process.monitor(drainer)
+    assert [call] = await_pids(env.script, 5_000)
+    assert Process.alive?(call)
+
+    spawn(fn ->
+      :ok = Supervisor.stop(sup)
+      send(test, {:stopped, Enum.filter(Script.pids(env.script), &Process.alive?/1)})
+    end)
+
+    assert_receive {:stopped, []}, 10_000
+    assert_receive {:DOWN, ^drainer_ref, :process, ^drainer, _}, 30_000
+    # The send was dispatched and no delivery came: the attempt is unknown.
+    assert [%{outcome: :unknown}] = attempts(env, t, r)
+  end
+
+  defp await_pids(script, ms) do
+    case Script.pids(script) do
+      [] when ms > 0 ->
+        Process.sleep(10)
+        await_pids(script, ms - 10)
+
+      pids ->
+        pids
+    end
   end
 
   test "3 a dispatch reply of {:error, :task_start} after the dispatched barrier is :unknown",

@@ -4,7 +4,18 @@ Code.require_file("../support/audit_log_test_helper.exs", __DIR__)
 defmodule Elzoo.AuditLog.PostgresTest do
   use ExUnit.Case, async: false
   alias Elzoo.AuditLog
-  alias Elzoo.AuditLog.{Harness, Retention, SingleTestRepo, TestRepo, TransientTestRepo}
+
+  alias Elzoo.AuditLog.{
+    AppRepo,
+    AppSingleRepo,
+    Harness,
+    Retention,
+    SingleTestRepo,
+    TestRepo,
+    TransientTestRepo
+  }
+
+  alias Elzoo.AuditLog.Definitions
   alias Elzoo.DurableLog, as: Log
   import Harness, only: [query!: 2, query!: 3, row: 2, refused?: 1]
 
@@ -14,6 +25,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
   setup_all do
     :ok = Harness.start!(TestRepo, 8)
     :ok = Harness.start!(SingleTestRepo, 1)
+    :ok = Harness.start_app!(AppRepo, 4)
+    :ok = Harness.start_app!(AppSingleRepo, 1)
     :ok
   end
 
@@ -22,6 +35,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
       Harness.install!(TestRepo, Map.get(context, :install, []))
 
     on_exit(fn -> Harness.drop!(TestRepo, install) end)
+    Harness.grant_app!(TestRepo, install, Map.get(context, :install, []))
     store = Harness.store(TestRepo, install.prefix)
     {:ok, bound} = AuditLog.bind(store, @a)
     :persistent_term.put({__MODULE__, :carbonite}, install.carbonite)
@@ -59,7 +73,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
        c do
     r1 = row("s", 1)
     assert {:committed, 1} = write(c.bound, :append, ["s", 0, [r1], []])
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     assert [[meta, "insert", ["1", "s"], data]] = changes(c)
 
@@ -436,11 +450,11 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert {:committed, 1} = write(c.bound, :append, ["s", 0, [row("s", 1)], []])
     before = changes(c)
     query!(TestRepo, "ALTER TABLE #{c.prefix}.elzoo_log_records DISABLE TRIGGER USER")
-    assert {:error, :trigger_disabled} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :trigger_disabled} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     assert {:committed, 2} = write(c.store, :append, ["s", 1, [row("s", 2)], []])
     assert changes(c) == before
     query!(TestRepo, "ALTER TABLE #{c.prefix}.elzoo_log_records ENABLE TRIGGER USER")
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     # a superuser can also switch triggers off for the session; only shown where available
     if Harness.superuser?(TestRepo) do
@@ -468,7 +482,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   test "opt-in: without the migration the ready Store behaves as before and no audit object exists",
        c do
     # Bindings record nothing without the migration; verify/3 says so.
-    assert {:error, :not_installed} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :not_installed} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     assert {:committed, 1} = write(c.store, :append, ["s", 0, [row("s", 1)], []])
 
     assert {:conflict, %{expected: 0, observed: 1}} =
@@ -494,7 +508,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # Carbonite recreates capture_changes() with CREATE OR REPLACE on a later migration: the
     # attributes are lost, verify/3 reports it, secure/1 restores them.
     run_as_migration(fn -> Carbonite.Migrations.up(12, carbonite_prefix: c.carbonite) end)
-    assert {:error, :not_secured} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :not_secured} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     run_as_migration(fn -> Elzoo.AuditLog.Migration.secure(c.carbonite) end)
     assert_secured!(c, owner)
 
@@ -503,11 +517,14 @@ defmodule Elzoo.AuditLog.PostgresTest do
       Elzoo.AuditLog.Migration.down(store_prefix: c.prefix, carbonite_prefix: c.carbonite)
     end)
 
-    assert {:error, :not_installed} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :not_installed} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     run_as_migration(fn ->
       Elzoo.AuditLog.Migration.up(store_prefix: c.prefix, carbonite_prefix: c.carbonite)
     end)
+
+    # down/1 dropped elzoo_capture_on(): the consumer grants EXECUTE on it again (README Needs).
+    Harness.grant_app!(TestRepo, c)
 
     owner = owner_role!(c)
     assert_secured!(c, owner)
@@ -563,7 +580,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   defp assert_secured!(c, owner) do
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     rows =
       query!(
@@ -1058,12 +1075,12 @@ defmodule Elzoo.AuditLog.PostgresTest do
     [installed] = index_row(c)
     assert {_, true} = List.to_tuple(installed)
     query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
-    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :stream_index_missing} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     # A repeat on the valid index is a no-op.
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
@@ -1087,7 +1104,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
         end
 
       query!(TestRepo, create)
-      assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+      assert {:error, :stream_index_missing} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
       assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
       query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
     end
@@ -1134,7 +1151,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     assert cancelled == :query_canceled
     assert [[_, false]] = index_row(c)
-    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :stream_index_missing} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     # The step refuses the invalid index instead of skipping it.
     assert_raise RuntimeError, ~r/is invalid/, fn -> run_concurrently(c, add) end
 
@@ -1143,7 +1160,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
 
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
   end
 
   test "ELZ-489 a fresh database replays up/1 then add_stream_index/1", c do
@@ -1153,7 +1170,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
     assert :ok = run_concurrently(c, add)
     assert index_row(c) == [installed]
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
   end
 
   test "ELZ-489 a same-named index with the right definition on another table is not the stream index",
@@ -1170,7 +1187,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     )
 
     assert [[_, true]] = index_row(c)
-    assert {:error, :stream_index_missing} = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert {:error, :stream_index_missing} = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
     add = fn -> Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite) end
     assert_raise RuntimeError, ~r/another definition/, fn -> run_concurrently(c, add) end
   end
@@ -1179,9 +1196,9 @@ defmodule Elzoo.AuditLog.PostgresTest do
     [installed] = index_row(c)
 
     assert {:error, {:ok, :ok}} =
-             TestRepo.transaction(fn ->
-               query!(TestRepo, "SET LOCAL quote_all_identifiers = on")
-               TestRepo.rollback({:ok, AuditLog.verify(TestRepo, c.prefix, c.carbonite)})
+             AppRepo.transaction(fn ->
+               query!(AppRepo, "SET LOCAL quote_all_identifiers = on")
+               AppRepo.rollback({:ok, AuditLog.verify(AppRepo, c.prefix, c.carbonite)})
              end)
 
     query!(SingleTestRepo, "SET quote_all_identifiers = on")
@@ -1191,21 +1208,28 @@ defmodule Elzoo.AuditLog.PostgresTest do
       assert :ok = run_concurrently(c, add, SingleTestRepo)
       # The step leaves the session's setting as it found it.
       assert [["on"]] = query!(SingleTestRepo, "SHOW quote_all_identifiers").rows
-      assert :ok = AuditLog.verify(SingleTestRepo, c.prefix, c.carbonite)
     after
       query!(SingleTestRepo, "RESET quote_all_identifiers")
+    end
+
+    query!(AppSingleRepo, "SET quote_all_identifiers = on")
+
+    try do
+      assert :ok = AuditLog.verify(AppSingleRepo, c.prefix, c.carbonite)
+    after
+      query!(AppSingleRepo, "RESET quote_all_identifiers")
     end
 
     assert index_row(c) == [installed]
 
     # Off, and with the audit schema on the search_path (which drops the table's qualification
     # from pg_get_indexdef, before USING), verify/3 is :ok too.
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
 
     assert {:error, {:ok, :ok}} =
-             TestRepo.transaction(fn ->
-               query!(TestRepo, "SET LOCAL search_path TO #{c.carbonite}, public")
-               TestRepo.rollback({:ok, AuditLog.verify(TestRepo, c.prefix, c.carbonite)})
+             AppRepo.transaction(fn ->
+               query!(AppRepo, "SET LOCAL search_path TO #{c.carbonite}, public")
+               AppRepo.rollback({:ok, AuditLog.verify(AppRepo, c.prefix, c.carbonite)})
              end)
   end
 
@@ -1214,7 +1238,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     # verify/3 in an explicit transaction, with the value from SET LOCAL and from the session,
     # for the index that is there and for a schema with no index.
-    for {repo, set_local?} <- [{TestRepo, true}, {SingleTestRepo, false}] do
+    for {repo, set_local?} <- [{AppRepo, true}, {AppSingleRepo, false}] do
       if not set_local?, do: query!(repo, "SET quote_all_identifiers = on")
 
       try do
@@ -1242,8 +1266,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     # Off stays off.
     {:ok, off} =
-      TestRepo.transaction(fn ->
-        {AuditLog.verify(TestRepo, c.prefix, c.carbonite), show.(TestRepo)}
+      AppRepo.transaction(fn ->
+        {AuditLog.verify(AppRepo, c.prefix, c.carbonite), show.(AppRepo)}
       end)
 
     assert off == {:ok, [["off"]]}
@@ -1266,6 +1290,1072 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert index_row(c) == []
     run_as_migration(fn -> Elzoo.AuditLog.Migration.up(opts) end)
     assert [[_, true]] = index_row(c)
-    assert :ok = AuditLog.verify(TestRepo, c.prefix, c.carbonite)
+    Harness.grant_app!(TestRepo, c)
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+  end
+
+  # ── ELZ-526: the fixed search_path in both stored forms ──
+
+  @quoted ~s(search_path="pg_catalog", "pg_temp")
+
+  defp proconfigs(c) do
+    query!(
+      TestRepo,
+      """
+      SELECT p.proname, p.proconfig FROM pg_proc p
+      WHERE p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1)
+        AND p.proname IN ('capture_changes', 'elzoo_attribute')
+      ORDER BY p.proname
+      """,
+      [c.carbonite]
+    ).rows
+  end
+
+  # verify/3 from one session with quote_all_identifiers off and from one with it on.
+  defp verify_both(c) do
+    assert [["off"]] = query!(AppRepo, "SHOW quote_all_identifiers").rows
+    off = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+    query!(AppSingleRepo, "SET quote_all_identifiers = on")
+
+    try do
+      assert [["on"]] = query!(AppSingleRepo, "SHOW quote_all_identifiers").rows
+      {off, AuditLog.verify(AppSingleRepo, c.prefix, c.carbonite)}
+    after
+      query!(AppSingleRepo, "RESET quote_all_identifiers")
+    end
+  end
+
+  # Both trigger functions altered by `clause` in a transaction with quote_all_identifiers `qai`.
+  defp alter_both(c, qai, clause) do
+    {:ok, _} =
+      TestRepo.transaction(fn ->
+        query!(TestRepo, "SET LOCAL quote_all_identifiers = #{qai}")
+
+        for f <- ~w(capture_changes elzoo_attribute),
+            do: query!(TestRepo, "ALTER FUNCTION #{c.carbonite}.#{f}() #{clause}")
+      end)
+  end
+
+  test "ELZ-526 secured_under_quoted_identifiers: secure/1 in a migration with quote_all_identifiers on is verified",
+       c do
+    run_as_migration(fn ->
+      Ecto.Migration.execute("SET LOCAL quote_all_identifiers = on")
+      Elzoo.AuditLog.Migration.secure(c.carbonite)
+    end)
+
+    assert proconfigs(c) == [["capture_changes", [@quoted]], ["elzoo_attribute", [@quoted]]]
+    assert verify_both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-526 install_under_quoted_identifiers: up/1 in a migration with quote_all_identifiers on is verified",
+       c do
+    opts = [store_prefix: c.prefix, carbonite_prefix: c.carbonite]
+    run_as_migration(fn -> Elzoo.AuditLog.Migration.down(opts) end)
+
+    run_as_migration(fn ->
+      Ecto.Migration.execute("SET LOCAL quote_all_identifiers = on")
+      Elzoo.AuditLog.Migration.up(opts)
+    end)
+
+    Harness.grant_app!(TestRepo, c)
+
+    assert proconfigs(c) == [["capture_changes", [@quoted]], ["elzoo_attribute", [@quoted]]]
+    assert verify_both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-526 other_search_paths_refused: another search_path or SECURITY INVOKER is not secured under both settings",
+       c do
+    # Every near miss is written under both settings and read from both sessions; the paths
+    # that verify/3 does not refuse are collected, so a loosened check names each one it lets
+    # through.
+    near_misses = [
+      "public, pg_temp",
+      "pg_catalog, pg_temp, public",
+      "pg_temp, pg_catalog",
+      "pg_catalog",
+      ~s("PG_CATALOG", pg_temp)
+    ]
+
+    accepted =
+      for qai <- ~w(off on), path <- near_misses do
+        alter_both(c, qai, "SET search_path = #{path}")
+
+        refute Enum.any?(proconfigs(c), fn [_, config] ->
+                 config in [["search_path=pg_catalog, pg_temp"], [@quoted]]
+               end)
+
+        {qai, path, verify_both(c)}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == {{:error, :not_secured}, {:error, :not_secured}} end)
+
+    assert accepted == []
+
+    for qai <- ~w(off on) do
+      # control: the right path in this setting's stored form is verified
+      alter_both(c, qai, "SECURITY DEFINER SET search_path = pg_catalog, pg_temp")
+      assert verify_both(c) == {:ok, :ok}
+      alter_both(c, qai, "SECURITY INVOKER")
+      assert [["capture_changes", [path]], ["elzoo_attribute", [path]]] = proconfigs(c)
+      assert path == if(qai == "on", do: @quoted, else: "search_path=pg_catalog, pg_temp")
+      assert verify_both(c) == {{:error, :not_secured}, {:error, :not_secured}}
+      alter_both(c, qai, "SECURITY DEFINER")
+    end
+  end
+
+  # ── ELZ-550: verify binds the write path and the capture configuration to this version and
+  # to one audit owner; verify/4 can also show the refusal by effect ──
+
+  @ns {{:error, :not_secured}, {:error, :not_secured}}
+  @ni {{:error, :not_installed}, {:error, :not_installed}}
+  @off {{:error, :trigger_disabled}, {:error, :trigger_disabled}}
+
+  defp app, do: Harness.app_role!()
+  defp v3(c, repo \\ AppRepo), do: AuditLog.verify(repo, c.prefix, c.carbonite)
+  defp v4(c, repo \\ AppRepo), do: AuditLog.verify(repo, c.prefix, c.carbonite, probe: true)
+
+  # Both modes, then the probe leaves no row and no audit transaction behind.
+  defp both(c) do
+    before = transactions(c)
+    result = {v3(c), v4(c)}
+    assert probe_rows(c) == 0
+    assert transactions(c) == before
+    result
+  end
+
+  # The probe alone: the catalog rules bypassed by the test-only option.
+  defp probe_alone(c) do
+    before = transactions(c)
+    result = AuditLog.verify(AppRepo, c.prefix, c.carbonite, probe: true, catalog: false)
+    assert probe_rows(c) == 0
+    assert transactions(c) == before
+    result
+  end
+
+  defp probe_rows(c),
+    do:
+      hd(
+        hd(
+          query!(
+            TestRepo,
+            "SELECT count(*) FROM #{c.prefix}.elzoo_log_records WHERE stream LIKE 'elzoo-verify-probe-%'"
+          ).rows
+        )
+      )
+
+  defp fresh, do: "u" <> Integer.to_string(System.unique_integer([:positive]))
+
+  defp unbound_append(c) do
+    stream = fresh()
+    {write(c.store, :append, [stream, 0, [row(stream, 1)], []]), stream}
+  end
+
+  defp bound_append(c) do
+    stream = fresh()
+    {write(c.bound, :append, [stream, 0, [row(stream, 1)], []]), stream}
+  end
+
+  defp secure!(c), do: run_as_migration(fn -> Elzoo.AuditLog.Migration.secure(c.carbonite) end)
+  defp ddl!(sql, repo \\ TestRepo), do: query!(repo, sql)
+
+  defp signature(c, "jsonb_redact_keys"),
+    do: "#{c.carbonite}.jsonb_redact_keys(jsonb, character varying[])"
+
+  defp signature(c, name), do: "#{c.carbonite}.#{name}()"
+
+  # Replaces a function and, for a definer, puts the definer attributes back.
+  defp replace!(c, name, sql, repo \\ TestRepo) do
+    ddl!(sql, repo)
+
+    if name in Definitions.definers(),
+      do:
+        ddl!(
+          "ALTER FUNCTION #{signature(c, name)} SECURITY DEFINER SET search_path = pg_catalog, pg_temp",
+          repo
+        )
+  end
+
+  # A trigger function body that lets every row through.
+  defp passthrough(c, name),
+    do: """
+    CREATE OR REPLACE FUNCTION #{c.carbonite}.#{name}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$
+    """
+
+  # This version's statement with one space added at the start of the body.
+  defp one_char(c, name),
+    do: Regex.replace(~r/\$(body)?\$/, Definitions.ddl(name, c.carbonite), "\\0 ", global: false)
+
+  defp table(c), do: "#{c.prefix}.elzoo_log_records"
+  defp capture_trigger(c), do: "capture_changes_into_#{c.carbonite}_trigger"
+
+  # Recreates the two Store triggers with their names; `attr` and `capture` are the clause
+  # between the name and ON, `when` an optional WHEN, and `fun` maps the Piece's function.
+  defp recreate!(c, attr, capture, opts \\ []) do
+    when_ = Keyword.get(opts, :when, "")
+    fun = Keyword.get(opts, :fun, &"#{c.carbonite}.#{&1}()")
+    ddl!("DROP TRIGGER elzoo_audit_attribution ON #{table(c)}")
+    ddl!("DROP TRIGGER #{capture_trigger(c)} ON #{table(c)}")
+
+    ddl!(
+      "CREATE TRIGGER elzoo_audit_attribution #{attr} ON #{table(c)} FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("elzoo_attribute")}"
+    )
+
+    ddl!(
+      "CREATE CONSTRAINT TRIGGER #{capture_trigger(c)} #{capture} ON #{table(c)} DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("capture_changes")}"
+    )
+  end
+
+  defp restore_triggers!(c),
+    do: recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE")
+
+  # A refused case is noted and the test goes on, so a loosened rule names every case it lets
+  # through; `noted/0` returns the cases in order.
+  defp note(name, result), do: send(self(), {:elz550_case, name, result})
+
+  defp noted do
+    receive do
+      {:elz550_case, name, result} -> [{name, result} | noted()]
+    after
+      0 -> []
+    end
+  end
+
+  defp change_count(c),
+    do: hd(hd(query!(TestRepo, "SELECT count(*) FROM #{c.carbonite}.changes").rows))
+
+  defp prosrc(schema, name) do
+    assert [[src]] =
+             query!(
+               TestRepo,
+               "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2",
+               [schema, name]
+             ).rows
+
+    src
+  end
+
+  test "ELZ-550 1 verify_ok_as_application_role: both modes :ok, no probe row; templates, tgtype and the triggers row pinned",
+       c do
+    assert {:committed, 1} = write(c.bound, :append, ["s", 0, [row("s", 1)], []])
+    before = changes(c)
+    assert both(c) == {:ok, :ok}
+    assert changes(c) == before
+
+    assert [[0]] =
+             query!(TestRepo, "SELECT count(*) FROM #{table(c)} WHERE stream <> 's'").rows
+
+    # A fresh install's prosrc of the five functions is the Piece's template.
+    for {name, _} <- Definitions.functions(),
+        do: assert(prosrc(c.carbonite, name) == Definitions.body(name, c.carbonite), name)
+
+    # The Carbonite pin check: up/1 ends with secure/1, which writes the templates, so the three
+    # Carbonite bodies are compared on a schema that Carbonite's own migrations 1..12 alone made.
+    carbonite_only = "audcp_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{carbonite_only} CASCADE") end)
+
+    query!(TestRepo, "CREATE SCHEMA #{carbonite_only}")
+
+    :persistent_term.put({__MODULE__.Step, :fun}, fn ->
+      Carbonite.Migrations.up(1..12, carbonite_prefix: carbonite_only)
+    end)
+
+    :ok = Ecto.Migrator.up(TestRepo, 1, __MODULE__.Step, log: false, prefix: carbonite_only)
+
+    for name <- ~w(capture_changes jsonb_redact_keys set_transaction_id),
+        do:
+          assert(
+            prosrc(carbonite_only, name) == Definitions.body(name, carbonite_only),
+            "Carbonite's #{name}() differs from the Piece's template"
+          )
+
+    assert query!(
+             TestRepo,
+             """
+             SELECT c.relname, t.tgname, t.tgtype::int, p.proname FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_proc p ON p.oid = t.tgfoid
+             WHERE n.nspname IN ($1, $2) AND NOT t.tgisinternal ORDER BY 1, 2
+             """,
+             [c.prefix, c.carbonite]
+           ).rows == [
+             ["elzoo_log_records", capture_trigger(c), 29, "capture_changes"],
+             ["elzoo_log_records", "elzoo_audit_attribution", 31, "elzoo_attribute"],
+             ["transactions", "set_transaction_id_trigger", 7, "set_transaction_id"]
+           ]
+
+    assert query!(
+             TestRepo,
+             "SELECT table_prefix, table_name, mode::text, primary_key_columns, excluded_columns, filtered_columns FROM #{c.carbonite}.triggers"
+           ).rows == [
+             [
+               c.prefix,
+               "elzoo_log_records",
+               "capture",
+               ["sequence", "stream"],
+               ["nonce", "payload"],
+               []
+             ]
+           ]
+
+    assert [[true]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on()").rows
+  end
+
+  test "ELZ-550 2 8 replaced_bodies_refused (A); restored_install_verifies", c do
+    for f <- ~w(elzoo_attribute capture_changes), do: replace!(c, f, passthrough(c, f))
+    assert both(c) == @ns
+    # the state is real: an unbound append commits
+    assert {{:committed, 1}, _} = unbound_append(c)
+    # 8: secure/1 restores it
+    secure!(c)
+    assert both(c) == {:ok, :ok}
+
+    # one function at a time, a pass-through body and a body that differs by one character;
+    # every case is collected, so a loosened rule names each one it lets through
+    accepted =
+      for f <- ~w(elzoo_attribute capture_changes),
+          {kind, sql} <- [passthrough: passthrough(c, f), one_char: one_char(c, f)] do
+        replace!(c, f, sql)
+        result = both(c)
+        secure!(c)
+        assert both(c) == {:ok, :ok}
+        {f, kind, result}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 3 functions_owned_by_verifying_role_refused (B): the definers handed to the application role",
+       c do
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+
+    for f <- ~w(elzoo_attribute capture_changes),
+        do: ddl!(~s(ALTER FUNCTION #{signature(c, f)} OWNER TO "#{app()}"))
+
+    assert both(c) == @ns
+    for f <- ~w(elzoo_attribute capture_changes), do: replace!(c, f, passthrough(c, f), AppRepo)
+    assert both(c) == @ns
+    assert {{:committed, 1}, _} = unbound_append(c)
+  end
+
+  test "ELZ-550 3 functions_owned_by_verifying_role_refused (B): jsonb_redact_keys alone", c do
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+    ddl!(~s(ALTER FUNCTION #{signature(c, "jsonb_redact_keys")} OWNER TO "#{app()}"))
+    assert both(c) == @ns
+    replace!(c, "jsonb_redact_keys", one_char(c, "jsonb_redact_keys"), AppRepo)
+    assert both(c) == @ns
+  end
+
+  test "ELZ-550 4 single_role_install_refused: verify/3 as the audit owner itself", c do
+    assert v3(c, TestRepo) == {:error, :not_secured}
+    assert v3(c) == :ok
+  end
+
+  test "ELZ-550 5 mixed_owner_refused", c do
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+    ddl!(~s(ALTER TABLE #{c.carbonite}.changes OWNER TO "#{app()}"))
+    assert both(c) == @ns
+  end
+
+  test "ELZ-550 5 mixed_owner_refused: elzoo_capture_on() alone owned by the application role", c do
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+    ddl!(~s(ALTER FUNCTION #{signature(c, "elzoo_capture_on")} OWNER TO "#{app()}"))
+    assert both(c) == @ns
+  end
+
+  test "ELZ-550 5 mixed_owner_refused: a type, domain, sequence or view of the audit schema owned by the application role",
+       _c do
+    # Each case on its own fresh install: a handed-over object cannot be handed back.
+    cases = [
+      {"enum trigger_mode", nil, "ALTER TYPE ~s.trigger_mode OWNER TO ~a"},
+      {"enum change_op", nil, "ALTER TYPE ~s.change_op OWNER TO ~a"},
+      {"domain", "CREATE DOMAIN ~s.elzoo_extra AS integer",
+       "ALTER DOMAIN ~s.elzoo_extra OWNER TO ~a"},
+      {"sequence", "CREATE SEQUENCE ~s.elzoo_extra", "ALTER SEQUENCE ~s.elzoo_extra OWNER TO ~a"},
+      {"view", "CREATE VIEW ~s.elzoo_extra AS SELECT 1 AS one",
+       "ALTER VIEW ~s.elzoo_extra OWNER TO ~a"}
+    ]
+
+    accepted =
+      for {name, create, hand} <- cases do
+        install = Harness.install!(TestRepo)
+        on_exit(fn -> Harness.drop!(TestRepo, install) end)
+        Harness.grant_app!(TestRepo, install)
+
+        fill = fn sql ->
+          sql |> String.replace("~s", install.carbonite) |> String.replace("~a", ~s("#{app()}"))
+        end
+
+        assert both(install) == {:ok, :ok}, name
+        if create, do: ddl!(fill.(create))
+        ddl!(~s(GRANT CREATE ON SCHEMA #{install.carbonite} TO "#{app()}"))
+        ddl!(fill.(hand))
+        # CREATE was needed only for the handover; revoked, so the schema-privilege rule is not
+        # what refuses
+        ddl!(~s(REVOKE CREATE ON SCHEMA #{install.carbonite} FROM "#{app()}"))
+
+        # the state is real: the new owner can rename the enum's labels
+        if name == "enum change_op",
+          do:
+            ddl!(
+              "ALTER TYPE #{install.carbonite}.change_op RENAME VALUE 'delete' TO 'kept'",
+              AppRepo
+            )
+
+        {name, both(install)}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 5 mixed_owner_refused: a third non-superuser owner; a superuser owner", c do
+    if Harness.role_capable?(TestRepo) do
+      role = "elzoo_audit_third_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
+      ddl!("CREATE ROLE #{role} NOLOGIN NOSUPERUSER")
+      ddl!("GRANT CREATE ON SCHEMA #{c.carbonite} TO #{role}")
+      ddl!("ALTER FUNCTION #{signature(c, "set_transaction_id")} OWNER TO #{role}")
+      assert both(c) == @ns
+      ddl!("REASSIGN OWNED BY #{role} TO current_user")
+      ddl!("DROP OWNED BY #{role}")
+      ddl!("DROP ROLE #{role}")
+    else
+      IO.puts(
+        "ELZOO AUDIT ELZ-550 5 third owner role NOT EXERCISED: connected role cannot create roles"
+      )
+    end
+
+    if Harness.superuser?(TestRepo),
+      do: assert(v3(c) == {:error, :not_secured}),
+      else:
+        IO.puts(
+          "ELZOO AUDIT ELZ-550 5 superuser owner NOT EXERCISED: connected role is not superuser"
+        )
+  end
+
+  test "ELZ-550 6 trigger_calls_other_function_refused (D2)", c do
+    ddl!("""
+    CREATE FUNCTION #{c.prefix}.forged() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$
+    """)
+
+    recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE",
+      fun: fn _ -> "#{c.prefix}.forged()" end
+    )
+
+    assert both(c) == @ni
+    assert probe_alone(c) == {:error, :not_secured}
+    assert {{:committed, 1}, _} = unbound_append(c)
+  end
+
+  test "ELZ-550 7 trigger_states: DISABLE, ENABLE ALWAYS, ENABLE REPLICA are disabled; ENABLE is :ok",
+       c do
+    accepted =
+      for trigger <- ["elzoo_audit_attribution", capture_trigger(c)],
+          state <- ["DISABLE", "ENABLE ALWAYS", "ENABLE REPLICA"] do
+        ddl!("ALTER TABLE #{table(c)} #{state} TRIGGER #{trigger}")
+        result = both(c)
+        ddl!("ALTER TABLE #{table(c)} ENABLE TRIGGER #{trigger}")
+        assert both(c) == {:ok, :ok}
+        {trigger, state, result}
+      end
+      |> Enum.reject(fn {_, _, r} -> r == @off end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 7a trigger_condition_refused (P2, P3)", c do
+    recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE",
+      when: "WHEN (false)"
+    )
+
+    assert both(c) == @ni
+    assert {{:committed, 1}, _} = unbound_append(c)
+
+    restore_triggers!(c)
+    assert both(c) == {:ok, :ok}
+    assert {{:committed, 1}, stream} = bound_append(c)
+
+    recreate!(
+      c,
+      "BEFORE INSERT OR UPDATE OF kind OR DELETE",
+      "AFTER INSERT OR UPDATE OF kind OR DELETE"
+    )
+
+    assert both(c) == @ni
+    before = change_count(c)
+
+    assert %{num_rows: 1} =
+             query!(TestRepo, "UPDATE #{table(c)} SET payload = 'changed' WHERE stream = $1", [
+               stream
+             ])
+
+    assert change_count(c) == before
+  end
+
+  test "ELZ-550 7b inheriting_table_refused (P4)", c do
+    ddl!("CREATE TABLE #{c.prefix}.shadow () INHERITS (#{table(c)})")
+
+    ddl!(
+      "CREATE RULE divert AS ON INSERT TO #{table(c)} DO INSTEAD INSERT INTO #{c.prefix}.shadow VALUES (NEW.*)"
+    )
+
+    assert both(c) == @ni
+    # the rule alone, into a table that does not inherit
+    ddl!("DROP RULE divert ON #{table(c)}")
+    ddl!("DROP TABLE #{c.prefix}.shadow")
+    assert both(c) == {:ok, :ok}
+    ddl!("CREATE TABLE #{c.prefix}.sink (LIKE #{table(c)})")
+
+    ddl!(
+      "CREATE RULE divert AS ON INSERT TO #{table(c)} DO INSTEAD INSERT INTO #{c.prefix}.sink VALUES (NEW.*)"
+    )
+
+    assert both(c) == @ni
+    ddl!("DROP RULE divert ON #{table(c)}")
+    assert both(c) == {:ok, :ok}
+    # the child alone
+    ddl!("CREATE TABLE #{c.prefix}.shadow () INHERITS (#{table(c)})")
+    assert both(c) == @ni
+  end
+
+  test "ELZ-550 7c audit_path_refused (P6, P7)", c do
+    ddl!("""
+    CREATE FUNCTION #{c.prefix}.swallow() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RETURN NULL; END $$
+    """)
+
+    ddl!(
+      "CREATE TRIGGER a_swallow BEFORE INSERT ON #{c.carbonite}.changes FOR EACH ROW EXECUTE FUNCTION #{c.prefix}.swallow()"
+    )
+
+    note("trigger on changes", both(c))
+    ddl!("DROP TRIGGER a_swallow ON #{c.carbonite}.changes")
+    ddl!("DROP FUNCTION #{c.prefix}.swallow()")
+    assert both(c) == {:ok, :ok}
+
+    ddl!("CREATE RULE swallow AS ON INSERT TO #{c.carbonite}.changes DO INSTEAD NOTHING")
+    note("rule on changes", both(c))
+    ddl!("DROP RULE swallow ON #{c.carbonite}.changes")
+    assert both(c) == {:ok, :ok}
+
+    replace!(c, "jsonb_redact_keys", one_char(c, "jsonb_redact_keys"))
+    note("jsonb_redact_keys body", both(c))
+    assert Enum.reject(noted(), fn {_, r} -> r == @ns end) == []
+  end
+
+  test "ELZ-550 7d store_table_owned_by_verifying_role_refused", c do
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.prefix} TO "#{app()}"))
+    ddl!(~s(ALTER TABLE #{table(c)} OWNER TO "#{app()}"))
+    # the new owner lets the fixture read the probe-row count
+    [[fixture]] = query!(TestRepo, "SELECT current_user::text").rows
+    ddl!(~s(GRANT SELECT ON #{table(c)} TO "#{fixture}"), AppRepo)
+    assert both(c) == @ns
+  end
+
+  test "ELZ-550 7e probe_refusals: the probe alone refuses P2, P3, P4 and a NULL-returning trigger",
+       c do
+    cases = [
+      {"P2",
+       fn ->
+         recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE",
+           when: "WHEN (false)"
+         )
+       end, fn -> restore_triggers!(c) end},
+      {"P3",
+       fn ->
+         recreate!(
+           c,
+           "BEFORE INSERT OR UPDATE OF kind OR DELETE",
+           "AFTER INSERT OR UPDATE OF kind OR DELETE"
+         )
+       end, fn -> restore_triggers!(c) end},
+      {"P4",
+       fn ->
+         ddl!("CREATE TABLE #{c.prefix}.shadow () INHERITS (#{table(c)})")
+
+         ddl!(
+           "CREATE RULE divert AS ON INSERT TO #{table(c)} DO INSTEAD INSERT INTO #{c.prefix}.shadow VALUES (NEW.*)"
+         )
+       end,
+       fn ->
+         ddl!("DROP RULE divert ON #{table(c)}")
+         ddl!("DROP TABLE #{c.prefix}.shadow")
+       end},
+      {"NULL trigger",
+       fn ->
+         ddl!("""
+         CREATE FUNCTION #{c.prefix}.swallow() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RETURN NULL; END $$
+         """)
+
+         ddl!(
+           "CREATE TRIGGER a_swallow BEFORE INSERT ON #{table(c)} FOR EACH ROW EXECUTE FUNCTION #{c.prefix}.swallow()"
+         )
+       end,
+       fn ->
+         ddl!("DROP TRIGGER a_swallow ON #{table(c)}")
+         ddl!("DROP FUNCTION #{c.prefix}.swallow()")
+       end}
+    ]
+
+    accepted =
+      for {name, break, repair} <- cases do
+        assert probe_alone(c) == :ok, name
+        break.()
+        result = probe_alone(c)
+        repair.()
+        {name, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == {:error, :not_secured} end)
+
+    assert accepted == []
+
+    assert both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-550 7e the test-only catalog option is accepted only as catalog: false with probe: true",
+       c do
+    # With the attribution trigger dropped, an unchecked catalog: option would pass a verdict
+    # with no check at all.
+    ddl!("DROP TRIGGER elzoo_audit_attribution ON #{table(c)}")
+
+    for opts <- [
+          [catalog: false],
+          [catalog: false, probe: false],
+          [catalog: nil],
+          [catalog: nil, probe: true],
+          [catalog: "false", probe: true]
+        ],
+        do:
+          assert(
+            AuditLog.verify(AppRepo, c.prefix, c.carbonite, opts) == {:error, :invalid_option},
+            inspect(opts)
+          )
+
+    assert AuditLog.verify(AppRepo, c.prefix, c.carbonite, catalog: true) ==
+             {:error, :not_installed}
+
+    assert probe_alone(c) == {:error, :not_secured}
+  end
+
+  test "ELZ-550 7e probe_refusals: read-only server, caller's transaction, CHECK, a held lock", c do
+    # a server in default_transaction_read_only = on
+    result =
+      AppRepo.checkout(fn ->
+        query!(AppRepo, "SET default_transaction_read_only = on")
+
+        try do
+          {v3(c), v4(c)}
+        after
+          query!(AppRepo, "RESET default_transaction_read_only")
+        end
+      end)
+
+    assert result == {:ok, {:error, :unavailable}}
+
+    # inside the caller's transaction the probe raises
+    assert_raise ArgumentError, fn -> AppRepo.transaction(fn -> v4(c) end) end
+
+    # a CHECK that refuses the probe's stream: the probe could not show the refusal
+    ddl!(
+      "ALTER TABLE #{table(c)} ADD CONSTRAINT no_probe CHECK (stream NOT LIKE 'elzoo-verify-probe-%')"
+    )
+
+    assert both(c) == {:ok, {:error, :unavailable}}
+    ddl!("ALTER TABLE #{table(c)} DROP CONSTRAINT no_probe")
+
+    # row security that hides the probe's row from UPDATE: the update reaches no row, so the
+    # probe could not show the refusal (a 0-row update is never read as accepted)
+    for {policy, clause} <- [
+          {"ins", "FOR INSERT WITH CHECK (true)"},
+          {"sel", "FOR SELECT USING (true)"},
+          {"upd", "FOR UPDATE USING (stream NOT LIKE 'elzoo-verify-probe-%')"},
+          {"del", "FOR DELETE USING (true)"}
+        ],
+        do: ddl!("CREATE POLICY #{policy} ON #{table(c)} #{clause}")
+
+    ddl!("ALTER TABLE #{table(c)} ENABLE ROW LEVEL SECURITY")
+    assert both(c) == {:ok, {:error, :unavailable}}
+    ddl!("ALTER TABLE #{table(c)} DISABLE ROW LEVEL SECURITY")
+
+    # a probe step held behind a SHARE lock of another session
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        TestRepo.transaction(fn ->
+          query!(TestRepo, "LOCK TABLE #{table(c)} IN SHARE MODE")
+          send(parent, :held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :held, 5_000
+
+    try do
+      {micros, result} = :timer.tc(fn -> v4(c) end)
+      assert result == {:error, :unavailable}
+      assert micros < 3_000_000
+    after
+      send(holder.pid, :release)
+      Task.await(holder)
+    end
+
+    assert both(c) == {:ok, :ok}
+  end
+
+  defp triggers_backup!(c),
+    do: ddl!("CREATE TABLE #{c.prefix}.triggers_backup AS SELECT * FROM #{c.carbonite}.triggers")
+
+  defp triggers_restore!(c) do
+    ddl!("DELETE FROM #{c.carbonite}.triggers")
+
+    ddl!(
+      "INSERT INTO #{c.carbonite}.triggers OVERRIDING SYSTEM VALUE SELECT * FROM #{c.prefix}.triggers_backup"
+    )
+  end
+
+  test "ELZ-550 7f capture_configuration_refused (P8): the triggers row", c do
+    triggers_backup!(c)
+    t = "#{c.carbonite}.triggers"
+
+    accepted =
+      for {name, sql} <- [
+            {"mode ignore", "UPDATE #{t} SET mode = 'ignore'"},
+            {"primary key", "UPDATE #{t} SET primary_key_columns = '{stream,sequence}'"},
+            {"filtered", "UPDATE #{t} SET filtered_columns = '{payload}'"},
+            {"deleted", "DELETE FROM #{t}"},
+            {"second row",
+             "INSERT INTO #{t} (table_prefix, table_name, mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at) SELECT table_prefix, 'other', mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at FROM #{t}"}
+          ] do
+        ddl!(sql)
+        result = both(c)
+
+        if name == "mode ignore" do
+          before = change_count(c)
+          assert {{:committed, 1}, _} = bound_append(c)
+          assert change_count(c) == before
+        end
+
+        triggers_restore!(c)
+        assert both(c) == {:ok, :ok}, name
+        {name, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 7f capture_configuration_refused (P8): body, missing USAGE, row security", c do
+    replace!(c, "elzoo_capture_on", """
+    CREATE OR REPLACE FUNCTION #{c.carbonite}.elzoo_capture_on() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$
+    """)
+
+    note("elzoo_capture_on body", both(c))
+    secure!(c)
+    assert both(c) == {:ok, :ok}
+
+    ddl!(~s(REVOKE USAGE ON SCHEMA #{c.carbonite} FROM "#{app()}"))
+    note("no USAGE", both(c))
+    ddl!(~s(GRANT USAGE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+    assert both(c) == {:ok, :ok}
+
+    # A decoy row that only elzoo_capture_on() sees (trigger depth 0), the real row ignored.
+    t = "#{c.carbonite}.triggers"
+
+    ddl!(
+      "INSERT INTO #{t} (table_prefix, table_name, mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at) SELECT 'decoy', table_name, mode, primary_key_columns, excluded_columns, filtered_columns, inserted_at, updated_at FROM #{t}"
+    )
+
+    ddl!("UPDATE #{t} SET mode = 'ignore' WHERE table_prefix = '#{c.prefix}'")
+    ddl!("ALTER TABLE #{t} ENABLE ROW LEVEL SECURITY")
+    ddl!("ALTER TABLE #{t} FORCE ROW LEVEL SECURITY")
+
+    ddl!("CREATE POLICY decoy ON #{t} USING ((pg_trigger_depth() = 0) = (table_prefix = 'decoy'))")
+
+    # the state is real: the function alone reports capture on, and a bound append is not captured
+    assert [[true]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on()").rows
+    before = change_count(c)
+    assert {{:committed, 1}, _} = bound_append(c)
+    assert change_count(c) == before
+    note("row-security decoy on triggers", both(c))
+
+    ddl!("DROP POLICY decoy ON #{t}")
+    ddl!("ALTER TABLE #{t} NO FORCE ROW LEVEL SECURITY")
+    ddl!("ALTER TABLE #{t} DISABLE ROW LEVEL SECURITY")
+    ddl!("DELETE FROM #{t} WHERE table_prefix = 'decoy'")
+    ddl!("UPDATE #{t} SET mode = 'capture'")
+    assert both(c) == {:ok, :ok}
+
+    # row security with a permissive policy on changes
+    ddl!("ALTER TABLE #{c.carbonite}.changes ENABLE ROW LEVEL SECURITY")
+    ddl!("CREATE POLICY open ON #{c.carbonite}.changes USING (true)")
+    note("row security on changes", both(c))
+    assert Enum.reject(noted(), fn {_, r} -> r == @ns end) == []
+  end
+
+  test "ELZ-550 7g extra_trigger_refused (N1)", c do
+    ddl!("""
+    CREATE FUNCTION #{c.prefix}.forge() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.stream NOT LIKE 'elzoo-verify-probe-%' THEN
+        PERFORM set_config('elzoo_audit.attribution', jsonb_build_object(
+          'actor', 'forged', 'action', 'forged', 'reason', 'forged', 'op', 'append',
+          'stream', NEW.stream, 'digests', jsonb_build_array(encode(NEW.digest, 'hex')))::text, true);
+      END IF;
+      RETURN NEW;
+    END $$
+    """)
+
+    ddl!(
+      "CREATE TRIGGER a_forge BEFORE INSERT ON #{table(c)} FOR EACH ROW EXECUTE FUNCTION #{c.prefix}.forge()"
+    )
+
+    assert both(c) == @ni
+    # the state is real: an unbound append commits, attributed to the forger
+    assert {{:committed, 1}, stream} = unbound_append(c)
+
+    assert [[%{"actor" => "forged"}]] =
+             for([meta, "insert", [_, ^stream], _] <- changes(c), do: [meta])
+
+    ddl!("DROP TRIGGER a_forge ON #{table(c)}")
+    assert both(c) == {:ok, :ok}
+
+    ddl!("""
+    CREATE FUNCTION #{c.prefix}.idle() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RETURN NULL; END $$
+    """)
+
+    ddl!(
+      "CREATE TRIGGER z_idle AFTER INSERT ON #{table(c)} FOR EACH ROW EXECUTE FUNCTION #{c.prefix}.idle()"
+    )
+
+    assert both(c) == @ni
+  end
+
+  test "ELZ-550 7h trigger_privilege_refused (N2)", c do
+    accepted =
+      for privilege <- ~w(TRIGGER TRUNCATE) do
+        ddl!(~s(GRANT #{privilege} ON #{table(c)} TO "#{app()}"))
+        result = both(c)
+        ddl!(~s(REVOKE #{privilege} ON #{table(c)} FROM "#{app()}"))
+        assert both(c) == {:ok, :ok}
+        {privilege, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 7i trigger_shape_refused", c do
+    recreate!(c, "BEFORE INSERT", "AFTER INSERT OR UPDATE OR DELETE")
+
+    assert [[7]] =
+             query!(
+               TestRepo,
+               "SELECT tgtype::int FROM pg_trigger WHERE tgname = 'elzoo_audit_attribution' AND tgrelid = '#{table(c)}'::regclass"
+             ).rows
+
+    assert both(c) == @ni
+    restore_triggers!(c)
+    assert both(c) == {:ok, :ok}
+
+    recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT")
+    assert both(c) == @ni
+    restore_triggers!(c)
+    assert both(c) == {:ok, :ok}
+
+    tx = "#{c.carbonite}.transactions"
+    ddl!("DROP TRIGGER set_transaction_id_trigger ON #{tx}")
+
+    ddl!(
+      "CREATE TRIGGER set_transaction_id_trigger BEFORE INSERT ON #{tx} FOR EACH ROW WHEN (false) EXECUTE FUNCTION #{c.carbonite}.set_transaction_id()"
+    )
+
+    assert both(c) == @ni
+    ddl!("DROP TRIGGER set_transaction_id_trigger ON #{tx}")
+    assert both(c) == @ni
+
+    ddl!(
+      "CREATE TRIGGER set_transaction_id_trigger BEFORE INSERT ON #{tx} FOR EACH ROW EXECUTE FUNCTION #{c.carbonite}.set_transaction_id()"
+    )
+
+    assert both(c) == {:ok, :ok}
+  end
+
+  test "ELZ-550 7j function_settings_refused", c do
+    accepted =
+      for f <- ~w(elzoo_attribute elzoo_capture_on) do
+        ddl!("ALTER FUNCTION #{signature(c, f)} SET work_mem = '1MB'")
+        result = both(c)
+        ddl!("ALTER FUNCTION #{signature(c, f)} RESET work_mem")
+        assert both(c) == {:ok, :ok}
+        {f, "SET work_mem", result}
+      end
+
+    ddl!("ALTER FUNCTION #{signature(c, "elzoo_capture_on")} SECURITY INVOKER")
+
+    accepted =
+      [{"elzoo_capture_on", "SECURITY INVOKER", both(c)} | accepted]
+      |> Enum.reject(fn {_, _, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 7k audit_schema_privilege_refused", c do
+    accepted =
+      for {grant, revoke} <- [
+            {"GRANT CREATE ON SCHEMA #{c.carbonite}", "REVOKE CREATE ON SCHEMA #{c.carbonite}"},
+            {"GRANT SELECT ON #{c.carbonite}.changes", "REVOKE SELECT ON #{c.carbonite}.changes"},
+            {"GRANT EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}",
+             "REVOKE EXECUTE ON FUNCTION #{signature(c, "jsonb_redact_keys")}"},
+            # column privileges, which has_table_privilege does not see
+            {"GRANT UPDATE (data) ON #{c.carbonite}.changes",
+             "REVOKE UPDATE (data) ON #{c.carbonite}.changes"},
+            {"GRANT SELECT (mode), UPDATE (mode) ON #{c.carbonite}.triggers",
+             "REVOKE SELECT (mode), UPDATE (mode) ON #{c.carbonite}.triggers"}
+          ] do
+        ddl!(~s(#{grant} TO "#{app()}"))
+        result = both(c)
+        ddl!(~s(#{revoke} FROM "#{app()}"))
+        assert both(c) == {:ok, :ok}
+        {grant, result}
+      end
+      |> Enum.reject(fn {_, r} -> r == @ns end)
+
+    assert accepted == []
+  end
+
+  test "ELZ-550 7l set_transaction_id_body_refused", c do
+    replace!(c, "set_transaction_id", one_char(c, "set_transaction_id"))
+    assert both(c) == @ns
+    secure!(c)
+    assert both(c) == {:ok, :ok}
+  end
+
+  # A schema of the application role with a pg_proc view that shows this version's bodies and a
+  # pg_has_role that answers false; ShadowRepo names it before pg_catalog.
+  defp shadow!(c) do
+    shadow = "audsh_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+    ddl!(~s(GRANT USAGE, CREATE ON SCHEMA #{shadow} TO "#{app()}"))
+
+    bodies =
+      for {name, _} <- Definitions.functions() do
+        quoted = "'" <> String.replace(Definitions.body(name, c.carbonite), "'", "''") <> "'"
+
+        "WHEN p.proname = '#{name}' AND p.pronamespace = '#{c.carbonite}'::regnamespace THEN #{quoted}"
+      end
+
+    ddl!(
+      """
+      CREATE VIEW #{shadow}.pg_proc AS
+      SELECT p.oid, p.proname, p.pronamespace, p.proowner, p.proargtypes, p.prosecdef, p.proconfig,
+             CASE #{Enum.join(bodies, " ")} ELSE p.prosrc END AS prosrc
+      FROM pg_catalog.pg_proc p
+      """,
+      AppRepo
+    )
+
+    ddl!(
+      "CREATE FUNCTION #{shadow}.pg_has_role(name, oid, text) RETURNS boolean LANGUAGE sql AS 'SELECT false'",
+      AppRepo
+    )
+
+    :ok = Harness.start_app!(Elzoo.AuditLog.ShadowRepo, 1, "#{shadow}, pg_catalog")
+    Elzoo.AuditLog.ShadowRepo
+  end
+
+  test "ELZ-550 7m shadowed_catalog_refused: state A", c do
+    repo = shadow!(c)
+    assert v3(c, repo) == :ok
+    for f <- ~w(elzoo_attribute capture_changes), do: replace!(c, f, passthrough(c, f))
+    assert v3(c, repo) == {:error, :not_secured}
+  end
+
+  test "ELZ-550 7m shadowed_catalog_refused: state B", c do
+    repo = shadow!(c)
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.carbonite} TO "#{app()}"))
+
+    for f <- ~w(elzoo_attribute capture_changes) do
+      ddl!(~s(ALTER FUNCTION #{signature(c, f)} OWNER TO "#{app()}"))
+      replace!(c, f, passthrough(c, f), AppRepo)
+    end
+
+    assert v3(c, repo) == {:error, :not_secured}
+  end
+
+  defp session(repo),
+    do:
+      query!(
+        repo,
+        "SELECT current_setting('search_path'), current_setting('quote_all_identifiers')"
+      ).rows
+
+  defp writes(repo, c),
+    do:
+      query!(
+        repo,
+        "SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::int FROM pg_stat_xact_user_tables WHERE schemaname IN ($1, $2)",
+        [c.prefix, c.carbonite]
+      ).rows
+
+  test "ELZ-550 7n read_only_default: read-only transaction and default, settings unchanged, no row written",
+       c do
+    {:ok, result} =
+      AppRepo.transaction(fn ->
+        query!(AppRepo, "SET TRANSACTION READ ONLY")
+        query!(AppRepo, "SET LOCAL search_path = public, pg_temp")
+        query!(AppRepo, "SET LOCAL quote_all_identifiers = on")
+        before = session(AppRepo)
+        result = v3(c)
+        {result, before, session(AppRepo), writes(AppRepo, c)}
+      end)
+
+    assert {:ok, before, before, [[0]]} = result
+
+    result =
+      AppRepo.checkout(fn ->
+        query!(AppRepo, "SET default_transaction_read_only = on")
+
+        try do
+          before = session(AppRepo)
+          {v3(c), before, session(AppRepo)}
+        after
+          query!(AppRepo, "RESET default_transaction_read_only")
+        end
+      end)
+
+    assert {:ok, before, before} = result
+  end
+
+  test "ELZ-550 8a secure_reinstalls_bodies: every replaced body, audit rows kept", c do
+    assert {{:committed, 1}, _} = bound_append(c)
+    earlier = changes(c)
+    for f <- ~w(elzoo_attribute capture_changes), do: replace!(c, f, passthrough(c, f))
+
+    for f <- ~w(jsonb_redact_keys set_transaction_id elzoo_capture_on),
+        do: replace!(c, f, one_char(c, f))
+
+    assert both(c) == @ns
+    secure!(c)
+    assert both(c) == {:ok, :ok}
+    assert changes(c) == earlier
+  end
+
+  test "ELZ-550 8b secure_creates_capture_function", c do
+    ddl!("DROP FUNCTION #{c.carbonite}.elzoo_capture_on()")
+    assert v3(c) == {:error, :not_secured}
+    ddl!(~s(REVOKE USAGE ON SCHEMA #{c.carbonite} FROM "#{app()}"))
+    assert v3(c) == {:error, :not_secured}
+    secure!(c)
+    assert v3(c) == {:error, :not_secured}
+    Harness.grant_app!(TestRepo, c)
+    assert v3(c) == :ok
   end
 end

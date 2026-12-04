@@ -27,6 +27,8 @@ jobs:
       piece: ${{ steps.plan.outputs.piece }}
       spike: ${{ steps.plan.outputs.spike }}
       ash: ${{ steps.spike.outputs.ash }}
+      aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}
+      aggregate_count: ${{ steps.shards.outputs.aggregate_count }}
     steps:
       - name: Verify the GitHub-hosted runner
         run: |
@@ -61,6 +63,7 @@ jobs:
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
       - run: python3 scripts/test-task-amendment.py
+      - run: python3 scripts/test-aggregate-shards.py
       - run: python3 scripts/test-worker-services.py
       - run: python3 scripts/test-ci-skip.py
       - name: Decide whether the full check is redundant
@@ -77,6 +80,9 @@ jobs:
           python3 scripts/check-claims.py
           python3 scripts/check-roadmap.py
           echo "ELZOO DOCS-ONLY CHECK PASSED"
+      - name: Plan the aggregate shards
+        id: shards
+        run: python3 scripts/aggregate-shards.py github
       - name: Plan the work jobs
         id: plan
         env:
@@ -349,9 +355,14 @@ jobs:
     if: ${{ needs.check-plan.outputs.run == 'true' }}
     needs: check-plan
     runs-on: ubuntu-24.04
+    name: check-aggregate (${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.check-plan.outputs.aggregate_shards) }}
     permissions:
       contents: read
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       ImageOS: ubuntu24
       ERL_FLAGS: '+S 4:4 +SDcpu 1 +SDio 1'
@@ -440,7 +451,7 @@ jobs:
       - run: mix local.rebar --force
       - run: mix setup
       - name: Run mix check
-        run: sh scripts/run-ci-check.sh --part aggregate
+        run: sh scripts/run-ci-check.sh --part aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}
       - name: Report container resource observations
         if: always()
         run: |

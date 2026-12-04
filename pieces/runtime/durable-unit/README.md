@@ -49,6 +49,20 @@ semantics but no acknowledgement. IDs are caller-stable UTF-8 binaries of
 only the synchronous applied/duplicate reply establishes the committed result.
 The caller owns resubmission after uncertainty. Unrelated messages are ignored.
 
+`step(server, input_id, input, timeout)` and `snapshot(server, timeout)` (ELZ-501)
+take an optional call limit: `timeout` is a non-negative integer of
+milliseconds or `:infinity` (anything else raises `FunctionClauseError` in the
+caller, before a message is sent), passed to `GenServer.call/3` unchanged. A
+step called with a limit also waits for each of its own Writer calls (every
+append and every model read) with that same limit; `step/3`, `snapshot/1` and
+the info form keep GenServer's 5,000 ms default for every call. Only the bound
+moves: an exit of a Writer call is still `{:indeterminate, :storage_unknown}`
+with the same stop, and an exit of the caller's call is still uncertain.
+The guard admits any non-negative integer, but the pinned OTP refuses a call
+limit above 4,294,967,295 ms at run time, after the request has been sent:
+the call then raises `ErlangError` with `:timeout_value` (a `step/4` so
+refused may still be applied, so treat it as uncertain).
+
 Validation errors are `:invalid_input`, `:input_too_large` and
 `:input_id_conflict`, with no append/transition for refused admission. Retained
 same-ID/same-digest duplicates append and offer nothing new; a different input
@@ -115,11 +129,15 @@ Destination idempotency, acknowledgement and availability remain external.
 
 ## Grounding and operations
 
-`test/elzoo/durable_unit_test.exs` exercises exactly DU1–DU8: both intake forms
+`test/elzoo/durable_unit_test.exs` exercises DU1–DU8: both intake forms
 and validation; pre-input crash; interrupted evaluation/unresolved restarts;
 post-result recovery/offers/ack/64-item passes; checkpoint faults/version/pruned
 prefix/size limits; FIFO retention across restart; input/result conflicts;
-poison/unknown format/storage uncertainty/transient shutdown. Piece-local
+poison/unknown format/storage uncertainty/transient shutdown. It also runs the
+#1125 scenarios (the explicit checkpoint hook, and a failed model query at
+start and after an append) and the ELZ-501 scenarios (the call limit of
+`step/4` and `snapshot/2`, the limit each Writer call receives, a zero limit,
+and invalid limits). Piece-local
 instrumented fixtures place failures; production has no test hooks. The DU6
 negative control temporarily bypasses deduplication and must fail, then is
 reverted. These finite scenarios are not universal recovery/exactly-once proofs.
@@ -135,6 +153,21 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
 
+- ELZ-501 (#1191): new `step/4` and `snapshot/2` with an optional call limit,
+  which a step also uses for each of its own Writer calls. Breaking under the
+  rule of AGENTS.md section 4, because a failure guarantee moves for a caller
+  that passes a limit: a Writer call that takes between 5 s and that limit now
+  returns its own result (an append still commits, conflicts, is rejected or
+  is uncertain as the Store answers; a model read returns the model) instead
+  of ending `{:indeterminate, :storage_unknown}`. The other
+  way round, a limit under 5,000 ms now also bounds the Unit's Writer calls:
+  a Writer call slower than that limit, which `step/3` would have let commit,
+  ends `{:indeterminate, :storage_unknown}` and stops the Unit
+  (`{:shutdown, :durable_unit_indeterminate}`); its commit is unknown, so
+  reconcile before reopening, as for any indeterminate result. How to move:
+  nothing for `step/3` and `snapshot/1`, which are unchanged and keep the
+  5,000 ms bound for every call; a caller of `step/4` chooses a limit no
+  shorter than its Store's write path.
 - ELZ-457 (#1125): internal; no Contract change and nothing to move. The Unit
   reads its model through `Writer.query/3` instead of the Writer's snapshot
   call, which copied the Writer's whole replay state (model, cursor and the

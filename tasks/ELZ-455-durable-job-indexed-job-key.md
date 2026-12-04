@@ -1,8 +1,10 @@
 # ELZ-455 — assembly/durable-job: indexed job-key uniqueness, no per-submit copy and no restart replay
 
-- Dependencies: ELZ-453, ELZ-454
+- Dependencies: ELZ-453, ELZ-454, ELZ-551
 
-Closes #1125.
+Part of the fix for #1125 (closed by ELZ-459).
+
+It merges after ELZ-551: this task makes `LookupMigration` a required step for `assembly/durable-job`, and only after that task does `state/lease` accept a Store prefix on which `LookupMigration` has run, so a consumer can run durable-job and the `state/lease` users (`workflow/run`, `workflow/run-resource`, `workflow/run-approval-release`, `assembly/run-engine`, `assembly/run-host`) on one prefix.
 
 ## Outcome and scope
 
@@ -25,8 +27,13 @@ Writer through `Writer.snapshot/1`.
    `{:rejected, :duplicate_lookup_key}` append (another Submitter won) runs
    the next round of the existing three-round loop, which then finds the
    record. `known?` is one lookup. A lookup that finds a record failing
-   validation, or whose payload `job_key` differs from the key, returns
-   `{:error, :damaged}`.
+   validation, a record that is not a version-1 `requested` record, or one
+   whose payload `job_key` differs from the key, returns
+   `{:error, :damaged}`. Once the migration guard passes on a healthy queue,
+   an empty `job_key` given to `known?` is `{:ok, false}`, and to `status/2`
+   or `cancel/3` (with a valid requester) `{:error, :not_found}`, as before
+   this task; no answer is promised for other invalid keys (a Run-stream read
+   or the migration guard may answer first).
 2. **No restart replay (structural).** The submission Writer starts with
    `start: :head`: its start reads the head and repairs a torn tail, and does
    not read earlier records, and it keeps no `seen` index after its appends
@@ -34,21 +41,34 @@ Writer through `Writer.snapshot/1`.
    `Run.submission_fold/0` keeps validating each
    appended request but no longer accumulates keys (its model is `nil`).
    No submission checkpoint is written and `Run.limits/0` is unchanged.
-3. **Migration guard.** When its Writer starts on a stream with records, the
+3. **Migration guard.** Each time its submission Writer starts on a stream
+   with records (also a replacement Writer inside one Submitter), the
    Submitter reads the last record (`read_at` of the head revision) and looks
-   its `job_key` up; unless the lookup returns a validated row with the head
-   revision as its `sequence` (one row per sequence, so the same record),
-   `known?` and
-   `submit` return `{:error, :unmigrated}` and nothing is appended. This
-   refuses a stream written before this task whose keys were not backfilled
-   (a backfill sets every key of a stream in one statement, so the last record
-   decides).
+   its `job_key` up. If the lookup returns a validated row with the head
+   revision as its `sequence` (one row per sequence, so the same record), the
+   guard passes. If the key is absent or found at another sequence, or the
+   Store has no lookup keys, `known?` and `submit` return
+   `{:error, :unmigrated}`. If the last record is missing, fails validation,
+   is not a version-1 `requested` record or has no valid `job_key`, or the
+   lookup reply is damaged, they return `{:error, :damaged}`; a Store read
+   that fails gives `{:error, :unavailable}`. Nothing is appended unless the
+   guard passes. This refuses a stream written before this task whose keys
+   were not backfilled. A backfill sets every key in one statement, so for
+   intact history and a whole backfill the last record decides; the guard
+   reads only the last record and cannot certify a stream that is already
+   partly keyed.
 4. **Backfill for PostgreSQL.** New `Elzoo.DurableJob.LookupBackfill`, an
    Ecto migration body run after `Elzoo.DurableLog.Postgres.LookupMigration`
    (ELZ-454): sets `lookup_key` to the payload's `job_key` for
    every `requested` record of every `jobs/%` stream with a `NULL` key, in one
    statement; it fails, and changes nothing, if two records of one stream
-   share a key (the unique index refuses). Memory is volatile and needs none.
+   share a key (the unique index refuses), if a targeted payload is not valid
+   UTF-8 JSON (the conversion fails, also for a JSON string with an escaped
+   NUL), or if its `job_key` is not valid (missing, not a string, empty, over
+   160 bytes or holding `/`: the statement gives it the empty key, which the
+   lookup key CHECK refuses). It reads only `requested` records and checks
+   only their job keys, not other kinds, digests or schema versions. A second
+   run changes nothing. Memory is volatile and needs none.
 5. **Run Writer.** `Elzoo.DurableJob` reads the Run model with
    `Writer.query(writer, & &1)` instead of `Writer.snapshot/1`
    (`defp model(writer)` keeps its signature; the default 5,000 ms call
@@ -57,9 +77,11 @@ Writer through `Writer.snapshot/1`.
 6. **Contract and documents.** `piece.json` (`contract`, `limits`,
    `grounding`, the `state/event-log` and `integration/sql` Needs) and
    `README.md`: replace "Submitter memory grows with distinct job keys" by the
-   bounded cost (one indexed lookup and one append per submit; a Submitter
-   start reads the head and one record); state that a damaged submission
-   record is reported when its key is looked up (before, any damage in the
+   bounded cost (one indexed lookup and one append per uncontended submit
+   round; a submission Writer start reads the head and the row above it, then
+   the head, the last record and its lookup); state that a damaged submission
+   record is reported when its key is looked up, or when it is the last
+   record at a start of the submission Writer (before, any damage in the
    stream refused every submit), and the `:unmigrated` refusal. `## Changes`
    entry: what breaks (a Store must implement `lookup/3`: Memory, or
    integration/sql with `LookupMigration`; `Run.submission_fold/0` model is
@@ -108,6 +130,25 @@ dependencies: none.
   `:job_key_conflict` as before, and a new key is appended; the backfill on a
   stream with a duplicated key fails and changes nothing.
 - A damaged record found by lookup is `{:error, :damaged}`.
+- A record of another kind (a digest-valid `accepted` record with a request
+  payload and a lookup key) is `{:error, :damaged}` when its key is looked up
+  and when it is the last record at a Writer start.
+- After the Submitter's Writer exits, the next Writer start runs the guard
+  again (an unkeyed last record written meanwhile gives `:unmigrated`).
+- Two Submitters both miss one key before either appends: one record; the
+  other gets `{:duplicate, key}` or `{:error, :job_key_conflict}` by digest,
+  with no further append after its stale one. A
+  `{:rejected, :duplicate_lookup_key}` refusal after another Submitter's
+  record committed starts a new round whose lookup classifies it, with no
+  further append.
+- On a healthy, migrated queue, `status/2` and `cancel/3` (valid requester)
+  with an empty `job_key` are `{:error, :not_found}`.
+- `LookupBackfill` fails whole on each malformed job key, including 161
+  bytes in 81 characters (80 two-byte characters and one ASCII character),
+  and keys a 160-byte job key of two-byte characters.
+- `LookupBackfill` run twice changes nothing the second time, and during an
+  uncommitted backfill a Submitter is `:unmigrated` for `known?` and for a
+  submit of a fresh key, which appends nothing.
 - `rg 'Writer\.snapshot' pieces/assembly/durable-job` finds nothing.
 - Negative controls, recorded and reverted: restore the full-replay start
   (the restart regression fails); skip the migration guard (the unmigrated

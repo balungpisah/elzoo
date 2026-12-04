@@ -164,7 +164,8 @@ defmodule Elzoo.RecipeStore.TestHelper do
   A RecipeStore over `store`. `:artifact_hook` and `:log_hook` wrap the Store
   of the artifact handle and the `log` of the Piece; `:max_bytes` bounds an
   artifact. `:head_hook` sees each head read of the `log`, and `:log_limits`
-  replaces the limits that the Piece reads from its `log`.
+  replaces the limits that the Piece reads from its `log`. `:clock` and
+  `:staging_ttl_ms` go to the artifact handle.
   """
   def build(store, opts \\ []) do
     wrap = fn store, hook -> if hook, do: TestStore.wrap(store, hook), else: store end
@@ -173,7 +174,9 @@ defmodule Elzoo.RecipeStore.TestHelper do
       Artifact.new(
         store: wrap.(store, opts[:artifact_hook]),
         object_store: Keyword.get_lazy(opts, :object_store, &object_store!/0),
-        max_bytes: Keyword.get(opts, :max_bytes, 65_536)
+        max_bytes: Keyword.get(opts, :max_bytes, 65_536),
+        staging_ttl_ms: Keyword.get(opts, :staging_ttl_ms, 3_600_000),
+        clock: Keyword.get(opts, :clock, &default_clock/0)
       )
 
     log =
@@ -192,6 +195,61 @@ defmodule Elzoo.RecipeStore.TestHelper do
     %{rs: rs, art: art}
   end
 
+  defp default_clock, do: System.os_time(:millisecond)
+
+  @doc """
+  The object-store binding of the test server, with its endpoint replaced by a loopback
+  server that reads each request and answers HTTP 500: a PUT through it has an unknown
+  outcome.
+  """
+  def put_500_object_store! do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+
+    spawn(fn -> answer_500(listen) end)
+    |> then(&:gen_tcp.controlling_process(listen, &1))
+
+    Map.put(object_store!(), :endpoint, "http://127.0.0.1:#{port}")
+  end
+
+  defp answer_500(listen) do
+    case :gen_tcp.accept(listen, 30_000) do
+      {:ok, socket} ->
+        read_request(socket, "")
+
+        :gen_tcp.send(
+          socket,
+          "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )
+
+        :gen_tcp.close(socket)
+        answer_500(listen)
+
+      _ ->
+        :gen_tcp.close(listen)
+    end
+  end
+
+  # Reads the request head and its declared body.
+  defp read_request(socket, acc) do
+    case :binary.split(acc, "\r\n\r\n") do
+      [head, body] ->
+        length =
+          case Regex.run(~r/\r\ncontent-length:\s*(\d+)/i, head) do
+            [_, n] -> String.to_integer(n)
+            _ -> 0
+          end
+
+        if byte_size(body) < length,
+          do: with({:ok, _} <- :gen_tcp.recv(socket, length - byte_size(body), 10_000), do: :ok)
+
+      [_] ->
+        with {:ok, data} <- :gen_tcp.recv(socket, 0, 10_000), do: read_request(socket, acc <> data)
+    end
+  end
+
   @doc "The object-store binding of the test server with a bucket that it does not have: every write is refused."
   def absent_bucket_object_store! do
     object_store!()
@@ -200,6 +258,9 @@ defmodule Elzoo.RecipeStore.TestHelper do
       "elzoo-absent-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     )
   end
+
+  @doc "The compact JSON bytes of a package map, keys in byte order (the bytes `put/3` writes)."
+  def canonical_bytes(map), do: IO.iodata_to_binary(canonical(map))
 
   def tenant, do: "t-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 

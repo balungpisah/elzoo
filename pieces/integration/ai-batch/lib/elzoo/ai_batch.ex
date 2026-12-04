@@ -36,6 +36,8 @@ defmodule Elzoo.AiBatch do
     :max_scan_bytes,
     :receive_timeout_ms,
     :store_timeout_ms,
+    :total_timeout_ms,
+    :call_supervisor,
     :sink
   ]
   @read_reasons [
@@ -84,7 +86,32 @@ defmodule Elzoo.AiBatch do
     call, including skipped lines);
   - `receive_timeout_ms`: 1..600,000, default 120,000;
   - `store_timeout_ms`: 1..60,000, default 5,000 (one submission-store fetch,
-    run in an isolated task that is killed at the bound).
+    run through `runtime/bounded-call` in the plain form, invoked on the send
+    task's node, never linked to it, whose stop begins at this bound);
+  - `total_timeout_ms`: 1..3,600,000, default 600,000: the whole of each
+    provider call (`submit`, `cancel`, `status`, `results`), run in a process
+    of its own through `runtime/bounded-call` (never the caller, never linked
+    to it), whose stop begins at this bound; an answer or crash that reaches
+    the guard before the work is ended wins (ELZ-507 P4).
+    `receive_timeout_ms` stays the provider's inactivity bound of one wait for
+    data; no ordering rule binds the two.
+
+  `call_supervisor` (optional) names where each provider call runs, through
+  `runtime/bounded-call`: `nil` (the default; the plain form, which takes no
+  slot of any supervisor and which no supervisor's stop waits for), `:owner`
+  (the `Task.Supervisor` at the head of the caller's `$ancestors`, else the
+  plain form), a pid, or a name of a `Task.Supervisor` (an atom other than
+  `nil`, `true`, `false` and `:owner`, `{:global, n}`, `{:via, mod, n}` with
+  `mod` an atom, or `{name, node}` with both atoms). With it, each call that
+  runs under that supervisor is a temporary child of it and takes one of its
+  slots while it runs, and an orderly stop of that supervisor waits for the
+  call to end (ELZ-507 P9); a pid or a name whose start does not commit (also
+  a supervisor at `max_children`) runs the plain form once with the time left,
+  which after the deadline is none. A remote pid, `{name, node}` for another
+  node, or a name that resolves to a pid on another node runs the provider
+  call, credential included, on that node, unchecked. The Adapter always
+  invokes the store fetch on the send task's node. Any other value is
+  refused.
 
   Fixed for the Config's lifetime; no hot update.
   """
@@ -119,7 +146,10 @@ defmodule Elzoo.AiBatch do
          {:ok, line} <- bound(opts, :max_line_bytes, 16 * @mib, @mib),
          {:ok, scan} <- bound(opts, :max_scan_bytes, 1024 * @mib, 64 * @mib),
          {:ok, timeout} <- bound(opts, :receive_timeout_ms, 600_000, 120_000),
-         {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000) do
+         {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000),
+         {:ok, total} <- bound(opts, :total_timeout_ms, 3_600_000, 600_000),
+         call_supervisor = Keyword.get(opts, :call_supervisor),
+         true <- call_supervisor?(call_supervisor) do
       {:ok,
        %Config{
          submit_binding: opts[:submit_binding],
@@ -140,6 +170,8 @@ defmodule Elzoo.AiBatch do
          max_scan_bytes: scan,
          receive_timeout_ms: timeout,
          store_timeout_ms: store_timeout,
+         total_timeout_ms: total,
+         call_supervisor: call_supervisor,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32)
        }}
@@ -151,6 +183,15 @@ defmodule Elzoo.AiBatch do
   end
 
   def configure(_), do: {:error, :configuration}
+
+  defp call_supervisor?(nil), do: true
+  defp call_supervisor?(:owner), do: true
+  defp call_supervisor?(pid) when is_pid(pid), do: true
+  defp call_supervisor?(name) when is_atom(name), do: name not in [true, false]
+  defp call_supervisor?({:global, _}), do: true
+  defp call_supervisor?({:via, mod, _}) when is_atom(mod), do: true
+  defp call_supervisor?({name, node}) when is_atom(name) and is_atom(node), do: true
+  defp call_supervisor?(_), do: false
 
   defp bound(opts, key, max, default) do
     case Keyword.get(opts, key, default) do
@@ -410,14 +451,22 @@ defmodule Elzoo.AiBatch do
   def status(%Config{} = c, job_ref) do
     with {:ok, ref} <- job_ref(c, job_ref),
          {:ok, secret} <- credential(c) do
-      case c.provider.status(ref.provider_job_id, call_opts(c, secret)) do
-        {:ok, state} ->
+      case bounded(c, fn ->
+             c.provider.status(ref.provider_job_id, call_opts(c, secret))
+           end) do
+        {:error, :timeout} ->
+          {:error, :timeout}
+
+        {:error, :crashed} ->
+          {:error, :provider_error}
+
+        {:ok, {:ok, state}} ->
           case Job.validate_state(state) do
             {:ok, state} -> {:ok, %{state: state}}
             _ -> {:error, :malformed_response}
           end
 
-        {:failure, tag, _meta} ->
+        {:ok, {:failure, tag, _meta}} ->
           {:error, read_reason(tag)}
 
         _ ->
@@ -453,14 +502,23 @@ defmodule Elzoo.AiBatch do
         max_scan_bytes: c.max_scan_bytes
       }
 
-      case c.provider.results(ref.provider_job_id, page_opts, call_opts(c, secret)) do
-        {:ok, %{lines: lines, done: done}} when is_list(lines) and is_boolean(done) ->
+      case bounded(c, fn ->
+             c.provider.results(ref.provider_job_id, page_opts, call_opts(c, secret))
+           end) do
+        {:error, :timeout} ->
+          {:error, :timeout}
+
+        {:error, :crashed} ->
+          {:error, :provider_error}
+
+        {:ok, {:ok, %{lines: lines, done: done}}}
+        when is_list(lines) and is_boolean(done) ->
           page(c, join, cursor, lines, done)
 
-        {:failure, tag, _} when tag in [:result_line_limit, :result_scan_limit] ->
+        {:ok, {:failure, tag, _}} when tag in [:result_line_limit, :result_scan_limit] ->
           {:error, tag}
 
-        {:failure, tag, _} ->
+        {:ok, {:failure, tag, _}} ->
           {:error, read_reason(tag)}
 
         _ ->
@@ -518,6 +576,32 @@ defmodule Elzoo.AiBatch do
     case Outcome.contract(tag) do
       {:ok, {_, reason}} when reason != :credentials_unavailable -> reason
       _ -> :provider_error
+    end
+  end
+
+  @doc false
+  # One provider callback through `runtime/bounded-call` under
+  # `total_timeout_ms` (the store fetch runs in the plain form, see
+  # `Elzoo.AiBatch.SubmitAdapter`): `{:ok, value}`, `{:error, :crashed}` or
+  # `{:error, :timeout}`. `call_supervisor: nil` is the plain form, `:owner` is
+  # `supervisor: :owner`, and a pid or a name is `supervisor:` that value with
+  # the plain form on the time left after `{:error, :not_started}` (the
+  # callback never ran, ELZ-507 P8b).
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: nil}, fun),
+    do: Elzoo.BoundedCall.run(fun, total)
+
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: :owner}, fun),
+    do: Elzoo.BoundedCall.run(fun, total, supervisor: :owner)
+
+  def bounded(%Config{total_timeout_ms: total, call_supervisor: sup}, fun) do
+    deadline = System.monotonic_time(:millisecond) + total
+
+    case Elzoo.BoundedCall.run(fun, total, supervisor: sup) do
+      {:error, :not_started} ->
+        Elzoo.BoundedCall.run(fun, max(deadline - System.monotonic_time(:millisecond), 0))
+
+      result ->
+        result
     end
   end
 

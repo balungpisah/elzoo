@@ -2,6 +2,9 @@ defmodule Elzoo.CheckSelectionTest do
   use ExUnit.Case, async: true
   alias Elzoo.CheckSelection, as: Selection
 
+  # ELZ-542: the tags of the aggregate part, the shard tests and the whole-catalogue test.
+  @aggregate_tags [%{aggregate_shard: 1}, %{aggregate_shard: 4}, %{aggregate_whole: true}]
+
   setup do
     entries =
       Map.new(Selection.consumer_ids() ++ ["runtime/unit", "workflow/approval"], fn id ->
@@ -33,6 +36,76 @@ defmodule Elzoo.CheckSelectionTest do
     assert_partition(selection)
   end
 
+  # ELZ-463 (#1302): own consumers whose limits add up to more than the cap get the over-budget line before any
+  # test runs; the gate still runs them.
+  test "own consumers over the budget get the over-budget line naming them, and still run" do
+    import ExUnit.CaptureIO
+    registry = Elzoo.Registry.load!()
+    two = ["assembly/run-engine", "assembly/checked-command"]
+    over = Selection.piece(registry, %{pieces: two, added: []}, File.cwd!())
+    assert over.new_piece_consumers == ["assembly/checked-command", "assembly/run-engine"]
+    args = Selection.test_args(over)
+    for id <- two, do: assert("new_piece_consumer:#{id}" in args)
+
+    line =
+      "ELZOO OWN CONSUMERS OVER BUDGET: 5100 s > 3600 s ids=assembly/checked-command,assembly/run-engine"
+
+    local = capture_io(fn -> Selection.announce(over, false) end)
+    assert local =~ Selection.report(over)
+    assert local =~ line
+    refute local =~ "::warning::"
+
+    hosted = capture_io(fn -> Selection.announce(over, true) end)
+    assert hosted =~ "::warning::" <> line
+
+    one = Selection.piece(registry, %{pieces: ["assembly/run-engine"], added: []}, File.cwd!())
+    assert one.new_piece_consumers == ["assembly/run-engine"]
+
+    for hosted? <- [false, true],
+        do: refute(capture_io(fn -> Selection.announce(one, hosted?) end) =~ "OVER BUDGET")
+
+    assert Selection.own_consumer_limit("core/effect") == Selection.own_consumer_default_ms()
+
+    # `mix check` prints the announcement before it runs any test: Mix.Tasks.Check.run/1 calls announce/1 on
+    # its selection, before the test stage.
+    source = Mix.Tasks.Check.module_info(:compile)[:source] |> List.to_string()
+    {:ok, ast} = Code.string_to_quoted(File.read!(source))
+
+    {_, calls} =
+      Macro.prewalk(ast, [], fn
+        {{:., _, [{:__aliases__, _, [:Elzoo, :CheckSelection]}, :announce]}, _,
+         [{:selection, _, _}]} = node,
+        acc ->
+          {node, [:announce | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    assert calls == [:announce]
+  end
+
+  # ELZ-463: affected mode runs the own consumer of each changed ready ID outside the inventory, also when a
+  # shared path selects everything; an inventory ID, an unknown directory and a dependant get none.
+  test "affected mode includes the own consumer of each changed ready ID outside the inventory",
+       ctx do
+    selection =
+      select(ctx.registry, ["pieces/runtime/unit/lib/unit.ex", "pieces/core/port/lib/port.ex"])
+
+    assert selection.new_piece_consumers == ["runtime/unit"]
+    assert "--include" in Selection.test_args(selection)
+    assert "new_piece_consumer:runtime/unit" in Selection.test_args(selection)
+    assert Selection.report(selection) =~ ~s(copied consumer of its own: ["runtime/unit"])
+
+    shared = select(ctx.registry, ["mix.exs", "pieces/workflow/approval/lib/approval.ex"])
+    assert shared.aggregate
+    assert shared.new_piece_consumers == ["workflow/approval"]
+
+    assert select(ctx.registry, ["pieces/core/port/lib/port.ex"]).new_piece_consumers == []
+    assert select(ctx.registry, ["pieces/family/unknown/lib/x.ex"]).new_piece_consumers == []
+    refute "--include" in Selection.test_args(Selection.full(ctx.registry))
+  end
+
   test "manifest, README, new and deleted paths inside a known Piece select its dependants", ctx do
     for relative <- ["piece.json", "README.md", "test/new_test.exs", "lib/deleted.ex"] do
       selection = select(ctx.registry, ["pieces/runtime/host/" <> relative])
@@ -48,12 +121,15 @@ defmodule Elzoo.CheckSelectionTest do
     assert selection.aggregate
     assert selection.uncovered == ["workflow/approval"]
     assert selection.aggregate_reason =~ "lack copying coverage"
-    assert Selection.report(selection) =~ "Aggregate consumer: selected (all ready IDs)"
+
+    assert Selection.report(selection) =~
+             "Aggregate shards and whole-catalogue test: selected (all ready IDs)"
+
     assert Selection.report(selection) =~ "OTP-only consumer and all root tests: selected"
     assert Selection.report(selection) =~ "unselected consumer checks are not validated"
 
-    assert :ok ==
-             ExUnit.Filters.eval([], exclusion_filters(selection), %{aggregate_consumer: true}, [])
+    for tags <- @aggregate_tags,
+        do: assert(:ok == ExUnit.Filters.eval([], exclusion_filters(selection), tags, []))
 
     assert_partition(selection)
   end
@@ -137,7 +213,10 @@ defmodule Elzoo.CheckSelectionTest do
     selection = Selection.full(ctx.registry)
     assert_all(selection)
     assert Selection.test_args(selection) == ["--warnings-as-errors"]
-    assert Selection.report(selection) =~ "Aggregate consumer: selected (all ready IDs)"
+
+    assert Selection.report(selection) =~
+             "Aggregate shards and whole-catalogue test: selected (all ready IDs)"
+
     assert Selection.success_marker(selection) == "ELZOO CHECK PASSED"
   end
 
@@ -151,7 +230,9 @@ defmodule Elzoo.CheckSelectionTest do
       assert {:excluded, _} = ExUnit.Filters.eval([], filters, %{consumer_id: id}, [])
     end
 
-    assert {:excluded, _} = ExUnit.Filters.eval([], filters, %{aggregate_consumer: true}, [])
+    for tags <- @aggregate_tags,
+        do: assert({:excluded, _} = ExUnit.Filters.eval([], filters, tags, []))
+
     refute Selection.success_marker(selection) =~ "ELZOO CHECK PASSED"
   end
 
@@ -215,8 +296,24 @@ defmodule Elzoo.CheckSelectionTest do
         script
       end
 
+    # ELZ-542: the aggregate part runs one matrix shard per job; GitHub substitutes the expressions before the run.
+    shard_arg = "--shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}"
+
     assert scripts ==
-             for(part <- Selection.parts(), do: "sh scripts/run-ci-check.sh --part #{part}")
+             for(
+               part <- Selection.parts(),
+               do:
+                 "sh scripts/run-ci-check.sh --part #{part}" <>
+                   if(part == "aggregate", do: " " <> shard_arg, else: "")
+             )
+
+    scripts =
+      Enum.map(
+        scripts,
+        &(&1
+          |> String.replace("${{ matrix.shard }}", "2")
+          |> String.replace("${{ needs.check-plan.outputs.aggregate_count }}", "5"))
+      )
 
     root = git_fixture()
     stub = Path.join(root, "sh")
@@ -236,7 +333,8 @@ defmodule Elzoo.CheckSelectionTest do
           ]
         )
 
-      assert output == "scripts/run-ci-check.sh\n--part\n#{part}\n"
+      shard = if part == "aggregate", do: "--shard\n2/5\n", else: ""
+      assert output == "scripts/run-ci-check.sh\n--part\n#{part}\n" <> shard
     end
   end
 
@@ -274,7 +372,7 @@ defmodule Elzoo.CheckSelectionTest do
   defp exclusion_filters(selection) do
     {opts, [], []} =
       OptionParser.parse(Selection.test_args(selection),
-        strict: [exclude: :keep, warnings_as_errors: :boolean]
+        strict: [exclude: :keep, include: :keep, warnings_as_errors: :boolean]
       )
 
     opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
@@ -326,20 +424,43 @@ defmodule Elzoo.CheckSelectionTest do
   test "a part names its markers, filters and report" do
     assert Selection.parts() == ["root-a", "root-b", "aggregate", "consumers-db", "consumers"]
 
-    assert Enum.map(Selection.parts(), &Selection.success_marker(Selection.part(&1))) ==
+    unsharded = Selection.parts() -- ["aggregate"]
+
+    assert Enum.map(unsharded, &Selection.success_marker(Selection.part(&1))) ==
              [
                "ELZOO ROOT A SUITE PASSED",
                "ELZOO ROOT B SUITE PASSED",
-               "ELZOO AGGREGATE CONSUMER PASSED",
                "ELZOO CONSUMERS DB PASSED",
                "ELZOO CONSUMERS PASSED"
              ]
 
+    # ELZ-542: the aggregate part runs one shard at a time; its marker names the shard and the digest of its IDs.
+    ids = ["family/a", "family/b"]
+    digest = Selection.shard_digest(ids)
+
+    shard = fn i ->
+      %{mode: :part, part: "aggregate", shard: i, count: 5, ids: ids, digest: digest}
+    end
+
+    assert Selection.success_marker(shard.(2)) == "ELZOO AGGREGATE SHARD PASSED 2/5 ids=#{digest}"
+
+    assert digest ==
+             Base.encode16(:crypto.hash(:sha256, "family/a\nfamily/b"), case: :lower)
+
+    assert Selection.test_args(shard.(2)) == ["--warnings-as-errors", "--only", "aggregate_shard:2"]
+
+    assert Selection.test_args(shard.(1)) ==
+             ["--warnings-as-errors", "--only", "aggregate_shard:1", "--only", "aggregate_whole"]
+
+    assert Selection.report(shard.(2)) =~ "part aggregate, shard 2/5"
+    assert Selection.report(shard.(1)) =~ "Whole-catalogue test: selected"
+    refute Selection.report(shard.(2)) =~ "Whole-catalogue test"
+
     # No part prints the marker of the full check, which only the aggregating job prints.
-    refute "ELZOO CHECK PASSED" in Enum.map(
-             Selection.parts(),
-             &Selection.success_marker(Selection.part(&1))
-           )
+    refute "ELZOO CHECK PASSED" in [
+             Selection.success_marker(shard.(1))
+             | Enum.map(unsharded, &Selection.success_marker(Selection.part(&1)))
+           ]
 
     for part <- Selection.parts() do
       assert Selection.report(Selection.part(part)) =~ "part #{part}"
@@ -371,12 +492,18 @@ defmodule Elzoo.CheckSelectionTest do
              &(&1 in Enum.map(Selection.consumer_ids(), fn id -> "consumer_id:#{id}" end))
            )
 
-    refute "aggregate_consumer" in db
-    assert Selection.part_filters("aggregate") == %{include: ["aggregate_consumer"], exclude: []}
+    refute "aggregate_shard" in db
+    refute "aggregate_whole" in db
+
+    assert Selection.part_filters("aggregate") ==
+             %{include: ["aggregate_shard", "aggregate_whole"], exclude: []}
 
     for part <- ["root-a", "root-b"] do
       assert Selection.part_filters(part).include == []
-      assert ["consumer_id", "aggregate_consumer" | files] = Selection.part_filters(part).exclude
+
+      assert ["consumer_id", "aggregate_shard", "aggregate_whole" | files] =
+               Selection.part_filters(part).exclude
+
       assert files != []
       assert Enum.all?(files, &String.starts_with?(&1, "file:/"))
     end
@@ -394,6 +521,135 @@ defmodule Elzoo.CheckSelectionTest do
     end
 
     assert_raise Mix.Error, ~r/usage: mix check/, fn -> Mix.Tasks.Check.run(["--bogus"]) end
+
+    # ELZ-542: the aggregate part runs one shard at a time, and the count must be the partition's.
+    count = length(Selection.aggregate_shards(Elzoo.Registry.load!()))
+
+    assert_raise Mix.Error, ~r/mix check --part aggregate needs --shard I\/K/, fn ->
+      Mix.Tasks.Check.run(["--part", "aggregate"])
+    end
+
+    message = "aggregate shard count mismatch: plan K=#{count + 1}, registry K=#{count}"
+
+    assert_raise Mix.Error, ~r/#{Regex.escape(message)}/, fn ->
+      Mix.Tasks.Check.run(["--part", "aggregate", "--shard", "1/#{count + 1}"])
+    end
+
+    assert_raise Mix.Error, ~r/aggregate shard #{count + 1} is outside 1\.\.#{count}/, fn ->
+      Mix.Tasks.Check.run(["--part", "aggregate", "--shard", "#{count + 1}/#{count}"])
+    end
+
+    for spec <- ["0/#{count}", "1/#{count}/1"] do
+      assert_raise Mix.Error, ~r/malformed --shard/, fn ->
+        Mix.Tasks.Check.run(["--part", "aggregate", "--shard", spec])
+      end
+    end
+
+    assert_raise Mix.Error, ~r/usage: mix check/, fn ->
+      Mix.Tasks.Check.run(["--part", "root-a", "--shard", "1/#{count}"])
+    end
+  end
+
+  # ELZ-542: the aggregate consumer runs as shards of the ready IDs (one rule, two readers).
+  defp ids(n),
+    do: for(i <- 1..n//1, do: "family/p#{String.pad_leading(Integer.to_string(i), 3, "0")}")
+
+  describe "aggregate shards" do
+    test "every ID is in exactly one shard, heavy IDs are alone, and K follows the rule" do
+      for {count, expected_n} <- [{0, 0}, {1, 1}, {40, 1}, {41, 2}, {153, 4}] do
+        ready = ids(count) ++ ["heavy/one", "heavy/two"]
+        constants = %{"shard_size" => 40, "heavy" => ["heavy/two", "heavy/one"]}
+        shards = Selection.shard_partition(ready, constants)
+
+        assert length(shards) == 2 + expected_n
+        assert Enum.take(shards, 2) == [["heavy/two"], ["heavy/one"]]
+        assert Enum.sort(List.flatten(shards)) == Enum.sort(ready)
+        assert length(List.flatten(shards)) == length(Enum.uniq(List.flatten(shards)))
+        for shard <- shards, do: assert(shard == Enum.sort(shard) and shard != [])
+
+        # Round-robin over the sorted non-heavy IDs: the ID at index i is in shard i rem n.
+        for {id, i} <- Enum.with_index(ids(count)),
+            do: assert(id in Enum.at(shards, 2 + rem(i, expected_n)))
+      end
+
+      assert Selection.shard_partition([], %{"shard_size" => 1, "heavy" => []}) == []
+    end
+
+    test "a heavy ID that is not ready, a duplicate heavy entry and a bad shard_size raise" do
+      ready = ids(5)
+
+      assert_raise ArgumentError, ~r/heavy ID that is not ready: family\/p999/, fn ->
+        Selection.shard_partition(ready, %{"shard_size" => 2, "heavy" => ["family/p999"]})
+      end
+
+      assert_raise ArgumentError, ~r/duplicate heavy entry: family\/p001/, fn ->
+        Selection.shard_partition(ready, %{
+          "shard_size" => 2,
+          "heavy" => ["family/p001", "family/p001"]
+        })
+      end
+
+      for size <- [0, -1, "40", 1.5, nil] do
+        assert_raise ArgumentError, ~r/shard_size must be a positive integer/, fn ->
+          Selection.shard_partition(ready, %{"shard_size" => size, "heavy" => []})
+        end
+      end
+
+      for constants <- [%{"shard_size" => 40}, %{"shard_size" => 40, "heavy" => [], "extra" => 1}] do
+        assert_raise ArgumentError, ~r/exactly shard_size and heavy/, fn ->
+          Selection.shard_partition(ready, constants)
+        end
+      end
+    end
+
+    test "the repository's shards hold every ready ID exactly once" do
+      registry = Elzoo.Registry.load!()
+      ready = for {id, %{"status" => "ready"}} <- registry.entries, do: id
+      shards = Selection.aggregate_shards(registry)
+      flat = List.flatten(shards)
+
+      missing = Enum.sort(ready) -- Enum.sort(flat)
+      assert missing == [], "ready IDs in no shard: #{inspect(missing)}"
+      assert Enum.sort(flat) == Enum.sort(ready)
+      assert length(flat) == length(Enum.uniq(flat)), "an ID is in two shards"
+
+      for id <- Selection.aggregate_constants()["heavy"],
+          do: assert([id] in shards, "#{id} is not alone in its shard")
+    end
+
+    test "scripts/aggregate-shards.py gives the same shards and digests, ID for ID" do
+      {output, 0} = System.cmd("python3", ["scripts/aggregate-shards.py", "list"])
+      %{"shards" => python, "digests" => digests} = Jason.decode!(output)
+      elixir = Selection.aggregate_shards(Elzoo.Registry.load!())
+
+      assert length(python) == length(elixir)
+
+      for {{py, ex}, i} <- Enum.with_index(Enum.zip(python, elixir), 1) do
+        assert py == ex,
+               "shard #{i} differs: only in Python #{inspect(py -- ex)}, only in Elixir #{inspect(ex -- py)}"
+      end
+
+      assert digests == Enum.map(elixir, &Selection.shard_digest/1)
+    end
+
+    test "a shard selection is refused unless its count and index fit the partition" do
+      registry = Elzoo.Registry.load!()
+      shards = Selection.aggregate_shards(registry)
+      count = length(shards)
+
+      assert {:ok, selection} = Selection.aggregate_part(registry, "1/#{count}")
+      assert selection.ids == hd(shards)
+      assert selection.digest == Selection.shard_digest(hd(shards))
+
+      assert {:error, "aggregate shard count mismatch: plan K=#{count - 1}, registry K=#{count}"} ==
+               Selection.aggregate_part(registry, "1/#{count - 1}")
+
+      assert {:error, _} = Selection.aggregate_part(registry, "#{count + 1}/#{count}")
+      assert {:error, _} = Selection.aggregate_part(registry, "0/#{count}")
+
+      for spec <- ["1", "a/b", "1/#{count}/1", "", "-1/#{count}"],
+          do: assert({:error, "malformed --shard" <> _} = Selection.aggregate_part(registry, spec))
+    end
   end
 
   # Small gate (`mix check --piece BASE`): a selected check of a Piece-only change.
@@ -469,7 +725,9 @@ defmodule Elzoo.CheckSelectionTest do
       filters = opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
       assert :ok == ExUnit.Filters.eval([], filters, %{}, [])
       assert :ok == ExUnit.Filters.eval([], filters, %{consumer_id: "core/port"}, [])
-      assert {:excluded, _} = ExUnit.Filters.eval([], filters, %{aggregate_consumer: true}, [])
+
+      for tags <- @aggregate_tags,
+          do: assert({:excluded, _} = ExUnit.Filters.eval([], filters, tags, []))
 
       for id <- selection.skipped do
         assert {:excluded, _} = ExUnit.Filters.eval([], filters, %{consumer_id: id}, [])
@@ -506,17 +764,18 @@ defmodule Elzoo.CheckSelectionTest do
 
       [flag | pairs] = Selection.test_args(selection) -- selection.test_paths
       assert flag == "--warnings-as-errors"
-      assert ["--exclude", "aggregate_consumer"] in Enum.chunk_every(pairs, 2)
+      assert ["--exclude", "aggregate_shard"] in Enum.chunk_every(pairs, 2)
+      assert ["--exclude", "aggregate_whole"] in Enum.chunk_every(pairs, 2)
 
       report = Selection.report(selection)
-      assert report =~ "Aggregate consumer: not run in piece mode"
+      assert report =~ "Aggregate shards and whole-catalogue test: not run in piece mode"
       assert report =~ ~r/^LIMIT: a selected check, not the full check: .*runs on main/m
     end
 
     # ELZ-153: test/test_helper.exs excludes the tag `new_piece_consumer`; piece mode includes it for the
-    # ready IDs that the change adds (ready at the head, not ready at the base) and that have no per-ID
-    # consumer in the inventory.
-    test "an added ready ID outside the inventory gets a consumer of its own; no other changed ID does",
+    # ready IDs that the change touches and that have no per-ID consumer in the inventory (ELZ-463: also
+    # one that was ready at the base).
+    test "a changed ready ID outside the inventory gets a consumer of its own; no other ID does",
          ctx do
       registry =
         put_in(ctx.registry, [:entries, "workflow/approval", "dependencies"], ["core/port"])
@@ -538,6 +797,12 @@ defmodule Elzoo.CheckSelectionTest do
       refute "--include" in Selection.test_args(none)
 
       changed = ["workflow/approval", "runtime/unit", "core/port"]
+      # ELZ-463: whether a changed ready ID was ready at the base does not matter.
+      for added <- [changed, [], ["runtime/unit"]] do
+        assert Selection.piece(registry, %{pieces: changed, added: added}, root).new_piece_consumers ==
+                 ["runtime/unit", "workflow/approval"]
+      end
+
       selection = Selection.piece(registry, %{pieces: changed, added: changed}, root)
       assert selection.new_piece_consumers == ["runtime/unit", "workflow/approval"]
       assert selection.selected == ["assembly/ingest-json-unit", "core/port", "runtime/host"]
@@ -562,7 +827,7 @@ defmodule Elzoo.CheckSelectionTest do
       eval = &ExUnit.Filters.eval(include, exclude, &1, [])
       for id <- selection.new_piece_consumers, do: assert(:ok == eval.(%{new_piece_consumer: id}))
       assert {:excluded, _} = eval.(%{new_piece_consumer: "state/new-one"})
-      assert {:excluded, _} = eval.(%{aggregate_consumer: true})
+      for tags <- @aggregate_tags, do: assert({:excluded, _} = eval.(tags))
       for id <- selection.skipped, do: assert({:excluded, _} = eval.(%{consumer_id: id}))
       for id <- selection.selected, do: assert(:ok == eval.(%{consumer_id: id}))
       assert :ok == eval.(%{})
@@ -570,17 +835,18 @@ defmodule Elzoo.CheckSelectionTest do
       report = Selection.report(selection)
 
       assert report =~
-               "Added ready IDs without a per-ID consumer, each run in a copied consumer of its own with " <>
+               "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own with " <>
                  "its own tests only (2): [\"runtime/unit\", \"workflow/approval\"]"
 
       assert report =~ ~r/^LIMIT: a selected check, not the full check: .*runs on main/m
 
       assert report =~
-               ~r/^LIMIT: .*the consumer of an added Piece runs the tests of that Piece only/m
+               ~r/^LIMIT: .*the own consumer of a changed Piece runs the tests of that Piece only/m
     end
 
-    # Acceptance `changed_piece_gets_none`.
-    test "changed_piece_gets_none: a ready Piece of the base outside the inventory gets no consumer and the test arguments of main",
+    # ELZ-463 (it replaces ELZ-153's `changed_piece_gets_none`): a changed Piece that was ready at the base
+    # gets a consumer of its own as well.
+    test "a ready Piece of the base outside the inventory gets a consumer of its own when it changes",
          ctx do
       root = piece_tree(["workflow/approval"])
       manifest = Path.join(root, "pieces/workflow/approval/piece.json")
@@ -595,17 +861,24 @@ defmodule Elzoo.CheckSelectionTest do
 
       selection = Selection.piece(ctx.registry, changes, root)
       assert selection.affected == ["workflow/approval"]
-      assert selection.new_piece_consumers == []
+      assert selection.new_piece_consumers == ["workflow/approval"]
 
-      # The arguments of `main` before ELZ-153, written out.
       assert Selection.test_args(selection) ==
-               ["--warnings-as-errors", "--exclude", "aggregate_consumer"] ++
+               [
+                 "--warnings-as-errors",
+                 "--exclude",
+                 "aggregate_shard",
+                 "--exclude",
+                 "aggregate_whole"
+               ] ++
                  Enum.flat_map(
                    Enum.sort(Selection.consumer_ids()),
                    &["--exclude", "consumer_id:#{&1}"]
-                 ) ++ ["pieces/workflow/approval/test" | Selection.piece_root_tests()]
+                 ) ++
+                 ["--include", "new_piece_consumer:workflow/approval"] ++
+                 ["pieces/workflow/approval/test" | Selection.piece_root_tests()]
 
-      assert Selection.report(selection) =~ "its own tests only (0): []"
+      assert Selection.report(selection) =~ "its own tests only (1): [\"workflow/approval\"]"
     end
 
     test "a Piece is added when the base holds no ready piece.json for it", ctx do
@@ -639,9 +912,11 @@ defmodule Elzoo.CheckSelectionTest do
 
         assert changes.added == ["core/port", "runtime/host", "runtime/unit", "state/new-one"]
 
-        # Ready at the head and outside the inventory: `runtime/unit` alone. `runtime/host` and `core/port`
-        # are in the inventory, `state/new-one` is no ready ID of the registry.
-        assert Selection.piece(ctx.registry, changes, root).new_piece_consumers == ["runtime/unit"]
+        # Ready at the head and outside the inventory: `runtime/unit` and (ELZ-463: ready at the base too)
+        # `workflow/approval`. `runtime/host` and `core/port` are in the inventory, `state/new-one` is no
+        # ready ID of the registry.
+        assert Selection.piece(ctx.registry, changes, root).new_piece_consumers ==
+                 ["runtime/unit", "workflow/approval"]
       end
     end
 
@@ -653,7 +928,13 @@ defmodule Elzoo.CheckSelectionTest do
         assert selection.new_piece_consumers == []
 
         assert Selection.test_args(selection) ==
-                 ["--warnings-as-errors", "--exclude", "aggregate_consumer"] ++
+                 [
+                   "--warnings-as-errors",
+                   "--exclude",
+                   "aggregate_shard",
+                   "--exclude",
+                   "aggregate_whole"
+                 ] ++
                    Enum.flat_map(
                      Enum.sort(Selection.consumer_ids() -- ["core/port"]),
                      &["--exclude", "consumer_id:#{&1}"]
@@ -666,9 +947,15 @@ defmodule Elzoo.CheckSelectionTest do
       marker = Selection.success_marker(selection)
       assert marker =~ ~r/^ELZOO PIECE CHECK PASSED /
 
+      {:ok, shard} =
+        Selection.aggregate_part(
+          Elzoo.Registry.load!(),
+          "1/#{length(Selection.aggregate_shards(Elzoo.Registry.load!()))}"
+        )
+
       others =
-        [Selection.full(ctx.registry), select(ctx.registry, ["pieces/core/port/README.md"])] ++
-          Enum.map(Selection.parts(), &Selection.part/1)
+        [Selection.full(ctx.registry), select(ctx.registry, ["pieces/core/port/README.md"]), shard] ++
+          Enum.map(Selection.parts() -- ["aggregate"], &Selection.part/1)
 
       for other <- others, do: refute(marker == Selection.success_marker(other))
       refute marker =~ "ELZOO CHECK PASSED"

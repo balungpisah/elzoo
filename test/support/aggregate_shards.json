@@ -1,0 +1,4 @@
+{
+  "shard_size": 35,
+  "heavy": ["assembly/checked-command", "assembly/run-engine"]
+}

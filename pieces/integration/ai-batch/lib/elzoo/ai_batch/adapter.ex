@@ -119,7 +119,7 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   The `delivery/effect-intent` Adapter of one batch submission. Order inside the
   send task: binding and manifest checks (the manifest's body length within
   `max_create_wire_bytes`); the host's submission store keyed by intent key
-  (one fetch in an isolated task bounded by `store_timeout_ms`),
+  (one fetch through `runtime/bounded-call` in the plain form on the send task's node, bounded by `store_timeout_ms`),
   binding digest and manifest digest; length and SHA-256 of the returned bytes
   against the manifest; then the credential Need (a failure is
   `credentials_unavailable`, the only result of the attested no-send set
@@ -181,15 +181,22 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
     _, _ -> Adapter.failure(:adapter_error)
   end
 
-  # The store fetch runs in an isolated task bounded by `store_timeout_ms`; a
-  # store that blocks, raises, exits or answers otherwise is the same local
-  # failure as a missing body (nothing sent, no credential read). A timed-out
-  # task is killed.
+  # The store fetch runs through `runtime/bounded-call` in the plain form
+  # under `store_timeout_ms`, in a process of its own on the send task's node,
+  # never linked to the caller, whatever `call_supervisor` names: this Adapter
+  # invokes `module.fetch/3` on this node, so a store registered by name here
+  # is found as before; where the key and digests go from there is the
+  # host-supplied store's decision. A store that blocks, raises, exits, is
+  # killed or answers otherwise before the fetch process is ended is the same
+  # local failure as a missing body (nothing sent, no credential read), and
+  # the caller keeps no message of the fetch.
   defp fetch(%Config{submissions: {module, server}} = c, key, binding_digest, manifest_digest) do
     digests = %{binding_digest: binding_digest, manifest_digest: manifest_digest}
-    task = Task.async(fn -> safe_fetch(module, server, key, digests) end)
 
-    case Task.yield(task, c.store_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    case Elzoo.BoundedCall.run(
+           fn -> safe_fetch(module, server, key, digests) end,
+           c.store_timeout_ms
+         ) do
       {:ok, {:ok, bytes}} when is_binary(bytes) -> {:ok, bytes}
       _ -> :error
     end
@@ -217,7 +224,26 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   # Exactly one provider submission. Every exception after the credential was
   # read is adapter_error (unknown): bytes may have reached transport.
   defp exchange(c, wire, secret) do
-    case c.provider.submit(wire, Elzoo.AiBatch.call_opts(c, secret)) do
+    case Elzoo.AiBatch.bounded(c, fn ->
+           c.provider.submit(wire, Elzoo.AiBatch.call_opts(c, secret))
+         end) do
+      {:error, :timeout} ->
+        {:failure, :timeout, %{orphans: []}}
+
+      {:ok, result} ->
+        submitted(result)
+
+      _ ->
+        {:failure, :adapter_error, %{}}
+    end
+  rescue
+    _ -> {:failure, :adapter_error, %{}}
+  catch
+    _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  defp submitted(result) do
+    case result do
       {:ok, %{provider_job_id: id, orphans: orphans}} ->
         if orphans?(orphans) and Elzoo.AiModel.text?(id, 256),
           do: {:ok, id, orphans},
@@ -345,7 +371,21 @@ defmodule Elzoo.AiBatch.CancelAdapter do
   defp local_failure(_), do: Adapter.failure(:adapter_error)
 
   defp exchange(c, id, secret) do
-    case c.provider.cancel(id, Elzoo.AiBatch.call_opts(c, secret)) do
+    case Elzoo.AiBatch.bounded(c, fn ->
+           c.provider.cancel(id, Elzoo.AiBatch.call_opts(c, secret))
+         end) do
+      {:error, :timeout} -> {:failure, :timeout, %{}}
+      {:ok, result} -> cancelled(result)
+      _ -> {:failure, :adapter_error, %{}}
+    end
+  rescue
+    _ -> {:failure, :adapter_error, %{}}
+  catch
+    _, _ -> {:failure, :adapter_error, %{}}
+  end
+
+  defp cancelled(result) do
+    case result do
       {:ok, state} ->
         case Elzoo.AiModel.Job.validate_state(state) do
           {:ok, state} -> {:ok, state}

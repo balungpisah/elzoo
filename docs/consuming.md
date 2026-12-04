@@ -109,6 +109,9 @@ before the application starts; a consumer that drops a line is not checked.
 
 JSON/HTTP/library recipes do not pull in Cure. Selecting a Cure piece adds
 the small Mix compiler source and instructions to register it before `:app`.
+The copied Cure compiler treats Cure warnings as errors when your project sets
+`warnings_as_errors` (`elixirc_options: [warnings_as_errors: true]`, or
+`--warnings-as-errors` on the compile); otherwise it prints them.
 Cure itself is a pinned build/test dependency (`runtime: false`); its implementation is not vendored. Your
 project resolves its own lockfile, including transitive packages such as
 Finch under Req. The receipt records the upstream versions tested in Elzoo. Generated Hex

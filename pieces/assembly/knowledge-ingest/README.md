@@ -70,8 +70,10 @@ for %{ref: ref, outcome: :completed, usage: usage} <- entries,
 ```
 
 `intent.allow_volatile: true` is accepted only with a Memory Store (tests). The embed step
-supplies `task_supervisor` and, per attempt, the ingest's tenant and the sink
-(`Elzoo.AiEmbedding.Sink.to_pid/1` of the embed step's process).
+supplies `task_supervisor` and, per attempt, the ingest's tenant, the sink
+(`Elzoo.AiEmbedding.Sink.to_pid/1` of the embed step's process) and the embedding
+`call_supervisor` (the step's task supervisor). A host `embedding` list that has `tenant`,
+`sink` or `call_supervisor` is refused (`{:error, :invalid}`).
 
 The host registers one config per queue. While any ingest of that config is not terminal, the
 host keeps its `prefix`, its `search` binding, and its `embedding` binding, provider account and
@@ -208,7 +210,9 @@ transaction writes nothing. Every step first checks that the config's search bin
    dispatched through `configure/1`, `admission/2` (deadline `clock.() + receive_timeout_ms +
    10_000`), `EffectIntent.start_link/1` under the step's own `Task.Supervisor` and
    `advance(owner, :dispatch)`, waiting at most `receive_timeout_ms + 10_000` ms. The owner and
-   the supervisor stop before the step returns, so a send never outlives its step. A run that
+   the supervisor stop before the step returns, so a send never outlives its step. The
+   embedding Config names the step's task supervisor as `call_supervisor`, so the provider
+   call, too, ends before that supervisor's stop returns. A run that
    finds the latest attempt `:pending` starts its owner without `host` (read-only, no
    admission) and classifies by `status/1`: `{:Confirmed, _}` is `:completed_lost`; `:absent`
    or `{:Intended, _, _}` is `:not_dispatched` (`:unknown` under a Memory Store); anything else
@@ -304,6 +308,10 @@ attempt. The actor and the caller are host-vouched, not authenticated. Ingesting
 authority and prevents no injection.
 
 ## Changes
+
+- ELZ-536 (#1114): the embed step now supplies the embedding `call_supervisor` itself. What
+  breaks: a host `embedding` list with `call_supervisor` (accepted since ELZ-535) is refused
+  with `{:error, :invalid}`. How to move: remove the key.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19. A host on an older server upgrades to

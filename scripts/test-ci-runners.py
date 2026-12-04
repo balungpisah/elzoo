@@ -11,6 +11,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Optional overrides, used only to show new controls fail on an older guard.
 GUARD = pathlib.Path(os.environ.get("ELZOO_CI_GUARD", ROOT / "scripts" / "check-ci-runners.py"))
 WORKFLOWS = pathlib.Path(os.environ.get("ELZOO_CI_WORKFLOWS", ROOT / ".github" / "workflows"))
+# ELZ-542: the argument of each work job's `mix check --part`; the aggregate part runs one matrix shard per job.
+PART_ARG = {"root-a": "root-a", "root-b": "root-b",
+            "aggregate": "aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}",
+            "consumers-db": "consumers-db", "consumers": "consumers"}
 IMAGE = "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
 
 
@@ -761,6 +765,7 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_run_mix_check_condition_is_pinned(self):
         for job, part in (("check-root", "root-a"), ("check-root-b", "root-b"), ("check-aggregate", "aggregate"), ("check-consumers-db", "consumers-db"), ("check-consumers", "consumers")):
+            part = PART_ARG[part]
             step = f"      - name: Run mix check\n        run: sh scripts/run-ci-check.sh --part {part}\n"
             for new in (f"      - name: Run mix check\n        if: ${{{{ false }}}}\n        run: sh scripts/run-ci-check.sh --part {part}\n",
                         f"      - name: Run mix check\n        if: ${{{{ always() }}}}\n        run: sh scripts/run-ci-check.sh --part {part}\n",
@@ -786,7 +791,7 @@ class RunnerPolicyTest(unittest.TestCase):
                 if other == part:
                     continue
                 with self.subTest(job=job, part=other):
-                    self.change_in_job("symbolic-check.yml", job, f"--part {part}\n", f"--part {other}\n")
+                    self.change_in_job("symbolic-check.yml", job, f"--part {PART_ARG[part]}\n", f"--part {PART_ARG[other]}\n")
                     self.assertIn("the pinned step \"name: Run mix check\" is missing or changed", self.check(1).stderr)
                     self.tearDown()
                     self.setUp()
@@ -794,7 +799,7 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_run_mix_check_step_cannot_be_removed_from_a_work_job(self):
         for job, part in (("check-root", "root-a"), ("check-root-b", "root-b"), ("check-aggregate", "aggregate"), ("check-consumers-db", "consumers-db"), ("check-consumers", "consumers")):
             with self.subTest(job=job):
-                self.change_in_job("symbolic-check.yml", job, f"      - name: Run mix check\n        run: sh scripts/run-ci-check.sh --part {part}\n", "")
+                self.change_in_job("symbolic-check.yml", job, f"      - name: Run mix check\n        run: sh scripts/run-ci-check.sh --part {PART_ARG[part]}\n", "")
                 self.assertIn(f"the pinned step \"name: Run mix check\" is missing or changed ({job})", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
@@ -1004,6 +1009,7 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_hosted_backend_token_is_limited_to_the_pinned_steps(self):
         for job, part in (("check-root", "root-a"), ("check-root-b", "root-b"), ("check-aggregate", "aggregate"), ("check-consumers-db", "consumers-db"), ("check-consumers", "consumers")):
             with self.subTest(job=job):
+                part = PART_ARG[part]
                 self.change_in_job("symbolic-check.yml", job, f"        run: sh scripts/run-ci-check.sh --part {part}\n",
                                    f"        env:\n          GITHUB_TOKEN: ${{{{ github.token }}}}\n        run: sh scripts/run-ci-check.sh --part {part}\n")
                 self.assertIn("github.token and secrets are not allowed", self.check(1).stderr)
@@ -1090,7 +1096,7 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_a_part_marker_is_never_printed_by_the_workflow(self):
         for job in self.BACKEND_JOB_NAMES:
             for marker in ("ELZOO ROOT SUITE PASSED", "ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED",
-                           "ELZOO AGGREGATE CONSUMER PASSED", "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED"):
+                           "ELZOO AGGREGATE SHARD PASSED 1/5 ids=0", "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED"):
                 with self.subTest(job=job, marker=marker):
                     step = f"      - run: echo \"{marker}\"\n"
                     anchor = "      - name: Require every job\n" if job == "check-hosted" else "      - uses: actions/checkout@"
@@ -1101,6 +1107,50 @@ class RunnerPolicyTest(unittest.TestCase):
                     self.tearDown()
                     self.setUp()
 
+    def test_the_aggregate_matrix_is_pinned(self):
+        # ELZ-542: the aggregate part runs one matrix job per shard of scripts/aggregate-shards.py. The matrix, its
+        # fail-fast setting, the job name (read by the queue and the skip decision) and the limit are pinned.
+        matrix = "        shard: ${{ fromJSON(needs.check-plan.outputs.aggregate_shards) }}\n"
+        name = "    name: check-aggregate (${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }})\n"
+        for old, new in (("      fail-fast: false\n", ""),
+                         ("      fail-fast: false\n", "      fail-fast: true\n"),
+                         (matrix, "        shard: [1, 2]\n"),
+                         (matrix, "        shard: ${{ fromJSON('[1]') }}\n"),
+                         (name, "    name: check-aggregate\n"),
+                         (name, ""),
+                         ("    timeout-minutes: 60\n", "    timeout-minutes: 120\n")):
+            with self.subTest(old=old.strip(), new=new.strip()):
+                self.change_in_job("symbolic-check.yml", "check-aggregate", old, new)
+                self.assertIn("the hosted job header lines below runs-on changed (check-aggregate)", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+        # A matrix on another work job is outside the reviewed shape.
+        self.change_in_job("symbolic-check.yml", "check-root-b", "    permissions:\n",
+                           "    strategy:\n      matrix:\n        shard: [1, 2]\n    permissions:\n")
+        self.assertIn("the hosted job header lines below runs-on changed (check-root-b)", self.check(1).stderr)
+
+    def test_the_plan_job_computes_the_aggregate_shards(self):
+        # ELZ-542: the plan job's shard step and outputs feed the matrix; the partition's tests run in the plan job.
+        for old, new in (("      aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}\n", ""),
+                         ("      aggregate_count: ${{ steps.shards.outputs.aggregate_count }}\n",
+                          "      aggregate_count: 1\n")):
+            with self.subTest(old=old.strip()):
+                self.change_in_job("symbolic-check.yml", "check-plan", old, new)
+                self.assertIn("the hosted job header lines below runs-on changed (check-plan)", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+        for old, new, pinned in (
+                ("        run: python3 scripts/aggregate-shards.py github\n",
+                 "        run: python3 scripts/aggregate-shards.py github || true\n", "Plan the aggregate shards"),
+                ("      - name: Plan the aggregate shards\n        id: shards\n        run: python3 scripts/aggregate-shards.py github\n",
+                 "", "Plan the aggregate shards"),
+                ("      - run: python3 scripts/test-aggregate-shards.py\n", "", "run: python3 scripts/test-aggregate-shards.py")):
+            with self.subTest(old=old.strip()[:60]):
+                self.change_in_job("symbolic-check.yml", "check-plan", old, new)
+                self.assertIn(f"the pinned step \"{pinned}\" is missing or changed", self.check(1).stderr.replace("name: ", ""))
+                self.tearDown()
+                self.setUp()
+
     def test_a_key_cannot_be_appended_to_a_pinned_step(self):
         # Review of PR #144, note 2: the end of a pinned step is part of the pin.
         # ELZ-078: each case names the pinned step it must break, with the job.
@@ -1109,7 +1159,7 @@ class RunnerPolicyTest(unittest.TestCase):
                 ("check-consumers", "name: Run mix check", "        run: sh scripts/run-ci-check.sh --part consumers\n", "        timeout-minutes: 1\n"),
                 ("check-hosted", "name: Require every job", "            test \"$CONSUMERS\" = skipped\n          fi\n", "        timeout-minutes: 1\n"),
                 # (this case also prints the message of the `continue-on-error:` check; the assertion names the pin)
-                ("check-plan", "name: Plan the work jobs",
+                ("check-plan", "name: Plan the aggregate shards",
                  "          echo \"ELZOO PLAN: run=$RUN skip=${SKIP:-unset} docs_only=${DOCS_ONLY:-unset}\"\n",
                  "        continue-on-error: true\n")):
             with self.subTest(job=job, extra=extra.strip()):
