@@ -567,7 +567,10 @@ hosted check on the exact head and then merges with a merge commit. After it
 merges a pull request that amended its task text, the queue sets the issue
 body to the merged task file (a new task's issue of the one-PR path is only
 verified: its body must already be the new file before the merge). The
-required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
+required checks on `main` are `check-hosted` and `gleam-hosted`. Only the
+identity that runs the queue can merge into `main`, including under protection
+enforced for administrators, and a fork pull request is refused because its
+required checks fail. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
 
 **Text-only change** (owner decision, 2026-12-03, ELZ-554). A pull request
 whose every changed path is a file under `tasks/`, or one of
