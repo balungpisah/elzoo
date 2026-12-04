@@ -16572,7 +16572,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/assembly/durable-job/piece.json",
-      "manifest_sha256": "d633746469bf3b8fe40e13d183b8376f06722371c3b07419684b5eb517500370"
+      "manifest_sha256": "b12b825ae67469d83307fd271a98806a5527cb6d381e9e780646dfea7523f891"
     },
     {
       "id": "assembly/http-job",
