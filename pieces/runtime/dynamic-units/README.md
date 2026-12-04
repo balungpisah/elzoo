@@ -194,25 +194,33 @@ the supervisor's announcements, the starter's report, the barrier's report, the
 Unit's DOWN, a helper's or waiting caller's DOWN, the reconcile and settle
 reports), with the next state, the reply to the calling caller and the reply
 owed to every other waiting start and stop; a start's `{:ok, pid}` names the
-incarnation the table follows. every_explored_ordering_follows_the_state_table
-explores 14 templates: a setup (a start with its announcement and report
-pending; a start whose callback fails; a live Unit; a start whose starter dies
-while its child start is in the supervisor) and a set of actions (a stop call, a
-second start, the first start caller's death, the waiting stop caller's death,
-the Unit's terminal or abnormal end, or an abnormal end whose exit the
-supervisor processes only when next asked). It runs every schedule in which,
-at each point, the next step is the oldest pending directory message of any
-sender, a reconcile or settle helper's supervisor read (held by a proxy until
-scheduled), the supervisor's processing of a held exit, or an unused action whose
-precondition holds: 19,600 schedules, about 130 s. A replayed step that is not
-available fails the run. Every transition is checked against the table, every
-caller's replies against what the table owes it (the Unit pid included), and at
-the end that each caller was answered and no child is left without an entry.
-The test process plays the directory by calling its callbacks, so the order is
-chosen, not raced, and a message stale at the head of its sender is delivered at
-once. That is a test of these templates and schedules, not a proof, and not of
-other templates, several identities, routes or idle expiry, which the other tests
-cover.
+incarnation the table follows. The test process plays the directory by calling
+its callbacks, so it explores branches at synchronized callback boundaries, not
+every legal timing. Fourteen cases, one per template
+(every_explored_ordering_follows_the_state_table 1 to 14), each starting from a
+setup (a start with its announcement and report pending; a start whose callback
+fails; a live Unit; a start whose starter dies while its child start is in the
+supervisor) and a set of actions (a stop call, a second start, the first start
+caller's death, the waiting stop caller's death, the Unit's terminal or abnormal
+end, or an abnormal end whose exit the supervisor processes only when next
+asked). Before each choice the driver settles the asynchronous effects of the
+last step: a running first-answer barrier's report (so the Unit's death can be
+scheduled before or after that report is delivered, but not between the
+barrier's snapshot and its report), the starter's report, a reconcile or settle
+helper's read reaching the proxy that holds it, the DOWN of a watched Unit or a
+waiting caller that has ended, a supervisor restart after an abnormal end, and
+the Registry's cleanup; a callback may also read the supervisor, or take queued
+announcements, within the step. It then branches over the oldest pending
+directory message of each sender, the held helper read, the supervisor's
+processing of a held exit, and each unused action whose precondition holds. A
+message stale at the head of its sender is delivered at once. A replayed prefix
+step that is not available fails the run. The cases explore 19,600 branches in
+about 130 s in all. Every transition is checked against the table and every
+reply against what the table owes that caller (the Unit pid included); at the
+end, every caller that still lives and waits must have been answered (a caller
+that died is owed nothing), and no child is left without an entry. That is a
+test of these templates and branches, not a proof, and not of other templates,
+several identities, routes or idle expiry, which the other tests cover.
 They use real OTP infrastructure, DurableUnit, volatile Memory and Piece-local
 barriers. The negative control temporarily bypasses the route processing barrier
 in the actual production file; DY2 must fail, then the edit is reverted. With the

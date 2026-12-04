@@ -2458,32 +2458,30 @@ defmodule Elzoo.DynamicUnitsTest do
     end
   end
 
-  @tag timeout: 3_600_000
-  test "every_explored_ordering_follows_the_state_table", ctx do
-    started = System.monotonic_time(:millisecond)
+  # One case per template, each under the default timeout (the largest, the settle template
+  # with a stop and a supervisor-delayed end, took about 40 s hosted).
+  for {template, index} <- Enum.with_index(@templates, 1) do
+    @ord_template template
+    test "every_explored_ordering_follows_the_state_table #{index}: #{inspect(template)}", ctx do
+      started = System.monotonic_time(:millisecond)
+      {leaves, failures} = ord_explore(ctx, @ord_template)
 
-    results =
-      for template <- @templates do
-        {leaves, failures} = ord_explore(ctx, template)
+      IO.puts(
+        "orderings #{inspect(@ord_template)}: #{leaves} schedules, " <>
+          "#{System.monotonic_time(:millisecond) - started} ms"
+      )
 
-        IO.puts("orderings #{inspect(template)}: #{leaves}")
-        {leaves, failures}
-      end
+      classes =
+        failures
+        |> Enum.group_by(fn {_, _, text} ->
+          text |> String.split("; trail") |> hd() |> String.replace(~r/#PID<[^>]+>/, "#PID")
+        end)
+        |> Enum.map_join("\n", fn {class, [example | _] = all} ->
+          "#{length(all)} x #{class}\n    e.g. #{inspect(example)}"
+        end)
 
-    total = results |> Enum.map(&elem(&1, 0)) |> Enum.sum()
-    failures = Enum.flat_map(results, &elem(&1, 1))
-    IO.puts("orderings: #{total} schedules, #{System.monotonic_time(:millisecond) - started} ms")
-
-    classes =
-      failures
-      |> Enum.group_by(fn {_, _, text} ->
-        text |> String.split("; trail") |> hd() |> String.replace(~r/#PID<[^>]+>/, "#PID")
-      end)
-      |> Enum.map_join("\n", fn {class, [example | _] = all} ->
-        "#{length(all)} x #{class}\n    e.g. #{inspect(example)}"
-      end)
-
-    assert failures == [], "#{length(failures)} schedules fail:\n" <> classes
+      assert failures == [], "#{length(failures)} schedules fail:\n" <> classes
+    end
   end
 
   test "a_settlement_read_before_a_childs_exit_keeps_it", ctx do
