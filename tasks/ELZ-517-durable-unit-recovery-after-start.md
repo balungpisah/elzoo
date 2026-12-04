@@ -68,7 +68,9 @@ and ask.
 - README: a "Startup and recovery" paragraph: `start_link/1` returns once
   options are valid; recovery runs in the Unit before any call or input is
   handled; a recovery failure is the Unit's exit with the reason listed today,
-  seen by a monitor, a supervisor or the next call; a stop during recovery
+  seen by a link or monitor set before it, a supervisor, or a call already
+  waiting (a later call to the exited pid or an unbound name exits with
+  `:noproc`; a rebound name reaches the replacement); a stop during recovery
   takes at most the shutdown policy. Replace "fail startup" (69-70, 82-84)
   accordingly. `## Changes`: one entry under the breaking-change rule of
   `AGENTS.md` section 4 (an output and a failure guarantee change:
