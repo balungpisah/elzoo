@@ -6,9 +6,13 @@ defmodule Elzoo.ProviderStream do
   time, and one result assembled inside a byte bound.
 
   `run(payload, sink, settings)` makes at most one POST and returns when the
-  call has ended. It blocks the calling process. The HTTP exchange and each
-  sink call run in workers linked to that process; both are dead before it
-  returns. The result is `{:complete, result}`, `{:incomplete, reason}`,
+  call has ended. It blocks the calling process. The call runs in a process
+  that is never linked to the caller (`runtime/bounded-call`); the HTTP worker
+  is linked to that process, and each sink call runs through
+  `runtime/bounded-call` from it. No reply, `:DOWN` or `:EXIT` message is left
+  in the caller. Both workers are dead before it returns, except on the
+  backstop path, where the HTTP worker ends through its link to the killed
+  process. The result is `{:complete, result}`, `{:incomplete, reason}`,
   `{:refused, reason}` or `{:error, :configuration}`; each reason is a fixed
   atom and no result holds provider text other than the assembled output.
   """
@@ -48,12 +52,246 @@ defmodule Elzoo.ProviderStream do
         deadline = System.monotonic_time(:millisecond) + c.total_timeout_ms
 
         case Request.prepare(payload, c.models) do
-          {:ok, body, model} -> exchange(body, model, sink, c, deadline, seam)
+          {:ok, body, model} -> bounded(body, model, sink, c, deadline, seam)
           {:error, reason} -> {:refused, reason}
         end
 
       _ ->
         {:error, :configuration}
+    end
+  end
+
+  # The exchange runs as one runtime/bounded-call function, never linked to the
+  # caller. The bound is a backstop only: the loop's own deadline ends every
+  # path first. One scope process per call owns the HTTP worker and every sink
+  # call: they run only as its children, started through it. The scope kills a
+  # requester's children when that requester ends, and on the caller's death or
+  # at run/3's return it refuses new children, kills all it has, waits for their
+  # exits and exits. The scope tells the caller each child's pid before that
+  # child runs anything; once the scope is gone (or killed at its bound), the
+  # caller kills every child it was told of and awaits its end, bounded, so a
+  # child that traps exits is also dead when run/3 returns.
+  defp bounded(body, model, sink, c, deadline, seam) do
+    scope = scope_start(self())
+
+    exchange = fn ->
+      Process.flag(:trap_exit, true)
+      exchange(body, model, sink, c, deadline, seam, scope)
+    end
+
+    result =
+      case Elzoo.BoundedCall.run(exchange, c.total_timeout_ms + c.ack_timeout_ms + 5_000) do
+        {:ok, result} -> result
+        {:error, :crashed} -> {:incomplete, :adapter_error}
+        {:error, :timeout} -> {:incomplete, :timeout}
+      end
+
+    scope_end(scope)
+    result
+  end
+
+  @scope_ms 5_000
+
+  @doc false
+  # Starts the scope of one call; it watches `caller` and tells it each child's
+  # pid as {ref, :child, pid}. Returns {scope, ref}. Public only for tests.
+  def scope_start(caller) do
+    ref = make_ref()
+
+    pid =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        scope({caller, ref}, Process.monitor(caller), %{})
+      end)
+
+    {pid, ref}
+  end
+
+  @doc false
+  # Runs `fun` as a child of `scope` and returns {:ok, pid}, or :refused once
+  # the scope is closing or gone. The child's $callers starts with the
+  # requester, whose end also ends the child. Public only for tests.
+  def scope_child({scope, _}, fun) do
+    ref = Process.monitor(scope)
+    send(scope, {:start, self(), ref, fun, Process.get(:"$callers", [])})
+
+    receive do
+      {^ref, :started, pid} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, pid}
+
+      {^ref, :refused} ->
+        Process.demonitor(ref, [:flush])
+        :refused
+
+      {:DOWN, ^ref, :process, _, _} ->
+        :refused
+    end
+  end
+
+  @doc false
+  # Closes the scope and waits until it is gone: its own wait is bounded by
+  # @scope_ms, and a scope that has not ended 1,000 ms after that is killed.
+  # Then every child the scope told of is killed (a kill cannot be trapped)
+  # and its end awaited, up to @scope_ms; every :child message is consumed.
+  # Public only for tests.
+  def scope_end({scope, ref}) do
+    down = Process.monitor(scope)
+    send(scope, :close)
+
+    receive do
+      {:DOWN, ^down, :process, _, _} -> :ok
+    after
+      @scope_ms + 1_000 ->
+        Process.exit(scope, :kill)
+        receive do: ({:DOWN, ^down, :process, _, _} -> :ok)
+    end
+
+    # The scope sent every :child message before it ended, so all are here.
+    children = told(ref, [])
+    watched = Enum.map(children, &{&1, Process.monitor(&1)})
+    Enum.each(children, &Process.exit(&1, :kill))
+    last = System.monotonic_time(:millisecond) + @scope_ms
+
+    Enum.each(watched, fn {_, monitor} ->
+      receive do
+        {:DOWN, ^monitor, :process, _, _} -> :ok
+      after
+        max(last - System.monotonic_time(:millisecond), 0) ->
+          Process.demonitor(monitor, [:flush])
+      end
+    end)
+  end
+
+  defp told(ref, children) do
+    receive do
+      {^ref, :child, pid} -> told(ref, [pid | children])
+    after
+      0 -> children
+    end
+  end
+
+  # children: child pid => the monitor of its requester. A child waits for its
+  # go, which the scope sends only after it has told the caller the child's
+  # pid, so the caller knows every child that may run anything.
+  defp scope(owner, watch_caller, children) do
+    receive do
+      {:start, from, ref, fun, callers} ->
+        if Process.alive?(from) do
+          start(owner, watch_caller, children, {from, ref, fun, callers})
+        else
+          # The requester ended (a sink call stopped at its bound) while its
+          # start was queued: nothing is started for it.
+          scope(owner, watch_caller, children)
+        end
+
+      {:EXIT, child, _} ->
+        {watch, children} = Map.pop(children, child)
+        if watch, do: Process.demonitor(watch, [:flush])
+        scope(owner, watch_caller, children)
+
+      {:DOWN, ^watch_caller, :process, _, _} ->
+        closing(children)
+
+      {:DOWN, watch, :process, _, _} ->
+        for {child, ^watch} <- children, do: Process.exit(child, :kill)
+        scope(owner, watch_caller, children)
+
+      :close ->
+        closing(children)
+    end
+  end
+
+  defp start({caller, tell} = owner, watch_caller, children, {from, ref, fun, callers}) do
+    watch = Process.monitor(from)
+    go = make_ref()
+    child = spawn_link(fn -> scope_body(go, from, callers, fun) end)
+    send(caller, {tell, :child, child})
+    send(child, {go, :go})
+    send(from, {ref, :started, child})
+    scope(owner, watch_caller, Map.put(children, child, watch))
+  end
+
+  @doc false
+  # The body of a scope child: it runs nothing until the scope's go, which the
+  # scope sends only after it has told the caller the child's pid. Then it
+  # links itself to its requester and runs only if that requester is alive, so
+  # a requester that ended meanwhile (a sink call stopped at its bound) gets
+  # nothing run, and one killed later takes a child that does not trap exits
+  # with it at once. Public only for tests.
+  def scope_body(go, from, callers, fun) do
+    receive do: ({^go, :go} -> :ok)
+
+    if linked?(from) do
+      Process.put(:"$callers", [from | callers])
+      fun.()
+    else
+      :not_run
+    end
+  end
+
+  defp linked?(from) do
+    Process.link(from) and Process.alive?(from)
+  catch
+    _, _ -> false
+  end
+
+  # Refuses every later start, kills every child and waits for their exits.
+  defp closing(children) do
+    Enum.each(Map.keys(children), &Process.exit(&1, :kill))
+    wait_children(Map.keys(children), System.monotonic_time(:millisecond) + @scope_ms)
+  end
+
+  defp wait_children(left, last) do
+    receive do
+      {:start, from, ref, _fun, _callers} ->
+        send(from, {ref, :refused})
+        wait_children(left, last)
+
+      {:EXIT, child, _} ->
+        wait_children(List.delete(left, child), last)
+    after
+      if(left == [], do: 0, else: max(last - System.monotonic_time(:millisecond), 0)) ->
+        refuse_queued()
+    end
+  end
+
+  defp refuse_queued do
+    receive do
+      {:start, from, ref, _fun, _callers} ->
+        send(from, {ref, :refused})
+        refuse_queued()
+    after
+      0 -> :ok
+    end
+  end
+
+  # Runs in the sink call's own process: the sink runs as a child of the scope,
+  # and its answer comes back here; a child that ends without one is a failed
+  # sink, and a refused start runs nothing.
+  defp scoped_call(scope, fun) do
+    me = self()
+    tag = make_ref()
+
+    case scope_child(scope, fn -> send(me, {tag, :answer, fun.()}) end) do
+      {:ok, child} ->
+        monitor = Process.monitor(child)
+
+        receive do
+          {^tag, :answer, answer} ->
+            Process.demonitor(monitor, [:flush])
+            answer
+
+          {:DOWN, ^monitor, :process, _, _} ->
+            receive do
+              {^tag, :answer, answer} -> answer
+            after
+              0 -> :sink_failed
+            end
+        end
+
+      :refused ->
+        :sink_failed
     end
   end
 
@@ -81,16 +319,23 @@ defmodule Elzoo.ProviderStream do
 
   defp integer?(n, max), do: is_integer(n) and n >= 1 and n <= max
 
-  defp exchange(body, model, sink, c, deadline, seam) do
+  defp exchange(body, model, sink, c, deadline, seam, scope) do
     parent = self()
     tag = make_ref()
-    http = spawn_link(fn -> http(parent, tag, body, c, seam) end)
 
+    case scope_child(scope, fn -> http(parent, tag, body, c, seam) end) do
+      {:ok, http} -> exchange_loop(http, tag, sink, c, deadline, model, scope)
+      :refused -> {:incomplete, :adapter_error}
+    end
+  end
+
+  defp exchange_loop(http, tag, sink, c, deadline, model, scope) do
     loop(%{
       tag: tag,
       http: http,
       monitor: Process.monitor(http),
       sink: sink,
+      scope: scope,
       callback_ref: make_ref(),
       seq: 0,
       ack_timeout_ms: c.ack_timeout_ms,
@@ -156,8 +401,10 @@ defmodule Elzoo.ProviderStream do
   defp done(s, :source_stop), do: close(s, {:incomplete, :malformed_response})
   defp done(s, reason), do: close(s, {:incomplete, reason})
 
-  # One frame offered; nothing else is decoded or read until its sink worker
-  # answers, because the HTTP worker waits for the reply to this block.
+  # One frame offered; nothing else is decoded or read until its sink call
+  # answers, because the HTTP worker waits for the reply to this block. The sink
+  # call runs through runtime/bounded-call: a sink whose process ends, a kill
+  # included, is :sink_failed at once.
   defp offer(s, kind, payload) do
     frame = %Frame{
       callback_ref: s.callback_ref,
@@ -166,25 +413,26 @@ defmodule Elzoo.ProviderStream do
     }
 
     s = %{s | seq: s.seq + 1}
-    {parent, tag, sink} = {self(), s.tag, s.sink}
-    worker = spawn_link(fn -> send(parent, {tag, self(), {:sink, call(sink, frame)}}) end)
-    monitor = Process.monitor(worker)
+    {sink, scope} = {s.sink, s.scope}
+    run = fn -> scoped_call(scope, fn -> call(sink, frame) end) end
 
-    receive do
-      {^tag, ^worker, {:sink, answer}} ->
-        receive do
-          {:DOWN, ^monitor, :process, _, _} -> :ok
-        end
+    case Elzoo.BoundedCall.run(run, min(s.ack_timeout_ms, remaining(s))) do
+      {:ok, {:ack, ref, seq}} when ref == frame.callback_ref and seq == frame.seq ->
+        reply(s, :ok)
 
-        case answer do
-          {:ack, ref, seq} when ref == frame.callback_ref and seq == frame.seq -> reply(s, :ok)
-          {:cancel, :caller_cancelled} -> close(s, {:incomplete, :caller_cancelled})
-          {:error, :disconnected} -> close(s, {:incomplete, :disconnected})
-          _ -> close(s, {:incomplete, :sink_failed})
-        end
-    after
-      min(s.ack_timeout_ms, remaining(s)) ->
-        kill(worker, monitor)
+      {:ok, {:cancel, :caller_cancelled}} ->
+        close(s, {:incomplete, :caller_cancelled})
+
+      {:ok, {:error, :disconnected}} ->
+        close(s, {:incomplete, :disconnected})
+
+      {:ok, _} ->
+        close(s, {:incomplete, :sink_failed})
+
+      {:error, :crashed} ->
+        close(s, {:incomplete, :sink_failed})
+
+      {:error, :timeout} ->
         close(s, {:incomplete, if(remaining(s) == 0, do: :timeout, else: :sink_timeout)})
     end
   end
@@ -205,7 +453,6 @@ defmodule Elzoo.ProviderStream do
   end
 
   defp kill(pid, monitor) do
-    Process.unlink(pid)
     Process.exit(pid, :kill)
 
     receive do

@@ -660,6 +660,454 @@ defmodule Elzoo.ProviderStreamTest do
     end
   end
 
+  describe "ELZ-512: runtime/bounded-call" do
+    # Runs run/4 in a spawned caller (trapping exits when asked); await_caller/1
+    # gives the result and the messages the caller holds 100 ms after the return.
+    defp in_caller(sink, settings, origin, trap) do
+      test = self()
+      payload = Fixture.read("text.ai-text.json")
+
+      spawn_monitor(fn ->
+        Process.flag(:trap_exit, trap)
+        started = System.monotonic_time(:millisecond)
+
+        result =
+          Elzoo.ProviderStream.run(payload, sink, settings, {:loopback, origin, nil})
+
+        elapsed = System.monotonic_time(:millisecond) - started
+        Process.sleep(100)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:caller_done, self(), result, elapsed, messages})
+      end)
+    end
+
+    defp await_caller({caller, ref}) do
+      receive do
+        {:caller_done, ^caller, result, elapsed, messages} ->
+          assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+          {result, elapsed, messages}
+
+        {:DOWN, ^ref, :process, ^caller, reason} ->
+          flunk("the caller died: #{inspect(reason)}")
+      after
+        30_000 -> flunk("the caller did not return")
+      end
+    end
+
+    defp trace?(message) do
+      case message do
+        {:EXIT, _, _} -> true
+        {:DOWN, _, _, _, _} -> true
+        {ref, _} when is_reference(ref) -> true
+        _ -> false
+      end
+    end
+
+    test "run_leaves_no_message" do
+      origin = Peer.start(Fixture.whole(Fixture.read("text.sse")))
+      caller = in_caller(Fixture.acking_sink(), Fixture.settings(), origin, true)
+      assert {{:complete, _}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages, limit: 5)
+      # One :child message per sink call (25 frames) is taken before the
+      # return: the caller's mailbox is empty.
+      assert messages == [], inspect(messages, limit: 5)
+    end
+
+    test "ended_sink_is_sink_failed" do
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      sink = fn _frame -> Process.exit(self(), :kill) end
+
+      for trap <- [false, true] do
+        origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+        caller = in_caller(sink, settings, origin, trap)
+        # await_caller/1 fails if the caller died.
+        assert {{:incomplete, :sink_failed}, elapsed, messages} = await_caller(caller)
+        assert elapsed < 10_000, "trap #{trap}: #{elapsed} ms"
+        refute Enum.any?(messages, &trace?/1), "trap #{trap}: #{inspect(messages)}"
+        assert_receive {:peer_close, ^origin, {:error, :closed}}, 30_000
+      end
+    end
+
+    # A sink that reports its process and holds its first frame.
+    defp holding_sink(test) do
+      fn frame ->
+        send(test, {:held, frame.seq, self()})
+        Process.sleep(:infinity)
+      end
+    end
+
+    # The ack bound (10,000 ms, the largest) lies past the 5,000 ms window
+    # below, so only the caller's death can close the request within it.
+    defp caller_death_closes(settings) do
+      test = self()
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      {caller, caller_ref} = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+      refute_received {:peer_close, _, _}
+      sink_ref = Process.monitor(sink)
+      killed_at = System.monotonic_time(:millisecond)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+      assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
+      assert_receive {:DOWN, ^sink_ref, :process, ^sink, _}, 5_000
+      assert System.monotonic_time(:millisecond) - killed_at < 5_000
+    end
+
+    test "caller_death_closes_request" do
+      caller_death_closes(Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000))
+    end
+
+    test "caller_death_closes_request with credentials that leave the worker trapping exits" do
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        {:ok, "test-key"}
+      end
+
+      caller_death_closes(
+        Fixture.settings(
+          ack_timeout_ms: 10_000,
+          total_timeout_ms: 300_000,
+          credentials: trapping
+        )
+      )
+    end
+
+    test "no_sink_outlives_a_killed_exchange" do
+      test = self()
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+
+      # The sink runs as a child of the call's scope; its $callers are the
+      # sink call's bounded-call process, then the exchange. That process's
+      # only link is its bounded-call guard, which is suspended so that it
+      # cannot end the sink call itself.
+      [proxy, exchange | _] = callers(sink)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [sink]
+      :erlang.suspend_process(guard)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(sink)
+      assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
+      :erlang.resume_process(guard)
+    end
+
+    defp callers(pid) do
+      {:dictionary, dictionary} = Process.info(pid, :dictionary)
+      Keyword.get(dictionary, :"$callers")
+    end
+
+    # Resumes a process the test suspended, if it is still alive.
+    defp resume(pid) do
+      :erlang.resume_process(pid)
+    catch
+      _, _ -> :ok
+    end
+
+    test "no_worker_outlives_a_killed_exchange_during_trapping_credentials" do
+      test = self()
+
+      # The credentials Need runs in the HTTP worker: it sets trap_exit and is
+      # held, so the worker can neither see the exchange end nor clear the flag.
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {:credentials, self()})
+        receive do: (:go -> {:ok, "test-key"})
+      end
+
+      settings =
+        Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000, credentials: trapping)
+
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:credentials, worker}, 30_000
+      [exchange | _] = callers(worker)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(worker)
+    end
+
+    test "no_sink_outlives_a_killed_exchange_with_its_cleanup_suspended" do
+      test = self()
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:held, 0, sink}, 30_000
+
+      # The sink call's bounded-call guard and the call's scope (the sink's
+      # only link) are both suspended.
+      [proxy, exchange | _] = callers(sink)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [sink]
+      {:links, sink_links} = Process.info(sink, :links)
+      [cleanup] = sink_links -- [proxy]
+      :erlang.suspend_process(guard)
+      :erlang.suspend_process(cleanup)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, elapsed, messages} = await_caller(caller)
+      assert elapsed < 10_000
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(sink)
+      resume(guard)
+      resume(cleanup)
+    end
+
+    # Forced close: the scope cannot act, run/3 kills it at its bound, and the
+    # link's exit signal alone would leave a child that traps exits alive.
+
+    test "forced close: an HTTP worker whose credentials Need traps exits is dead at return" do
+      test = self()
+
+      trapping = fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {:credentials, self()})
+        receive do: (:go -> {:ok, "test-key"})
+      end
+
+      settings =
+        Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000, credentials: trapping)
+
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(holding_sink(test), settings, origin, false)
+      assert_receive {:credentials, worker}, 30_000
+      [exchange | _] = callers(worker)
+      {:links, worker_links} = Process.info(worker, :links)
+      [scope] = worker_links -- [exchange]
+      :erlang.suspend_process(scope)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(worker)
+      resume(scope)
+    end
+
+    test "forced close: a sink that traps exits is dead at return" do
+      test = self()
+
+      sink = fn frame ->
+        Process.flag(:trap_exit, true)
+        send(test, {:held, frame.seq, self()})
+        Process.sleep(:infinity)
+      end
+
+      settings = Fixture.settings(ack_timeout_ms: 10_000, total_timeout_ms: 300_000)
+      origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
+      caller = in_caller(sink, settings, origin, false)
+      assert_receive {:held, 0, held}, 30_000
+      [proxy, exchange | _] = callers(held)
+      {:links, links} = Process.info(proxy, :links)
+      [guard] = links -- [held]
+      {:links, held_links} = Process.info(held, :links)
+      [scope] = held_links -- [proxy]
+      :erlang.suspend_process(guard)
+      :erlang.suspend_process(scope)
+      Process.exit(exchange, :kill)
+
+      assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
+      refute Enum.any?(messages, &trace?/1), inspect(messages)
+      refute Process.alive?(held)
+      resume(guard)
+      resume(scope)
+    end
+
+    # The reviewer's orderings, on the scope itself (scope_start/1,
+    # scope_child/2 and scope_end/1 are public only for these tests).
+
+    test "a sink asked for after the scope began closing is refused and never runs" do
+      test = self()
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+      ref = Process.monitor(pid)
+      :erlang.suspend_process(pid)
+      # The close is queued first, then a start request from a late sink call.
+      _closer = spawn(fn -> Elzoo.ProviderStream.scope_end(scope) end)
+      wait_until(fn -> queued?(pid, :close) end)
+
+      _late =
+        spawn(fn ->
+          send(test, {:late, Elzoo.ProviderStream.scope_child(scope, fn -> send(test, :ran) end)})
+        end)
+
+      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 2} end)
+      :erlang.resume_process(pid)
+      assert_receive {:late, :refused}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+      refute_received :ran
+    end
+
+    test "a caller that dies during the scope's cleanup leaves no child alive" do
+      test = self()
+
+      # A caller that starts a child which traps exits and holds, then ends
+      # the scope; the scope is suspended so the caller dies mid-cleanup.
+      caller =
+        spawn(fn ->
+          scope = Elzoo.ProviderStream.scope_start(self())
+
+          {:ok, child} =
+            Elzoo.ProviderStream.scope_child(scope, fn ->
+              Process.flag(:trap_exit, true)
+              receive do: (:never -> :ok)
+            end)
+
+          {pid, _} = scope
+          send(test, {:scope, pid, child})
+          receive do: (:end -> Elzoo.ProviderStream.scope_end(scope))
+        end)
+
+      assert_receive {:scope, scope, child}, 5_000
+      ref = Process.monitor(child)
+      :erlang.suspend_process(scope)
+      send(caller, :end)
+      wait_until(fn -> queued?(scope, :close) end)
+      Process.exit(caller, :kill)
+      :erlang.resume_process(scope)
+      assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 6_000
+      wait_until(fn -> not Process.alive?(scope) end)
+    end
+
+    test "a scope child runs nothing before its go, and its caller is told first" do
+      test = self()
+
+      # The child body alone (scope_body/4 is public only for this test): it
+      # holds until the go.
+      go = make_ref()
+
+      held =
+        spawn(fn -> Elzoo.ProviderStream.scope_body(go, test, [], fn -> send(test, :acted) end) end)
+
+      refute_receive :acted, 200
+      send(held, {go, :go})
+      assert_receive :acted, 5_000
+
+      # In a scope: when a child acts, its caller already holds its pid.
+      {_, ref} = scope = Elzoo.ProviderStream.scope_start(self())
+      {:ok, child} = Elzoo.ProviderStream.scope_child(scope, fn -> send(test, {:acted, self()}) end)
+      assert_receive {:acted, ^child}, 5_000
+      assert_received {^ref, :child, ^child}
+      Elzoo.ProviderStream.scope_end(scope)
+    end
+
+    test "a start queued past its requester's end runs nothing" do
+      test = self()
+
+      # The scope holds a start request while its requester (a sink call) is
+      # killed, as bounded-call does at the acknowledgement bound.
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+      :erlang.suspend_process(pid)
+
+      requester =
+        spawn(fn -> Elzoo.ProviderStream.scope_child(scope, fn -> send(test, :ran) end) end)
+
+      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
+      ref = Process.monitor(requester)
+      Process.exit(requester, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^requester, :killed}, 5_000
+      :erlang.resume_process(pid)
+      refute_receive :ran, 300
+      Elzoo.ProviderStream.scope_end(scope)
+      refute_received :ran
+
+      # A requester that ends between the scope's check and the child's go: the
+      # child body runs nothing.
+      gone = spawn(fn -> :ok end)
+      gone_ref = Process.monitor(gone)
+      assert_receive {:DOWN, ^gone_ref, :process, ^gone, _}, 5_000
+      go = make_ref()
+
+      body =
+        spawn(fn ->
+          Elzoo.ProviderStream.scope_body(go, gone, [], fn -> send(test, :ran) end)
+        end)
+
+      send(body, {go, :go})
+      refute_receive :ran, 300
+    end
+
+    test "a child that does not trap exits ends with its requester at once" do
+      test = self()
+      {pid, _} = scope = Elzoo.ProviderStream.scope_start(self())
+
+      requester =
+        spawn(fn ->
+          {:ok, child} =
+            Elzoo.ProviderStream.scope_child(scope, fn -> receive do: (:never -> :ok) end)
+
+          send(test, {:child, child})
+          receive do: (:never -> :ok)
+        end)
+
+      assert_receive {:child, child}, 5_000
+      ref = Process.monitor(child)
+      # The child runs once it has linked to its requester; the kill comes after.
+      wait_until(fn -> linked_to?(child, requester) end)
+      # The scope is suspended, so only the child's link to its requester can
+      # end it.
+      :erlang.suspend_process(pid)
+      Process.exit(requester, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 1_000
+      :erlang.resume_process(pid)
+      Elzoo.ProviderStream.scope_end(scope)
+    end
+
+    test "a child that gets to run only after its requester died runs nothing" do
+      test = self()
+      requester = spawn(fn -> receive do: (:never -> :ok) end)
+      go = make_ref()
+
+      # The child is scheduled late: its go is already queued when its
+      # requester is killed, and it reaches its link only after that.
+      child =
+        spawn(fn ->
+          receive do: (:late -> :ok)
+          Elzoo.ProviderStream.scope_body(go, requester, [], fn -> send(test, :ran) end)
+        end)
+
+      ref = Process.monitor(child)
+      send(child, {go, :go})
+      Process.exit(requester, :kill)
+      wait_until(fn -> not Process.alive?(requester) end)
+      send(child, :late)
+      assert_receive {:DOWN, ^ref, :process, ^child, :normal}, 5_000
+      refute_received :ran
+    end
+
+    defp linked_to?(pid, other) do
+      case Process.info(pid, :links) do
+        {:links, links} -> other in links
+        nil -> false
+      end
+    end
+
+    defp queued?(pid, message) do
+      case Process.info(pid, :messages) do
+        {:messages, messages} -> message in messages
+        nil -> false
+      end
+    end
+
+    defp wait_until(check, tries \\ 5_000) do
+      cond do
+        check.() ->
+          :ok
+
+        tries == 0 ->
+          flunk("condition not reached")
+
+        true ->
+          Process.sleep(1)
+          wait_until(check, tries - 1)
+      end
+    end
+  end
+
   describe "protocol" do
     # Hand-built event sequences, applied one raw block at a time.
     defp feed(events, limit \\ 1_000) do
