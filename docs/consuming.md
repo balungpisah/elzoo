@@ -69,6 +69,13 @@ This table summarizes the sections below; it adds no Contract or claim.
 | Known conflicts detected before writing, identical files left intact and no force replacement; copying is not a multi-file transaction | No concurrent writers against a destination, and deliberate merging of updates through a scratch project |
 | A ready Piece that keeps its ID as it improves and also through a breaking change, with an entry in the `## Changes` section of its README for each breaking change: the task, what breaks and how to move; a changed stored format comes with a reader of the old format or a stated migration step | Reading the `## Changes` entries since the revision in its receipt before it takes again and making the moves they name; opting in to a new ID for a new capability or a split, and resolving any module or data-tag overlap |
 
+A Piece's manifest declares the other Pieces it needs in `dependencies`,
+external packages in `providers`, and additional platform applications in
+`applications`. The Registry check reads compiled `lib/` and `cure/` code and
+compares known module references and imported applications with those
+declarations across the Piece's dependency closure. It excludes examples,
+tests and names constructed at runtime.
+
 ## Copy
 
 Install the pinned Elixir/OTP versions and run `mix setup` in Elzoo once.

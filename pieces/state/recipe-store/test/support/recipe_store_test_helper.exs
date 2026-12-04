@@ -27,6 +27,15 @@ defmodule Elzoo.RecipeStore.TestStore do
   def read({_, %{inner: {m, _} = i}}, stream, from, limit), do: m.read(i, stream, from, limit)
   def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
 
+  def latest_checkpoint({_, %{inner: {m, _} = i}}, stream, version),
+    do: m.latest_checkpoint(i, stream, version)
+
+  def read_checkpoint({_, %{inner: {m, _} = i}}, stream, sequence, version),
+    do: m.read_checkpoint(i, stream, sequence, version)
+
+  def put_checkpoint({_, %{inner: {m, _} = i}}, checkpoint),
+    do: m.put_checkpoint(i, checkpoint)
+
   def append({_, %{inner: {m, _} = i, hook: hook}}, stream, expected, records, items) do
     case hook.(stream, expected, records) do
       :pass -> m.append(i, stream, expected, records, items)

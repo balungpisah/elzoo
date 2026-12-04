@@ -39,6 +39,22 @@ defmodule Elzoo.InstallConfigurationTest do
     end
   end
 
+  test "Pieces that use crypto export it in the extra applications instruction", ctx do
+    for id <- ~w(delivery/aggregation domain/entitlement domain/plan domain/recipe-package
+                 runtime/lua-sandbox workflow/untrusted-content workflow/turn-policy) do
+      text = ctx.registry |> Export.plan!([id], ctx.destination) |> instructions()
+
+      assert [_, apps] =
+               Regex.run(
+                 ~r/^Additional OTP applications to include in extra_applications: \[([^\]]*)\]\.$/m,
+                 text
+               ),
+             id
+
+      assert ":crypto" in String.split(apps, ", "), id
+    end
+  end
+
   test "only a closure that declares the field gets a Configuration section", ctx do
     ready =
       for {id, entry} <- ctx.registry.entries, entry["status"] == "ready", do: id
