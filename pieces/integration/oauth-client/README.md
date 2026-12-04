@@ -86,7 +86,7 @@ and one request map with exactly the listed keys.
     `[plug: stub]`). The Piece sets `retry: false`, `redirect: false`, `compressed: false`,
     `raw: true`, its body collector and `receive_timeout` after the host's options, so they
     cannot be turned back on. It never sets `connect_options`;
-    - `exchange_timeout_ms` (1..30,000, default 10,000): the deadline of every exchange, which
+  - `exchange_timeout_ms` (1..30,000, default 10,000): the deadline of every exchange, which
     starts its stop (step 5 says when the call returns);
   - optional `refresh_deadline`: a map with exactly `lock_wait_ms`, `overhead_ms` and
     `persistence_reserve_ms`, all positive integer milliseconds. The reserve must not exceed
@@ -161,7 +161,7 @@ POST of `application/x-www-form-urlencoded` to the provider's endpoint:
 4. The transport Need with the resolved `%{host, port, addresses}`; a failure is `:egress`.
 5. Exactly one Req request, with retries, redirects and compression off, run through
    `runtime/bounded-call` under `exchange_timeout_ms`. It leaves no reply, `:DOWN` or `:EXIT`
-      message in the caller, a request process that crashes or is killed is a stopped exchange
+   message in the caller, a request process that crashes or is killed is a stopped exchange
    (as one stopped at the bound), and the caller's death stops it. `exchange_timeout_ms`
    starts the stop: the request process is killed when bounded-call's guard acts on it, so
    the call normally returns just after the deadline, and at the latest
@@ -257,9 +257,13 @@ failure is `:unavailable` and says nothing about whether a write committed.
   lost, and under rotation the next call sends the spent refresh token again and ends in
   `:reauthorization_required`.
 - For opt-in `access_token/3`, the host must bound pool wait, its Needs and local work within
-  the overhead, which must also cover the return delay after the exchange's deadline (up to
-  5,000 ms when bounded-call's guard is suspended), including response processing, persistence and commit within the post-dispatch
-  reserve. A pre-dispatch check cannot enforce those bounds or recover a result lost after dispatch.
+  the overhead, including response processing, persistence and commit within the post-dispatch
+  reserve. The reserve, `persistence_reserve_ms`, must also hold the return delay after the
+  exchange's deadline (up to 5,000 ms, bounded-call's second bound, when its guard is
+  suspended): at the latest permitted dispatch only `exchange_timeout_ms +
+  persistence_reserve_ms` remains, so that delay is taken from the reserve before processing,
+  persistence and commit. A pre-dispatch check cannot enforce those bounds or recover a result
+  lost after dispatch.
 - The trusted clock, the resolver, the Secrets context, the sealing key Needs and the transport
   Need are host Needs. The transport must connect only to one of the given addresses with SNI
   and `Host` set to `host`; the Piece cannot check that.
