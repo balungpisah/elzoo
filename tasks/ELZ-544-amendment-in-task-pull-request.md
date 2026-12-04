@@ -1,6 +1,6 @@
 # ELZ-544 — flow: a task pull request may amend its own task text, under a check that limits it to that text and its hash, and the queue updates the issue body at the merge
 
-- Dependencies: ELZ-542, ELZ-463, ELZ-526
+- Dependencies: ELZ-542, ELZ-463
 
 Closes #1307.
 
