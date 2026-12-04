@@ -27,7 +27,10 @@ defmodule Elzoo.AiTextDeadlineTest do
 
   defp answer(_request), do: {:ok, {:raw, TestHelper.raw()}}
 
-  defp config(respond, extra \\ Conformance.deadline_options()) do
+  defp config(respond, extra \\ Conformance.deadline_options()),
+    do: config_sink(respond, Sink.to_pid(self()), extra)
+
+  defp config_sink(respond, sink, extra \\ Conformance.deadline_options()) do
     parent = self()
 
     {:ok, c} =
@@ -40,7 +43,7 @@ defmodule Elzoo.AiTextDeadlineTest do
           credentials: fn -> {:ok, @secret} end,
           models: ["test-model"],
           max_output_tokens: 1000,
-          sink: Sink.to_pid(parent)
+          sink: sink
         ] ++ extra
       )
 
@@ -78,13 +81,13 @@ defmodule Elzoo.AiTextDeadlineTest do
   # One dispatch through the owner; returns the delivery, the ms from
   # `:dispatch` to the delivery and the pid that ran `call/2` (when the
   # scripted call reported it).
-  defp dispatch(c, ctx, ref) do
+  defp dispatch(c, ctx, ref, bound \\ 10_000) do
     {:ok, a} = AiText.admission(c, Conformance.declaration(request(), ref, 10_000))
     pid = owner(c, a, ctx)
     started = System.monotonic_time(:millisecond)
     {:ok, :dispatched} = Intent.advance(pid, :dispatch)
     key = a.key
-    assert_receive {AiText, ^key, delivery}, 10_000
+    assert_receive {AiText, ^key, delivery}, bound
     elapsed = System.monotonic_time(:millisecond) - started
     caller = receive(do: ({:caller, p} -> p), after: (0 -> nil))
     # One send: the provider's call/2 ran exactly once for this dispatch.
@@ -150,18 +153,48 @@ defmodule Elzoo.AiTextDeadlineTest do
     end
   end
 
-  test "T1 stall: a call that never returns is unknown{timeout} within 3,000 ms of :dispatch, its process dead at delivery; the send result is timeout; the kit check passes",
+  # What the scripted call records (its process, its ticks) and a sink that
+  # reports, inside the delivery, whether that process is alive and how many
+  # ticks it has made.
+  defp observer do
+    {:ok, obs} = Agent.start_link(fn -> %{call: nil, ticks: 0} end)
+    obs
+  end
+
+  defp observed_sink(test, obs) do
+    fn key, delivery ->
+      %{call: call, ticks: ticks} = Agent.get(obs, & &1)
+      send(test, {:at_sink, key, is_pid(call) and Process.alive?(call), ticks})
+      send(test, {AiText, key, delivery})
+      :ok
+    end
+  end
+
+  test "T1 stall: a call that never returns is unknown{timeout} within 3,000 ms of :dispatch, its process dead when the sink runs; the send result is timeout; the kit check passes",
        ctx do
+    test = self()
+    obs = observer()
+
+    stall = fn _request ->
+      me = self()
+      Agent.update(obs, &%{&1 | call: me})
+      Process.sleep(20_000)
+      {:transport, :timeout}
+    end
+
     [%{id: id}] = Conformance.deadline_scenarios()
-    {delivery, elapsed, caller} = dispatch(config(stall(self())), ctx, "stall")
+    c = config_sink(stall, observed_sink(test, obs))
+    {delivery, elapsed, _} = dispatch(c, ctx, "stall", 3_000)
     assert {:outcome, _, {:unknown, :timeout}} = delivery
     assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
-    assert is_pid(caller) and not Process.alive?(caller)
+    # Observed inside the sink, before the delivery reached the test.
+    assert_received {:at_sink, _, alive_at_sink, 0}
+    refute alive_at_sink
 
     assert :ok ==
              Conformance.check_deadline(id, delivery, 1, %{
                elapsed_ms: elapsed,
-               exchange_stopped: not Process.alive?(caller)
+               exchange_stopped: not alive_at_sink
              })
 
     # The send result is the timeout failure, mapped by the Binding to
@@ -172,48 +205,68 @@ defmodule Elzoo.AiTextDeadlineTest do
     drain()
   end
 
-  test "T2 drip without trip: a call that ticks every 250 ms and never returns is unknown{timeout} by 3,000 ms; no tick after the delivery",
+  test "T2 drip without trip: a call that ticks every 250 ms and never returns is unknown{timeout} by 3,000 ms; it ticked before the delivery, was dead when the sink ran and ticks no more",
        ctx do
     test = self()
+    obs = observer()
 
     drip = fn _request ->
-      send(test, {:caller, self()})
+      me = self()
+      Agent.update(obs, &%{&1 | call: me})
 
       Stream.repeatedly(fn ->
-        Process.sleep(Conformance.drip_interval_ms()) && send(test, :tick)
+        Process.sleep(Conformance.drip_interval_ms())
+        Agent.update(obs, &%{&1 | ticks: &1.ticks + 1})
       end)
       |> Stream.run()
     end
 
-    {delivery, elapsed, caller} = dispatch(config(drip), ctx, "drip")
+    c = config_sink(drip, observed_sink(test, obs))
+    {delivery, elapsed, _} = dispatch(c, ctx, "drip", 3_000)
     assert {:outcome, _, {:unknown, :timeout}} = delivery
     assert elapsed >= 2_000 and elapsed <= 3_000, "elapsed #{elapsed} ms"
-    refute Process.alive?(caller)
-    flush_ticks()
-    refute_receive :tick, 3 * Conformance.drip_interval_ms()
+    assert_received {:at_sink, _, alive_at_sink, ticks_at_sink}
+    refute alive_at_sink
+    # 2,000 ms of 250 ms steps: about 8 ticks before the stop.
+    assert ticks_at_sink >= 4, inspect(ticks_at_sink)
+    Process.sleep(3 * Conformance.drip_interval_ms())
+    assert Agent.get(obs, & &1.ticks) == ticks_at_sink
   end
 
-  defp flush_ticks do
-    receive do
-      :tick -> flush_ticks()
-    after
-      0 -> :ok
-    end
-  end
-
-  test "T3 under the bound: a call that answers after 1,500 ms with total_timeout_ms 2,000 completes as an immediate answer does",
-       ctx do
+  test "T3 under the bound: a call that answers after 1,500 ms with total_timeout_ms 2,000 gives the completed envelope and sink outcome of an immediate answer" do
     slow = fn request ->
       Process.sleep(1_500)
       answer(request)
     end
 
-    {now, _, _} = dispatch(config(&answer/1), ctx, "now")
-    {delivery, elapsed, _} = dispatch(config(slow), ctx, "slow")
-    assert elapsed >= 1_500
-    assert {:outcome, _, {:completed, slow_body}} = delivery
-    assert {:outcome, _, {:completed, now_body}} = now
-    assert Map.drop(slow_body, [:seal]) == Map.drop(now_body, [:seal])
+    # The same request identity, so the two envelopes differ only in the seal,
+    # which each Config's own key makes.
+    now_r = req(config(&answer/1), "t3")
+    slow_r = req(config(slow), "t3")
+    assert now_r.key == slow_r.key
+    key = now_r.key
+
+    {now_env, _, _} = send_in_process(now_r, false)
+    assert_receive {AiText, ^key, {:outcome, "att-1", {:completed, now_body}}}, 1_000
+    started = System.monotonic_time(:millisecond)
+    {slow_env, _, _} = send_in_process(slow_r, false)
+    assert System.monotonic_time(:millisecond) - started >= 1_500
+    assert_receive {AiText, ^key, {:outcome, "att-1", {:completed, slow_body}}}, 1_000
+    assert slow_body == now_body
+
+    assert %{"outcome" => "completed", "value" => %{"seal" => now_seal}} = now_env
+    assert %{"outcome" => "completed", "value" => %{"seal" => slow_seal}} = slow_env
+    unseal = &put_in(&1, ["value", "seal"], nil)
+    assert unseal.(slow_env) == unseal.(now_env)
+    refute slow_seal == now_seal
+
+    for {env, r} <- [{now_env, now_r}, {slow_env, slow_r}] do
+      assert Adapter.validate_result(env, r) == :ok
+      assert Adapter.authenticate(env, r) == :ok
+    end
+
+    assert calls() == 2
+    drain()
   end
 
   test "T4 failures inside the call: a raise, throw or exit, and a call process killed by a linked process, are adapter_error; the sender returns with its trap-exit flag and an empty mailbox; no credential in the logs",
@@ -308,7 +361,8 @@ defmodule Elzoo.AiTextDeadlineTest do
     assert {built.total_timeout_ms, built.call_supervisor} == {600_000, nil}
 
     # The kit.
-    [%{id: id, stub: :stall}] = Conformance.deadline_scenarios()
+    assert Conformance.deadline_scenarios() == [%{id: :stall_past_total, stub: :stall, extra: %{}}]
+    [%{id: id}] = Conformance.deadline_scenarios()
     refute id in Conformance.ids()
     assert length(Conformance.scenarios()) == 15
     assert Conformance.deadline_options() == [receive_timeout_ms: 1_000, total_timeout_ms: 2_000]
@@ -412,10 +466,11 @@ defmodule Elzoo.AiTextDeadlineTest do
     test = self()
     {:ok, sup} = Task.Supervisor.start_link()
     Process.unlink(sup)
+    on_exit(fn -> Process.exit(sup, :kill) end)
     r = req(held(test, call_supervisor: :owner), "t8")
     _task = Task.Supervisor.async_nolink(sup, fn -> Adapter.send_effect(r) end)
     assert_receive {:entered, call, guard}, 5_000
-    assert call in Task.Supervisor.children(sup)
+    was_child = call in Task.Supervisor.children(sup)
     :erlang.suspend_process(guard)
 
     spawn(fn ->
@@ -424,6 +479,7 @@ defmodule Elzoo.AiTextDeadlineTest do
     end)
 
     assert_receive {:stopped, false}, 10_000
+    assert was_child
     :erlang.resume_process(guard)
     assert calls() == 1
   end
@@ -507,6 +563,132 @@ defmodule Elzoo.AiTextDeadlineTest do
     # 1,800 ms.
     assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
     assert calls() == 1
+    drain()
+  end
+
+  ## A named supervisor, a pending start and an exhausted fallback
+
+  @short [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+
+  test "T11 call_supervisor naming a Task.Supervisor that the send does not run under: the call is its child; Supervisor.stop returns with the call dead while its guard is suspended; the send gets adapter_error" do
+    test = self()
+    {:ok, sup} = Task.Supervisor.start_link()
+    Process.unlink(sup)
+    on_exit(fn -> Process.exit(sup, :kill) end)
+    r = req(held(test, call_supervisor: sup), "t11")
+    spawn(fn -> send(test, {:sent, Adapter.send_effect(r)}) end)
+    assert_receive {:entered, call, guard}, 5_000
+    was_child = call in Task.Supervisor.children(sup)
+    :erlang.suspend_process(guard)
+
+    spawn(fn ->
+      :ok = Supervisor.stop(sup)
+      send(test, {:stopped, Process.alive?(call)})
+    end)
+
+    assert_receive {:stopped, false}, 10_000
+    assert was_child
+    :erlang.resume_process(guard)
+    assert_receive {:sent, {:error, :adapter_error, :ai_text}}, 10_000
+    assert calls() == 1
+    drain()
+  end
+
+  test "T12 a start request queued in a suspended Task.Supervisor at the bound is a timeout; the late start never invokes the provider" do
+    {:ok, sup} = Task.Supervisor.start_link()
+    on_exit(fn -> Process.exit(sup, :kill) end)
+    :erlang.suspend_process(sup)
+    probe(req(config(&answer/1, @short ++ [call_supervisor: sup]), "t12"))
+    {result, elapsed} = probed(1_000 + 5_000 + 1_000)
+    assert result == {:error, :timeout, :ai_text}
+    assert elapsed < 2_000, inspect(elapsed)
+    # The start request reached the suspended supervisor and waits there.
+    {:messages, queued} = Process.info(sup, :messages)
+
+    assert Enum.any?(queued, &match?({:"$gen_call", _, {:start_task, _, _, _}}, &1)),
+           inspect(queued)
+
+    :erlang.resume_process(sup)
+    # The late child finds its guard gone and ends without calling the
+    # provider; ELZ-507 lets it end after the return.
+    assert no_children(sup, 2_000)
+    refute_receive {:call, _, _}, 500
+    assert calls() == 0
+    drain()
+  end
+
+  defp no_children(sup, ms) do
+    cond do
+      Task.Supervisor.children(sup) == [] -> true
+      ms <= 0 -> false
+      true -> Process.sleep(20) && no_children(sup, ms - 20)
+    end
+  end
+
+  # Claims to be a Task.Supervisor and traps exits, so it lives on through its
+  # child's exit. It starts the real child, lets it identify itself, reports
+  # it and replies `{:ok, nil}` (a start that does not commit); it reports the
+  # release, {:terminate_child, pid}, as {:release, pid} and never answers it.
+  defp silent_stand_in(test) do
+    pid =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        Process.put(:"$initial_call", @task_supervisor)
+        send(test, :stand_in_ready)
+
+        receive do
+          {:"$gen_call", from, {:start_task, args, _, _}} ->
+            {:ok, child} = apply(Task.Supervised, :start_link, args)
+            settle(child)
+            send(test, {:child, child})
+            GenServer.reply(from, {:ok, nil})
+        end
+
+        silent_loop(test)
+      end)
+
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    assert_receive :stand_in_ready, 5_000
+    pid
+  end
+
+  defp silent_loop(test) do
+    receive do
+      {:"$gen_call", _from, {:terminate_child, pid}} -> send(test, {:release, pid})
+      _ -> :ok
+    end
+
+    silent_loop(test)
+  end
+
+  # Waits until `pid` (and each process linked to it other than the caller)
+  # is waiting in a receive, or has ended.
+  defp settle(pid) do
+    {:links, links} = Process.info(pid, :links) || {:links, []}
+
+    if Enum.all?([pid | links -- [self()]], &settled?/1),
+      do: :ok,
+      else: :erlang.yield() && settle(pid)
+  end
+
+  defp settled?(pid), do: Process.info(pid, :status) in [nil, {:status, :waiting}]
+
+  test "T13 a release the supervisor never answers exhausts the budget: a timeout within the second bound and no provider call" do
+    test = self()
+    sup = silent_stand_in(test)
+    probe(req(config(&answer/1, @short ++ [call_supervisor: sup]), "t13"))
+    {result, elapsed} = probed(1_000 + 5_000 + 1_000)
+    # The :not_started comes only after the guard's cleanup bound, past the
+    # deadline, so no time is left and the plain run does no provider work.
+    assert result == {:error, :timeout, :ai_text}
+    assert elapsed <= 1_000 + 5_000 + 1_000, inspect(elapsed)
+    assert_received {:child, child}
+    # The stand-in lived through its child's exit and was asked for the
+    # release.
+    assert_received {:release, ^child}
+    refute Process.alive?(child)
+    assert Process.alive?(sup)
+    assert calls() == 0
     drain()
   end
 end

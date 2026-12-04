@@ -24,12 +24,12 @@ defmodule Elzoo.AiText.Provider do
     `call_opts.receive_timeout_ms` is the inactivity bound of one wait for
     data. `call/2` runs in a process of its own through
     `runtime/bounded-call`, whose stop begins at the Config's
-    `total_timeout_ms` and ends the process unless its answer or crash has
-    already reached the guard (one queued before the guard acts on the stop,
-    or under a named supervisor one given inside the 500 ms window after the
-    deadline, is still taken, ELZ-507 P4); it must do its whole exchange in
-    that process, or in processes linked to it, so that ending that process
-    stops the exchange and frees its connection.
+    `total_timeout_ms`. An answer or crash of the call that reaches the guard
+    before the process is ended wins, in either form, including one queued
+    behind the stop; under a supervisor the guard ordinarily gives it up to
+    500 ms to end the process before it kills it directly (ELZ-507 P4). It
+    must do its whole exchange in that process, or in processes linked to it,
+    so that ending that process stops the exchange and frees its connection.
   - `decode(exchange, request)` turns a successful exchange into
     `{:ok, %{content, tool_calls, structured, finish, usage, response_id,
     request_id, provider_model}}` or `{:failure, tag}`.

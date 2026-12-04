@@ -43,7 +43,8 @@ defmodule Elzoo.AiText do
   (cap, 1..1,000,000, default 64,000), `receive_timeout_ms` (1..600,000,
   default 120,000: the provider's inactivity bound of one wait for data),
   `total_timeout_ms` (1..3,600,000, default 600,000: the whole provider call,
-  through `runtime/bounded-call`, whose stop begins at this bound, ELZ-507 P4;
+  through `runtime/bounded-call`, whose stop begins at this bound; an answer
+  or crash that reaches the guard before the work is ended wins, ELZ-507 P4;
   no ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
   below). Fixed for the Config's lifetime; no hot update.
 

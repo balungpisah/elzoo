@@ -58,16 +58,20 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
      attempt reaches the send. Each call that runs under a supervisor is a
      temporary child of it and takes one of its slots while it runs.
 
-   The stop of the call begins at `total_timeout_ms`. `{:ok, result}` is
-   handled as before; `{:error, :crashed}` (a raise, throw or exit inside
-   `call/2`, or an end of its process before it answered) is the tag
-   `adapter_error` (Contract outcome `unknown{provider_error}`, delivery
-   result `unknown / unknown / unclassified`); `{:error, :timeout}` is the tag
-   `timeout` (Contract outcome `unknown{timeout}`, delivery result
-   `timed_out / unknown / unclassified`). An answer or crash that reaches the
-   guard before it acts on the stop, or behind the stop, is returned instead
-   of the timeout, in both forms; under a named supervisor, so is one given
-   inside the 500 ms window after the deadline (ELZ-507 P4). What the send
+   `{:ok, result}` is handled as before; `{:error, :crashed}` (a raise, throw
+   or exit inside `call/2`, or an end of its process before it answered) is
+   the tag `adapter_error` (Contract outcome `unknown{provider_error}`,
+   delivery result `unknown / unknown / unclassified`); `{:error, :timeout}`
+   is the tag `timeout` (Contract outcome `unknown{timeout}`, delivery result
+   `timed_out / unknown / unclassified`). The stop of the call begins at
+   `total_timeout_ms`. An answer or crash of the call that reaches the guard
+   before the work is ended wins, in either form, including one queued behind
+   the stop; otherwise the call gives the tag `timeout`. Under a supervisor (a
+   named one, or `:owner` that resolved to one) the guard ordinarily gives the
+   supervisor up to 500 ms to end the work before it kills it directly, so
+   crossing the deadline is not a guaranteed failure (ELZ-507 P4, subject to
+   its cleanup Limits). A fallback with no time left does no provider work.
+   What the send
    task, the call and a named supervisor get is `runtime/bounded-call`'s, cited
    by its property names: no link to the send task and its trap-exit flag
    untouched (P1); no message or monitor left (P2); a crash as a result (P3);
@@ -136,10 +140,11 @@ result, because no provider supplies a replay-safe ground.
 ## Invariants
 
 - One call sends at most one HTTP request (the provider's `call/2`).
-- Each provider call's stop begins at `total_timeout_ms`: an overrun is
-  `unknown{timeout}`, and its process is ended, unless its answer or crash
-  reaches the guard first (ELZ-507 P4, above); the return time is under
-  "Grounding, operations and limits".
+- Each provider call's stop begins at `total_timeout_ms`. An answer or crash
+  of the call that reaches the guard before the work is ended wins, in either
+  form, including one queued behind the stop; otherwise the call is
+  `unknown{timeout}` and its process is ended (ELZ-507 P4, above); the return
+  time is under "Grounding, operations and limits".
 - The credential comes only from the injected Need, is shape-checked before the
   provider is called, and never appears in a result, error, inspect value, log,
   event or EffectIntent state; prompts and outputs never appear in errors or
@@ -273,16 +278,24 @@ refuses it.
   the `:image_input` conformance scenario), configuration and redaction.
   Tests (`test/elzoo/ai_text_deadline_test.exs`), through the adapter: a call
   that never returns and a call that ticks below the receive timeout both end
-  `unknown{timeout}` within 3,000 ms of `:dispatch` with the call's process
-  dead and nothing after the delivery; a call within the bound completes as an
-  immediate answer does; a raise, throw or exit inside the call and a kill of
-  its process are the tag `adapter_error` with no credential in the logs, and
-  a sender with either trap-exit flag keeps it and an empty mailbox; the
-  `total_timeout_ms` and `call_supervisor` edges, and a `struct!/2` Config that
-  names only the enforced keys; the kit's deadline constants and check; by
-  default the call takes no slot; with `call_supervisor: :owner`,
-  `Supervisor.stop/1` of the send's supervisor returns with the call's process
-  dead while its guard is suspended. Finite scenarios, not proofs.
+  `unknown{timeout}` within 3,000 ms of `:dispatch`, with the call's process
+  observed dead inside the sink, the drip's ticks made before the delivery and
+  none after it; a call within the bound gives the completed envelope (the
+  seal aside, each authenticated by its own Config) and sink outcome of an
+  immediate answer; a raise, throw or exit inside the call and a kill of its
+  process are the tag `adapter_error` with no credential in the logs, and a
+  sender with either trap-exit flag keeps it and an empty mailbox; the
+  `total_timeout_ms` and `call_supervisor` edges, and a `struct!/2` Config
+  that names only the enforced keys; the kit's deadline scenario, constants
+  and check; by default the call takes no slot; with `call_supervisor:
+  :owner`, and with a named supervisor that the send does not run under,
+  `Supervisor.stop/1` returns with the call's process dead while its guard is
+  suspended; a pid or a name that does not start the call runs it once in the
+  plain form; a start refused 800 ms into the budget leaves the plain run only
+  the time left; a start request queued in a suspended supervisor at the
+  bound is a timeout whose late start never calls the provider; a release
+  that the supervisor never answers exhausts the budget with no provider
+  call. Finite scenarios, not proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout` and `runtime/bounded-call` Contracts (ELZ-507: its
   properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2, and its
@@ -310,8 +323,10 @@ refuses it.
   bound. With a remote supervisor, a full distribution buffer can suspend the
   guard and the send task, and a receive deadline does not run during that
   suspension (ELZ-507 Limits).
-- Under a named supervisor the call may still run, and its answer or crash be
-  returned, for up to 500 ms after `total_timeout_ms` (ELZ-507 P4).
+- Under a supervisor (a named one, or `:owner` that resolved to one) the guard
+  ordinarily gives the supervisor up to 500 ms to end the work before it kills
+  it directly, so a supervised call may still answer in that window (ELZ-507
+  P4 and its cleanup Limits).
 - The send task's death is seen through a monitor, so the call may run briefly
   after it (ELZ-507 P5 and Limits). The call's process is down before a normal
   return (ELZ-507 P6) except as ELZ-507's Limits state: a call inside a long
@@ -404,15 +419,15 @@ refuses it.
 - **ELZ-473** (#1114, breaking): each provider call is bounded in total by
   the new `total_timeout_ms` (1..3,600,000, default 600,000), and the new
   optional `call_supervisor` names where it runs. What breaks:
-  1. A provider call that has not answered when its stop begins, at
-     `total_timeout_ms` (600,000 by default), is ended and now gives
-     `{:unknown, :timeout}`, delivery result `timed_out / unknown /
-     unclassified`, unless its answer or crash reaches the guard before the
-     guard has ended it: one queued before the guard acts on the stop (in
-     both forms), or under a named supervisor one given inside the 500 ms
-     window after the deadline, is returned instead (ELZ-507 P4). Before, a
-     call ran on while each wait for data stayed shorter than
-     `receive_timeout_ms`.
+  1. The stop of a provider call now begins at `total_timeout_ms` (600,000
+     by default). An answer or crash of the call that reaches the guard
+     before the work is ended wins, in either form, including one queued
+     behind the stop; otherwise the call gives `{:unknown, :timeout}`,
+     delivery result `timed_out / unknown / unclassified`. Under a supervisor
+     the guard ordinarily gives it up to 500 ms to end the work before it
+     kills it directly, so crossing the deadline is not a guaranteed failure
+     (ELZ-507 P4). Before, a call ran on while each wait for data stayed
+     shorter than `receive_timeout_ms`.
   2. `call/2` now runs through `runtime/bounded-call` in a process of its
      own, not in the send task itself. By default (the plain form) no
      supervisor's stop waits for it. Its process is down before the send
