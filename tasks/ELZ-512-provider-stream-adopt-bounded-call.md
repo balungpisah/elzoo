@@ -41,7 +41,10 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
     first.
   - The loop process traps exits. `run/4` starts one scope process per call
     before the exchange; the HTTP worker runs only as a child of the scope,
-    started through it, never linked to the caller or the loop. The scope
+    started through it, and never linked to the caller. A start whose
+    requester has ended is refused, and each child, after its go, links
+    itself to its requester (the loop for the HTTP worker) and runs only if
+    that requester is alive. The scope
     ends a requester's children when that requester ends (the loop for the
     HTTP worker), and on the caller's death, or when `run/4` is about to
     return, it refuses any later child, kills every child, waits up to
@@ -62,7 +65,14 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
   `call(sink, frame)` as a child of the scope and returns its answer; the
   sink's process is that child, so it ends when the bounded call's process
   ends and when the scope closes, and a child the scope refuses runs
-  nothing. Results:
+  nothing. A start still queued when the sink call's process is stopped at
+  its bound is refused, so the sink never runs for a frame the loop has
+  stopped waiting for. Once running, the sink is linked to that process: a
+  sink that does not trap exits ends with it at once; a sink that traps
+  exits survives the link's signal and runs until the scope handles that
+  process's end and kills it (one step of the scope under ordinary
+  scheduling), and at the latest until `run/4` kills every child before it
+  returns. Results:
   - `{:ok, answer}` is handled as today;
   - `{:error, :crashed}` (the sink's process ended, a kill included) is
     `{:incomplete, :sink_failed}`, at once;
@@ -123,6 +133,16 @@ failure bound.
    Need traps exits, and (with the sink call's guard also suspended) a sink
    that traps exits, are each dead at return. Negative control: `run/4`
    without its own kill of the children it was told of; both fail.
+3e. **A start queued past its requester's end runs nothing**: with the scope
+   suspended, a requester queues a start and is killed; after the resume the
+   function never runs. A child body whose requester ended before its go runs
+   nothing either, and so does a child that gets to run only after its
+   requester died (it exits `:normal`). **A child that does not trap exits
+   ends with its requester at once** once the child runs (has linked): with
+   the scope suspended and the child's link to its requester seen, killing the
+   requester ends its child with `:killed` within 1,000 ms. Negative controls:
+   without the scope's check and the child's link check, the first fails;
+   without the child's link, the second fails.
 4. Every existing test of the Piece passes:
    `mix test pieces/delivery/provider-stream/test` exits 0.
 5. Negative control, a temporary edit that is reverted: restore the sink

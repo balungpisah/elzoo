@@ -73,8 +73,11 @@ is sorted. `K = length(heavy) + n`. A `heavy` ID that is not ready, a duplicate 
 not a positive integer are refused. `Elzoo.CheckSelection.aggregate_shards/1` (the tests and `mix check`) and
 `scripts/aggregate-shards.py` (the plan job, the queue, the skip decision) apply the rule; a root test in
 `test/check_selection_test.exs` compares the two ID for ID, and `scripts/test-aggregate-shards.py` tests the script.
-`K` grows by itself: at 40 more ready Pieces one more shard. At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
+As ready non-heavy IDs are added, `K` grows by one whenever their count passes a multiple of `shard_size`.
+At ELZ-542 (153 ready IDs, `shard_size` 40, `heavy`
 `["assembly/checked-command"]`) `K = 5`: one heavy shard and four of 38 IDs.
+At ELZ-556, `shard_size` is 35 and `heavy` is `["assembly/checked-command", "assembly/run-engine"]`, giving `K = 7`,
+because shard 5 warned three times (#1358) and the measured times put shard 2 over budget on a slow runner too.
 
 **A shard.** `test/export_test.exs` generates one test per shard from the loaded Registry (`@tag aggregate_shard: I`,
 limit 1,800,000 ms). It copies the closure of its IDs into one consumer, compiles it, and runs only the test files of its
@@ -136,6 +139,12 @@ shard 4 418 s, shard 5 867 s; their jobs took 9.2, 15.2, 11.2, 11.4 and 18.3 min
 warning. The run's wall time was 38.6 minutes, set by `check-root` (36.9 minutes); the aggregate is off the critical
 path. Main's push wall time before ELZ-542, with the single aggregate job: 39.9, 40.0 and 46.1 minutes (push runs
 47070430883, 47075352586 and 47076609586).
+
+**ELZ-556 measurement.** In hosted run 47209613030 at head `7280262b`, shard totals (with `mix setup` seconds)
+were 254.8 (50), 617.0 (74), 377.0 (52), 234.4 (52), 471.7 (50), 574.0 (59) and 322.8 (70); shards 2 and 7
+ran on slow-class runners. The largest measured or scaled slow-runner total was 832.3 s, and all seven shard jobs
+passed without a budget warning. The run wall time was 50 min 26 s; the full run failed on the unrelated
+`integration/ai-text` consumer timeout (#1352).
 
 ## Spike-only pull requests (ELZ-158)
 
