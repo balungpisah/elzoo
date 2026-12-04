@@ -116,7 +116,8 @@ defmodule Elzoo.CheckSelectionTest do
 
     # `mix check` prints the announcement before it runs any test: Mix.Tasks.Check.run/1 calls announce/1 on
     # its selection, before the test stage.
-    {:ok, ast} = Code.string_to_quoted(File.read!("lib/mix/tasks/check.ex"))
+    source = Mix.Tasks.Check.module_info(:compile)[:source] |> List.to_string()
+    {:ok, ast} = Code.string_to_quoted(File.read!(source))
 
     {_, calls} =
       Macro.prewalk(ast, [], fn
