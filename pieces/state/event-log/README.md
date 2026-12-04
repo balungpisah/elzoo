@@ -61,6 +61,11 @@ identity. Ordinary `read/4` works with either provider.
 
 ## Changes
 
+- ELZ-568 (#1440) adds the optional Store operation
+  `read_with_prefix_identity/4`. Existing providers and readers continue to use
+  ordinary `read/4`. Providers that implement attestation can expose it to
+  readers that reuse a verified prefix.
+
 - ELZ-459 (#1125): breaking for a caller of the removed parts. The Writer's
   `snapshot/1` and its `:snapshot` call are removed: read the model with
   `Writer.query(writer, & &1)`. The `:checkpoint` option must hold

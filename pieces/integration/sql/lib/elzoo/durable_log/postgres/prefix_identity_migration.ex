@@ -105,14 +105,14 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
         SELECT NOT EXISTS (
           SELECT 1 FROM pg_roles r, runtime
           WHERE (r.oid = runtime.oid OR pg_has_role(runtime.oid, r.oid, 'MEMBER'))
-            AND (r.rolsuper
+            AND (r.rolsuper OR r.rolcreaterole
               OR r.oid IN (SELECT oid FROM protected_owners)
               OR has_schema_privilege(r.oid, to_regnamespace($2), 'CREATE')
               OR has_table_privilege(r.oid, to_regclass($3), 'TRIGGER,TRUNCATE')
               OR has_table_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
               OR has_any_column_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE')
-            OR has_function_privilege(r.oid, to_regprocedure($5), 'EXECUTE')
-            OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))
+              OR has_function_privilege(r.oid, to_regprocedure($5), 'EXECUTE')
+              OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))
         )
         """,
         [role, schema, records, marker, bump <> "()"]

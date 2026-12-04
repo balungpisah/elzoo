@@ -20,6 +20,14 @@ defmodule Elzoo.DurableLog.FailingPrefixIdentityMigration do
   end
 end
 
+defmodule Elzoo.DurableLog.RolePrefixIdentityMigration do
+  use Ecto.Migration
+  alias Elzoo.DurableLog.Postgres.PrefixIdentityMigration
+
+  def runtime_role(prefix), do: prefix <> "_runtime"
+  def up, do: PrefixIdentityMigration.up(runtime_role(prefix()))
+end
+
 defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
   use ExUnit.Case, async: false
   alias Ecto.Adapters.SQL
@@ -31,6 +39,7 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     Postgres,
     PostgresHarness,
     Record,
+    RolePrefixIdentityMigration,
     TestMigration,
     TestPrefixIdentityMigration,
     TestRepo
@@ -117,8 +126,78 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     refute first == second
   end
 
+  @tag skip: is_nil(System.get_env("ELZOO_TEST_ADMIN_DATABASE_URL"))
+  test "migration refuses unsafe role attributes and effective grants", c do
+    admin_url = System.fetch_env!("ELZOO_TEST_ADMIN_DATABASE_URL")
+    assert database_endpoint(admin_url) == database_endpoint(PostgresHarness.database_url!())
+
+    {:ok, admin} =
+      TestRepo.start_link(
+        name: nil,
+        url: admin_url,
+        pool_size: 1,
+        log: false
+      )
+
+    runtime_name = RolePrefixIdentityMigration.runtime_role(c.prefix)
+    grant_name = c.prefix <> "_grants"
+    runtime = Postgres.identifier(runtime_name)
+    granted = Postgres.identifier(grant_name)
+    admin_sql = fn statement -> SQL.query!(admin, statement, [], log: false) end
+
+    assert %{rows: [[true]]} =
+             admin_sql.("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+
+    try do
+      admin_sql.("CREATE ROLE #{runtime}")
+      admin_sql.("CREATE ROLE #{granted}")
+      sql("GRANT TRIGGER ON #{records(c)} TO #{granted}")
+
+      for {inherit, set} <- [{true, false}, {false, true}] do
+        admin_sql.("GRANT #{granted} TO #{runtime} WITH INHERIT #{inherit}, SET #{set}")
+
+        assert [[^inherit, ^set, ^inherit]] =
+                 sql(
+                   """
+                   SELECT pg_has_role($1, $2, 'USAGE'), pg_has_role($1, $2, 'SET'),
+                          has_table_privilege($1, $3, 'TRIGGER')
+                   """,
+                   [runtime_name, grant_name, records(c)]
+                 ).rows
+
+        assert_unsafe_role(c)
+      end
+
+      sql("REVOKE TRIGGER ON #{records(c)} FROM #{granted}")
+
+      for role <- [runtime, granted] do
+        admin_sql.("ALTER ROLE #{role} CREATEROLE")
+        assert_unsafe_role(c)
+        admin_sql.("ALTER ROLE #{role} NOCREATEROLE")
+      end
+
+      assert :ok = migrate(c, RolePrefixIdentityMigration)
+    after
+      sql("DROP SCHEMA #{c.schema} CASCADE")
+      admin_sql.("DROP ROLE IF EXISTS #{runtime}, #{granted}")
+      Supervisor.stop(admin)
+    end
+  end
+
   test "runtime role keeps its Store operations and cannot bypass invalidation", c do
+    sql("GRANT TRIGGER ON #{records(c)} TO #{c.role}")
+    assert_raise RuntimeError, ~r/runtime role has privileges/, fn -> migrate(c) end
+    sql("REVOKE TRIGGER ON #{records(c)} FROM #{c.role}")
     migrate(c)
+
+    trigger_fun = c.schema <> ".test_runtime_trigger()"
+
+    sql("""
+    CREATE FUNCTION #{trigger_fun} RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RETURN NULL; END; $$
+    """)
+
+    sql("GRANT EXECUTE ON FUNCTION #{trigger_fun} TO #{c.role}")
 
     as_role(c, fn ->
       append(c.store, "pg", 0, 2)
@@ -126,25 +205,29 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
       assert {:ok, [^row], _} = Log.read(c.store, "pg", 1, 1)
       assert {:committed, 1} = Postgres.put_checkpoint(c.store, checkpoint(row))
       assert {:committed, 1} = Postgres.retain(c.store, "pg", 0, 1, <<19::128>>)
+      assert {:error, {:pruned, 1}} = Log.read(c.store, "pg", 1, 1)
+      assert {:error, {:pruned, 1}} = attested(c.store)
       assert {:ok, [_], %{low_water: 1}, changed} = attested(c.store, 2)
       refute changed == old
 
-      assert [[false, false, false, false]] =
+      assert [[false, false, false, false, true]] =
                sql(
                  """
                  SELECT pg_has_role(current_user, session_user, 'MEMBER'),
                         has_schema_privilege(current_user, $1, 'CREATE'),
                         has_parameter_privilege(current_user, 'session_replication_role', 'SET'),
-                        has_function_privilege(current_user, $2, 'EXECUTE')
+                        has_function_privilege(current_user, $2, 'EXECUTE'),
+                        has_function_privilege(current_user, $3, 'EXECUTE')
                  """,
-                 [c.prefix, c.schema <> ".elzoo_log_bump_prefix_identity()"]
+                 [c.prefix, c.schema <> ".elzoo_log_bump_prefix_identity()", trigger_fun]
                ).rows
 
       for statement <- [
             "UPDATE #{c.schema}.elzoo_log_prefix_identity SET generation = 0",
             "TRUNCATE #{c.schema}.elzoo_log_records, #{c.schema}.elzoo_outbox",
             "ALTER TABLE #{c.schema}.elzoo_log_records DISABLE TRIGGER elzoo_log_prefix_identity_bump",
-            "CREATE TRIGGER extra AFTER UPDATE ON #{c.schema}.elzoo_log_records FOR EACH STATEMENT EXECUTE FUNCTION #{c.schema}.elzoo_log_bump_prefix_identity()",
+            "CREATE TRIGGER extra AFTER UPDATE ON #{records(c)} FOR EACH STATEMENT EXECUTE FUNCTION #{trigger_fun}",
+            "CREATE OR REPLACE TRIGGER elzoo_log_prefix_identity_bump AFTER UPDATE ON #{records(c)} FOR EACH STATEMENT EXECUTE FUNCTION #{trigger_fun}",
             "SET session_replication_role = replica"
           ] do
         assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
@@ -161,7 +244,9 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     append(c.store, "pg", 0, 1)
     assert {:ok, [first], _, identity} = attested(c.store)
     append(c.store, "pg", 1, 1)
-    assert {:ok, [], head, ^identity} = attested(c.store, 3)
+
+    assert {:ok, [%{sequence: 2}], %{revision: 2, low_water: 0} = head, ^identity} =
+             attested(c.store, 2)
 
     updated = %{first | payload: "rewritten"}
     replace(c, updated)
@@ -245,12 +330,13 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     assert {:ok, _, head, initial} = attested(c.store)
     parent = self()
     first = Task.async(fn -> hold_mutation(c, "pg", parent) end)
-    assert_receive {:mutated, "pg", first_pid}, 5_000
+    assert_receive {:mutated, "pg", first_pid, first_backend}, 5_000
     second = Task.async(fn -> hold_mutation(c, "other", parent) end)
-    assert_receive {:mutating, "other"}, 5_000
+    assert_receive {:mutating, "other", second_backend}, 5_000
+    assert observe_block(second, second_backend, first_backend, 500) == :blocked
     send(first_pid, :commit)
     assert {:ok, :ok} = Task.await(first)
-    assert_receive {:mutated, "other", second_pid}, 5_000
+    assert_receive {:mutated, "other", second_pid, ^second_backend}, 5_000
     assert {:ok, [], ^head, observed_first} = attested(c.store, 2)
     send(second_pid, :commit)
     assert {:ok, :ok} = Task.await(second)
@@ -291,7 +377,7 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
       end)
 
     assert_receive {:truncating, writer_backend}, 5_000
-    observed = observe_truncate(writer, writer_backend, reader_backend, 500)
+    observed = observe_block(writer, writer_backend, reader_backend, 500)
     send(reader_pid, :continue)
     assert {:ok, [^row], ^head, ^original} = Task.await(reader)
     assert observed == :blocked
@@ -309,9 +395,9 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     sql("ANALYZE #{records(c)}")
     {large, page_sql} = queries(c, revision + 1)
     assert small == large
-    plan = sql("EXPLAIN (FORMAT JSON) #{page_sql}", ["pg", revision + 1, 1]).rows
-    assert inspect(plan) =~ "Index Scan"
-    assert inspect(plan) =~ "Index Cond"
+    from = revision + 1
+    [[[%{"Plan" => plan}]]] = sql("EXPLAIN (FORMAT JSON) #{page_sql}", ["pg", from, 1]).rows
+    assert sequence_index_bound?(plan, from), "sequence bound missing from #{inspect(plan)}"
 
     insert(c, record("pg", revision + 1, <<91::128>>))
     assert {:ok, [%{sequence: tail}], %{revision: ^revision}, _} = attested(c.store, revision + 1)
@@ -322,6 +408,17 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
 
   defp migrate(c, module \\ TestPrefixIdentityMigration),
     do: Ecto.Migrator.up(TestRepo, 2, module, prefix: c.prefix, log: false)
+
+  defp database_endpoint(url) do
+    uri = URI.parse(url)
+    {uri.host, uri.port || 5432, uri.path}
+  end
+
+  defp assert_unsafe_role(c) do
+    assert_raise RuntimeError, ~r/runtime role has privileges/, fn ->
+      migrate(c, RolePrefixIdentityMigration)
+    end
+  end
 
   defp records(c), do: c.schema <> ".elzoo_log_records"
   defp delete_first(c), do: "DELETE FROM #{records(c)} WHERE stream = 'pg' AND sequence = 1"
@@ -414,9 +511,10 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
 
   defp hold_mutation(c, stream, parent) do
     TestRepo.transaction(fn ->
-      send(parent, {:mutating, stream})
+      pid = backend()
+      send(parent, {:mutating, stream, pid})
       sql("UPDATE #{records(c)} SET payload = 'mutated' WHERE stream = $1", [stream])
-      send(parent, {:mutated, stream, self()})
+      send(parent, {:mutated, stream, self(), pid})
 
       receive do
         :commit -> :ok
@@ -449,21 +547,29 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     pid
   end
 
-  defp observe_truncate(writer, waiting, reader, retries) when retries > 0 do
+  defp observe_block(task, waiting, blocker, retries) when retries > 0 do
     cond do
-      sql("SELECT $1 = ANY(pg_blocking_pids($2))", [reader, waiting]).rows == [[true]] ->
+      sql("SELECT $1 = ANY(pg_blocking_pids($2))", [blocker, waiting]).rows == [[true]] ->
         :blocked
 
-      Task.yield(writer, 0) ->
+      Task.yield(task, 0) ->
         :finished
 
       true ->
         Process.sleep(10)
-        observe_truncate(writer, waiting, reader, retries - 1)
+        observe_block(task, waiting, blocker, retries - 1)
     end
   end
 
-  defp observe_truncate(_, _, _, 0), do: flunk("TRUNCATE neither waited nor completed")
+  defp observe_block(_, _, _, 0), do: flunk("database session neither waited nor completed")
+
+  defp sequence_index_bound?(%{"Index Cond" => condition}, from) do
+    condition =~ ~r/\bsequence"?\s*>=\s*'?#{from}\b/
+  end
+
+  defp sequence_index_bound?(plan, from) do
+    Enum.any?(Map.get(plan, "Plans", []), &sequence_index_bound?(&1, from))
+  end
 
   defp queries(c, from) do
     ref = make_ref()
@@ -490,7 +596,6 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
         String.contains?(statement, "ORDER BY sequence LIMIT")
       end)
 
-    assert page =~ "sequence >= $2"
     assert Enum.all?(statements, fn {_, rows} -> rows in [0, 1] end)
     {{length(statements), Enum.sum(Enum.map(statements, &elem(&1, 1)))}, page}
   end
