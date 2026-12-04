@@ -207,7 +207,7 @@ external-effect boundaries need relevant adversarial and real-service
 evidence where applicable. This strengthens relevant scenarios and review,
 not unrelated tests by default. Shared executable paths, root dependencies or
 pins, scripts/workflows, exports, transitive consumption or uncertain impact
-use the full/affected local gate. The existing `mix check --affected` root
+require the full hosted check; a local full/affected run is optional. The existing `mix check --affected` root
 fallback is unchanged and is not a selective spike command. Record isolation,
 actual classifier result, checks and limitations in the existing PR evidence
 fields. A green root suite that did not execute the spike is not spike

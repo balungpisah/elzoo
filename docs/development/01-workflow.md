@@ -1,3 +1,5 @@
+> Current rule: the exact-head hosted check is required; local gates are optional and do not block ready or merge. AGENTS.md section 5 supersedes historical local-gate statements below.
+
 # Development workflow
 
 > **Replaced for workflow rules.** `AGENTS.md` at the repository root is the workflow. Where this page
