@@ -1,12 +1,12 @@
 # ELZ-565 — assembly/run-engine bounds the finish-room fixture's status wait
 
-- Dependencies: ELZ-504, ELZ-505, ELZ-560
+- Dependencies: ELZ-504, ELZ-560
 
 Closes #1406.
 
 ## Contract and scope
 
-Test-only repair of the ready Piece. In hosted run 47267092841, attempt 1 timed out inside a status call from `room_run/1`. Attempt 2 passed at the same head. At `0a32c72e`, the helper counts up to 20,000 polls with a 5 ms sleep and `RunEngine.status/1` can wait 60 seconds per poll. The shared fixture needs a monotonic budget that expires inside the tests' 240-second limit and leaves time for their assertions and cleanup. RunEngine lane order is ELZ-504, ELZ-505, ELZ-560, then this task. ELZ-560 edits the same test and helper.
+Test-only repair of the ready Piece. In hosted run 47267092841, attempt 1 timed out inside a status call from `room_run/1`. Attempt 2 passed at the same head. At `0a32c72e`, the helper counts up to 20,000 polls with a 5 ms sleep and `RunEngine.status/1` can wait 60 seconds per poll. The shared fixture needs a monotonic budget that expires inside the tests' 240-second limit and leaves time for their assertions and cleanup. ELZ-565 follows ELZ-560. ELZ-560 edits the same test and helper.
 
 Paths: `pieces/assembly/run-engine/test/elzoo/run_engine_test.exs` and `pieces/assembly/run-engine/test/support/run_engine_test_helper.exs`. No runtime, Piece Contract or index edit.
 

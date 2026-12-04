@@ -20,19 +20,19 @@ layout.
 Facts to confirm on the base you start from (all dependencies merged). If
 one differs, stop and ask.
 
-- **Load.** After `ELZ-531`, every operation
-  seeds from the newest usable root at R. It reads every node and chunk of
-  the tree (every version record ever recorded), then folds at most
-  `checkpoint_rows` rows after R, plus its own.
+- **Load.** After `ELZ-531`, each successful seeded load reads every node
+  and chunk of its selected tree and folds the actual rows after R through
+  the sampled revision. It checks the witness at R when retained. An
+  unpruned load without a usable root reads from 1.
 - **Node format.** A node is a fixed-width binary. Only the root carries
   `max_version` and `head_version`. Each entry has `first`, `last`,
   `highest_committed` (the maximum over its subtree), `child_sequence`,
   `child_index` and the child's digest. A child is read with
   `read_checkpoint(stream, child_sequence, checkpoint_version() +
   child_index)`.
-- **Writer.** The automatic writer writes at a constant threshold
-  (`checkpoint_rows`). It copies every unchanged entry and writes only the
-  changed and new chunks and their paths.
+- **Writer.** The automatic writer attempts a checkpoint at a constant
+  threshold (`checkpoint_rows`). An incremental write copies unchanged
+  entries and writes only changed and new chunks and their paths.
 - **What each operation takes from the loaded view on main** (`artifact.ex`):
   - `stage/4`: `max_version` only;
   - `abort/3`, `delete/4` and `status/3`: the record of their version;
@@ -53,12 +53,14 @@ one differs, stop and ask.
       step 2.2 does, then check the root as ELZ-531 does:
       `valid?/1`, same stream, fold version, `low_water <= R <= revision`,
       exact cursor, single witness, strict decode of its at most F entries.
-      The Store hashes only the root and the nodes this load reads: depth ×
-      at most F × 70 bytes, not the whole tree.
+      Each node model uses `33 + 100 × k` bytes for k entries, at most
+      `33 + 100 × F`. The Store digest covers the canonical checkpoint
+      bytes, including framing, of each node the load reads.
    2. **Tail.** Read the tail from R (from R+1 when R == `low_water`), with
-      the witness check and the restart of ELZ-531 (step 2.8). The
-      tail is at most `checkpoint_rows` rows plus the rows of operations
-      that appended while their own checkpoint write failed. ELZ-531's event reports such failures.
+      the witness check and the restart of ELZ-531 (step 2.8). Process the
+      actual tail through the sampled revision. Automatic writes target a
+      threshold; failed or skipped writes, direct appends, concurrency,
+      rejected roots or disabled writes can leave a longer tail.
       - Collect the versions that the tail rows name.
       - Versions above `max_version` are new since R. They seed from their
         rows and must be contiguous from `max_version + 1`.
@@ -121,7 +123,8 @@ one differs, stop and ask.
      of those, it reads the path to that version's chunk, and the key is
      recorded exactly when that version's record carries it
      (`Record.object_key/4`). Every other listed key is unrecorded. Its
-     cost is bounded by the page size and the depth.
+     successful seeded cost is its listed-key paths, actual tail and
+     tail paths. A fallback adds the full read required by item 1.
    - **Unchanged:** the index load. `list`'s id set and the index writer
      belong to `ELZ-533`.
 3. **The writer from a selective load.** ELZ-531's incremental
@@ -137,12 +140,11 @@ one differs, stop and ask.
    load already read them. That adds at most depth nodes and one chunk to a
    writing operation.
 
-   The threshold stays `checkpoint_rows`, a constant. A write stores at most
-   (`checkpoint_rows` + its own rows + 1) chunks, at most twice that after
-   splits, and depth nodes per chunk written. That is ELZ-531's
-   storage factor. The writer never names a child below the `low_water` of
-   the head it loaded under. If a compaction runs between the load and the
-   write, readers handle the result as step 1.7 says.
+   The constant threshold stays `checkpoint_rows`. For an incremental
+   write, use ELZ-531's storage estimate with actual T = R' − R, the
+   largest chunk model the write uses, resulting depth and effective
+   fanout. The writer never names a child below the `low_water` of the head
+   it loaded under. If compaction intervenes, see step 1.7.
 4. **Unchanged.** The stored formats, the row format, result shapes, access
    rules, `list` pagination, the index, and the threshold.
 5. **Contract change, stated openly.**
@@ -161,14 +163,15 @@ one differs, stop and ask.
    - **The cost text.** Replace ELZ-531's per-operation cost
      sentence (the one that holds "until
      `ELZ-532` merges") with:
-     > A selective operation reads the root, depth − 1 nodes per path it
-     > follows, at most `checkpoint_chunk_records` records per chunk read,
-     > and at most `checkpoint_rows` rows written since the root plus its
-     > own. It follows one path for its version, one for the head, and one
-     > per chunk that the rows since the root name. So its cost depends on
-     > `checkpoint_rows`, `checkpoint_chunk_records`, the fanout and the
-     > depth, `ceil(log_F(chunks))`, which grows logarithmically. It does
-     > not depend on the number of versions in any other way.
+     > A successful selective seeded load reads the root, the remaining
+     > nodes and chunk on each required path, and the actual rows since
+     > the root through the sampled revision, plus the witness at R when
+     > retained. Paths depend on the requested version, head and versions
+     > named by tail rows. Their cost depends on effective fanout, chunk
+     > size and actual depth. Packed full trees have logarithmic depth;
+     > incremental trees follow ELZ-531's level-byte limit. Unpruned
+     > fallback reads from 1. The threshold targets a short tail without
+     > imposing a hard bound.
      > `sweep_unrecorded/4` reads one path per listed key that names a
      > recorded version. `versions/3` and `compact` decode every record.
      > Until `ELZ-534` merges, `reap/3` and
@@ -181,8 +184,9 @@ one differs, stop and ask.
      - what breaks: a selective operation does not report damage in a node
        or chunk it does not read, and an incremental write carries such
        damage forward;
-     - how to move: nothing; set `checkpoint_rows: :never` to keep the
-       full-history rule, as before.
+     - how to move: no migration. `checkpoint_rows: :never` disables
+       automatic writes; a root-free, unpruned stream keeps the
+       full-history rule. Reads continue probing both root keys.
    - **No migration:** trees written by ELZ-531 are read as they
      are.
 
@@ -204,15 +208,17 @@ The tests use the Memory Store with FakeS3 unless marked. Count with ELZ-531's S
 count line is a finite scenario test, not a proof. In the PR body, write
 "listed scenarios pass" (`AGENTS.md` section 5).
 
-1. **Cost depends on chunk size, fanout, threshold and depth, not on the
-   number of versions.**
+1. **Seeded cost depends on chunk size, fanout, actual tail length
+   and depth.**
    - **Setup:** `checkpoint_fanout: 4`, `checkpoint_chunk_records: 8`,
      `checkpoint_rows: 16`. Build one artifact with V = 40 versions (depth
      2) and one with V = 800 (depth 4). Versions may be built with `put`, or,
      for speed, with a test helper that appends valid lifecycle rows
      through the Store. Uploads are then needed only for the versions that
      `get` reads.
-   - **Tail:** write a root at R with `compact/3` or the automatic writer.
+   - **Tail:** write packed full roots at R using `compact/3` and
+     limits that fit every intended eight-record chunk and four-entry
+     node including Store framing.
      Then append T = 3 rows: stage and commit a new version, and delete
      version 2.
    - **Calls measured:** `head/4`, `get/4` of version 1 and of `:head`,
@@ -223,9 +229,10 @@ count line is a finite scenario test, not a proof. In the PR body, write
      chunk decode), the nodes decoded, and the Store calls by kind (`:head`,
      `:latest_checkpoint`, `:read_checkpoint`, `:read`).
    - **Required:**
-     - Each operation's count is exactly 1 (root) + (depth − 1) nodes per
-       path, for the distinct paths, + the chunks item 2 names + the chunks
-       the tail touches.
+     - Count each distinct checkpoint node or chunk on the paths
+       required by item 2 and the tail once, including the root once.
+       Include any extra right-edge path when testing a write at the
+       threshold.
      - Its decoded records are at most 8 × (chunks read) plus the tail rows.
      - Pin the counts for both V. The only difference allowed between them
        is the depth term.
@@ -233,8 +240,10 @@ count line is a finite scenario test, not a proof. In the PR body, write
        chunk, and nothing else beyond its tail paths (count it).
      - `sweep_unrecorded/4` with `page_size: 10` reads at most 10 paths for
        both V = 40 and V = 800.
-   - **Maximum tail.** Rerun with the tail at its maximum:
-     `checkpoint_rows − 1` rows, spread over distinct chunks, for both V.
+   - **Controlled sub-threshold tail.** Rerun with
+     15 rows touching the same five selected chunks in each tree, three
+     valid tail rows per chunk, using distinct versions where needed.
+     Count the union of node reads over the selected paths.
      The tail term is the same for both, and the only difference is again
      the depth term.
    - Record ELZ-531's counts for the same scenario (every record and
@@ -334,9 +343,9 @@ count line is a finite scenario test, not a proof. In the PR body, write
   call, because the Contract records no confirmed cleanup. Removing that
   needs a recorded cleanup state, which is a separate Contract change in
   that task.
-- **Tree depth**, `ceil(log_F(chunks))`. Each operation reads the root and
-  depth − 1 nodes per path it follows, and the Store hashes those nodes.
-  This is the one term that still grows, and it grows logarithmically.
+- **Tree depth.** Each seeded descent reads one node per level and its
+  chunk. Packed full trees use logarithmic depth. Incremental trees can
+  grow deeper through splits, up to ELZ-531's level-byte limit.
   - **Why it stays: the Store's read model.** A child must be read as of
     the root's revision R. `latest_checkpoint` returns the newest child of a
     fold version, which a later write can have replaced, so it is not a read
@@ -348,16 +357,17 @@ count line is a finite scenario test, not a proof. In the PR body, write
       records more than a bounded number F of children costs more than a
       bounded read.
     - So reaching one of n children as of R needs a chain of parents from
-      the root of length at least `log_F(n)`. A fixed-fanout tree meets that
-      bound exactly.
+      the root of length at least `log_F(n)`. A packed full tree reaches
+      `max(1, ceil(log_F(n)))` node levels.
   - **How a reviewer can test it:** case 1 pins the counts at two depths,
-    and they differ only by the depth term. With the default F = 64, the
-    depth is at most 4 up to 16,777,216 chunks.
+    and they differ only by the depth term. Four packed levels at
+    effective F = 64 can address 16,777,216 chunks by fanout, subject to
+    ELZ-531's lower Store child-count ceiling.
   - **The head descent:** "the highest committed version below v" uses the
     same path, through `highest_committed` on every entry, so it adds no
     other growing term.
-- **The tail** is at most `checkpoint_rows` plus the rows written while
-  checkpoint writes kept failing. Failures are reported by the
-  `[:elzoo, :artifact, :checkpoint]` event with `outcome: :failed`. With a
-  working Store, the tail does not grow.
+- **The tail** is the actual rows since the selected checkpoint, plus the
+  witness when retained. The constant write threshold targets a short
+  tail. It does not bound failed or skipped writes, direct appends,
+  concurrency, rejected roots or disabled automatic writes.
 - **The index** is ELZ-533's.
