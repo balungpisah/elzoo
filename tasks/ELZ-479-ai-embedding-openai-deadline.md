@@ -1,4 +1,4 @@
-# ELZ-479 — integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline
+# ELZ-479 — integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call
 
 - Dependencies: ELZ-478
 
@@ -14,8 +14,16 @@ On `main`, `Elzoo.AiEmbedding.OpenAI.call/2`
 passes `[max_retries: 0, receive_timeout: call_opts.receive_timeout_ms]` as
 `req_http_options`. Its only time setting therefore bounds each wait for socket
 data, not the call (#1114; confirmed by reading the code only). After
-ELZ-478, the interface runs `call/2` in a process linked only
-to an unlinked guard, and the guard kills it at `total_timeout_ms`. The provider's code needs no change:
+ELZ-478, the interface runs `call/2` through `runtime/bounded-call` in a
+process of its own, never linked to the send task, and starts stopping it at
+`total_timeout_ms`. An answer or crash of the call that reaches the guard
+before the work is ended wins, in either form, including one queued behind the
+stop; under a named supervisor that includes one given in the 500 ms window in
+which the guard, under ordinary scheduling, waits for the supervisor to end the
+work before killing it directly (ELZ-507 P4). Otherwise the call is ended and
+gives `unknown{timeout}`, within ELZ-507's Limits (a long native call, a remote
+supervisor's distribution channel); ending that process stops the exchange.
+The provider's code needs no change:
 `call/2` calls `Req.request/1` synchronously in the calling process. Confirm
 this on `main` before you start; if it fails, stop and comment on the issue.
 
@@ -48,7 +56,8 @@ Under the existing Piece ID `integration/ai-embedding-openai`:
 - README:
   - "What the Piece owns and what it adopts" describes `receive_timeout`. Add:
     it is Req's per-wait inactivity bound, and the interface's
-    `total_timeout_ms` ends the call.
+    `total_timeout_ms` starts stopping the call, with the result rule, the
+    supervised 500 ms window and ELZ-507's Limits as stated above (P4).
   - "Grounding and limits": add both tests to **Tests**, and amend the "Stub evidence only" sentence ("Every scenario runs against an in-process function plug"): one deadline test uses a loopback socket; still no live call.
 - `## Changes` entry, **non-breaking**: the provider is now tested against the
   interface's total deadline. Take it together with the `integration/ai-embedding`

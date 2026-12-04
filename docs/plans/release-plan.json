@@ -13776,7 +13776,7 @@
       ],
       "issue": 1142,
       "url": "https://github.com/balungpisah/elzoo/issues/1142",
-      "issue_body_sha256": "5ea2b58776e2e36a99c10ca33ceb4d8b56032b782ce2bbbfdf3ff40ae25f4d44"
+      "issue_body_sha256": "d5eac527219bbefce8a5f38f871dcec500646382fbf0b42c6c11e5f04c323297"
     },
     {
       "id": "ELZ-464",
@@ -14064,7 +14064,7 @@
       ],
       "issue": 1152,
       "url": "https://github.com/balungpisah/elzoo/issues/1152",
-      "issue_body_sha256": "3b8446624f1f41984ea074fa13cff13fae885c75bcc645abc24b9fd15ff3ce28"
+      "issue_body_sha256": "c37a6066ed5ea19e475ea3c60be7e9f95b35f14aba4d1b6ec3a73d696ebb8a63"
     },
     {
       "id": "ELZ-474",
@@ -14093,7 +14093,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "9196edb15f37af58b39809963b5db8b5bd091d3e33c37302a3781127f4fbaafd"
+      "issue_body_sha256": "289e8622f089c053c673d18dc2f45a56ba3662885d0508c16afd295a868abd75"
     },
     {
       "id": "ELZ-475",
@@ -14122,7 +14122,7 @@
       ],
       "issue": 1154,
       "url": "https://github.com/balungpisah/elzoo/issues/1154",
-      "issue_body_sha256": "4262f4a8dcb5a89c3a3581333bdae6b23e81ab935b56c6bdd3e6f3f31135d764"
+      "issue_body_sha256": "b9604d8afa173db384d6b5107b269dc83a8f84e7a19434ac6a014d230a3ec497"
     },
     {
       "id": "ELZ-476",
@@ -14151,7 +14151,7 @@
       ],
       "issue": 1155,
       "url": "https://github.com/balungpisah/elzoo/issues/1155",
-      "issue_body_sha256": "ca232508710c4bc44d421b7260b9ee207d832556e7a903b7f9da2924c501ffff"
+      "issue_body_sha256": "08c30b5248fba3f9dda6967545fccd899f44b1c93bdd4eb122de5a61dcc480c7"
     },
     {
       "id": "ELZ-477",
@@ -14180,7 +14180,7 @@
       ],
       "issue": 1156,
       "url": "https://github.com/balungpisah/elzoo/issues/1156",
-      "issue_body_sha256": "6c25c52914f3e711969d41ebd7789530575b972abe915d3c4566badc0f173a77"
+      "issue_body_sha256": "e9ca8416fb82365af06408132e7016500b27c8f4de0816b5286759b218dccbaf"
     },
     {
       "id": "ELZ-478",
@@ -14190,7 +14190,8 @@
       "stage": "later",
       "dependencies": [
         "ELZ-536",
-        "ELZ-507"
+        "ELZ-507",
+        "ELZ-558"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14210,11 +14211,11 @@
       ],
       "issue": 1157,
       "url": "https://github.com/balungpisah/elzoo/issues/1157",
-      "issue_body_sha256": "2845ea20c91aaec01face5433e940875be6657d8157ed125075efdf3b5955cfa"
+      "issue_body_sha256": "741c781f3139dc1f446b497f90fc7d977ff8841db4b3257843fb624e26dfc215"
     },
     {
       "id": "ELZ-479",
-      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -14239,7 +14240,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "185b09408bfed5971771f857999cf770a8a848662ea0892adf8d0eb9f3bda601"
+      "issue_body_sha256": "b1308c41f8ae547493d56ca7d46b725a841242ed52ee17f04186242bfc820c42"
     },
     {
       "id": "ELZ-480",
@@ -15117,7 +15118,7 @@
       ],
       "issue": 1234,
       "url": "https://github.com/balungpisah/elzoo/issues/1234",
-      "issue_body_sha256": "9b6ebcf1e45983966dfe01323097a7d6ed97e39946e1af0391d38c84b8a0dba3"
+      "issue_body_sha256": "4a1fd1fdc4e2fd42861380bf00c0ef75d7909ac3ee2d338db58e923f74c006cd"
     },
     {
       "id": "ELZ-511",
@@ -15146,7 +15147,7 @@
       ],
       "issue": 1235,
       "url": "https://github.com/balungpisah/elzoo/issues/1235",
-      "issue_body_sha256": "2eddc7e53f2bd9219a3d58593fd9f86a40d30f4ce5af8c20992f91aed63ac620"
+      "issue_body_sha256": "31c0edf333b7b6392eaea5d12ceae380f6718e7e2f12a7ef2f87738c88cb81ab"
     },
     {
       "id": "ELZ-512",
@@ -15175,7 +15176,7 @@
       ],
       "issue": 1236,
       "url": "https://github.com/balungpisah/elzoo/issues/1236",
-      "issue_body_sha256": "e7d7df57b7b24780915e7dad8d3104293a31831318297aae6531b89af6a1cc78"
+      "issue_body_sha256": "970c826eb08271c1fac8dbff9bef8498227e728fa2754d20a6b103c9bbb377c2"
     },
     {
       "id": "ELZ-513",
@@ -15205,7 +15206,7 @@
       ],
       "issue": 1237,
       "url": "https://github.com/balungpisah/elzoo/issues/1237",
-      "issue_body_sha256": "78ee0f50bebd7eaefd9323b89457be2b41520d67d0de63ef8fdc3d0e195364cf"
+      "issue_body_sha256": "b187634aaff1408813b4d22e7ed51f4a50212e1a5dd3af071d03d5f494fed7e3"
     },
     {
       "id": "ELZ-514",
@@ -15289,7 +15290,7 @@
       ],
       "issue": 1240,
       "url": "https://github.com/balungpisah/elzoo/issues/1240",
-      "issue_body_sha256": "55f6c6197c0c85046918c77a419958c5fc0613d31f20f0810cca4993932a1e19"
+      "issue_body_sha256": "862a60bebeb782b6fa9930456a483173f697bb133f3106bf070f195db18dd352"
     },
     {
       "id": "ELZ-517",
@@ -16406,6 +16407,48 @@
       "issue": 1366,
       "url": "https://github.com/balungpisah/elzoo/issues/1366",
       "issue_body_sha256": "c7eb2f18aa6a98b5dd2ca630d16faf5ca2068a89fba788da1a7ae1592efe7c5a"
+    },
+    {
+      "id": "ELZ-557",
+      "title": "ELZ-557 \u2014 harness: the per-ID consumer of `integration/ai-text` gets its own 300 s limit, sized from hosted runs",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-557-ai-text-consumer-limit.md"
+      ],
+      "outputs": [],
+      "acceptance": "The per-ID consumer of integration/ai-text gets its own 300 s limit with assembly/durable-job (sized from 32 hosted runs and the ELZ-153 rule); the export test pins every per-ID limit; negative control; full hosted check; light independent review (closes #1352).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1383,
+      "url": "https://github.com/balungpisah/elzoo/issues/1383",
+      "issue_body_sha256": "5067bb12aa45f77ab5570dcbe689a6ac7c0699edbeacfbe31d91b043aa80582f"
+    },
+    {
+      "id": "ELZ-558",
+      "title": "ELZ-558 \u2014 assembly/knowledge-ingest: the two step-deadline tests wait for the call's `:DOWN` with a bound, and the step deadline leaves room for the database work",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-03",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-558-knowledge-ingest-call-down-wait.md"
+      ],
+      "outputs": [],
+      "acceptance": "The two step-deadline tests of assembly/knowledge-ingest wait for the call's :DOWN with a bound and the step deadline leaves room for the database work; 50 repeats pass on the branch and with ELZ-478's ai-embedding; negative control; Piece tests; small gate; light review (closes #1380).",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1386,
+      "url": "https://github.com/balungpisah/elzoo/issues/1386",
+      "issue_body_sha256": "3e60b88d4e5d3d29f0b683d301b510d5b6d0904e982dc6b0d5961757663b9a0e"
     }
   ],
   "entries": [
@@ -16422,11 +16465,11 @@
     {
       "id": "assembly/run-host",
       "job": "ELZ-421",
-      "note": "Supervised host for the assembly/run-engine Runs of one node, for text model calls of integration/ai-text: start_link takes owner_id (1..200 bytes), max_runs (a reservation table from start_run/3 or wake/2 through confirmed teardown; the host's own Registries and dedicated Unit DynamicSupervisor with max_children max_runs for one DynamicUnits directory with idle_ms), Unit, Run, evidence, EffectIntent journal and activation Store views of one namespace whose writes are compare-and-set on their stream heads, one Lease over the Run view (clock :store on PostgreSQL, one manual-clock backend on Memory), the engine clock, lease_ttl_ms (1..86,400,000) and the spec callback, and optionally start_timeout_ms (1..86,400,000, default 60,000), fencing_proof, on_terminal (arity 2 or 3, or nil), on_lost, allow_volatile and name; an exit of its infrastructure stops the host with that reason after it stops every Run. A spec holds the stable Run, operation and first Attempt IDs, a unit of 1..155 bytes (streams unit/<unit>, run/<unit> as the lease key, evidence/<unit>), provider_refs, tenant, principal, pattern, schemas, its finish, ask_person, nested_callable, tool_call and local_work bindings (any other kind such as model_call, Resource kinds or wait_event is refused at start as outside_profile), the AI binding descriptors (supporting multiple distinct Elzoo.AiText.Provider bindings in one Run and an optional arity-2 :on_stream callback backed by a per-Run stream forwarder under the Run's group leader, injecting a non-blocking emitter into map or 1-arity builder provider_config while isolating slow/blocking/raising callbacks and preserving durable settlement, 65,536-byte/32-level payload bounds and lease fencing), optional effect_intent (non-empty map of 1..200 byte keys without collision with spec.ai or host-owned keys :store, :clock, :host, :task_supervisor, :allow_volatile, each with a valid EffectIntent.Binding, provisioned with the Run's lease-fenced StoreHost activation and task_supervisor), gate, context, Budget, budget_rule, request cap, Run deadline and the result reader's retention. start_run/3 reserves, claims the lease key, provisions the EffectIntent startup bindings once, starts the Run owner, creates the Run and begins the spec's Attempt (a retry gets {:unchanged, :duplicate, _} and begins none), and starts the evidence Writer, AsyncWork, a per-Run keep-alive and the engine with result_reader; a lease another owner holds is {:error, {:lease_refused, refusal}} with no engine. input/5, control/5, status/2, status/3 (:with_incarnation), deadlines/2, result/4 and transcript/4 pass through ({:error, :not_running} for a Run not live on this host); cold read_result/4 and read_transcript/4 resolve and validate the Run's spec and profile identically to start_run/3 and wake/2 and delegate in the caller process to Elzoo.RunEngine.read_result/3 and Elzoo.RunEngine.read_transcript/3 without reserving a max_runs slot, claiming a Lease, calling fencing_proof, or starting any RunEngine, Unit, Runner, AsyncWork, or EffectIntent process, returning identical results and transcripts for completed, reaped, and sleeping Runs (without waking a sleeping Unit) and {:error, :not_found} when absent while leaving live result/4 and transcript/4 unchanged; status(host, run_ref, :with_incarnation) selects the engine PID and its reservation's opaque local observation reference (incarnation, distinct from the private worker-control token, stable from reservation through removal including lease renewals, and distinct per reservation; not a lease revision, Attempt ID, run_ref, authority credential, durable identity, or evidence about an in-flight external effect) in one host turn, reads from that PID only without retrying on a replacement, and returns {:ok, status, incarnation} whenever the engine returns {:ok, status} (including terminal and halted status), following status/2 on errors and exits; each input and control is admitted by a sample of the lease clock against the until of its own admission snapshot ({:error, :lease_lost}, or {:error, :unavailable} without a correlated live reading that the host accepts, which it does not for a status that returned after a passed deadline, nor when the Run's deadline has passed once the reading is kept; the admission's call to the host has GenServer's default 5 s limit, past which the caller exits instead; a reading older than a confirmed renewal is admitted again); control/5 forwards every engine control, :begin_attempt and :approval_evidence included, through lease admission and Attempt refresh; after a terminal outcome input/5 and control/5 give {:error, :terminal} (also one queued before the worker read the outcome, with no engine call: after any engine start, input or control a caller's input or control is forwarded only once a read of the Run after it has succeeded, {:error, :unavailable} while that read fails, and the host's own inputs wait only for the read after a control) and on_terminal is called once per terminal notification with (run_ref, outcome) or (run_ref, outcome, incarnation) (that Run's own incarnation, without durable callback delivery); reap/2 unconditionally stops and confirms every per-Run process (by the Run's group leader, tasks and EffectIntent owners included, the callbacks it runs as Run tasks and the group leader itself, after every host task of the Run has exited: the host applies a task's result when it arrives, and frees the slot or hands the key to a next tenure only after the task's exit, a release's too; each host lease-reading task reads in its own process, is stopped at teardown or at the deadline in force when it started, and is awaited before the reservation is freed), then releases the lease and frees the slot with no attestation, or gives {:error, :release_unconfirmed} and keeps it (keeping the same incarnation so a conditional reap can retry); reap(host, run_ref, incarnation) compares incarnation with the current reservation for run_ref in the single admission host turn with no extra Store reads or writes, running the existing reap on a match and returning {:error, :not_running} without joining teardown, stopping a process, changing lease release, freeing a slot, or deferring on absence or mismatch (including stale, malformed, private control, or another Run's tokens); a failed start whose release is unconfirmed keeps the slot and retries the release, whoever joined its wait, and a start or wake of the Run, also one waiting on the release, takes the key over (keeping stable run_ref keys for reconciliation receipts and deferred release handover) and owes the old lease's release until its own claim succeeds, the key reserved by that tenure meanwhile (another Run of the same Unit is identity_in_use, also while the tenure's spec callback runs); a start that the host loses ({:error, :lease_lost}, also a claim that no reading confirmed within its bound, or one that a reading processed by the host while the claim was still pending showed superseded by a same-holder record) frees the slot and calls no Lease.release, also when a reap joins its teardown (which still waits for the confirmed teardown), its claimed lease left in the Store, this owner's, until it expires there; a same-holder re-claim that the host does not recognize while the claim is pending is not protected and can be released by key and owner (README Limits). AI bindings: the idempotency key is the SHA-256 of {run_id, attempt_id, action_id} with the Attempt the engine committed for the action (after a control nothing is forwarded until the current Attempt is read again); an ai-text admission refusal is a gate denial recorded before any intent (no intent, no provider call); facts/1 repeats the passed admission with no I/O; every sink delivery goes to the Run's worker, which routes it by the committed model_call actions of the transcript and the binding configuration (the deliveries of a Run held until that Run's route is verified at a start or wake; the worker announces the Run started to the host before it submits a held delivery, so a terminal outcome reaches a live Run and calls on_terminal; start_run/3 and wake/2 answer once every Run of the call has finished route verification, and that answer and the submission of held deliveries have no order between them (in a batch a verified Run can submit them, and even end, while another still verifies); kept across a failed read; a route that cannot be read failing a start or wake as {:route, reason}; each held delivery handled by its kind) into one action_outcome input under an ID of Run, the action's Attempt and occurrence, whose frame and whole context (a future pause_deadline from the trusted context under budget_rule :pause, taken again, right before the next submission, only after the engine refused a passed one before appending) the first submission fixes for every retry; an acknowledged input is never submitted again; completed is completed/dispatched with the descriptor's usage conversion as actual (none without reported usage), a completed view over the engine's payload bound (65,536 bytes of compact JSON or 32 levels) is refused too_large dispatched with no actual, so its reservation stays reserved, refused is not_dispatched with actual 0 only for credentials_unavailable and input_unavailable and dispatched otherwise, unknown is unknown dispatch with no actual except malformed_response (dispatched), each under elzoo.ai-text.result v1 in the README's completed or refusal view; sink_failed gives no input and is reported; the keep-alive, independent of the worker, keeps the Unit awake from each engine start, input or control until a status read shows no model_call, tool_call or local_work slot ready or running (AsyncWork runs with max_concurrency 1 and routes local_work completions through the Run's worker, which checks lease admission before forwarding and refreshes immediately plus every 200 ms while local_work is in flight, treating either a terminal deadlines or terminal status read as terminal), and an idle Run sleeps. wake/2 gives one disposition per Run (:woken or a README reason), opens only Runs with a current Attempt, rebuilds the spec (another fingerprint is incompatible_recovery with the Unit stopped and confirmed), and before any engine on an existing Run or Unit journal (wake/2, or a start_run/3 retry that opens one) requires a fresh :fenced from fencing_proof, asked at each check: no predecessor process can still act and no Store write that a predecessor submitted can still commit, on this node or another (the host's own confirmed teardown is no proof; with no fencing_proof every check fails), else fencing_unproven with no engine and no activation granted; a fresh start needs no check; an activation is granted only under a confirmed generation of its tenure (the callback runs only after the claim's confirmation) while the callback's lease reading, accepted by the host, shows this owner's lease active, before both its own until and the last confirmed one (it may show a newer same-holder record than the confirmed one), and only while the Run's deadline is still ahead once that reading is kept (otherwise the activation is refused with no grant appended). One wake timer per Run from deadlines/1 (while paused the earlier of the Run and pause deadlines), refreshed after each start, wake, input and control and never fired on a failed read, sends one wake under a digest ID of Run, current Attempt and deadline; a replaced timer sends none, and a wake the engine did not take is sent again only by its timer, at least a second later, after the deadline and Attempt are read again and, when the engine refused it for a passed pause operand, with one sampled again at that submission. The Run's deadline is the node time by which the earlier of the last confirmed until (the claim's, then each confirmed renewal's) and the until of the newest live reading of the lease passes, taken from that reading's lease-clock sample; readings are ordered by the Store's head revision, then the lease-clock sample, never by their arrival at the host, so a confirmation that arrives late never restores a longer deadline that a newer reading shortened, and a newer reading that arrives after a confirmation still shortens it. Lease renewal through RunApprovalRelease.renew/2 half the TTL (at least 1 ms) before the deadline, once per confirmed until and only while the newest reading shows the lease record that the host confirmed; a renewal that replied is confirmed by a correlated live reading begun after its reply, of its record or a later one, regardless of arrival order (the claim only by a reading of its own record; a later record in a reading that the host processes while the claim is still pending is a superseded claim, lost with no release); in the absence of such a reading the host reads again, one pending-confirmation reading at a time, until the current deadline; an expiry check min(200 ms, TTL/4) before the deadline, whose live reading moves the deadline; at the deadline, unless moved, the Run is lost :expired with no reading; every lease reading of a renewal or an expiry check runs in a reader given up at the deadline at which it started; a lease_lost, fenced, indeterminate or unknown result, a renewal that exits, a reading at or past the last confirmed until, no confirmed renewal by the deadline (the node's clock never stands in for a reading), or a reading with another holder or none stops admission ({:error, :lease_lost}), fences the Run's processes and calls on_lost once, when that result arrives and for a live Run only (after a teardown began a result only adds its receipt); only an indeterminate result keeps a receipt for reconcile:. Every start is bounded (ELZ-483): a Run not announced started within start_timeout_ms of its reservation (spec callback, claim, fencing_proof, Store reads, engine start and route verification included) fails as a failed start, {:error, :start_timeout}, its worker and every process of the Run stopped (a callback running in the worker included) and the lease that it claimed or inherited released by the failed-start rules, while a start lost before the deadline keeps its rules and a deadline after the Run went live does nothing; reap/2 and a matching reap/3 also end a starting Run by the same teardown and release (the reap answered :ok or release_unconfirmed, the start's caller {:error, :reaped}), so every phase of a reservation can be ended by reap/2, except while the shared Unit directory is still opening the Run's Unit (a pending-input replay of the pattern step in the Unit's initialization that does not return holds the teardown, README Limits); local work outcomes that AsyncWork offers before the Run is announced started are held with the AI deliveries in arrival order and given through the lease admission once the Run is live, and go with the Run when the start fails; the host process calls no consumer function, and the README lists the bound of each consumer function that a host task or the worker calls.",
+      "note": "Supervised host for the assembly/run-engine Runs of one node, for text model calls of integration/ai-text: start_link takes owner_id (1..200 bytes), max_runs (a reservation table from start_run/3 or wake/2 through confirmed teardown; the host's own Registries and dedicated Unit DynamicSupervisor with max_children max_runs for one DynamicUnits directory with idle_ms), Unit, Run, evidence, EffectIntent journal and activation Store views of one namespace whose writes are compare-and-set on their stream heads, one Lease over the Run view (clock :store on PostgreSQL, one manual-clock backend on Memory), the engine clock, lease_ttl_ms (1..86,400,000) and the spec callback, and optionally start_timeout_ms (1..86,400,000, default 60,000), fencing_proof, on_terminal (arity 2 or 3, or nil), on_lost, allow_volatile, name and node_time (a test seam: a module with now/0, send_after/3 and cancel/1 through which every node-time read and lease timer of the host and the t0 and sampled_by of every lease reading go; default the node's monotonic clock and timers; lease_reading/5 takes a reading on a given node_time); an exit of its infrastructure stops the host with that reason after it stops every Run. A spec holds the stable Run, operation and first Attempt IDs, a unit of 1..155 bytes (streams unit/<unit>, run/<unit> as the lease key, evidence/<unit>), provider_refs, tenant, principal, pattern, schemas, its finish, ask_person, nested_callable, tool_call and local_work bindings (any other kind such as model_call, Resource kinds or wait_event is refused at start as outside_profile), the AI binding descriptors (supporting multiple distinct Elzoo.AiText.Provider bindings in one Run and an optional arity-2 :on_stream callback backed by a per-Run stream forwarder under the Run's group leader, injecting a non-blocking emitter into map or 1-arity builder provider_config while isolating slow/blocking/raising callbacks and preserving durable settlement, 65,536-byte/32-level payload bounds and lease fencing), optional effect_intent (non-empty map of 1..200 byte keys without collision with spec.ai or host-owned keys :store, :clock, :host, :task_supervisor, :allow_volatile, each with a valid EffectIntent.Binding, provisioned with the Run's lease-fenced StoreHost activation and task_supervisor), gate, context, Budget, budget_rule, request cap, Run deadline and the result reader's retention. start_run/3 reserves, claims the lease key, provisions the EffectIntent startup bindings once, starts the Run owner, creates the Run and begins the spec's Attempt (a retry gets {:unchanged, :duplicate, _} and begins none), and starts the evidence Writer, AsyncWork, a per-Run keep-alive and the engine with result_reader; a lease another owner holds is {:error, {:lease_refused, refusal}} with no engine. input/5, control/5, status/2, status/3 (:with_incarnation), deadlines/2, result/4 and transcript/4 pass through ({:error, :not_running} for a Run not live on this host); cold read_result/4 and read_transcript/4 resolve and validate the Run's spec and profile identically to start_run/3 and wake/2 and delegate in the caller process to Elzoo.RunEngine.read_result/3 and Elzoo.RunEngine.read_transcript/3 without reserving a max_runs slot, claiming a Lease, calling fencing_proof, or starting any RunEngine, Unit, Runner, AsyncWork, or EffectIntent process, returning identical results and transcripts for completed, reaped, and sleeping Runs (without waking a sleeping Unit) and {:error, :not_found} when absent while leaving live result/4 and transcript/4 unchanged; status(host, run_ref, :with_incarnation) selects the engine PID and its reservation's opaque local observation reference (incarnation, distinct from the private worker-control token, stable from reservation through removal including lease renewals, and distinct per reservation; not a lease revision, Attempt ID, run_ref, authority credential, durable identity, or evidence about an in-flight external effect) in one host turn, reads from that PID only without retrying on a replacement, and returns {:ok, status, incarnation} whenever the engine returns {:ok, status} (including terminal and halted status), following status/2 on errors and exits; each input and control is admitted by a sample of the lease clock against the until of its own admission snapshot ({:error, :lease_lost}, or {:error, :unavailable} without a correlated live reading that the host accepts, which it does not for a status that returned after a passed deadline, nor when the Run's deadline has passed once the reading is kept; the admission's call to the host has GenServer's default 5 s limit, past which the caller exits instead; a reading older than a confirmed renewal is admitted again); control/5 forwards every engine control, :begin_attempt and :approval_evidence included, through lease admission and Attempt refresh; after a terminal outcome input/5 and control/5 give {:error, :terminal} (also one queued before the worker read the outcome, with no engine call: after any engine start, input or control a caller's input or control is forwarded only once a read of the Run after it has succeeded, {:error, :unavailable} while that read fails, and the host's own inputs wait only for the read after a control) and on_terminal is called once per terminal notification with (run_ref, outcome) or (run_ref, outcome, incarnation) (that Run's own incarnation, without durable callback delivery); reap/2 unconditionally stops and confirms every per-Run process (by the Run's group leader, tasks and EffectIntent owners included, the callbacks it runs as Run tasks and the group leader itself, after every host task of the Run has exited: the host applies a task's result when it arrives, and frees the slot or hands the key to a next tenure only after the task's exit, a release's too; each host lease-reading task reads in its own process, is stopped at teardown or at the deadline in force when it started, and is awaited before the reservation is freed), then releases the lease and frees the slot with no attestation, or gives {:error, :release_unconfirmed} and keeps it (keeping the same incarnation so a conditional reap can retry); reap(host, run_ref, incarnation) compares incarnation with the current reservation for run_ref in the single admission host turn with no extra Store reads or writes, running the existing reap on a match and returning {:error, :not_running} without joining teardown, stopping a process, changing lease release, freeing a slot, or deferring on absence or mismatch (including stale, malformed, private control, or another Run's tokens); a failed start whose release is unconfirmed keeps the slot and retries the release, whoever joined its wait, and a start or wake of the Run, also one waiting on the release, takes the key over (keeping stable run_ref keys for reconciliation receipts and deferred release handover) and owes the old lease's release until its own claim succeeds, the key reserved by that tenure meanwhile (another Run of the same Unit is identity_in_use, also while the tenure's spec callback runs); a start that the host loses ({:error, :lease_lost}, also a claim that no reading confirmed within its bound, or one that a reading processed by the host while the claim was still pending showed superseded by a same-holder record) frees the slot and calls no Lease.release, also when a reap joins its teardown (which still waits for the confirmed teardown), its claimed lease left in the Store, this owner's, until it expires there; a same-holder re-claim that the host does not recognize while the claim is pending is not protected and can be released by key and owner (README Limits). AI bindings: the idempotency key is the SHA-256 of {run_id, attempt_id, action_id} with the Attempt the engine committed for the action (after a control nothing is forwarded until the current Attempt is read again); an ai-text admission refusal is a gate denial recorded before any intent (no intent, no provider call); facts/1 repeats the passed admission with no I/O; every sink delivery goes to the Run's worker, which routes it by the committed model_call actions of the transcript and the binding configuration (the deliveries of a Run held until that Run's route is verified at a start or wake; the worker announces the Run started to the host before it submits a held delivery, so a terminal outcome reaches a live Run and calls on_terminal; start_run/3 and wake/2 answer once every Run of the call has finished route verification, and that answer and the submission of held deliveries have no order between them (in a batch a verified Run can submit them, and even end, while another still verifies); kept across a failed read; a route that cannot be read failing a start or wake as {:route, reason}; each held delivery handled by its kind) into one action_outcome input under an ID of Run, the action's Attempt and occurrence, whose frame and whole context (a future pause_deadline from the trusted context under budget_rule :pause, taken again, right before the next submission, only after the engine refused a passed one before appending) the first submission fixes for every retry; an acknowledged input is never submitted again; completed is completed/dispatched with the descriptor's usage conversion as actual (none without reported usage), a completed view over the engine's payload bound (65,536 bytes of compact JSON or 32 levels) is refused too_large dispatched with no actual, so its reservation stays reserved, refused is not_dispatched with actual 0 only for credentials_unavailable and input_unavailable and dispatched otherwise, unknown is unknown dispatch with no actual except malformed_response (dispatched), each under elzoo.ai-text.result v1 in the README's completed or refusal view; sink_failed gives no input and is reported; the keep-alive, independent of the worker, keeps the Unit awake from each engine start, input or control until a status read shows no model_call, tool_call or local_work slot ready or running (AsyncWork runs with max_concurrency 1 and routes local_work completions through the Run's worker, which checks lease admission before forwarding and refreshes immediately plus every 200 ms while local_work is in flight, treating either a terminal deadlines or terminal status read as terminal), and an idle Run sleeps. wake/2 gives one disposition per Run (:woken or a README reason), opens only Runs with a current Attempt, rebuilds the spec (another fingerprint is incompatible_recovery with the Unit stopped and confirmed), and before any engine on an existing Run or Unit journal (wake/2, or a start_run/3 retry that opens one) requires a fresh :fenced from fencing_proof, asked at each check: no predecessor process can still act and no Store write that a predecessor submitted can still commit, on this node or another (the host's own confirmed teardown is no proof; with no fencing_proof every check fails), else fencing_unproven with no engine and no activation granted; a fresh start needs no check; an activation is granted only under a confirmed generation of its tenure (the callback runs only after the claim's confirmation) while the callback's lease reading, accepted by the host, shows this owner's lease active, before both its own until and the last confirmed one (it may show a newer same-holder record than the confirmed one), and only while the Run's deadline is still ahead once that reading is kept (otherwise the activation is refused with no grant appended). One wake timer per Run from deadlines/1 (while paused the earlier of the Run and pause deadlines), refreshed after each start, wake, input and control and never fired on a failed read, sends one wake under a digest ID of Run, current Attempt and deadline; a replaced timer sends none, and a wake the engine did not take is sent again only by its timer, at least a second later, after the deadline and Attempt are read again and, when the engine refused it for a passed pause operand, with one sampled again at that submission. The Run's deadline is the node time by which the earlier of the last confirmed until (the claim's, then each confirmed renewal's) and the until of the newest live reading of the lease passes, taken from that reading's lease-clock sample; readings are ordered by the Store's head revision, then the lease-clock sample, never by their arrival at the host, so a confirmation that arrives late never restores a longer deadline that a newer reading shortened, and a newer reading that arrives after a confirmation still shortens it. Lease renewal through RunApprovalRelease.renew/2 half the TTL (at least 1 ms) before the deadline, once per confirmed until and only while the newest reading shows the lease record that the host confirmed; a renewal that replied is confirmed by a correlated live reading begun after its reply, of its record or a later one, regardless of arrival order (the claim only by a reading of its own record; a later record in a reading that the host processes while the claim is still pending is a superseded claim, lost with no release); in the absence of such a reading the host reads again, one pending-confirmation reading at a time, until the current deadline; an expiry check min(200 ms, TTL/4) before the deadline, whose live reading moves the deadline; at the deadline, unless moved, the Run is lost :expired with no reading; every lease reading of a renewal or an expiry check runs in a reader given up at the deadline at which it started; a lease_lost, fenced, indeterminate or unknown result, a renewal that exits, a reading at or past the last confirmed until, no confirmed renewal by the deadline (the node's clock never stands in for a reading), or a reading with another holder or none stops admission ({:error, :lease_lost}), fences the Run's processes and calls on_lost once, when that result arrives and for a live Run only (after a teardown began a result only adds its receipt); only an indeterminate result keeps a receipt for reconcile:. Every start is bounded (ELZ-483): a Run not announced started within start_timeout_ms of its reservation (spec callback, claim, fencing_proof, Store reads, engine start and route verification included) fails as a failed start, {:error, :start_timeout}, its worker and every process of the Run stopped (a callback running in the worker included) and the lease that it claimed or inherited released by the failed-start rules, while a start lost before the deadline keeps its rules and a deadline after the Run went live does nothing; reap/2 and a matching reap/3 also end a starting Run by the same teardown and release (the reap answered :ok or release_unconfirmed, the start's caller {:error, :reaped}), so every phase of a reservation can be ended by reap/2, except while the shared Unit directory is still opening the Run's Unit (a pending-input replay of the pattern step in the Unit's initialization that does not return holds the teardown, README Limits); local work outcomes that AsyncWork offers before the Run is announced started are held with the AI deliveries in arrival order and given through the lease admission once the Run is live, and go with the Run when the start fails; the host process calls no consumer function, and the README lists the bound of each consumer function that a host task or the worker calls.",
       "baseline_status": "not in baseline (new row, ELZ-421)",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/run-host/piece.json",
-      "manifest_sha256": "c9bb2c34f2d459fd2b7435984f379cfcd767ada31b3c134cf01e4c3a565e52c9",
+      "manifest_sha256": "02b6f741b4c8f8a0509528407a660881d2122c2b34f472c81604119850329820",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
@@ -16529,7 +16572,7 @@
       "disposition": "merged-ready-contract; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/assembly/durable-job/piece.json",
-      "manifest_sha256": "d633746469bf3b8fe40e13d183b8376f06722371c3b07419684b5eb517500370"
+      "manifest_sha256": "b12b825ae67469d83307fd271a98806a5527cb6d381e9e780646dfea7523f891"
     },
     {
       "id": "assembly/http-job",
@@ -17036,11 +17079,11 @@
     {
       "id": "integration/ai-batch",
       "job": "ELZ-085",
-      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms, overrun unknown{timeout} or {:error, :timeout}; status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral batch job mode over integration/ai-text requests: submit 1..max_items {item_id, text_request} (item ids ^[A-Za-z0-9_-]{1,64}$, unique; one model; each item admitted exactly as the synchronous text admission; count, payload, item and exact provider create-body bytes bounded) as a core/effect declaration with local refusals before any intent; submit and cancel are writes through delivery/effect-intent bindings; the provider create body is prepared once at admission and the submit intent arguments are a manifest naming it (count, length, SHA-256, non-secret provider metadata); the host stages the body in a store capability {module, pid or registered name} (no function accepted) and the Adapter sends exactly the fetched bytes after checking them against the manifest; outcomes submitted{job_ref, item_count, orphans} | refused{reason, retry_after, orphans} | unknown{reason, orphans} and cancelled{job_state} | refused | unknown, using ELZ-079's Cure failure table (the Bindings attest the text interface's no-send set Elzoo.AiText.Outcome.no_send/0, today credentials_unavailable and input_unavailable, of which the batch path reaches only credentials_unavailable, the one result retried after :rearm; a lost submit or cancel stays unknown and a second dispatch of the same identity is refused); each provider call (submit, cancel, status, results) bounded in total by total_timeout_ms through runtime/bounded-call, whose stop begins at the bound: an overrun is unknown{timeout} or {:error, :timeout} unless an answer or crash reaches the guard first (ELZ-507 P4); status and bounded result pages are call-scoped reads; results are joined by item id, unknown or duplicate ids refuse the page, missing ids are reported only after the last page of an ended job; item completions get the synchronous completion checks; conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-batch/piece.json",
-      "manifest_sha256": "b5994fbb6613d554480aaf52b734a0c30a655a4104be317b705dd3019d0403e8",
+      "manifest_sha256": "f53ec4efe5930cfb380501ee35158abb8f9ed38dfc8cac2636fd46bda971126e",
       "baseline_status": "not in baseline (new row, ELZ-085)"
     },
     {
@@ -17066,21 +17109,21 @@
     {
       "id": "integration/ai-text",
       "job": "ELZ-079",
-      "note": "Provider-neutral text-model interface: request (ordered text messages, user messages of text and image parts by state/artifact reference for a provider that declares image_input (Contract amendment 2), tools, tool_choice, output schema, max output tokens, stop sequences, optional sampling, reasoning level, cache hint, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{content, tool_proposals, structured, finish, usage, provenance} | refused{credentials_unavailable | input_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; throttled and overloaded are failed/dispatched/retryable and not redispatched by default (Contract amendment 1); image parts resolved through a host artifact read Need and checked against the record's size and content hash and declared bounds before translation, input_unavailable at admission as a local refusal and at dispatch as an attested no-send; an image of zero bytes that passes those checks is invalid_request at admission (at dispatch the attested no-send input_unavailable), so no provider is sent an empty image; only credentials_unavailable and input_unavailable are attested no-send and retried under delivery/retry-timeout; tool proposals are inert data, malformed ones marked; structured output validated; output and tool schemas are built and checked only by core/payload-schema's bounded Elzoo.PayloadSchema.Untrusted checker (JSV, absent/2020-12/draft-07 dialects, local JSON Pointer references, no in-place reference cycle, a work-bounded worker (20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved worker)): a schema it refuses is invalid_request at admission, and a check over budget is schema_mismatch; volatile result sink; provider behaviour and conformance kit.",
+      "note": "Provider-neutral text-model interface: request (ordered text messages, user messages of text and image parts by state/artifact reference for a provider that declares image_input (Contract amendment 2), tools, tool_choice, output schema, max output tokens, stop sequences, optional sampling, reasoning level, cache hint, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced through runtime/bounded-call, whose stop begins at the bound: an answer or crash of the call that reaches the guard before the work is ended wins, otherwise unknown{timeout}, ELZ-507 P4); outcomes completed{content, tool_proposals, structured, finish, usage, provenance} | refused{credentials_unavailable | input_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; throttled and overloaded are failed/dispatched/retryable and not redispatched by default (Contract amendment 1); image parts resolved through a host artifact read Need and checked against the record's size and content hash and declared bounds before translation, input_unavailable at admission as a local refusal and at dispatch as an attested no-send; an image of zero bytes that passes those checks is invalid_request at admission (at dispatch the attested no-send input_unavailable), so no provider is sent an empty image; only credentials_unavailable and input_unavailable are attested no-send and retried under delivery/retry-timeout; tool proposals are inert data, malformed ones marked; structured output validated; output and tool schemas are built and checked only by core/payload-schema's bounded Elzoo.PayloadSchema.Untrusted checker (JSV, absent/2020-12/draft-07 dialects, local JSON Pointer references, no in-place reference cycle, a work-bounded worker (20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved worker)): a schema it refuses is invalid_request at admission, and a check over budget is schema_mismatch; volatile result sink; provider behaviour and conformance kit.",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text/piece.json",
-      "manifest_sha256": "518f4ab5def595f9e93a08bd8d15af5446533755a60ecda66bfa2af40bd1bd5e",
+      "manifest_sha256": "3450cd0f9e98006029e7a35b3ba3e977d07a1937b45a01fbf528fb27540dc264",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
       "id": "integration/ai-text-anthropic",
       "job": "ELZ-079",
       "note": "Anthropic Messages API provider of integration/ai-text through req_llm 1.31's documented provider-callback API: anthropic-version 2026-10-21, max_retries 0, one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); key only from the injected Need as api_key; sampling not declared; structured output through output_config.format; cache hint mapped to cache_control markers (system and tools, at most one message, 5m or 1h) or refused, a message breakpoint marking exactly the named message at its index in req_llm's wire list (each run of consecutive tool results one message) and a tool result before the end of its run refused unsupported_feature; image input declared: a user parts message as one message of text and base64 image blocks in order, refused unsupported_feature for a model whose llm_db input modalities lack image or a cache breakpoint on the parts message, and too_large for an image over the documented 10 MB base64 limit; usage and cache counters from the raw usage map with absent fields :unknown; documented error statuses mapped to the interface's failure tags.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-anthropic/piece.json",
-      "manifest_sha256": "b06fb2bc50ff36af76aaf810883c50e894bb02f5b30a948283a4b0dd2727e923",
+      "manifest_sha256": "fffa6f32be23b3dc81ae724da2b95daf0f9116c53dcbc09348e0751ca226ae6f",
       "baseline_status": "not in baseline (new row, ELZ-079)"
     },
     {
@@ -17088,29 +17131,29 @@
       "job": "ELZ-087",
       "note": "OpenAI Responses API provider of integration/ai-text through req_llm 1.31's documented provider-callback API, for the evidenced model gpt-6.1-terra only (other models refused invalid_request; the req_llm route is asserted to be POST /v1/responses): max_retries 0, store false, one HTTP exchange with the body bounded to 4 MiB of wire bytes while received (an oversized response of any status is unknown{malformed_response}) and every response halted by an Elzoo step (no redirect, no retry, no req_llm error value); max_output_tokens below 16 refused; key only from the injected Need as api_key; sampling and stop sequences not declared; no caller provider option; structured output through text.format json_schema; image input declared: a user message of parts sent as one user input message with the parts in order, text as input_text and each image as input_image with a base64 data URL of its bytes and detail auto, a cache breakpoint on a parts message refused unsupported_feature; reasoning none, low, medium, high, max sent as reasoning.effort; a tool result with is_error true refused; cache hint mapped to a prompt_cache_key derived from tenant and local key, explicit-mode prompt_cache_options with TTL 30m or 12h and prompt_cache_breakpoint markers on exactly the addressed system and user parts, or refused; usage and cache counters from named fields of the pinned ResponseUsage with absent fields :unknown; status failed unknown; error statuses mapped to the interface's failure tags.",
       "baseline_status": "not in baseline (new row, ELZ-087)",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-openai/piece.json",
-      "manifest_sha256": "15331598d74c52c9d1668a46b51c504913f929d9f17e408e329b967e71270601"
+      "manifest_sha256": "3eb25f90adb4d86e261e2a314664076e61969c24bfc6f8c8136eb7c6bcec7db6"
     },
     {
       "id": "integration/ai-embedding",
       "job": "ELZ-080",
-      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner; outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "note": "Provider-neutral embedding interface: request (1..N bounded texts, optional provider-declared dimensions, input_type query | document | unspecified refused unsupported_feature where the provider lacks it, declared provider options, dispatch identity, deadline) admitted from a core/effect declaration with local refusals before any intent; the exact UTF-8 canonical JSON command payload admitted as EffectIntent arguments is bounded 1..65,536 bytes (too_large otherwise; not an HTTP-body limit); one provider call per dispatch through the delivery/effect-intent owner, each provider call bounded in total by total_timeout_ms (interface-enforced; overrun unknown{timeout}); outcomes completed{embeddings [%{index, vector}], descriptor{provider, model, dimensions, dtype float32, normalization unit_l2_verified | none}, usage, provenance} | refused{credentials_unavailable | invalid_request | unsupported_feature | too_large | authentication_failed | permission_denied | throttled | overloaded | not_found} | unknown{timeout | transport | malformed_response | provider_error}; exactly one vector per input with indices exactly 0..n-1 sorted by the validated index, each of the expected dimension, finite and within float32 range, and a served model equal to the requested one, otherwise unknown{malformed_response} with no vectors; unit_l2_verified only when every vector satisfies abs(norm_l2(v) - 1) <= 1.0e-3 (fixed, not configurable), otherwise normalization none; descriptors compatible only when all five fields are equal; throttled and overloaded failed/dispatched/retryable and not redispatched by default; only credentials_unavailable is attested no-send and retried; volatile result sink; provider behaviour and conformance kit.",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding/piece.json",
-      "manifest_sha256": "1d2cd22b15a566c73774e229c2c18f267a91a6e6846b14fecad9d38b3823a530",
+      "manifest_sha256": "6987c8f5b2c0f565e94485c88aff7f2760c6f7a3e490a9757d470d526591da88",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
       "id": "integration/ai-embedding-openai",
       "job": "ELZ-080",
       "note": "OpenAI embeddings provider of integration/ai-embedding through req_llm 1.31's documented provider-callback API (prepare_request(:embedding) then Req.request): POST /v1/embeddings with input always an array, encoding_format float and dimensions only when requested; req_http_options max_retries 0; one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm decode or error value); key only from the injected Need as api_key; models text-embedding-3-small (1536, reducible 1..1536) and text-embedding-3-large (3072, reducible 1..3072); input_type unspecified only; declared provider option user; items passed on as listed for the interface's checks; usage prompt_tokens as input_uncached_tokens with cache and output :unknown; provenance with the served model and x-request-id; documented error statuses mapped to the interface's failure tags (429 throttled; 503 and, by the family rule, 529 overloaded).",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-embedding-openai/piece.json",
-      "manifest_sha256": "d22e773653f39b4c4493ea42c69d57144ca7b27ef6b26b9b3037b4fbe66f0c69",
+      "manifest_sha256": "275ae3b043f2c80b879f362f696add2be84a236874bf436f1e634a6098ff6e1d",
       "baseline_status": "not in baseline (new row, ELZ-080)"
     },
     {
@@ -17508,17 +17551,17 @@
       "disposition": "ready-contract on task branch; task acceptance separate",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "da8f9b02fc17807a4eabbc36b10137d8089e2d6742e635829a1e792571d7b508"
+      "manifest_sha256": "ba04c0f7fb479838fc63c9c649a08a49aa5c7c45b33d5213bc25f2e2215bcd93"
     },
     {
       "id": "state/audit-log",
       "job": "ELZ-055",
-      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction.",
+      "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction. verify/3, read-only and always rolled back, also binds the write path and Carbonite's configuration row to this version's triggers and five function bodies and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
       "baseline_status": "deferred",
       "disposition": "implementation prepared; acceptance requires merged PR",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "7284b46bc2eebc9e55b720cf77354cdd17da57fd3dab49c660aeaa087cf2c18e"
+      "manifest_sha256": "14719f09ab89677ac85de3b3d80c2e20ff785e95fc413c17f16f752a6288caec"
     },
     {
       "id": "state/checkpoint",
@@ -17528,7 +17571,7 @@
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/checkpoint/piece.json",
-      "manifest_sha256": "ad77032f4914d9d592e9ee6856a82d20e1a98175575743bde16610b829e8031f"
+      "manifest_sha256": "68a3871c99e82c78d2ac7b2d77004cb60501454b65ec3fa2241f9007713a4da6"
     },
     {
       "id": "state/conversation",
@@ -17551,12 +17594,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "79dabe1fa621383d504940deb572edee8dba4028f8e6458cbd7f4f1f1a5accc4"
+      "manifest_sha256": "027a571d9e0df72dc729c706a2078b5c420c9cfba1956407ac4a6ab56140ebd4"
     },
     {
       "id": "state/lease",
@@ -18128,17 +18171,17 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-google/piece.json",
-      "manifest_sha256": "bc7fd504b52f0ff807f3de01705289a667480334c7e5fd920cb243b1876bd1cb"
+      "manifest_sha256": "3f36d5a51df1dceaef9b5ca62533e04910d5354632a075b896e29caf46dc9f16"
     },
     {
       "id": "integration/ai-text-compatible",
       "job": "ELZ-374",
-      "note": "OpenAI-compatible Chat Completions provider of integration/ai-text at one HTTPS base URL per endpoint: endpoint/1 takes exactly base_url (https, 1..2048 bytes, no userinfo, query or fragment), an egress policy, its resolver Need, a transport Need given %{host, port, addresses} returning {:ok, req_options} and a model table of 1..64 unique ids of 1..256 bytes of UTF-8 without a control character (C0, DEL or C1) with features from tools, structured_output, stop_sequences, sampling and image_input; shape refusals are :invalid with no resolver call, then one Elzoo.EgressPolicy.resolve/3 gives {:egress, reason} or an endpoint holding the checked host, port and addresses (fixed for its lifetime; inspect shows no Need). translate/2 is pure: a non-endpoint term or a model outside the table invalid_request, a feature the table does not declare for the model unsupported_feature (replayed tool calls or tool results count as tools), a tool result with is_error true unsupported_feature, more than 4 stop sequences invalid_request, else a Chat Completions body through req_llm 1.31's LM Studio provider with each image as a data: URL. call/2 makes exactly one exchange: the transport Need's options (a failing, raising or non-keyword answer is {:transport, :unavailable} before any byte, classified transport by ai-text) replace req_llm's dropped finch option (a host finch option keeps its pool but not its own receive_timeout), then retry false, redirect false and the receive timeout, max_retries 0, the key only in the authorization header, every response halted by an Elzoo step with the body bounded to 4 MiB of wire bytes while received. decode/2 reads the documented chat.completion object (one choice whose message has role assistant and a content key; refusal, stop, length, tool_calls, content_filter, other finishes), usage from the documented usage object with absent fields :unknown, and the status table of integration/ai-text-openai with Retry-After seconds for 429 and 503.",
+      "note": "OpenAI-compatible Chat Completions provider of integration/ai-text at one HTTPS base URL per endpoint: endpoint/1 takes exactly base_url (https, 1..2048 bytes, no userinfo, query or fragment), an egress policy, its resolver Need, a transport Need given %{host, port, addresses} returning {:ok, req_options} and a model table of 1..64 unique ids of 1..256 bytes of UTF-8 without a control character (C0, DEL or C1) with features from tools, structured_output, stop_sequences, sampling and image_input; shape refusals are :invalid with no resolver call, then one Elzoo.EgressPolicy.resolve/3 gives {:egress, reason} or an endpoint holding the checked host, port and addresses (fixed for its lifetime; inspect shows no Need). translate/2 is pure: a non-endpoint term or a model outside the table invalid_request, a feature the table does not declare for the model unsupported_feature (replayed tool calls or tool results count as tools), a tool result with is_error true unsupported_feature, more than 4 stop sequences invalid_request, else a Chat Completions body through req_llm 1.31's LM Studio provider with each image as a data: URL. call/2 makes exactly one exchange: the transport Need's options (a failing, raising or non-keyword answer is {:transport, :unavailable} before any byte, classified transport by ai-text) replace req_llm's dropped finch option (a host finch option keeps its pool but not its own receive_timeout), then retry false, redirect false and the receive timeout (per-wait; the interface's total_timeout_ms bounds the call), max_retries 0, the key only in the authorization header, every response halted by an Elzoo step with the body bounded to 4 MiB of wire bytes while received. decode/2 reads the documented chat.completion object (one choice whose message has role assistant and a content key; refusal, stop, length, tool_calls, content_filter, other finishes), usage from the documented usage object with absent fields :unknown, and the status table of integration/ai-text-openai with Retry-After seconds for 429 and 503.",
       "baseline_status": "planned",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-compatible/piece.json",
-      "manifest_sha256": "6cb2d9bd9a33b34d2ce0a4744a47e3ccc030471b73d6329f88ffbf9acdfb1997"
+      "manifest_sha256": "86f652f27788682e280bd35fb9f76a231e33d3ea0286ab82778e17ce0b4c5c80"
     }
   ],
   "schema_version": 1,

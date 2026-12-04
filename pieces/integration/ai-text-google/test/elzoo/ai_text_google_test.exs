@@ -52,8 +52,9 @@ defmodule Elzoo.AiText.GoogleTest do
           credentials: Keyword.get(opts, :credentials, fn -> {:ok, @key} end),
           models: Keyword.get(opts, :models, [@model]),
           max_output_tokens: 4096,
-          receive_timeout_ms: 5000,
-          sink: Sink.to_pid(self())
+          receive_timeout_ms: Keyword.get(opts, :receive_timeout_ms, 5000),
+          total_timeout_ms: Keyword.get(opts, :total_timeout_ms, 600_000),
+          sink: Keyword.get(opts, :sink, Sink.to_pid(self()))
         ] ++ if(opts[:artifacts], do: [artifacts: opts[:artifacts]], else: [])
       )
 
@@ -1067,5 +1068,147 @@ defmodule Elzoo.AiText.GoogleTest do
     assert section =~ "\nconfig :req_llm, load_dotenv: false\n"
     assert section =~ "merges no configuration"
     assert section =~ "does not prove a consumer's configuration"
+  end
+
+  ## The interface's total deadline (ELZ-473)
+
+  # Stub meaning :stall: the function plug records the request, puts the
+  # process it runs in into `obs`, then sleeps in steps of drip_interval_ms/0
+  # for 20 s. Req runs the plug in the process of call/2.
+  defp stall(obs) do
+    fn _body ->
+      me = self()
+      Agent.update(obs, fn _ -> me end)
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      stub_for(:text)
+    end
+  end
+
+  # A sink that observes, inside the delivery, the time and whether the
+  # plug's process has ended, then reports both with the delivery.
+  defp observed_sink(test, obs) do
+    fn key, delivery ->
+      at = System.monotonic_time(:millisecond)
+      plug = Agent.get(obs, & &1)
+      send(test, {:at_sink, key, delivery, at, is_pid(plug) and not Process.alive?(plug)})
+      :ok
+    end
+  end
+
+  test "G8 the kit's deadline scenario: a stalled plug gives unknown{timeout} with one request, its process ended when the sink runs, within 3,000 ms of :dispatch (conformance kit, owner path, ELZ-473)",
+       ctx do
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {:ok, obs} = Agent.start_link(fn -> nil end)
+      {agent, plug} = GoogleStub.start(stall(obs))
+
+      c =
+        config(plug, Conformance.deadline_options() ++ [sink: observed_sink(self(), obs)])
+
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiText.admission(c, Conformance.declaration(Conformance.request(id, @model), ref, 10_000))
+
+      pid = owner(c, a, ctx)
+      key = a.key
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      # The delivery must come by 3,000 ms after :dispatch.
+      wait = max(3_000 - (System.monotonic_time(:millisecond) - started), 0)
+      assert_receive {:at_sink, ^key, delivery, at, stopped}, wait
+      elapsed = at - started
+      requests = length(GoogleStub.requests(agent))
+      assert requests == 1
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
+  end
+
+  test "G9 a body that drips one byte every 250 ms is not ended by the 1,000 ms per-wait receive timeout, and killing the call's process closes the connection (loopback socket)" do
+    # Translated before the server's accept wait starts: the first model
+    # lookup of a fresh node can take seconds.
+    {:ok, neutral, _} =
+      Elzoo.AiText.Request.decode(Jason.encode!(Conformance.request(:text_completion, @model)))
+
+    {:ok, wire} = Google.translate(neutral, nil)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {:ok, {_, port}} = :inet.sockname(listener)
+    # The construction-time HTTPS check stays intact: only the translated
+    # wire's config is pointed at the loopback listener.
+    wire = %{wire | config: %{base_url: "http://127.0.0.1:#{port}"}}
+    parent = self()
+
+    server =
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        send(parent, {:head_sent, self()})
+        drip(socket, div(20_000, 250), parent)
+      end)
+
+    on_exit(fn -> if Process.alive?(server), do: Process.exit(server, :kill) end)
+
+    # A test harness only; the interface runs call/2 through runtime/bounded-call.
+    task = Task.async(fn -> Google.call(wire, %{credential: @key, receive_timeout_ms: 1_000}) end)
+
+    assert_receive {:head_sent, ^server}, 5000
+    # The call is still running 2,000 ms later, and the body kept dripping
+    # meanwhile: the per-wait bound of 1,000 ms never ended it.
+    assert Task.yield(task, 2_000) == nil
+    assert dripped() >= 4
+    # The server stamps the close it sees in native monotonic units; it must
+    # fall after the kill began and within 1,000 ms of it.
+    killed_at = System.monotonic_time()
+    Task.shutdown(task, :brutal_kill)
+    window = System.convert_time_unit(1_000, :millisecond, :native)
+
+    left =
+      System.convert_time_unit(
+        max(killed_at + window - System.monotonic_time(), 0),
+        :native,
+        :millisecond
+      )
+
+    assert_receive {:closed, reason, closed_at}, left
+    assert reason in [:closed, :econnreset]
+    assert closed_at > killed_at, "the connection closed before the kill"
+    assert closed_at - killed_at <= window
+  end
+
+  # The body bytes the server reported sent so far.
+  defp dripped(n \\ 0) do
+    receive do
+      :dripped -> dripped(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Sends one chunked body byte every 250 ms and reports each one; reports the
+  # first sign of the client's close (a failed send, or a passive recv that
+  # returns an error) with its time in native monotonic units.
+  defp drip(_socket, 0, _parent), do: :ok
+
+  defp drip(socket, n, parent) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        send(parent, :dripped)
+
+        case :gen_tcp.recv(socket, 0, 250) do
+          {:error, :timeout} -> drip(socket, n - 1, parent)
+          {:error, reason} -> send(parent, {:closed, reason, System.monotonic_time()})
+          {:ok, _} -> drip(socket, n - 1, parent)
+        end
+
+      {:error, reason} ->
+        send(parent, {:closed, reason, System.monotonic_time()})
+    end
   end
 end

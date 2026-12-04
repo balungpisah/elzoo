@@ -46,7 +46,16 @@ defmodule Elzoo.AiText.AnthropicTest do
           max_output_tokens: 4096,
           receive_timeout_ms: 5000,
           sink: Sink.to_pid(self())
-        ] ++ Keyword.take(opts, [:artifacts, :image_bounds])
+        ]
+        |> Keyword.merge(
+          Keyword.take(opts, [
+            :artifacts,
+            :image_bounds,
+            :receive_timeout_ms,
+            :total_timeout_ms,
+            :sink
+          ])
+        )
       )
 
     c
@@ -1150,5 +1159,64 @@ defmodule Elzoo.AiText.AnthropicTest do
     assert [block] = user_blocks(req)
     assert byte_size(block["source"]["data"]) == 6_990_508
     assert image_data(block) == largest
+  end
+
+  ## The interface's total deadline (ELZ-473)
+
+  # Stub meaning :stall: the function plug records the request, puts the
+  # process it runs in into `obs`, then sleeps in steps of drip_interval_ms/0
+  # for 20 s. Req runs the plug in the process of call/2.
+  defp stall(obs) do
+    fn _body ->
+      me = self()
+      Agent.update(obs, fn _ -> me end)
+      drip = Conformance.drip_interval_ms()
+      for _ <- 1..div(20_000, drip), do: Process.sleep(drip)
+      stub_for(:text)
+    end
+  end
+
+  # A sink that observes, inside the delivery, the time and whether the
+  # plug's process has ended, then reports both with the delivery.
+  defp observed_sink(test, obs) do
+    fn key, delivery ->
+      at = System.monotonic_time(:millisecond)
+      plug = Agent.get(obs, & &1)
+      send(test, {:at_sink, key, delivery, at, is_pid(plug) and not Process.alive?(plug)})
+      :ok
+    end
+  end
+
+  test "deadline: the kit's deadline scenario: a stalled plug gives unknown{timeout} with one request, its process ended when the sink runs, within 3,000 ms of :dispatch (conformance kit, owner path, ELZ-473)",
+       ctx do
+    for %{id: id} <- Conformance.deadline_scenarios() do
+      {:ok, obs} = Agent.start_link(fn -> nil end)
+      {agent, plug} = AnthropicStub.start(stall(obs))
+
+      c =
+        config(plug, Conformance.deadline_options() ++ [sink: observed_sink(self(), obs)])
+
+      ref = "ref-#{System.unique_integer([:positive])}"
+
+      {:ok, a} =
+        AiText.admission(c, Conformance.declaration(Conformance.request(id, @model), ref, 10_000))
+
+      pid = owner(c, a, ctx)
+      key = a.key
+      started = System.monotonic_time(:millisecond)
+      {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      # The delivery must come by 3,000 ms after :dispatch.
+      wait = max(3_000 - (System.monotonic_time(:millisecond) - started), 0)
+      assert_receive {:at_sink, ^key, delivery, at, stopped}, wait
+      elapsed = at - started
+      requests = length(AnthropicStub.requests(agent))
+      assert requests == 1
+
+      assert Conformance.check_deadline(id, delivery, requests, %{
+               elapsed_ms: elapsed,
+               exchange_stopped: stopped
+             }) == :ok,
+             inspect({id, delivery, requests, elapsed, stopped})
+    end
   end
 end
