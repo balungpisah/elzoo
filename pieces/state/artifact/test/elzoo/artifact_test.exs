@@ -2637,6 +2637,12 @@ defmodule Elzoo.ArtifactTest do
     end
   end
 
+  test "ELZ-532 MinIO sweep keeps recorded keys and only claimable legacy orphans" do
+    for {versions, depth} <- [{40, 2}, {800, 4}] do
+      Elzoo.Artifact.SelectiveScenarios.sweep_cost(s3_memory(), versions, depth)
+    end
+  end
+
   test "ELZ-532 selective reads and writes skip a damaged unrelated branch until full compaction" do
     {m, _fake} = fake_memory()
     art = %{m.art | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 2}

@@ -1031,14 +1031,13 @@ defmodule Elzoo.Artifact do
   `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
   Removes objects that earlier revisions uploaded before their staging record
   and left with no record (ELZ-491). Caller, segment and `opts` (only
-  `page_size` and `continuation`) are checked first, then the stream is
-  loaded as `reap/3` loads it, so a caller transaction, an unavailable Store
-  and a damaged or retained stream fail before any object-store request. Then
-  one bounded page of `Elzoo.ObjectStore.list/3` under
-  `artifacts/<tenant>/<artifact_id>/`; a page holding any key that is not a
-  valid key under that prefix is `{:error, {:object_store_unknown,
-  :unexpected}}` and nothing is deleted. Then a fresh load of the stream and
-  a best-effort delete of each listed key that no record of the stream names
+  `page_size` and `continuation`) are checked first, then the stream's maximum
+  version is loaded. A load failure returns before the object listing.
+  The listing reads one bounded page under `artifacts/<tenant>/<artifact_id>/`.
+  A key outside that prefix or an invalid object key returns
+  `{:error, {:object_store_unknown, :unexpected}}` before any delete. A
+  fresh load retrieves the maximum and records of the listed versions.
+  The sweep attempts to delete each listed key that no record names
   and that no stage can still claim. A key in the current layout
   (`v<version>/<stage>/<sha256>`) is written only by its own stage, after that
   stage's record, so an unrecorded one is deleted. A key in the layout of
@@ -1063,43 +1062,46 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_sweep_opts(opts),
-         {:ok, _} <- load(art, caller.tenant, artifact_id),
-         {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
-         {:ok, view} <- load(art, caller.tenant, artifact_id) do
-      recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
-      prefix = "artifacts/#{caller.tenant}/#{artifact_id}/"
-
-      # A key of the earlier layout whose version is above every version the fresh load saw may
-      # still be claimed: a copy of an earlier revision uploads v<N>/<sha> before it appends its
-      # record of version N, and that append succeeds only while no record holds N. Once a load
-      # has seen max_version >= N, a record holds N (the stream only grows), so that copy's
-      # append can no longer land and the key is an orphan. Keys of the current layout carry a
-      # stage segment and exist only after their record, so they are never claimable.
-      {kept, unrecorded} =
-        Enum.split_with(
-          page.keys,
-          &(MapSet.member?(recorded, &1) or claimable?(&1, prefix, view.folded.max_version))
-        )
+         prefix = "artifacts/#{caller.tenant}/#{artifact_id}/",
+         {:ok, _} <- load(art, caller.tenant, artifact_id, [:max_version]),
+         {:ok, page} <- list_objects(art, prefix, opts),
+         keys = Enum.map(page.keys, &{&1, sweep_key_version(&1, prefix)}),
+         needs = for({_key, {version, _layout}} <- keys, do: {:version, version}),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, needs) do
+      {kept, unrecorded} = Enum.split_with(keys, &keep_sweep_key?(&1, view.folded))
 
       {:ok,
        %{
-         deleted: Map.new(unrecorded, &{&1, delete_object(art, &1)}),
+         deleted: Map.new(unrecorded, fn {key, _} -> {key, delete_object(art, key)} end),
          kept: length(kept),
          continuation: if(page.truncated, do: page.continuation, else: nil)
        }}
     end
   end
 
-  # The earlier layout is v<version>/<64 hex>, the version written by Integer.to_string/1: a
-  # positive integer without leading zeros. It is parsed whole (Elixir integers are unbounded),
-  # so a very long version is above max_version and kept. A key of another shape (the current
-  # layout's stage segment, v0, v01, vx, no hash) is never claimed, and the sweep deletes it.
-  defp claimable?(key, prefix, max_version) do
-    case Regex.run(~r/\Av([1-9][0-9]*)\/[0-9a-f]{64}\z/, String.replace_prefix(key, prefix, "")) do
-      [_, n] -> String.to_integer(n) > max_version
-      nil -> false
+  defp sweep_key_version(key, prefix) do
+    suffix = String.replace_prefix(key, prefix, "")
+
+    case Regex.run(~r/\Av([1-9][0-9]*)\/((?:[0-9a-f]{32}\/)?)[0-9a-f]{64}\z/, suffix,
+           capture: :all_but_first
+         ) do
+      [version, stage] ->
+        {String.to_integer(version), if(stage == "", do: :legacy, else: :current)}
+
+      nil ->
+        nil
     end
   end
+
+  # An earlier copy can upload its version's key before the record is
+  # appended. Keep it while that version is still available to claim.
+  defp keep_sweep_key?({_key, {version, :legacy}}, %{max_version: max}) when version > max,
+    do: true
+
+  defp keep_sweep_key?({key, {version, _layout}}, %{versions: versions}),
+    do: match?(%{object_key: ^key}, Map.get(versions, version))
+
+  defp keep_sweep_key?({_key, nil}, _folded), do: false
 
   defp check_sweep_opts(opts) do
     if is_list(opts) and Keyword.keyword?(opts) and
@@ -1108,8 +1110,7 @@ defmodule Elzoo.Artifact do
        else: {:error, :invalid}
   end
 
-  defp list_objects(art, tenant, artifact_id, opts) do
-    prefix = "artifacts/#{tenant}/#{artifact_id}/"
+  defp list_objects(art, prefix, opts) do
     list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
 
     case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do

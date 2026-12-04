@@ -2620,6 +2620,50 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
     refute_received {:store, :read, ^stream, _}
   end
 
+  def sweep_cost(%{art: base}, version_count, depth) do
+    {art, c, id, stream, _revision} = packed_seed(base, version_count, "selective-sweep")
+    assert {:ok, %{record: first}} = Artifact.get(art, c, id, 1)
+    assert {:ok, _} = Artifact.delete(art, c, id, 9)
+
+    prefix = "artifacts/#{c.tenant}/#{id}/"
+    other_hash = Record.content_hash(1, "different")
+    staged = String.duplicate("a", 32)
+    legacy = &Record.object_key(c.tenant, id, &1, &2)
+    current = &Record.object_key(c.tenant, id, &1, &2, staged)
+    deleted = legacy.(9, first.sha256)
+    recorded = legacy.(17, first.sha256)
+    future = version_count + 1
+    claimable = legacy.(future, first.sha256)
+
+    orphans = [
+      legacy.(9, other_hash),
+      current.(1, other_hash),
+      current.(future, first.sha256),
+      prefix <> "unparseable"
+    ]
+
+    for key <- [deleted, recorded, claimable | orphans] do
+      assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, key, "first")
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+
+    assert {:ok, %{deleted: outcomes, kept: 4, continuation: nil}} =
+             Artifact.sweep_unrecorded(counted, c, id, page_size: 10)
+
+    assert MapSet.new(Map.keys(outcomes)) == MapSet.new(orphans)
+    assert Enum.all?(Map.values(outcomes), &(&1 in [:deleted, :absent]))
+    assert %{status: :listed, keys: remaining} = Elzoo.ObjectStore.list(art.object_store, prefix)
+    assert MapSet.new(remaining) == MapSet.new([first.object_key, deleted, recorded, claimable])
+
+    for _ <- 1..2, do: assert_received({:store, :head, ^stream})
+    for _ <- 1..4, do: assert_received({:store, :latest_checkpoint, ^stream})
+    for _ <- 1..(2 * depth + 2), do: assert_received({:store, :read_checkpoint, ^stream})
+    for _ <- 1..2, do: assert_received({:store, :read, ^stream, 1})
+    refute_received {:store, _, ^stream}
+    refute_received {:store, :read, ^stream, _}
+  end
+
   defp assert_decodes(nodes, records, rows, run) do
     traces = [
       {{Elzoo.Artifact.CheckpointTree, :decode_node, 1}, nodes},
@@ -2651,10 +2695,10 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
     refute_received {:store, :read, ^stream, _}
   end
 
-  defp packed_seed(base, version_count) do
+  defp packed_seed(base, version_count, label \\ "selective-cost") do
     art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
     store = art.store
-    c = H.caller("selective-cost-#{version_count}")
+    c = H.caller("#{label}-#{version_count}")
     id = "artifact"
     stream = Record.stream(c.tenant, id)
     assert {:ok, first} = Artifact.put(art, c, id, H.input("first"))

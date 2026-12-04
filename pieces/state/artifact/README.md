@@ -281,14 +281,14 @@ This is the stated time bound, not a regression.
 earlier revisions uploaded before a record append that never landed. It takes
 only `page_size` and `continuation` (any other option is `{:error,
 :invalid}`) and the caller's tenant rule of `reap/3` (the caller's own tenant;
-recorded principals and scopes are not consulted). It first loads the stream as
-`reap` does, so a caller transaction, an unavailable Store and a damaged or
-retained stream fail before any object-store request; then one bounded page of
-`Elzoo.ObjectStore.list/3` under `artifacts/<tenant>/<artifact_id>/`; a page
-holding any key that is not a valid key under that prefix (a store, proxy or
-gateway that ignored the prefix) is `{:error, {:object_store_unknown,
-:unexpected}}` and nothing is deleted; then a fresh load of the stream, then a
-best-effort delete of each listed key that no record names (the keys of
+recorded principals and scopes are not consulted). It first loads the
+stream's maximum version. A caller transaction, a Store failure, or a
+retained prefix with no usable seed fails before the object listing. It
+lists one bounded page under `artifacts/<tenant>/<artifact_id>/`. A page
+holding a key outside that prefix or an invalid object key returns
+`{:error, {:object_store_unknown, :unexpected}}` before any delete. After a
+fresh load of the maximum and listed-key paths, it attempts to delete each
+key no record names (the keys of
 staging, committed and deleted versions are all kept; reap's cleanup owns a
 deleted version's key) and that no stage can still claim: `{:ok, %{deleted:
 %{key => outcome}, kept, continuation}}`. A key of the current layout
@@ -364,6 +364,11 @@ its last chunk. The cost depends on effective fanout, chunk size and actual
 depth. Packed trees have logarithmic depth, and incremental trees follow
 their encoded 256-level cap. An unpruned fallback reads from sequence 1.
 A retained fallback can read the full anchor.
+
+`sweep_unrecorded/4` loads the root and tail before listing. Its fresh load
+also reads the paths for distinct versions at or below the sampled
+maximum named by listed keys in either supported layout. These paths share
+checkpoints with each other and with the fresh load's tail paths.
 
 `versions/3`, `compact/3` and `compact_index/2` read the full selected
 tree. The tenant index page and writer still read the full index view.
