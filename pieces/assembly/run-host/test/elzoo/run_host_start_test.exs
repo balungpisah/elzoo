@@ -60,6 +60,18 @@ defmodule Elzoo.RunHostStartTest.Pattern do
   end
 end
 
+defmodule Elzoo.RunHostStartTest.HeldReplay do
+  def step(state, %{"kind" => "start"}) do
+    send(Process.whereis(__MODULE__), {:held_replay, self()})
+
+    receive do
+      :release_replay -> {:Transition, state, :none}
+    end
+  end
+
+  def step(state, _input), do: {:Transition, state, :none}
+end
+
 defmodule Elzoo.RunHostStartTest do
   # ELZ-483: a bounded, reapable start (#1126) and no dropped local_work outcome during
   # the start (#1127).
@@ -67,7 +79,7 @@ defmodule Elzoo.RunHostStartTest do
   import Elzoo.RunHost.TestHelper
   alias Elzoo.{Lease, RunHost}
   alias Elzoo.DurableLog.Memory
-  alias Elzoo.RunHostStartTest.Pattern
+  alias Elzoo.RunHostStartTest.{HeldReplay, Pattern}
   alias Elzoo.RunHost.ManualTime
 
   setup_all do
@@ -464,6 +476,157 @@ defmodule Elzoo.RunHostStartTest do
 
       assert :ok = RunHost.reap(host, :held_local)
     end
+  end
+
+  test "start_deadline_ends_a_held_replay" do
+    {host, spec} = seed_pending_input(1_000)
+    {start, unit} = start_held_replay(host, spec)
+
+    try do
+      writer = replay_writer(unit)
+      assert %{phase: :starting, token: token} = run(host, :held)
+      deadline = ManualTime.now() + 1_000
+      assert {deadline, {:start_deadline, :held, token}} in ManualTime.pending(host)
+      ManualTime.advance_to(deadline)
+
+      assert {:error, :start_timeout} = held_answer(start, :start_deadline)
+      assert_replay_ended(host, unit, writer)
+      retry_replay(host, spec, unit)
+    after
+      send(unit, :release_replay)
+    end
+  end
+
+  test "reap_ends_a_held_replay" do
+    {host, spec} = seed_pending_input(60_000)
+    {start, unit} = start_held_replay(host, spec)
+
+    try do
+      writer = replay_writer(unit)
+      assert %{phase: :starting} = run(host, :held)
+
+      reap = timed_replay_call(fn -> RunHost.reap(host, :held) end)
+      assert :ok = held_answer(reap, :reap_start)
+      assert {:error, :reaped} = held_answer(start, :reaped_start)
+      assert_replay_ended(host, unit, writer)
+      retry_replay(host, spec, unit)
+    after
+      send(unit, :release_replay)
+    end
+  end
+
+  test "other_runs_go_on_during_a_held_replay" do
+    {host, spec} = seed_pending_input(60_000)
+    {start, unit} = start_held_replay(host, spec)
+
+    try do
+      assert %{phase: :starting} = run(host, :held)
+      other_spec = spec("other-replay", stub([]))
+      other_start = timed_replay_call(fn -> RunHost.start_run(host, :other, other_spec) end)
+      assert :ok = held_answer(other_start, :other_start)
+
+      other_reap = timed_replay_call(fn -> RunHost.reap(host, :other) end)
+      assert :ok = held_answer(other_reap, :other_reap)
+      assert run(host, :other) == nil
+      assert Process.alive?(unit)
+      assert Task.yield(start, 0) == nil
+
+      send(unit, :release_replay)
+      assert :ok = held_answer(start, :released_start)
+      assert :ok = RunHost.reap(host, :held)
+    after
+      send(unit, :release_replay)
+    end
+  end
+
+  # A live Run journals the input, then a reap stops its Unit during the step.
+  # The next start must replay the input that never got a result.
+  defp seed_pending_input(start_timeout_ms) do
+    env = memory()
+    Process.register(self(), HeldReplay)
+    start_supervised!({ManualTime, 1_000_000})
+
+    {host, _} =
+      host(env,
+        node_time: ManualTime,
+        start_timeout_ms: start_timeout_ms,
+        fencing_proof: fn _ -> :fenced end
+      )
+
+    spec = spec("held-replay", stub([]), pattern: {HeldReplay, :step, nil})
+    assert :ok = RunHost.start_run(host, :held, spec)
+
+    input =
+      Task.async(fn ->
+        RunHost.input(host, :held, "held-input", start_input(), verified(spec))
+      end)
+
+    assert_receive {:held_replay, unit}, 30_000
+
+    try do
+      writer = replay_writer(unit)
+      assert :ok = Task.await(Task.async(fn -> RunHost.reap(host, :held) end), 30_000)
+      assert_replay_ended(host, unit, writer)
+      _ = Task.shutdown(input, :brutal_kill)
+    after
+      send(unit, :release_replay)
+    end
+
+    assert %{kind: "input", payload: payload} = List.last(rows(env, "unit/" <> spec.unit))
+    assert {1, {"held-input", %{kind: :protocol}}} = :erlang.binary_to_term(payload)
+    {host, spec}
+  end
+
+  defp start_held_replay(host, spec) do
+    start = timed_replay_call(fn -> RunHost.start_run(host, :held, spec) end)
+    assert_receive {:held_replay, unit}, 30_000
+    {start, unit}
+  end
+
+  defp retry_replay(host, spec, stopped) do
+    {start, unit} = start_held_replay(host, spec)
+    send(unit, :release_replay)
+    refute unit == stopped
+    assert :ok = held_answer(start, :retry_start)
+    assert :ok = RunHost.reap(host, :held)
+  end
+
+  defp replay_writer(unit) do
+    assert {:links, links} = Process.info(unit, :links)
+
+    assert [writer] =
+             for(
+               pid <- links,
+               is_pid(pid),
+               {:dictionary, dictionary} = Process.info(pid, :dictionary),
+               dictionary[:"$initial_call"] == {Elzoo.DurableLog.Writer, :init, 1},
+               do: pid
+             )
+
+    writer
+  end
+
+  defp assert_replay_ended(host, unit, writer) do
+    assert {:error, :not_running} = RunHost.status(host, :held)
+    assert run(host, :held) == nil
+    refute Process.alive?(unit)
+    refute Process.alive?(writer)
+  end
+
+  defp timed_replay_call(call) do
+    Task.async(fn ->
+      started = System.monotonic_time(:millisecond)
+      result = call.()
+      {result, System.monotonic_time(:millisecond) - started}
+    end)
+  end
+
+  defp held_answer(task, tag) do
+    assert {:ok, {result, elapsed}} = Task.yield(task, 30_000),
+           "#{tag} did not answer while waiting for its result"
+
+    IO.puts("ELZ-518 #{tag}: #{elapsed} ms")
+    result
   end
 
   # A spec callback that answers from `specs`, except for the refs in `held`: for those it
