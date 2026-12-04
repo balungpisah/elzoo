@@ -6477,7 +6477,7 @@ Publication copy: [tasks/ELZ-478-ai-embedding-total-deadline.md](../../tasks/ELZ
 
 ### ELZ-479
 
-ELZ-479 — integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline
+ELZ-479 — integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call
 
 Publication copy: [tasks/ELZ-479-ai-embedding-openai-deadline.md](../../tasks/ELZ-479-ai-embedding-openai-deadline.md).
 

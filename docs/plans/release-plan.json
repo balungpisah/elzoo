@@ -14093,7 +14093,7 @@
       ],
       "issue": 1153,
       "url": "https://github.com/balungpisah/elzoo/issues/1153",
-      "issue_body_sha256": "9196edb15f37af58b39809963b5db8b5bd091d3e33c37302a3781127f4fbaafd"
+      "issue_body_sha256": "289e8622f089c053c673d18dc2f45a56ba3662885d0508c16afd295a868abd75"
     },
     {
       "id": "ELZ-475",
@@ -14122,7 +14122,7 @@
       ],
       "issue": 1154,
       "url": "https://github.com/balungpisah/elzoo/issues/1154",
-      "issue_body_sha256": "4262f4a8dcb5a89c3a3581333bdae6b23e81ab935b56c6bdd3e6f3f31135d764"
+      "issue_body_sha256": "b9604d8afa173db384d6b5107b269dc83a8f84e7a19434ac6a014d230a3ec497"
     },
     {
       "id": "ELZ-476",
@@ -14151,7 +14151,7 @@
       ],
       "issue": 1155,
       "url": "https://github.com/balungpisah/elzoo/issues/1155",
-      "issue_body_sha256": "ca232508710c4bc44d421b7260b9ee207d832556e7a903b7f9da2924c501ffff"
+      "issue_body_sha256": "08c30b5248fba3f9dda6967545fccd899f44b1c93bdd4eb122de5a61dcc480c7"
     },
     {
       "id": "ELZ-477",
@@ -14180,7 +14180,7 @@
       ],
       "issue": 1156,
       "url": "https://github.com/balungpisah/elzoo/issues/1156",
-      "issue_body_sha256": "6c25c52914f3e711969d41ebd7789530575b972abe915d3c4566badc0f173a77"
+      "issue_body_sha256": "e9ca8416fb82365af06408132e7016500b27c8f4de0816b5286759b218dccbaf"
     },
     {
       "id": "ELZ-478",
@@ -14215,7 +14215,7 @@
     },
     {
       "id": "ELZ-479",
-      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that every call ends at the interface's total deadline",
+      "title": "ELZ-479 \u2014 integration/ai-embedding-openai: conformance evidence that the interface's total deadline starts stopping every call",
       "kind": "published",
       "release": "V2",
       "stage": "later",
@@ -14240,7 +14240,7 @@
       ],
       "issue": 1158,
       "url": "https://github.com/balungpisah/elzoo/issues/1158",
-      "issue_body_sha256": "185b09408bfed5971771f857999cf770a8a848662ea0892adf8d0eb9f3bda601"
+      "issue_body_sha256": "b1308c41f8ae547493d56ca7d46b725a841242ed52ee17f04186242bfc820c42"
     },
     {
       "id": "ELZ-480",
