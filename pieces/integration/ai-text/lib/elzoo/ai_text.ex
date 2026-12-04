@@ -24,6 +24,8 @@ defmodule Elzoo.AiText do
     :max_request_bytes,
     :max_output_tokens,
     :receive_timeout_ms,
+    :total_timeout_ms,
+    :call_supervisor,
     :sink,
     :artifacts,
     :image_bounds
@@ -38,8 +40,29 @@ defmodule Elzoo.AiText do
   credential Need: a zero-arity function returning `{:ok, binary}`), `models`
   (the model allowlist, 1..64 identifiers), `sink` (see `Elzoo.AiText.Sink`),
   optional `max_request_bytes` (1..65,536, default 65,536), `max_output_tokens`
-  (cap, 1..1,000,000, default 64,000) and `receive_timeout_ms` (1..600,000,
-  default 120,000). Fixed for the Config's lifetime; no hot update.
+  (cap, 1..1,000,000, default 64,000), `receive_timeout_ms` (1..600,000,
+  default 120,000: the provider's inactivity bound of one wait for data),
+  `total_timeout_ms` (1..3,600,000, default 600,000: the whole provider call,
+  through `runtime/bounded-call`, whose stop begins at this bound, ELZ-507 P4;
+  no ordering rule against `receive_timeout_ms`) and `call_supervisor` (see
+  below). Fixed for the Config's lifetime; no hot update.
+
+  `call_supervisor` (optional, default `nil`) names where each provider call
+  runs, through `runtime/bounded-call`: `nil` (the plain form; no supervisor's
+  stop waits for the call), `:owner` (the `Task.Supervisor` at the head of the
+  send task's `$ancestors`, else the plain form), a pid, or a name of a
+  `Task.Supervisor` (an atom other than `nil`, `true`, `false` and `:owner`,
+  `{:global, n}`, `{:via, mod, n}` with `mod` an atom, or `{name, node}` with
+  both atoms). With it, each call that runs under that supervisor is a
+  temporary child of it, and an orderly stop of that supervisor
+  (`Supervisor.stop/1`, its parent's stop or death) returns only after the call
+  has ended (ELZ-507 P9); a direct kill of it does not wait. A pid or a name
+  whose start does not commit (not a live local `Task.Supervisor`, at
+  `max_children`, or a start that did not commit) is followed by the plain form
+  with the time left. A remote pid, `{name, node}` for another node, or a name
+  that resolves to a pid on another node is used unchecked, and the call,
+  credential included, runs there. Any other value is `{:error,
+  :configuration}`. The README call path has the details.
 
   Image input (Contract amendment 2): optional `artifacts`, the artifact read
   Need, a one-arity function given `%{artifact_id, version}` that returns what
@@ -66,6 +89,10 @@ defmodule Elzoo.AiText do
            Keyword.get(opts, :max_output_tokens, 64_000),
          timeout when is_integer(timeout) and timeout in 1..600_000 <-
            Keyword.get(opts, :receive_timeout_ms, 120_000),
+         total when is_integer(total) and total in 1..3_600_000 <-
+           Keyword.get(opts, :total_timeout_ms, 600_000),
+         call_supervisor = Keyword.get(opts, :call_supervisor),
+         true <- call_supervisor?(call_supervisor),
          true <- opts[:artifacts] == nil or is_function(opts[:artifacts], 1),
          bounds = Keyword.get(opts, :image_bounds, @default_image_bounds),
          true <- image_bounds?(bounds) do
@@ -80,6 +107,8 @@ defmodule Elzoo.AiText do
          max_request_bytes: max,
          max_output_tokens: out,
          receive_timeout_ms: timeout,
+         total_timeout_ms: total,
+         call_supervisor: call_supervisor,
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32),
          artifacts: opts[:artifacts],
@@ -93,6 +122,16 @@ defmodule Elzoo.AiText do
   end
 
   def configure(_), do: {:error, :configuration}
+
+  # The values runtime/bounded-call accepts as `supervisor:`, and nil.
+  defp call_supervisor?(nil), do: true
+  defp call_supervisor?(:owner), do: true
+  defp call_supervisor?(pid) when is_pid(pid), do: true
+  defp call_supervisor?(name) when is_atom(name), do: name not in [true, false]
+  defp call_supervisor?({:global, _}), do: true
+  defp call_supervisor?({:via, mod, _}) when is_atom(mod), do: true
+  defp call_supervisor?({name, node}) when is_atom(name) and is_atom(node), do: true
+  defp call_supervisor?(_), do: false
 
   defp image_bounds?(%{max_image_bytes: one, max_total_image_bytes: all} = b),
     do:
