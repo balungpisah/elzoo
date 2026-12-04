@@ -86,6 +86,38 @@ defmodule Elzoo.CheckSelectionTest do
     assert read.(with_default) == [200_000, :no_bound, :no_bound, :no_bound]
   end
 
+  # Review, second pass: an attribute counts with its value at the tag, not its last value in the file.
+  test "declared test limits: an attribute counts with its value at the tag" do
+    assert Selection.declared_test_limits("""
+           defmodule T do
+             @limit_ms 600_000
+             @tag timeout: @limit_ms
+             test "slow", do: :ok
+             @limit_ms 1_000
+             @tag timeout: @limit_ms
+             test "fast", do: :ok
+             @limit_ms limit()
+             @tag timeout: @limit_ms
+           end
+           """) == [600_000, 1_000, :no_bound]
+  end
+
+  # Review, second pass: an environment-selected limit counts its own `else:` arm, never `@default_limit_ms`;
+  # any other expression that reads the environment is no bound.
+  test "declared test limits: an environment-selected limit counts its own else: arm" do
+    assert Selection.declared_test_limits("""
+           defmodule T do
+             @default_limit_ms 200_000
+             @full_limit_ms 6_000_000
+             @tag timeout: if(System.get_env("ELZOO_FULL") == "1", do: @full_limit_ms, else: 900_000)
+             @tag timeout: String.to_integer(System.get_env("ELZOO_LIMIT", "1000"))
+             @tag timeout: if(System.get_env("ELZOO_FULL"), do: @full_limit_ms, else: @default_limit_ms)
+             @tag timeout: if(System.fetch_env!("ELZOO_FULL") == "1", do: 1, else: @default_limit_ms)
+             @tag timeout: if(System.get_env("ELZOO_FULL") == "1", do: 1, else: limit())
+           end
+           """) == [900_000, :no_bound, :no_bound, :no_bound, :no_bound]
+  end
+
   test "own consumers over the budget get the over-budget line naming them, and still run" do
     import ExUnit.CaptureIO
     registry = Elzoo.Registry.load!()

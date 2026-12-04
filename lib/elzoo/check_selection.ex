@@ -109,30 +109,33 @@ defmodule Elzoo.CheckSelection do
   @doc """
   ELZ-463: the time limits that the tests of one test file declare, read from its source without compiling it.
   Each `@tag` and `@moduletag` whose keyword list holds `timeout:` gives one value (`@tag timeout: 1_000`,
-  `@tag [timeout: 1_000]`, `@tag slow: true, timeout: 1_000`): a literal integer; a module attribute of the same
-  file that holds a literal integer; for a limit chosen by an environment variable (an expression that reads
-  `System.get_env`, `System.fetch_env` or `System.fetch_env!`), the file's `@default_limit_ms`, the value in the
-  mode in which a consumer runs it. `:infinity`, and any limit that cannot be read so, is `:no_bound`.
+  `@tag [timeout: 1_000]`, `@tag slow: true, timeout: 1_000`), read in source order:
+
+  - a literal integer;
+  - a module attribute: the value of its last assignment before that tag, when that value is a literal integer;
+  - a limit chosen by an environment variable in exactly the form
+    `if(System.get_env("NAME") == "value", do: a, else: b)`: the `else:` arm `b`, read as above, which is the
+    value in a consumer, where that variable is not set.
+
+  `:infinity`, and any other expression (also any other one that reads the environment), is `:no_bound`.
   """
   def declared_test_limits(source) do
     {:ok, ast} = Code.string_to_quoted(source)
 
-    {_, attributes} =
-      Macro.prewalk(ast, %{}, fn
-        {:@, _, [{name, _, [value]}]} = node, acc when is_atom(name) and is_integer(value) ->
-          {node, Map.put(acc, name, value)}
+    {_, {_, limits}} =
+      Macro.prewalk(ast, {%{}, []}, fn
+        {:@, _, [{tag, _, [options]}]} = node, {attributes, limits}
+        when tag in [:tag, :moduletag] ->
+          if is_list(options) and Keyword.keyword?(options) and Keyword.has_key?(options, :timeout),
+            do:
+              {node,
+               {attributes,
+                [declared_limit(Keyword.fetch!(options, :timeout), attributes) | limits]}},
+            else: {node, {attributes, limits}}
 
-        node, acc ->
-          {node, acc}
-      end)
-
-    {_, limits} =
-      Macro.prewalk(ast, [], fn
-        {:@, _, [{tag, _, [options]}]} = node, acc
-        when tag in [:tag, :moduletag] and is_list(options) ->
-          if Keyword.keyword?(options) and Keyword.has_key?(options, :timeout),
-            do: {node, [declared_limit(Keyword.fetch!(options, :timeout), attributes) | acc]},
-            else: {node, acc}
+        {:@, _, [{name, _, [value]}]} = node, {attributes, limits} when is_atom(name) ->
+          value = if is_integer(value), do: value, else: :no_bound
+          {node, {Map.put(attributes, name, value), limits}}
 
         node, acc ->
           {node, acc}
@@ -147,25 +150,27 @@ defmodule Elzoo.CheckSelection do
        when is_atom(name) and is_atom(context),
        do: Map.get(attributes, name, :no_bound)
 
-  defp declared_limit(expression, attributes) do
-    if environment_selected?(expression),
-      do: Map.get(attributes, :default_limit_ms, :no_bound),
-      else: :no_bound
-  end
+  defp declared_limit(
+         {:if, _,
+          [
+            {:==, _, [{{:., _, [{:__aliases__, _, [:System]}, :get_env]}, _, [variable]}, value]},
+            [do: _, else: consumer]
+          ]},
+         attributes
+       )
+       when is_binary(variable) and is_binary(value),
+       do: declared_limit_value(consumer, attributes)
 
-  defp environment_selected?(expression) do
-    {_, found} =
-      Macro.prewalk(expression, false, fn
-        {{:., _, [{:__aliases__, _, [:System]}, function]}, _, _} = node, _
-        when function in [:get_env, :fetch_env, :fetch_env!] ->
-          {node, true}
+  defp declared_limit(_, _), do: :no_bound
 
-        node, found ->
-          {node, found}
-      end)
+  # The `else:` arm of an environment-selected limit: a literal or an attribute, never another expression.
+  defp declared_limit_value(value, _) when is_integer(value), do: value
 
-    found
-  end
+  defp declared_limit_value({:@, _, [{name, _, context}]} = attribute, attributes)
+       when is_atom(name) and is_atom(context),
+       do: declared_limit(attribute, attributes)
+
+  defp declared_limit_value(_, _), do: :no_bound
 
   @doc """
   ELZ-463: the over-budget line of a selection, or nil. A small gate runs the own consumers of the changed IDs

@@ -807,7 +807,8 @@ defmodule Elzoo.ExportTest do
                    "#{total} ms and its longest declared limit #{longest} ms (#{file}); #{evidence}"
 
           assert limit <= S.own_consumer_cap_ms(),
-                 "#{id}: its limit #{limit} ms is above the cap of #{S.own_consumer_cap_ms()} ms; its suite " <>
+                 "#{id}: its limit #{limit} ms is above the cap of #{S.own_consumer_cap_ms()} ms (its measured " <>
+                   "total #{total} ms, its longest declared limit #{longest} ms in #{file}); its suite " <>
                    "must shrink, or, if the totals were measured above the core count, ask the coordinator; " <>
                    evidence
 
