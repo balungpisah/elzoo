@@ -8,8 +8,9 @@ end
 
 defmodule Elzoo.AiText.CompatibleTest do
   # Every exchange goes to an in-process function plug (or a recording Req
-  # adapter) returned by the transport Need; names resolve through a resolver
-  # double. No socket is opened and no real key is used.
+  # adapter) returned by the transport Need, except the tests that use a
+  # disposable loopback socket on 127.0.0.1; names resolve through a resolver
+  # double. No real key is used.
   use ExUnit.Case, async: false
 
   alias Elzoo.AiText
@@ -129,19 +130,24 @@ defmodule Elzoo.AiText.CompatibleTest do
     e
   end
 
-  defp config(endpoint) do
+  defp config(endpoint, opts \\ []) do
     {:ok, c} =
       AiText.configure(
-        binding: Elzoo.AiText.CompatibleTest.Binding,
-        tenant: "tenant-a",
-        provider: Compatible,
-        provider_config: endpoint,
-        credentials: fn -> {:ok, @key} end,
-        models: Enum.map(table(), & &1.id) ++ ["unlisted"],
-        max_output_tokens: 4096,
-        receive_timeout_ms: 5000,
-        artifacts: Conformance.image_need(),
-        sink: Sink.to_pid(self())
+        Keyword.merge(
+          [
+            binding: Elzoo.AiText.CompatibleTest.Binding,
+            tenant: "tenant-a",
+            provider: Compatible,
+            provider_config: endpoint,
+            credentials: fn -> {:ok, @key} end,
+            models: Enum.map(table(), & &1.id) ++ ["unlisted"],
+            max_output_tokens: 4096,
+            receive_timeout_ms: 5000,
+            artifacts: Conformance.image_need(),
+            sink: Sink.to_pid(self())
+          ],
+          Keyword.take(opts, [:receive_timeout_ms, :total_timeout_ms])
+        )
       )
 
     c
@@ -895,5 +901,189 @@ defmodule Elzoo.AiText.CompatibleTest do
 
     assert {caps.provider, caps.wire_surface, caps.reasoning} ==
              {"openai-compatible", "chat_completions", []}
+  end
+
+  ## The interface's total deadline (ELZ-473; the reproduction of #1114)
+
+  # A disposable loopback server. Each connection: read the request, report
+  # it, send a 200 chunked head, then one body byte every `interval` ms,
+  # `count` times. The first sign of the client's close (a failed send, or a
+  # passive recv that returns an error) is reported with its time.
+  defp drip_server(interval, count) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, {_, port}} = :inet.sockname(listener)
+    parent = self()
+    acceptor = spawn(fn -> accept(listener, parent, interval, count) end)
+
+    on_exit(fn ->
+      Process.exit(acceptor, :kill)
+      :gen_tcp.close(listener)
+    end)
+
+    port
+  end
+
+  defp accept(listener, parent, interval, count) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        handler =
+          spawn(fn ->
+            receive do
+              :go -> serve(socket, parent, interval, count)
+            end
+          end)
+
+        :ok = :gen_tcp.controlling_process(socket, handler)
+        send(handler, :go)
+        accept(listener, parent, interval, count)
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp serve(socket, parent, interval, count) do
+    {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+    send(parent, {:server_request, self()})
+    :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+    drip(socket, parent, interval, count)
+  end
+
+  defp drip(_socket, _parent, _interval, 0), do: :ok
+
+  defp drip(socket, parent, interval, n) do
+    case :gen_tcp.send(socket, "1\r\nx\r\n") do
+      :ok ->
+        case :gen_tcp.recv(socket, 0, interval) do
+          {:error, :timeout} -> drip(socket, parent, interval, n - 1)
+          {:error, reason} -> closed(parent, reason)
+          {:ok, _} -> drip(socket, parent, interval, n - 1)
+        end
+
+      {:error, reason} ->
+        closed(parent, reason)
+    end
+  end
+
+  defp closed(parent, reason),
+    do: send(parent, {:server_closed, reason, System.monotonic_time(:millisecond)})
+
+  # The transport Need of the reproduction: real Finch (`Req.Finch.run/1`)
+  # over the loopback socket, at the same path. The endpoint keeps its https
+  # base URL and checked addresses; only the adapter's connection moves.
+  defp loopback(port, extra) do
+    fn _target ->
+      {:ok,
+       [
+         adapter: fn req ->
+           Req.Finch.run(%{req | url: URI.parse("http://127.0.0.1:#{port}#{req.url.path}")})
+         end
+       ] ++ extra}
+    end
+  end
+
+  # One call through the interface and the EffectIntent owner. Returns the
+  # delivery, the time from :dispatch to it, and the delivery's own time.
+  defp dripped(ctx, port, extra) do
+    c =
+      config(endpoint!(loopback(port, extra)), Conformance.deadline_options())
+
+    [%{id: id}] = Conformance.deadline_scenarios()
+    ref = "ref-#{System.unique_integer([:positive])}"
+
+    {:ok, a} =
+      AiText.admission(c, Conformance.declaration(Conformance.request(id, @kit), ref, 10_000))
+
+    pid = owner(c, a, ctx)
+    key = a.key
+
+    # Req 0.7.5 warns that a function adapter is deprecated; the warning is
+    # kept out of the test output, as in test 5.
+    {{started, delivery, delivered}, _warning} =
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        started = System.monotonic_time(:millisecond)
+        {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+        assert_receive {AiText, ^key, delivery}, 10_000
+        {started, delivery, System.monotonic_time(:millisecond)}
+      end)
+
+    {id, delivery, delivered - started, delivered}
+  end
+
+  # "The server saw the client close within 1,000 ms of the delivery."
+  defp closed_within?(delivered) do
+    receive do
+      {:server_closed, reason, at} ->
+        reason in [:closed, :econnreset] and at <= delivered + 1_000
+    after
+      max(delivered + 1_000 - System.monotonic_time(:millisecond), 0) -> false
+    end
+  end
+
+  defp server_requests(n \\ 0) do
+    receive do
+      {:server_request, _} -> server_requests(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  defp deadline_case(ctx, interval, count, extra) do
+    port = drip_server(interval, count)
+    {id, delivery, elapsed, delivered} = dripped(ctx, port, extra)
+    stopped = closed_within?(delivered)
+    requests = server_requests()
+    {id, delivery, requests, elapsed, stopped}
+  end
+
+  @tag :deadline_socket
+  test "8 a dripping endpoint (one body byte every 250 ms over real Finch) ends unknown{timeout} at the interface's total deadline: one request, the client's close seen by the server (kit deadline scenario)",
+       ctx do
+    {id, delivery, requests, elapsed, stopped} =
+      deadline_case(
+        ctx,
+        Conformance.drip_interval_ms(),
+        div(20_000, Conformance.drip_interval_ms()),
+        []
+      )
+
+    assert Conformance.check_deadline(id, delivery, requests, %{
+             elapsed_ms: elapsed,
+             exchange_stopped: stopped
+           }) == :ok,
+           inspect({id, delivery, requests, elapsed, stopped})
+  end
+
+  @tag :deadline_socket
+  test "8 the issue's shape: 20 chunks 400 ms apart with receive_timeout_ms 1,000 and total_timeout_ms 2,000 give unknown{timeout} within 3,000 ms, not after about 8,000 ms",
+       ctx do
+    {_id, delivery, requests, elapsed, stopped} = deadline_case(ctx, 400, 20, [])
+    assert {:outcome, _, {:unknown, :timeout}} = delivery
+    assert elapsed <= 3_000, inspect(elapsed)
+    assert requests == 1
+    assert stopped
+  end
+
+  @tag :deadline_socket
+  test "8 host pool: with a Finch pool from the transport Need, the stalled call's connection is closed within 1,000 ms of the delivery (no slot kept)",
+       ctx do
+    pool = :"elz475_pool_#{System.unique_integer([:positive])}"
+    start_supervised!({Finch, name: pool})
+
+    {id, delivery, requests, elapsed, stopped} =
+      deadline_case(
+        ctx,
+        Conformance.drip_interval_ms(),
+        div(20_000, Conformance.drip_interval_ms()),
+        finch: [name: pool]
+      )
+
+    assert stopped, "the pool's connection to the stalled server stayed open"
+
+    assert Conformance.check_deadline(id, delivery, requests, %{
+             elapsed_ms: elapsed,
+             exchange_stopped: stopped
+           }) == :ok,
+           inspect({id, delivery, requests, elapsed, stopped})
   end
 end
