@@ -604,7 +604,8 @@ class Queue:
                   "GitHub may refuse the merge; a green pull_request run of the same head is needed for that", flush=True)
         previous = {run["id"] for run in self.runs(pr["headRefName"])}
         self.text("gh", "workflow", "run", WORKFLOW, "-R", REPO,
-                  "--ref", pr["headRefName"])
+                  "--ref", pr["headRefName"], "-f", f"base={self.fetched_main}",
+                  "-f", f"head={pr['headRefOid']}")
         end = self.clock() + 300
         while True:
             candidates = [run for run in self.runs(pr["headRefName"])
@@ -1393,6 +1394,7 @@ class Queue:
                 # only after the checks of `queue_made`.
                 self.updates[updated["headRefOid"]] = (pr["headRefOid"], merged_main)
                 continue
+            checked_base = self.fetched_main
             self.amendment(pr)
             run_id = self.adopt_pr_run(pr, workflow_id)
             adopted = run_id is not None
@@ -1444,6 +1446,9 @@ class Queue:
             fresh = self.unchanged_pr(pr)
             if not self.fetch(fresh):
                 self.emit("Main moved during check; updating and validating a new head", flush=True)
+                continue
+            if self.fetched_main != checked_base:
+                self.emit("Main moved during check; validating against the new base", flush=True)
                 continue
             require(self.clock() < self.deadline, "PR deadline exceeded before merge")
             if mode == "docs-only":

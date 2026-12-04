@@ -1251,7 +1251,7 @@ run and the variable. There is one lane.
 `check-consumers-db`, `check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a
 sixth, `check-piece`, for the small gate; the current jobs are in "Current five-part full check"; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
 on the one label `ubuntu-24.04`, without a job container, and run for a push to `main`, a manual run
-(`workflow_dispatch`, no inputs) and a pull request from the same repository (a fork pull request skips them).
+(`workflow_dispatch`) and a pull request from the same repository (a fork pull request skips them). The backend dispatch requires the current main SHA and exact PR head SHA; it checks the head and ancestry, runs the whitespace and changed-Piece consumer checks against that range, and the queue rechecks that main has not moved before merging. The Gleam dispatch has no inputs.
 `scripts/check-ci-runners.py` pins their `if:` lines and their header lines exactly: token permissions, time limit,
 `ERL_FLAGS`, and for the work jobs the Postgres service container (image pinned by digest, health check; since ELZ-084
 the pgvector image, see "PostgreSQL service with the pgvector extension (ELZ-084)"). It rejects

@@ -52,12 +52,12 @@ class RunnerPolicyTest(unittest.TestCase):
         self.check(0)
 
     def test_pr_diff_and_changed_consumers_cannot_be_dropped(self):
-        for job, step in (
-            ("check-plan", "      - name: Check pull request whitespace\n        if: ${{ github.event_name == 'pull_request' }}\n        run: git diff --check HEAD^1 HEAD\n"),
-            ("check-root", "      - name: Run changed Piece own consumers\n        if: ${{ github.event_name == 'pull_request' }}\n        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs HEAD^1\n"),
-        ):
+        for job, name in (("check-plan", "Check pull request whitespace"),
+                          ("check-root", "Run changed Piece own consumers")):
+            condition = "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}\n"
             with self.subTest(job=job):
-                self.change_in_job("symbolic-check.yml", job, step, "")
+                self.change_in_job("symbolic-check.yml", job, condition,
+                                   "        if: ${{ github.event_name == 'pull_request' }}\n")
                 self.assertTrue(self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
@@ -954,8 +954,8 @@ class RunnerPolicyTest(unittest.TestCase):
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", "      pull-requests: write\n"),
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", ""),
                 ("symbolic-check.yml", "check-plan", "      run: ${{ steps.plan.outputs.run }}\n", "      run: true\n"),
-                ("symbolic-check.yml", "check-plan", "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n",
-                 "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n      other: ${{ steps.plan.outputs.run }}\n"),
+                ("symbolic-check.yml", "check-plan", "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n",
+                 "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n      other: ${{ steps.plan.outputs.run }}\n"),
                 # the aggregating job
                 ("symbolic-check.yml", "check-hosted", "timeout-minutes: 10", "timeout-minutes: 360"),
                 ("symbolic-check.yml", "check-hosted", "      contents: read\n", "      contents: write\n"),

@@ -23,6 +23,7 @@ HOSTED_PLAN_HEADER = """    permissions:
       pull-requests: read
     timeout-minutes: 20
     outputs:
+      comparison_base: ${{ steps.range.outputs.base }}
       run: ${{ steps.plan.outputs.run }}
       piece: ${{ steps.plan.outputs.piece }}
       spike: ${{ steps.plan.outputs.spike }}
@@ -379,15 +380,21 @@ AGGREGATE_PLAN_STEP = """      - name: Plan the aggregate shards
         run: python3 scripts/aggregate-shards.py github"""
 AGGREGATE_TEST_STEP = "      - run: python3 scripts/test-aggregate-shards.py"
 PR_DIFF_STEP = """      - name: Check pull request whitespace
-        if: ${{ github.event_name == 'pull_request' }}
-        run: git diff --check HEAD^1 HEAD"""
-OWN_CONSUMERS_STEP = """      - name: Run changed Piece own consumers
-        if: ${{ github.event_name == 'pull_request' }}
-        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs HEAD^1"""
-PLAN_PINNED = [PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
+        id: range
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
+        run: python3 scripts/ci-pr-range.py"""
+OWN_CONSUMERS_STEP = '''      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"'''
+PLAN_PINNED = ["      - run: python3 scripts/test-ci-pr-range.py", PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
                AGGREGATE_TEST_STEP, AGGREGATE_PLAN_STEP + "\n" + PLAN_STEP]
 PLAN_STEP_IFS = [
-    ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' }}"),
+    ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
     ("      - name: Check the roadmap views", SKIP_IF),
     ("      - name: Docs-only check", DOCS_IF),
 ]
@@ -396,7 +403,7 @@ WORK_STEP_IFS = {
     "check-root": [
         ("      - name: Save the pinned S3 test server binary", MINIO_SAVE_IF),
         ("      - name: Save dependency cache after mix setup", DEPS_SAVE_IF),
-        ("      - name: Run changed Piece own consumers", "        if: ${{ github.event_name == 'pull_request' }}"),
+        ("      - name: Run changed Piece own consumers", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
         REPORT_STEP_IF,
     ],
     "check-root-b": [REPORT_STEP_IF],
@@ -415,7 +422,11 @@ _triggers = [
     "  workflow_dispatch:",
 ]
 expected_triggers = {
-    "symbolic-check.yml": _triggers,
+    "symbolic-check.yml": _triggers + [
+        "    inputs:", "      base:", "        description: Exact current main SHA",
+        "        required: true", "        type: string", "      head:",
+        "        description: Exact pull request head SHA", "        required: true", "        type: string",
+    ],
     "symbolic-gleam.yml": _triggers,
 }
 HOSTED_BACKEND_GATE_STEP = """      - name: Verify the GitHub-hosted runner
@@ -864,7 +875,7 @@ for file in files:
     for line in yaml_lines:
         if re.match(r'\s*(?:-\s+)?labels\s*:', line):
             errors.append(f'{file}: a labels: list could select a runner and is not allowed: {line.strip()}')
-        if re.match(r'\s*(?:-\s+)?inputs\s*:', line):
+        if re.match(r'\s*(?:-\s+)?inputs\s*:', line) and not (file.name == "symbolic-check.yml" and line == "    inputs:" and trigger_block == expected_triggers[file.name]):
             errors.append(f'{file}: workflow_dispatch inputs (the tier input) are not allowed: {line.strip()}')
     # Token exposure: github.token and secrets appear nowhere except the pinned steps.
     # Case-insensitive and tolerant of spacing, bracket access and whole-object dumps; script text and

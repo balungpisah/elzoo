@@ -664,13 +664,12 @@ class QueueTest(unittest.TestCase):
                              for flag in ("--rebase", "--force", "--admin", "--delete-branch", "--auto")))
         self.assertFalse(self.fake.commands(["git", "push"]))
 
-    # ELZ-069: the workflow has no dispatch inputs; the queue sends none.
-    def test_dispatch_sends_no_input(self):
+    def test_dispatch_sends_current_base_and_exact_head(self):
         self.q.process(79)
         self.assertEqual(1, len(self.fake.dispatch_args))
-        args = self.fake.dispatch_args[0]
-        self.assertEqual(["gh", "workflow", "run", queue.WORKFLOW, "-R", queue.REPO, "--ref", self.fake.pr["headRefName"]], args)
-        self.assertNotIn("-f", args)
+        self.assertEqual(["gh", "workflow", "run", queue.WORKFLOW, "-R", queue.REPO,
+                          "--ref", self.fake.pr["headRefName"], "-f", f"base={M}", "-f", f"head={A}"],
+                         self.fake.dispatch_args[0])
 
     def test_stale_main_updates_by_merge_and_checks_new_head(self):
         self.fake.stale = True
@@ -816,6 +815,26 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.fake.dispatches, 2)
         self.assertEqual(len(self.fake.commands(["gh", "pr", "update-branch"])), 1)
         self.assertIn(f"run=102 jobs={jobs_text(202)} head={B}", self.fake.messages[-1])
+
+    def test_ancestor_main_move_rechecks_with_the_new_dispatch_base(self):
+        original = self.fake.execute
+        moved = False
+
+        def run_and_move(argv, allowed=(0,)):
+            nonlocal moved
+            result = original(argv, allowed=allowed)
+            if self.fake.reads >= 2 and not moved:
+                self.fake.canonical_main = "d" * 40
+                moved = True
+            return result
+
+        self.q = queue.Queue(run=run_and_move, sleep=self.fake.sleep, clock=lambda: self.fake.now,
+                             emit=lambda text, **_: self.fake.messages.append(text), timeout=1800,
+                             pr_run_wait=0, git=self.fake.git)
+        self.q.process(79)
+        self.assertEqual(2, self.fake.dispatches)
+        self.assertIn(f"base={M}", self.fake.dispatch_args[0])
+        self.assertIn(f"base={'d' * 40}", self.fake.dispatch_args[1])
 
     def test_ineligible_prs(self):
         for change in ({"isDraft": True}, {"isCrossRepository": True},
