@@ -4,7 +4,7 @@
 
 Closes #1340.
 
-ELZ-480 is merged (pull request #1188), as before. No other open task changes
+ELZ-480 is merged (pull request #1188). No other open task changes
 `pieces/integration/ai-batch/**` before this one: ELZ-513 (issue #1237)
 changes the same files and follows this task (its Dependencies line names
 this task). ELZ-478 (pull request #1184) makes the same repair in
