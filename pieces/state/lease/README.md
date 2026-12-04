@@ -165,8 +165,12 @@ stamp (clock regression) refuses every operation except `seize`.
   outcomes and the specification of the comparison; the production comparison
   is finite-test-grounded against the law-covered structural mirror, not
   proved.
-- Every entry point refuses inside the caller's open Ecto transaction before
-  any statement. Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `limit`
+- PostgreSQL adapter construction and lease operations refuse inside the
+  caller's open Ecto transaction before any statement. The read-only
+  `Elzoo.Lease.Postgres.schema_check/1` accepts a caller transaction. Its
+  catalog statement restores the caller's `quote_all_identifiers` and
+  `search_path` before returning, including transaction-local values.
+  Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `limit`
   1..1_000, at most 1_000 candidates, `max_record_bytes >= 1_024`,
   `max_batch_size >= 2`.
 - Non-goals: distributed lock service, consensus, cross-store agreement,

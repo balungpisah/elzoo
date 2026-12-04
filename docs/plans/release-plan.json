@@ -17609,7 +17609,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/lease/piece.json",
-      "manifest_sha256": "1f89ec1012e17592e623470e78a6eb3bead1be2e45f81b22a08bee366a65366f"
+      "manifest_sha256": "00863efb9a9def1e81dac8a8561f17938fe5be1b8ebc489cb44330f7753bddbb"
     },
     {
       "id": "state/outbox",
