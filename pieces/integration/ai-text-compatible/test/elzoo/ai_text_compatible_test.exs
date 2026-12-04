@@ -905,12 +905,13 @@ defmodule Elzoo.AiText.CompatibleTest do
 
   ## The interface's total deadline (ELZ-473; the reproduction of #1114)
 
-  # A disposable loopback server. Its first connection reads the request,
-  # reports it, sends a 200 chunked head, then one body byte every `interval`
-  # ms, `count` times; it reports the first sign of the client's close (a
-  # failed send, or a passive recv that returns an error) with its time and
-  # the bytes it had sent. Any later connection gets a short complete answer,
-  # so a follow-up through a host pool can show that a slot is free.
+  # A disposable loopback server. Every connection reports the request it
+  # reads, so a second request on any connection is counted. The first
+  # connection then sends a 200 chunked head and one body byte every
+  # `interval` ms, `count` times; it reports the first sign of the client's
+  # close (a failed send, or a passive recv that returns an error) with its
+  # time and the bytes it had sent. Any later connection gets a short complete
+  # answer, so a follow-up through a host pool can show that a slot is free.
   defp drip_server(interval, count) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, {_, port}} = :inet.sockname(listener)
@@ -951,8 +952,9 @@ defmodule Elzoo.AiText.CompatibleTest do
     drip(socket, parent, interval, count, 0)
   end
 
-  defp serve(socket, _parent, _interval, _count, :answer) do
+  defp serve(socket, parent, _interval, _count, :answer) do
     {:ok, _request} = :gen_tcp.recv(socket, 0, 5000)
+    send(parent, {:server_request, self()})
     :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
     :gen_tcp.recv(socket, 0, 5000)
   end
@@ -1055,6 +1057,15 @@ defmodule Elzoo.AiText.CompatibleTest do
     }
   end
 
+  # The checks every socket case shares: exactly one HTTP request at the
+  # server, a delivery 2,000 to 3,000 ms after :dispatch, and a body that kept
+  # dripping up to the deadline.
+  defp assert_deadline_run(r, interval) do
+    assert r.requests == 1, inspect(r)
+    assert r.elapsed >= @total and r.elapsed <= 3_000, inspect(r)
+    assert r.sent >= div(@total, interval) - 1, inspect(r)
+  end
+
   defp server_requests(n \\ 0) do
     receive do
       {:server_request, _} -> server_requests(n + 1)
@@ -1064,7 +1075,8 @@ defmodule Elzoo.AiText.CompatibleTest do
   end
 
   # Receive-timeout settings: the first and third cases set it far above the
-  # total, so only the total bound can end the call; the issue's shape keeps
+  # total, so in this fixture Req's inactivity timeout cannot beat the
+  # configured total; the issue's shape keeps
   # #1114's 1,000 ms, with gaps of 400 ms that never reach it.
   @far_above 600_000
 
@@ -1073,9 +1085,7 @@ defmodule Elzoo.AiText.CompatibleTest do
        ctx do
     drip = Conformance.drip_interval_ms()
     r = deadline_case(ctx, drip, div(20_000, drip), @far_above, [])
-    assert r.elapsed >= @total, inspect(r)
-    # The body kept dripping until the deadline.
-    assert r.sent >= div(@total, drip) - 1, inspect(r)
+    assert_deadline_run(r, drip)
 
     assert Conformance.check_deadline(r.id, r.delivery, r.requests, %{
              elapsed_ms: r.elapsed,
@@ -1089,9 +1099,7 @@ defmodule Elzoo.AiText.CompatibleTest do
        ctx do
     r = deadline_case(ctx, 400, 20, 1_000, [])
     assert {:outcome, _, {:unknown, :timeout}} = r.delivery
-    assert r.elapsed >= @total and r.elapsed <= 3_000, inspect(r)
-    assert r.requests == 1
-    assert r.sent >= div(@total, 400) - 1, inspect(r)
+    assert_deadline_run(r, 400)
     assert r.stopped, inspect(r)
   end
 
@@ -1120,6 +1128,7 @@ defmodule Elzoo.AiText.CompatibleTest do
 
     drip = Conformance.drip_interval_ms()
     r = deadline_case(ctx, drip, div(20_000, drip), @far_above, finch: [name: pool])
+    assert_deadline_run(r, drip)
 
     # The stalled request was checked out of the named pool, and of no other.
     assert_received {:checkout, ^pool, pool_pid}

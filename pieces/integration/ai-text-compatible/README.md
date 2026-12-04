@@ -103,14 +103,19 @@ request and:
    `connect_options` beside a `finch` option);
 2. merges the transport Need's options;
 3. merges `retry: false`, `redirect: false` and the interface's receive timeout
-   (Req's per-wait inactivity bound; the interface runs the whole call
-   through `runtime/bounded-call` with `timeout_ms` = `total_timeout_ms`: the
-   stop begins at that bound, an answer or crash of the call that reaches the
-   guard before its process is ended wins, including one queued behind the
-   stop, and otherwise the call is `unknown{timeout}` and its process is ended
-   (ELZ-507 P4); when the process is down and when the send returns are
-   ELZ-507 P6 and P6a within its Limits, as the `integration/ai-text` README
-   states) last, and never sets `connect_options` (`Req.merge/2` would replace the
+   (Req's per-wait inactivity bound; the interface runs the call through
+   `runtime/bounded-call`, the first run with `timeout_ms` =
+   `total_timeout_ms` and, after a named supervisor's `:not_started`, a plain
+   run with the time left, which after the deadline never starts the call: the
+   stop begins at the run's deadline, an answer or crash of the call that
+   reaches the guard before its process is ended wins, including one queued
+   behind the stop, and otherwise the call is `unknown{timeout}` and its
+   process is ended (ELZ-507 P4); each run's process is down before that run
+   returns (ELZ-507 P6), and each `runtime/bounded-call` run returns within its
+   own deadline plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the
+   supervisor does, within ELZ-507's Limits; the `integration/ai-text` README
+   gives the return time of the call part of the send and those Limits) last,
+   and never sets `connect_options` (`Req.merge/2` would replace the
    host's as a whole). A keyword `finch` option from the host keeps its pool
    name and settings but loses its own `receive_timeout`: Req 0.7.5 merges that
    one after the top-level timeout (`Req.Finch.build/1`), so it would override
@@ -239,11 +244,14 @@ source `:unknown`. `total_tokens` is not used.
   resolver double, and the transport Need returns an `adapter` that sends the
   request over real Finch (`Req.Finch.run/1`) to a loopback socket at the same
   path. A sink stamps each delivery's time, and the test waits for it at most
-  3,000 ms after `:dispatch`. The server reports each request, and the first
-  client close it sees with its time and the body bytes it had sent.
+  3,000 ms after `:dispatch`. The server reports the request of every
+  connection it accepts, so a second request on any connection is counted,
+  and the first client close it sees with its time and the body bytes it had
+  sent. Every case requires exactly one request, the delivery 2,000 to
+  3,000 ms after `:dispatch`, and the body still dripping up to the deadline.
   - Kit deadline scenario: one body byte every 250 ms and
-    `receive_timeout_ms` 600,000, far above the total, so only the total bound
-    can end the call. The result is `unknown{timeout}` with one request,
+    `receive_timeout_ms` 600,000, far above the total, so in this fixture
+    Req's inactivity timeout cannot beat the configured total. The result is `unknown{timeout}` with one request,
     delivered 2,000 to 3,000 ms after `:dispatch`, after the body kept dripping
     up to the deadline. The server saw the client close at or after the
     deadline and within 1,000 ms of the delivery. `check_deadline/4` returns
@@ -254,10 +262,11 @@ source `:unknown`. `total_tokens` is not used.
   - Host pool: the transport Need also returns `finch: [name: pool]` for a
     Finch pool of one connection that the test starts. Finch's
     `[:finch, :queue, :stop]` event shows the stalled request checked out of
-    that pool and of no other. The kit check passes as above. A follow-up
+    that pool and of no other. The shared checks and the kit check pass as
+    above. A follow-up
     request to the same server through that pool, with `pool_timeout` 1,000,
     then gets the one slot, so the stalled call kept no slot of the host's
-    pool.
+    pool. The follow-up starts after the request count is taken.
 
   The three run in one launch with `--repeat-until-failure 10`. Negative
   controls under temporary edits:
@@ -268,7 +277,12 @@ source `:unknown`. `total_tokens` is not used.
   - the same plus a 100 ms Req receive timeout gives an early
     `unknown{timeout}` (111 to 240 ms) that all three cases refuse;
   - dropping the host's `finch` option after the transport Need's options
-    fails the host-pool case on the pool's checkout.
+    fails the host-pool case on the pool's checkout;
+  - a second HTTP request sent 100 ms into the call fails the first two
+    cases on the request count, and the host-pool case on a second checkout
+    of its one-slot pool, where the duplicate waits for the slot;
+  - a server that sends one body byte and then only waits for the close fails
+    all three cases on the bytes sent up to the deadline.
 - **Upstream.** `req_llm` 1.30.0 Chat Completions encoding through the LM
   Studio provider and its documented provider-callback API; Req 0.7.5 steps,
   `Req.Request.drop_options/2`, `Req.merge/2` option validation and the `:plug`
