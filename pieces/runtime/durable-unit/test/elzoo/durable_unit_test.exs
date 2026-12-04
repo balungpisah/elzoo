@@ -781,7 +781,7 @@ defmodule Elzoo.DurableUnitTest do
     loser = start(ctx.opts)
     # Both have recovered (recovery runs after start_link/1 returns) before the winner steps; a
     # loser still recovering would instead finish the winner's pending input itself (the test
-    # above).
+    # below).
     assert DurableUnit.snapshot(loser) == DurableUnit.snapshot(winner)
     assert {:ok, :applied} = DurableUnit.step(winner, "A", {3, 5, true})
     ref = Process.monitor(loser)
@@ -1025,6 +1025,15 @@ defmodule Elzoo.DurableUnitTest do
     end
   end
 
+  # Bounded cleanup for a Unit that may still be held in the operator: a held Unit traps exits
+  # and cannot serve a stop, so it and its Writer are killed.
+  defp held_cleanup(unit) do
+    {:links, links} = Process.info(unit, :links) || {:links, []}
+    for pid <- [unit | links], is_pid(pid), do: Process.exit(pid, :kill)
+  rescue
+    ArgumentError -> :ok
+  end
+
   defp writer_of(unit) do
     {:links, links} = Process.info(unit, :links)
 
@@ -1042,12 +1051,14 @@ defmodule Elzoo.DurableUnitTest do
     opts = held_replay(ctx, "held-one")
     # The caller stays alive: the Unit is linked to it, and a parent's exit stops a GenServer.
     timed(:start, fn -> DurableUnit.start_link(opts) end)
-    assert {{:ok, unit}, start_ms} = answer(:start)
-    assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
+    # The held Unit, whether or not start_link/1 has answered: cleaned up if the test fails.
+    assert_receive {:transition, unit, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(unit) end)
+    assert {{:ok, ^unit}, start_ms} = answer(:start)
     assert {:timeout, _} = catch_exit(DurableUnit.snapshot(unit, 100))
     IO.puts("group 1: start_link/1 #{start_ms} ms while the replay is held")
-    send(unit, :continue)
     probe(%{block: false})
+    send(unit, :continue)
     assert DurableUnit.snapshot(unit) == 11
 
     assert Enum.map(rows(Keyword.fetch!(opts, :store), "held-one"), & &1.kind) == [
@@ -1062,21 +1073,24 @@ defmodule Elzoo.DurableUnitTest do
     opts = held_replay(ctx, "held-two")
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
     timed(:child, fn -> DynamicSupervisor.start_child(sup, {DurableUnit, opts}) end)
-    assert {{:ok, child}, child_ms} = answer(:child)
-    assert_receive {:transition, ^child, 2, {3, 5, true}}, 30_000
+    assert_receive {:transition, child, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(child) end)
+    assert {{:ok, ^child}, child_ms} = answer(:child)
     timed(:children, fn -> DynamicSupervisor.which_children(sup) end)
     assert {[{:undefined, ^child, :worker, _}], children_ms} = answer(:children)
     IO.puts("group 1: start_child/2 #{child_ms} ms, which_children/1 #{children_ms} ms while held")
-    send(child, :continue)
     probe(%{block: false})
+    send(child, :continue)
     assert DurableUnit.snapshot(child) == 11
   end
 
   test "stop_during_recovery", ctx do
     opts = held_replay(ctx, "held-stop")
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    {:ok, unit} = DynamicSupervisor.start_child(sup, {DurableUnit, opts})
-    assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
+    timed(:child, fn -> DynamicSupervisor.start_child(sup, {DurableUnit, opts}) end)
+    assert_receive {:transition, unit, 2, {3, 5, true}}, 30_000
+    on_exit(fn -> held_cleanup(unit) end)
+    assert {{:ok, ^unit}, _} = answer(:child)
     writer = writer_of(unit)
     unit_ref = Process.monitor(unit)
     writer_ref = Process.monitor(writer)
@@ -1102,12 +1116,28 @@ defmodule Elzoo.DurableUnitTest do
     opts = held_replay(ctx, "held-input")
     unit = start(opts)
     assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
-    timed(:step, fn -> DurableUnit.step(unit, "next", {2, 1, false}) end)
-    refute_receive {:step, _, _}, 200
-    send(unit, :continue)
+    caller = timed(:step, fn -> DurableUnit.step(unit, "next", {2, 1, false}) end)
+    # The step is in the Unit's mailbox while the replay is held, and is not answered.
+    queued(unit, caller, {:step, "next", {2, 1, false}})
+    refute_received {:step, _, _}
     probe(%{block: false})
+    send(unit, :continue)
     assert {{:ok, :applied}, _} = answer(:step)
     # The pending input first, then the new one on the replayed state.
+    assert_receive {:transition, ^unit, 11, {2, 1, false}}
+    assert DurableUnit.snapshot(unit) == 23
+  end
+
+  test "info_input_during_recovery_waits", ctx do
+    opts = held_replay(ctx, "held-info")
+    unit = start(opts)
+    assert_receive {:transition, ^unit, 2, {3, 5, true}}, 30_000
+    send(unit, {:durable_unit_input, "next", {2, 1, false}})
+    {:messages, messages} = Process.info(unit, :messages)
+    assert {:durable_unit_input, "next", {2, 1, false}} in messages
+    probe(%{block: false})
+    send(unit, :continue)
+    # The pending input first, then the info input on the replayed state.
     assert_receive {:transition, ^unit, 11, {2, 1, false}}
     assert DurableUnit.snapshot(unit) == 23
   end
@@ -1121,14 +1151,20 @@ defmodule Elzoo.DurableUnitTest do
     assert_receive {:transition, ^unit, 2, :raise}
     killed(unit)
     assert_receive {:reply, :uncertain}
-    probe(%{block: false})
+    # The replay stays held until the child is monitored.
     {:ok, supervisor} = Supervisor.start_link([{DurableUnit, opts}], strategy: :one_for_one)
     [{_, child, _, _}] = Supervisor.which_children(supervisor)
     ref = Process.monitor(child)
+    assert_receive {:transition, ^child, 2, :raise}, 30_000
+    probe(%{block: false})
+    send(child, :continue)
 
     assert_receive {:DOWN, ^ref, :process, ^child, {:shutdown, :durable_unit_transition_failed}},
                    30_000
 
+    # Not restarted: the child stays down.
+    assert [{_, :undefined, _, _}] = Supervisor.which_children(supervisor)
+    refute_receive {:transition, _, _, :raise}, 100
     assert [{_, :undefined, _, _}] = Supervisor.which_children(supervisor)
     Supervisor.stop(supervisor)
     assert {:shutdown, :durable_unit_transition_failed} = recovery_exit(opts)
