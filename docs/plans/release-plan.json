@@ -17750,7 +17750,7 @@
       "baseline_status": "not in baseline (new row, RC-44)",
       "disposition": "ready-contract",
       "manifest": "pieces/core/payload-schema/piece.json",
-      "manifest_sha256": "a486c03f25dfceba25a52e71b21339e2eebace99114ca6d32d39c6f67c0ff932",
+      "manifest_sha256": "1fdd0ec3f28827bb976b9dd6d25c58aa4966528a2772c7c388f02369568b00d5",
       "catalogue_reference": "registry/catalogue.json"
     },
     {

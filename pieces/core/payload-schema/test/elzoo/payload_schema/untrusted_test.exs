@@ -1268,10 +1268,10 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   end
 
   test "aborted calls leave no timer server entry and call no timer function" do
+    {:ok, checked} = build(fan_out_schema())
     :ok = :timer.start()
     entries = timer_entries()
     assert is_integer(entries)
-    {:ok, checked} = build(fan_out_schema())
 
     :erlang.trace_pattern({:timer, :_, :_}, true, [:local])
 
