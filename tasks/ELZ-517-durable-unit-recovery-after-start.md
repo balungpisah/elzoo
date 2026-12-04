@@ -126,8 +126,15 @@ failure bound, not as the claim. Record the measured times in the PR.
    `{:shutdown, :durable_unit_recovery_failed}` for the others. Under a `Supervisor` it is not
    restarted. Invalid options still return `{:error, :invalid_options}`.
 5. Every existing test passes. Only the asserts at 250-255, 409, 533 and
-   659-664 change, from a `start_link/1` error to the exit of the started Unit
-   with the same reason; name each change in the PR. `mix test pieces/runtime/durable-unit/test`
+   659-664 (DU3, DU5 and DU8, as written at `ac5701ff`), and the assert of
+   "#1125 a failed model query at start is a recovery failure" (added by
+   ELZ-457, line 209 at `1048a5f2`), change, from a `start_link/1` error to
+   the exit of the started Unit with the same reason; name each change in
+   the PR. DU7 also gains one line before the winner's first step,
+   `assert DurableUnit.snapshot(loser) == DurableUnit.snapshot(winner)`,
+   so both Units have recovered before the winner steps, as `start_link/1`
+   ensured before; its asserts do not change.
+   `mix test pieces/runtime/durable-unit/test`
    exits 0, and the small gate's dependents (`runtime/dynamic-units` with part
    1's scenarios, `assembly/run-engine`, `assembly/run-host`) pass. If part 1's
    scenarios fail under this change, stop and report on the issue; do not edit
