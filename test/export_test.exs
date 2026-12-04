@@ -438,12 +438,23 @@ defmodule Elzoo.ExportTest do
   # 42522317222, job 128858289534) it took 79.0 s, 66 percent of the 120 s default. 300 s is 2.3 times the slowest
   # measured time. The other two PostgreSQL consumers keep 120 s (integration/sql 18.8, 26.1 and 52.8 s; integration/jobs
   # 13.9, 17.0 and 37.6 s on the same three machines).
+  # ELZ-557 (issue #1352): `integration/ai-text` gets 300 s as well. Its closure reaches `integration/sql` through
+  # `delivery/effect-intent`. Hosted `check-consumers-db` totals of its consumer in 31 green runs of
+  # 2026-12-03 (push runs of `main` and pull request runs): 66.2 to 101.3 s, median 75.4 s; run 47209613030
+  # (pull request, GitHub-hosted slow runner) timed out at 120 s with no total printed, so its time is at
+  # least 120 s. The other consumers in that run took 1.25 and 1.7 times their median (`assembly/durable-job`
+  # 97.9 s, `state/scheduler` 40.7 s). 300 s is 2.5 times that lower bound and 3.0 times the slowest total
+  # that was printed. The ELZ-153 rule (more than 80 s and at most 200 s gives 300 s) and twice the slowest
+  # hosted time both give 300 s. The other three keep 120 s: in the same 32 runs `integration/sql` took at
+  # most 29.5 s, `integration/jobs` at most 8.8 s and `state/scheduler` at most 40.7 s, so 120 s is 2.9 times
+  # the slowest.
   @durable_job_id "assembly/durable-job"
+  @ai_text_id "integration/ai-text"
   Elzoo.CureConsumerCase.consumer_tests(
-    Elzoo.CureConsumerCase.postgres_consumer_ids() -- [@durable_job_id]
+    Elzoo.CureConsumerCase.postgres_consumer_ids() -- [@durable_job_id, @ai_text_id]
   )
 
-  Elzoo.CureConsumerCase.consumer_tests([@durable_job_id], timeout: 300_000)
+  Elzoo.CureConsumerCase.consumer_tests([@durable_job_id, @ai_text_id], timeout: 300_000)
 
   test "affected selection only filters the existing consumer tests", ctx do
     selection =
@@ -489,12 +500,13 @@ defmodule Elzoo.ExportTest do
     assert length(aggregate) == length(Elzoo.CheckSelection.aggregate_shards(ctx.registry)) + 1
 
     # The per-test limits are part of the measured layout: 240 s for the concurrent groups, 120 s for the
-    # sequential PostgreSQL consumers except `assembly/durable-job` with 300 s (ELZ-062).
+    # sequential PostgreSQL consumers except `assembly/durable-job` (ELZ-062) and `integration/ai-text`
+    # (ELZ-557), 300 s each.
     for test <- per_id do
       expected =
         cond do
           test.module != __MODULE__ -> Elzoo.CureConsumerCase.concurrent_timeout()
-          test.tags.consumer_id == "assembly/durable-job" -> 300_000
+          test.tags.consumer_id in ["assembly/durable-job", "integration/ai-text"] -> 300_000
           true -> 120_000
         end
 
