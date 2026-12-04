@@ -349,11 +349,15 @@ bounds of this Piece (64 active, 256 lifetime actions) took about 4.2 to 5.0 s
 alone and beside the Piece suite in 10
 runs each on a shared worker host, most of it the journal write path of the
 owners below this Piece, so the 5,000 ms default of `GenServer.call/2` would be
-too near for any caller. A caller that needs a shorter wait runs the call in a
-process of its own and gives up the wait there (`Task.async/1`, then
-`Task.yield/2` and `Task.shutdown/2`). When a call ends by the limit, or its
-caller stops waiting, the exit says nothing about whether the input was applied,
-and the engine goes on with it. The existing rule above is the only guidance:
+too near for any caller. The engine uses the same limit for its Unit's steps
+and its startup snapshot. An input caller's wait starts before the Unit step
+starts, so if that step reaches the limit, the caller can time out with an
+uncertain outcome before the engine records the halt. A caller that needs a
+shorter wait runs the call in a process of its own and gives up the wait there
+(`Task.async/1`, then `Task.yield/2` and `Task.shutdown/2`). When a call ends
+by the limit or the caller stops waiting, the exit says nothing about whether
+the input was applied. The caller's exit does not interrupt the engine's
+processing. The existing rule above is the only guidance:
 send the same ID again, never another; `{:ok, :applied}` or `{:ok, :duplicate}`
 means the result committed, and changed bytes are `{:error, :input_id_conflict}`.
 
@@ -3147,3 +3151,7 @@ fail). Listed finite scenarios, not a proof.
   task. How to move: a consumer whose local work must finish after its Attempt or Run
   ended moves that work out of `local_work`: an external effect into `tool_call` with
   EffectIntent, or the work outside the Run. No stored format changes.
+- ELZ-504 (2026-12-04), breaking. The engine now waits up to 60,000 ms for
+  each Unit step and its startup snapshot. Exceeding the old 5,000 ms limit
+  alone no longer halts the Run or fails startup. Existing callers can keep
+  their code and continue to retry an uncertain input with the same ID.

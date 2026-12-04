@@ -13,8 +13,34 @@ Elzoo.ProviderStream.run(payload, sink, settings)
 ```
 
 `run/3` makes at most one POST and returns when the call has ended. It blocks
-the calling process. The HTTP exchange and each sink call run in workers linked
-to that process; both are dead before it returns.
+the calling process. `run/3` runs in a process that is never linked to the
+caller (`runtime/bounded-call`), and each sink call runs through
+`runtime/bounded-call`. One scope process per call owns the HTTP worker and
+every sink: they run only as its children, started through it. The scope ends
+a requester's children when that requester ends (the exchange process for the
+HTTP worker, the sink call's process for a sink), and on the caller's death or
+when `run/3` is about to return it refuses any later child, kills every child,
+waits up to 5,000 ms for their exits, and exits. The scope tells
+`run/3`'s process each child's pid before that child runs anything. That is one
+small message per sink call (one per offered frame), held in `run/3`'s mailbox
+until `run/3` takes them all just before it returns, so a long stream holds as
+many until then; none is left after the return. A start whose requester has
+ended (a sink call stopped at its acknowledgement bound while its start was
+queued) is refused, and a child, after its go, links itself to its requester
+and runs only if that requester is alive. So a sink never runs for a frame the
+loop has stopped waiting for, and a child that does not trap exits ends with
+its requester at once. A child that traps exits survives that link's signal:
+if its requester ends after the child's check, it runs until the scope handles
+the requester's end and kills it (one step of the scope under ordinary
+scheduling), and at the latest until `run/3` kills every child before it
+returns. `run/3`
+returns only after the scope is gone (a scope that has not ended 1,000 ms after
+that bound is killed) and after it has itself killed every child it was told
+of, which a child that traps exits cannot resist, and seen each end within
+5,000 ms. So the HTTP worker and every sink are dead before it returns, on every path,
+also after the exchange process crashed and when the credentials Need set
+`trap_exit`. No reply, `:DOWN` or `:EXIT` message is left in the caller. The
+Limits of `runtime/bounded-call` apply to both calls.
 
 **Settings**, a keyword list; an unknown, missing or duplicate key, or a sink
 that is not a function of one argument, gives `{:error, :configuration}` and
@@ -49,7 +75,8 @@ tool results becomes one user message of `tool_result` blocks) and, with tools,
 **Sink.** `sink` is called with one `%Elzoo.ProviderStream.Frame{callback_ref,
 seq, chunk}` at a time and returns `{:ack, frame.callback_ref, frame.seq}`,
 `{:cancel, :caller_cancelled}` or `{:error, :disconnected}`. Each other return
-or an exception is `:sink_failed`. `seq` starts at 0 and advances on offer.
+or an exception is `:sink_failed`, and so is a sink whose process ends (a kill
+included), at once. `seq` starts at 0 and advances on offer.
 `chunk` is `%{seq, kind, payload}`:
 
 - `:text_delta`, payload a text, and `:tool_delta`, payload `%{index, delta}`
@@ -130,7 +157,8 @@ sink. The host keeps the result and the usage.
 
 Direct Pieces: `delivery/data-stream` (its private `Framer` and
 `Transport.request/5`, `headers/2`, `endpoint/1`, unchanged),
-`integration/ai-text` (`Request.decode/1`), `integration/ai-model`. Direct
+`integration/ai-text` (`Request.decode/1`), `integration/ai-model`,
+`runtime/bounded-call` (`run/2`). Direct
 providers: Req 0.7.5, Jason, server_sent_events 1.1.0, Elixir, OTP.
 
 ## Evidence

@@ -21,7 +21,7 @@ defmodule Elzoo.SkillDifferentialTest do
   # A smaller alphabet that reaches deeper structures within 24 bytes.
   @dense String.to_charlist("?:[]{}&*'\" ,\na<")
   # The alphabet of the exhaustive part.
-  @exhaustive String.to_charlist("?:[{&*' \na")
+  @exhaustive "?:[{&*' \na" |> String.to_charlist() |> List.to_tuple()
 
   @allowed_tags Enum.map(
                   ["str", "int", "float", "bool", "null", "binary", "seq", "map"],
@@ -57,9 +57,37 @@ defmodule Elzoo.SkillDifferentialTest do
   # The default run is a seeded sample. The full run, the sample of the Contract,
   # is `ELZOO_SCAN_DIFFERENTIAL=full mix test <this file>`. A skipped or excluded
   # test would lie outside every part of the full check (the partition test of
-  # the root suite), so one test reads the size from the environment.
-  @default_run %{random: 20_000, exhaustive_length: 5}
-  @full_run %{random: 200_000, exhaustive_length: 6}
+  # the root suite), so the opt-in run adds cases when this file is compiled.
+  @run if System.get_env("ELZOO_SCAN_DIFFERENTIAL") == "full",
+         do: %{random: 200_000, exhaustive_length: 6},
+         else: %{random: 20_000, exhaustive_length: 5}
+  @case_limit_ms 60_000
+
+  @seeded_parts [
+    {"random", List.to_tuple(@alphabet), {1, 2, 3}, 5_000},
+    {"dense", List.to_tuple(@dense), {4, 5, 6}, 10_000}
+  ]
+  @seeded_ranges (for {part, symbols, seed, width} <- @seeded_parts do
+                    ranges =
+                      for first <- 1..@run.random//width do
+                        first..min(first + width - 1, @run.random)
+                      end
+
+                    {part, symbols, seed, ranges}
+                  end)
+  @exhaustive_range_width 10_000
+
+  setup_all do
+    # A checkpoint is the original generator state just before the first draw
+    # of a range. Each test takes its own state and draws only its own range.
+    checkpoints =
+      for {part, symbols, seed, ranges} <- @seeded_ranges,
+          {first, state} <- seed_checkpoints(symbols, seed, ranges),
+          into: %{},
+          do: {{part, first}, state}
+
+    {:ok, checkpoints: checkpoints}
+  end
 
   # The oracle: the tokens that the parser emits for `text`, in order, and
   # whether it raised. The `yamerl` application must be started.
@@ -170,6 +198,7 @@ defmodule Elzoo.SkillDifferentialTest do
     |> Task.async_stream(&compare_chunk/1,
       max_concurrency: System.schedulers_online(),
       ordered: false,
+      # The stream's linked tasks end with the owning ExUnit test process.
       timeout: :infinity
     )
     |> Enum.reduce({0, 0, []}, fn {:ok, {g, a, f}}, {gs, as, fs} -> {gs + g, as + a, f ++ fs} end)
@@ -193,45 +222,53 @@ defmodule Elzoo.SkillDifferentialTest do
     end)
   end
 
-  defp random_texts(alphabet, count, seed) do
-    symbols = List.to_tuple(alphabet)
+  defp seed_checkpoints(symbols, seed, ranges) do
+    initial = :rand.seed_s(:exsss, seed)
+
+    later =
+      Enum.scan(Enum.drop(ranges, -1), initial, fn range, state ->
+        Enum.reduce(range, state, fn _, state ->
+          {_text, next} = random_text(symbols, state)
+          next
+        end)
+      end)
+
+    Enum.zip(Enum.map(ranges, & &1.first), [initial | later])
+  end
+
+  defp random_texts(symbols, range, state) do
+    Stream.transform(range, state, fn _index, state ->
+      {text, next} = random_text(symbols, state)
+      {[text], next}
+    end)
+  end
+
+  defp random_text(symbols, state) do
+    {length, state} = :rand.uniform_s(@max_length, state)
     size = tuple_size(symbols)
 
-    Stream.transform(1..count, :rand.seed_s(:exsss, seed), fn _index, state ->
-      {length, state} = :rand.uniform_s(@max_length, state)
+    {bytes, state} =
+      Enum.map_reduce(1..length, state, fn _position, state ->
+        {at, state} = :rand.uniform_s(size, state)
+        {elem(symbols, at - 1), state}
+      end)
 
-      {bytes, state} =
-        Enum.map_reduce(1..length, state, fn _position, state ->
-          {at, state} = :rand.uniform_s(size, state)
-          {elem(symbols, at - 1), state}
-        end)
-
-      {[List.to_string(bytes)], state}
-    end)
+    {List.to_string(bytes), state}
   end
 
-  # Every text of 1 to `max` bytes over `alphabet`.
-  defp all_texts(alphabet, max) do
-    base = length(alphabet)
-
-    Stream.flat_map(1..max, fn size ->
-      count = Integer.pow(base, size)
-      Stream.map(0..(count - 1), &digits(&1, size, alphabet))
-    end)
-  end
-
-  defp digits(index, size, alphabet) do
-    base = length(alphabet)
+  defp digits(index, size, symbols) do
+    base = tuple_size(symbols)
 
     {bytes, _rest} =
       Enum.map_reduce(1..size, index, fn _position, rest ->
-        {Enum.at(alphabet, rem(rest, base)), div(rest, base)}
+        {elem(symbols, rem(rest, base)), div(rest, base)}
       end)
 
     List.to_string(bytes)
   end
 
   describe "scan_agrees_with_the_reader" do
+    @tag timeout: @case_limit_ms
     test "positive control: the oracle sees each forbidden token and none in a plain map" do
       assert {:ok, tokens} = oracle("a: b\nc: d\n")
       assert forbidden(tokens, "a: b\nc: d\n") == []
@@ -261,54 +298,66 @@ defmodule Elzoo.SkillDifferentialTest do
       end
     end
 
-    @tag timeout: :infinity
-    test "the scan and the reader agree on seeded random and exhaustive texts" do
-      if System.get_env("ELZOO_SCAN_DIFFERENTIAL") == "full" do
-        run_differential(@full_run)
-      else
-        run_differential(@default_run)
+    for {part, symbols, _seed, ranges} <- @seeded_ranges, range <- ranges do
+      @seeded_case {part, symbols, range}
+      @tag timeout: @case_limit_ms
+      test "#{part} draws #{range.first}..#{range.last}", %{checkpoints: checkpoints} do
+        {part, symbols, range} = @seeded_case
+        state = Map.fetch!(checkpoints, {part, range.first})
+
+        assert_agreement(
+          part,
+          "draws #{range.first}..#{range.last}",
+          random_texts(symbols, range, state)
+        )
       end
+    end
+
+    for length <- 1..@run.exhaustive_length,
+        last = Integer.pow(tuple_size(@exhaustive), length) - 1,
+        first <- 0..last//@exhaustive_range_width do
+      range = first..min(first + @exhaustive_range_width - 1, last)
+      @exhaustive_case {length, range}
+
+      @tag timeout: @case_limit_ms
+      test "exhaustive length #{length} indices #{range.first}..#{range.last}" do
+        {length, range} = @exhaustive_case
+        texts = Stream.map(range, &digits(&1, length, @exhaustive))
+
+        assert_agreement(
+          "exhaustive",
+          "length #{length} indices #{range.first}..#{range.last}",
+          texts
+        )
+      end
+    end
+
+    @tag timeout: @case_limit_ms
+    test "directed escape templates" do
+      assert {:ok, tokens} = oracle("a: &x b\n")
+      assert :anchor in forbidden(tokens, "a: &x b\n")
+
+      # In each template with a key, the oracle must see `<<` behind the escapes.
+      for template <- @keyed_templates do
+        text = (template |> String.split("S") |> Enum.join("\\x3c\\x3c")) <> "\n"
+        assert {_status, tokens} = oracle(text)
+
+        assert :merge_key in forbidden(tokens, text),
+               "the oracle misses the merge key in #{inspect(text)}"
+      end
+
+      assert_agreement("directed", "escape templates", directed_texts())
     end
   end
 
-  # Two seeded random parts (the whole alphabet and the dense alphabet, each of
-  # `random` texts of 1 to 24 bytes), every text of up to `exhaustive_length`
-  # bytes over the small alphabet and the directed part.
-  defp run_differential(%{random: random, exhaustive_length: exhaustive_length}) do
-    assert {:ok, tokens} = oracle("a: &x b\n")
-    assert :anchor in forbidden(tokens, "a: &x b\n")
+  defp assert_agreement(part, range, texts) do
+    {time, {generated, accepted, found}} = :timer.tc(fn -> compare(texts) end)
 
-    # Positive control of the directed part: in each template with a key, the
-    # oracle must see a key `<<` behind `\x3c\x3c`.
-    for template <- @keyed_templates do
-      text = (template |> String.split("S") |> Enum.join("\\x3c\\x3c")) <> "\n"
-      assert {_status, tokens} = oracle(text)
+    IO.puts(
+      "scan_agrees_with_the_reader #{part} #{range}: generated #{generated}, accepted #{accepted}, " <>
+        "disagreed #{length(found)}, compare #{div(time, 1000)} ms"
+    )
 
-      assert :merge_key in forbidden(tokens, text),
-             "the oracle misses the merge key in #{inspect(text)}"
-    end
-
-    {time, parts} =
-      :timer.tc(fn ->
-        [
-          compare(random_texts(@alphabet, random, {1, 2, 3})),
-          compare(random_texts(@dense, random, {4, 5, 6})),
-          compare(all_texts(@exhaustive, exhaustive_length)),
-          compare(directed_texts())
-        ]
-      end)
-
-    for {{generated, accepted, found}, part} <-
-          Enum.zip(parts, ["random", "dense", "exhaustive", "directed"]) do
-      IO.puts(
-        "scan_agrees_with_the_reader #{part}: generated #{generated}, accepted #{accepted}, " <>
-          "disagreed #{length(found)}"
-      )
-    end
-
-    IO.puts("scan_agrees_with_the_reader: #{div(time, 1000)} ms")
-
-    found = parts |> Enum.flat_map(fn {_generated, _accepted, found} -> found end) |> Enum.sort()
-    assert Enum.take(found, 60) == []
+    assert Enum.take(Enum.sort(found), 60) == []
   end
 end

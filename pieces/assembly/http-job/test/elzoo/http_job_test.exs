@@ -4,7 +4,7 @@ Code.require_file("../support/http_job_test_helper.exs", __DIR__)
 defmodule Elzoo.HttpJobTest do
   use ExUnit.Case, async: false
   alias Elzoo.HttpJob, as: H
-  alias Elzoo.HttpJob.{TestRepo, TestMigration, TestBinding, Fixture, Wire, Policy}
+  alias Elzoo.HttpJob.{Call, TestRepo, TestMigration, TestBinding, Fixture, Wire, Policy}
   alias Elzoo.EffectIntent, as: I
   alias Elzoo.EffectIntent.StoreHost
   alias Elzoo.DurableLog.Postgres
@@ -744,8 +744,11 @@ defmodule Elzoo.HttpJobTest do
       Code.compile_string(String.replace(source, before_text, after_text), path)
       fun.()
     after
-      Code.compile_string(source, path)
-      Code.compiler_options(old)
+      try do
+        Code.compile_string(source, path)
+      after
+        Code.compiler_options(old)
+      end
     end
   end
 
@@ -859,33 +862,110 @@ defmodule Elzoo.HttpJobTest do
 
   test "actual Adapter total timer bounds slow drip and its source mutation violates that bound",
        c do
-    Fixture.mode(c.f, :drip)
+    {:ok, cfg} =
+      H.configure(Keyword.merge(c.opts, total_ms: 650, receive_ms: 1_000, connect_ms: 1_000))
 
-    request = %{
-      key: c.admission.key,
-      attempt: 1,
-      attempt_id: c.admission.key <> "/attempt/1",
-      arguments: c.body,
-      arguments_digest: :crypto.hash(:sha256, c.body),
-      schema: H.Adapter.schema(),
-      binding: TestBinding.__effect_intent_binding__().digest,
-      context: c.cfg
-    }
+    request = adapter_request(c, cfg)
+    expected_request = {"PUT", "/publications/" <> request.key}
+    Code.ensure_loaded!(Call)
+    trace = :trace.session_create(:http_job_total_timer, self(), [])
 
-    start = System.monotonic_time(:millisecond)
-    assert {:error, :transport_timeout, :unknown} = H.Adapter.send_effect(request)
-    assert System.monotonic_time(:millisecond) - start < 1000
+    try do
+      :trace.function(trace, {Call, :run, 3}, [{:_, [], [{:return_trace}]}], [:local])
+      ordinary = drip_exchange(c.f, request, :ordinary, trace)
+      caller = ordinary.caller
+
+      assert ordinary.request_line == expected_request and
+               ordinary.reply == {:error, :transport_timeout, :unknown} and
+               ordinary.wire != :complete and
+               Enum.any?(ordinary.progress, &(&1 <= ordinary.replied_at)),
+             "ordinary call did not time out with a partial response: #{inspect(ordinary)}"
+
+      # A receive-gap timeout can have the same Adapter classification. Only
+      # the outer total timer returns this result from Call.run/3.
+      assert_receive {:trace, ^caller, :return_from, {Call, :run, 3}, {:error, :call_timeout}},
+                     1_000,
+                     "outer total timer did not expire: #{inspect(ordinary)}"
+    after
+      :trace.session_destroy(trace)
+    end
 
     mutation(
       "elzoo/http_job/call.ex",
-      "Task.yield(task, timeout)",
-      "Task.yield(task, max(timeout, 5000))",
+      "Elzoo.BoundedCall.run(wrapped, timeout, supervisor: pool(supervisor))",
+      "Elzoo.BoundedCall.run(wrapped, max(timeout, 5000), supervisor: pool(supervisor))",
       fn ->
-        start = System.monotonic_time(:millisecond)
-        H.Adapter.send_effect(request)
-        assert System.monotonic_time(:millisecond) - start >= 1000
+        extended = drip_exchange(c.f, request, :extended)
+        times = [extended.entered_at | extended.progress]
+
+        assert extended.request_line == expected_request and extended.wire == :complete and
+                 extended.reply == {:error, :receipt_invalid, :schema} and
+                 List.last(times) - extended.entered_at > cfg.total_ms,
+               "extended call did not consume the response past the ordinary budget: #{inspect(extended)}"
+
+        assert Enum.all?(Enum.chunk_every(times, 2, 1, :discard), fn [from, to] ->
+                 to - from < cfg.receive_ms
+               end),
+               "response stopped progressing within the receive budget: #{inspect(extended)}"
       end
     )
+  end
+
+  defp drip_exchange(fixture, request, phase, trace \\ nil) do
+    exchange = {phase, make_ref()}
+    Fixture.mode(fixture, {:observed_drip, self(), exchange})
+
+    caller =
+      Task.async(fn ->
+        if trace, do: :trace.process(trace, self(), true, [:call])
+        reply = H.Adapter.send_effect(request)
+        {reply, System.monotonic_time(:millisecond)}
+      end)
+
+    {reply, replied_at} = Task.await(caller, 12_000)
+
+    assert_receive {^exchange, :entered, socket_task, request_line, entered_at},
+                   1_000,
+                   "#{phase} call never reached the fixture: reply #{inspect(reply)}, no wire progress"
+
+    monitor = Process.monitor(socket_task)
+
+    try do
+      if phase == :ordinary, do: send(socket_task, {exchange, :stop})
+
+      deadline = System.monotonic_time(:millisecond) + 2_000
+      {wire, progress} = drip_progress(exchange, deadline, reply, [])
+
+      observation = %{
+        request_line: request_line,
+        entered_at: entered_at,
+        replied_at: replied_at,
+        reply: reply,
+        wire: wire,
+        progress: progress,
+        caller: caller.pid
+      }
+
+      assert_receive {:DOWN, ^monitor, :process, ^socket_task, _},
+                     1_000,
+                     "#{phase} socket task did not finish: #{inspect(observation)}"
+
+      observation
+    after
+      Process.demonitor(monitor, [:flush])
+    end
+  end
+
+  defp drip_progress(exchange, deadline, reply, times) do
+    receive do
+      {^exchange, :progress, at} -> drip_progress(exchange, deadline, reply, [at | times])
+      {^exchange, :finished, wire} -> {wire, Enum.reverse(times)}
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        flunk(
+          "no final wire event for #{inspect(exchange)}: reply #{inspect(reply)}, progress #{inspect(Enum.reverse(times))}"
+        )
+    end
   end
 
   test "a timed-out credential preparation is unknown with no wire entry or no-send ground", c do
@@ -933,9 +1013,11 @@ defmodule Elzoo.HttpJobTest do
   test "stream size guard closes a large response early and its removal violates the bound", c do
     total = 16 * 1024 * 1024
     # Isolate the size oracle from transport clocks, including on slow CI hosts.
-    # This direct Adapter fixture injects an untimed clock; public configuration
-    # still rejects it, and the separate total-time/slow-drip tests remain timed.
-    clocks = [total_ms: :infinity, receive_ms: :infinity, connect_ms: :infinity]
+    # This direct Adapter fixture injects untimed clocks; public configuration
+    # still rejects them, and the separate total-time/slow-drip tests remain timed.
+    # The total call bound is runtime/bounded-call's largest (an integer, not
+    # :infinity), far beyond any run of this test.
+    clocks = [total_ms: 4_294_967_295, receive_ms: :infinity, connect_ms: :infinity]
     assert {:error, :configuration} = H.configure(Keyword.merge(c.opts, clocks))
     cfg = struct(c.cfg, clocks)
     request = adapter_request(c, cfg)

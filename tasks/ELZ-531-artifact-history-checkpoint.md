@@ -71,10 +71,11 @@ confirm each fact on the base you start from. If one differs, stop and ask.
   fold version (`Elzoo.Scheduler.Ledger.checkpoint_version/0`), writes
   through `Elzoo.Checkpoint.take/4` in tuple form with `cursor:
   {R, false, []}` and `seen: %{R => digest_of_row_R}`, its own seed check
-  (`Ledger.usable_checkpoint/4`: valid, same stream, own version, `low_water
-  <= R <= revision`, exact cursor, the single witness, strict snapshot
-  decode, and the witness equal to the stored row R while R > `low_water`),
-  and `compact/2` that writes, reads back, verifies, then retains.
+  (`Ledger.usable_checkpoint/4`: valid, same stream, own version,
+  `low_water <= R <= revision`, exact cursor, the single witness, strict
+  snapshot decode, and the witness equal to the stored row R while
+  R > `low_water`), and `compact/2` that writes, reads back, verifies,
+  then retains.
 - The Store's checkpoint key is `(stream, sequence, fold_version)`;
   `fold_version` must satisfy `Codec.small_uint?/1` (1..2_147_483_647), and
   the PostgreSQL column is `integer` (`integration/sql` migration,
@@ -147,11 +148,14 @@ dependency of `state/artifact`.
        delete call whose outcome it records.
      - **Fold rules.** An `artifact_absent` row is legal only for a recorded
        version whose state is `:deleted`, whose `object_key` equals the
-       payload's, and which has no earlier `artifact_absent` row. It sets the
-       version's `x` to `at`. Any other `artifact_absent` row is fold damage:
-       - `{:illegal_transition, v}` for a version that is not deleted, or for a
-         second absent row;
-       - `{:inconsistent_version, v}` for another key or tenant;
+       payload's, whose tenant and artifact ID match the observation,
+       whose deletion `state_at` is at most the row's valid `at`, and
+       which has no earlier `artifact_absent` row. The decoder requires
+       `Record.stamp?(at)`. A legal row sets the version's x to at.
+       Any other `artifact_absent` row is fold damage:
+       - `{:illegal_transition, v}` for a version that is not deleted, for an
+         absent stamp before the deletion stamp, or for a second absent row;
+       - `{:inconsistent_version, v}` for another key, tenant or artifact ID;
        - `{:unreadable, seq}` for an unknown version.
 
        The version record (`r`) is unchanged, and so is every rule for the
@@ -208,15 +212,16 @@ dependency of `state/artifact`.
        - format byte `1`;
        - kind byte: `1` artifact, `2` index position, `3` index membership;
        - level byte: 0 for a node whose entries point at chunks;
-       - R;
-       - `max_version` (index: the id count), in the root only (0 in other
-         nodes);
-       - `head_version`, the highest committed version at R (0 for none; 0
-         for the index), in the root only (0 in other nodes);
-       - the `checkpoint_chunk_records` value used;
-       - the node fanout F;
-       - the entry count k ≤ F.
-     - **Entries.** Then come k entries of 102 bytes, in range order:
+       - R (u64);
+       - `max_version` (u64; index: the id count), in the root only (0 in
+         other nodes);
+       - `head_version` (u64), the highest committed version at R (0 for
+         none; 0 for the index), in the root only (0 in other nodes);
+       - the `checkpoint_chunk_records` value used (u16);
+       - the node fanout F (u16);
+       - the entry count k ≤ F (u16).
+     - **Entries.** After the 33-byte header come k entries of 100 bytes,
+       in range order:
        - `first` and `last` (u64): the version or position range under the
          entry;
        - `highest_committed` (u64): the highest committed version under the
@@ -243,8 +248,13 @@ dependency of `state/artifact`.
        child is a node of level L−1.
      - **Fanout.** F is fixed per checkpoint: the construction option
        `checkpoint_fanout`, default 64, range 2..256, so a node of 64
-       entries is about 6.6 KB. The writer lowers F, never below 2, until a
-       node fits `max_checkpoint_bytes`.
+       entries is 6,433 bytes before Store framing. The writer lowers F,
+       never below 2, until a
+       node fits `max_checkpoint_bytes`. For both chunks and nodes, the
+       clean cursor, single witness and 16-byte nonce give a full checked
+       size of model bytes + stream bytes + 131, including the digest.
+       Pin the node layout with an exact binary fixture and reject lengths
+       other than `33 + 100 × k`.
      - **Keys.** There are two root keys, and two child sub-ranges in the
        reserved range:
        - incremental roots at `checkpoint_version()`, and their new children
@@ -267,11 +277,19 @@ dependency of `state/artifact`.
      `integer` column. It is away from the scheduler's 1_396_918_340 and from
      the membership range (`0x42000000` onward). State both ranges in the
      README, so that a consumer's own fold versions stay out of them.
-   - **Sizes, with no ceiling on versions.**
-     - The tree has depth `ceil(log_F(chunks))`, so any view gets a
-       checkpoint. A read of one version reads `depth` nodes.
-     - With F = 64 and 64 records per chunk, depth 1 covers 4,096 versions,
-       depth 2 covers 262,144 and depth 3 covers 16,777,216.
+   - **Sizes and limits.**
+     - Depth counts node levels, starting at the root and excluding the
+       chunk. A packed full write with n positive chunks and effective
+       fanout F uses `max(1, ceil(log_F(n)))` levels. This is a lower bound
+       for incremental trees, whose path-copy splits can leave partially
+       filled nodes. They may reach 256 levels (maximum level byte 255).
+       A split that would exceed that representation emits
+       `outcome: :failed`, retains the previous root's eligibility and
+       leaves the operation result unchanged. Full compaction packs
+       the tree again. A descent reads one node per level and its chunk.
+     - With effective F = 64 and packed chunks of 64 records, the
+       packed-tree capacities at depth 1, 2 and 3 are 4,096, 262,144
+       and 16,777,216 versions, respectively.
      - **The one floor:** one version record plus framing, and one node of
        two entries, must fit `max_checkpoint_bytes`. A version record is at
        most `limits.max_record_bytes` (the stage check), so `new/1` enforces
@@ -305,16 +323,22 @@ dependency of `state/artifact`.
       root yet.
    3. **Root check**, as `Ledger.usable_checkpoint/4`:
       - it passes `Elzoo.Checkpoint.valid?/1`; same stream; fold version
-        `checkpoint_version()` or `anchor_version()`, the one it was read
-        under; `low_water <= R <= revision`; cursor exactly
-        `{R, false, []}`; `seen` exactly `%{R => d}`;
-      - its binary decodes strictly: format 1, the right kind, 1 <= k <= F,
-        and entries whose ranges partition `1..max_version` (index: `1..id
-        count`) in order, with `low_water <= child_sequence <= R` and
-        `child_index` in range.
+        matching the incremental or anchor root key of the expected
+        family, including membership, under which it was read;
+        `low_water <= R <= revision`; cursor exactly `{R, false, []}`;
+        `seen` exactly `%{R => d}`;
+      - its binary decodes strictly: format 1, the right kind, header R
+        equal to the Store sequence, 1 <= k <= F, exactly
+        `33 + 100 × k` model bytes, encoded F in 2..256, and encoded
+        chunk limit in 1..4,096. Artifact and position ranges partition
+        `1..max_version` in order (position: id count); membership ranges
+        partition the u64 key space, with the id count in the header.
+        Every entry has `low_water <= child_sequence <= R` and a valid
+        child index.
    4. **Node and chunk check.** For each entry, read the child with
-      `read_checkpoint(stream, child_sequence, checkpoint_version() +
-      child_index)`. Each child must:
+      `read_checkpoint(stream, child_sequence, base + child_index)`
+      where base is `membership_version()` for membership and
+      `checkpoint_version()` otherwise. Every child must:
       - pass `valid?/1`, with the same stream, a cursor
         `{child_sequence, false, []}` and a single witness. A child written
         at `child_sequence == R` must carry the root's witness digest `d`;
@@ -331,7 +355,8 @@ dependency of `state/artifact`.
         payload rules (`Record.event/2`). Tenant and `artifact_id` equal the
         stream's. The versions are exactly the entry's range. The states are
         legal. `c` is true for every committed version and for every version
-        that the rows show was committed. `x` is null, or the version is
+        that the rows show was committed. `x` is null, or passes
+        `Record.stamp?/1` and the version is
         `:deleted` and `x` is at least the deleted record's `state_at`; and
         `pending_cleanup` counts the deleted versions whose `x` is null. The
         entry's `highest_committed` and its four aggregates equal the values
@@ -380,16 +405,15 @@ dependency of `state/artifact`.
 
 3. **Who writes a checkpoint, and when: automatically by a constant
    threshold, incrementally, and on request in full.**
-   - **Automatic.** It bounds the rows read since the last checkpoint
-     without any consumer action. The shipped callers and existing
-     consumers call no new function, so an explicit-only design would leave
-     every existing copy at today's cost.
+   - **Automatic.** It attempts a checkpoint at a fixed threshold after
+     eligible appends. With successful writes and a usable root this
+     shortens the tail without consumer action.
      - Construction option `checkpoint_rows` (default 64; range
        16..100_000, or `:never`).
      - After an operation's own successful append at revision R'
        (`stage`, `commit`, `abort`, `delete`, `reap`, `delete_all` after
-       each of its CAS batches, and each append inside `put`), it writes a
-       checkpoint at R' when R' minus the R of the root it loaded from (0
+       each of its CAS batches, and each append inside `put`), it attempts
+       a checkpoint at R' when R' minus the R of the root it loaded from (0
        when none) is at least `checkpoint_rows`. The threshold is constant:
        it does not depend on the size of the view.
    - **Incremental path-copy write.** The writer knows the tree it loaded
@@ -410,12 +434,16 @@ dependency of `state/artifact`.
      Every other entry is copied unchanged, with its `child_sequence`,
      `child_index` and digest. The writer never names a child whose
      `child_sequence` is below the `low_water` of the head it loaded under.
-   - **Storage bound.** A write stores at most (`checkpoint_rows` + rows of
-     its own operation + 1) chunks, at most twice that after splits, and
-     depth nodes per written chunk. So checkpoint storage per row since is
-     at most about 2 × (c × record + depth × F × 70 bytes). That factor
-     grows only with depth, the logarithm of the chunk count. The README
-     states it.
+   - **Incremental storage estimate.** For a successful incremental write
+     over T = R' − R rows, including the operation's appended rows, allow
+     T + 1 changed or new chunks including the right edge, up to twice that
+     after splits, and d ancestor nodes per chunk. An estimate per tree is
+     `2 × (T + 1) × (B + d × (33 + 100 × F))` model bytes, where B is the
+     largest encoded chunk model used in that write, d is resulting depth,
+     and F is effective fanout. For the index add the estimates for the
+     position and membership families. First or replacement full trees,
+     explicit compaction and abandoned partial writes are outside this
+     estimate. State its scope in the README.
    - **Conflicts.**
      - A chunk or node write that meets a conflict at the same key (an
        earlier writer at R') reads it back. It continues only if the model
@@ -433,8 +461,9 @@ dependency of `state/artifact`.
        at index revision r, and r minus the index root's R is at least
        `checkpoint_rows`, it writes the index checkpoint under the same
        rules.
-     - `list` does the same at the index revision it read. So the index
-       tail stays bounded whether or not anyone calls `list`. In this task
+     - `list` does the same at the index revision it read. Successful
+       eligible writes shorten the tail whether or not anyone calls
+       `list`. In this task
        the index writer loads the whole index view first; ELZ-533
        makes that load selective.
      - Each index write writes the membership tree (full, or path-copied
@@ -451,7 +480,9 @@ dependency of `state/artifact`.
        says so.
    - **On by default.** Every copy that takes this revision gets the new
      damage rule of item 6 without opting in. `checkpoint_rows: :never`
-     keeps the old rule. The README states both.
+     disables the automatic writer. A root-free, unpruned stream under that
+     setting keeps the old damage rule as long as no writer creates a root.
+     Reads still check both root keys. The README states both.
    - **Explicit `compact(art, caller, artifact_id)` and
      `compact_index(art, caller)`.** Retention deletes rows for good and
      removes the full-history fallback of step 2.6, so only a call that the
@@ -481,6 +512,12 @@ dependency of `state/artifact`.
        - `{:ok, %{stream, retained_through: R, revision: R}}`. `R ==
          low_water` with a full tree at R is `{:ok, ...}` with no write.
        - `{:error, :not_found}` for an artifact with no recorded version.
+       - For `compact_index/2`, a validated index at revision 0 returns
+         `{:ok, %{stream: stream, retained_through: 0, revision: 0}}`
+         without writing checkpoints or retaining. A validated index at a
+         nonzero revision with no artifact IDs returns
+         `{:error, {:invalid, :empty_index}}` without writing checkpoints
+         or retaining.
        - Store refusals as `{:error, {:invalid, reason}}`.
        - `{:error, :contended}` on a `retain` conflict.
        - `{:error, :store_unavailable}`, and `{:store_damaged, info}` from
@@ -491,15 +528,16 @@ dependency of `state/artifact`.
      :incomplete_prefix}` (no usable artifact root at or above
      `low_water`), as today.
 
-4. **Index stream.** It is bounded in this task, not a later one, because
-   the Contract clause this task changes ("Artifact and index streams
-   require low_water == 0 …") covers both streams.
+4. **Index stream.** It checkpoints in this task because the changed
+   damage and retention rules cover both streams.
    - `index_rows/2` seeds from the index tree. It then reads the rows after
      it and deduplicates them against the seeded ids. The order stays
      first-seen, so `list` offsets keep their meaning.
-   - `compact_index/2` writes both trees (position and membership) in full
-     at R under their anchor keys, verifies both, and retains the index
-     through them.
+   - For an index with artifact IDs, `compact_index/2` writes both trees
+     (position and membership) in full at R under their anchor keys,
+     verifies both, and retains the index through R. It may reuse a
+     verified full anchor at R. For an index with no IDs, use the
+     revision-zero or nonzero result in item 3.
    - The index stays best-effort; this task makes no new consistency claim.
 
 5. **Unchanged.** The row format, the version record, the object keys, the
@@ -513,9 +551,13 @@ dependency of `state/artifact`.
    after retention", and into the README damage paragraph (the one that
    begins "`{:store_damaged, info}` is the fail-closed answer"):
    - **New damage rule.** An artifact or index stream is read from its
-     newest usable root at revision R and that root's tree. Rows 1..R are
-     then not read. Damage among them is no longer detected or reported, and
-     it no longer affects any answer.
+     newest usable root at revision R and that root's tree. On a
+     successfully seeded load, rows before R are skipped. When R is above
+     `low_water`, row R is validated and its digest must match the root
+     witness. When R equals `low_water`, row R was pruned. A missing,
+     invalid or mismatched witness rejects the seed under item 2.6. Damage
+     limited to skipped rows is undetected and leaves the seeded answer
+     unchanged.
      - A tree is written only from a view that the checks accepted.
      - It is protected by the Store's checkpoint digests, by the parent
        digests, and by the witness digest of row R.
@@ -533,13 +575,15 @@ dependency of `state/artifact`.
      clause that begins "no artifact-history checkpoint is supplied: every
      operation …", and the `piece.json` limit sentence) with the cost that
      holds after this task:
-     - **Until `ELZ-532` merges,** each
-       operation decodes every version record of the artifact (one per
-       version ever recorded, deleted ones included) and every tree node,
-       plus at most `checkpoint_rows` rows written since the last checkpoint
-       and that operation's own rows. It does not decode the row history
-       before the checkpoint, the foreign rows in it, or the rows of pruned
-       history.
+     - **Until `ELZ-532` merges,** each successful seeded load decodes the
+       full selected tree and the rows after R through the sampled
+       revision, plus the row R witness when R is above `low_water`. The
+       unpruned full-history fallback decodes from 1. After an eligible
+       successful append, the automatic writer attempts a checkpoint when
+       the distance from its loaded root reaches the configured threshold.
+       Failed or skipped writes, direct Store appends, concurrency, a
+       rejected root or disabled automatic writes can leave a longer
+       tail. Multiple loads or rejected candidate reads add their own work.
      - `versions/3` and `compact` need every record in any case.
      - `reap/3` and `delete_all/3` retry the object delete of every deleted
        version on each call, because the Contract records no confirmed
@@ -553,7 +597,7 @@ dependency of `state/artifact`.
        That task makes a page read only the index chunks covering its
        positions, plus a hash-bucketed membership lookup for the index rows
        since the checkpoint.
-     - Checkpoint storage per row is bounded by the factor of item 3.
+     - Item 3 estimates model bytes for successful incremental writes.
        `compact/3` removes old rows and checkpoints.
 
 7. **Telemetry and Config.**
@@ -572,24 +616,28 @@ dependency of `state/artifact`.
    - **What breaks:**
      - damage in rows before a usable artifact root is no longer reported
        (an answer is given where `{:store_damaged, _}` was);
-     - the automatic writer is on by default: set `checkpoint_rows: :never`
-       to keep the old damage rule;
+     - the automatic writer is on by default. Set `checkpoint_rows: :never`
+       to disable it, including for the index. Reads still probe both root
+       keys; the old damage rule holds on root-free, unpruned streams;
      - `new/1` refuses a Store whose `max_checkpoint_bytes` is below
        `max_record_bytes + 1_024`, unless `checkpoint_rows: :never`;
      - operations, `stage`'s index append and `list` write checkpoints into
        the Store's checkpoint table under the reserved fold versions;
      - a new dependency, `state/checkpoint`;
      - the new row kind `artifact_absent`, which every fold must include
-       from this revision; an older copy fails closed on a stream holding
-       it.
+       from this revision. An older copy whose supplied fold lacks the kind
+       fails closed on such a row. An older copy supplied with a compatible
+       fold treats the row as foreign on an unpruned stream.
    - **What is added:** `compact/3`, `compact_index/2`,
      `checkpoint_version/0`, the three options, and the telemetry event.
    - **How to move:**
      - nothing, for a copy that accepts the new damage rule and whose Store
        limits pass the floor: its existing streams have no root and read
        exactly as before until a write after the threshold adds one;
-     - otherwise raise `max_checkpoint_bytes`, or set
-       `checkpoint_rows: :never` and never call `compact`;
+     - otherwise raise `max_checkpoint_bytes`, or for the old damage
+       rule set `checkpoint_rows: :never` on root-free, unpruned streams
+       and keep them so. Do not call `compact/3` or `compact_index/2` in
+       that case;
      - to shorten a stream, call `compact/3`.
    - **Migration of existing streams:** none is needed.
      - A stream without an artifact root reads as today.
@@ -622,8 +670,10 @@ dependency of `state/artifact`.
       operations that act on every version.
     - **Per-page decode of the whole index view, and the index writer's full
       load:** removed by `ELZ-533`.
-    - **Tree depth, `ceil(log_F(chunks))`:** logarithmic. See that task's
-      Limits for why it stays.
+    - **Tree depth:** packed full writes have logarithmic depth, with a
+      one-node root for a single chunk. Incremental trees use their actual
+      depth, up to the level-byte limit in item 1. See the selective task's
+      Limits for why depth remains a cost.
     - **The `reap`/`delete_all` cleanup of every deleted version, and their
       full scan:** removed by `ELZ-534`.
     - **The capacity ceiling of 8,388,607 children per family per
@@ -639,8 +689,9 @@ dependency of `state/artifact`.
       reserved range.
     - **Stored history:** rows, superseded checkpoint children and index
       rows stay until the consumer calls `compact/3` or `compact_index/2`;
-      only an explicit call deletes history. This is storage, not operation
-      cost: no operation reads it once a newer root exists.
+      only an explicit call deletes history. A successful seeded load
+      skips pre-root rows and unreferenced checkpoint children. It still
+      reads older-sequence children referenced by its selected paths.
 
 Files changed in `state/artifact`:
 - `lib/elzoo/artifact.ex`;
@@ -660,9 +711,12 @@ Cure, which is allowed.
 Paths: `pieces/state/artifact/**`, its `entries` row in
 `docs/plans/release-plan.json` (`manifest_sha256` and `note` equal to
 `contract`; primary `job` kept), and the generated index files (`LEDGER.md`,
-`docs/plans/views.md`, `docs/plans/dependencies.mmd`). There is no change to
-`state/checkpoint`, `state/event-log` or `integration/sql`. New external
-dependencies: none.
+`docs/plans/views.md`, `docs/plans/dependencies.mmd`). Also update
+`pieces/state/recipe-store/test/support/recipe_store_test_helper.exs`:
+delegate the ready Store's checkpoint reads and writes from the existing
+test Store to its inner Store. Keep the hooks and assertions of the dependent
+Memory and PostgreSQL tests. There is no change to `state/checkpoint`,
+`state/event-log` or `integration/sql`. New external dependencies: none.
 
 ## Acceptance
 
@@ -720,35 +774,45 @@ pass", not a general claim.
    - **Threshold.** With `checkpoint_rows: 16`, the operation whose append
      crosses 16 rows since the last root writes at its own revision (event
      `outcome: :written`). Below the threshold, none is written.
-   - **Path copy.** After a delete of version 3 in a tree of
-     `checkpoint_chunk_records: 4`, `checkpoint_fanout: 4` and 300
-     versions:
-     - the new root names a new chunk only for version 3's range and for
-       the right edge;
-     - every other entry has its earlier `child_sequence` and digest;
-     - the nodes written are exactly the paths to those chunks;
-     - pin the counts.
-   - **Storage bound.** With `checkpoint_rows: 16`, build 300 versions with
-     `put` and no `compact/3`. The sum of the encoded sizes of all chunks and
-     nodes the Store holds is at most 2 × (rows) × (c × record +
-     depth × F × 70) bytes, with the configured c and F and the final
-     depth. Pin the exact figure that the build produces.
-   - **Tree with no ceiling.** Use a `max_checkpoint_bytes` that holds one
-     node of F = 4 entries and one chunk of 4 records, with 300 versions:
-     - the checkpoint is a tree of depth 3;
+   - **Path copy.** Pack a full root at 298 versions with c = F = 4
+     and `checkpoint_rows: 16`. Append versions 299 and 300 and valid
+     foreign rows to leave the tail one row below the threshold, then
+     delete version 3. Pin the exact writes. Only version 3's range and
+     the changed right edge need rewritten chunks; only their paths need
+     rewritten nodes. Unrelated children keep their sequence and digest.
+   - **Stored model-byte total.** With `checkpoint_rows: 16`, explicit
+     fitting c and F, and a fixed clock, build 300 versions using `put`
+     without `compact/3`. Let rows be the artifact stream's committed row
+     count. Sum `byte_size(checkpoint.model)` for all stored checkpoints of
+     that stream, including roots, prior trees and rewritten children.
+     Let B be the largest chunk model in that set. Assert that the total is
+     at most `2 × rows × (B + depth × (33 + 100 × F))` with the fixture's
+     effective F and final depth. Pin the exact stored model-byte total.
+   - **Packed full tree.** With `checkpoint_chunk_records: 4`,
+     `checkpoint_fanout: 4`, and a byte limit that fits every intended
+     four-record chunk and four-entry node with Store framing, build 300
+     versions. The packed full write has 75 chunks and node levels of 19,
+     5, 2 and 1 nodes from leaves to root;
      - a full write (`compact/3`) writes every node and chunk at R, root
        last;
      - it seeds with the base answers.
    - **Splits.** Split a chunk whose re-encoding grows past
      `max_checkpoint_bytes` (a record whose `state_at` grows in width), and
      split a node past F: both stay consistent under the checks of step 2.4.
+     At the split boundary, a node level byte of 255 is representable.
+     Force a split that would add a level 256 root; assert :failed,
+     no wrap or newer root publication, and that the prior root remains
+     eligible.
    - **The floor.** `new/1` with `max_checkpoint_bytes <
      max_record_bytes + 1_024` and checkpointing on is
      `{:error, {:invalid, :max_checkpoint_bytes}}`. With
      `checkpoint_rows: :never` it is accepted.
    - **Conflicts and failures.** A forced root conflict and a Store failure
      on `put_checkpoint` leave the operation's result unchanged and emit
-     `:exists` and `:failed`. An indeterminate append writes no checkpoint.
+     `:exists` and `:failed`. Extend the latter failure through enough
+     appends to exceed the threshold since the prior usable root. Reads
+     remain correct. The next successful eligible write restores a short
+     tail. An indeterminate append writes no checkpoint.
    - **The membership family.**
      - **Write order.** After an index write, the membership root at R
        exists, and its id count equals N. A lookup of every seeded id finds
@@ -759,14 +823,16 @@ pass", not a general claim.
        partition.
      - The order is: chunks and nodes, then the membership root, then the
        position root last.
-   - **The absent kind.** Rows appended directly through the Store: a legal
-     `artifact_absent` row sets `x`, lowers `pending_cleanup` by one in the
-     next checkpoint, and seeds with the same view as the full history. A
-     row for a committed version, a second row for the same version, and a
-     row with another key are fold damage, as item 1 lists. `new/1`
-     with a fold that lacks the kind is `{:error, {:invalid, :fold}}`.
-     A load with such a fold, on a stream that holds the kind, fails
-     closed.
+   - **The absent kind.** A directly appended legal `artifact_absent`
+     row sets x, lowers `pending_cleanup` by one in the next checkpoint
+     and seeds with the same view as the full history. A stamp equal to
+     the deletion stamp checkpoints and reloads. A directly appended
+     earlier stamp, a row for a committed version, a second row for a
+     version, and rows with an invalid stamp, another key or another
+     artifact ID are fold damage. `new/1` with a
+     fold that lacks the kind returns `{:error, {:invalid, :fold}}`.
+     An old reader with the old fold, or a test double with an injected
+     invalid fold, fails closed on a stream holding the kind.
    - **The index writer.** 40 `stage` calls with no `list` call leave the
      index tail at most `checkpoint_rows` rows: `stage` wrote the index
      checkpoint.
@@ -799,8 +865,8 @@ pass", not a general claim.
    - Corrupt a row below a usable root (with `Memory.corrupt/4`). Reads
      answer as if it were intact; that is the declared new rule.
    - Corrupt a row after R. The read fails closed exactly as on the base.
-   - With `checkpoint_rows: :never` and no compaction, a corrupt row
-     anywhere fails closed as on the base.
+   - In a root-free, unpruned fixture with `checkpoint_rows: :never`,
+     a corrupt row anywhere fails closed as on the base.
 6. **Compaction.**
    - `compact/3` retains through R, and a read after it seeds from the
      anchor. Every child of the anchor is at R. `compact/3` again at the
@@ -822,12 +888,17 @@ pass", not a general claim.
        root naming a child below the new `low_water`: readers restart, fall
        back to the anchor, and give the base answer. The next write is
        whole.
-   - **Full tree and retention.** A depth-3 tree compacts and retains, and
+   - **Full tree and retention.** A depth-4 tree compacts and retains, and
      every chunk and node below `through` is gone.
-   - **Tenant rule.** A caller of another tenant is refused before any
-     Store call.
-   - **Index.** `compact_index/2` keeps `list` pages unchanged and writes
-     both trees in full.
+   - **Tenant rule.** A caller whose tenant differs from the seeded
+     artifact's tenant receives `:not_found` for that id in the caller's own
+     tenant. Assert that no Store call targets the seeded artifact's stream.
+   - **Index.** For an index with IDs, `compact_index/2` keeps `list`
+     pages unchanged and writes both trees in full. A revision-zero index
+     succeeds with both revisions zero and writes nothing. Append a valid
+     foreign row to an otherwise empty index. Compaction refuses with
+     `{:error, {:invalid, :empty_index}}`, `low_water` stays zero, and the
+     row and the empty list page are still readable.
    - **Compaction at a revision with an incremental root.** The append at R
      crosses the threshold and writes an incremental root at R. Then
      `compact/3`, with no further append, writes the anchor at R and
@@ -859,7 +930,8 @@ pass", not a general claim.
      operation's own rows: case 2 fails.
    - (g) Remove the restart of step 2.8: case 6's race cases fail.
    - (h) Write every chunk and node on each automatic checkpoint, with no
-     path copy: case 3's path-copy counts and storage bound fail.
+     path copy: case 3's exact path-copy counts fail. Report separately
+     whether the finite storage bound also fails.
    - (i) Skip the parent-digest check of chunks and nodes in step 2.4:
      case 3's altered child (a chunk or a node whose model bytes are changed
      with a recomputed Store digest) seeds, so the test fails.
@@ -898,9 +970,10 @@ pass", not a general claim.
 
 ## Limits: what still grows after this task
 
-- **Until `ELZ-532` merges,** each
-  operation decodes every version record and every tree node, plus at most
-  `checkpoint_rows` rows and its own.
+- **Until `ELZ-532` merges,** each successful seeded load decodes its full
+  tree, its sampled tail and the witness at R when above `low_water`. An unpruned
+  full-history fallback decodes from 1. The automatic writer targets a
+  threshold, with no hard bound on the tail.
 - **Until `ELZ-533` merges,** a `list` page
   and the index checkpoint write decode the whole index view. That task
   makes a page read only the index chunks covering its positions, plus a
@@ -910,8 +983,9 @@ pass", not a general claim.
   call, because the Contract records no confirmed cleanup. Removing that
   needs a recorded cleanup state, which is a separate Contract change in
   that task.
-- **Tree depth** is logarithmic in the chunk count, and it stays after all
-  four tasks. The reason is given in the selective task's Limits.
+- **Tree depth** remains a cost after all four tasks. Packed full trees
+  have logarithmic depth. Incremental trees use their actual depth
+  within the level-byte limit in item 1.
 - **The capacity ceiling:** a full write is capped at 8,388,607 children
   per family per sequence by the Store key's 32-bit `fold_version` (about
   5.4 × 10⁸ versions of one artifact). It is a capacity ceiling, not a

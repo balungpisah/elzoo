@@ -1,4 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
+# The ready integration/sql harness (hooks for the Store conformance checks K1–K11),
+# located in the repository layout or in the copied consumer layout.
+[
+  Path.expand(
+    "../../../../integration/sql/test/support/durable_log_postgres_test_helper.exs",
+    __DIR__
+  ),
+  Path.expand("durable_log_postgres_test_helper.exs", __DIR__)
+]
+|> Enum.find(&File.exists?/1)
+|> case do
+  nil -> raise "integration/sql test support not found: state/lease depends on integration/sql"
+  path -> Code.require_file(path)
+end
+
 defmodule Elzoo.Lease.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -24,7 +39,7 @@ defmodule Elzoo.Lease.TestHelper do
   """
   alias Ecto.Adapters.SQL
   alias Elzoo.DurableLog, as: Log
-  alias Elzoo.DurableLog.{Codec, Memory, Postgres}
+  alias Elzoo.DurableLog.{Codec, Memory, Postgres, PostgresHarness}
   alias Elzoo.Lease
   alias Elzoo.Lease.{Clock, Record}
 
@@ -78,12 +93,9 @@ defmodule Elzoo.Lease.TestHelper do
       do: raise("ELZOO_TEST_DATABASE_EXPECT does not match the configured database: fail closed")
 
     actual =
-      case SQL.query(repo, "SELECT current_database()", [], timeout: 2_000, log: false) do
-        {:ok, %{rows: [[name]]}} ->
-          name
-
-        _ ->
-          raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+      case current_database(repo) do
+        {:ok, %{rows: [[name]]}} -> name
+        error -> raise PostgresHarness.failure_message(error)
       end
 
     if actual != parsed,
@@ -93,12 +105,15 @@ defmodule Elzoo.Lease.TestHelper do
       do: raise("effective database differs from the expectation: fail closed")
 
     :ok
-  rescue
-    e in RuntimeError ->
-      reraise e, __STACKTRACE__
+  end
 
-    _ ->
-      raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+  defp current_database(repo) do
+    case GenServer.whereis(repo.get_dynamic_repo()) do
+      nil -> {:error, %DBConnection.ConnectionError{message: "Repo is stopped"}}
+      pid -> SQL.query(pid, "SELECT current_database()", [], timeout: 2_000, log: false)
+    end
+  rescue
+    exception -> {:error, exception}
   end
 
   def url!,

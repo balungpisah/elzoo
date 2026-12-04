@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.Notification.Transport do
   @moduledoc false
-  # One SMTP session in its own short-lived process. The process sets its own
+  # One SMTP session in its own short-lived process, run through
+  # runtime/bounded-call under transport_supervisor. The process sets its own
   # Logger level to :none (gen_smtp's MIME encoder debug-logs every header in the
   # calling process), calls the credential Need, checks its shape with guards
   # only, and calls Swoosh.Adapters.SMTP.deliver/2 directly (never a
@@ -11,37 +12,39 @@ defmodule Elzoo.Notification.Transport do
 
   @doc false
   def run(%Config{} = c, settings, key, message) do
-    task =
-      Task.Supervisor.async(c.transport_supervisor, fn ->
-        try do
-          Logger.put_process_level(self(), :none)
-          {:value, session(c, settings, key, message)}
-        rescue
-          _ -> :fault
-        catch
-          _, _ -> :fault
-        end
-      end)
+    session = fn ->
+      try do
+        Logger.put_process_level(self(), :none)
+        {:value, session(c, settings, key, message)}
+      rescue
+        _ -> :fault
+      catch
+        _, _ -> :fault
+      end
+    end
 
-    case Task.yield(task, c.send_timeout_ms) do
-      {:ok, {:value, value}} ->
-        value
-
-      {:ok, :fault} ->
-        {:MailCrashed, :MailMalformed, nil}
-
-      {:exit, _} ->
-        {:MailCrashed, :MailMalformed, nil}
-
-      nil ->
-        Task.shutdown(task, :brutal_kill)
-        {:MailExpired, :MailLost, nil}
+    # runtime/bounded-call, supervised: the session is a child of the bounded
+    # transport_supervisor while it runs, its slot is free at return (once the
+    # supervisor answers within bounded-call's cleanup bound), and it leaves no
+    # reply, :DOWN or :EXIT message in the caller.
+    case Elzoo.BoundedCall.run(session, c.send_timeout_ms, supervisor: pool(c.transport_supervisor)) do
+      {:ok, {:value, value}} -> value
+      {:ok, :fault} -> {:MailCrashed, :MailMalformed, nil}
+      {:error, :timeout} -> {:MailExpired, :MailLost, nil}
+      {:error, _crashed_or_not_started} -> {:MailCrashed, :MailMalformed, nil}
     end
   rescue
     _ -> {:MailCrashed, :MailMalformed, nil}
   catch
     _, _ -> {:MailCrashed, :MailMalformed, nil}
   end
+
+  # The configured supervisor as given. The name :owner goes as {:owner, node()}, which
+  # bounded-call resolves on this node to the process registered as :owner and refuses as
+  # not started when none is, so it never selects bounded-call's :owner mode (which could run
+  # the session outside this pool) and never looks up any other name.
+  defp pool(:owner), do: {:owner, node()}
+  defp pool(supervisor), do: supervisor
 
   defp session(c, settings, key, message) do
     case credential(c.credentials) do

@@ -14,7 +14,7 @@ defmodule Elzoo.KnowledgeIngestTest do
   alias Elzoo.EffectIntent.Model
   alias Elzoo.Jobs.Worker
   alias Elzoo.KnowledgeIngest, as: KI
-  alias Elzoo.KnowledgeIngest.{Harness, Hooks, Script, TestRepo}
+  alias Elzoo.KnowledgeIngest.{Harness, Hooks, Script, Steps, TestRepo}
   import Elzoo.KnowledgeIngest.Cases
 
   @v1 [0.6, 0.8, 0.0, 0.0]
@@ -946,6 +946,100 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert_receive {:DOWN, ^drainer_ref, :process, ^drainer, _}, 30_000
     # The send was dispatched and no delivery came: the attempt is unknown.
     assert [%{outcome: :unknown}] = attempts(env, t, r)
+  end
+
+  test "3 settlement waits for the delivered send under the selected supervisor", ctx do
+    env = env(ctx)
+    t = tenant()
+    r = submit!(env, t, doc(env, t, "settle the delivered send"))
+    Harness.drain_once(env)
+
+    sup = start_supervised!(Task.Supervisor)
+    test = self()
+    barrier = make_ref()
+    trace = :trace.session_create(:knowledge_ingest_settle, test, [])
+
+    try do
+      :trace.function(trace, {Steps, :settle, 3}, true, [:local])
+      :trace.function(trace, {Steps, :stop, 1}, true, [:local])
+
+      Hooks.on(env.hooks, :task_supervisor, fn _ ->
+        :trace.process(trace, self(), true, [:call, :receive])
+        {:override, sup}
+      end)
+
+      Hooks.on(env.hooks, :sink, fn %{sink: deliver} ->
+        step = self()
+
+        {:override,
+         fn key, {:outcome, _, {:completed, _}} = outcome ->
+           sender = self()
+
+           # Trace only the monitor of this send. Its return gives the exact DOWN
+           # ref that settlement must receive before stopping the owner.
+           :trace.function(
+             trace,
+             {:erlang, :monitor, 2},
+             [{[:process, sender], [], [{:return_trace}]}],
+             [:local]
+           )
+
+           :ok = deliver.(key, outcome)
+           send(test, {barrier, step, sender})
+
+           receive do
+             {^barrier, :release} -> :ok
+           after
+             5_000 -> :error
+           end
+         end}
+      end)
+
+      drainer = Task.async(fn -> Harness.drain_once(env) end)
+
+      try do
+        assert_receive {^barrier, step, sender}, 5_000
+        assert_receive {:trace, ^step, :call, {Steps, :settle, [_, owner, _]}}, 5_000
+        owner_ref = Process.monitor(owner)
+
+        try do
+          receive do
+            {:trace, ^step, :return_from, {:erlang, :monitor, 2}, send_ref} ->
+              assert sender in Task.Supervisor.children(sup)
+              assert Process.alive?(sender)
+              assert Process.alive?(owner)
+              send(sender, {barrier, :release})
+
+              receive do
+                {:trace, ^step, :receive, {:DOWN, ^send_ref, :process, ^sender, :normal}} ->
+                  :ok
+
+                {:trace, ^step, :call, {Steps, :stop, [^owner]}} ->
+                  flunk("dispatch stopped its owner before receiving the send's DOWN")
+              after
+                5_000 -> flunk("settlement did not receive the send's normal DOWN")
+              end
+
+            {:trace, ^step, :call, {Steps, :stop, [^owner]}} ->
+              flunk("dispatch stopped its owner while the delivered send was held")
+          after
+            5_000 -> flunk("settlement did not monitor the delivered send")
+          end
+
+          assert_receive {:trace, ^step, :call, {Steps, :stop, [^owner]}}, 5_000
+          assert_receive {:DOWN, ^owner_ref, :process, ^owner, :normal}, 5_000
+          assert %{success: 1} = Task.await(drainer, 5_000)
+          assert [%{batch: 0, number: 1, outcome: :completed}] = attempts(env, t, r)
+        after
+          send(sender, {barrier, :release})
+          Process.demonitor(owner_ref, [:flush])
+        end
+      after
+        Task.shutdown(drainer, :brutal_kill)
+      end
+    after
+      :trace.session_destroy(trace)
+    end
   end
 
   defp await_pids(script, ms) do
