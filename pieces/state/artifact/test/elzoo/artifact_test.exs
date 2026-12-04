@@ -1433,7 +1433,10 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, %{retained_through: 17}} = Artifact.compact(art, c, id)
     counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self())}
     assert {:error, :not_found} = Artifact.compact(counted, caller("other-tenant"), id)
-    refute Map.has_key?(drain_store_calls().calls, {:head, stream})
+
+    refute Enum.any?(drain_store_calls().calls, fn {{_operation, target}, _count} ->
+             target == stream
+           end)
   end
 
   test "ELZ-531 stages maintain both index families and compact keeps list positions" do
@@ -1773,7 +1776,7 @@ defmodule Elzoo.ArtifactTest do
     assert [%{values: ["a", "b"]}, %{values: ["c"]}] = membership.children
   end
 
-  test "ELZ-531 the maximum node level cannot wrap when the root splits" do
+  test "ELZ-531 a synthetic level-255 root stays stored when a split would overflow" do
     {m, _fake} = fake_memory()
     art = %{m.art | checkpoint_chunk_records: 1, checkpoint_fanout: 2}
     scope = %{tenant: "level-limit", artifact_id: nil}
@@ -2323,5 +2326,51 @@ defmodule Elzoo.ArtifactTest do
     root_model = binary_replace(model, 69, :crypto.hash(:sha256, child_model))
     alter_checkpoint(m.store, stream, 16, root_version, %{root | model: root_model})
     assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.head(art, c, id)
+  end
+
+  test "ELZ-531 an index with only foreign rows refuses compaction" do
+    {m, _fake} = fake_memory()
+    c = caller("foreign-only-index")
+    stream = Record.index_stream(c.tenant)
+    store = Elzoo.DurableLog.Store
+
+    assert {:ok, %{stream: ^stream, revision: 0, retained_through: 0}} =
+             Artifact.compact_index(m.art, c)
+
+    H.append_foreign!(m.store, stream)
+
+    assert {:error, {:invalid, :empty_index}} = Artifact.compact_index(m.art, c)
+    assert {:ok, %{revision: 1, low_water: 0}} = store.read(m.store, :head, [stream])
+    assert {:ok, [%{kind: "foreign", sequence: 1}], _} = store.read(m.store, :read, [stream, 1, 1])
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(m.art, c, 1, nil)
+  end
+
+  test "ELZ-531 the migration guide names the Store callback arities" do
+    readme =
+      [
+        Path.expand("../../../../../pieces/state/artifact/README.md", __DIR__),
+        Path.expand("../../.elzoo/pieces/state/artifact/README.md", __DIR__)
+      ]
+      |> Enum.find(&File.regular?/1)
+      |> File.read!()
+
+    [_, migration | _] = String.split(readme, ~r/^(- ELZ-531 \(#1268\)|- ELZ-487 )/m)
+
+    names = [:latest_checkpoint, :read_checkpoint, :put_checkpoint, :retain]
+
+    expected =
+      for {name, arity} <- Elzoo.DurableLog.Store.behaviour_info(:callbacks),
+          name in names,
+          into: MapSet.new(),
+          do: "#{name}/#{arity}"
+
+    actual =
+      ~r/`((?:latest_checkpoint|read_checkpoint|put_checkpoint|retain)\/\d+)`/
+      |> Regex.scan(migration, capture: :all_but_first)
+      |> Enum.map(&hd/1)
+      |> MapSet.new()
+
+    assert MapSet.size(expected) == length(names)
+    assert actual == expected
   end
 end

@@ -1919,9 +1919,11 @@ defmodule Elzoo.Artifact do
   def compact_index(art, caller) do
     with :ok <- check_caller(caller),
          {:ok, view} <- index_rows(art, caller.tenant) do
-      if view.ids == [],
-        do: {:ok, %{stream: view.stream, retained_through: 0, revision: view.head.revision}},
-        else: compact_view(art, view, :position, CheckpointTree.position_items(view.ids))
+      case view do
+        %{ids: [], head: %{revision: 0}} -> compacted(view.stream, 0)
+        %{ids: []} -> {:error, {:invalid, :empty_index}}
+        _ -> compact_view(art, view, :position, CheckpointTree.position_items(view.ids))
+      end
     end
   end
 

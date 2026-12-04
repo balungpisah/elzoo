@@ -368,7 +368,10 @@ excludes full writes and abandoned partial writes. The Store's signed
 `compact(art, caller, artifact_id)` and `compact_index(art, caller)` write
 full anchors and verify them before pruning through their sampled revision
 R. They return `{:ok, %{stream: stream, retained_through: R, revision: R}}`
-on success. The caller's tenant selects the stream. Artifact access terms
+on success. A revision-zero index has no history to compact. An index
+with committed rows but no artifact IDs returns
+`{:error, {:invalid, :empty_index}}` and leaves its history intact.
+The caller's tenant selects the stream. Artifact access terms
 do not gate compaction, so a same-tenant caller denied on content can
 still prune. The full-history fallback is then gone. Rows and superseded
 checkpoints stay until explicit compaction. Current roots can still
@@ -519,12 +522,14 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   are on by default. Add the `state/checkpoint` dependency and merge the
   new `artifact_absent` kind from `Artifact.kinds/0` into the fold. An
   older copy whose fold lacks that kind refuses a stream that contains it.
-  Every Store supplied to Artifact must implement `latest_checkpoint/2`.
+  Every Store supplied to Artifact must implement `latest_checkpoint/3`.
   Artifact calls it for both root keys on every load, including with
-  `checkpoint_rows: :never`. The ready Memory and PostgreSQL Stores already
-  implement the checkpoint callbacks. In a custom Store or test wrapper,
-  implement or forward `latest_checkpoint/2`, `read_checkpoint/3` and
-  `put_checkpoint/2` using the Store contract. Existing unpruned streams
+  `checkpoint_rows: :never`. A Store with no root returns `{:ok, :none}`.
+  The ready Memory and PostgreSQL Stores already implement the checkpoint
+  callbacks. In a custom Store or test wrapper, implement or forward
+  `latest_checkpoint/3`, `read_checkpoint/4`, and `put_checkpoint/2`.
+  Explicit compaction also uses `retain/5`. The Store term is the first
+  argument to each callback. Existing unpruned streams
   need no migration. Raise the Store checkpoint limit to the floor, or
   disable automatic writes with
   `checkpoint_rows: :never`. To preserve the old damage rule, keep streams
