@@ -1461,6 +1461,7 @@ defmodule Elzoo.RunEngineTest do
     test "live caller timeout reuses committed bytes, and eviction never repeats a logical invocation" do
       c =
         fixture(
+          retention_count: 8,
           pattern: {TestPattern, :step, %{requests: [request([action("ask", "ask_person")])]}}
         )
 
@@ -1490,12 +1491,16 @@ defmodule Elzoo.RunEngineTest do
       Agent.update(c.clock, fn _ -> 2_001 end)
       assert {:ok, :duplicate} = send_input(engine)
 
-      for n <- 1..1_025 do
+      assert List.keymember?(:sys.get_state(unit).model.completed, "start", 0)
+      retention_count = Keyword.fetch!(c.unit_opts, :retention_count)
+
+      for n <- 1..retention_count do
         assert {:ok, :applied} = RunEngine.input(engine, "evict-#{n}", wake(), verified())
       end
 
-      # This ID is now outside DU's 1024-entry FIFO. The engine uses the
-      # original recorded bytes/time and persistent invocation identity.
+      refute List.keymember?(:sys.get_state(unit).model.completed, "start", 0)
+
+      # The engine uses the original recorded bytes and persistent invocation identity.
       assert {:ok, :applied} = send_input(engine)
       assert view(engine).request_count == 1
       assert view(engine).slots[{1, 0}].phase == :waiting
