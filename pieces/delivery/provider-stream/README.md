@@ -14,19 +14,18 @@ Elzoo.ProviderStream.run(payload, sink, settings)
 
 `run/3` makes at most one POST and returns when the call has ended. It blocks
 the calling process. `run/3` runs in a process that is never linked to the
-caller (`runtime/bounded-call`); the HTTP worker is linked to that process and
-watches it, and stops trapping exits once the credentials Need returns, so it
-ends with that process even when the Need set `trap_exit`; each sink call runs
-through `runtime/bounded-call`. The HTTP worker and each sink call process
-record themselves, before they run anything, in a table the caller owns and
-with a process that watches the caller. Before `run/3` returns, also after the
-exchange process crashed, the caller kills every recorded process and that
-watcher and waits up to 5,000 ms for their ends; if the caller dies, the watcher
-kills them. No reply, `:DOWN` or `:EXIT` message is left in the caller. Both workers are dead before `run/3`
-returns, except on the backstop path (the bound `total_timeout_ms +
-ack_timeout_ms + 5,000`, which the loop's own deadline reaches first), where the
-HTTP worker ends through its link to the killed process, possibly just after
-the return. The Limits of `runtime/bounded-call` apply to both calls.
+caller (`runtime/bounded-call`), and each sink call runs through
+`runtime/bounded-call`. One scope process per call owns the HTTP worker and
+every sink: they run only as its children, started through it. The scope ends
+a requester's children when that requester ends (the exchange process for the
+HTTP worker, the sink call's process for a sink), and on the caller's death or
+when `run/3` is about to return it refuses any later child, kills every child,
+waits up to 5,000 ms for their exits, and exits. `run/3` returns only after the
+scope is gone (a scope that has not ended 1,000 ms after that bound is killed),
+so the HTTP worker and every sink are dead before it returns, on every path,
+also after the exchange process crashed and when the credentials Need set
+`trap_exit`. No reply, `:DOWN` or `:EXIT` message is left in the caller. The
+Limits of `runtime/bounded-call` apply to both calls.
 
 **Settings**, a keyword list; an unknown, missing or duplicate key, or a sink
 that is not a function of one argument, gives `{:error, :configuration}` and

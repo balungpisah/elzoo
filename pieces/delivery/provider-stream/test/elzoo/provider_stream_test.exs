@@ -776,13 +776,12 @@ defmodule Elzoo.ProviderStreamTest do
       caller = in_caller(holding_sink(test), settings, origin, false)
       assert_receive {:held, 0, sink}, 30_000
 
-      # The sink call's process: its $callers head is the exchange, and its
+      # The sink runs as a child of the call's scope; its $callers are the
+      # sink call's bounded-call process, then the exchange. That process's
       # only link is its bounded-call guard, which is suspended so that it
-      # cannot end the sink itself.
-      [exchange | _] =
-        :erlang.process_info(sink, :dictionary) |> elem(1) |> Keyword.get(:"$callers")
-
-      {:links, [guard]} = Process.info(sink, :links)
+      # cannot end the sink call itself.
+      [proxy, exchange | _] = callers(sink)
+      {:links, [guard]} = Process.info(proxy, :links)
       :erlang.suspend_process(guard)
       Process.exit(exchange, :kill)
 
@@ -791,6 +790,11 @@ defmodule Elzoo.ProviderStreamTest do
       refute Process.alive?(sink)
       assert_receive {:peer_close, ^origin, {:error, :closed}}, 5_000
       :erlang.resume_process(guard)
+    end
+
+    defp callers(pid) do
+      {:dictionary, dictionary} = Process.info(pid, :dictionary)
+      Keyword.get(dictionary, :"$callers")
     end
 
     # Resumes a process the test suspended, if it is still alive.
@@ -817,7 +821,7 @@ defmodule Elzoo.ProviderStreamTest do
       origin = Peer.start(Fixture.open(Fixture.read("text.sse")))
       caller = in_caller(holding_sink(test), settings, origin, false)
       assert_receive {:credentials, worker}, 30_000
-      {:links, [exchange]} = Process.info(worker, :links)
+      [exchange | _] = callers(worker)
       Process.exit(exchange, :kill)
 
       assert {{:incomplete, :adapter_error}, _, messages} = await_caller(caller)
@@ -832,14 +836,11 @@ defmodule Elzoo.ProviderStreamTest do
       caller = in_caller(holding_sink(test), settings, origin, false)
       assert_receive {:held, 0, sink}, 30_000
 
-      # The sink call's guard (its link) and the cleanup process that watches
-      # the caller (its other watcher) are both suspended.
-      [exchange | _] =
-        :erlang.process_info(sink, :dictionary) |> elem(1) |> Keyword.get(:"$callers")
-
-      {:links, [guard]} = Process.info(sink, :links)
-      {:monitored_by, watchers} = Process.info(sink, :monitored_by)
-      [cleanup] = watchers -- [guard]
+      # The sink call's bounded-call guard and the call's scope (the sink's
+      # only link) are both suspended.
+      [proxy, exchange | _] = callers(sink)
+      {:links, [guard]} = Process.info(proxy, :links)
+      {:links, [cleanup]} = Process.info(sink, :links)
       :erlang.suspend_process(guard)
       :erlang.suspend_process(cleanup)
       Process.exit(exchange, :kill)
@@ -850,6 +851,81 @@ defmodule Elzoo.ProviderStreamTest do
       refute Process.alive?(sink)
       resume(guard)
       resume(cleanup)
+    end
+
+    # The reviewer's orderings, on the scope itself (scope_start/1,
+    # scope_child/2 and scope_end/1 are public only for these tests).
+
+    test "a sink asked for after the scope began closing is refused and never runs" do
+      test = self()
+      scope = Elzoo.ProviderStream.scope_start(self())
+      ref = Process.monitor(scope)
+      :erlang.suspend_process(scope)
+      # The close is queued first, then a start request from a late sink call.
+      _closer = spawn(fn -> Elzoo.ProviderStream.scope_end(scope) end)
+      wait_until(fn -> queued?(scope, :close) end)
+
+      _late =
+        spawn(fn ->
+          send(test, {:late, Elzoo.ProviderStream.scope_child(scope, fn -> send(test, :ran) end)})
+        end)
+
+      wait_until(fn -> Process.info(scope, :message_queue_len) == {:message_queue_len, 2} end)
+      :erlang.resume_process(scope)
+      assert_receive {:late, :refused}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^scope, _}, 5_000
+      refute_received :ran
+    end
+
+    test "a caller that dies during the scope's cleanup leaves no child alive" do
+      test = self()
+
+      # A caller that starts a child which traps exits and holds, then ends
+      # the scope; the scope is suspended so the caller dies mid-cleanup.
+      caller =
+        spawn(fn ->
+          scope = Elzoo.ProviderStream.scope_start(self())
+
+          {:ok, child} =
+            Elzoo.ProviderStream.scope_child(scope, fn ->
+              Process.flag(:trap_exit, true)
+              receive do: (:never -> :ok)
+            end)
+
+          send(test, {:scope, scope, child})
+          receive do: (:end -> Elzoo.ProviderStream.scope_end(scope))
+        end)
+
+      assert_receive {:scope, scope, child}, 5_000
+      ref = Process.monitor(child)
+      :erlang.suspend_process(scope)
+      send(caller, :end)
+      wait_until(fn -> queued?(scope, :close) end)
+      Process.exit(caller, :kill)
+      :erlang.resume_process(scope)
+      assert_receive {:DOWN, ^ref, :process, ^child, :killed}, 6_000
+      wait_until(fn -> not Process.alive?(scope) end)
+    end
+
+    defp queued?(pid, message) do
+      case Process.info(pid, :messages) do
+        {:messages, messages} -> message in messages
+        nil -> false
+      end
+    end
+
+    defp wait_until(check, tries \\ 5_000) do
+      cond do
+        check.() ->
+          :ok
+
+        tries == 0 ->
+          flunk("condition not reached")
+
+        true ->
+          Process.sleep(1)
+          wait_until(check, tries - 1)
+      end
     end
   end
 

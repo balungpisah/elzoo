@@ -63,22 +63,17 @@ defmodule Elzoo.ProviderStream do
 
   # The exchange runs as one runtime/bounded-call function, never linked to the
   # caller. The bound is a backstop only: the loop's own deadline ends every
-  # path first. The loop traps exits; the HTTP worker stays linked to it and
-  # also watches it. The HTTP worker and each sink call process record
-  # themselves, before they run anything, in a table the caller owns and with
-  # `sinks`, a process that watches the caller. Before run/3 returns, the
-  # caller itself kills every recorded process and `sinks`, and waits up to
-  # 5,000 ms for their ends; if the caller dies, `sinks` kills them. So no
-  # worker or sink outlives the exchange, also when the exchange crashed.
+  # path first. One scope process per call owns the HTTP worker and every sink
+  # call: they run only as its children, started through it. The scope kills a
+  # requester's children when that requester ends, and on the caller's death or
+  # at run/3's return it refuses new children, kills all it has, waits for their
+  # exits and exits. run/3 returns only after the scope is gone (bounded).
   defp bounded(body, model, sink, c, deadline, seam) do
-    caller = self()
-    held = :ets.new(__MODULE__, [:set, :public])
-    sinks = spawn(fn -> sinks(Process.monitor(caller), []) end)
-    record = {held, sinks}
+    scope = scope_start(self())
 
     exchange = fn ->
       Process.flag(:trap_exit, true)
-      exchange(body, model, sink, c, deadline, seam, record)
+      exchange(body, model, sink, c, deadline, seam, scope)
     end
 
     result =
@@ -88,71 +83,149 @@ defmodule Elzoo.ProviderStream do
         {:error, :timeout} -> {:incomplete, :timeout}
       end
 
-    end_recorded(held, sinks)
+    scope_end(scope)
     result
   end
 
-  # The caller's own cleanup: the table goes first, so a process that has not
-  # recorded itself yet never runs; then every recorded process and `sinks`
-  # are killed, and their ends awaited up to 5,000 ms in all.
-  defp end_recorded(held, sinks) do
-    pids = [sinks | Enum.map(:ets.tab2list(held), fn {pid} -> pid end)]
-    :ets.delete(held)
-    watched = Enum.map(pids, &{&1, Process.monitor(&1)})
-    Enum.each(pids, &Process.exit(&1, :kill))
-    last = System.monotonic_time(:millisecond) + 5_000
+  @scope_ms 5_000
 
-    Enum.each(watched, fn {_, ref} ->
-      receive do
-        {:DOWN, ^ref, :process, _, _} -> :ok
-      after
-        max(last - System.monotonic_time(:millisecond), 0) -> Process.demonitor(ref, [:flush])
-      end
+  @doc false
+  # Starts the scope of one call; it watches `caller`. Public only for tests.
+  def scope_start(caller) do
+    spawn(fn ->
+      Process.flag(:trap_exit, true)
+      scope(Process.monitor(caller), %{})
     end)
   end
 
-  # Ends every recorded process when the caller dies.
-  defp sinks(caller, held) do
+  @doc false
+  # Runs `fun` as a child of `scope` and returns {:ok, pid}, or :refused once
+  # the scope is closing or gone. The child's $callers starts with the
+  # requester, whose end also ends the child. Public only for tests.
+  def scope_child(scope, fun) do
+    ref = Process.monitor(scope)
+    send(scope, {:start, self(), ref, fun, Process.get(:"$callers", [])})
+
     receive do
-      {:record, pid, ref} ->
-        send(pid, {ref, :recorded})
-        sinks(caller, [{pid, Process.monitor(pid)} | held])
+      {^ref, :started, pid} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, pid}
+
+      {^ref, :refused} ->
+        Process.demonitor(ref, [:flush])
+        :refused
+
+      {:DOWN, ^ref, :process, _, _} ->
+        :refused
+    end
+  end
+
+  @doc false
+  # Closes `scope` and waits until it is gone: its own wait is bounded by
+  # @scope_ms, and a scope that has not ended 1,000 ms after that is killed.
+  # Public only for tests.
+  def scope_end(scope) do
+    ref = Process.monitor(scope)
+    send(scope, :close)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      @scope_ms + 1_000 ->
+        Process.exit(scope, :kill)
+        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    end
+  end
+
+  # children: child pid => the monitor of its requester.
+  defp scope(caller, children) do
+    receive do
+      {:start, from, ref, fun, callers} ->
+        watch = Process.monitor(from)
+
+        child =
+          spawn_link(fn ->
+            Process.put(:"$callers", [from | callers])
+            fun.()
+          end)
+
+        send(from, {ref, :started, child})
+        scope(caller, Map.put(children, child, watch))
+
+      {:EXIT, child, _} ->
+        {watch, children} = Map.pop(children, child)
+        if watch, do: Process.demonitor(watch, [:flush])
+        scope(caller, children)
 
       {:DOWN, ^caller, :process, _, _} ->
-        Enum.each(held, fn {pid, _} -> Process.exit(pid, :kill) end)
+        closing(children)
 
-      {:DOWN, ref, :process, _, _} ->
-        sinks(caller, List.keydelete(held, ref, 1))
+      {:DOWN, watch, :process, _, _} ->
+        for {child, ^watch} <- children, do: Process.exit(child, :kill)
+        scope(caller, children)
+
+      :close ->
+        closing(children)
     end
   end
 
-  # Runs in the HTTP worker's or a sink call's own process: it records itself
-  # in the caller's table and with `sinks` before `run` runs, and does not run
-  # `run` once the table or `sinks` is gone.
-  defp recorded({held, sinks}, run) do
-    if in_table?(held) do
-      monitor = Process.monitor(sinks)
-      ref = make_ref()
-      send(sinks, {:record, self(), ref})
+  # Refuses every later start, kills every child and waits for their exits.
+  defp closing(children) do
+    Enum.each(Map.keys(children), &Process.exit(&1, :kill))
+    wait_children(Map.keys(children), System.monotonic_time(:millisecond) + @scope_ms)
+  end
 
-      receive do
-        {^ref, :recorded} ->
-          Process.demonitor(monitor, [:flush])
-          run.()
+  defp wait_children(left, last) do
+    receive do
+      {:start, from, ref, _fun, _callers} ->
+        send(from, {ref, :refused})
+        wait_children(left, last)
 
-        {:DOWN, ^monitor, :process, _, _} ->
-          :not_recorded
-      end
-    else
-      :not_recorded
+      {:EXIT, child, _} ->
+        wait_children(List.delete(left, child), last)
+    after
+      if(left == [], do: 0, else: max(last - System.monotonic_time(:millisecond), 0)) ->
+        refuse_queued()
     end
   end
 
-  # false once the caller has deleted the table (run/3 returned) or died.
-  defp in_table?(held) do
-    :ets.insert(held, {self()})
-  rescue
-    ArgumentError -> false
+  defp refuse_queued do
+    receive do
+      {:start, from, ref, _fun, _callers} ->
+        send(from, {ref, :refused})
+        refuse_queued()
+    after
+      0 -> :ok
+    end
+  end
+
+  # Runs in the sink call's own process: the sink runs as a child of the scope,
+  # and its answer comes back here; a child that ends without one is a failed
+  # sink, and a refused start runs nothing.
+  defp scoped_call(scope, fun) do
+    me = self()
+    tag = make_ref()
+
+    case scope_child(scope, fn -> send(me, {tag, :answer, fun.()}) end) do
+      {:ok, child} ->
+        monitor = Process.monitor(child)
+
+        receive do
+          {^tag, :answer, answer} ->
+            Process.demonitor(monitor, [:flush])
+            answer
+
+          {:DOWN, ^monitor, :process, _, _} ->
+            receive do
+              {^tag, :answer, answer} -> answer
+            after
+              0 -> :sink_failed
+            end
+        end
+
+      :refused ->
+        :sink_failed
+    end
   end
 
   defp config(settings) do
@@ -179,17 +252,23 @@ defmodule Elzoo.ProviderStream do
 
   defp integer?(n, max), do: is_integer(n) and n >= 1 and n <= max
 
-  defp exchange(body, model, sink, c, deadline, seam, record) do
+  defp exchange(body, model, sink, c, deadline, seam, scope) do
     parent = self()
     tag = make_ref()
-    http = spawn_link(fn -> recorded(record, fn -> http(parent, tag, body, c, seam) end) end)
 
+    case scope_child(scope, fn -> http(parent, tag, body, c, seam) end) do
+      {:ok, http} -> exchange_loop(http, tag, sink, c, deadline, model, scope)
+      :refused -> {:incomplete, :adapter_error}
+    end
+  end
+
+  defp exchange_loop(http, tag, sink, c, deadline, model, scope) do
     loop(%{
       tag: tag,
       http: http,
       monitor: Process.monitor(http),
       sink: sink,
-      record: record,
+      scope: scope,
       callback_ref: make_ref(),
       seq: 0,
       ack_timeout_ms: c.ack_timeout_ms,
@@ -267,8 +346,8 @@ defmodule Elzoo.ProviderStream do
     }
 
     s = %{s | seq: s.seq + 1}
-    {sink, record} = {s.sink, s.record}
-    run = fn -> recorded(record, fn -> call(sink, frame) end) end
+    {sink, scope} = {s.sink, s.scope}
+    run = fn -> scoped_call(scope, fn -> call(sink, frame) end) end
 
     case Elzoo.BoundedCall.run(run, min(s.ack_timeout_ms, remaining(s))) do
       {:ok, {:ack, ref, seq}} when ref == frame.callback_ref and seq == frame.seq ->
@@ -306,21 +385,11 @@ defmodule Elzoo.ProviderStream do
     result
   end
 
-  # Kills first, then unlinks: the worker is never unlinked while alive, so a
-  # kill of this process at any point also ends it through the link.
   defp kill(pid, monitor) do
     Process.exit(pid, :kill)
 
     receive do
       {:DOWN, ^monitor, :process, _, _} -> :ok
-    end
-
-    Process.unlink(pid)
-
-    receive do
-      {:EXIT, ^pid, _} -> :ok
-    after
-      0 -> :ok
     end
   end
 
@@ -337,17 +406,11 @@ defmodule Elzoo.ProviderStream do
   ## HTTP worker
 
   defp http(parent, tag, body, c, seam) do
-    watch = Process.monitor(parent)
-
     outcome =
       try do
         case key(c.credentials) do
-          {:ok, key} ->
-            gone_with(parent, watch)
-            exchange_http(parent, tag, body, key, c, watch, seam)
-
-          :error ->
-            :credentials_unavailable
+          {:ok, key} -> exchange_http(parent, tag, body, key, c, seam)
+          :error -> :credentials_unavailable
         end
       rescue
         _ -> :adapter_error
@@ -358,27 +421,12 @@ defmodule Elzoo.ProviderStream do
     send(parent, {tag, self(), {:done, outcome}})
   end
 
-  # The credentials callback runs in this worker and may have set trap_exit:
-  # it is cleared, so the link to the exchange ends this worker again, and a
-  # parent that already died meanwhile ends it now.
-  defp gone_with(parent, watch) do
-    Process.flag(:trap_exit, false)
-
-    receive do
-      {:EXIT, ^parent, _} -> Process.exit(self(), :kill)
-      {:DOWN, ^watch, :process, _, _} -> Process.exit(self(), :kill)
-    after
-      0 -> :ok
-    end
-  end
-
-  defp exchange_http(parent, tag, body, key, c, watch, seam) do
+  defp exchange_http(parent, tag, body, key, c, seam) do
     ask = fn message ->
       send(parent, {tag, self(), message})
 
       receive do
         {^tag, answer} -> answer
-        {:DOWN, ^watch, :process, _, _} -> Process.exit(self(), :kill)
       end
     end
 
