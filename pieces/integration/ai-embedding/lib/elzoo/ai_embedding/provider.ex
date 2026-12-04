@@ -20,6 +20,15 @@ defmodule Elzoo.AiEmbedding.Provider do
   - `call(wire, call_opts)` performs **exactly one** HTTP exchange with the
     injected credential `call_opts.credential` and returns `{:ok, exchange}` or
     `{:transport, :timeout | :closed | :other}`. No retry, no redirect.
+    `call_opts.receive_timeout_ms` is the inactivity bound of one wait for
+    data. `call/2` runs in a process of its own through `runtime/bounded-call`,
+    whose stop begins at the Config's `total_timeout_ms` and ends the process
+    unless its answer or crash has already reached the guard (one queued
+    before the guard acts on the stop, or under a named supervisor one given
+    inside the 500 ms window after the deadline, is still taken, ELZ-507 P4);
+    it must do its whole exchange in that process, or in processes linked to
+    it, so that ending that process stops the exchange and frees its
+    connection.
   - `decode(exchange, request)` turns a successful exchange into
     `{:ok, %{items: [%{index: term, vector: term}], provider_model: term, usage:
     usage, request_id: text | :absent}}` with the items exactly as the provider

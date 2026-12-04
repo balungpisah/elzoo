@@ -65,17 +65,74 @@ No Cure source; nothing here needs the Cure compiler.
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again. Keep
   `up/1` and the step in two migrations: in one migration the step reads the catalog before
   `up/1`'s queued DDL has run, and the concurrent build cannot run inside `up/1`'s transaction.
-- `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup: `:ok`, or
-  `{:error, :not_installed | :trigger_disabled | :not_secured | :stream_index_missing |
-  :unavailable}`, the first that holds in this order. `:stream_index_missing` means the stream
-  index is absent, invalid, or not the index of `up/1` (on `changes`, with the key
-  `((table_pk[2])::text), transaction_id`): run the step above. `:not_secured` means the two
-  trigger functions are not both `SECURITY DEFINER` with `search_path` `pg_catalog, pg_temp`
-  (run `secure/1`). The search path is accepted as stored with or without identifier quoting
-  (`search_path=pg_catalog, pg_temp` or `search_path="pg_catalog", "pg_temp"`), so
-  `quote_all_identifiers` in the migration session does not matter. `bind/2` does
-  no I/O, so a binding over a schema without the migration records nothing; `verify/3` is how
-  the consumer finds out.
+- `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup, through the
+  Repo the Store writes through: `:ok`, or `{:error, :not_installed | :trigger_disabled |
+  :not_secured | :stream_index_missing | :unavailable}`, the first that holds in this order.
+  **Catalog only, read-only.** It reads the catalog and calls one read-only function,
+  `<carbonite_prefix>.elzoo_capture_on()`, inside a transaction (a savepoint when the caller is
+  in one) that starts with `SET LOCAL search_path = pg_catalog, pg_temp` and is always rolled
+  back. It writes no row, creates no object, takes no lock stronger than `ACCESS SHARE`, leaves
+  no setting changed, needs no DML privilege, and runs on a replica and inside a read-only
+  transaction. It checks that:
+  - `elzoo_log_records` is a plain table with no inheriting child and no rule, and has exactly
+    the two non-internal triggers `up/1` creates, each calling exactly the Piece's function
+    (`elzoo_attribute()`, `capture_changes()`), with `tgtype` 31 and 29, no `WHEN` condition, no
+    column list, and enabled (`O`);
+  - the audit tables `transactions`, `changes` and `triggers` are plain tables with no rule, no
+    row security and no policy, and their one non-internal trigger is Carbonite's
+    `set_transaction_id_trigger` (`tgtype` 7);
+  - `elzoo_attribute()`, `capture_changes()` and `elzoo_capture_on()` are `SECURITY DEFINER`
+    with exactly one setting, `search_path` `pg_catalog, pg_temp`, accepted as stored with or
+    without identifier quoting (`search_path=pg_catalog, pg_temp` or
+    `search_path="pg_catalog", "pg_temp"`), so `quote_all_identifiers` in the migration session
+    does not matter;
+  - the stored body (`prosrc`) of those three and of `jsonb_redact_keys(jsonb, character
+    varying[])` and `set_transaction_id()` equals, byte for byte, the body this version
+    installs (Carbonite is pinned at 0.17.0, so its three bodies are fixed templates);
+  - one role, not a superuser, owns the audit schema and every object in it (tables,
+    sequences, views, functions, types such as Carbonite's enums, domains and any other owned
+    kind), and the calling role is not a member of it;
+  - the calling role has, in the audit schema, only `USAGE` and `EXECUTE` on
+    `elzoo_capture_on()`; it does not own `elzoo_log_records` and has no `TRIGGER` or
+    `TRUNCATE` on it;
+  - the stream index (below);
+  - last, `elzoo_capture_on()` returns true: Carbonite holds exactly one configuration row, the
+    Piece's, in capture mode, keyed on `{sequence,stream}`, with nothing filtered and nothing
+    excluded beyond `kind`, `schema_version`, `payload`, `nonce` and `digest`.
+
+  A trigger, table, rule, child table or missing trigger function is `:not_installed`; a
+  disabled trigger `:trigger_disabled`; every other rule `:not_secured` (run `secure/1` for
+  replaced bodies or lost definer attributes; see the repairs under Changes).
+  `:stream_index_missing` means the stream index is absent, invalid, or not the index of `up/1`
+  (on `changes`, with the key `((table_pk[2])::text), transaction_id`): run the step above. Only
+  a connection failure is `:unavailable`. `bind/2` does no I/O, so a binding over a schema
+  without the migration records nothing; `verify/3` is how the consumer finds out.
+- `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix, probe: true)` — `verify/3`, then
+  the **refusal probe**: as the calling role, one transaction that is always rolled back shows
+  the refusal by its effect. It starts with the pinned `search_path`, `SET CONSTRAINTS ALL
+  IMMEDIATE`, `lock_timeout` 2 s and `statement_timeout` 10 s, and clears the attribution and
+  Carbonite's `override_mode` for itself. With a stream `elzoo-verify-probe-` plus 12 random hex
+  characters and a random nonce and digest, each step in its own savepoint: an unbound `INSERT`
+  must be refused; a covered `INSERT` (the attribution `bind/2` writes, for exactly that record)
+  must succeed and be in the table itself; then, without the attribution, an `UPDATE` of each of
+  the seven columns to another valid value and a `DELETE` must each be refused. Only the Piece's
+  refusal (`42501`, `elzoo audit:`) or Carbonite's (`23503` or `P0002`, `(carbonite)`) counts. A
+  step that succeeds where it must fail is `:not_secured`; an `UPDATE` or `DELETE` that reaches no
+  row (row security hiding the probe's row) is `:unavailable`; any other error (a `CHECK`, `NOT
+  NULL` or unique violation, row security, a column privilege), a lock or statement timeout and
+  a read-only server are `:unavailable`: the probe could not show the refusal. It never
+  commits. It raises `ArgumentError` inside a caller's transaction (`repo.in_transaction?()`);
+  inside `checkout/2` without a transaction it runs and leaves the connection as it found it.
+  The probe sees states no catalog rule names, but a trigger can tell the probe from a real
+  write by its stream, settings or values, so against a role that prepares such a state the
+  catalog rules carry the weight.
+  **What the probe costs:** `INSERT`, `UPDATE` and `DELETE` on `elzoo_log_records` (the
+  application role holds them); a `ROW EXCLUSIVE` lock, which does not conflict with Store
+  writers, and row locks on its own row only; it waits at most 2 s behind a `SHARE` or stronger
+  lock (a non-concurrent index build, an `ALTER TABLE`) and then answers `:unavailable`, and
+  while it waits a later `ACCESS EXCLUSIVE` request queues behind it, so it can delay writers by
+  up to 2 s; it must run on the primary (on a replica it answers `:unavailable`); Carbonite's
+  `transactions` and `changes` sequences advance (id gaps) and the tables gain dead tuples.
 - `Elzoo.AuditLog.read(repo, carbonite_prefix, stream:, limit:, after:)` — audit transactions
   with their changes as plain maps. `repo` must connect as the audit owner or as an audit
   reader role (`USAGE` on the audit schema, `SELECT` on `transactions` and `changes`); the
@@ -118,13 +175,24 @@ owner then stays read-only.
   Together with the operation/stream/digest binding this closes a stale setting for that pool.
   Other pools (`Ecto.Adapters.SQL.Sandbox`, `DBConnection.Ownership`) and dynamic repos are not
   supported; `bind/2` refuses a Repo whose pool is not `DBConnection.ConnectionPool`.
-- A **dedicated non-superuser audit owner role** owns the audit schema, its tables and both
-  `SECURITY DEFINER` trigger functions (`search_path = pg_catalog, pg_temp`, which `verify/3`
-  accepts as stored with or without identifier quoting). Do not own them with a superuser.
+- A **dedicated non-superuser audit owner role** owns the audit schema and every object in it:
+  its tables, the functions of the migration (`elzoo_attribute()`, `capture_changes()`,
+  `elzoo_capture_on()`, `jsonb_redact_keys(jsonb, character varying[])`, `set_transaction_id()`),
+  Carbonite's types (`change_op`, `trigger_mode`) and anything else created there. It runs `up/1`
+  and `secure/1`. Do not own them with a superuser or with more than one role. The application role
+  (the role `verify` runs as) is not a member of it.
 - The **application role** gets `USAGE` on the Store schema and only the Store-table privileges
-  the Store needs (`SELECT, INSERT, UPDATE, DELETE`), **no** `TRUNCATE`, no ownership of the
-  Store tables and **no privilege on the audit schema** (the migration revokes PUBLIC's).
-  Capture then works through the definer functions while direct audit-table writes are refused.
+  the Store needs (`SELECT, INSERT, UPDATE, DELETE`), **no** `TRIGGER` or `TRUNCATE`, no
+  ownership of the Store tables (keep them owned by another role), and on the audit schema only
+  `USAGE` and `EXECUTE` on `<carbonite_prefix>.elzoo_capture_on()`, nothing else there (the
+  migration revokes PUBLIC's). After any `down/1` and `up/1`, grant that `EXECUTE` again;
+  `secure/1` keeps it. Capture then works through the definer functions while direct
+  audit-table writes are refused.
+- Call `verify` through the Repo the Store writes through (the role check sees only the calling
+  role), and `verify/4` with `probe: true` against the primary. That Repo logs in as the
+  application role. Do not reach the application role by `SET ROLE` from a login role that is a
+  member of the audit owner or of the Store-table owner: `verify` reads `current_user`, and a
+  `RESET ROLE` on such a connection gives back every owner right while `verify` answered `:ok`.
 - Audit readers (`read/3`, `Retention.expired/5`) use the audit owner or a separate reader role
   granted `USAGE` on the audit schema and `SELECT` on `transactions` and `changes`.
 - `inserted_at` is the database host's clock at transaction start, stored as UTC.
@@ -138,12 +206,36 @@ owner then stays read-only.
   `sequence` identify the record and cannot be excluded; the kept `digest` binds the audit row to
   the exact record without disclosing it. Changing exclusions is a new migration.
 - **TRUNCATE** is not captured (row triggers only): a role holding TRUNCATE on the Store tables
-  removes records without an audit row. **Privileged bypass**: the table owner can disable the
-  triggers, a superuser can set `session_replication_role = replica`, and the audit owner can
-  edit audit rows. These are disclosed limits, not detected: tests show TRUNCATE and the table-owner
-  trigger disable, but the `session_replication_role` bypass and the application-role boundary run
-  only under a superuser or role-creating test role, which no check of this repository uses (the tests
-  print `NOT EXERCISED`), and audit-owner edits are not shown by a test.
+  removes records without an audit row.
+- **Privileged bypass.** The owner of the trigger functions can replace them or their helpers,
+  add triggers or rules to the audit tables, or change Carbonite's `triggers` row. The
+  Store-table owner can disable or recreate the triggers, or add triggers, rules or inheriting
+  tables. `verify` detects each of these at the moment it runs, except the audit-owner edits of
+  audit rows and the excluded-column subset below. Not detected: a superuser can set
+  `session_replication_role = replica`, and the audit owner (or a member of it, or a superuser)
+  can edit or delete existing `transactions` and `changes` rows, or reset their sequences (the
+  next capture then fails, so it fails closed). Tests show TRUNCATE and the table-owner trigger
+  disable, but the `session_replication_role` bypass and the application-role boundary run only
+  under a superuser or role-creating test role, which no check of this repository uses (the
+  tests print `NOT EXERCISED`), and audit-owner edits are not shown by a test.
+- **Time of check against time of use.** `verify` reads, and with `probe: true` probes, once. A
+  superuser, the audit owner or the Store-table owner can change any of the above after it
+  returns, and change it back. An event trigger would see each change, but creating one needs a
+  superuser, so it is outside this Piece.
+- **Which optional columns are excluded.** `elzoo_capture_on()` accepts any subset of `kind`,
+  `schema_version`, `payload`, `nonce` and `digest`; `verify` does not know which subset the
+  consumer configured, so the audit owner can widen it within the five (for example exclude
+  `digest`) unseen.
+- **Who the role check covers.** It sees only the role that calls `verify`. A host that calls it
+  through a Repo other than the one the Store writes through checks the wrong role. The rules
+  that the calling role is not a member of the audit owner, holds only `USAGE` and one `EXECUTE`
+  on the audit schema, does not own the Store table and holds no `TRIGGER` or `TRUNCATE` hold at
+  the moment `verify` runs, for that role.
+- **What `USAGE` on the audit schema adds.** The application role can name the audit schema's
+  types, so a session of it can hold a temporary object of such a type; while that session
+  lives, the audit owner's `DROP TYPE` (in `down/1` or a Carbonite migration) fails with a
+  dependency error. It reads and writes nothing more: `elzoo_capture_on()` takes no argument and
+  returns one bit.
 - No universal tamper-proof, completeness or non-repudiation claim; no telemetry or metering.
 - Carbonite's `insert_transaction/3`, outbox and purge APIs are not used; Carbonite's outbox is
   not a second `state/outbox`.
@@ -200,6 +292,35 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- ELZ-550 (2026-12-03): `verify/3` binds the write path and the capture configuration to this
+  version and to one audit owner (issue #1301); `verify/4` with `probe: true` is new and also
+  shows the refusal by effect. `verify/3` keeps its arity and stays read-only. `up/1` and
+  `secure/1` create `<carbonite_prefix>.elzoo_capture_on()`, and `secure/1` first reinstalls
+  this version's five function bodies. **Breaking:** a database that verified `:ok` before can
+  now be `{:error, :not_secured}`, `:not_installed` or `:unavailable`, in particular: an install
+  from before this version, until `secure/1` runs again (it creates `elzoo_capture_on()`); a
+  verifying role without `USAGE` on the audit schema and `EXECUTE` on that function; a
+  single-role install (verifying as the audit owner); objects owned by a superuser or by more
+  than one role; an application role that owns the Store table or holds `TRIGGER` or `TRUNCATE`
+  on it; changed bodies; extra or altered triggers, rules or child tables; a `triggers` row not
+  in capture mode; and `probe: true` against a read-only replica (`:unavailable`) or in a
+  caller's transaction (raises `ArgumentError`). **To move:** create a dedicated non-superuser
+  audit owner; give it the audit schema, its tables and the functions (`ALTER … OWNER TO`, as a
+  role allowed to); keep the Store tables owned by a role other than the application role, and
+  revoke `TRIGGER` and `TRUNCATE` from the application role; run `secure/1` as the audit owner;
+  grant the application role `USAGE` on the audit schema and `EXECUTE` on
+  `elzoo_capture_on()` (again after any `down/1` and `up/1`); call `verify` with the
+  application Repo. **Repairs:** replaced bodies — run `secure/1` again as the audit owner; it
+  reinstalls this version's bodies and keeps the audit tables (do not run `down/1` for this: it
+  drops the audit history). An altered trigger, rule, child table or extra trigger — the
+  Store-table owner removes the rule, child table or extra trigger, or drops the trigger and
+  recreates it as `up/1` creates it: `CREATE TRIGGER elzoo_audit_attribution BEFORE INSERT OR
+  UPDATE OR DELETE ON <store>.elzoo_log_records FOR EACH ROW EXECUTE FUNCTION
+  <carbonite>.elzoo_attribute()` and `CREATE CONSTRAINT TRIGGER
+  capture_changes_into_<carbonite>_trigger AFTER INSERT OR UPDATE OR DELETE ON
+  <store>.elzoo_log_records DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE PROCEDURE
+  <carbonite>.capture_changes()`. A `triggers` row not in capture mode — the audit owner
+  restores it with Carbonite's `put_trigger_config/4`.
 - ELZ-489 (2026-12-02): `read/3` with `stream:` reads through the new index
   `elzoo_audit_changes_stream` instead of scanning every change after the cursor (issue #1129),
   and returns only changes of that stream. `up/1` creates the index. **Breaking for an install
