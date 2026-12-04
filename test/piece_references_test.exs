@@ -1,0 +1,132 @@
+defmodule Elzoo.PieceReferencesTest do
+  use ExUnit.Case, async: true
+
+  alias Elzoo.PieceReferences
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "elzoo-references-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    compile(root, "y/lib/y.ex", """
+    defmodule ReferenceFixture.Y do
+      @callback f() :: term()
+      def f, do: :ok
+    end
+    """)
+
+    compile(root, "root.ex", """
+    defmodule ReferenceFixture.Root do
+      @type t :: term()
+      def f, do: :ok
+    end
+    """)
+
+    entries = %{
+      "x" => piece("x", ["lib/x.ex"]),
+      "y" => piece("y", ["lib/y.ex"]) |> Map.put("applications", ["crypto"]),
+      "z" => piece("z", ["lib/z.ex"], ["y"]) |> Map.put("providers", ["http"])
+    }
+
+    registry = %{root: root, entries: entries, providers: %{"http" => %{"package" => "req"}}}
+    %{root: root, registry: registry}
+  end
+
+  test "checks calls, captures, apply targets, compound literals and attributes", ctx do
+    for body <- [
+          "def f, do: ReferenceFixture.Y.f()",
+          "def f, do: &ReferenceFixture.Y.f/0",
+          ~S|def f, do: apply(:"Elixir.ReferenceFixture.Y", :f, [])|,
+          "def f, do: [%{module: ReferenceFixture.Y}]",
+          "@behaviour ReferenceFixture.Y\ndef f, do: :ok"
+        ] do
+      source = "defmodule ReferenceFixture.X do\n#{body}\nend"
+      compile(ctx.root, "x/lib/x.ex", source)
+
+      assert_raise ArgumentError,
+                   ~r/x: ReferenceFixture.X references ReferenceFixture.Y \(outside Piece closure\)/,
+                   fn -> PieceReferences.check!(ctx.registry, ctx.root) end
+
+      discard(ctx.root, ReferenceFixture.X)
+
+      compile(
+        ctx.root,
+        "z/lib/z.ex",
+        String.replace(source, "ReferenceFixture.X", "ReferenceFixture.Z")
+      )
+
+      assert :ok = PieceReferences.check!(ctx.registry, ctx.root)
+      discard(ctx.root, ReferenceFixture.Z)
+    end
+  end
+
+  test "reports root and application violations together", ctx do
+    compile(ctx.root, "x/lib/x.ex", """
+    defmodule ReferenceFixture.X do
+      def root, do: ReferenceFixture.Root.f()
+      def crypto, do: :crypto.hash(:sha256, "")
+      def provider, do: Jason.encode!(:ok)
+    end
+    """)
+
+    error = assert_raise ArgumentError, fn -> PieceReferences.check!(ctx.registry, ctx.root) end
+    assert error.message =~ "x: ReferenceFixture.X references ReferenceFixture.Root (root module)"
+    assert error.message =~ "x: ReferenceFixture.X references :crypto (undeclared application)"
+    assert error.message =~ "x: ReferenceFixture.X references :jason (undeclared application)"
+  end
+
+  test "allows inherited OTP apps, the baseline and a provider's transitive dependency", ctx do
+    compile(ctx.root, "z/lib/z.ex", """
+    defmodule ReferenceFixture.Z do
+      require Logger
+      @moduledoc "ReferenceFixture.Root"
+      @spec describe(ReferenceFixture.Root.t()) :: term()
+      def describe(value), do: :erlang.term_to_binary(value)
+      def crypto, do: :crypto.hash(:sha256, "")
+      def log, do: Logger.info("fixture")
+      def provider, do: NimbleOptions.validate([], [])
+    end
+    """)
+
+    assert :ok = PieceReferences.check!(ctx.registry, ctx.root)
+  end
+
+  test "refuses a module with two owners", ctx do
+    File.mkdir_p!(Path.join(ctx.root, "x/cure"))
+    File.write!(Path.join(ctx.root, "x/cure/shared.cure"), "mod ReferenceFixture.Shared\n")
+    compile(ctx.root, "y/lib/y.ex", ~s(defmodule :"Cure.ReferenceFixture.Shared" do\nend))
+    registry = update_in(ctx.registry, [:entries, "x", "files"], &["cure/shared.cure" | &1])
+
+    assert_raise ArgumentError,
+                 ~r/x: :"Cure.ReferenceFixture.Shared" references "y" \(duplicate ownership\)/,
+                 fn -> PieceReferences.check!(registry, ctx.root) end
+  end
+
+  defp discard(root, module) do
+    File.rm!(Path.join(root, Atom.to_string(module) <> ".beam"))
+    :code.purge(module)
+    :code.delete(module)
+  end
+
+  defp piece(id, files, dependencies \\ []) do
+    %{
+      "id" => id,
+      "status" => "ready",
+      "directory" => id,
+      "files" => files,
+      "dependencies" => dependencies,
+      "providers" => []
+    }
+  end
+
+  defp compile(root, file, source) do
+    for {module, beam} <- Code.compile_string(source, Path.join(root, file)) do
+      File.write!(Path.join(root, Atom.to_string(module) <> ".beam"), beam)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+    end
+  end
+end

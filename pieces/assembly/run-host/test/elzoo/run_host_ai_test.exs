@@ -9,10 +9,10 @@ defmodule Elzoo.RunHostAiTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
   import Elzoo.RunHost.TestHelper
-  alias Elzoo.{AiText, RunEngine, RunHost}
+  alias Elzoo.{AiText, DynamicUnits, RunEngine, RunHost}
   alias Elzoo.DurableLog.PostgresHarness
   alias Elzoo.EffectIntent.Model
-  alias Elzoo.RunHost.Ai
+  alias Elzoo.RunHost.{Ai, TestAgent}
 
   setup_all do
     repo = database()
@@ -560,106 +560,80 @@ defmodule Elzoo.RunHostAiTest do
       idle_ms = 300
       env = postgres()
       stub = stub([{:block, answer("after the held read")}])
-      {host, _} = host(env, notify() ++ [idle_ms: idle_ms])
+      {proof_cell, proof} = proof_cell()
+      {host, specs} = host(env, notify() ++ [idle_ms: idle_ms, fencing_proof: proof])
       spec = spec("held-read", stub)
-      units = state(host).units
-      directory = state(host).directory
+      remember(specs, :held_read, spec)
 
       assert :ok = RunHost.start_run(host, :held_read, spec)
 
-      assert {:ok, :applied} =
-               RunHost.input(host, :held_read, "start", start_input(), verified(spec))
+      with_idle_trace(host, spec, idle_ms, fn trace ->
+        reply = RunHost.input(host, :held_read, "start", start_input(), verified(spec))
+        start_events = idle_trace_events(trace)
 
-      assert_receive {:stub_entered, blocked}, 5_000
-      %{worker: worker, pids: %{engine: engine, keep_alive: keep_alive}} = run(host, :held_read)
-      [{unit, _}] = Registry.lookup(units, "unit/held-read")
+        case reply do
+          {:ok, :applied} ->
+            hold_transcript_read(host, spec, trace, start_events)
 
-      # Traced by events, not by the host's scheduling: the directory's received messages
-      # (the keep-alive's touches and its idle timers), the Unit's exit, and each call of
-      # the keep-alive's loop with its interval, all on this node's monotonic clock.
-      flags = [:monotonic_timestamp, {:tracer, self()}]
-      :erlang.trace_pattern({Elzoo.RunHost.Runner, :keep_alive, 4}, true, [:local])
-      :erlang.trace(directory, true, [:receive | flags])
-      :erlang.trace(keep_alive, true, [:call | flags])
-      :erlang.trace(unit, true, [:procs | flags])
+          {:error, :delivery_unknown} ->
+            assert_start_idle_loss(host, spec, trace, start_events, "bot:m:1", proof_cell)
 
-      traced_from = :erlang.monotonic_time(:nanosecond)
-
-      # The delivery's key is not in the route read at the start: the worker reads the
-      # transcript, and that read waits in the suspended engine.
-      :sys.suspend(engine)
-      send(blocked, :release)
-
-      eventually(fn ->
-        {:messages, messages} = Process.info(engine, :messages)
-        Enum.any?(messages, &match?({:"$gen_call", {^worker, _}, {:transcript, _, _}}, &1))
-      end)
-
-      # The worker is held for 20 keep-alive touches (five idle periods' worth) counted from
-      # the moment it is held, at most 10 s in all.
-      held_from = :erlang.monotonic_time(:nanosecond)
-      deadline = System.monotonic_time(:millisecond) + 10_000
-      traced = held_for_touches(directory, keep_alive, {20, held_from}, deadline, 0, [])
-      held_unit = Registry.lookup(units, "unit/held-read")
-
-      # The Unit may have exited during the hold; tracing a dead process raises.
-      for {pid, flag} <- [{directory, :receive}, {keep_alive, :call}, {unit, :procs}] do
-        try do
-          :erlang.trace(pid, false, [flag])
-        rescue
-          ArgumentError -> :ok
+          other ->
+            flunk("unexpected start reply: #{inspect(other)}; trace: #{inspect(start_events)}")
         end
-      end
+      end)
+    end
 
-      :erlang.trace_pattern({Elzoo.RunHost.Runner, :keep_alive, 4}, false, [:local])
-      delivered = :erlang.trace_delivered(:all)
-      assert_receive {:trace_delivered, :all, ^delivered}, 1_000
-      traced = Enum.reverse(traced) ++ drain_trace_ts()
+    test "a missed keep-alive touch during start settles the in-flight call as lost after reopen" do
+      idle_ms = 300
+      stub = stub([{:block, answer("never delivered")}, answer("second call")])
+      {TestAgent, :step, state} = agent()
+      spec = spec("held-read-start", stub, pattern: {__MODULE__, :held_start_step, state})
+      {env, barrier} = hold_second_intent(postgres(), spec, stub)
+      {proof_cell, proof} = proof_cell()
+      {host, specs} = host(env, notify() ++ [idle_ms: idle_ms, fencing_proof: proof])
+      remember(specs, :held_read, spec)
+      assert :ok = RunHost.start_run(host, :held_read, spec)
 
-      # The keep-alive touches every quarter of idle_ms: every traced loop call carries it.
-      intervals =
-        for {:trace_ts, ^keep_alive, :call, {_, :keep_alive, [_, _, _, i]}, _} <- traced, do: i
+      with_idle_trace(host, spec, idle_ms, fn trace ->
+        starter =
+          Task.async(fn ->
+            RunHost.input(host, :held_read, "start", start_input(), verified(spec))
+          end)
 
-      assert [_ | _] = intervals
-      assert Enum.all?(intervals, &(&1 == max(div(idle_ms, 4), 1)))
-      :sys.resume(engine)
+        try do
+          assert_receive {:stub_entered, _provider}, 25_000
+          assert_receive {^barrier, intent}, 5_000
 
-      case held_unit do
-        [{^unit, _}] ->
-          # The same Unit is live after the hold: the call settles completed.
-          assert_receive {:terminal, :held_read, :completed}, 5_000
+          # The second intent holds the same start input open after the first
+          # call reached the provider. The directory's real idle timer can now
+          # expire while this Run's keep-alive misses its touches.
+          deadline = System.monotonic_time(:millisecond) + 5_000
+          initial_events = held_for_touches(trace, {1, trace.from}, deadline, 1, [])
+          monitor = Process.monitor(trace.unit)
 
-          assert [%{outcome: "completed"}] =
-                   settlements(transcript(host, :held_read, spec), "bot:m:1")
+          events =
+            try do
+              assert :erlang.suspend_process(trace.keep_alive)
 
-        _ ->
-          # The declared limit (README Limits): the Unit slept only because the idle timer
-          # that stopped it arrived more than three quarters of idle_ms after the last
-          # touch before it, and its reopening settles the call lost_outcome.
-          [exit_at] = for {:trace_ts, ^unit, :exit, _, ts} <- traced, do: ts
+              try do
+                assert_receive {:DOWN, ^monitor, :process, _, :shutdown}, 5_000
+                send(intent, {barrier, :release})
+                assert Task.await(starter, 5_000) == {:error, :delivery_unknown}
+                initial_events ++ idle_trace_events(trace)
+              after
+                if Process.alive?(trace.keep_alive), do: :erlang.resume_process(trace.keep_alive)
+              end
+            after
+              send(intent, {barrier, :release})
+              Process.demonitor(monitor, [:flush])
+            end
 
-          [idle_at | _] =
-            for {:trace_ts, ^directory, :receive, {:idle, "unit/held-read", _, _}, ts} <-
-                  Enum.reverse(traced),
-                ts < exit_at,
-                do: ts
-
-          # With no traced touch before it, the last touch came before the trace began.
-          touches =
-            for {:trace_ts, ^directory, :receive, m, ts} <- Enum.reverse(traced),
-                touch?(m, keep_alive),
-                ts < idle_at,
-                do: ts
-
-          touch_at = List.first(touches, traced_from)
-
-          limit = System.convert_time_unit(div(idle_ms * 3, 4), :millisecond, :nanosecond)
-          assert idle_at - touch_at > limit
-          assert_receive {:terminal, :held_read, :failed}, 5_000
-
-          assert [%{outcome: "unknown", reason: "lost_outcome"}] =
-                   settlements(transcript(host, :held_read, spec), "bot:m:1")
-      end
+          assert_start_idle_loss(host, spec, trace, events, "bot:m:1", proof_cell)
+        after
+          Task.shutdown(starter, :brutal_kill)
+        end
+      end)
     end
 
     test "an idle Run sleeps: with no input in progress and no call in flight its keep-alive touches nothing" do
@@ -793,35 +767,262 @@ defmodule Elzoo.RunHostAiTest do
     {host, env, spec}
   end
 
-  # Collects trace messages until the directory has received `n` keep-alive touches, or
-  # fails at `deadline` (node milliseconds) with the number it saw.
-  defp held_for_touches(_, _, {n, _}, _, touches, acc) when touches >= n, do: acc
+  defp with_idle_trace(host, spec, idle_ms, fun) do
+    identity = "unit/" <> spec.unit
+    %{units: units, directory: directory} = state(host)
+    %{worker: worker, pids: %{engine: engine, keep_alive: keep_alive}} = run(host, :held_read)
+    [{unit, _}] = Registry.lookup(units, identity)
+    prior_unit = unit_pids(units, identity)
+    session = :trace.session_create(:held_read, self(), [])
 
-  defp held_for_touches(directory, keep_alive, {n, from} = goal, deadline, touches, acc) do
-    receive do
-      {:trace_ts, ^directory, :receive, message, ts} = m ->
-        touches = if ts >= from and touch?(message, keep_alive), do: touches + 1, else: touches
-        held_for_touches(directory, keep_alive, goal, deadline, touches, [m | acc])
+    try do
+      :trace.function(session, {Elzoo.RunHost.Runner, :keep_alive, 4}, true, [:local])
+      # Emit only the generation and token of an idle message that matches the
+      # live, unbarriered entry. A stale timer must not corroborate a shutdown.
+      live = %{phase: :live, generation: :"$1", token: :"$2", routes: []}
 
-      {:trace_ts, _, _, _, _} = m ->
-        held_for_touches(directory, keep_alive, goal, deadline, touches, [m | acc])
+      idle =
+        {[{:idle, identity, :"$1", :"$2"}, %{entries: %{identity => live}}], [],
+         [{:message, {{:"$1", :"$2"}}}]}
+
+      :trace.function(session, {DynamicUnits, :handle_info, 2}, [idle], [:local])
+
+      :trace.function(
+        session,
+        {DynamicSupervisor, :terminate_child, 2},
+        [{[:_, unit], [], []}],
+        [:local]
+      )
+
+      :trace.process(session, directory, true, [:receive, :call, :arity, :monotonic_timestamp])
+      :trace.process(session, unit, true, [:procs, :monotonic_timestamp])
+      :trace.process(session, keep_alive, true, [:call, :monotonic_timestamp])
+
+      fun.(%{
+        session: session,
+        from: System.monotonic_time(),
+        identity: identity,
+        idle_ms: idle_ms,
+        directory: directory,
+        unit: unit,
+        keep_alive: keep_alive,
+        units: units,
+        worker: worker,
+        engine: engine,
+        prior_unit: prior_unit
+      })
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        flunk("the hold saw #{touches} of #{n} keep-alive touches in 10 s")
+      :trace.session_destroy(session)
     end
   end
 
-  defp touch?({:"$gen_call", {from, _}, {:start, "unit/held-read"}}, keep_alive),
-    do: from == keep_alive
+  defp hold_transcript_read(host, spec, trace, start_events) do
+    assert_receive {:stub_entered, blocked}, 5_000
+    %{engine: engine, worker: worker, keep_alive: keep_alive} = trace
+
+    # The delivery key is absent from the route read at start. The worker's
+    # transcript read waits in the suspended engine while the touches continue.
+    {held_unit, events} =
+      try do
+        :ok = :sys.suspend(engine, 5_000)
+        send(blocked, :release)
+
+        eventually(fn ->
+          case Process.info(engine, :messages) do
+            {:messages, messages} ->
+              Enum.any?(messages, &match?({:"$gen_call", {^worker, _}, {:transcript, _, _}}, &1))
+
+            nil ->
+              flunk("the engine exited before holding the transcript read")
+          end
+        end)
+
+        held_from = System.monotonic_time()
+        deadline = System.monotonic_time(:millisecond) + 10_000
+        held_events = held_for_touches(trace, {20, held_from}, deadline, 20, [])
+        held_unit = Registry.lookup(trace.units, trace.identity)
+        {held_unit, held_events ++ idle_trace_events(trace)}
+      after
+        if Process.alive?(engine), do: :sys.resume(engine, 5_000)
+      end
+
+    intervals =
+      for {:trace_ts, ^keep_alive, :call, {_, :keep_alive, [_, _, _, interval]}, _} <- events,
+          do: interval
+
+    assert [_ | _] = intervals
+    assert Enum.all?(intervals, &(&1 == div(trace.idle_ms, 4)))
+
+    case held_unit do
+      [{unit, _}] when unit == trace.unit ->
+        assert_receive {:terminal, :held_read, :completed}, 5_000
+
+        assert [%{outcome: "completed"}] =
+                 settlements(transcript(host, :held_read, spec), "bot:m:1")
+
+      _ ->
+        assert_idle_evidence(trace, start_events ++ events, fn ->
+          RunHost.transcript(host, :held_read, scope(spec), limits())
+        end)
+
+        assert_receive {:terminal, :held_read, :failed}, 5_000
+
+        assert [%{outcome: "unknown", reason: "lost_outcome"}] =
+                 settlements(transcript(host, :held_read, spec), "bot:m:1")
+    end
+  end
+
+  defp assert_start_idle_loss(host, spec, trace, events, action, proof_cell) do
+    assert_idle_evidence(trace, events, fn ->
+      RunHost.transcript(host, :held_read, scope(spec), limits())
+    end)
+
+    {:group_leader, leader} = Process.info(trace.worker, :group_leader)
+
+    prior =
+      [leader | node_processes(leader)] ++
+        trace.prior_unit ++ unit_pids(trace.units, trace.identity)
+
+    prove(proof_cell, prior, trace.worker)
+    assert :ok = RunHost.reap(host, :held_read)
+    assert alive_pids(prior) == []
+    assert [held_read: :woken] = RunHost.wake(host, [:held_read])
+
+    terminal =
+      receive do
+        {:terminal, :held_read, outcome} -> outcome
+      after
+        5_000 -> :missing
+      end
+
+    result = RunHost.result(host, :held_read, scope(spec), limits())
+    settled = settlements(transcript(host, :held_read, spec), action)
+
+    assert terminal == :failed and match?({:failed, _}, result) and
+             match?([%{outcome: "unknown", reason: "lost_outcome"}], settled),
+           "start lost outcome missing after reopen: #{inspect({terminal, result, settled})}; trace: #{inspect(events)}"
+  end
+
+  defp assert_idle_evidence(trace, events, durable) do
+    %{unit: unit, directory: directory, identity: identity} = trace
+
+    handled =
+      for {:trace_ts, ^directory, :call, {DynamicUnits, :handle_info, 2}, timer, at} <- events,
+          do: {at, timer}
+
+    stops =
+      for {:trace_ts, ^directory, :call, {DynamicSupervisor, :terminate_child, 2}, at} <- events,
+          do: at
+
+    exits = for {:trace_ts, ^unit, :exit, :shutdown, at} <- events, do: at
+
+    touches =
+      for {:trace_ts, ^directory, :receive, message, at} <- events, touch?(message, trace), do: at
+
+    limit = System.convert_time_unit(div(trace.idle_ms * 3, 4), :millisecond, :native)
+
+    observed =
+      with [exit_at] <- exits,
+           [stop_at] <- stops,
+           true <- stop_at <= exit_at,
+           {handled_at, {generation, token}} <-
+             handled |> Enum.filter(&(elem(&1, 0) <= stop_at)) |> Enum.max(fn -> nil end),
+           [idle_at] <-
+             for(
+               {:trace_ts, ^directory, :receive, {:idle, ^identity, ^generation, ^token}, at}
+               when at <= handled_at <- events,
+               do: at
+             ) do
+        last_touch = touches |> Enum.filter(&(&1 <= idle_at)) |> Enum.max(fn -> trace.from end)
+        idle_at - last_touch > limit
+      end
+
+    assert observed == true,
+           "missing idle evidence for the Unit exit: #{inspect(events)}; durable: #{inspect(durable.())}"
+  end
+
+  defp idle_trace_events(trace) do
+    delivered = :trace.delivered(trace.session, :all)
+    assert_receive {:trace_delivered, :all, ^delivered}, 5_000
+    drain_trace_ts()
+  end
+
+  defp held_for_touches(_, _, _, 0, acc), do: Enum.reverse(acc)
+
+  defp held_for_touches(trace, {goal, from} = count, deadline, remaining, acc) do
+    %{directory: directory} = trace
+
+    receive do
+      {:trace_ts, ^directory, :receive, message, at} = event ->
+        remaining = if at >= from and touch?(message, trace), do: remaining - 1, else: remaining
+        held_for_touches(trace, count, deadline, remaining, [event | acc])
+
+      event when elem(event, 0) == :trace_ts ->
+        held_for_touches(trace, count, deadline, remaining, [event | acc])
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        flunk("observed #{goal - remaining} of #{goal} keep-alive touches before the deadline")
+    end
+  end
+
+  defp touch?({:"$gen_call", {keep_alive, _}, {:start, identity}}, trace),
+    do: keep_alive == trace.keep_alive and identity == trace.identity
 
   defp touch?(_, _), do: false
 
   defp drain_trace_ts do
     receive do
-      {:trace_ts, _, _, _, _} = m -> [m | drain_trace_ts()]
+      event when elem(event, 0) == :trace_ts -> [event | drain_trace_ts()]
     after
       0 -> []
     end
+  end
+
+  @doc false
+  def held_start_step(state, %{"kind" => "start"} = input) do
+    {:Transition, next, {:some, %{"actions" => [call]} = request}} = TestAgent.step(state, input)
+    {:Transition, next, {:some, %{request | "actions" => [call, %{call | "id" => "b"}]}}}
+  end
+
+  def held_start_step(state, input), do: TestAgent.step(state, input)
+
+  defp hold_second_intent(env, spec, stub) do
+    {:ok, binding} = AiText.Binding.load(descriptor(stub).ai_text[:binding])
+
+    stream =
+      Model.key([
+        spec.tenant,
+        binding.provider_account,
+        binding.id,
+        "generate",
+        Ai.ref(spec.run_id, spec.attempt_id, "b")
+      ])
+      |> Model.stream()
+
+    test = self()
+    barrier = make_ref()
+    once = :atomics.new(1, [])
+    {module, opts} = env.stores[:intent_store]
+
+    dispatch = fn op, request, run ->
+      if op == :append and request.stream == stream and request.expected == 0 and
+           :atomics.compare_exchange(once, 1, 0, 1) == :ok do
+        send(test, {barrier, self()})
+
+        receive do
+          {^barrier, :release} -> :ok
+        after
+          8_000 -> raise "second intent barrier timed out"
+        end
+      end
+
+      run.()
+    end
+
+    stores =
+      Keyword.put(env.stores, :intent_store, {module, Map.put(opts, :test_dispatch, dispatch)})
+
+    {%{env | stores: stores}, barrier}
   end
 
   # One model call `name` whose provider answers a tool proposal with `depth` nested

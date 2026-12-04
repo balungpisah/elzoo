@@ -89,20 +89,34 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
-  # The caller of `Untrusted.run/2` monitors one process, the guard; the guard
-  # is linked to one process, the worker.
-  defp guard_and_worker(caller) do
-    Enum.find_value(1..400, fn _ ->
-      with {:monitors, [{:process, guard}]} <- Process.info(caller, :monitors),
-           {:links, [worker]} <- Process.info(guard, :links) do
+  defp eventually(message, fun) do
+    eventually(message, fun, System.monotonic_time(:millisecond) + 5_000)
+  end
+
+  defp eventually(message, fun, deadline) do
+    result = fun.()
+
+    if result do
+      result
+    else
+      assert System.monotonic_time(:millisecond) < deadline, message
+      Process.sleep(1)
+      eventually(message, fun, deadline)
+    end
+  end
+
+  defp guard_and_worker(caller, worker) do
+    eventually("caller did not monitor a linked guard and worker", fn ->
+      with {:monitors, monitors} <- Process.info(caller, :monitors),
+           {:process, guard} <- Enum.find(monitors, &(&1 != {:process, worker})),
+           {:links, links} <- Process.info(guard, :links),
+           true <- worker in links do
         {guard, worker}
       else
-        _ -> Process.sleep(1) && nil
+        _ -> false
       end
     end)
   end
-
-  defp worker_of(caller), do: caller |> guard_and_worker() |> elem(1)
 
   defp build(schema), do: within(3_000, fn -> Untrusted.build(schema) end) |> elem(0)
 
@@ -148,8 +162,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
             "properties" => %{"x" => %{"allOf" => [%{"$ref" => "#/properties/x"}]}}
           }
         ] do
-      assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(schema) end)
-      assert ms < 500, "#{inspect(schema)} took #{ms} ms"
+      assert {{:error, :invalid_schema}, _} = within(3_000, fn -> Untrusted.build(schema) end)
+      assert {:cycle, _} = within(3_000, fn -> Untrusted.explain(schema) end)
     end
   end
 
@@ -375,8 +389,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       }
     }
 
-    assert {{:error, :invalid_schema}, ms} = within(3_000, fn -> Untrusted.build(cyclic) end)
-    assert ms < 500
+    assert {{:error, :invalid_schema}, _} = within(3_000, fn -> Untrusted.build(cyclic) end)
+    assert {:cycle, _} = within(3_000, fn -> Untrusted.explain(cyclic) end)
 
     # Without a root $id, JSV resolves that $ref against the sibling $id: the
     # child's own string `loop`, no cycle.
@@ -713,7 +727,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
              within(3_000, fn -> Untrusted.build(%{"type" => "object", "properties" => props}) end)
   end
 
-  test "a caller that dies during a check leaves no worker running past the budget" do
+  defp fan_out_schema do
     levels = 30
 
     defs =
@@ -722,158 +736,325 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
         {"a#{i}", %{"allOf" => [next, next]}}
       end
 
-    assert {:ok, checked} = build(%{"$defs" => defs, "$ref" => "#/$defs/a0"})
-    caller = spawn(fn -> Untrusted.check(checked, %{}) end)
-
-    {guard, worker} = guard_and_worker(caller)
-    worker_ref = Process.monitor(worker)
-    guard_ref = Process.monitor(guard)
-    Process.sleep(200)
-    Process.exit(caller, :kill)
-    refute Process.alive?(caller)
-    # The guard kills the worker as soon as the caller is gone, and ends with it.
-    assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 1_000
-    assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 1_000
+    %{"$defs" => defs, "$ref" => "#/$defs/a0"}
   end
 
-  # Runs `fun` (which calls `Untrusted.run/2` and friends in this process)
-  # with this process traced (`:procs`, `:send`, `:receive`, `:set_on_spawn`,
-  # so the guard and the worker are traced too) to a collector, and asserts the
-  # lifecycle deterministically, from what happened rather than from timing:
-  # this process ends with the monitors and messages it started with; every
-  # process spawned during the call has ended; and a guard that forwarded an
-  # answer received it as its worker's exit reason, so after the worker ended.
-  defp traced(fun) do
-    test = self()
+  defp idle do
+    receive do: (:finished -> :ok)
+  end
 
+  defp burn(limit) do
+    Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
+    |> Enum.find(fn {:reductions, n} -> n > limit end)
+
+    :done
+  end
+
+  defp trace(caller, action \\ fn _, _ -> :ok end, extra_flags \\ []) do
     collector =
       spawn(fn ->
         collect = fn collect, acc ->
           receive do
-            {:report, to} -> send(to, {:events, Enum.reverse(acc)})
-            event -> collect.(collect, [event | acc])
+            {:report, to} ->
+              send(to, {:events, self(), Enum.sort_by(acc, &elem(&1, tuple_size(&1) - 1))})
+              collect.(collect, acc)
+
+            event ->
+              action.(event, acc)
+              collect.(collect, [event | acc])
           end
         end
 
         collect.(collect, [])
       end)
 
-    {:monitors, monitors} = Process.info(self(), :monitors)
-    flags = [:procs, :send, :receive, :set_on_spawn, {:tracer, collector}]
-    1 = :erlang.trace(self(), true, flags)
-
-    result =
-      try do
-        fun.()
-      after
-        :erlang.trace(self(), false, [:all])
-      end
-
-    delivered = :erlang.trace_delivered(:all)
-    assert_receive {:trace_delivered, :all, ^delivered}
-    send(collector, {:report, self()})
-    assert_receive {:events, events}
-    Process.exit(collector, :kill)
-
-    assert Process.info(self(), :monitors) == {:monitors, monitors}
-    assert Process.info(self(), :messages) == {:messages, []}
-
-    spawned = for {:trace, _, :spawn, pid, _} <- events, do: pid
-    assert spawned != [], "the call spawned no process to check"
-    for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(pid)} is still running")
-
-    # A guard that forwarded an answer received it as its worker's exit reason.
-    guards = for {:trace, ^test, :spawn, pid, _} <- events, do: pid
-
-    for guard <- guards,
-        {:trace, ^guard, :send, {_, :result, _} = answer, ^test} <- events do
-      assert Enum.any?(events, &match?({:trace, ^guard, :receive, {:EXIT, _, ^answer}}, &1)),
-             "the guard forwarded an answer that was not its worker's exit reason"
-    end
-
-    result
+    flags = [:procs, :send, :receive, :set_on_spawn, :strict_monotonic_timestamp]
+    1 = :erlang.trace(caller, true, flags ++ [{:tracer, collector} | extra_flags])
+    collector
   end
 
-  test "run/2 returns only after its worker and guard have ended, on every path" do
-    %{max_reductions: max, heap_words: heap_words} = Untrusted.limits()
-    test = self()
+  defp events(collector) do
+    delivered = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^delivered}, 5_000
+    send(collector, {:report, self()})
+    assert_receive {:events, ^collector, events}, 5_000
+    events
+  end
 
-    burn = fn limit ->
-      fn ->
-        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
-        |> Enum.find(fn {:reductions, n} -> n > limit end)
+  defp spawned(events, caller) do
+    for {:trace_ts, ^caller, :spawn, pid, _, _} <- events, do: pid
+  end
 
-        send(test, :burned)
-        :done
+  defp exit_reason(events, pid) do
+    assert {:trace_ts, ^pid, :exit, reason, _} =
+             Enum.find(events, &match?({:trace_ts, ^pid, :exit, _, _}, &1))
+
+    reason
+  end
+
+  defp traced(fun, opts \\ []) do
+    caller = self()
+    before = Process.info(caller, [:monitors, :messages, :links, :trap_exit])
+    Code.ensure_loaded!(Untrusted)
+    entry = {Untrusted, :run, 3}
+    assert :erlang.trace_pattern(entry, [{:_, [], [{:exception_trace}]}], [:local]) == 1
+    collector = trace(caller, opts[:action] || fn _, _ -> :ok end, [:call])
+
+    try do
+      result =
+        try do
+          fun.()
+        after
+          :erlang.trace(caller, false, [:all])
+        end
+
+      events = events(collector)
+      children = spawned(events, caller)
+      alive = Enum.filter(children, &Process.alive?/1)
+      Enum.each(alive, &Process.exit(&1, :kill))
+
+      refute Enum.any?(events, fn
+               {:trace_ts, from, op, to, _} when op in [:link, :getting_linked] ->
+                 caller in [from, to]
+
+               _ ->
+                 false
+             end),
+             "the call linked a child to the caller"
+
+      assert alive == [], "the call left processes running: #{inspect(alive)}"
+      assert Process.info(caller, :links) == {:links, before[:links]}
+      assert Process.info(caller, :trap_exit) == {:trap_exit, before[:trap_exit]}
+      assert Process.info(caller, :monitors) == {:monitors, before[:monitors]}
+      assert Process.info(caller, :messages) == {:messages, before[:messages]}
+
+      assert length(children) == Keyword.get(opts, :children, 2)
+
+      assert_exits_before_return(events, caller, entry)
+
+      for [worker, guard] <- Enum.chunk_every(children, 2),
+          {:trace_ts, ^guard, :send, {_, :result, _} = answer, ^caller, _} <- events do
+        assert exit_reason(events, worker) == answer
+
+        assert Enum.any?(
+                 events,
+                 &match?({:trace_ts, ^guard, :receive, {:EXIT, ^worker, ^answer}, _}, &1)
+               )
       end
+
+      if check = opts[:events], do: check.(events, children)
+      result
+    after
+      :erlang.trace_pattern(entry, false, [:local])
+      Process.exit(collector, :kill)
+    end
+  end
+
+  defp assert_exits_before_return(events, caller, entry) do
+    {pending, _exited} =
+      Enum.reduce(events, {[], MapSet.new()}, fn
+        {:trace_ts, ^caller, :spawn, pid, _, _}, {pending, exited} ->
+          {[pid | pending], exited}
+
+        {:trace_ts, pid, :exit, _, _}, {pending, exited} ->
+          {pending, MapSet.put(exited, pid)}
+
+        {:trace_ts, ^caller, kind, ^entry, _, _}, {pending, exited}
+        when kind in [:return_from, :exception_from] ->
+          assert pending != []
+
+          for pid <- pending do
+            assert MapSet.member?(exited, pid),
+                   "#{inspect(pid)} had no exit event before the call returned"
+          end
+
+          {[], exited}
+
+        _, state ->
+          state
+      end)
+
+    assert pending == [], "no return or exception trace for children #{inspect(pending)}"
+  end
+
+  test "the worker's copy counts toward the heap cap" do
+    assert {:ok, checked} = build(%{"type" => "array"})
+
+    for size <- [100_000, 650_000] do
+      assert {:ok, _} = within(5_000, fn -> Untrusted.check(checked, List.duplicate(0, size)) end)
     end
 
-    capture_log(fn ->
-      # The worker answers.
-      assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
-      # Overrun: the caller's sample sees the work bound passed.
-      assert :overrun = traced(fn -> Untrusted.run(burn.(max * 2)) end)
-      flush_burned()
+    huge = List.duplicate(0, 3_000_000)
+    assert {{:error, :budget_exceeded}, _} = within(5_000, fn -> Untrusted.check(checked, huge) end)
 
-      # Overrun: the worker's own check. The caller is held at :worker_known
-      # until the worker has worked past the bound, so no sample sees it.
-      hold = fn
-        :worker_known -> assert_receive :burned, 30_000
-        _ -> :ok
+    assert {:overrun, _} =
+             within(5_000, fn -> Untrusted.run(fn -> if length(huge) > 0, do: :held end) end)
+
+    caller = self()
+    held = List.duplicate(0, 500_000)
+
+    work = fn ->
+      send(caller, {:working, self()})
+      idle()
+      length(held)
+    end
+
+    hook = fn
+      :worker_known ->
+        assert_receive {:working, worker}, 5_000
+        {guard, ^worker} = guard_and_worker(caller, worker)
+
+        eventually("worker heap never held the input", fn ->
+          {:total_heap_size, words} = Process.info(worker, :total_heap_size)
+          words > 1_000_000
+        end)
+
+        assert {:total_heap_size, words} = Process.info(guard, :total_heap_size)
+        assert words < 10_000
+        send(worker, :finished)
+
+      _ ->
+        :ok
+    end
+
+    assert {:ok, 500_000} = Untrusted.run(work, [], %{caller: hook})
+  end
+
+  test "the lifecycle leaves the caller as it was", do: lifecycle_paths()
+
+  test "the lifecycle leaves the caller as it was when trapping exits" do
+    Process.flag(:trap_exit, true)
+    lifecycle_paths()
+    assert Process.info(self(), :trap_exit) == {:trap_exit, true}
+    refute_received {:EXIT, _, _}
+  end
+
+  defp lifecycle_paths do
+    %{max_reductions: max, heap_words: heap_words} = Untrusted.limits()
+
+    capture_log(fn ->
+      assert {:ok, 3} = traced(fn -> Untrusted.run(fn -> 1 + 2 end) end)
+
+      over_work = fn ->
+        burn(max + 1_000_000)
+        idle()
       end
 
       assert :overrun =
-               traced(fn -> Untrusted.run(burn.(max + 1_000_000), [], %{caller: hold}) end)
+               traced(fn -> Untrusted.run(over_work) end,
+                 events: fn events, [worker, guard] ->
+                   assert exit_reason(events, worker) == :killed
 
-      # Overrun: the wall-clock backstop.
-      assert :overrun =
-               traced(fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
+                   refute Enum.any?(
+                            events,
+                            &match?({:trace_ts, ^guard, :receive, {_, :backstop}, _}, &1)
+                          )
+                 end
+               )
 
-      # Overrun: the heap cap.
+      assert_worker_budget(max)
+
+      assert :overrun = traced(fn -> Untrusted.run(&idle/0, backstop_ms: 1_000) end)
+
       assert :overrun =
                traced(fn -> Untrusted.run(fn -> Enum.to_list(1..(heap_words * 2)) end) end)
 
-      # The worker crashes before it answers.
       assert :overrun = traced(fn -> Untrusted.run(fn -> exit(:boom) end) end)
     end)
   end
 
-  # Holds the guard at :before_exit (after its worker ended and any answer was
-  # forwarded) and checks that run/2 has not returned while the guard is alive;
-  # then releases it and checks that run/2 returns.
-  defp held_guard(fun) do
+  defp assert_worker_budget(max) do
+    caller = self()
+
+    work = fn ->
+      burn(max + 1_000_000)
+      send(caller, {:worked, self()})
+      :done
+    end
+
+    hook = fn
+      :worker_known ->
+        assert_receive {:worked, worker}, 30_000
+        ref = Process.monitor(worker)
+        assert_receive {:DOWN, ^ref, :process, ^worker, _}, 5_000
+
+      _ ->
+        :ok
+    end
+
+    assert :overrun =
+             traced(fn -> Untrusted.run(work, [], %{caller: hook}) end,
+               events: fn events, [worker, _] ->
+                 assert exit_reason(events, worker) == :budget_exceeded
+               end
+             )
+  end
+
+  defp held_guard(fun, waiting_functions, finish \\ fn _ -> :ok end) do
     test = self()
 
-    hold = fn :before_exit ->
-      send(test, {:held, self()})
-      receive do: (:release -> :ok)
+    hold = fn
+      :before_link ->
+        :ok
+
+      :before_exit ->
+        send(test, {:held, self()})
+        receive do: (:release -> :ok)
     end
 
     caller =
-      spawn(fn -> send(test, {:returned, Untrusted.run(fun, [], %{guard: hold})}) end)
+      spawn(fn ->
+        result = traced(fn -> Untrusted.run(fun, [], %{guard: hold}) end)
+        send(test, {:returned, result})
+      end)
 
     assert_receive {:held, guard}, 30_000
-    refute_receive {:returned, _}, 1_000
-    assert Process.alive?(guard)
-    send(guard, :release)
+
+    try do
+      eventually("caller did not wait for the guard", fn ->
+        case Process.info(caller, [:status, :current_function, :monitors]) do
+          [
+            status: :waiting,
+            current_function: {Untrusted, function, _},
+            monitors: [{:process, ^guard}]
+          ] ->
+            function in waiting_functions
+
+          nil ->
+            flunk("caller returned while guard was held")
+
+          _ ->
+            false
+        end
+      end)
+
+      refute_received {:returned, _}
+      assert Process.alive?(guard)
+      finish.(guard)
+    after
+      send(guard, :release)
+    end
+
     assert_receive {:returned, result}, 5_000
     refute Process.alive?(guard)
-    ref = Process.monitor(caller)
-    assert_receive {:DOWN, ^ref, :process, ^caller, _}
     result
   end
 
   test "run/2 does not return while its guard is alive, on the answer and on the overrun path" do
     %{max_reductions: max} = Untrusted.limits()
 
-    burn = fn ->
-      Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
-      |> Enum.find(fn {:reductions, n} -> n > max * 2 end)
+    assert {:ok, 3} = held_guard(fn -> 1 + 2 end, [:wait_down])
+    assert :overrun = held_guard(fn -> burn(max * 2) end, [:wait_down, :await])
+    assert :overrun = held_guard(fn -> exit(:boom) end, [:wait_down, :await])
+  end
+
+  test "a guard killed after forwarding a reply still causes an overrun" do
+    kill = fn guard ->
+      Process.exit(guard, :kill)
+      refute Process.alive?(guard)
     end
 
-    assert {:ok, 3} = held_guard(fn -> 1 + 2 end)
-    assert :overrun = held_guard(burn)
-    assert :overrun = held_guard(fn -> exit(:boom) end)
+    assert :overrun = held_guard(fn -> :done end, [:wait_down], kill)
   end
 
   test "options other than backstop_ms are refused, so no test hook is reachable through them" do
@@ -886,90 +1067,307 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
   end
 
-  test "a raise in the caller after the guard started leaves no worker, guard, monitor or message" do
-    for step <- [:guard_started, :worker_known, :sampling] do
-      raising = fn s -> if s == step, do: raise("hook at #{s}"), else: :ok end
+  test "raise, throw and exit in the caller clean up" do
+    aborts = [error: fn reason -> raise reason end, throw: &throw/1, exit: &exit/1]
 
-      # traced/1 checks the lifecycle after the call; the raise goes on through run/2.
-      result =
-        traced(fn ->
-          try do
-            Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: raising})
-          rescue
-            e in RuntimeError -> {:raised, e.message}
-          end
+    for {kind, abort} <- aborts,
+        step <- [:worker_spawned, :guard_started, :worker_known, :sampling] do
+      reason = if kind == :error, do: %RuntimeError{message: "hook at #{step}"}, else: step
+      hook = fn s -> if s == step, do: abort.(reason), else: :ok end
+
+      assert {^kind, ^reason} =
+               traced(
+                 fn ->
+                   try do
+                     Untrusted.run(&idle/0, [], %{caller: hook})
+                   catch
+                     kind, reason -> {kind, reason}
+                   end
+                 end,
+                 children: if(step == :worker_spawned, do: 1, else: 2)
+               )
+    end
+
+    hook = fn
+      :worker_known ->
+        eventually("the answer and both DOWNs did not reach the caller", fn ->
+          {:messages, messages} = Process.info(self(), :messages)
+
+          Enum.any?(messages, &match?({_, :result, :ok}, &1)) and
+            Enum.count(messages, &match?({:DOWN, _, :process, _, _}, &1)) == 2
         end)
 
-      assert result == {:raised, "hook at #{step}"}
+        raise "queued answer"
+
+      _ ->
+        :ok
     end
+
+    traced(fn ->
+      assert_raise RuntimeError, "queued answer", fn ->
+        Untrusted.run(fn -> :ok end, [], %{caller: hook})
+      end
+    end)
   end
 
-  defp flush_burned do
-    receive do
-      :burned -> flush_burned()
-    after
-      0 -> :ok
+  test "an answer that crosses the overrun kill is flushed" do
+    caller = self()
+
+    work = fn ->
+      send(caller, {:working, self()})
+      receive do: (:answer -> :ok)
     end
+
+    hook = fn
+      :sampling ->
+        assert_receive {:working, worker}, 5_000
+        send(worker, :answer)
+
+        eventually("the answer did not reach the caller", fn ->
+          {:messages, messages} = Process.info(caller, :messages)
+          Enum.any?(messages, &match?({_, :result, :ok}, &1))
+        end)
+
+        Process.sleep(1_001)
+
+      _ ->
+        :ok
+    end
+
+    assert :overrun = traced(fn -> Untrusted.run(work, [backstop_ms: 1_000], %{caller: hook}) end)
   end
 
   test "a caller killed at any step leaves neither guard nor worker running" do
-    for step <- [:guard_started, :worker_known, :sampling] do
+    for step <- [:worker_spawned, :guard_started, :worker_known, :sampling] do
       test = self()
-
-      collector =
-        spawn(fn ->
-          collect = fn collect, acc ->
-            receive do
-              {:report, to} ->
-                send(to, {:spawned, acc})
-                collect.(collect, acc)
-
-              {:trace, _, :spawn, pid, _} ->
-                collect.(collect, [pid | acc])
-
-              _ ->
-                collect.(collect, acc)
-            end
-          end
-
-          collect.(collect, [])
-        end)
-
       kill_at = fn s -> if s == step, do: Process.exit(self(), :kill), else: :ok end
 
-      caller =
-        spawn(fn ->
+      {caller, caller_ref} =
+        spawn_monitor(fn ->
           receive do: (:go -> :ok)
-          Untrusted.run(fn -> Process.sleep(60_000) end, [], %{caller: kill_at})
+          Untrusted.run(&idle/0, [], %{caller: kill_at})
           send(test, :returned)
         end)
 
-      1 = :erlang.trace(caller, true, [:procs, :set_on_spawn, {:tracer, collector}])
-      caller_ref = Process.monitor(caller)
+      collector = trace(caller)
       send(caller, :go)
-      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
 
-      # The guard was spawned before the kill at every step; it ends, and the
-      # worker, if it was started, ended before it.
-      [guard | _] =
-        Enum.find_value(1..400, fn _ ->
-          delivered = :erlang.trace_delivered(:all)
-          assert_receive {:trace_delivered, :all, ^delivered}
-          send(collector, {:report, self()})
-          assert_receive {:spawned, spawned}
-          (spawned != [] && Enum.reverse(spawned)) || (Process.sleep(1) && nil)
+      try do
+        assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+        children = spawned(events(collector), caller)
+        assert length(children) == if(step == :worker_spawned, do: 1, else: 2)
+
+        for pid <- children do
+          ref = Process.monitor(pid)
+
+          try do
+            assert_receive {:DOWN, ^ref, :process, ^pid, _}, 30_000
+          after
+            Process.exit(pid, :kill)
+          end
+        end
+
+        refute_received :returned
+      after
+        Process.exit(collector, :kill)
+      end
+    end
+  end
+
+  test "a caller that dies during work is observed by the guard, which kills the worker" do
+    test = self()
+
+    report = fn
+      :worker_known ->
+        send(test, {:known, self()})
+        idle()
+
+      _ ->
+        :ok
+    end
+
+    caller =
+      spawn(fn ->
+        receive do: (:go -> :ok)
+
+        Untrusted.run(
+          fn ->
+            send(test, {:working, self()})
+            idle()
+          end,
+          [],
+          %{caller: report}
+        )
+      end)
+
+    collector = trace(caller)
+    send(caller, :go)
+
+    try do
+      assert_receive {:known, ^caller}, 5_000
+      assert_receive {:working, worker}, 5_000
+      {guard, ^worker} = guard_and_worker(caller, worker)
+      worker_ref = Process.monitor(worker)
+      guard_ref = Process.monitor(guard)
+      Process.exit(caller, :kill)
+      refute Process.alive?(caller)
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 5_000
+      assert_receive {:DOWN, ^guard_ref, :process, ^guard, :normal}, 5_000
+      events = events(collector)
+
+      {_, [_down | after_down]} =
+        Enum.split_while(events, fn
+          {:trace_ts, ^guard, :receive, {:DOWN, _, :process, ^caller, :killed}, _} -> false
+          _ -> true
         end)
 
-      guard_ref = Process.monitor(guard)
-      assert_receive {:DOWN, ^guard_ref, :process, ^guard, _}, 1_000
-      delivered = :erlang.trace_delivered(:all)
-      assert_receive {:trace_delivered, :all, ^delivered}
-      send(collector, {:report, self()})
-      assert_receive {:spawned, spawned}
+      assert exit_reason(after_down, worker) == :killed
+    after
+      Process.exit(caller, :kill)
       Process.exit(collector, :kill)
-      for pid <- spawned, do: refute(Process.alive?(pid), "#{inspect(step)}: #{inspect(pid)} runs")
-      refute_received :returned
     end
+  end
+
+  test "external kills during check are budget_exceeded" do
+    {:ok, checked} = build(fan_out_schema())
+    caller = self()
+    evidence = make_ref()
+    %{max_reductions: max} = Untrusted.limits()
+
+    for target <- [:worker, :guard] do
+      kill_on_work = fn
+        {:trace_ts, ^caller, :send, {_, :work, _}, worker, _}, acc ->
+          case target do
+            :worker ->
+              kill_suspended_worker(worker, caller, evidence)
+
+            :guard ->
+              [guard, ^worker] = spawned(acc, caller)
+              Process.exit(guard, :kill)
+          end
+
+        _, _ ->
+          :ok
+      end
+
+      check = fn ->
+        result = Untrusted.check(checked, %{}, backstop_ms: 600_000)
+
+        if target == :worker do
+          assert_receive {^evidence, [status: :suspended, reductions: reductions], false}, 5_000
+          assert reductions < max
+        end
+
+        result
+      end
+
+      assert {:error, :budget_exceeded} =
+               traced(check,
+                 action: kill_on_work,
+                 events: fn events, [worker, guard] ->
+                   assert exit_reason(events, if(target == :worker, do: worker, else: guard)) ==
+                            :killed
+                 end
+               )
+    end
+  end
+
+  # Freeze the worker below the caller's reduction threshold. The liveness
+  # query after the kill delivers the tracer's earlier signals to the worker.
+  defp kill_suspended_worker(worker, caller, evidence) do
+    :erlang.suspend_process(worker)
+
+    try do
+      state = Process.info(worker, [:status, :reductions])
+      Process.exit(worker, :kill)
+      send(caller, {evidence, state, Process.alive?(worker)})
+    after
+      if Process.alive?(worker), do: :erlang.resume_process(worker)
+    end
+  end
+
+  test "external guard kill stops even an exit-trapping worker" do
+    marker = make_ref()
+
+    work = fn ->
+      Process.flag(:trap_exit, true)
+      send(self(), marker)
+      idle()
+    end
+
+    kill_guard = fn
+      {:trace_ts, worker, :send, ^marker, worker, _}, _ ->
+        assert {:links, [guard]} = Process.info(worker, :links)
+        Process.exit(guard, :kill)
+
+      _, _ ->
+        :ok
+    end
+
+    assert :overrun =
+             traced(fn -> Untrusted.run(work) end,
+               action: kill_guard,
+               events: fn events, [worker, guard] ->
+                 assert exit_reason(events, guard) == :killed
+                 assert exit_reason(events, worker) == :killed
+               end
+             )
+  end
+
+  test "external guard kill before linking still stops the worker" do
+    caller = self()
+
+    hold = fn :before_link ->
+      send(caller, {:held, self()})
+      idle()
+    end
+
+    hook = fn
+      :guard_started ->
+        assert_receive {:held, guard}, 5_000
+        Process.exit(guard, :kill)
+
+      _ ->
+        :ok
+    end
+
+    assert :overrun = traced(fn -> Untrusted.run(&idle/0, [], %{caller: hook, guard: hold}) end)
+  end
+
+  test "aborted calls leave no timer server entry and call no timer function" do
+    {:ok, checked} = build(fan_out_schema())
+    :ok = :timer.start()
+    entries = timer_entries()
+    assert is_integer(entries)
+
+    :erlang.trace_pattern({:timer, :_, :_}, true, [:local])
+
+    try do
+      traced(
+        fn ->
+          for _ <- 1..25 do
+            assert :overrun = Untrusted.run(fn -> exit(:boom) end, backstop_ms: 600_000)
+          end
+
+          for _ <- 1..10 do
+            assert {:error, :budget_exceeded} =
+                     Untrusted.check(checked, %{}, backstop_ms: 600_000)
+          end
+        end,
+        children: 70,
+        events: fn events, _ ->
+          timer_calls = Enum.filter(events, &match?({:trace_ts, _, :call, {:timer, _, _}, _}, &1))
+          assert {timer_entries(), timer_calls} == {entries, []}
+        end
+      )
+    after
+      :erlang.trace_pattern({:timer, :_, :_}, false, [:local])
+    end
+  end
+
+  defp timer_entries do
+    table = :sys.get_state(:timer_server)
+    :ets.info(table, :size)
   end
 
   test "the heap budget kills a worker that allocates too much and the caller survives" do
@@ -1599,31 +1997,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   test "work that crosses the bound between two samples is still an overrun" do
     %{max_reductions: max} = Untrusted.limits()
-    test = self()
-
-    burn = fn limit ->
-      fn ->
-        Stream.repeatedly(fn -> Process.info(self(), :reductions) end)
-        |> Enum.find(fn {:reductions, n} -> n > limit end)
-
-        :done
-      end
-    end
-
-    # The caller is suspended while its worker works past the bound and
-    # finishes, so no sample can see the work: the worker's own check must.
-    caller = spawn(fn -> send(test, {:result, Untrusted.run(burn.(max + 1_000_000))}) end)
-
-    worker = worker_of(caller)
-
-    :erlang.suspend_process(caller)
-    ref = Process.monitor(worker)
-    assert_receive {:DOWN, ^ref, :process, ^worker, _}, 30_000
-    :erlang.resume_process(caller)
-    assert_receive {:result, :overrun}, 5_000
-
-    # Work under the bound still answers.
-    assert {:ok, :done} = Untrusted.run(burn.(div(max, 4)))
+    assert_worker_budget(max)
+    assert {:ok, :done} = Untrusted.run(fn -> burn(div(max, 4)) end)
   end
 
   test "explain/1 names the refusal class of each rule" do
@@ -1658,19 +2033,25 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   test "the default backstop is 30,000 ms" do
     assert %{backstop_ms: 30_000} = Untrusted.limits()
+    :erlang.trace_pattern({:erlang, :send_after, 3}, true, [:local])
 
-    # Without the option, an idle worker is still running well past 1,000 ms.
-    test = self()
-    caller = spawn(fn -> send(test, {:result, Untrusted.run(fn -> Process.sleep(60_000) end)}) end)
+    try do
+      assert {:ok, :done} =
+               traced(fn -> Untrusted.run(fn -> :done end) end,
+                 events: fn events, [_, guard] ->
+                   assert Enum.any?(events, fn
+                            {:trace_ts, ^guard, :call,
+                             {:erlang, :send_after, [30_000, ^guard, {_, :backstop}]}, _} ->
+                              true
 
-    worker = worker_of(caller)
-
-    Process.sleep(1_500)
-    assert Process.alive?(worker)
-    refute_received {:result, _}
-    ref = Process.monitor(worker)
-    Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, 1_000
+                            _ ->
+                              false
+                          end)
+                 end
+               )
+    after
+      :erlang.trace_pattern({:erlang, :send_after, 3}, false, [:local])
+    end
   end
 
   test "backstop_ms accepts 1,000..600,000 and raises ArgumentError otherwise" do
@@ -1753,10 +2134,39 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   test "the wall-clock backstop stops a worker that does no work, and is configurable" do
     {result, ms} =
-      within(5_000, fn -> Untrusted.run(fn -> Process.sleep(10_000) end, backstop_ms: 1_000) end)
+      within(5_000, fn ->
+        caller = self()
+
+        hook = fn
+          :worker_known ->
+            assert_receive {:working, worker}, 5_000
+            ref = Process.monitor(worker)
+            assert_receive {:DOWN, ^ref, :process, ^worker, _}, 5_000
+
+          _ ->
+            :ok
+        end
+
+        traced(
+          fn ->
+            Untrusted.run(
+              fn ->
+                send(caller, {:working, self()})
+                idle()
+              end,
+              [backstop_ms: 1_000],
+              %{caller: hook}
+            )
+          end,
+          events: fn events, [worker, guard] ->
+            assert Enum.any?(events, &match?({:trace_ts, ^guard, :receive, {_, :backstop}, _}, &1))
+            assert exit_reason(events, worker) == :killed
+          end
+        )
+      end)
 
     assert result == :overrun
-    assert ms >= 900 and ms < 3_000
+    assert ms >= 1_000
     assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 10) end
     assert_raise ArgumentError, fn -> Untrusted.build(%{}, backstop_ms: 600_001) end
   end

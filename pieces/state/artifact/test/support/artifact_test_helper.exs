@@ -703,6 +703,12 @@ defmodule Elzoo.Artifact.AppendOnRead do
   def capabilities({_, %{inner: inner}}), do: Store.read(inner, :capabilities, [])
   def head({_, %{inner: inner}}, stream), do: Store.read(inner, :head, [stream])
 
+  def latest_checkpoint({_, %{inner: inner}}, stream, version),
+    do: Store.read(inner, :latest_checkpoint, [stream, version])
+
+  def read_checkpoint({_, %{inner: inner}}, stream, sequence, version),
+    do: Store.read(inner, :read_checkpoint, [stream, sequence, version])
+
   def read({_, %{inner: inner, stream: target}}, stream, from, limit) do
     if stream == target, do: Elzoo.Artifact.TestHelper.append_foreign!(inner, stream)
     Store.read(inner, :read, [stream, from, limit])
@@ -717,27 +723,63 @@ end
 # `read` of rows by stream, with the number of rows read: `{:store, :head, stream}` and
 # `{:store, :read, stream, rows}`.
 defmodule Elzoo.Artifact.CountingStore do
-  def wrap({_, inner_opts} = inner, pid),
-    do: {__MODULE__, inner_opts |> Map.new() |> Map.merge(%{inner: inner, counter: pid})}
+  def wrap({_, inner_opts} = inner, pid, hook \\ fn _, _ -> :pass end),
+    do:
+      {__MODULE__,
+       inner_opts |> Map.new() |> Map.merge(%{inner: inner, counter: pid, intercept: hook})}
 
-  def capabilities({_, %{inner: {m, _} = i}}), do: m.capabilities(i)
+  def capabilities({_, opts}), do: call(opts, :capabilities, [])
 
-  def head({_, %{inner: {m, _} = i, counter: pid}}, stream) do
-    send(pid, {:store, :head, stream})
-    m.head(i, stream)
+  def head({_, opts}, stream) do
+    send(opts.counter, {:store, :head, stream})
+    call(opts, :head, [stream])
   end
 
-  def read({_, %{inner: {m, _} = i, counter: pid}}, stream, from, limit) do
-    reply = m.read(i, stream, from, limit)
+  def read({_, opts}, stream, from, limit) do
+    reply = call(opts, :read, [stream, from, limit])
     rows = with {:ok, rows, _} <- reply, do: length(rows), else: (_ -> 0)
-    send(pid, {:store, :read, stream, rows})
+    send(opts.counter, {:store, :read, stream, rows})
     reply
   end
 
-  def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
+  def latest_checkpoint({_, opts}, stream, version) do
+    send(opts.counter, {:store, :latest_checkpoint, stream})
+    call(opts, :latest_checkpoint, [stream, version])
+  end
 
-  def append({_, %{inner: {m, _} = i}}, stream, expected, records, items),
-    do: m.append(i, stream, expected, records, items)
+  def read_checkpoint({_, opts}, stream, sequence, version) do
+    send(opts.counter, {:store, :read_checkpoint, stream})
+    call(opts, :read_checkpoint, [stream, sequence, version])
+  end
+
+  def put_checkpoint({_, opts}, checkpoint) do
+    case call(opts, :put_checkpoint, [checkpoint]) do
+      {:committed, _} = committed ->
+        send(opts.counter, {:checkpoint_write, checkpoint})
+        committed
+
+      other ->
+        other
+    end
+  end
+
+  def retain({_, opts}, stream, expected, through, nonce),
+    do: call(opts, :retain, [stream, expected, through, nonce])
+
+  def read_at({_, opts}, stream, seq), do: call(opts, :read_at, [stream, seq])
+
+  def read_maintenance({_, opts}, stream, op),
+    do: call(opts, :read_maintenance, [stream, op])
+
+  def append({_, opts}, stream, expected, records, items),
+    do: call(opts, :append, [stream, expected, records, items])
+
+  defp call(%{inner: {module, _} = inner, intercept: intercept}, op, args) do
+    case intercept.(op, args) do
+      :pass -> apply(module, op, [inner | args])
+      {:reply, reply} -> reply
+    end
+  end
 end
 
 defmodule Elzoo.Artifact.TestStore do
@@ -761,6 +803,18 @@ defmodule Elzoo.Artifact.TestStore do
     if hook = Map.get(opts, :read_hook), do: hook.(stream)
     m.read(i, stream, from, limit)
   end
+
+  def latest_checkpoint({_, %{inner: {m, _} = i}}, stream, version),
+    do: m.latest_checkpoint(i, stream, version)
+
+  def read_checkpoint({_, %{inner: {m, _} = i}}, stream, sequence, version),
+    do: m.read_checkpoint(i, stream, sequence, version)
+
+  def put_checkpoint({_, %{inner: {m, _} = i}}, checkpoint),
+    do: m.put_checkpoint(i, checkpoint)
+
+  def retain({_, %{inner: {m, _} = i}}, stream, expected, through, nonce),
+    do: m.retain(i, stream, expected, through, nonce)
 
   def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
 
@@ -2204,5 +2258,254 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     end
 
     assert %{status: :found} = Elzoo.ObjectStore.head(fx.object_store, orphan)
+  end
+end
+
+defmodule Elzoo.Artifact.CheckpointScenarios do
+  @moduledoc false
+  import ExUnit.Assertions
+
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{CheckpointTree, CountingStore, Record}
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.DurableLog.Store
+
+  def history_cost(fixture, foreign_count, mode) do
+    %{art: base} = fixture
+    store = base.store
+    art = %{base | checkpoint_rows: :never, checkpoint_chunk_records: 4}
+    c = H.caller("cost-#{foreign_count}-#{mode}")
+    id = "history"
+    stream = Record.stream(c.tenant, id)
+    anchor = CheckpointTree.root_version(:artifact, :anchor)
+
+    for version <- 1..49 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("v#{version}"))
+    end
+
+    append_foreign(store, stream, foreign_count)
+    assert {:ok, %{version: 50}} = Artifact.stage(art, c, id, H.input("v50"))
+
+    case mode do
+      :automatic ->
+        assert {:ok, %{version: 50}} =
+                 Artifact.commit(%{art | checkpoint_rows: 16}, c, id, 50)
+
+      :compact ->
+        assert {:ok, %{version: 50}} = Artifact.commit(art, c, id, 50)
+        assert {:ok, %{retained_through: through}} = Artifact.compact(art, c, id)
+        assert through == 100 + foreign_count
+    end
+
+    assert {:ok, %{sequence: root_sequence}} =
+             Store.read(store, :latest_checkpoint, [stream, anchor])
+
+    assert root_sequence == 100 + foreign_count
+
+    for version <- 51..52 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("v#{version}"))
+    end
+
+    assert {:ok, _} = Artifact.delete(art, c, id, 2)
+    traced = %{art | store: CountingStore.wrap(store, self())}
+    expected_rows = if mode == :automatic, do: 6, else: 5
+
+    for {operation, matches?} <- [
+          {fn -> Artifact.head(traced, c, id) end, &match?({:ok, %{version: 52}}, &1)},
+          {fn -> Artifact.get(traced, c, id, :head) end, &match?({:ok, %{bytes: "v52"}}, &1)},
+          {fn -> Artifact.list(traced, c, 1, nil) end,
+           &match?({:ok, %{entries: [%{head: %{version: 52}}], cursor: nil}}, &1)}
+        ] do
+      assert matches?.(operation.())
+      assert_receive {:store, :head, ^stream}
+      assert_receive {:store, :latest_checkpoint, ^stream}
+      assert_receive {:store, :latest_checkpoint, ^stream}
+      for _ <- 1..13, do: assert_receive({:store, :read_checkpoint, ^stream})
+      assert_receive {:store, :read, ^stream, ^expected_rows}
+      refute_received {:store, _, ^stream}
+      refute_received {:store, :read, ^stream, _}
+    end
+  end
+
+  def equal_views(%{art: original, clock: original_clock}, %{art: other, clock: other_clock}) do
+    primary = %{original | checkpoint_rows: 16, checkpoint_chunk_records: 4, checkpoint_fanout: 4}
+    reference = %{other | checkpoint_rows: :never}
+    c = H.caller("checkpoint-equivalence")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    owner = self()
+
+    for version <- 1..32 do
+      opts = if version == 2, do: [retain_until_unix_ms: H.epoch() + 10], else: []
+
+      assert {:ok, %{version: ^version}} =
+               Artifact.put(primary, c, id, H.input("v#{version}", opts))
+    end
+
+    for name <- [stream, Record.index_stream(c.tenant)] do
+      {rows, _} = H.stream_rows(primary.store, name)
+      specs = Enum.map(rows, fn row -> {row.kind, row.schema_version, row.payload} end)
+      append_specs(reference.store, name, specs)
+    end
+
+    guard = fn
+      :read, [^stream, 1, _] ->
+        send(owner, :checkpoint_fell_back)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    primary = %{primary | store: CountingStore.wrap(primary.store, self(), guard)}
+
+    for op <- [
+          &Artifact.head(&1, c, id),
+          &Artifact.versions(&1, c, id),
+          &Artifact.list(&1, c, 1, nil),
+          &Artifact.status(&1, c, %{artifact_id: id, version: 32})
+        ] do
+      assert op.(primary) == op.(reference)
+    end
+
+    for version <- 1..32 do
+      assert Artifact.get(primary, c, id, version) == Artifact.get(reference, c, id, version)
+    end
+
+    assert Artifact.delete(primary, c, id, 32) == Artifact.delete(reference, c, id, 32)
+    assert Artifact.head(primary, c, id) == Artifact.head(reference, c, id)
+    assert {:ok, %{version: 31}} = Artifact.head(primary, c, id)
+
+    for clock <- [original_clock, other_clock],
+        do: Elzoo.Artifact.TestClock.set(clock, H.epoch() + 10)
+
+    assert {:ok, %{reaped: [2]}} = reap = Artifact.reap(primary, c, id)
+    assert Artifact.reap(reference, c, id) == reap
+
+    orphan = "artifacts/#{c.tenant}/#{id}/orphan"
+    assert %{status: :committed} = Elzoo.ObjectStore.put(primary.object_store, orphan, "bytes")
+
+    assert {:ok, %{deleted: %{^orphan => :deleted}}} =
+             swept =
+             Artifact.sweep_unrecorded(primary, c, id)
+
+    assert %{status: :committed} = Elzoo.ObjectStore.put(reference.object_store, orphan, "bytes")
+    assert Artifact.sweep_unrecorded(reference, c, id) == swept
+
+    for art <- [primary, reference] do
+      assert {:ok, %{version: 33}} = Artifact.new_version(art, c, id, %{bytes: "last"})
+    end
+
+    assert {:ok, %{complete: true}} = deleted = Artifact.delete_all(primary, c, id)
+    assert Artifact.delete_all(reference, c, id) == deleted
+    assert {:ok, _} = Artifact.compact(primary, c, id)
+    assert Artifact.get(primary, c, id, 31) == Artifact.get(reference, c, id, 31)
+    assert Artifact.list(primary, c, 1, nil) == Artifact.list(reference, c, 1, nil)
+    refute_received :checkpoint_fell_back
+  end
+
+  def retention_race(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 4}
+    store = art.store
+    c = H.caller("checkpoint-retention-race")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    anchor_key = CheckpointTree.root_version(:artifact, :anchor)
+    incremental_key = CheckpointTree.root_version(:artifact, :incremental)
+
+    for version <- 1..8 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("v#{version}"))
+    end
+
+    append_foreign(store, stream, 15)
+
+    before_append = fn
+      :append, [^stream, 31, _, _] ->
+        assert {:ok, %{retained_through: 31}} = Artifact.compact(art, c, id)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    wrapped = %{art | store: CountingStore.wrap(store, self(), before_append)}
+    assert {:ok, %{version: 9}} = Artifact.stage(wrapped, c, id, H.input("v9"))
+
+    assert {:ok, %{sequence: 32}} = Store.read(store, :latest_checkpoint, [stream, incremental_key])
+    assert {:ok, %{sequence: 31}} = Store.read(store, :latest_checkpoint, [stream, anchor_key])
+    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+
+    append_foreign(store, stream, 14)
+    assert {:ok, %{version: 9}} = Artifact.commit(art, c, id, 9)
+    assert {:ok, %{sequence: 47}} = Store.read(store, :latest_checkpoint, [stream, anchor_key])
+    assert {:ok, %{bytes: "v9"}} = Artifact.get(art, c, id, :head)
+  end
+
+  def compact_outcomes(%{art: base}) do
+    art = %{base | checkpoint_rows: :never}
+    store = art.store
+    c = H.caller("compact-outcomes")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    key = CheckpointTree.root_version(:artifact, :anchor)
+
+    assert {:ok, %{version: 1}} = Artifact.put(art, c, id, H.input("v1"))
+
+    refused = fn
+      :retain, [^stream, 0, 2, _] -> {:reply, {:error, :unavailable}}
+      _, _ -> :pass
+    end
+
+    wrapped = %{art | store: CountingStore.wrap(store, self(), refused)}
+    assert {:error, :store_unavailable} = Artifact.compact(wrapped, c, id)
+    assert {:ok, %{low_water: 0}} = Store.read(store, :head, [stream])
+    assert {:ok, %{sequence: 2}} = Store.read(store, :latest_checkpoint, [stream, key])
+
+    append_first = fn
+      :retain, [^stream, 0, 2, _] ->
+        H.append_foreign!(store, stream)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    wrapped = %{art | store: CountingStore.wrap(store, self(), append_first)}
+    assert {:ok, %{retained_through: 2, revision: 2}} = Artifact.compact(wrapped, c, id)
+    assert {:ok, %{low_water: 2, revision: 3}} = Store.read(store, :head, [stream])
+    assert {:ok, [%{kind: "foreign", sequence: 3}], _} = Store.read(store, :read, [stream, 3, 1])
+
+    retain_first = fn
+      :retain, [^stream, 2, 3, _] ->
+        H.retain!(store, stream, 3)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    wrapped = %{art | store: CountingStore.wrap(store, self(), retain_first)}
+    assert {:error, :contended} = Artifact.compact(wrapped, c, id)
+    assert {:ok, %{low_water: 3, revision: 3}} = Store.read(store, :head, [stream])
+    assert {:ok, %{version: 1}} = Artifact.head(art, c, id)
+  end
+
+  def append_foreign(_store, _stream, 0), do: :ok
+
+  def append_foreign(store, stream, count),
+    do: append_specs(store, stream, List.duplicate({"foreign", 1, ~s({"v":1})}, count))
+
+  defp append_specs({_, opts} = store, stream, specs) do
+    {:ok, head} = Store.read(store, :head, [stream])
+
+    specs
+    |> Enum.chunk_every(opts.limits.max_batch_size)
+    |> Enum.reduce(head.revision, fn group, expected ->
+      {:ok, rows, request} = Record.rows(stream, expected, group, opts.fold, opts.limits)
+      {:committed, revision} = Store.write(store, :append, [stream, expected, rows, []], request)
+      revision
+    end)
+
+    :ok
   end
 end
