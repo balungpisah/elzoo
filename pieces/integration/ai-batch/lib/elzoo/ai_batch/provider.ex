@@ -37,12 +37,17 @@ defmodule Elzoo.AiBatch.Provider do
   multi-step provider left behind (`%{kind: text, provider_ref: text}`).
 
   `submit/2`, `cancel/2`, `status/2` and `results/3` each run in a process
-  of their own (never the caller) that the interface kills when the call has not returned
-  within the Config's `total_timeout_ms`. Each must do its whole exchange in
-  that process, or in processes linked to it, so that the kill stops the
-  exchange and frees its connection. `call_opts.receive_timeout_ms` is the
-  inactivity bound of one wait for data. A multi-step provider killed during
-  `submit/2` cannot report its orphans: the overrun reports `orphans: []`.
+  of their own (never the caller) through `runtime/bounded-call`, whose stop
+  begins at the Config's `total_timeout_ms`. An answer or crash that reaches
+  the guard before the process is ended wins, in either form, including one
+  queued behind the stop; under a named supervisor the guard ordinarily gives
+  the supervisor up to 500 ms to end the process before it kills it directly
+  (ELZ-507 P4). Each must do its
+  whole exchange in that process, or in processes linked to it, so that
+  ending that process stops the exchange and frees its connection.
+  `call_opts.receive_timeout_ms` is the inactivity bound of one wait for data.
+  A multi-step provider ended during `submit/2` cannot report its orphans: the
+  overrun reports `orphans: []`.
   """
   @callback capabilities() :: map()
   @callback prepare(submission :: map(), provider_config :: term()) ::

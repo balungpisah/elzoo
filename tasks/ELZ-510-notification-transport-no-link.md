@@ -33,9 +33,17 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
 
 - `piece.json` `dependencies` adds `runtime/bounded-call`.
 - `run/4` calls
-  `Elzoo.BoundedCall.run(fun, c.send_timeout_ms, supervisor: c.transport_supervisor)`,
-  where `fun` is today's task body. The session stays a child of
-  `transport_supervisor`, and its slot is free when the call returns. Results:
+  `Elzoo.BoundedCall.run(fun, c.send_timeout_ms, supervisor: pool(c.transport_supervisor))`,
+  where `fun` is today's task body and `pool/1` passes the configured
+  supervisor as given, except that the name `:owner` goes as
+  `{:owner, node()}`: `runtime/bounded-call` resolves it on the local node to
+  the process registered as `:owner` and refuses it as not started when none
+  is, so it never selects `runtime/bounded-call`'s `:owner` mode, never looks
+  up another name (a supervisor registered as `nil` included), and the
+  session never runs outside the configured pool. A test covers an absent
+  `:owner` with another pool registered as `nil`, and a full `:owner` pool. The session stays a child of `transport_supervisor`,
+  and its slot is free when the call returns once the supervisor answers
+  within `runtime/bounded-call`'s cleanup bound. Results:
   - `{:ok, value}` as today;
   - `{:error, :timeout}` is `{:MailExpired, :MailLost, nil}`;
   - `{:error, :crashed}` and `{:error, :not_started}` are
@@ -46,11 +54,26 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
 - README: one sentence in the transport paragraph. The session runs through
   `runtime/bounded-call` under `transport_supervisor`, leaves no reply,
   `:DOWN` or `:EXIT` message in the caller, and a killed session is the crash
-  row. `piece.json`: the upstream claim at line 83, and the test claim names
-  the new scenarios. No `## Changes` entry: every result keeps its row.
+  row; a configured name, `:owner` included, is that registered pool. The
+  `unknown{deadline}` row and a note below the table say that
+  `send_timeout_ms` starts the stop, that the session is killed if it has not
+  ended 500 ms after `runtime/bounded-call`'s guard asks the supervisor to end
+  it, so that under ordinary scheduling an SMTP reply inside that window, an
+  acceptance included, is the result, and that the return can come up to
+  5,000 ms after the deadline. `piece.json`: the upstream claim at line 83, and
+  the test claim names the new scenarios. `## Changes`: one entry under the
+  breaking-change rule of `AGENTS.md` section 4, although every result keeps
+  its row, because the deadline guarantee changes: a session result that
+  arrives inside the window (an acceptance, a refusal or a credential row) is
+  the result instead of `unknown{deadline}`, and `send_effect/1` can return up
+  to 5,000 ms after the deadline. How to move: a host that sized an owner or
+  job timeout on `send_timeout_ms` allows that return delay, and does not read
+  `unknown{deadline}` as proof that no SMTP reply came after the deadline.
 - The `entries` row in `docs/plans/release-plan.json` gets the new
-  `manifest_sha256` and `note` (keep its primary `job`). Then regenerate the
-  index files.
+  `manifest_sha256` and `note`, and `"disposition": "ready-contract"` in place
+  of the legacy "implementation prepared; acceptance requires merged PR"
+  (`AGENTS.md` section 3; keep its primary `job`). Then regenerate the index
+  files.
 
 Paths: `pieces/integration/notification/**`, its `entries` row, and the
 generated `LEDGER.md`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`.

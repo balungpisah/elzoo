@@ -400,6 +400,106 @@ defmodule Elzoo.OauthClientTest do
     assert complete(b, q["state"]) == {:error, :invalid_state}
   end
 
+  # ------------------------------------------------------------ ELZ-508: runtime/bounded-call
+
+  # Runs `call` in a spawned caller (trapping exits when asked); `await_caller/1` returns its
+  # result and the messages it holds 100 ms after the return, and fails the test if the caller
+  # died first.
+  defp in_caller(call, trap) do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        Process.flag(:trap_exit, trap)
+        result = call.()
+        Process.sleep(100)
+        {:messages, messages} = Process.info(self(), :messages)
+        send(test, {:caller_done, self(), result, messages})
+      end)
+
+    {caller, Process.monitor(caller)}
+  end
+
+  defp await_caller({caller, ref}) do
+    receive do
+      {:caller_done, ^caller, result, messages} ->
+        assert_receive {:DOWN, ^ref, :process, ^caller, :normal}, 30_000
+        {result, messages}
+
+      {:DOWN, ^ref, :process, ^caller, reason} ->
+        flunk("the caller died: #{inspect(reason)}")
+    after
+      30_000 -> flunk("the caller did not return")
+    end
+  end
+
+  test "exchange_leaves_no_message", ctx do
+    # 2,000 ms, so that the :never case reaches the provider's hold before its deadline.
+    b = binding!(ctx, exchange_timeout_ms: 2_000)
+
+    cases = [
+      {{200, body()}, :active},
+      {{400, %{"error" => "invalid_request"}}, {:error, :exchange_refused}},
+      {:never, {:error, :exchange_unknown}}
+    ]
+
+    for {{reply, expected}, i} <- Enum.with_index(cases) do
+      id = "nm#{i}"
+      q = begin!(b, id)
+      respond(ctx, reply)
+      {result, messages} = await_caller(in_caller(fn -> complete(b, q["state"]) end, true))
+
+      case expected do
+        :active -> assert {:ok, %{state: :active}} = result, "#{i}"
+        error -> assert result == error, "#{i}"
+      end
+
+      # The timed-out exchange was held by the provider, not stopped before it was sent.
+      if reply == :never, do: assert_received({:holding, _}, "#{i}")
+
+      refute Enum.any?(messages, fn
+               {:EXIT, _, _} -> true
+               {:DOWN, _, _, _, _} -> true
+               {ref, _} when is_reference(ref) -> true
+               _ -> false
+             end),
+             "#{i}: #{inspect(messages)}"
+    end
+  end
+
+  test "killed_exchange", ctx do
+    # The deadline (30,000 ms) cannot pass first: the kill, not a timeout, ends the exchange.
+    b = binding!(ctx, exchange_timeout_ms: 30_000)
+    q = begin!(b, "killed")
+    respond(ctx, {:hold, {200, body()}})
+    {caller_pid, _} = caller = in_caller(fn -> complete(b, q["state"]) end, false)
+    assert_receive {:holding, request}, 10_000
+    # The hold is this live exchange's: its request is alive and the caller has not returned.
+    assert Process.alive?(request)
+    refute_received {:caller_done, ^caller_pid, _, _}
+    Process.exit(request, :kill)
+    # As scenario 3 "an exchange stopped at exchange_timeout_ms is unknown" leaves it.
+    assert {{:error, :exchange_unknown}, []} = await_caller(caller)
+    assert {:ok, %{state: :pending, revision: 1}} = get(b, "killed")
+    assert complete(b, q["state"]) == {:error, :invalid_state}
+  end
+
+  test "caller_death_stops_exchange", ctx do
+    # The deadline (30,000 ms) lies past the 5,000 ms window below, so only the caller's death
+    # can end the held request within it.
+    b = binding!(ctx, exchange_timeout_ms: 30_000)
+    q = begin!(b, "orphan")
+    respond(ctx, {:hold, {200, body()}})
+    {caller, caller_ref} = in_caller(fn -> complete(b, q["state"]) end, false)
+    assert_receive {:holding, request}, 10_000
+    ref = Process.monitor(request)
+    killed_at = System.monotonic_time(:millisecond)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^request, _}, 5_000
+    assert System.monotonic_time(:millisecond) - killed_at < 5_000
+  end
+
   # ------------------------------------------------------------ 4
 
   test "4 freshness at the skew edge and at half a short lifetime", ctx do

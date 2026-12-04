@@ -80,6 +80,212 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     refute error.message =~ "Result: 1 passed"
   end
 
+  # ELZ-463: a consumer whose copied lib/ holds `lib` (a module source), run through the harness.
+  defp lib_consumer!(lib, body \\ "") do
+    destination = consumer!(body)
+    File.mkdir!(Path.join(destination, "lib"))
+    File.write!(Path.join(destination, "lib/rare.ex"), lib)
+    destination
+  end
+
+  @uncopied_call "defmodule Rare do\n  def rare(x), do: Elzoo.NotCopied.go(x)\nend\n"
+
+  test "a lib call into a module the closure lacks fails the consumer, although no test calls it" do
+    destination = lib_consumer!(@uncopied_call)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_lib")
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  test "a test-file call into a module the closure lacks fails the consumer, although the branch never runs" do
+    destination =
+      consumer!(~S"""
+      if System.get_env("ELZOO_NEVER_SET_#{System.unique_integer([:positive])}"),
+        do: Elzoo.NotCopied.go(1)
+      """)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_test")
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  # ELZ-463 with ELZ-542: the aggregate shards run the consumer with `slowest_modules:`, and the
+  # whole-catalogue test with `compile_only: true`; both commands keep warnings fatal.
+  test "a test-file call into a module the closure lacks fails the consumer run with slowest_modules" do
+    destination =
+      consumer!(~S"""
+      if System.get_env("ELZOO_NEVER_SET_#{System.unique_integer([:positive])}"),
+        do: Elzoo.NotCopied.go(1)
+      """)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_shard",
+          slowest_modules: 5
+        )
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  test "a lib call into a module the closure lacks fails the compile-only consumer" do
+    destination = lib_consumer!(@uncopied_call)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=uncopied_compile",
+          compile_only: true
+        )
+      end
+
+    assert error.message =~ "Elzoo.NotCopied.go/1"
+  end
+
+  # ELZ-463, review third pass: the guard of own-consumer limits reads each test's `:timeout` as ExUnit compiled
+  # it, so a nested module, an inactive conditional and a reassignment are Elixir's own answer.
+  @timeout_fixture_a ~S"""
+  defmodule Elzoo.TimeoutFixtureATest do
+    use ExUnit.Case
+    @limit_ms 600_000
+
+    defmodule Nested do
+      @limit_ms 1_000
+      def limit, do: @limit_ms
+    end
+
+    @tag timeout: @limit_ms
+    test "after a nested module", do: :ok
+
+    if System.get_env("ELZOO_NEVER_SET_TIMEOUT_FIXTURE") do
+      @limit_ms 1_000
+    end
+
+    @tag timeout: @limit_ms
+    test "after an inactive conditional", do: :ok
+
+    @limit_ms 2_000
+    @tag timeout: @limit_ms
+    test "after a reassignment", do: :ok
+
+    @tag [timeout: 3_000]
+    test "list form", do: :ok
+
+    @tag slow: true, timeout: :infinity
+    test "infinity", do: :ok
+
+    @tag timeout:
+           if(System.get_env("ELZOO_NEVER_SET_TIMEOUT_FIXTURE") == "full", do: 9_000_000, else: 4_000)
+    test "environment selected", do: :ok
+
+    test "no tag", do: :ok
+  end
+  """
+
+  @timeout_fixture_b ~S"""
+  defmodule Elzoo.TimeoutFixtureBTest do
+    use ExUnit.Case
+    @moduletag timeout: 5_000
+    test "module tag", do: :ok
+
+    describe "group" do
+      @describetag timeout: 6_000
+      test "describe tag", do: :ok
+    end
+  end
+  """
+
+  test "declared timeouts are the ones ExUnit compiled: nested module, inactive conditional, every tag form" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    a = Path.join(dir, "a_test.exs")
+    b = Path.join(dir, "b_test.exs")
+    File.write!(a, @timeout_fixture_a)
+    File.write!(b, @timeout_fixture_b)
+
+    assert Enum.sort(CureConsumerCase.declared_timeouts([a, b])) ==
+             Enum.sort([
+               {a, 600_000},
+               {a, 600_000},
+               {a, 2_000},
+               {a, 3_000},
+               {a, :infinity},
+               {a, 4_000},
+               {b, 5_000},
+               {b, 6_000}
+             ])
+
+    File.write!(a, "this is not Elixir (")
+
+    assert_raise RuntimeError, ~r/compiling 1 test files for their timeouts failed/, fn ->
+      CureConsumerCase.declared_timeouts([a])
+    end
+  end
+
+  # ELZ-463, review fourth pass: the child that compiles unloaded test files is owned like a consumer VM, so it
+  # ends when ExUnit kills its caller on the caller's limit.
+  test "the timeouts child ends when its owning test is killed on its limit" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    pid_file = Path.join(dir, "child.pid")
+    fixture = Path.join(dir, "slow_test.exs")
+
+    File.write!(fixture, """
+    File.write!(#{inspect(pid_file)}, System.pid())
+    Process.sleep(120_000)
+
+    defmodule Elzoo.SlowTimeoutFixtureTest do
+      use ExUnit.Case
+      test "never compiled", do: :ok
+    end
+    """)
+
+    owner = Path.join(dir, "owner.exs")
+
+    File.write!(owner, """
+    Code.require_file(#{inspect(@helper)})
+    ExUnit.start(autorun: false, seed: 0)
+
+    defmodule TimeoutsOwnerTest do
+      use ExUnit.Case
+
+      # The only short limit: this controlled owner is meant to be killed on it.
+      @tag timeout: 20_000
+      test "owner" do
+        Elzoo.CureConsumerCase.declared_timeouts([#{inspect(fixture)}], #{inspect(File.cwd!())})
+      end
+    end
+
+    ExUnit.run()
+    """)
+
+    {output, _} =
+      System.cmd("elixir", ["-pa", Mix.Project.compile_path(), owner],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert output =~ "test timed out after 20000ms", output
+
+    assert File.exists?(pid_file),
+           "the child did not reach the fixture before its owner was killed\n" <> output
+
+    left = kill_running([File.read!(pid_file)], 0)
+    assert left == [], "the timeouts child still ran after its owner was killed: #{inspect(left)}"
+  end
+
+  test "the same consumer without the uncopied call passes" do
+    destination = lib_consumer!("defmodule Rare do\n  def rare(x), do: x\nend\n")
+    output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=copied_only")
+    assert output =~ "Result: 1 passed"
+  end
+
   test "a normally completed consumer is accepted" do
     output = CureConsumerCase.run_consumer_suite!(consumer!(""), [], [], "", "consumer=completed")
     assert output =~ "Result: 63 passed"

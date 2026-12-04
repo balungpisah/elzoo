@@ -2,7 +2,7 @@
 
 - Dependencies: ELZ-480, ELZ-507
 
-Defect #1195. The PR closes #1195. An adopt task: `integration/ai-batch` uses
+Defects #1195 and #1340. The PR closes #1195 and #1340. An adopt task: `integration/ai-batch` uses
 `runtime/bounded-call` (task ELZ-507) for its store fetch
 and its four provider calls. It removes the private guard that ELZ-480 adds,
 so no private copy remains in this Piece. It depends on ELZ-480 (pull request
@@ -58,9 +58,12 @@ request #1188. Confirm each when you start.
 ## The change
 
 - `piece.json` `dependencies` adds `runtime/bounded-call`.
-- **The store fetch** calls `Elzoo.BoundedCall.run(fun, c.store_timeout_ms)`
-  by default, and with `call_supervisor` the explicit form, as for the
-  provider calls below.
+- **The store fetch** calls `Elzoo.BoundedCall.run(fun, c.store_timeout_ms)`,
+  the plain form: the Adapter invokes `module.fetch/3` on the send task's
+  node, whatever `call_supervisor` names, so a store registered by name on
+  that node is found exactly as on `main`. Where the intent key and digests
+  go from there is the host-supplied store's decision (a remote `server` pid
+  receives them). Only the provider calls below go under `call_supervisor`.
   A returned `{:ok, {:ok, bytes}}` with a binary `bytes` is the body. Every
   other result (`{:error, :crashed}`, `{:error, :timeout}`, any other return)
   is today's local failure, with nothing sent and no credential read.
@@ -88,9 +91,27 @@ request #1188. Confirm each when you start.
 - README: the `store_timeout_ms` line (line 31 on `main`), the store-fetch
   paragraph, and ELZ-480's total-bound paragraph name `runtime/bounded-call`.
   They say that every call leaves no reply, `:DOWN` or `:EXIT` message in its
-  caller, and that a kill of the fetch's process is the local failure. No
-  `## Changes` entry: no accepted input, output, stored format or guarantee
-  of a copy changes. The Piece now does what it already claims.
+  caller, and that a kill of the fetch's process is the local failure. The
+  README, `piece.json` (contract and limits), the `configure/1` doc and the
+  provider docs delegate exactly to ELZ-507 and state one rule: the stop of a
+  call begins at its deadline; an answer or crash that reaches the guard
+  before the work is ended wins, in either form, including one queued behind
+  the stop; otherwise the call gives the timeout result; under a named
+  supervisor the guard ordinarily gives the supervisor up to 500 ms to end the
+  work before it kills it directly; crossing the deadline is therefore not a
+  guaranteed failure, for a provider call or the store fetch (P4); the call
+  may briefly outlive a caller
+  that dies in flight (P5); the work is down before a normal return within
+  ELZ-507's Limits (P6); the return time is per run (P6a), and on the
+  named-supervisor path a late `:not_started` is followed by a plain run with
+  the time left, none after the deadline; distribution backpressure can
+  suspend the deadline handling (ELZ-507 Limits); an orderly stop of the named
+  supervisor waits (P9). No new `## Changes` entry: no accepted input,
+  output, stored format or guarantee of a copy changes. The Piece now does
+  what it already claims. The kept ELZ-480 entry is corrected to that
+  wording: the callback runs in `runtime/bounded-call`'s work process (linked
+  to its guard and, under a named supervisor, its child), and a call in the
+  plain form, also after a supervisor at `max_children`, takes no slot.
 - `piece.json`: the limits line (line 26 on `main`) and ELZ-480's guard limit
   and upstream claim name the dependency instead of the private mechanism;
   the test claim names the new scenarios. The Piece's `entries` row in
@@ -147,11 +168,160 @@ Put the scenarios in the test file that ELZ-480 adds
    - the explicit-form invariant: find the guard as the link that is not the
      supervisor, and assert that when the stop returns (or the `:DOWN`
      arrives) the callback's process is dead, also while the guard is
-     suspended; do not assert that the stop waits for the guard.
+     suspended; do not assert that the stop waits for the guard;
+   - the shared helpers that report a callback's guard (`held/4` and
+     `observe/1`): find the guard as the callback's link that is not a
+     `Task.Supervisor` (its `$initial_call` is not
+     `{:supervisor, Task.Supervisor, 1}`), on every path, because in the
+     supervised form the callback is linked to both its guard and the
+     supervisor;
+   - B27 (`:owner` with a remote head of `$ancestors`, and a remote pid given
+     directly): trace `Task.Supervisor.start_child/3` on the reader with
+     `:set_on_spawn` and match the call from any process, because under
+     `runtime/bounded-call` the guard's start helper, not the reader, makes
+     the start call;
+   - B29 is removed: it loaded the mailbox and called
+     `Elzoo.AiBatch.after_stop/1`, a part of the private guard that this task
+     deletes. Its property, that an answer the guard finds behind the stop is
+     returned rather than a timeout, is proved through the real guard by
+     `result_behind_the_stop` (3e), for a read with and without
+     `call_supervisor` and for a cancel write.
    `mix test pieces/integration/ai-batch/test` exits 0.
 3a. **`no_private_guard`**: `pieces/integration/ai-batch/lib/**` has no
    `spawn_monitor`, `spawn_link`, `Task.async`, `Task.yield` or
    `trap_exit` (a grep in the PR record).
+3b. **`start_reply_names_another_process`** (#1340, case 1): with
+   `receive_timeout_ms` 1,000 and `total_timeout_ms` 1,000, `call_supervisor`
+   names a stand-in that sets `$initial_call` to
+   `{:supervisor, Task.Supervisor, 1}`, answers `{:start_task, args, _, _}`
+   by `apply(Task.Supervised, :start_link, args)` (keeping the child's pid)
+   and replies `{:ok, other}`, `other` an unrelated live process that the
+   test owns and that records every message it receives. The stand-in then
+   answers `runtime/bounded-call`'s release, `{:terminate_child, pid}` (with
+   `:ok`, or `{:error, :not_found}` for a pid it does not hold), or exits on
+   it; a stand-in that never answers it delays `:not_started` to about the
+   deadline + 3,000 ms, and the read then gives `{:error, :timeout}` with no
+   call.
+   `Elzoo.AiBatch.status/2`, run in a `Task`, returns within
+   `total_timeout_ms` + 1,000 ms (`Task.yield/2` gives a reply). By
+   `runtime/bounded-call`'s identification rule (ELZ-507) the start did not
+   commit, so the read runs the plain form once: the result is the read's
+   normal result, and the provider's `status` callback ran exactly once.
+   `other` is alive and received no message, the stand-in's child is dead,
+   and the `Task`'s mailbox and monitors are empty at return.
+3c. **`provider_unlinks_itself`** (#1340, case 2): a provider `status`
+   callback that reports `self()` to the test, calls `Process.unlink/1` on
+   each of its links and returns `{:ok, :ending}`. With the same bounds,
+   without `call_supervisor`, and with it naming a live `Task.Supervisor`:
+   `status/2` returns within `total_timeout_ms` + 1,000 ms with exactly
+   `{:ok, %{state: :ending}}`, the callback ran exactly once, the reported
+   process is dead at return, the `Task`'s mailbox and monitors are empty,
+   and with the option `Task.Supervisor.children(sup) == []`.
+3d. Negative controls for 3b and 3c, temporary edits of
+   `pieces/runtime/bounded-call/lib/**` in the worktree, each reverted:
+   - the guard takes the work's pid from the start reply without the work's
+     identification: 3b fails (`other` receives the go, or is killed at the
+     bound, and the read does not run in the plain form);
+   - the guard watches the work through its link's `:EXIT` instead of its
+     monitor: 3c fails in both forms (no return within `total_timeout_ms` +
+     1,000 ms).
+   Record both failures.
+3e. **The cases of ELZ-553's reviews** (ELZ-553, issue #1348, was withdrawn
+   for this task by the owner's decision; its pull request #1357 holds the
+   stand-ins). Each runs `Elzoo.AiBatch.status/2` with `receive_timeout_ms`
+   1,000 and `total_timeout_ms` 1,000 in a process that reports its result,
+   elapsed time, `Process.info(self(), :messages)` and
+   `Process.info(self(), :monitors)`, and the test waits for that report
+   with its own bound, so a regression fails at the bound and never hangs
+   the suite:
+   - **`abandoned_start_leaves_nothing`** (P2, P8b, P8c): a stand-in starts
+     the real child and lets it identify itself, then replies
+     `{:ok, nil}`, `{:ok, :undefined}` or `{:ok, caller}`; a fourth stand-in
+     kills itself before it replies. Every stand-in that lives on answers
+     the release, `{:terminate_child, pid}`, as in 3b, or exits on it. Each
+     read gives its normal result with
+     exactly one provider call (the plain run after `:not_started`), and
+     the reader has no message and no monitor left.
+   - **`forged_identification`** (P8c, P6a): a stand-in starts no child,
+     reads the call's reference from the start function's environment
+     (`:erlang.fun_info/2`), identifies itself with its own pid and replies
+     `{:ok, self()}`, then never answers. The forger is not linked to the
+     guard, so the start does not commit (P8c): the read gives its normal
+     result through the plain fallback, at once, with exactly one provider
+     call, and nothing is left in the reader.
+   - **`result_behind_the_stop`** (P4): the provider callback holds until
+     the test has suspended its guard and seen the stop queued, then answers
+     and ends; the guard is resumed. The read gives the provider's answer,
+     not `{:error, :timeout}`, with and without `call_supervisor`, and once
+     for a cancel write.
+   - **`suspended_guard_is_killed`** (P6a): the callback blocks for ever and
+     its guard is suspended for good. The read returns `{:error, :timeout}`
+     within `total_timeout_ms` + 5,000 ms + 1,000 ms, and the callback's
+     process and the guard are dead at the return, with and without
+     `call_supervisor`.
+   - **`guard_killed_mid_call`** and **`guard_killed_in_the_stop_wait`**
+     (P6b, 13p): the callback traps exits; the test kills its guard while
+     the call is in flight, and in a second run after the stop is queued in
+     the suspended guard. The read returns `{:error, :provider_error}`
+     within 2,000 ms of the kill, in flight and after the stop alike (a guard
+     killed after the stop is `{:error, :crashed}` in ELZ-507), and the
+     callback is dead at the return, with and without `call_supervisor`.
+   - **`unlinked_then_stalls`** (P6, 23o): a callback that unlinks itself
+     from each of its links and then blocks gives `{:error, :timeout}`
+     within 2,000 ms, with the callback dead at the return, in both forms.
+   If a case gives an outcome that ELZ-507 as merged does not promise, stop
+   and ask; do not weaken the test, and do not change an output without a
+   `## Changes` entry.
+3f. Negative controls for 3e, temporary edits of
+   `pieces/runtime/bounded-call/lib/**` in the worktree, each reverted:
+   - the caller's wait for the guard after the stop without the second
+     bound: `suspended_guard_is_killed` fails at its bound;
+   - the guard drops an answer found behind the stop:
+     `result_behind_the_stop` fails;
+   - the work left to its link on the guard's death:
+     `guard_killed_in_the_stop_wait` fails (the trapping callback is alive);
+   - the guard watches the work through its link instead of its monitor:
+     `unlinked_then_stalls` fails at its bound.
+   No kill-order case or control is listed: ELZ-507 starts the work with
+   `shutdown: :brutal_kill`, so a stop of the named supervisor kills it at
+   once whatever order the caller kills in, and such a case could not fail;
+   P9 and ELZ-507's own test cover the order. No flush control is listed:
+   on the `:not_started` path every message the reader gets is taken by a
+   receive before the flush, so it could not fail
+   `abandoned_start_leaves_nothing`; ELZ-507's own P2 tests cover the flush.
+   Record each failure.
+3g. **The budget and the store's node** (the review of pull request 1389).
+   With `receive_timeout_ms` 1,000 and `total_timeout_ms` 1,000, each read
+   runs in a probe as in 3e:
+   - a stand-in that starts the child and refuses the start 800 ms into the
+     budget: the plain run gets only the time left, so a stalling callback
+     gives `{:error, :timeout}` in 1,000 to 1,400 ms (a full new budget would
+     give about 1,800 ms), with one callback;
+   - a stand-in that replies `{:ok, nil}` and never answers the release: the
+     late `:not_started` leaves no time, so the read gives `{:error, :timeout}`
+     within 7,000 ms with no callback, the release asked and the child dead;
+   - a real `Task.Supervisor` suspended while the start is pending: the read
+     gives `{:error, :timeout}` within 2,000 ms with no callback, the
+     `{:start_task, ...}` request is queued in the suspended supervisor's
+     mailbox before it is resumed, and once it is resumed the late child ends
+     without running it (its children are empty within 2,000 ms);
+   - a store registered by name on the caller's node and `call_supervisor`
+     `{name, node}` of a `Task.Supervisor` on a loopback peer node: the submit
+     finds the staged body on the caller's node, the provider's `submit` runs
+     on the peer, and the outcome is `submitted`.
+   The stand-ins of 3b, 3e and 3g trap exits, so they live through their
+   child's exit, and report each release. Where a stand-in replies with
+   something other than a commit and stays alive (3b, the three live
+   stand-ins of `abandoned_start_leaves_nothing`, and the silent release
+   above), the test asserts the release and that the child is dead at the
+   return; the deliberately dying stand-in of `abandoned_start_leaves_nothing`
+   answers no release, and the test asserts that its real child has ended. The waits for the stop in `result_behind_the_stop`
+   and `guard_killed_in_the_stop_wait` are bounded and match the guard's
+   `{ref, :stop}`. Negative controls, each a temporary edit reverted: the
+   plain run after `:not_started` with the full `total_timeout_ms`, or with at
+   least 1,000 ms, fails the first two; a start helper that stalls before it
+   sends the request fails the third (no queued request); the store fetch
+   under `call_supervisor` fails the last.
 4. Negative control, a temporary edit that is reverted: restore the
    `Task.async` / `Task.yield || Task.shutdown` body of `fetch/4`. Group 1's
    answered case then finds one `{:EXIT, pid, :normal}`, and group 2's caller

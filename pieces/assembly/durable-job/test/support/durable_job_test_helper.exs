@@ -1,4 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
+
+# The integration/sql test harness (its reachable!/1 says what the first query's failure
+# was), located in the repository layout or in the copied consumer layout.
+[
+  Path.expand(
+    "../../../../integration/sql/test/support/durable_log_postgres_test_helper.exs",
+    __DIR__
+  ),
+  Path.expand("durable_log_postgres_test_helper.exs", __DIR__)
+]
+|> Enum.find(&File.exists?/1)
+|> case do
+  nil ->
+    raise "integration/sql test support not found: assembly/durable-job depends on integration/sql"
+
+  path ->
+    Code.require_file(path)
+end
+
 defmodule Elzoo.DurableJob.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -14,6 +33,7 @@ defmodule Elzoo.DurableJob.TestMigration do
     # prefix/0 is Ecto.Migration's: the migrator's :prefix option.
     Oban.Migration.up(prefix: prefix())
     Elzoo.DurableLog.Postgres.Migration.up()
+    Elzoo.DurableLog.Postgres.LookupMigration.up()
   end
 end
 
@@ -48,12 +68,9 @@ defmodule Elzoo.DurableJob.TestHelper do
         :ok
     end
 
-    try do
-      TestRepo.query!("select 1", [], log: false)
-    rescue
-      _ ->
-        raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
-    end
+    # Fails closed with what the first query's failure was ("unreachable" only for a
+    # connection error), and no text copied from the failure.
+    Elzoo.DurableLog.PostgresHarness.reachable!(TestRepo)
 
     prefix = "elzoo_dj_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     TestRepo.query!("create schema #{prefix}", [], log: false)

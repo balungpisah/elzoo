@@ -42,8 +42,15 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
 
 - `piece.json` `dependencies` adds `runtime/bounded-call`.
 - `Call.run/3` becomes
-  `Elzoo.BoundedCall.run(wrapped, timeout, supervisor: supervisor)`, where
-  `wrapped` is today's `{:value, fun.()}` / `:fault` body. Results:
+  `Elzoo.BoundedCall.run(wrapped, timeout, supervisor: pool(supervisor))`, where
+  `wrapped` is today's `{:value, fun.()}` / `:fault` body and `pool/1` passes
+  the configured supervisor as given, except that the name `:owner` goes as
+  `{:owner, node()}`: `runtime/bounded-call` resolves it on the local node to
+  the process registered as `:owner` and refuses it as not started when none
+  is, so it never selects `runtime/bounded-call`'s `:owner` mode, never looks
+  up another name (a supervisor registered as `nil` included), and the call
+  never runs outside the configured pool. A test covers an absent `:owner`
+  with another pool registered as `nil`, and a full `:owner` pool. Results:
   - `{:ok, {:value, v}}` is `{:ok, v}`;
   - `{:ok, :fault}` and `{:error, :crashed}` are `{:error, :call_failed}`;
   - `{:error, :timeout}` is `{:error, :call_timeout}`;
@@ -55,11 +62,26 @@ Facts checked on `main` at `ac5701ff`. Confirm each when you start.
 - The module comment and README's description of the pools: the call runs
   through `runtime/bounded-call` under the given supervisor. No reply, `:DOWN`
   or `:EXIT` message is left; a killed call is `:call_failed`; the caller's
-  death still stops the call; the slot is free at return. `piece.json`: the
-  test claim names the new scenarios. No `## Changes` entry.
+  death still stops the call; the slot is free at return once the supervisor
+  answers within `runtime/bounded-call`'s cleanup bound; a configured name,
+  `:owner` included, is that registered pool, and an absent or full one
+  refuses the call (`call_unavailable`). The README's runner limits say
+  that the bound starts the stop, that a result produced inside the 500 ms
+  window after it is returned instead of `call_timeout`, and that the return
+  can come up to 5,000 ms after the bound. `piece.json`: the test claim names
+  the new scenarios. `## Changes`: one entry under the breaking-change rule
+  of `AGENTS.md` section 4: every bounded call runs through
+  `runtime/bounded-call`, so it leaves no message and a killed call is
+  `call_failed` instead of killing a caller that does not trap exits; the
+  bound starts the stop, a result inside the 500 ms window is returned instead
+  of `call_timeout`, and the return can come up to 5,000 ms after the bound.
+  How to move: a caller that treats `call_timeout` as unknown needs no change;
+  anything that waits on a call allows the bound plus that return delay.
 - The `entries` row in `docs/plans/release-plan.json` gets the new
-  `manifest_sha256` and `note` (keep its primary `job`). Then regenerate the
-  index files.
+  `manifest_sha256` and `note`, and `"disposition": "ready-contract"` in place
+  of the legacy "implementation prepared; acceptance requires merged PR"
+  (`AGENTS.md` section 3; keep its primary `job`). Then regenerate the index
+  files.
 
 Paths: `pieces/assembly/http-job/**`, its `entries` row, and the generated
 `LEDGER.md`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`.
@@ -81,7 +103,12 @@ by message. A 30,000 ms wait is only the failure bound.
 4. **`slot_free_on_return`**: on `max_children: 1`, 200 consecutive calls each
    return `{:ok, _}`. This keeps the existing ELZ-274 test green.
 5. Every existing test of the Piece passes: `mix test pieces/assembly/http-job/test`
-   exits 0.
+   exits 0. Two of them reach into the removed code and change only there:
+   the slow-drip test's source mutation anchors on the
+   `Elzoo.BoundedCall.run/3` line instead of `Task.yield(task, timeout)`,
+   and the stream-size test injects a total bound of 4,294,967,295 instead
+   of `:infinity` (`runtime/bounded-call` takes an integer bound). Each
+   keeps its assertion and its mutation.
 6. Negative control, a temporary edit that is reverted: restore
    `Task.Supervisor.async` / `Task.yield` / `release/2`. Group 1 finds
    `{:EXIT, pid, :normal}` messages, and group 2's non-trapping caller dies
