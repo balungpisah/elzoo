@@ -18171,7 +18171,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/ai-text-google/piece.json",
-      "manifest_sha256": "bc7fd504b52f0ff807f3de01705289a667480334c7e5fd920cb243b1876bd1cb"
+      "manifest_sha256": "3f36d5a51df1dceaef9b5ca62533e04910d5354632a075b896e29caf46dc9f16"
     },
     {
       "id": "integration/ai-text-compatible",
