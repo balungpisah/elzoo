@@ -38,7 +38,12 @@ Under the existing Piece ID `integration/ai-text`:
 - `Elzoo.AiText.configure/1` takes an optional `total_timeout_ms`: an integer in
   1..3,600,000, default 600,000. Any other value is `{:error,
   :configuration}`. The option has no ordering rule against
-  `receive_timeout_ms`: whichever bound ends first ends the call.
+  `receive_timeout_ms`, and the two bounds act differently: a wait for data
+  longer than `receive_timeout_ms` is the provider's own transport timeout,
+  which `call/2` returns as its answer (`{:transport, :timeout}`, the tag
+  `provider_timeout` or `timeout` by the provider's classification); reaching
+  `total_timeout_ms` starts `runtime/bounded-call`'s stop (ELZ-507 P4), which
+  ends the call unless its own answer or crash reaches the guard first.
   `Elzoo.AiText.Config` gets the field with default 600,000, **outside**
   `@enforce_keys`. Reason: `Elzoo.AiBatch.text_config/1` builds this struct
   with `struct!/2` and does not name the field, and it must keep compiling.
@@ -82,10 +87,17 @@ Under the existing Piece ID `integration/ai-text`:
   No new tag or Cure change is needed. `decode/2` and the interface's checks
   run after the call returns, in the send task, as today. The call options
   passed to the provider stay `%{credential, receive_timeout_ms}`.
-- `Elzoo.AiText.Provider` docs: `call/2` runs in a process that the interface
-  kills at `total_timeout_ms`. It must do its whole exchange in that process,
-  or in processes linked to it, so that the kill stops the exchange and frees
-  its connection. `call_opts.receive_timeout_ms` is the inactivity bound of one
+- `Elzoo.AiText.Provider` docs: `call/2` runs in a process of its own
+  through `runtime/bounded-call`. The stop of the call begins at `total_timeout_ms`. An answer or crash of
+  the call that reaches the guard before the work is ended wins, in either
+  form, including one queued behind the stop; otherwise the call gives the
+  tag `timeout`. Under a supervisor (a named one, or `:owner` that resolved to
+  one) the guard ordinarily gives the supervisor up to 500 ms to end the work
+  before it kills it directly, so crossing the deadline is not a guaranteed
+  failure (ELZ-507 P4, subject to its cleanup Limits). A fallback with no time
+  left does no provider work. It must do its whole
+  exchange in that process, or in processes linked to it, so that ending that
+  process stops the exchange and frees its connection. `call_opts.receive_timeout_ms` is the inactivity bound of one
   wait.
 - Conformance kit (`Elzoo.AiText.Conformance`), apart from `scenarios/0`:
   - `deadline_scenarios/0` returns `[%{id: :stall_past_total, stub: :stall,
@@ -111,22 +123,47 @@ Under the existing Piece ID `integration/ai-text`:
   - The kit keeps no stub server and no process. Add the scenario and its
     meaning to the moduledoc.
 - README: Call path step 1 names both bounds. Step 3 says the one `call/2` runs through `runtime/bounded-call` (`Elzoo.BoundedCall.run/2`), bounded by `total_timeout_ms`, and refers to that Piece for its properties. Add to Invariants: "Each
-  provider call ends within `total_timeout_ms`; an overrun is
-  `unknown{timeout}` and its process is killed". Add the kit's deadline
+  provider call's stop begins at `total_timeout_ms`. An answer or crash of the
+  call that reaches the guard before the work is ended wins, in either form,
+  including one queued behind the stop; otherwise the call is
+  `unknown{timeout}` and its process is ended (ELZ-507 P4); the return time is
+  under the Limits". Add the kit's deadline
   scenario. Add a Limit: the bound covers `call/2` only. Credential reading,
   artifact resolution, `translate/2`, `decode/2` and the interface's checks run
-  outside it, so a send task can last longer than `total_timeout_ms` by the time of ELZ-470's checker per tool proposal and per structured output (bounded by its work bound of 20,000,000 reductions, with a 30,000 ms default `backstop_ms` per build and per check as the wall-clock limit), plus the time of the credential and artifact Needs. Update the grounding.
+  outside it, so a send task can last longer than `total_timeout_ms` by the time of ELZ-470's checker per tool proposal and per structured output (bounded by its work bound of 20,000,000 reductions, with a 30,000 ms default `backstop_ms` per build and per check as the wall-clock limit), plus the time of the credential and artifact Needs. Add the Limits that
+  ELZ-478 (amendment 55 part B) states for `integration/ai-embedding`, each
+  citing ELZ-507, with the stop rule worded as in the Invariant above: the
+  stop and its 500 ms supervisor wait (P4, subject to its cleanup Limits; a
+  fallback with no time left does no provider work); the return time per run
+  (P6a; on the named-supervisor path a late `:not_started` about 3,000 ms
+  after the deadline followed by a plain run with the time left, none after
+  the deadline, with its own cleanup and second bound; distribution
+  backpressure); the call briefly outliving a send task that dies in flight
+  (P5) and P6 within ELZ-507's Limits; the credential on a remote node,
+  including a name that `GenServer.whereis/1` resolves to a remote pid, and a
+  partition; and what does not wait (a direct kill of the named supervisor,
+  `:owner` falling back). Update the grounding.
 - `## Changes` entry (the section is created by ELZ-472). This
   is a **breaking** change. What breaks:
-  1. A provider call that runs longer than `total_timeout_ms` (600,000 by
-     default) in total now ends `{:unknown, :timeout}`, with delivery result
-     `timed_out / unknown / unclassified`. Before, it ran on while each wait
-     for data stayed shorter than `receive_timeout_ms`.
+  1. The stop of a provider call now begins at `total_timeout_ms` (600,000
+     by default). An answer or crash of the call that reaches the guard
+     before the work is ended wins, in either form, including one queued
+     behind the stop; otherwise the call gives `{:unknown, :timeout}`,
+     delivery result `timed_out / unknown / unclassified`. Under a supervisor
+     the guard ordinarily gives it up to 500 ms to end the work before it
+     kills it directly, so crossing the deadline is not a guaranteed failure
+     (ELZ-507 P4). Before, a call ran on while each wait for data stayed
+     shorter than `receive_timeout_ms`.
   2. `call/2` now runs through `runtime/bounded-call` in a process of its
      own, not in the send task itself. By default (the plain form) no
-     supervisor's stop waits for it. With `call_supervisor`, that process is
-     a child of the named `Task.Supervisor`, and each call in flight takes
-     one of its child slots.
+     supervisor's stop waits for it. Its process is down before the send
+     returns (ELZ-507 P6, within ELZ-507's Limits); a send task that dies
+     while the call is in flight is seen through a monitor, so the call may
+     briefly outlive it (ELZ-507 P5). With `call_supervisor`, a call that
+     runs under the named `Task.Supervisor` is its child and takes one of its
+     slots while it runs; when that supervisor is at `max_children`, the call
+     runs in the plain form with the time left of `total_timeout_ms` (after
+     the deadline none, and the call does not start).
 
   How to move:
   1. A host whose calls legitimately run longer than 600,000 ms (for example a
@@ -137,8 +174,10 @@ Under the existing Piece ID `integration/ai-text`:
      moves that work into the calling process.
   3. Recopy each provider Piece at its revision from this set of tasks.
 - `piece.json`:
-  - `contract`: add "each provider call bounded in total by `total_timeout_ms`
-    (interface-enforced; overrun unknown{timeout})".
+  - `contract`: add "each provider call bounded in total by total_timeout_ms
+    (interface-enforced through runtime/bounded-call, whose stop begins at the
+    bound: an answer or crash of the call that reaches the guard before the
+    work is ended wins, otherwise unknown{timeout}, ELZ-507 P4)".
   - `config` contract: name the total timeout.
   - `limits` and `grounding`: update to match.
   - `files`: add any new test file.
@@ -208,6 +247,23 @@ the dependency; nothing else changes.
     is resumed.
   - Negative control: run `:owner` as the plain form. The stop returns with
     the call process alive (the suspended guard cannot kill it).
+  - With `call_supervisor` naming a `Task.Supervisor` that the send does not
+    run under, the call is its child, and `Supervisor.stop/1` returns with the
+    call process dead while its guard is suspended; the send gets
+    `adapter_error`.
+  - A start request queued in a suspended `Task.Supervisor` at the bound
+    (asserted in its mailbox before it is resumed) is `{:error, :timeout,
+    :ai_text}` with no provider call; after the resume the late child ends
+    without calling it.
+  - A stand-in supervisor that traps exits, replies `{:ok, nil}` and never
+    answers the release: the release is asked, the child is dead, and the
+    late `:not_started` leaves no time, so the send is `{:error, :timeout,
+    :ai_text}` within 7,000 ms with no provider call.
+  - In the stall and drip cases the call's process is observed dead inside
+    the sink, and the drip has ticked before the delivery and not after it;
+    the call under the bound gives the completed envelope (seal aside, each
+    authenticated by its own Config) and the sink outcome of an immediate
+    answer.
 - No regression:
   - The existing `pieces/integration/ai-text/test` pass unchanged.
   - The tests of every ready Piece that depends on `integration/ai-text` pass unchanged (on `main`: `ai-batch`, `ai-token-count`, the four `ai-text-*` providers, `assembly/run-host`, whose stream tests observe the provider process through `self()`, `delivery/provider-stream`, `delivery/model-routing`, `workflow/agent-loop`, `workflow/prompt-assembly` and `workflow/tool-registry`).
