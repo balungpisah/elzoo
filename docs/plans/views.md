@@ -564,7 +564,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-502](https://github.com/balungpisah/elzoo/issues/1226) | V2 / later | ELZ-496 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-503](https://github.com/balungpisah/elzoo/issues/1227) | V2 / later | ELZ-483, ELZ-500 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-504](https://github.com/balungpisah/elzoo/issues/1228) | V2 / later | ELZ-496, ELZ-501, ELZ-502 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-505](https://github.com/balungpisah/elzoo/issues/1229) | V2 / later | ELZ-496, ELZ-504 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-568](https://github.com/balungpisah/elzoo/issues/1440) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-505](https://github.com/balungpisah/elzoo/issues/1229) | V2 / later | ELZ-496, ELZ-504, ELZ-568 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-506](https://github.com/balungpisah/elzoo/issues/1230) | V2 / later | ELZ-483, ELZ-500, ELZ-503 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-508](https://github.com/balungpisah/elzoo/issues/1232) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-509](https://github.com/balungpisah/elzoo/issues/1233) | V2 / later | ELZ-507 | published 2026-12-02 | one claimed task worker; coordinator owns independent review and merge queue |
@@ -6796,7 +6797,7 @@ Publication copy: [tasks/ELZ-504-run-engine-unit-call-limit.md](../../tasks/ELZ-
 
 ### ELZ-505
 
-ELZ-505 — assembly/run-engine: a live result or transcript read at the action bound does not replay the whole journal
+ELZ-505 — assembly/run-engine reuses attested Unit prefixes for live result and transcript reads
 
 Publication copy: [tasks/ELZ-505-run-engine-read-cost-at-bounds.md](../../tasks/ELZ-505-run-engine-read-cost-at-bounds.md).
 
@@ -7499,6 +7500,16 @@ Publication copy: [tasks/ELZ-566-wave4-native-input-fence-live-registry.md](../.
 ELZ-567 — Wave 4 preserves the native-input block reason while fencing its children
 
 Publication copy: [tasks/ELZ-567-wave4-native-input-block-reason.md](../../tasks/ELZ-567-wave4-native-input-block-reason.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-568
+
+ELZ-568 — state/event-log and integration/sql attest an unchanged committed prefix
+
+Publication copy: [tasks/ELZ-568-store-prefix-identity.md](../../tasks/ELZ-568-store-prefix-identity.md).
 
 **Product aims:** P09.
 

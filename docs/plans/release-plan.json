@@ -14951,13 +14951,14 @@
     },
     {
       "id": "ELZ-505",
-      "title": "ELZ-505 \u2014 assembly/run-engine: a live result or transcript read at the action bound does not replay the whole journal",
+      "title": "ELZ-505 \u2014 assembly/run-engine reuses attested Unit prefixes for live result and transcript reads",
       "kind": "published",
       "release": "V2",
       "stage": "later",
       "dependencies": [
         "ELZ-496",
-        "ELZ-504"
+        "ELZ-504",
+        "ELZ-568"
       ],
       "status": "published 2026-12-02",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -14977,7 +14978,7 @@
       ],
       "issue": 1229,
       "url": "https://github.com/balungpisah/elzoo/issues/1229",
-      "issue_body_sha256": "f0d4929122260ed14b81bfafc601ad8fc70fd685c2758da5dd81e398ba010674"
+      "issue_body_sha256": "c684edcc7f146faa4bce9ce1111403d43ca17056d2502256b8ce16040fb63a4b"
     },
     {
       "id": "ELZ-506",
@@ -16651,6 +16652,27 @@
       "issue": 1420,
       "url": "https://github.com/balungpisah/elzoo/issues/1420",
       "issue_body_sha256": "d9374e05a45448a6fe8dab61ea0964effc222f5c0662062befb44a735770caa8"
+    },
+    {
+      "id": "ELZ-568",
+      "title": "ELZ-568 \u2014 state/event-log and integration/sql attest an unchanged committed prefix",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-568-store-prefix-identity.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1440,
+      "url": "https://github.com/balungpisah/elzoo/issues/1440",
+      "issue_body_sha256": "d1a171998819ac7b5689eb6d0c30cd82b9c08615d676136999d664fdf14ba137"
     }
   ],
   "entries": [
