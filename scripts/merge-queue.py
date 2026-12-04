@@ -746,6 +746,10 @@ class Queue:
             part = "aggregate" if name == AGGREGATE_JOB else "root-a"
             require(counts == [str(count)],
                     f"The plan line does not give the queue's count of {part} shards ({count}) exactly once: {counts}")
+        if head_shape == SHARDS.MATRIX_ROOT:
+            require(not any(has_line(job, re.escape(ROOT_PLAN_LINE) + r".*")
+                            for job in jobs if job is not plan and job.get("conclusion") != "skipped"),
+                    "Root-a plan line outside the plan job")
         classify, docs_step = step(plan, "Classify the change"), step(plan, "Docs-only check")
         require(len(classify) == 1 and classify[0].get("conclusion") == "success",
                 "Classification step missing, skipped or failed")

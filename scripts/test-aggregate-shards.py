@@ -95,6 +95,17 @@ class Rule(unittest.TestCase):
         self.assertEqual([["pieces/c/c"], ["pieces/a/a", "pieces/d/d"], ["pieces/b/b", "pieces/e/e"]], result)
         self.assertEqual(hashlib.sha256(b"pieces/a/a\npieces/d/d").hexdigest(), shards.digest(result[1]))
 
+    def test_dot_prefixed_paths_do_not_contribute_to_root_a(self):
+        constants = json.dumps({"shard_size": 2, "heavy": [], "root_shard_size": 1, "root_heavy": []})
+        files = [
+            "pieces/core/visible/test/spec_test.exs",
+            "pieces/core/hidden-directory/.scratch/spec_test.exs",
+            "pieces/core/hidden-file/test/.spec_test.exs",
+            "pieces/.hidden-family/any/test/spec_test.exs",
+            "pieces/core/.hidden-piece/test/spec_test.exs",
+        ]
+        self.assertEqual([["pieces/core/visible"]], shards.root_shards_from_paths(files, constants))
+
     def test_root_constants_refuse_partial_and_invalid_pairs(self):
         aggregate = {"shard_size": 2, "heavy": []}
         self.assertEqual(shards.LEGACY, shards.constants_shape(None))

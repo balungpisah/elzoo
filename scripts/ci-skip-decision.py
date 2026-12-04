@@ -358,6 +358,24 @@ def pull_request_of_run(api, run, second, repo):
     raise Full("the pull request timeline has more than 10 pages")
 
 
+def attempt_jobs(api, run_id, attempt):
+    """Read every jobs page of the same run attempt and refuse a changing or incomplete listing."""
+    path = f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    listing = api.json(f"{path}&page=1")
+    total = listing.get("total_count") if isinstance(listing, dict) else None
+    need(type(total) is int and total >= 0, "job listing incomplete or malformed")
+
+    jobs = []
+    for start in range(0, max(1, total), 100):
+        if start:
+            listing = api.json(f"{path}&page={start // 100 + 1}")
+        page = listing.get("jobs") if isinstance(listing, dict) else None
+        need(isinstance(page, list) and listing.get("total_count") == total
+             and len(page) == min(100, total - start), "job listing incomplete or changed between pages")
+        jobs.extend(page)
+    return jobs
+
+
 def decide(env, run_git=git, api=None):
     """Return (skip, reason, details). Raises Full for every reason to run the full check."""
     need(env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF") == "refs/heads/main",
@@ -399,9 +417,7 @@ def decide(env, run_git=git, api=None):
          and isinstance(attempt, int) and attempt > 0,
          f"latest run {run_id} is not a completed success")
 
-    jobs_page = api.json(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-    jobs = jobs_page.get("jobs")
-    need(isinstance(jobs, list) and jobs_page.get("total_count") == len(jobs), "job listing incomplete")
+    jobs = attempt_jobs(api, run_id, attempt)
     need(all(isinstance(job, dict) for job in jobs), "job listing malformed")
     names = [job.get("name") for job in jobs]
     need(all(isinstance(name, str) for name in names), "invalid job name")
@@ -497,6 +513,10 @@ def decide(env, run_git=git, api=None):
         counts = re.findall(LOG_STAMP + re.escape(plan_line) + r"(.*?)\s*$", log(plan))
         need(counts == [str(count)],
              f"the plan line does not give main's count of {part} shards ({count}) exactly once")
+    if head_shape == MATRIX_ROOT:
+        need(not any(has_line(job, re.escape(ROOT_PLAN_LINE) + r".*")
+                        for job in jobs if job is not plan and job.get("conclusion") != "skipped"),
+                "Root-a plan line outside the plan job")
     classify, docs_step = step(plan, "Classify the change"), step(plan, "Docs-only check")
     need(len(classify) == 1 and classify[0].get("conclusion") == "success", "the classification step is not green")
     need(len(step(aggregate, "Require every job")) == 1 and step(aggregate, "Require every job")[0].get("conclusion") == "success",

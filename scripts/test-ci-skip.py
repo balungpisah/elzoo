@@ -291,7 +291,12 @@ class FakeApi:
             return body
         if "/attempts/" in path:
             jobs = self.jobs if self.jobs is not None else self.build_jobs()
-            return dict(total_count=len(jobs) if self.jobs_total is None else self.jobs_total, jobs=jobs)
+            args = urllib.parse.parse_qs(path.split("?", 1)[1])
+            page = int(args.get("page", ["1"])[0])
+            size = int(args.get("per_page", ["100"])[0])
+            start = (page - 1) * size
+            return dict(total_count=len(jobs) if self.jobs_total is None else self.jobs_total,
+                        jobs=jobs[start:start + size])
         out = copy.deepcopy(self.run)
         out.update(self.reread)
         return out
@@ -1000,9 +1005,14 @@ class RootMatrixDecision(unittest.TestCase):
         self.api = FakeApi(self.second, split=True)
         self.api.activate_root_matrix()
 
-    def decide(self, files=ROOT_FILES, base_files=SHARD_FILES, **rule):
-        run_git = git_with_shards(self.repo, files, base_files=base_files, root_paths=ROOT_PATHS, **rule)
+    def decide(self, files=ROOT_FILES, base_files=SHARD_FILES, root_paths=ROOT_PATHS, **rule):
+        run_git = git_with_shards(self.repo, files, base_files=base_files, root_paths=root_paths, **rule)
         return skip.decide(self.env, run_git, self.api)
+
+    def docs_only(self):
+        self.setUp("docs")
+        self.api.docs = True
+        self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
 
     def test_reports_full_and_docs_only_matrix_jobs(self):
         for scenario in ("merge", "docs"):
@@ -1037,6 +1047,74 @@ class RootMatrixDecision(unittest.TestCase):
         self.api.activate_root_matrix()
         with self.assertRaisesRegex(skip.Full, "root-a jobs do not match"):
             self.decide(files=SHARD_FILES)
+
+    def test_unexpanded_root_matrix_is_refused_on_fixed_constants(self):
+        self.docs_only()
+        with self.assertRaisesRegex(skip.Full, "root-a jobs do not match"):
+            self.decide(files=SHARD_FILES)
+
+    def test_skipped_root_matrix_requires_exactly_one_plan_count(self):
+        for count_lines in ([], ["3", "3"]):
+            with self.subTest(count_lines=count_lines):
+                self.docs_only()
+                plan = self.api.text_of("check-plan")
+                remaining = [line for line in plan.splitlines() if skip.ROOT_PLAN_LINE not in line]
+                self.api.logs_by_job["check-plan"] = "\n".join(
+                    remaining + [skip.ROOT_PLAN_LINE + count for count in count_lines]
+                )
+                with self.assertRaisesRegex(skip.Full, r"count of root-a shards \(3\) exactly once"):
+                    self.decide()
+
+    def test_root_plan_count_outside_plan_job_is_refused(self):
+        self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + skip.ROOT_PLAN_LINE + "3\n"
+        with self.assertRaisesRegex(skip.Full, "Root-a plan line outside the plan job"):
+            self.decide()
+        self.docs_only()
+        self.api.logs_by_job["check-hosted"] = skip.ROOT_PLAN_LINE + "3\n"
+        with self.assertRaisesRegex(skip.Full, "Root-a plan line outside the plan job"):
+            self.decide()
+
+    def test_large_root_matrix_requires_every_page_of_the_exact_attempt(self):
+        import hashlib
+
+        count = 101
+        directories = [f"pieces/core/p{i:03d}" for i in range(1, count + 1)]
+        paths = [f"{directory}/test/spec_test.exs" for directory in directories]
+        names = tuple(f"check-root ({i}/{count})" for i in range(1, count + 1))
+        self.api.ALL = tuple(name for name in self.api.ALL if name not in ROOT_NAMES) + names
+        self.api.root_count_line = count
+        for i, (name, directory) in enumerate(zip(names, directories), 1):
+            digest = hashlib.sha256(directory.encode()).hexdigest()
+            self.api.WORK[name] = f"ELZOO ROOT A SHARD PASSED {i}/{count} dirs={digest}"
+
+        constants = ROOT_CONSTANTS | {"root_shard_size": 1, "root_heavy": []}
+        files = ROOT_FILES | {"test/support/aggregate_shards.json": json.dumps(constants)}
+        verdict, _reason, details = self.decide(files=files, root_paths=paths)
+        self.assertTrue(verdict)
+        self.assertIn(f"{names[-1]}:{901 + self.api.ALL.index(names[-1])}", details["jobs"])
+        self.assertEqual([
+            "actions/runs/900/attempts/1/jobs?per_page=100&page=1",
+            "actions/runs/900/attempts/1/jobs?per_page=100&page=2",
+        ], [path for path in self.api.calls if "/attempts/" in path])
+
+        original = self.api.json
+        for change in ("truncated", "total changed", "duplicate job"):
+            with self.subTest(change=change):
+                def broken(path):
+                    page = original(path)
+                    if path.endswith("per_page=100&page=2"):
+                        if change == "truncated":
+                            page["jobs"].pop()
+                        elif change == "total changed":
+                            page["total_count"] += 1
+                        else:
+                            page["jobs"][-1] = original(path.replace("page=2", "page=1"))["jobs"][0]
+                    return page
+
+                self.api.json = broken
+                with self.assertRaisesRegex(skip.Full, "job listing incomplete|six backend jobs"):
+                    self.decide(files=files, root_paths=paths)
+        self.api.json = original
 
     def test_bad_numbered_jobs_counts_and_markers_are_refused(self):
         for kind in ("missing", "extra", "duplicate", "wrong count", "plan count", "missing marker",

@@ -160,6 +160,7 @@ def root_shards_from_paths(test_paths, constants_bytes):
         components = path.split("/")
         if (len(components) >= 4 and components[0] == "pieces" and path.endswith("_test.exs")
                 and not path.endswith("test_helper.exs") and "examples" not in components[:-1]
+                and not any(component.startswith(".") for component in components[1:])
                 and path not in ROOT_B_TESTS):
             ids.add("/".join(components[1:3]))
     shards = partition(ids, {"shard_size": constants["root_shard_size"], "heavy": constants["root_heavy"]})

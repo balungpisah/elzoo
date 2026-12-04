@@ -3215,7 +3215,7 @@ class AggregateShards(unittest.TestCase):
     def test_the_complete_unit_merges_and_names_every_shard_job(self):
         self.q.process(79)
         self.assertTrue(self.fake.merged)
-        for name in SHARD_NAMES:
+        for name in ("check-root",) + SHARD_NAMES:
             self.assertIn(f"{name}:{self.fake.job_id(201, name)}", self.fake.messages[-1])
         shows = [c for c in self.fake.calls if c[:2] == ["git", "show"]]
         self.assertIn(["git", "show", f"{A}:registry/catalogue.json"], shows)
@@ -3464,6 +3464,32 @@ class RootMatrixEvidence(unittest.TestCase):
         self.setUp()
         self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(SHARD_CONSTANTS)
         self.refuses("Root-a jobs do not match")
+
+    def docs_only(self):
+        self.fake.pr_runs = [self.fake.pr_run(700)]
+        self.fake.docs_runs = {700}
+        self.fake.diff_paths = ["docs/sample.md"]
+
+    def test_unexpanded_root_matrix_is_refused_on_fixed_constants(self):
+        self.docs_only()
+        self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(SHARD_CONSTANTS)
+        self.refuses("Root-a jobs do not match")
+
+    def test_skipped_root_matrix_requires_exactly_one_plan_count(self):
+        for count_lines in ([], ["3", "3"]):
+            with self.subTest(count_lines=count_lines):
+                self.setUp()
+                self.docs_only()
+                plan = self.fake.job_log(self.fake.job_id(400, "check-plan"))
+                remaining = [line for line in plan.splitlines() if queue.ROOT_PLAN_LINE not in line]
+                self.fake.logs_by_job["check-plan"] = "\n".join(
+                    remaining + [queue.ROOT_PLAN_LINE + count for count in count_lines]
+                )
+                self.refuses("count of root-a shards \\(3\\) exactly once")
+
+    def test_root_plan_count_outside_plan_job_is_refused(self):
+        self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + queue.ROOT_PLAN_LINE + "3\n"
+        self.refuses("Root-a plan line outside the plan job")
 
     def test_bad_numbered_jobs_counts_and_markers_are_refused(self):
         for kind in ("missing", "extra", "duplicate", "wrong count", "plan count", "missing marker",
