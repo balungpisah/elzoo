@@ -131,13 +131,14 @@ one VM. That is not a Contract claim, and root-b already runs its files apart.
 **4. Workflow (`.github/workflows/symbolic-check.yml`).**
 - **The plan job.** Its shard step also writes `root_shards` (a JSON list) and `root_count`, and prints
   `ELZOO ROOT A PLAN: shards=<K>`, for every event.
-- **`check-root` becomes a matrix job.** It keeps its steps and services, and gets:
+- **`check-root` becomes a matrix job.** It keeps its services and moves only ELZ-569’s changed Piece own-consumer step to `check-root-b`. It gets:
   - `strategy: { fail-fast: false, matrix: { shard: ${{ fromJSON(needs.check-plan.outputs.root_shards) }} } }`;
   - `name: check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})`;
   - `timeout-minutes: 40`;
   - `run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}`.
 - **The caches.** The two cache-save steps add `matrix.shard == 1` to their conditions, so one shard
   stays the only writer.
+- **Changed Piece own consumers.** Run ELZ-569’s existing step once in `check-root-b` after its root-b check, with the same pull-request and dispatch conditions and validated comparison base. The step remains required for the full hosted check. The existing 120-minute job keeps the previous allowance for copied consumers, while every root-a shard keeps its 40-minute limit. Root-b's Mix selection and services stay as they are.
 - **`check-hosted`** keeps its name, `needs` and steps. `needs.check-root.result` is `success` only when
   every shard passed.
 
@@ -149,7 +150,8 @@ one VM. That is not a Contract claim, and root-b already runs its files apart.
   - `fail-fast: false`;
   - `timeout-minutes: 40`;
   - the shard-1 condition on both cache-save steps;
-  - the plan output.
+  - the plan output;
+  - the changed Piece own-consumer step in `check-root-b`, including its event condition and comparison input. Its guard tests refuse the step's removal or its addition to a root-a shard.
 
 **6. Documents.** `docs/development/10-symbolic-ci.md` gets:
 - the job table;
@@ -200,10 +202,9 @@ New external dependencies: none. Repository settings: none (branch protection is
    - prints the `::warning title=Root-a shard over budget::` line at the start of a line;
    - appends the warning line to the scratch summary file.
 
-   Use one database slot, and run it once. The hard bound is the job's `timeout-minutes: 40`. The
-   workflow guard pins it; no local control is needed for it. With the edit on a scratch commit of the
-   branch, one hosted run shows the annotation and the summary line. Record that run's number, and revert
-   the commit before the review.
+   Use one database slot and run the temporary control once. Record its command, exit, warning annotation
+   line and summary line, then restore the budget before pushing. The workflow guard pins the 40-minute
+   limit. Record any warnings emitted by the exact-head hosted run with the production budget.
 4. **Negative control: a count mismatch.** `mix check --part root-a --shard 1/<K+1>` and
    `mix check --part root-a` without `--shard` refuse before any stage.
 5. **The Ash spike runs once.** In the hosted run, the `ash_spike` stage appears in shard 1's log only.
@@ -213,7 +214,7 @@ New external dependencies: none. Repository settings: none (branch protection is
      `python3 scripts/check-ci-runners.py` exits 1:
      - remove `matrix.shard == 1` from one cache-save step;
      - remove `fail-fast: false` from `check-root`.
-   - Negative control, recorded and reverted: on a temporary scratch head, change both Python and Elixir producers to move one non-heavy Piece directory between two non-heavy shards, keeping both non-empty and preserving `K` and every test's exactly-once coverage. The candidate's checks and hosted run pass. The queue's evidence validation against the trusted rule refuses the changed digest. Record the refused shard and run before restoring the producers.
+   - Negative control, recorded and reverted: temporarily edit both producers to move one non-heavy Piece directory between two non-heavy shards. Keep both non-empty and preserve `K` and every test's exactly-once coverage. The local partition and cross-check tests pass. Exercise the queue evidence validator from canonical main with the altered producer count and digest in a synthetic successful run. The queue refuses the changed digest. Record the refused shard and restore both producers before pushing.
    - `python3 scripts/test-worker-services.py` passes. It still finds the `check-root:` block's PostgreSQL image.
 7. **Hosted evidence.**
    - The full hosted check on the exact head is green, with all root-a and aggregate shard jobs. The
