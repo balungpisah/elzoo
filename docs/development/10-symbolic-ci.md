@@ -1135,22 +1135,25 @@ and an `erl` script on `PATH` sees only the first launch.
 
 The copied-consumer tests share one harness, `Elzoo.CureConsumerCase` in
 `test/support/cure_consumer_case_test_helper.exs`. The 23 consumers whose copy closure names no PostgreSQL
-provider (`postgrex`, `ecto_sql`, `oban`) are defined in three modules with `async: true`:
-`test/consumer_group_a_test.exs`, `_b_` and `_c_`. ExUnit runs async modules at the same time
+provider (`postgrex`, `ecto_sql`, `oban`) include 22 defined in three modules with `async: true`:
+`test/consumer_group_a_test.exs`, `_b_` and `_c_`, and one defined in the serial
+`Elzoo.ExportTest` module (ELZ-582). ExUnit runs async modules at the same time
 and tests inside one module in sequence. `test/test_helper.exs` sets `max_cases` to
 `System.schedulers_online()`; this caps every async module in `test/` and `pieces/`, not only the
 consumer groups. With `+S 4:4` on machine A the cap is 4, so all three consumer group modules run
 at once (the module count is the bound there); with `+S 2:2` on machine B the cap is 2, so
-at most two consumer VMs run at once (the cap is shared with the other async modules). The groups are explicit lists balanced by the
-measured `total` seconds on main `0a42370`. The three
-PostgreSQL consumers (`integration/sql`, `integration/jobs`, `assembly/durable-job`) and the
+at most two consumer VMs run at once (the cap is shared with the other async modules). The groups are explicit lists originally balanced by the
+measured `total` seconds on main `0a42370`. The five PostgreSQL consumers and the
 aggregate consumer stay in `test/export_test.exs` with `async: false`, because the CI job prepares
-one disposable database. The OTP-only consumer and the plan/write tests stay there too; they
-were not moved.
+one disposable database. The OTP-only consumer and the plan/write tests stay there too.
+ELZ-582 moves only `assembly/request-route-retry` to that module, after the async tests finish.
+It remains database-free and in the `consumers` hosted part, not `consumers-db`.
 
 Each per-ID test keeps its name and its `consumer_id` tag, so the affected mode (ELZ-038)
-filters them with the same `--exclude consumer_id:<id>` arguments. The 23 concurrent tests have a
-240 s limit (`Elzoo.CureConsumerCase.concurrent_timeout/0`); the sequential consumers keep 120 s.
+filters them with the same `--exclude consumer_id:<id>` arguments. The 22 concurrent tests have a
+240 s limit (`Elzoo.CureConsumerCase.concurrent_timeout/0`); the serial database-free ID retains
+its own measured finite limit. The sequential PostgreSQL consumers use 120 s, except the
+300 s exceptions for `assembly/durable-job` and `integration/ai-text`.
 Measured basis for 240 s: on machine B with three concurrent VMs, after about 30 minutes of
 sustained load, `assembly/request-route-retry` rose from 35.8 s (sequential) to 99.1 s in the last
 completed repeat, and two later repeats went over 120 s by an unknown amount (PR #90, run
@@ -1158,10 +1161,10 @@ completed repeat, and two later repeats went over 120 s by an unknown amount (PR
 stayed at 123 to 125 s per repeat with 35.7 s for that consumer, which is consistent with a
 slowdown of the two-core host under sustained load. The two-VM setup is to be measured by a later
 repeat series, recorded in the PR. The selection test in
-`test/export_test.exs` counts the per-ID tests over the four modules (still 26, plus one
-aggregate), checks that the groups plus the PostgreSQL list equal
-`Elzoo.CheckSelection.consumer_ids/0`, and checks that no database-free group ID copies a Piece
-with a PostgreSQL provider. That test needs the four modules loaded: run the whole suite, or name
+`test/export_test.exs` counts the 28 per-ID tests over the four modules, checks that
+the concurrent groups plus the serial database-free and PostgreSQL lists equal
+`Elzoo.CheckSelection.consumer_ids/0`, and checks that no database-free ID copies a Piece
+with a PostgreSQL provider. It pins the serial ID's module and exact limit. That test needs the four modules loaded: run the whole suite, or name
 the four files together.
 
 Measured basis before the change, main `0a42370` on the first fast runner (job 128581094645): the 23
@@ -1175,6 +1178,78 @@ series are recorded in the ELZ-049 PR. The repeat series runs the three group fi
 margin under full load is shown only by whole-suite runs. Three concurrent consumer VMs add
 memory: compare the cgroup peak before and after on the same runner. The concurrency bound is
 the module count, not a measured CPU budget; a passing repeat series is a finite sample.
+
+### One database-free consumer in the serial lane (ELZ-582)
+
+Issue #1461 recorded two 240 s outer timeouts in local affected gates. The preceding
+planning took 1.6 s and 44.0 s; both stacks were inside the wait for the copied Mix VM.
+The failed runs also overlapped the async skill differential (length-five comparison
+chunks of 10,000 taking roughly 34–49 s). A successful retry took 53.0 s. The failed
+runs are censored at the outer timeout; they did not identify a compile or test
+deadlock, or measure a 240 s completion.
+
+For named per-ID and own consumers, the diagnostic starts at entry to the real
+CaseTemplate fixture setup, before creating/writing the destination or loading
+the Registry. The other harness entry starts before export planning. It prints
+monotonic phase start/end events for fixture setup, plan/write, post-plan setup,
+child bootstrap, actual copied Mix compile and test execution, and the
+compiler-free runtime VM (plus runtime
+configuration where used). A marker at the copied Mix invocation opens the compile
+phase; the real ExUnit `suite_started` event separates it from test execution. Some
+test-file loading can overlap execution. The ordinary formatter, status, random
+finished token, compiler checks, copied test set and PID-tree ownership remain.
+The independently held bounded record keeps only phase durations, up to 16 safe
+active test names and the slowest completed named test. Its holder monitors the
+owner from its own initialization, reports on owner death and stops even if the
+owner dies before installing its cleanup callback; the ordinary on-exit callback
+joins the holder. This prints the retained diagnostic without arbitrary child
+output, environment or temporary paths. The elapsed value is at the time of that
+report, not an inferred duration from the outer timeout. A held actual fixture
+setup checks retained progress and destination cleanup before any port or test body,
+in addition to held planning, copied compilation and test execution.
+
+Measurements (Elixir 1.20.5, pinned local checkout of 83dce24e with the same
+diagnostic, four online schedulers and `max_cases: 4`, one ExUnit repeat launch
+per series, three successful repetitions each). "Normal configuration" here
+means the three concurrent consumer modules and the actual workflow/skill
+differential module, plus the newly serial test for the after series. It is a
+focused sample of the full/affected configuration, not a full gate time.
+Seconds rounded to milliseconds; load is the one-minute host load at start/end.
+These measurements start at export planning, before the review follow-up added
+coverage of the preceding CaseTemplate fixture setup.
+
+| Layout / run | Totals (s) | Copied compile (s) | Copied test (s) | Load start → end |
+| --- | --- | --- | --- | --- |
+| Old group A, alone | 38.983, 44.181, 41.471 | 13.784, 12.951, 13.602 | 23.735, 29.817, 26.581 | 3.66 → 5.36 |
+| Old group A, normal configuration | 51.930, 59.233, 55.945 | 21.923, 24.290, 22.083 | 28.433, 32.233, 31.653 | 4.99 → 10.10 |
+| Serial, alone | 32.317, 32.722, 32.173 | 9.834, 9.864, 9.866 | 21.590, 21.909, 21.409 | 1.59 → 2.10 |
+| Serial, normal configuration | 32.433, 32.996, 32.312 | 10.139, 9.995, 10.060 | 21.410, 22.085, 21.373 | 4.60 → 2.69 |
+
+All 45 tests in each normal-configuration repetition passed. Before the layout
+change, the target's progress interval contained 18, 18 and 16 skill differential
+chunk reports and four other completed consumer VMs in each repetition. After the
+change every skill chunk and all 22 other consumer completions preceded the target's
+plan start; zero overlap in each repetition. Host load varied, so the timing
+difference is not a controlled estimate of the speedup attributable to placement.
+The placement itself removes the measured in-gate overlap.
+
+The slowest named test in all 12 repetitions was the runtime/adapter default OTP
+nonreplying-server timeout case (5.000–5.001 s; its explicit 10 s test tag remains).
+The closure's other inner tests keep the default ExUnit 60 s budget. Twice the
+slowest post-layout total in the before/after comparison is 65.992 s. After the
+review added real fixture-setup coverage, another one-launch serial repeat series
+(with the actual inventory pin) passed all three repetitions: 43.423, 46.022
+and 44.172 s total, including 2.469, 2.430 and 2.525 s fixture setup, respectively
+(load 3.79 → 6.22, four schedulers). Each emitted the fixture-setup start/end,
+plan/write, actual compile/test and runtime phases in one diagnostic. The largest
+setup-inclusive measured total is 46.022 s, twice 92.044 s. The unchanged
+240 s per-ID limit covers that margin and the unchanged largest individual
+inner-test budget, over five times the observed maximum. It stays 240 s, not
+the default 120 s; no other limit changed. This is not a guarantee under arbitrary host contention.
+Separate GitHub-hosted consumer totals on recent successful runs
+47402634424, 47536636036 and 47539223202 were 52.5, 68.6 and 64.6 s
+respectively; the first splits into 0.5 s plan, 51.4 s copied Mix VM and 0.6 s
+runtime VM. These runs precede the new compile/test diagnostic.
 
 ## Owned Cure compile fingerprint (ELZ-046)
 
