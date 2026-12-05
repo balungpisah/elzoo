@@ -16883,6 +16883,29 @@
       "issue": 1495,
       "url": "https://github.com/balungpisah/elzoo/issues/1495",
       "issue_body_sha256": "05cfa316fba7f444e7e49fb77493bbbb325c8f03568befb57315327be2742dc6"
+    },
+    {
+      "id": "ELZ-580",
+      "title": "ELZ-580 \u2014 CI: admit a newly published one-PR task through its own review and issue checks",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-552"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-580-one-pr-publication-queue.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1499,
+      "url": "https://github.com/balungpisah/elzoo/issues/1499",
+      "issue_body_sha256": "7f3e19ff6294dcd3466635b6d4e3abf92299a11cbb22919723452915a1b494f0"
     }
   ],
   "entries": [
