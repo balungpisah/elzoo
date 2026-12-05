@@ -179,6 +179,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -311,6 +312,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -427,6 +429,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -538,6 +541,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -649,6 +653,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -760,6 +765,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
