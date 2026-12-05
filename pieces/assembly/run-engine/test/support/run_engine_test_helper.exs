@@ -16,6 +16,14 @@ defmodule Elzoo.RunEngine.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+defmodule Elzoo.RunEngine.TestPrefixMigration do
+  use Ecto.Migration
+  alias Elzoo.DurableLog.Postgres.PrefixIdentityMigration
+
+  def up, do: PrefixIdentityMigration.up(System.fetch_env!("ELZOO_TEST_APP_ROLE"))
+  def down, do: PrefixIdentityMigration.down()
+end
+
 defmodule Elzoo.RunEngine.TestPattern do
   def step(%{requests: [request | rest]} = state, _input),
     do: {:Transition, %{state | requests: rest}, {:some, request}}
@@ -291,6 +299,49 @@ defmodule Elzoo.RunEngine.ChangedRevisionBinding do
     failures: %{timeout: {"timed_out", "unknown", "unavailable"}}
 end
 
+defmodule Elzoo.RunEngine.PrefixReaderStore do
+  # An observing wrapper around the actual PostgreSQL adapter. The test hook
+  # changes a page response only after PostgreSQL has completed its read.
+  def new({_, opts} = store, hook), do: {__MODULE__, Map.merge(opts, %{store: store, hook: hook})}
+
+  for {operation, arity} <- [
+        capabilities: 1,
+        head: 2,
+        read_at: 3,
+        lookup: 3,
+        append: 5,
+        pending: 3,
+        ack: 3,
+        read_ack: 2,
+        put_checkpoint: 2,
+        read_checkpoint: 4,
+        latest_checkpoint: 3,
+        retain: 5,
+        read_maintenance: 3,
+        repair_torn_tail: 5
+      ] do
+    args = Macro.generate_arguments(arity - 1, __MODULE__)
+
+    def unquote(operation)(adapter, unquote_splicing(args)) do
+      delegate(adapter, unquote(operation), [unquote_splicing(args)])
+    end
+  end
+
+  for operation <- [:read, :read_with_prefix_identity] do
+    def unquote(operation)({__MODULE__, %{hook: hook}} = adapter, stream, from, limit) do
+      reply = delegate(adapter, unquote(operation), [stream, from, limit])
+
+      case Agent.get(hook, & &1) do
+        nil -> reply
+        handle -> handle.(unquote(operation), stream, from, reply)
+      end
+    end
+  end
+
+  defp delegate({__MODULE__, %{store: {module, _} = store}}, operation, args),
+    do: apply(module, operation, [store | args])
+end
+
 defmodule Elzoo.RunEngine.TestHelper do
   import ExUnit.Assertions
   alias Elzoo.{DurableUnit, DynamicUnits, Lease, PayloadSchema, RunEngine}
@@ -312,6 +363,8 @@ defmodule Elzoo.RunEngine.TestHelper do
     reopen_prefix = recovery[:prefix]
     {effect_bindings, overrides} = Keyword.pop(overrides, :effect_bindings, %{})
     {unit_store, overrides} = Keyword.pop(overrides, :unit_store)
+    {attested, overrides} = Keyword.pop(overrides, :attested, false)
+    {unit_store_transform, overrides} = Keyword.pop(overrides, :unit_store_transform, & &1)
     {retention_count, overrides} = Keyword.pop(overrides, :retention_count, 1_024)
     # The schema and its migration stay on TestRepo (the owner). The runtime Store calls use
     # `store_repo` when the caller supplies one, such as an application-role connection;
@@ -357,6 +410,14 @@ defmodule Elzoo.RunEngine.TestHelper do
 
       :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
       :ok = grant.(prefix)
+
+      if attested do
+        :ok =
+          Ecto.Migrator.up(TestRepo, 2, Elzoo.RunEngine.TestPrefixMigration,
+            prefix: prefix,
+            log: false
+          )
+      end
     end
 
     controller = ExUnit.Callbacks.start_supervised!({PostgresHarness, []}, id: make_ref())
@@ -404,7 +465,7 @@ defmodule Elzoo.RunEngine.TestHelper do
         controller
       )
 
-    store = unit_store || postgres_unit_store
+    store = unit_store || unit_store_transform.(postgres_unit_store)
 
     unit_opts = Keyword.put(unit_opts, :store, store)
 
@@ -810,6 +871,102 @@ defmodule Elzoo.RunEngine.TestHelper do
   def view(engine) do
     {:ok, view} = RunEngine.status(engine)
     view
+  end
+
+  # Trace the decoder without copying its (potentially multi-megabyte) arguments.
+  # The Store events carry only the stream, sequence and the kind of observation.
+  def observe_reader(tracee, fun, caller \\ nil) do
+    test = self()
+    {tracer, monitor} = spawn_monitor(fn -> reader_events([]) end)
+    flags = [:call, :arity, :monotonic_timestamp, {:tracer, tracer}]
+
+    decoder = {DurableUnit, :decode, 1}
+
+    pages =
+      for operation <- [:read, :read_with_prefix_identity],
+          do: {Elzoo.DurableLog, operation, 4}
+
+    calls =
+      if caller,
+        do: [{RunEngine, :status, 1}, {RunEngine, :result, 3}, {RunEngine, :transcript, 3}],
+        else: []
+
+    :erlang.trace_pattern(decoder, true, [:local])
+
+    for page <- pages do
+      :erlang.trace_pattern(page, [{[:_, :"$1", :"$2", :_], [], [{:message, [:"$1", :"$2"]}]}], [
+        :global
+      ])
+    end
+
+    for {_, _, arity} = call <- calls do
+      args = [:"$1" | List.duplicate(:_, arity - 1)]
+      :erlang.trace_pattern(call, [{args, [], [{:message, :"$1"}, {:exception_trace}]}], [:global])
+    end
+
+    :erlang.trace(tracee, true, flags)
+    if caller, do: :erlang.trace(caller, true, flags)
+
+    try do
+      result = fun.()
+      ref = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^ref}, 5_000
+      send(tracer, {:take, test})
+      assert_receive {:reader_events, ^tracer, events}, 5_000
+      {result, events}
+    after
+      clear_reader_trace(tracee)
+      if caller, do: clear_reader_trace(caller)
+      :erlang.trace_pattern(decoder, false, [:local])
+      for mfa <- pages ++ calls, do: :erlang.trace_pattern(mfa, false, [:global])
+      send(tracer, :stop)
+      assert_receive {:DOWN, ^monitor, :process, ^tracer, :normal}, 5_000
+    end
+  end
+
+  defp clear_reader_trace(tracee) do
+    :erlang.trace(tracee, false, [:call, :arity, :monotonic_timestamp])
+  rescue
+    # The exact observed process may exit before cleanup. Its traces are gone.
+    ArgumentError -> :ok
+  end
+
+  defp reader_events(events) do
+    receive do
+      {:trace_ts, pid, :call, {DurableUnit, :decode, 1}, at} ->
+        reader_events([{:decode, pid, at} | events])
+
+      {:trace_ts, pid, :call, {Elzoo.DurableLog, operation, 4}, [stream, from], at} ->
+        reader_events([{:page, pid, operation, stream, from, at} | events])
+
+      {:trace_ts, pid, :call, {RunEngine, name, _}, engine, at} ->
+        reader_events([{:call, pid, engine, name, at} | events])
+
+      {:trace_ts, pid, :return_from, {RunEngine, name, _}, _reply, at} ->
+        reader_events([{:return, pid, name, at} | events])
+
+      {:trace_ts, pid, :exception_from, {RunEngine, name, _}, reason, at} ->
+        reader_events([{:exception, pid, name, reason, at} | events])
+
+      {:take, test} ->
+        send(test, {:reader_events, self(), Enum.reverse(events)})
+        reader_events([])
+
+      :stop ->
+        :ok
+
+      _ ->
+        reader_events(events)
+    end
+  end
+
+  def reader_counts(events, engine, stream) do
+    %{
+      decodes: Enum.count(events, &match?({:decode, ^engine, _}, &1)),
+      ordinary: for({:page, ^engine, :read, ^stream, from, _} <- events, do: from),
+      attested:
+        for({:page, ^engine, :read_with_prefix_identity, ^stream, from, _} <- events, do: from)
+    }
   end
 
   def wait_for(engine, predicate, left \\ 200)

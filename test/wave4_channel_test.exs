@@ -1180,6 +1180,682 @@ defmodule Elzoo.Wave4ChannelTest do
     CheckedCommand.execute(handle, context, Map.put_new(request, :issued_at_ms, 0))
   end
 
+  test "startup scans all tenant rows and uses descriptor version for legacy commands", %{
+    fixture: fixture
+  } do
+    Process.flag(:trap_exit, true)
+    helper = Elzoo.Wave4ChannelTestHelper
+    profile = fixture.profile
+    store = fixture.command_store
+    command = startup_command("unrelated/old")
+
+    assert {{:denied, {:gate, "maintenance"}}, []} =
+             helper.append_v1_command!(store, profile, command, 1)
+
+    assert {:ok, host} = Wave4ChannelExample.start_link(fixture.host_options)
+    GenServer.stop(host)
+
+    legacy = %{command | descriptor: "wave4/input", operation_id: "legacy-input"}
+
+    assert {{:denied, {:gate, "maintenance"}}, []} =
+             helper.append_v1_command!(store, profile, legacy, 2)
+
+    assert_startup_refused(fixture, store, :legacy_command_store)
+
+    fresh = %{profile | conversation_id: "fresh-channel"}
+    options = helper.cutover_options(fixture, store, fresh)
+    assert_startup_refused(%{fixture | host_options: options}, store, :legacy_command_store)
+  end
+
+  test "startup validates a stable tenant stream across page boundaries", %{fixture: fixture} do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    profile = fixture.profile
+    command = startup_command("unrelated/old")
+
+    for sequence <- 1..65 do
+      row_command = %{command | operation_id: "page-command-#{sequence}"}
+
+      assert {{:denied, {:gate, "maintenance"}}, []} =
+               helper.append_v1_command!(store, profile, row_command, sequence)
+    end
+
+    {observed, probe} = ReadProbe.attach(store)
+    assert {:ok, host} = Wave4ChannelExample.start_link(startup_options(fixture, observed))
+    GenServer.stop(host)
+    assert ReadProbe.read_froms(probe) == [1, 65]
+
+    legacy = %{command | descriptor: "wave4/input", operation_id: "legacy-after-page-one"}
+
+    assert {{:denied, {:gate, "maintenance"}}, []} =
+             helper.append_v1_command!(store, profile, legacy, 66)
+
+    ReadProbe.reset(probe)
+    assert_startup_refused(fixture, observed, :legacy_command_store)
+    assert ReadProbe.read_froms(probe) == [1, 65]
+  end
+
+  test "startup refuses a valid schema-2 row with a legacy descriptor", %{fixture: fixture} do
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "wave4/input", 1)
+    stream = checked_stream(fixture.profile.tenant)
+
+    assert {:ok, %{schema_version: 2, payload: bytes}, _head} =
+             Elzoo.DurableLog.Store.read(fixture.command_store, :read_at, [stream, 1])
+
+    assert {:ok, %{version: 2, descriptor: {"wave4/input", 1, _}} = record} =
+             CheckedCommand.Codec.decode_record(bytes)
+
+    assert :ok = CheckedCommand.Projection.validate_record(record, fixture.profile.tenant)
+    assert_startup_refused(fixture, fixture.command_store, :legacy_command_store)
+  end
+
+  test "startup checks command content, framing and maintenance rows", %{fixture: fixture} do
+    alias Elzoo.{CheckedCommand.Codec, DurableLog}
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "unrelated/current", 2)
+
+    marker =
+      helper.command_row(
+        fixture.profile.tenant,
+        2,
+        "checked_command_maintenance",
+        1,
+        Codec.encode_marker(0)
+      )
+
+    assert {:committed, 2} = helper.append_command_row(store, marker)
+    assert {:ok, host} = Wave4ChannelExample.start_link(fixture.host_options)
+    GenServer.stop(host)
+
+    mutations = [
+      {:marker_watermark, fn row -> %{row | payload: Codec.encode_marker(-1)} end},
+      {:command_digest,
+       fn row ->
+         {:ok, record} = Codec.decode_record(row.payload)
+         {:ok, payload} = Codec.encode_record(%{record | canonical_digest: <<0::256>>})
+         %{row | payload: payload}
+       end},
+      {:row_digest, fn row -> %{row | digest: <<0::256>>} end},
+      {:row_schema, fn row -> %{row | schema_version: 1} end},
+      {:extra_field, fn row -> Map.put(row, :extra, :unexpected) end},
+      {:missing_nonce, fn row -> Map.delete(row, :nonce) end},
+      {:foreign_stream, fn row -> %{row | stream: CheckedCommand.Codec.stream("foreign")} end},
+      {:wrong_sequence, fn row -> %{row | sequence: row.sequence + 1} end},
+      {:invalid_nonce, fn row -> %{row | nonce: <<1>>} end},
+      {:nonbinary_payload, fn row -> %{row | payload: :invalid} end},
+      {:oversized_payload, fn row -> %{row | payload: :binary.copy(<<0>>, 1_048_577)} end}
+    ]
+
+    for {case_name, change} <- mutations do
+      {wrapped, probe} = ReadProbe.attach(store)
+
+      ReadProbe.transform(probe, :read, fn {:ok, [command, marker], head}, _ ->
+        rows =
+          if case_name == :marker_watermark do
+            bad = change.(marker)
+            [command, %{bad | digest: DurableLog.digest(bad)}]
+          else
+            bad = change.(command)
+
+            bad =
+              if case_name in [:row_digest, :missing_nonce, :nonbinary_payload],
+                do: bad,
+                else: %{bad | digest: DurableLog.digest(bad)}
+
+            [bad, marker]
+          end
+
+        {:ok, rows, head}
+      end)
+
+      assert_startup_refused(fixture, wrapped, :invalid_options)
+      assert :read in ReadProbe.calls(probe), "row case #{case_name} did not reach the scan"
+    end
+  end
+
+  test "startup fails closed on mismatched, unavailable or out-of-bounds Stores", %{
+    fixture: fixture
+  } do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    empty = helper.command_namespace!(fixture)
+    {old_store, old_probe} = ReadProbe.attach(fixture.command_store)
+    mismatch = fixture |> startup_options(old_store) |> Keyword.put(:command_store, empty)
+    assert_startup_refused(%{fixture | host_options: mismatch}, nil, :invalid_options)
+    refute :append in ReadProbe.calls(old_probe)
+    refute :ack in ReadProbe.calls(old_probe)
+
+    {non_atomic, probe} = ReadProbe.attach(empty)
+
+    ReadProbe.transform(probe, :capabilities, fn _, _ ->
+      %{append_visibility: :staged_uncommitted_tail}
+    end)
+
+    assert_startup_refused(fixture, non_atomic, :invalid_options)
+
+    store = fixture.command_store
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "unrelated/current", 2)
+
+    for {operation, change} <- [
+          {:head, fn _, _ -> {:ok, %{revision: 1, low_water: 1}} end},
+          {:head, fn _, _ -> {:ok, %{revision: 4_097, low_water: 0}} end},
+          {:head, fn _, _ -> {:ok, %{revision: 1, low_water: 0, extra: true}} end},
+          {:read, fn _, _ -> {:error, :unavailable} end},
+          {:read, fn _, _ -> :malformed end},
+          {:read, fn {:ok, _, head}, _ -> {:ok, [], head} end}
+        ] do
+      {wrapped, probe} = ReadProbe.attach(store)
+      ReadProbe.transform(probe, operation, change)
+      assert_startup_refused(fixture, wrapped, :invalid_options)
+      assert operation in ReadProbe.calls(probe)
+    end
+  end
+
+  test "startup restarts a moved tenant scan and bounds attempts", %{fixture: fixture} do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    tenant = fixture.profile.tenant
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "unrelated/current", 2)
+
+    for {move, expected_attempts} <- [{:once, 2}, {:always, 5}] do
+      {wrapped, probe} = ReadProbe.attach(store)
+
+      ReadProbe.transform(probe, :head, fn {:ok, %{revision: revision}} = head, count ->
+        if move == :always or count == 1 do
+          sequence = revision + 1
+          bytes = CheckedCommand.Codec.encode_marker(0)
+          row = helper.command_row(tenant, sequence, "checked_command_maintenance", 1, bytes)
+          assert {:committed, ^sequence} = helper.append_command_row(store, row)
+        end
+
+        head
+      end)
+
+      if move == :once do
+        assert {:ok, host} = Wave4ChannelExample.start_link(startup_options(fixture, wrapped))
+        GenServer.stop(host)
+      else
+        assert_startup_refused(fixture, wrapped, :invalid_options)
+      end
+
+      assert ReadProbe.read_froms(probe) == List.duplicate(1, expected_attempts)
+      refute :append in ReadProbe.calls(probe)
+      refute :ack in ReadProbe.calls(probe)
+    end
+  end
+
+  test "startup rechecks the final head after an agreeing page", %{fixture: fixture} do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    tenant = fixture.profile.tenant
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "unrelated/current", 2)
+    {wrapped, probe} = ReadProbe.attach(store)
+
+    ReadProbe.transform(probe, :read, fn
+      {:ok, [_row], %{revision: 1, low_water: 0}} = page, 1 ->
+        row =
+          helper.command_row(
+            tenant,
+            2,
+            "checked_command_maintenance",
+            1,
+            CheckedCommand.Codec.encode_marker(0)
+          )
+
+        assert {:committed, 2} = helper.append_command_row(store, row)
+        page
+
+      result, _ ->
+        result
+    end)
+
+    assert {:ok, host} = Wave4ChannelExample.start_link(startup_options(fixture, wrapped))
+    GenServer.stop(host)
+    assert ReadProbe.read_froms(probe) == [1, 1]
+
+    ReadProbe.reset(probe)
+
+    ReadProbe.transform(probe, :head, fn
+      _head, 2 -> {:error, :unavailable}
+      head, _ -> head
+    end)
+
+    assert_startup_refused(fixture, wrapped, :invalid_options)
+    assert ReadProbe.read_froms(probe) == [1]
+  end
+
+  defp assert_startup_refused(fixture, store, reason) do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+
+    Process.flag(:trap_exit, true)
+    options = if store, do: startup_options(fixture, store), else: fixture.host_options
+    {command_observed, command_probe} = ReadProbe.attach(options[:command_store])
+
+    options =
+      if store,
+        do: Keyword.merge(options, startup_options(fixture, command_observed)),
+        else: Keyword.put(options, :command_store, command_observed)
+
+    {conversation_observed, conversation_probe} = ReadProbe.attach(fixture.conversation_store)
+    options = Keyword.put(options, :conversation_store, conversation_observed)
+    assert {:error, ^reason} = Wave4ChannelExample.start_link(options)
+    assert ReadProbe.calls(conversation_probe) == []
+    refute :append in ReadProbe.calls(command_probe)
+    refute :ack in ReadProbe.calls(command_probe)
+  end
+
+  defp startup_options(fixture, store) do
+    handles =
+      Map.new(fixture.host_options[:handles], fn {key, handle} ->
+        {key, %{handle | store: store}}
+      end)
+
+    Keyword.merge(fixture.host_options, command_store: store, handles: handles)
+  end
+
+  defp startup_command(descriptor) do
+    %{
+      descriptor: descriptor,
+      operation_id: "startup-unrelated",
+      revision: 0,
+      payload: %{"message_id" => "startup-message", "text" => "startup"},
+      facts: {:record, [{"input_role", {:text, "source"}}, {"mode", {:text, "append_input"}}]}
+    }
+  end
+
+  defp write_startup_v2_command(fixture, id, version) do
+    descriptor =
+      Map.merge(fixture.handles.input.descriptor, %{
+        id: id,
+        version: version,
+        content_hash: :crypto.hash(:sha256, id),
+        gate: %{call: fn _, _ -> :deny end}
+      })
+
+    assert {:ok, handle} = CheckedCommand.new(fixture.command_store, descriptor)
+    command = startup_command(id)
+    scope = Elzoo.Wave4ChannelTestHelper.scope(fixture.profile)
+
+    CheckedCommand.execute(
+      handle,
+      %{
+        tenant: scope.tenant,
+        actor: scope.actor,
+        policy: Elzoo.Wave4ChannelTestHelper.policy(),
+        own: [],
+        parent: :none,
+        facts: command.facts,
+        now: fixture.clock.()
+      },
+      %{
+        operation_id: command.operation_id,
+        resource: fixture.profile.conversation_id,
+        expected_revision: 0,
+        issued_at_ms: 0,
+        payload: command.payload
+      }
+    )
+  end
+
+  test "offline cutover imports an immediate channel into a fresh command namespace", %{
+    fixture: fixture
+  } do
+    assert_offline_cutover!(fixture, false)
+  end
+
+  @tag :reply_source
+  test "offline cutover imports reply custody history and leaves waits with the old deployment", %{
+    fixture: fixture
+  } do
+    assert_offline_cutover!(fixture, true)
+  end
+
+  defp assert_offline_cutover!(fixture, reply?) do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    old_profile = fixture.profile
+    old_scope = helper.scope(old_profile)
+    old_resource = old_profile.conversation_id
+
+    old_event =
+      helper.event(%{"event_id" => "old-cutover-event", "input_id" => "old-cutover-input"})
+
+    finish_cutover_round!(fixture, old_event, reply?)
+    assert {:ok, old_view} = Wave4ChannelExample.view(fixture.host, old_scope)
+    assert {:ok, old_entries} = helper.conversation_entries(fixture)
+    old_run = run_id_of(fixture, old_event)
+    assert [%{run_id: ^old_run, outcome: :completed}] = old_view.runs
+    GenServer.stop(fixture.host)
+
+    old_store = helper.command_namespace!(fixture)
+    old_options = helper.cutover_options(fixture, old_store, old_profile)
+    archive = %{fixture | command_store: old_store, handles: old_options[:handles]}
+    old_operation = helper.input_operation(old_profile, old_event["event_id"])
+    historical = helper.historical_archive(reply?)
+    first = restore_historical_round!(archive, historical)
+    assert Map.take(old_view, [:messages, :associations]) == historical.view
+
+    assert {:ok, persisted} =
+             CheckedCommand.resource(archive.handles.input, old_scope, old_resource)
+
+    assert persisted == historical.snapshot
+
+    if reply? do
+      assert {:record, values} = persisted.fields["wave4_reply"]
+      assert {"version", {:text, "1"}} in values
+    end
+
+    old_identity = {old_profile.tenant, old_profile.actor, old_operation}
+
+    assert {:completed, %{revision: 1}} =
+             old_result =
+             CheckedCommand.result(
+               archive.handles.input,
+               Map.take(old_scope, [:tenant, :actor]),
+               old_identity
+             )
+
+    old_before = cutover_command_state(archive)
+    assert {:ok, []} = helper.pending_outbox(archive)
+
+    assert {:conflict, :identity} =
+             CheckedCommand.execute(
+               archive.handles.input,
+               %{
+                 tenant: old_profile.tenant,
+                 actor: old_profile.actor,
+                 policy: helper.policy(),
+                 own: [],
+                 parent: :none,
+                 facts: first.facts,
+                 now: fixture.clock.()
+               },
+               %{
+                 operation_id: old_operation,
+                 resource: old_resource,
+                 expected_revision: 0,
+                 issued_at_ms: 0,
+                 payload: first.payload
+               }
+             )
+
+    new_profile = %{old_profile | conversation_id: "cutover-channel", source_id: "cutover-source"}
+
+    new_profile =
+      if reply?, do: %{new_profile | reply_source_id: "cutover-reply-source"}, else: new_profile
+
+    new_scope = helper.scope(new_profile)
+    new_resource = new_profile.conversation_id
+    new_reference = helper.conversation_reference(new_profile)
+    new_store = helper.command_namespace!(fixture)
+    new_options = helper.cutover_options(fixture, new_store, new_profile)
+    snapshot = %{persisted | fields: Map.take(persisted.fields, ["conversation"])}
+    conversation_store = fixture.conversation_store
+
+    {cut_store, cut_probe} = ReadProbe.attach(conversation_store)
+
+    ReadProbe.transform(cut_probe, :append, fn _revision, write, count ->
+      if count == 2, do: {:error, :unavailable}, else: write.()
+    end)
+
+    assert {:unknown, :unresolved} = Conversation.import_v1(cut_store, new_reference, snapshot)
+
+    assert {:ok, %{revision: 1, entries: [%{message_id: "old-cutover-input"}]}} =
+             Conversation.page(conversation_store, new_scope, new_reference, 1, 10)
+
+    imported_count = length(old_entries)
+
+    assert {:ok, %{sequence: ^imported_count}} =
+             Conversation.import_v1(conversation_store, new_reference, snapshot)
+
+    assert {:ok, :already_present} =
+             Conversation.import_v1(conversation_store, new_reference, snapshot)
+
+    assert {:error, :not_empty} =
+             Conversation.import_v1(
+               conversation_store,
+               helper.conversation_reference(old_profile),
+               %{
+                 snapshot
+                 | fields: %{
+                     "conversation" => changed_archive_text(snapshot.fields["conversation"])
+                   }
+               }
+             )
+
+    host = helper.start_host!(fixture, new_options)
+
+    migrated = %{
+      fixture
+      | host: host,
+        profile: new_profile,
+        command_store: new_store,
+        handles: new_options[:handles]
+    }
+
+    assert {:ok, %{revision: 0, fields: %{}} = resource} =
+             CheckedCommand.resource(migrated.handles.input, new_scope, new_resource)
+
+    assert resource.fields == %{}
+
+    assert {:ok, imported} = Wave4ChannelExample.view(host, new_scope)
+    assert imported.messages == old_view.messages
+
+    assert Map.new(imported.associations, &{&1.input_message_id, &1.run_id}) ==
+             Map.new(old_view.associations, &{&1.input_message_id, &1.run_id})
+
+    assert imported.runs == old_view.runs
+    assert imported.conversation_window == %{first_sequence: 1, last_sequence: imported_count}
+    assert imported.revision == 0
+
+    new_event =
+      helper.event(%{
+        "event_id" => "new-cutover-event",
+        "input_id" => "new-cutover-input",
+        "conversation_id" => new_resource
+      })
+
+    finish_cutover_round!(migrated, new_event, reply?)
+    assert {:ok, entries} = helper.conversation_entries(migrated)
+    assert {:ok, successful_view} = Wave4ChannelExample.view(host, new_scope)
+    assert Enum.take(successful_view.messages, length(old_view.messages)) == old_view.messages
+    assert Enum.any?(successful_view.messages, &(&1.message_id == "new-cutover-input"))
+
+    assert successful_view.conversation_window == %{
+             first_sequence: 1,
+             last_sequence: length(entries)
+           }
+
+    assert successful_view.revision == if(reply?, do: 5, else: 3)
+    assert {:ok, []} = helper.pending_outbox(migrated)
+    state_after = cutover_command_state(migrated)
+    GenServer.stop(host)
+
+    restarted = helper.start_host!(fixture, new_options)
+    migrated = %{migrated | host: restarted}
+    assert {:ok, ^entries} = helper.conversation_entries(migrated)
+    assert cutover_command_state(migrated) == state_after
+
+    listener = helper.listener!(migrated)
+
+    if reply? do
+      assert {:ok, {{_, 503, _}, _, body}} = helper.get(listener, new_resource)
+      assert Jason.decode!(body) == %{"status" => "unavailable"}
+    else
+      assert {:ok, ^successful_view} = Wave4ChannelExample.view(restarted, new_scope)
+    end
+
+    assert_old_source_refused!(archive, migrated, old_event)
+    assert cutover_command_state(migrated) == state_after
+    assert cutover_command_state(archive) == old_before
+
+    assert CheckedCommand.result(
+             archive.handles.input,
+             Map.take(old_scope, [:tenant, :actor]),
+             old_identity
+           ) == old_result
+
+    assert {:ok, {{_, 202, _}, _, _}} = helper.post(listener, new_event)
+    altered = Map.put(new_event, "text", "different request with the same identity")
+    assert {:ok, {{_, 409, _}, _, _}} = helper.post(listener, altered)
+    assert cutover_command_state(migrated) == state_after
+    assert {:ok, ^entries} = helper.conversation_entries(migrated)
+  end
+
+  defp finish_cutover_round!(fixture, event, true),
+    do: assert_reply_round_completes!(fixture, event)
+
+  defp finish_cutover_round!(fixture, event, false) do
+    helper = Elzoo.Wave4ChannelTestHelper
+    listener = helper.listener!(fixture)
+    assert {:ok, {{_, 202, _}, _, _}} = helper.post(listener, event)
+    assert_round_completes!(fixture, event, 3)
+  end
+
+  defp cutover_command_state(fixture) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    scope = helper.scope(fixture.profile)
+    identity_scope = Map.take(scope, [:tenant, :actor])
+    handle = fixture.handles.input
+    store = fixture.command_store
+    stream = checked_stream(fixture.profile.tenant)
+    assert {:ok, rows, head} = Store.read(store, :read, [stream, 1, 32])
+    assert length(rows) == head.revision
+
+    receipts =
+      for row <- rows do
+        assert {:ok, record} = CheckedCommand.Codec.decode_record(row.payload)
+        {record.identity, CheckedCommand.result(handle, identity_scope, record.identity)}
+      end
+
+    acknowledgements =
+      for row <- rows do
+        Store.read(store, :read_ack, [Codec.item_key(stream, row.sequence, 1)])
+      end
+
+    {
+      CheckedCommand.resource(handle, scope, fixture.profile.conversation_id),
+      receipts,
+      acknowledgements,
+      head,
+      helper.pending_outbox(fixture)
+    }
+  end
+
+  defp assert_old_source_refused!(archive, migrated, event) do
+    helper = Elzoo.Wave4ChannelTestHelper
+    now = System.system_time(:second)
+    parent = self()
+
+    scope = %{
+      helper.scope(migrated.profile)
+      | resources: [archive.profile.conversation_id, migrated.profile.conversation_id]
+    }
+
+    opts = [
+      webhook_clock: fn -> now end,
+      webhook_principal: fn _ -> {:ok, scope} end
+    ]
+
+    old_listener =
+      helper.listener!(
+        archive,
+        opts ++
+          [
+            admit: fn event, _ ->
+              send(parent, {:old_source_admit, event})
+              {:error, :unavailable}
+            end
+          ]
+      )
+
+    new_listener =
+      helper.listener!(
+        migrated,
+        opts ++
+          [
+            admit: fn event, scope ->
+              send(parent, {:new_source_admit, event})
+              Wave4ChannelExample.admit(migrated.host, event, scope)
+            end
+          ]
+      )
+
+    body = Jason.encode!(event)
+    stamp = Integer.to_string(now)
+
+    frame =
+      "elzoo-webhook-v1\n#{old_listener.source_id}\nPOST\n/elzoo/v1/messages\n#{stamp}\n#{body}"
+
+    signature =
+      "v1=" <>
+        Base.encode16(:crypto.mac(:hmac, :sha256, old_listener.signing_key, frame), case: :lower)
+
+    request = [body: body, signature: signature, timestamp: stamp]
+
+    assert {:ok, {{_, 503, _}, _, _}} = helper.post(old_listener, event, request)
+    assert_receive {:old_source_admit, admitted}
+    assert Map.new(admitted, fn {key, value} -> {Atom.to_string(key), value} end) == event
+    assert {:ok, {{_, 401, _}, _, _}} = helper.post(new_listener, event, request)
+    refute_receive {:new_source_admit, _}, 0
+  end
+
+  defp restore_historical_round!(archive, historical) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = archive.command_store
+    stream = checked_stream(archive.profile.tenant)
+
+    for {row, final_item} <- historical.rows do
+      items =
+        case final_item do
+          :absent -> []
+          %{state: :acked} = item -> [%{item | state: :pending, ack_nonce: nil, ack_digest: nil}]
+        end
+
+      sequence = row.sequence
+      assert {:committed, ^sequence} = helper.append_command_row(store, row, items)
+
+      if items != [] do
+        assert {:committed, _} = Outbox.ack(store, final_item.idempotency_key, final_item.ack_nonce)
+      end
+    end
+
+    assert {:ok, rows, head} = Store.read(store, :read, [stream, 1, 32])
+    assert head == historical.head
+
+    restored =
+      for row <- rows do
+        assert {:ok, item} = Store.read(store, :read_ack, [Codec.item_key(stream, row.sequence, 1)])
+        {row, item}
+      end
+
+    assert restored == historical.rows
+    [first | _] = rows
+    assert {:ok, record} = CheckedCommand.Codec.decode_record(first.payload)
+    record
+  end
+
+  defp changed_archive_text({:record, fields}) do
+    {"messages", {:list, [{:record, first} | rest]}} = List.keyfind(fields, "messages", 0)
+    first = List.keyreplace(first, "text", 0, {"text", {:text, "different legacy text"}})
+
+    {:record,
+     List.keyreplace(fields, "messages", 0, {"messages", {:list, [{:record, first} | rest]}})}
+  end
+
   test "startup requires a unique compatible binding and the fixed ASCII profile", %{
     fixture: fixture
   } do
@@ -12915,6 +13591,7 @@ defmodule Elzoo.Wave4ChannelTest do
 
     reply_event =
       Elzoo.Wave4ChannelTestHelper.event(%{
+        "conversation_id" => fixture.profile.conversation_id,
         "event_id" => event["event_id"] <> "-reply",
         "input_id" => wait.correlation_id,
         "expected_revision" => before_reply.revision,

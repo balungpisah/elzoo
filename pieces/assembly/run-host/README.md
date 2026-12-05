@@ -80,13 +80,16 @@ Registries are named after `name`, or after `owner_id` without one, so that a ho
 restarted under its supervisor takes the same names (two hosts in one VM need distinct
 names). When any of these processes exits, the host stops with that reason and, in
 its `terminate/2`, stops every process of every Run with its group leader, then its
-infrastructure. A host that is killed runs no `terminate/2`: its exit reaches each
-Run's worker through their link and ends it with the host's own reason, the processes
-that the worker started end with it (or with the host's Registries, whichever comes
-first), the Unit supervisor ends with its Units and the task supervisor with its
-callbacks, but an EffectIntent owner that the engine started unlinked can outlive the
-host. The supervisor then starts the subtree again, and each Run comes back through
-`wake/2` and its predecessor check (Recovery).
+infrastructure. A host that is killed runs no `terminate/2`. Its exit reaches each
+Run's worker through their link. If a tracked child's exit reaches the worker first
+and the host is already dead when the worker handles it, OTP ends the worker with
+the host's own exit reason. If the host is alive at that decision, the worker ends
+with the tracked child's reason `{:shutdown, {:exited, role, reason}}`.
+The processes the worker started end with it (or with the host's Registries,
+whichever comes first). The Unit supervisor ends with its Units and the task
+supervisor with its callbacks. An EffectIntent owner that the engine started unlinked
+can outlive the host. The supervisor then starts the subtree again, and each Run
+comes back through `wake/2` and its predecessor check (Recovery).
 
 The views: PostgreSQL views share the Repo and prefix (the `integration/sql` tables
 of migration version 1), Memory views share one Memory process. A view checks the
@@ -864,7 +867,11 @@ clock measurement.
   Unit identities that would name another Run's streams; a Registry exit stopping the
   host; the Registry names of a host without `name`; a Run's group leader gone after its
   reap and after a normal stop of its host; a killed host whose link ends the Run's worker
-  with the host's own exit reason, after which every process of the Run ends. In
+  with the host's own exit reason and whose tracked Run processes, including the Unit
+  and its writer, go down; child exits queued before a killed host's and a distinctive
+  linked parent's exit, each preserving the parent's actual reason; a tracked engine's
+  exit while the host is live, preserving the engine-derived reason before the host
+  tears down the Run and remains available. In
   `incarnation_and_conditional_reap`: `status(host, ref, :with_incarnation)` and
   arity-3 `on_terminal` return the Run's opaque observation reference (distinct from the
   private control token, rejected by the internal terminal notification check, preserved
@@ -1224,6 +1231,11 @@ Cure outcome table and the engine's results.
   the forwarder.
 
 ## Changes
+
+- ELZ-578 (2026-12-05). When a tracked child's exit reaches the Run worker first
+  and the host is already dead, the worker monitor reports the host's exit reason.
+  Consumers that interpreted the child-derived reason in this race can handle the
+  host's actual reason instead, including `:killed` for a killed host.
 
 - ELZ-506 (2026-12-03): additive, non-breaking. A new optional host option `node_time`,
   a test seam for the host's node time and lease timers (Start), and a new public
