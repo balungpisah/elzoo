@@ -50,8 +50,8 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
 
         answers = measured_answers(c, engine, head.revision)
         assert [@constant, @constant, @constant] = Enum.map(answers, & &1.decodes)
-        assert live_result(engine) == cold_result(c)
-        assert live_transcript(engine) == cold_transcript(c)
+        assert live_result(engine) === cold_result(c)
+        assert live_transcript(engine) === cold_transcript(c)
 
         if count == 200 do
           append_owner_view(c)
@@ -59,9 +59,10 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
           added = tip.revision - head.revision
           assert added > 0
           {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
-          assert reply == cold_transcript(c)
+          assert reply === cold_transcript(c)
           counts = reader_counts(events, engine, c.prefix)
           assert counts.ordinary == []
+          assert counts.decodes == added
           assert counts.decodes <= added + @constant
           assert Enum.min(counts.attested) == head.revision + 1
 
@@ -142,8 +143,8 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     expected = cold_transcript(c)
     assert expected != {:ok, before}
     send(engine, :release_prefix)
-    assert Task.await(read) == expected
-    assert live_result(engine) == cold_result(c)
+    assert Task.await(read) === expected
+    assert live_result(engine) === cold_result(c)
   end
 
   test "a page changes identity during suffix advancement, or attestation fails on a warm prefix" do
@@ -167,13 +168,13 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     end)
 
     {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
-    assert reply == cold_transcript(c)
+    assert reply === cold_transcript(c)
     counts = reader_counts(events, engine, c.prefix)
     assert second in counts.attested
     assert 1 in counts.ordinary
 
     Agent.update(hook, fn _ -> nil end)
-    assert live_transcript(engine) == cold_transcript(c)
+    assert live_transcript(engine) === cold_transcript(c)
 
     Agent.update(hook, fn _ ->
       fn
@@ -186,19 +187,19 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     end)
 
     {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
-    assert reply == cold_transcript(c)
+    assert reply === cold_transcript(c)
     assert 1 in reader_counts(events, engine, c.prefix).ordinary
   end
 
   test "an unmigrated store retains ordinary full replay and the ordinary head recheck" do
     {c, engine, hook, _} = completed(3, false)
     {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
-    assert reply == cold_transcript(c)
+    assert reply === cold_transcript(c)
     assert 1 in reader_counts(events, engine, c.prefix).ordinary
 
     {:ok, [], head} = DurableLog.read(c.store, c.prefix, 65_537, 1)
     tail = head.revision + 1
-    {:ok, count} = Agent.start_link(fn -> 0 end)
+    count = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
 
     Agent.update(hook, fn _ ->
       fn operation, stream, from, reply ->
@@ -217,7 +218,7 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
   test "an attested active Run advances to its newly committed Attempt" do
     c = fixture(attested: true)
     engine = start(c, result_reader: reader(c))
-    assert live_transcript(engine) == cold_transcript(c)
+    assert live_transcript(engine) === cold_transcript(c)
 
     assert {:ok, :applied} =
              RunEngine.control(
@@ -228,11 +229,11 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
              )
 
     assert view(engine).attempt_id == "second"
-    assert live_transcript(engine) == cold_transcript(c)
+    assert live_transcript(engine) === cold_transcript(c)
   end
 
   defp completed(count, attested \\ true) do
-    {:ok, hook} = Agent.start_link(fn -> nil end)
+    hook = start_supervised!({Agent, fn -> nil end}, id: make_ref())
 
     script =
       1..(count - 1)
@@ -288,7 +289,7 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     {c, engine, _, _} = completed(3)
     assert {:ok, _} = before = live_transcript(engine)
     mutate(c, mutation)
-    refute cold_transcript(c) == before
+    refute cold_transcript(c) === before
 
     for {live, cold} <- [
           {fn -> live_transcript(engine) end, fn -> cold_transcript(c) end},
@@ -296,7 +297,7 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
         ] do
       expected = cold.()
       {reply, events} = observe_reader(engine, live)
-      assert reply == expected
+      assert reply === expected
       assert 1 in reader_counts(events, engine, c.prefix).ordinary
     end
   end
@@ -348,8 +349,13 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
       end)
 
     assert is_map(record)
-    {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
-    assert {:ok, :applied} = DurableUnit.step(unit, "outside-owner-view", record, 60_000)
+    assert {:ok, old_unit} = DynamicUnits.find(c.directory, c.prefix)
+    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    assert {:ok, replacement_unit} = DynamicUnits.start(c.directory, c.prefix)
+    refute replacement_unit == old_unit
+
+    assert {:ok, :applied} =
+             DurableUnit.step(replacement_unit, "outside-owner-view", record, 60_000)
   end
 
   defp all_rows(c), do: all_rows(c.store, c.prefix, 1, [])

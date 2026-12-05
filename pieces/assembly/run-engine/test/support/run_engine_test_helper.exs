@@ -877,7 +877,7 @@ defmodule Elzoo.RunEngine.TestHelper do
   # The Store events carry only the stream, sequence and the kind of observation.
   def observe_reader(tracee, fun, caller \\ nil) do
     test = self()
-    tracer = spawn_link(fn -> reader_events([]) end)
+    {tracer, monitor} = spawn_monitor(fn -> reader_events([]) end)
     flags = [:call, :arity, :monotonic_timestamp, {:tracer, tracer}]
 
     decoder = {DurableUnit, :decode, 1}
@@ -915,14 +915,20 @@ defmodule Elzoo.RunEngine.TestHelper do
       assert_receive {:reader_events, ^tracer, events}, 5_000
       {result, events}
     after
-      if tracee in [:new, :all] or Process.alive?(tracee),
-        do: :erlang.trace(tracee, false, [:call, :arity, :monotonic_timestamp])
-
-      if caller, do: :erlang.trace(caller, false, [:call, :arity, :monotonic_timestamp])
+      clear_reader_trace(tracee)
+      if caller, do: clear_reader_trace(caller)
       :erlang.trace_pattern(decoder, false, [:local])
       for mfa <- pages ++ calls, do: :erlang.trace_pattern(mfa, false, [:global])
       send(tracer, :stop)
+      assert_receive {:DOWN, ^monitor, :process, ^tracer, :normal}, 5_000
     end
+  end
+
+  defp clear_reader_trace(tracee) do
+    :erlang.trace(tracee, false, [:call, :arity, :monotonic_timestamp])
+  rescue
+    # The exact observed process may exit before cleanup. Its traces are gone.
+    ArgumentError -> :ok
   end
 
   defp reader_events(events) do
