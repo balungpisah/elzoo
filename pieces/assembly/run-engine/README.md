@@ -628,7 +628,8 @@ applies.
 For live `result/3` and `transcript/3`, an optional Store prefix identity
 allows the engine to retain a verified fold, its provenance candidates,
 transcript entries and cumulative charges. The engine builds it with a full
-attested replay on startup and advances it after its own commits and at read
+attested replay after startup recovery (including delivery of a pending stop)
+and advances it after its own commits and at read
 time for other committed rows. On a stable, unpruned attested prefix the Unit
 verification and decode work covers only the new suffix, including the first
 read after settlement. Every page and the final empty-tail observation must

@@ -1,12 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/run_engine_test_helper.exs", __DIR__)
 
+defmodule Elzoo.RunEnginePrefixReaderTest.StopBeforeOwner do
+  use GenServer
+
+  def init(owner), do: {:ok, owner}
+
+  def handle_call({:command, %{kind: :complete}}, {engine, _}, owner) do
+    Process.exit(engine, :kill)
+    {:noreply, owner}
+  end
+
+  def handle_call(message, _from, owner), do: {:reply, GenServer.call(owner, message), owner}
+end
+
 defmodule Elzoo.RunEnginePrefixReaderTest do
   use ExUnit.Case, async: false
   import Elzoo.RunEngine.TestHelper
   alias Ecto.Adapters.SQL
   alias Elzoo.{DurableLog, DurableUnit, DynamicUnits, RunEngine}
   alias Elzoo.DurableLog.Postgres
+  alias Elzoo.RunApprovalRelease, as: Run
   alias Elzoo.RunEngine.{PrefixReaderStore, TestPattern, TestRepo}
 
   @moduletag timeout: 600_000
@@ -230,6 +244,213 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
 
     assert view(engine).attempt_id == "second"
     assert live_transcript(engine) === cold_transcript(c)
+  end
+
+  test "a pending stop is delivered before startup attestation reads" do
+    hook = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+
+    c =
+      fixture(
+        attested: true,
+        unit_store_transform: &PrefixReaderStore.new(&1, hook),
+        pattern: {TestPattern, :step, %{requests: [request([finish_action("failure")])]}}
+      )
+
+    owner =
+      start_supervised!(%{
+        id: make_ref(),
+        start: {GenServer, :start_link, [__MODULE__.StopBeforeOwner, c.run]}
+      })
+
+    engine = start(c, run_owner: owner, result_reader: reader(c))
+    monitor = Process.monitor(engine)
+    catch_exit(send_input(engine))
+    assert_receive {:DOWN, ^monitor, :process, ^engine, :killed}, 5_000
+    assert {:ok, %{outcome: nil}} = Run.status(c.run, "run")
+    assert {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
+    assert %{control: %{stop_pending: :failed}} = DurableUnit.snapshot(unit)
+    observed = start_supervised!({Agent, fn -> [] end}, id: make_ref())
+
+    Agent.update(hook, fn _ ->
+      fn operation, stream, from, reply ->
+        if operation == :read_with_prefix_identity and stream == c.prefix do
+          {:ok, view} = Run.status(c.run, "run")
+          Agent.update(observed, &[{from, view.outcome} | &1])
+        end
+
+        reply
+      end
+    end)
+
+    restarted = start(c, result_reader: reader(c))
+    assert %{outcome: :failed, stop_pending: nil} = view(restarted)
+    observations = Agent.get(observed, &Enum.reverse/1)
+    assert [{1, :failed} | _] = observations
+    assert Enum.all?(observations, fn {_, outcome} -> outcome == :failed end)
+    assert {:failed, %{action_id: "failure"}} = live_result(restarted)
+  end
+
+  test "a same-identity empty-tail recheck with a different head discards the staged fold" do
+    {c, engine, hook, _} = completed(3)
+    {:ok, [], head, identity} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+    tail = head.revision + 1
+    count = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+    Agent.update(hook, fn _ ->
+      fn operation, stream, from, reply ->
+        if operation == :read_with_prefix_identity and stream == c.prefix and from == tail and
+             Agent.get_and_update(count, &{&1, &1 + 1}) == 1 do
+          {:ok, [], page_head, ^identity} = reply
+          Agent.update(hook, fn _ -> nil end)
+          {:ok, [], %{page_head | revision: page_head.revision + 1}, identity}
+        else
+          reply
+        end
+      end
+    end)
+
+    {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
+    assert reply === cold_transcript(c)
+    counts = reader_counts(events, engine, c.prefix)
+    assert Enum.count(counts.attested, &(&1 == tail)) >= 2
+    assert 1 in counts.ordinary
+    assert_fresh_attested_replay(c, engine, head.revision)
+  end
+
+  test "a real append after the initial observation invalidates the staged head without changing identity" do
+    {c, engine, hook, _} = completed(3)
+
+    assert {:ok, [], before, identity} =
+             DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+    test = self()
+
+    Agent.update(hook, fn _ ->
+      fn operation, stream, _from, reply ->
+        if operation == :read_with_prefix_identity and stream == c.prefix do
+          Agent.update(hook, fn _ -> nil end)
+          send(test, {:head_observed, self()})
+
+          receive do
+            :release_head -> :ok
+          after
+            10_000 -> raise "head barrier not released"
+          end
+        end
+
+        reply
+      end
+    end)
+
+    {read, events} =
+      observe_reader(engine, fn ->
+        read = Task.async(fn -> live_transcript(engine) end)
+        assert_receive {:head_observed, ^engine}, 5_000
+        append_owner_view(c)
+
+        assert {:ok, [], head, ^identity} =
+                 DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+        assert head.revision > before.revision
+        expected = cold_transcript(c)
+        send(engine, :release_head)
+        reply = Task.await(read, 10_000)
+        assert reply === expected
+        head.revision
+      end)
+
+    assert 1 in reader_counts(events, engine, c.prefix).ordinary
+    assert_fresh_attested_replay(c, engine, read)
+  end
+
+  test "a malformed attestation discards a warm prefix and uses ordinary revision one" do
+    {c, engine, hook, _} = completed(3)
+    {:ok, [], head, _} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+    Agent.update(hook, fn _ ->
+      fn
+        :read_with_prefix_identity, stream, _, {:ok, rows, head, _} when stream == c.prefix ->
+          Agent.update(hook, fn _ -> nil end)
+          {:ok, rows, head, :malformed}
+
+        _, _, _, reply ->
+          reply
+      end
+    end)
+
+    {reply, events} = observe_reader(engine, fn -> live_result(engine) end)
+    assert reply === cold_result(c)
+    assert 1 in reader_counts(events, engine, c.prefix).ordinary
+    assert_fresh_attested_replay(c, engine, head.revision)
+  end
+
+  test "a warm attested root failure reads its actual evidence with no Unit replay" do
+    finish = finish_action("failure", %{"reason" => "stopped"})
+    c = fixture(attested: true, pattern: {TestPattern, :step, %{requests: [request([finish])]}})
+    engine = start(c, result_reader: reader(c))
+    assert {:ok, :applied} = send_input(engine)
+    assert %{outcome: :failed} = wait_for(engine, &(&1.outcome == :failed))
+    assert {:ok, %{evidence_ref: ref}} = Run.status(c.run, "run")
+
+    expected =
+      {:failed,
+       %{
+         run_id: "run",
+         attempt_id: "attempt",
+         operation_id: "operation",
+         action_id: "failure",
+         schema_id: "result",
+         schema_version: 1,
+         payload: finish["payload"],
+         evidence_ref: ref
+       }}
+
+    assert_failed_result_prefix(c, engine, expected)
+  end
+
+  test "a warm attested plain owner failure reads terminal failed with no Unit replay" do
+    c = fixture(attested: true)
+    engine = start(c, result_reader: reader(c))
+    assert {:ok, owner} = Run.status(c.run, "run")
+
+    assert {:ok, _, _} =
+             Run.command(c.run, %{
+               kind: :complete,
+               run_id: "run",
+               attempt_id: "attempt",
+               outcome: :failed,
+               reason: "engine",
+               evidence_ref: nil,
+               expected_revision: owner.revision
+             })
+
+    assert {:ok, :applied} = RunEngine.input(engine, "after-end", wake(), verified())
+    assert %{outcome: :failed, stop_pending: nil} = view(engine)
+    assert_failed_result_prefix(c, engine, {:terminal, :failed})
+  end
+
+  defp assert_failed_result_prefix(c, engine, expected) do
+    assert {:ok, [], head, _} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+    assert cold_result(c) === expected
+
+    for _ <- 1..2 do
+      {reply, events} = observe_reader(engine, fn -> live_result(engine) end)
+      assert reply === expected
+      counts = reader_counts(events, engine, c.prefix)
+      assert counts.decodes == 0
+      assert counts.ordinary == []
+      assert counts.attested != []
+      assert Enum.all?(counts.attested, &(&1 == head.revision + 1))
+    end
+  end
+
+  defp assert_fresh_attested_replay(c, engine, revision) do
+    {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
+    assert reply === cold_transcript(c)
+    counts = reader_counts(events, engine, c.prefix)
+    assert 1 in counts.attested
+    assert counts.ordinary == []
+    assert counts.decodes == revision
   end
 
   defp completed(count, attested \\ true) do

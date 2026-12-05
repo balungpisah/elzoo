@@ -1980,6 +1980,7 @@ defmodule Elzoo.RunEngine do
         appended: false,
         decoded: %{},
         verified_prefix: nil,
+        prefix_ready: false,
         prefix_unsupported: false,
         recovering: nil,
         released: MapSet.new(),
@@ -2005,7 +2006,7 @@ defmodule Elzoo.RunEngine do
 
           snapshot.version == protocol_version and snapshot.control.fingerprint == fingerprint and
               snapshot.control.run_id == opts[:run_id] ->
-            {:ok, :unchanged, advance_verified_prefix(%{s | state: snapshot})}
+            {:ok, :unchanged, %{s | state: snapshot}}
 
           true ->
             {:error, :incompatible_recovery, s}
@@ -2019,7 +2020,7 @@ defmodule Elzoo.RunEngine do
            {:ok, s} <- release_waiting(s, "startup", %{}),
            {:ok, s} <- consume_resources(s),
            {:ok, s} <- drain(s) do
-        {:ok, s}
+        {:ok, advance_verified_prefix(%{s | prefix_ready: true})}
       else
         {:error, reason, _} -> {:stop, reason}
       end
@@ -3496,8 +3497,10 @@ defmodule Elzoo.RunEngine do
   end
 
   defp do_resume_recovery(%{recovering: :drain} = s, true) do
-    with {:ok, s} <- drain(s),
-         do: flush_pending_local(%{s | recovering: nil, released: MapSet.new()})
+    with {:ok, s} <- drain(s) do
+      s = advance_verified_prefix(%{s | recovering: nil, released: MapSet.new()})
+      flush_pending_local(s)
+    end
   end
 
   # A view whose revision differs from the recorded one is a Run transition and is
@@ -6599,6 +6602,10 @@ defmodule Elzoo.RunEngine do
 
   # A verified prefix is optional. In particular, a failed optimization must not
   # turn a completed Unit append or a valid startup into an engine failure.
+  # Pending-stop startup and replacement recovery must decide and deliver the
+  # committed stop before any optional attested journal replay.
+  defp advance_verified_prefix(%{prefix_ready: false} = s), do: s
+  defp advance_verified_prefix(%{recovering: stage} = s) when not is_nil(stage), do: s
   defp advance_verified_prefix(%{prefix_unsupported: true} = s), do: s
 
   defp advance_verified_prefix(
