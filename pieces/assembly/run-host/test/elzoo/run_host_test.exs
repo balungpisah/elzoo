@@ -751,20 +751,126 @@ defmodule Elzoo.RunHostTest do
       refute Process.alive?(gl)
     end
 
-    test "a killed host: its link ends the Run's worker with the host's own exit, and every process of the Run ends" do
+    test "ELZ-578 a killed host ends the Run's worker with its own exit and tears down the tracked Run" do
       env = postgres()
       {host, _} = host(env)
       spec = spec("orphan", stub([]))
       assert :ok = attribute(host, fn -> RunHost.start_run(host, :orphan, spec) end)
       %{worker: worker} = run(host, :orphan)
-      pids = spawned() ++ unit_pids(state(host).units, "unit/orphan")
+      assert [_unit, _writer | _] = unit = unit_pids(state(host).units, "unit/orphan")
+      pids = spawned() ++ unit
       assert worker in pids
-      ref = Process.monitor(worker)
+      host_ref = Process.monitor(host)
+      worker_ref = Process.monitor(worker)
       Process.exit(host, :kill)
-      # The host's exit reason reaches the worker only through their link.
-      assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, 5_000
+      assert_receive {:DOWN, ^host_ref, :process, ^host, :killed}, 5_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 5_000
+      # An unlinked EffectIntent owner can outlive its host. Recovery still fences it.
       eventually(fn -> alive_pids(pids) == [] end)
     end
+
+    test "ELZ-578 the killed host wins even if the real engine exit is queued first" do
+      {host, _} = host(postgres())
+      assert :ok = RunHost.start_run(host, :cascade, spec("cascade", stub([])))
+      %{pids: %{engine: engine}, worker: worker} = run(host, :cascade)
+
+      # Hold the host's engine monitor handling so the Runner sees both linked exits.
+      :ok = :sys.suspend(host)
+
+      try do
+        assert_ordered_parent_exit(host, worker, engine, :killed, fn ->
+          Process.exit(host, :kill)
+        end)
+      after
+        if Process.alive?(host), do: :sys.resume(host)
+      end
+    end
+
+    test "ELZ-578 a distinctive linked parent exit wins with the same order" do
+      test = self()
+      reason = {:shutdown, :host_exit_marker}
+
+      host =
+        spawn(fn ->
+          {:ok, worker} = :proc_lib.start_link(__MODULE__, :start_exit_fixture, [self(), test])
+          send(test, {:fixture_worker, self(), worker})
+          receive do: (:stop -> exit(reason))
+        end)
+
+      on_exit(fn -> if Process.alive?(host), do: Process.exit(host, :kill) end)
+      assert_receive {:fixture_worker, ^host, worker}, 5_000
+      assert_receive {:fixture_engine, ^worker, engine}, 5_000
+
+      assert_ordered_parent_exit(host, worker, engine, reason, fn -> send(host, :stop) end)
+    end
+
+    test "ELZ-578 a tracked engine exit keeps its reason while the host is alive" do
+      {host, _} = host(postgres())
+      spec = spec("tracked", stub([]))
+      assert :ok = attribute(host, fn -> RunHost.start_run(host, :tracked, spec) end)
+      %{pids: %{engine: engine}, worker: worker} = run(host, :tracked)
+      assert [_unit, _writer | _] = unit = unit_pids(state(host).units, "unit/tracked")
+      pids = spawned() ++ unit
+      worker_ref = Process.monitor(worker)
+      :ok = :sys.suspend(host)
+
+      try do
+        assert :ok = GenServer.stop(engine, :shutdown)
+
+        assert_receive {:DOWN, ^worker_ref, :process, ^worker,
+                        {:shutdown, {:exited, :engine, :shutdown}}},
+                       5_000
+
+        assert Process.alive?(host)
+      after
+        if Process.alive?(host), do: :sys.resume(host)
+      end
+
+      eventually(fn -> is_nil(run(host, :tracked)) and alive_pids(pids) == [] end)
+      assert :ok = RunHost.start_run(host, :next, spec("next", stub([])))
+      assert :ok = RunHost.reap(host, :next)
+    end
+  end
+
+  def start_exit_fixture(host, test) do
+    Process.flag(:trap_exit, true)
+    # A real linked GenServer child and OTP parent exercise the production dispatch.
+    {:ok, engine} = Agent.start_link(fn -> nil end)
+    send(test, {:fixture_engine, self(), engine})
+    :proc_lib.init_ack({:ok, self()})
+    :gen_server.enter_loop(RunHost.Runner, [], %{host: host, pids: %{engine: engine}})
+  end
+
+  defp assert_ordered_parent_exit(host, worker, engine, reason, stop_host) do
+    host_ref = Process.monitor(host)
+    worker_ref = Process.monitor(worker)
+    assert {:links, links} = Process.info(worker, :links)
+    assert host in links
+    assert engine in links
+    assert :erlang.suspend_process(worker)
+
+    try do
+      assert :ok = GenServer.stop(engine, :shutdown)
+      engine_exit = {:EXIT, engine, :shutdown}
+      host_exit = {:EXIT, host, reason}
+
+      eventually(fn -> worker_exit_messages(worker, [engine_exit]) == [engine_exit] end)
+      stop_host.()
+      assert_receive {:DOWN, ^host_ref, :process, ^host, ^reason}, 5_000
+
+      eventually(fn ->
+        worker_exit_messages(worker, [engine_exit, host_exit]) == [engine_exit, host_exit]
+      end)
+    after
+      if Process.alive?(worker), do: :erlang.resume_process(worker)
+    end
+
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, ^reason}, 5_000
+  end
+
+  defp worker_exit_messages(worker, expected) do
+    {:messages, messages} = Process.info(worker, :messages)
+    Enum.filter(messages, &(&1 in expected))
   end
 
   describe "incarnation_and_conditional_reap" do

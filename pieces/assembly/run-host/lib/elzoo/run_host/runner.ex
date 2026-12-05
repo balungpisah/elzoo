@@ -942,9 +942,14 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   def handle_info({:EXIT, pid, reason}, s) do
-    case Enum.find(s.pids, fn {_, p} -> p == pid end) do
-      {role, _} -> {:stop, {:shutdown, {:exited, role, reason}}, s}
-      nil -> {:noreply, s}
+    with {role, _} <- Enum.find(s.pids, fn {_, p} -> p == pid end),
+         true <- Process.alive?(s.host) do
+      {:stop, {:shutdown, {:exited, role, reason}}, s}
+    else
+      _ ->
+        # A child's exit can arrive first during a cascade. Let OTP handle the dead
+        # parent's link exit with the parent's actual reason.
+        {:noreply, s}
     end
   end
 
