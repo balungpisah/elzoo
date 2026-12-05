@@ -14978,7 +14978,7 @@
       ],
       "issue": 1229,
       "url": "https://github.com/balungpisah/elzoo/issues/1229",
-      "issue_body_sha256": "c684edcc7f146faa4bce9ce1111403d43ca17056d2502256b8ce16040fb63a4b"
+      "issue_body_sha256": "a3e2d7f388bf3efa9f2f9665dcafb281632a55fcd41a89f7bc18750cf3af75fc"
     },
     {
       "id": "ELZ-506",
@@ -16717,6 +16717,148 @@
       "issue": 1457,
       "url": "https://github.com/balungpisah/elzoo/issues/1457",
       "issue_body_sha256": "6c9e36d70e5e7d0c4bc196bd656fcba4433347f806d0540361541bd3003db876"
+    },
+    {
+      "id": "ELZ-571",
+      "title": "ELZ-571 \u2014 Wave 4 exposes the conversation window in its read view",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-419",
+        "ELZ-567"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-571-wave4-conversation-view-window.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1465,
+      "url": "https://github.com/balungpisah/elzoo/issues/1465",
+      "issue_body_sha256": "da514db13f60009eee6b2c669bddd27b27de0588770c085dd6269a98cf6ea7fe"
+    },
+    {
+      "id": "ELZ-572",
+      "title": "ELZ-572 \u2014 Wave 4 supports an offline cutover from the old checked-command resource",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-419",
+        "ELZ-567",
+        "ELZ-571"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-572-wave4-checked-command-v1-cutover.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1466,
+      "url": "https://github.com/balungpisah/elzoo/issues/1466",
+      "issue_body_sha256": "c17c3f77764b00e80511520a739efb639fb8efa126b0b5e14edd7da38985f098"
+    },
+    {
+      "id": "ELZ-575",
+      "title": "ELZ-575 \u2014 assembly/run-engine lets later slots progress when an event wait cannot activate within the state bound",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-430",
+        "ELZ-505"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-575-run-engine-skip-oversize-event-activation.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1467,
+      "url": "https://github.com/balungpisah/elzoo/issues/1467",
+      "issue_body_sha256": "c80c78c03b4fddf39899523c87a5fcc19f3b1a42c171d3184ae17d496522a2ac"
+    },
+    {
+      "id": "ELZ-576",
+      "title": "ELZ-576 \u2014 assembly/run-host samples the pause deadline after confirming engine readiness",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-421"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-576-run-host-sample-pause-at-submit.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1468,
+      "url": "https://github.com/balungpisah/elzoo/issues/1468",
+      "issue_body_sha256": "e5d07e78e80e70655d3bf8bf0143bdd3568f00ec62f7d24c6e49ab1eb1c2f8f7"
+    },
+    {
+      "id": "ELZ-577",
+      "title": "ELZ-577 \u2014 delivery/data-stream keeps admission deadline coverage when a sample misses its time window",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-154"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-577-data-stream-bound-admission-sweep.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1469,
+      "url": "https://github.com/balungpisah/elzoo/issues/1469",
+      "issue_body_sha256": "029981c8c149428167be6324c51c0aec8fb053b5ee59023dd7d202013d05775a"
+    },
+    {
+      "id": "ELZ-578",
+      "title": "ELZ-578 \u2014 assembly/run-host preserves the host exit reason during a child shutdown cascade",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-576"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1470,
+      "url": "https://github.com/balungpisah/elzoo/issues/1470",
+      "issue_body_sha256": "40a6f517fb953376d007ff3488999aa484cda05410b5c3184eb959998ffa9c91"
     }
   ],
   "entries": [
