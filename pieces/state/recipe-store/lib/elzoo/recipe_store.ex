@@ -21,7 +21,9 @@ defmodule Elzoo.RecipeStore do
 
   A delete commits the mark first and only then deletes every artifact version
   through `Artifact.delete_all/3` (staging versions included), so no artifact
-  record is deleted while the tenant stream holds no mark.
+  record is deleted while the tenant stream holds no mark. The host runs
+  `sweep_deleted/3` cycles to finish erases under those marks without a
+  caller repeating put or delete, including unrecorded object keys.
 
   No process, no cache, no listing across tenants. No package content appears
   in an error; this module emits no log and no telemetry event.
@@ -294,6 +296,87 @@ defmodule Elzoo.RecipeStore do
         :ok -> {:ok, :deleted}
         {:error, reason} -> {:error, {:delete_incomplete, reason}}
       end
+    end
+  end
+
+  @doc """
+  Finishes erases for marked identities of the caller's tenant, in ascending
+  identity byte order. `opts` takes `:after` (identity or nil, default nil) and
+  `:limit` (1..100, default 20). Returns `{:ok, %{results: results, next: next}}`
+  with identity => :deleted or {:delete_incomplete, reason}; next is the last
+  identity when more follow, otherwise nil. No tenant record is appended.
+
+  After each complete `Artifact.delete_all/3` erase, walks the unrecorded
+  object keys through `Artifact.sweep_unrecorded/4` in pages of at most 100
+  (capped by the object-store configuration). Any
+  refused/unknown key delete counts toward {:unrecorded_pending, count};
+  dependency errors (including list failures) are returned as incomplete.
+  The dependency's legacy-key exception applies. The identity limit does
+  not bound the number of object pages. The host runs full cycles from nil,
+  retries incomplete identities in later cycles and allows object listing.
+  """
+  def sweep_deleted(rs, caller, opts) do
+    with {:ok, after_id, limit} <- sweep_opts(opts),
+         :ok <- store(rs),
+         :ok <- check_caller(caller),
+         {:ok, loaded} <- load(rs, caller.tenant) do
+      marked =
+        for {id, %{deleted: true}} <- loaded.state.versions,
+            is_nil(after_id) or id > after_id,
+            do: id
+
+      {page, rest} = marked |> Enum.sort() |> Enum.split(limit)
+
+      results =
+        Map.new(page, fn id ->
+          result =
+            with :ok <- artifact_delete(rs, caller, id),
+                 :ok <- sweep_unrecorded(rs.artifact, caller, artifact_id(id), nil, 0) do
+              :deleted
+            else
+              {:error, reason} -> {:delete_incomplete, reason}
+            end
+
+          {id, result}
+        end)
+
+      {:ok, %{results: results, next: if(rest == [], do: nil, else: List.last(page))}}
+    end
+  end
+
+  defp sweep_opts(opts) do
+    if is_list(opts) and Keyword.keyword?(opts) and Keyword.keys(opts) -- [:after, :limit] == [] do
+      after_id = Keyword.get(opts, :after)
+      limit = Keyword.get(opts, :limit, 20)
+
+      if (is_nil(after_id) or check_identity(after_id) == :ok) and
+           is_integer(limit) and limit in 1..100,
+         do: {:ok, after_id, limit},
+         else: {:error, {:invalid, :opts}}
+    else
+      {:error, {:invalid, :opts}}
+    end
+  end
+
+  defp sweep_unrecorded(art, caller, id, continuation, pending) do
+    page_size = min(100, art.object_store.max_page_size)
+
+    case Artifact.sweep_unrecorded(art, caller, id,
+           page_size: page_size,
+           continuation: continuation
+         ) do
+      {:ok, %{deleted: deleted, continuation: next}} ->
+        pending =
+          pending + Enum.count(deleted, fn {_, outcome} -> outcome not in [:deleted, :absent] end)
+
+        cond do
+          not is_nil(next) -> sweep_unrecorded(art, caller, id, next, pending)
+          pending == 0 -> :ok
+          true -> {:error, {:unrecorded_pending, pending}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

@@ -4220,6 +4220,143 @@ defmodule Elzoo.Wave4ChannelTest do
   end
 
   @tag timeout: 300_000
+  test "conversation window tracks the 32-entry tail across all projections", %{fixture: fixture} do
+    helper = Elzoo.Wave4ChannelTestHelper
+    scope = helper.scope(fixture.profile)
+    resource = fixture.profile.conversation_id
+    headers = [{"x-test-read-token", "trusted"}]
+
+    listener =
+      helper.listener!(fixture,
+        principal: fn conn ->
+          case Plug.Conn.get_req_header(conn, "x-test-read-token") do
+            ["trusted"] -> {:ok, scope}
+            _ -> {:error, :forbidden}
+          end
+        end
+      )
+
+    assert {:ok, empty} = Wave4ChannelExample.view(fixture.host, scope)
+    assert Map.get(empty, :conversation_window) == %{first_sequence: nil, last_sequence: 0}
+    assert empty.revision == 0
+    assert empty.messages == []
+    assert empty.associations == []
+    assert empty.runs == []
+
+    assert {:ok, _} = Application.ensure_all_started(:inets)
+    assert {:ok, {{_, 200, _}, _, body}} = helper.get(listener, resource, headers: headers)
+
+    assert Jason.decode!(body)["view"]["conversation_window"] ==
+             %{"first_sequence" => nil, "last_sequence" => 0}
+
+    event = helper.event()
+    input_id = event["input_id"]
+    answer_id = helper.answer_id(input_id)
+    run_id = run_id_of(fixture, event)
+    association = %{input_message_id: input_id, run_id: run_id}
+
+    assert {:ok, {{_, 202, _}, _, _}} = helper.post(listener, event)
+    assert_round_completes!(fixture, event, 3)
+    assert {:ok, short} = Wave4ChannelExample.view(fixture.host, scope)
+    assert short.conversation_window == %{first_sequence: 1, last_sequence: 3}
+    assert Enum.map(short.messages, & &1.message_id) == [input_id, answer_id]
+    assert short.associations == [association]
+    assert [%{run_id: ^run_id, outcome: :completed}] = short.runs
+
+    owner = helper.conversation_owner(fixture)
+    for sequence <- 4..32, do: append_window_input!(owner, sequence, fixture.profile.actor)
+
+    {store, probe} = Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture.conversation_store)
+    :sys.replace_state(fixture.host, &put_in(&1.conversation.store, store))
+
+    for head <- 32..34 do
+      if head > 32, do: append_window_input!(owner, head, fixture.profile.actor)
+      Elzoo.Wave4ChannelTest.ReadProbe.reset(probe)
+
+      assert {:ok, view} = Wave4ChannelExample.view(fixture.host, scope)
+      assert view.conversation_window == %{first_sequence: head - 31, last_sequence: head}
+      assert view.revision == 3
+      assert view.revision != view.conversation_window.last_sequence
+
+      first_messages = if head == 32, do: [input_id, answer_id], else: [answer_id]
+
+      assert Enum.map(view.messages, & &1.message_id) ==
+               first_messages ++ Enum.map(4..head, &"window-input-#{&1}")
+
+      assert %{role: "assistant", input_message_id: ^input_id, run_id: ^run_id} =
+               Enum.find(view.messages, &(&1.message_id == answer_id))
+
+      assert view.associations == if(head <= 33, do: [association], else: [])
+      assert view.runs == if(head <= 33, do: short.runs, else: [])
+      assert Elzoo.Wave4ChannelTest.ReadProbe.calls(probe) == [:head, :read]
+      assert Elzoo.Wave4ChannelTest.ReadProbe.read_froms(probe) == [head - 31]
+
+      if head == 33 do
+        assert {:ok, {{_, 200, _}, _, body}} = helper.get(listener, resource, headers: headers)
+
+        assert Jason.decode!(body)["view"]["conversation_window"] ==
+                 %{"first_sequence" => 2, "last_sequence" => 33}
+
+        assert {:ok, {{_, 404, _}, _, _}} =
+                 helper.get(listener, resource, headers: headers, query: "limit=1")
+      end
+    end
+  end
+
+  test "conversation window and rows use the same head during a concurrent append", %{
+    fixture: fixture
+  } do
+    helper = Elzoo.Wave4ChannelTestHelper
+    owner = helper.conversation_owner(fixture)
+    scope = helper.scope(fixture.profile)
+    append_window_input!(owner, 1, fixture.profile.actor)
+    {store, probe} = Elzoo.Wave4ChannelTest.ReadProbe.attach(fixture.conversation_store)
+    :sys.replace_state(fixture.host, &put_in(&1.conversation.store, store))
+
+    parent = self()
+    token = make_ref()
+
+    Elzoo.Wave4ChannelTest.ReadProbe.transform(probe, :head, fn
+      {:ok, %{revision: 1}} = sampled, 1 ->
+        send(parent, {:window_head_sampled, token})
+
+        receive do
+          {:continue_window_read, ^token} -> sampled
+        after
+          5_000 -> exit(:window_read_barrier_timeout)
+        end
+
+      head, _count ->
+        head
+    end)
+
+    reader = Task.async(fn -> Wave4ChannelExample.view(fixture.host, scope) end)
+    assert_receive {:window_head_sampled, ^token}, 5_000
+    assert Elzoo.Wave4ChannelTest.ReadProbe.calls(probe) == [:head]
+    append_window_input!(owner, 2, fixture.profile.actor)
+    send(fixture.host, {:continue_window_read, token})
+
+    assert {:ok, sampled} = Task.await(reader)
+    assert sampled.conversation_window == %{first_sequence: 1, last_sequence: 1}
+    assert Enum.map(sampled.messages, & &1.message_id) == ["window-input-1"]
+    assert Elzoo.Wave4ChannelTest.ReadProbe.calls(probe) == [:head, :read]
+
+    assert {:ok, next} = Wave4ChannelExample.view(fixture.host, scope)
+    assert next.conversation_window == %{first_sequence: 1, last_sequence: 2}
+    assert Enum.map(next.messages, & &1.message_id) == ["window-input-1", "window-input-2"]
+  end
+
+  defp append_window_input!(owner, sequence, actor) do
+    assert {:ok, %{sequence: ^sequence}} =
+             Conversation.append_input(owner, %{
+               message_id: "window-input-#{sequence}",
+               role: "source",
+               actor: actor,
+               text: "delivered input"
+             })
+  end
+
+  @tag timeout: 300_000
   test "admission reserves no conversation space for the future association and answer", %{
     fixture: fixture
   } do
@@ -14300,6 +14437,7 @@ defmodule Elzoo.Wave4ChannelTest do
     scope = Elzoo.Wave4ChannelTestHelper.scope(fixture.profile)
     assert {:ok, view} = Elzoo.Wave4ChannelExample.view(fixture.host, scope)
     assert %{waits: [wait]} = view.event_waits
+    assert view.conversation_window == %{first_sequence: 1, last_sequence: 2}
     assert wait.status == :waiting
     assert wait.source_id == fixture.profile.reply_source_id
     assert byte_size(wait.correlation_id) in 1..128
@@ -14371,6 +14509,9 @@ defmodule Elzoo.Wave4ChannelTest do
              Elzoo.Wave4ChannelTestHelper.get(reply_listener, fixture.profile.conversation_id)
 
     assert Jason.decode!(first_body) == Jason.decode!(second_body)
+
+    assert Jason.decode!(first_body)["view"]["conversation_window"] ==
+             %{"first_sequence" => 1, "last_sequence" => 2}
 
     assert wait.occurrence ==
              Jason.decode!(first_body)["view"]["event_waits"]["waits"]
