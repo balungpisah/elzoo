@@ -312,6 +312,7 @@ defmodule Elzoo.RunEngine.TestHelper do
     reopen_prefix = recovery[:prefix]
     {effect_bindings, overrides} = Keyword.pop(overrides, :effect_bindings, %{})
     {unit_store, overrides} = Keyword.pop(overrides, :unit_store)
+    {retention_count, overrides} = Keyword.pop(overrides, :retention_count, 1_024)
     # The schema and its migration stay on TestRepo (the owner). The runtime Store calls use
     # `store_repo` when the caller supplies one, such as an application-role connection;
     # `grant` runs on the new schema after the migration, before the first Store call.
@@ -381,7 +382,7 @@ defmodule Elzoo.RunEngine.TestHelper do
     unit_opts = [
       operator:
         {RunEngine, :step, %{version: unit_version, control: nil, slots: %{}, requests: %{}}},
-      retention_count: 1_024,
+      retention_count: retention_count,
       max_record_bytes: 16_777_216,
       max_checkpoint_bytes: 33_554_432,
       offer: fn item ->
@@ -674,7 +675,7 @@ defmodule Elzoo.RunEngine.TestHelper do
 
     reader_opts =
       if protocol_version == 2,
-        do: [result_reader: %{evidence_store: evidence_store, retention_count: 1_024}],
+        do: [result_reader: %{evidence_store: evidence_store, retention_count: retention_count}],
         else: []
 
     opts = Keyword.merge(opts, version_opts ++ source_opts ++ reader_opts ++ overrides)
@@ -826,6 +827,47 @@ defmodule Elzoo.RunEngine.TestHelper do
           Process.sleep(5)
           wait_for(engine, predicate, left - 1)
         )
+  end
+
+  def wait_for_finish_status(engine, predicate, started_at, deadline) do
+    wait_for_finish_status(engine, predicate, started_at, deadline, nil)
+  end
+
+  defp wait_for_finish_status(engine, predicate, started_at, deadline, last_view) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0, do: finish_wait_failed("poll deadline exhausted", started_at, last_view)
+
+    # Match RunEngine.status/1's ordinary 60-second limit within the fixture deadline.
+    case status_with_timeout(engine, min(remaining, 60_000)) do
+      {:ok, view} ->
+        if predicate.(view) and System.monotonic_time(:millisecond) < deadline do
+          view
+        else
+          Process.sleep(min(5, max(0, deadline - System.monotonic_time(:millisecond))))
+          wait_for_finish_status(engine, predicate, started_at, deadline, view)
+        end
+
+      :timed_out ->
+        finish_wait_failed("status call timed out", started_at, last_view)
+    end
+  end
+
+  defp status_with_timeout(engine, timeout) do
+    GenServer.call(engine, :status, timeout)
+  catch
+    :exit, {:timeout, {GenServer, :call, _}} -> :timed_out
+  end
+
+  defp finish_wait_failed(phase, started_at, last_view) do
+    elapsed = System.monotonic_time(:millisecond) - started_at
+
+    observation =
+      if is_nil(last_view),
+        do: "No status succeeded.",
+        else: "Last successful view was #{inspect(last_view)}."
+
+    flunk("Finish-room setup #{phase} after #{elapsed} ms. #{observation}")
   end
 
   def rows(c) do

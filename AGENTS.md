@@ -288,7 +288,8 @@ that the paragraph "Choose local evidence" below asks for.
 
 A Piece task changes only files in Piece directories, the index and generated
 files of section 3, and documents. `scripts/ci-change-class.py` decides this.
-The small gate runs format, compile, the ledger and Registry checks, the
+The small gate runs format, compile, the ledger and Registry checks (including
+compiled Piece references against their declared closure), the
 classifier guard `scripts/test-ci-change-class.py`, the tests
 of each changed Piece and of each ready Piece that depends on it, the root
 tests that read the index, and the per-ID consumers of those IDs. One of the
@@ -566,7 +567,10 @@ hosted check on the exact head and then merges with a merge commit. After it
 merges a pull request that amended its task text, the queue sets the issue
 body to the merged task file (a new task's issue of the one-PR path is only
 verified: its body must already be the new file before the merge). The
-required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
+required checks on `main` are `check-hosted` and `gleam-hosted`. Only the
+identity that runs the queue can merge into `main`, including under protection
+enforced for administrators, and a fork pull request is refused because its
+required checks fail. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
 
 **Text-only change** (owner decision, 2026-12-03, ELZ-554). A pull request
 whose every changed path is a file under `tasks/`, or one of

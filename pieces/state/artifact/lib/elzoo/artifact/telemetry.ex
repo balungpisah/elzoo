@@ -15,6 +15,8 @@ defmodule Elzoo.Artifact.Telemetry do
   | `[:elzoo, :artifact, :deleted]` | abort or delete moved a version to `:deleted` | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`) |
   | `[:elzoo, :artifact, :integrity_failure]` | `get`/`status`/`commit` found hash evidence disagreeing with the record | `version` | `tenant`, `artifact_id`, `via` (`:get`, `:commit`, `:status`) |
 
+  | `[:elzoo, :artifact, :checkpoint]` | after an automatic or explicit checkpoint attempt | `sequence`, `rows_since`, `chunks_written`, `nodes_written`, `depth` | `tenant`, `artifact_id` (nil for index), `stream`, `trigger`, `outcome` |
+
   Artifact bytes never appear in events; neither do object keys, credentials
   or stored checksums (ids, hashes, sizes and terms may, per the Contract —
   this family emits ids and sizes only). Handlers are synchronous and may be
@@ -25,7 +27,8 @@ defmodule Elzoo.Artifact.Telemetry do
     [:elzoo, :artifact, :staged],
     [:elzoo, :artifact, :committed],
     [:elzoo, :artifact, :deleted],
-    [:elzoo, :artifact, :integrity_failure]
+    [:elzoo, :artifact, :integrity_failure],
+    [:elzoo, :artifact, :checkpoint]
   ]
 
   @uploads [:committed, :uncertain]
@@ -69,6 +72,18 @@ defmodule Elzoo.Artifact.Telemetry do
         artifact_id: id,
         via: via
       })
+
+  def checkpoint(scope, kind, trigger, outcome, measurements) do
+    stream = if kind == :artifact, do: :artifact, else: :index
+
+    emit([:elzoo, :artifact, :checkpoint], measurements, %{
+      tenant: scope.tenant,
+      artifact_id: scope.artifact_id,
+      stream: stream,
+      trigger: trigger,
+      outcome: outcome
+    })
+  end
 
   defp emit(event, measurements, metadata) when event in @events,
     do: :telemetry.execute(event, measurements, metadata)

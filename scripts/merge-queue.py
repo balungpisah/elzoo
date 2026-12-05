@@ -1177,6 +1177,59 @@ class Queue:
         require(re.fullmatch(r"[A-Za-z0-9-]{1,39}", login or ""), "Invalid authenticated login; refusing")
         return login
 
+    def check_settings(self):
+        """Refuse unless main's required checks and push restrictions match the queue policy."""
+        def read(path):
+            try:
+                value = self.api(path)
+            except (QueueError, OSError, subprocess.TimeoutExpired) as error:
+                raise QueueError(f"Cannot read {path}: {error}") from error
+            require(isinstance(value, dict), f"Invalid response for {path}")
+            return value
+
+        protection = read("branches/main/protection")
+
+        def field(name):
+            value = protection.get(name)
+            require(isinstance(value, dict), f"main protection {name} is missing or invalid")
+            return value
+
+        status = field("required_status_checks")
+        checks = status.get("checks")
+        expected_checks = {"check-hosted", "gleam-hosted"}
+        require(isinstance(checks, list) and len(checks) == 2
+                and all(isinstance(check, dict) and isinstance(check.get("context"), str) for check in checks)
+                and {check["context"] for check in checks} == expected_checks,
+                "main protection required_status_checks.checks must contain exactly check-hosted and gleam-hosted")
+        if "contexts" in status:
+            contexts = status["contexts"]
+            require(isinstance(contexts, list) and len(contexts) == 2
+                    and all(isinstance(context, str) for context in contexts)
+                    and set(contexts) == expected_checks,
+                    "main protection required_status_checks.contexts must match the required checks")
+        require(all(type(check.get("app_id")) is int and check["app_id"] == 15368 for check in checks),
+                "main protection required_status_checks.checks app_id must be 15368")
+        require(status.get("strict") is False, "main protection required_status_checks.strict must be false")
+
+        for name, expected in (("enforce_admins", True), ("allow_force_pushes", False), ("allow_deletions", False)):
+            require(field(name).get("enabled") is expected, f"main protection {name}.enabled must be {str(expected).lower()}")
+
+        restricted = field("restrictions")
+        try:
+            login = self.login()
+        except (QueueError, OSError, subprocess.TimeoutExpired) as error:
+            raise QueueError(f"Cannot read user for main protection restrictions.users: {error}") from error
+        users = restricted.get("users")
+        require(isinstance(users, list) and len(users) == 1 and isinstance(users[0], dict)
+                and users[0].get("login") == login,
+                "main protection restrictions.users must contain only the authenticated queue identity")
+        for name in ("teams", "apps"):
+            require(restricted.get(name) == [], f"main protection restrictions.{name} must be empty")
+
+        approval = read("actions/permissions/fork-pr-contributor-approval")
+        require(approval.get("approval_policy") == "all_external_contributors",
+                "fork-pr-contributor-approval approval_policy must be all_external_contributors")
+
     def start(self):
         """ELZ-544: before any pull request, this queue's own copy of `check-roadmap.py --live` must pass: a body that
         a queue run left stale (it died between its merge and its issue update) is found before the next merge."""
@@ -1212,6 +1265,7 @@ class Queue:
             detail = "; ".join(rows) if rows else (result.stderr.strip() or result.stdout.strip())[:500]
             raise QueueError(f"Queue not started: python3 scripts/check-roadmap.py --live fails: {detail}. "
                              "Set each named issue body to its task file on main (docs/development/13-coordinator.md)")
+        self.check_settings()
 
     def stale_rows(self):
         """Each published row of this checkout's plan whose live issue body has another SHA-256, as `ELZ-NNN (#n)`."""
@@ -1473,6 +1527,7 @@ class Queue:
             # ELZ-544: the amendment check and its requirements once more, on the fresh head and body (read after the
             # evidence) and the comments as they are now.
             amendment = self.amendment(fresh)
+            self.check_settings()
             try:
                 self.text("gh", "pr", "merge", str(number), "-R", REPO,
                           "--merge", "--match-head-commit", pr["headRefOid"])
@@ -1552,11 +1607,26 @@ def default_lock_path():
 
 def main(argv=None, queue=None, lock_path=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("prs", type=positive_int, nargs="+", metavar="PR")
+    parser.add_argument("prs", type=positive_int, nargs="*", metavar="PR")
+    parser.add_argument("--check-settings", action="store_true", help="check repository settings without merging")
     parser.add_argument("--continue-on-failure", action="store_true")
     parser.add_argument("--timeout", type=positive_int, default=10800,
                         help="maximum seconds per PR (default: 10800)")
     args = parser.parse_args(argv)
+    if args.check_settings:
+        if args.prs or args.continue_on_failure:
+            parser.error("--check-settings runs without queue arguments")
+        queue = queue or Queue(timeout=args.timeout, emit=lambda text, **kw: print(text, file=sys.stderr, **kw))
+        queue.deadline = queue.clock() + queue.timeout
+        try:
+            queue.check_settings()
+        except QueueError as error:
+            print(f"Queue settings refused: {error}", file=sys.stderr, flush=True)
+            return 1
+        print("ELZOO SETTINGS OK", flush=True)
+        return 0
+    if not args.prs:
+        parser.error("provide at least one PR or use --check-settings")
     # Pre-review note 13: one queue run at a time on one repository (a second run between another run's merge and
     # its issue update would pass its start-up check). Runs on other hosts are not covered.
     # The kernel releases the lock when the process ends, also after a crash: the file that stays needs no clearing,

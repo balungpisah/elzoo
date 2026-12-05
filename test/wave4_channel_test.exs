@@ -3267,7 +3267,7 @@ defmodule Elzoo.Wave4ChannelTest do
 
     refute before_native_input == after_native_input
     assert {:blocked, :native_input} = Wave4ChannelExample.advance(fixture.host)
-    assert Registry.lookup(fixture.native.registry, unit_id) == []
+    assert is_nil(GenServer.whereis({:via, Registry, {fixture.native.registry, unit_id}}))
     assert :not_found = Elzoo.DynamicUnits.find(fixture.directory, unit_id)
     assert Task.Supervisor.children(fixture.native.task_supervisor) == []
 
@@ -3310,7 +3310,7 @@ defmodule Elzoo.Wave4ChannelTest do
     assert {:unknown, :native_input} = Wave4ChannelExample.advance(fixture.host)
     assert Agent.get(fixture.native_controller, &Map.get(&1.faults, :read)) == nil
     assert {:blocked, :native_input} = Wave4ChannelExample.advance(fixture.host)
-    assert Registry.lookup(fixture.native.registry, unit_id) == []
+    assert is_nil(GenServer.whereis({:via, Registry, {fixture.native.registry, unit_id}}))
     assert :not_found = Elzoo.DynamicUnits.find(fixture.directory, unit_id)
     assert Task.Supervisor.children(fixture.native.task_supervisor) == []
 

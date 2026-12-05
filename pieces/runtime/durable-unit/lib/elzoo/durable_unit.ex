@@ -63,12 +63,26 @@ defmodule Elzoo.DurableUnit do
     }
   end
 
+  # start_link/1 returns once the options are valid. Recovery runs in the started Unit, in
+  # handle_continue/2, before any call or input is handled, so a supervisor's start or stop of
+  # a recovering Unit does not wait for its pattern step.
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
 
-    with :ok <- validate_options(opts),
-         {:ok, writer} <-
+    case validate_options(opts) do
+      :ok -> {:ok, %{opts: opts, writer: nil}, {:continue, :recover}}
+      {:error, :invalid_options} -> {:stop, :invalid_options}
+    end
+  catch
+    _, _ -> {:stop, {:shutdown, :durable_unit_recovery_failed}}
+  end
+
+  # The recovery that init/1 did before, in the same order and with the same results. A failure
+  # is the Unit's exit with the same {:shutdown, reason}, so a transient child is not restarted.
+  @impl true
+  def handle_continue(:recover, %{opts: opts} = state) do
+    with {:ok, writer} <-
            Writer.start_link(
              store: Keyword.fetch!(opts, :store),
              stream: Keyword.fetch!(opts, :stream),
@@ -94,18 +108,16 @@ defmodule Elzoo.DurableUnit do
       case finish_pending(state) do
         {:ok, state} ->
           offer_pass(state)
-          {:ok, state}
+          {:noreply, state}
 
         {:stop, reason, _, state} ->
-          stop_writer(state)
-          {:stop, {:shutdown, reason}}
+          {:stop, {:shutdown, reason}, state}
       end
     else
-      {:error, :invalid_options} -> {:stop, :invalid_options}
-      _ -> {:stop, {:shutdown, :durable_unit_recovery_failed}}
+      _ -> {:stop, {:shutdown, :durable_unit_recovery_failed}, state}
     end
   catch
-    _, _ -> {:stop, {:shutdown, :durable_unit_recovery_failed}}
+    _, _ -> {:stop, {:shutdown, :durable_unit_recovery_failed}, state}
   end
 
   @impl true
@@ -277,6 +289,8 @@ defmodule Elzoo.DurableUnit do
     _, _ -> {:error, :offer_unavailable}
   end
 
+  # Recovery may end before a Writer has started.
+  defp stop_writer(%{writer: nil}), do: :ok
   defp stop_writer(state), do: Process.exit(state.writer, :shutdown)
 
   defp validate_options(opts) do
