@@ -61,10 +61,17 @@ directory, with no output Piece ID, no Contract change and no change to
 `lib/`, `cure/`, `examples/`, `README.md`, `piece.json` or an index row
 (section 3), and it keeps the Piece flow's gates (exact-head
 `check-piece`, section 6 review, merge queue). For either: create the
-issue from the task file without `task`, claim with the section 2 API lock,
+fresh issue from the task file without `task`. The coordinator decides it has never
+been used for another report or publication; before the API claim or PR creation, post on the issue
+`One-PR publication: ELZ-NNN, freshly created without task label`. Include
+`One-PR: <URL of that issue comment>` in the pull request body. Then claim with the section 2 API lock
 and commit the task, its published job row with live body hash and the change
 on `task/ELZ-###`. Close the task issue and the reporting issue if any.
-Do not offer it to another worker. All review, gate and queue rules remain.
+Do not offer it to another worker. The new row uses ordinary independent review, not an
+`Amended:` item or marked task-text review. All other review, gate and queue rules remain.
+The queue checks issue agreement and publication provenance before evidence and again before merging.
+API chronology establishes that the unedited attestation predates or coincides with PR creation, not
+when the branch was claimed; the pre-claim procedure and historical freshness are the coordinator's decision.
 See the coordinator guide for publication details.
 
 Local service availability does not change the hosted check class.
@@ -528,8 +535,8 @@ The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
 hosted check on the exact head and then merges with a merge commit. After it
 merges a pull request that amended its task text, the queue sets the issue
-body to the merged task file (a new task's issue of the one-PR path is only
-verified: its body must already be the new file before the merge). The
+body to the merged task file. A new task's one-PR issue is instead verified against the
+merged task file without setting its body; its live body and provenance must already pass before the merge. The
 required checks on `main` are `check-hosted` and `gleam-hosted`. Only the
 identity that runs the queue can merge into `main`, including under protection
 enforced for administrators, and a fork pull request is refused because its

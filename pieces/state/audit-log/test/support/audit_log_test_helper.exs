@@ -229,7 +229,7 @@ defmodule Elzoo.AuditLog.Harness do
   USAGE on the audit schema and EXECUTE on elzoo_capture_on(), and nothing else there.
   """
   def grant_app!(repo, %{prefix: prefix, carbonite: carbonite}, opts \\ []) do
-    role = app_role!()
+    role = Keyword.get_lazy(opts, :role, &app_role!/0)
     query!(repo, ~s(GRANT USAGE ON SCHEMA #{prefix} TO "#{role}"))
 
     query!(

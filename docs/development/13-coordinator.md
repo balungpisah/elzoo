@@ -12,14 +12,27 @@
   repairs.** If the coordinator does
   the work itself, there is no output Piece ID or Piece Contract change, and
   the task is not offered to another worker, publication and implementation
-  may share one `task/ELZ-###` PR. Write the task, create its issue from the
-  file without `task`, and claim the branch with the section 2 API lock.
+  may share one `task/ELZ-###` PR. Write the task and create a fresh issue from
+  the file without `task`. The coordinator decides that the issue was never used
+  for another report or publication. Before claiming or opening the PR, post the
+  exact line `One-PR publication: ELZ-NNN, freshly created without task label`
+  on that issue. Do not edit this attestation later or reuse a previously used
+  issue. Claim with the section 2 API lock and include
+  `One-PR: <URL of that issue comment>` in the PR body.
   Commit the task file, its job row (the fields in step 3 below, including the
   live issue-body hash, with no outputs) and implementation. Regenerate the
   plan views. Close the task issue and reporting issue if any in the PR.
   No separate publication PR, publication merge wait or task label is needed:
   no worker is waiting to claim it. The review that `AGENTS.md` section 6 requires, exact-head hosted
-  evidence, freeze rules and the queue are unchanged. Classify the actual
+  evidence, freeze rules and the queue apply. This new task uses ordinary review
+  (no nonempty `Amended:` item or special marked review). If a review correction changes
+  the new file, update the live issue body and row digest and obtain covering review;
+  keep the original attestation. The API checks issue creator and attestation author,
+  current label and content, unedited issue-comment chronology through PR creation,
+  and all pages of issue history for renames or task-label history. The API cannot
+  verify the branch-claim time or prove historical freshness beyond those signals;
+  the coordinator's pre-claim procedure and historical-use decision remain required.
+  Classify the actual
   paths using the decision tree in `AGENTS.md` section 1. A test-only repair
   of one ready Piece may use this path too, under the conditions of
   `AGENTS.md` section 1 (listed test files only, no output, Contract, library,
@@ -50,11 +63,13 @@
   an open pull request, with the body edit of step 4 after the merge (and
   `--title` there when the title changes). The worker then merges `main` into
   its branch and continues; its own pull request does not touch those lines.
-- **After the last review of an amending pull request**, nobody but the queue
-  merges `main` into it: the queue counts only its own update merge as the
-  reviewed head, and any other merge of `main` (by the worker or by you)
-  needs a new review record of the new head. An ordinary task may cross the
-  exempt merges of main described in AGENTS.md section 6.
+- **After the last review of an amending pull request**, a merge of `main`
+  needs a new marked review of its head unless the queue positively identifies
+  its own clean result commit. The server's asynchronous update does not
+  identify that commit, so it needs fresh marked review. An ordinary task may cross
+  the exempt merges of main described in AGENTS.md section 6, but still
+  needs the automated reviewer on the exact pushed/observed head or authorized
+  replacement.
 - **Queue review admission (ELZ-552).** The queue checks the record before evidence
   and again right before the merge; it also checks the automated reviewer's
   status and all review threads. If a record is missing or does not cover the
@@ -65,6 +80,19 @@
   The queue binds only merges it makes: without ELZ-495's main protection
   (`enforce_admins: true` and merges restricted to the queue's login), a hand merge
   bypasses every queue check; with that protection only the queue's identity can merge.
+- **Late queue admission (ELZ-581).** The queue binds the final backend and required
+  Gleam checks to the collected complete attempt, including executed-job
+  start time, and checks for newer applicable run IDs. It reads fresh PR eligibility
+  and the checked body, then canonical main, as the last observations before merging.
+  If any differs, inspect the changed evidence, obtain a full exact-head check and any
+  required reviewed record or replacement on the resulting head, then restart from a
+  clean current main checkout. Never substitute a later green status for old jobs.
+  Stale-head updates use the server's expected-head conditional REST request with
+  the freeze and canonical ref preflight; a refusal or ambiguous response is not
+  retried. A later matching lineage does not prove the server update's authorship.
+  Inspect the actual head and get the required review before restarting. The API
+  cannot atomically guard main or the run attempt at merge time; the last reads
+  narrow, not eliminate, that window. Keep one serial coordinator.
 - Publish the tasks that are ready to publish as one pull request, in this
   order. Only one publication is open at one time: two of them conflict in
   `docs/plans/release-plan.json` and in the generated views. Prefer opening

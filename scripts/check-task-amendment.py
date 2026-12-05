@@ -412,6 +412,8 @@ def check(git, base, head, branch):
         new_row = own not in mb_rows and main_row is None
         one_pr_faults = []
         if main_row is not None:
+            if own not in mb_rows:
+                raise Refused(f"{own}: its job row already exists at the current base but not at the merge base")
             if not (isinstance(main_row.get("paths"), list) and len(main_row["paths"]) == 1):
                 raise Refused(f"{own}: the base's job row does not name one task file")
             own_path = main_row["paths"][0]
@@ -425,6 +427,9 @@ def check(git, base, head, branch):
                 one_pr_faults.append(f"the one-PR path may only add tasks/{own}-<slug>.md, not {own_path}")
             elif any(blob(git, rev, own_path) is not None for rev in dict.fromkeys((merge_base, base))):
                 one_pr_faults.append(f"the one-PR path may only add a new file: {own_path} exists at the base")
+            title = head_rows[own].get("title")
+            if not isinstance(title, str) or not title.startswith(own + " — "):
+                one_pr_faults.append(f"{own}: the new row's title must start with {own} — ")
             issue = head_rows[own].get("issue")
             if type(issue) is not int or issue <= 0:
                 one_pr_faults.append(f"{own}: the new row's issue must be a positive integer, not {issue!r}")
