@@ -99,24 +99,31 @@ AGGREGATE_SKIPPED_NAME = "check-aggregate (${{ matrix.shard }}/${{ needs.check-p
 AGGREGATE_SHARD_MARKER = "ELZOO AGGREGATE SHARD PASSED"
 AGGREGATE_PLAN_LINE = "ELZOO AGGREGATE PLAN: shards="
 AGGREGATE_BUDGET_LINE = "ELZOO AGGREGATE SHARD OVER BUDGET"
+ROOT_JOB = "check-root"
+ROOT_SHARD_NAME = re.compile(r"check-root \(([1-9][0-9]*)/([1-9][0-9]*)\)")
+ROOT_SKIPPED_NAME = "check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})"
+ROOT_SHARD_MARKER = "ELZOO ROOT A SHARD PASSED"
+ROOT_PLAN_LINE = "ELZOO ROOT A PLAN: shards="
+ROOT_BUDGET_LINE = "ELZOO ROOT A SHARD OVER BUDGET"
+AGGREGATE_MATRIX = (AGGREGATE_JOB, AGGREGATE_SHARD_NAME, AGGREGATE_SKIPPED_NAME, AGGREGATE_PLAN_LINE,
+                    AGGREGATE_SHARD_MARKER, "ids", AGGREGATE_BUDGET_LINE)
+ROOT_MATRIX = (ROOT_JOB, ROOT_SHARD_NAME, ROOT_SKIPPED_NAME, ROOT_PLAN_LINE, ROOT_SHARD_MARKER, "dirs", ROOT_BUDGET_LINE)
 EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _part, _marker in WORK_PARTS) + (HOSTED_JOB,)
 # Small gate: the sixth job of the unit. It runs only in the piece shape and is skipped in the full and docs-only shapes.
 PIECE_JOB = "check-piece"
 PIECE_STEP = "Run the small gate"
-BACKEND_JOBS = EVIDENCE_JOBS + (PIECE_JOB,)
 SPLIT_EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _part, _marker in SPLIT_WORK_PARTS) + (HOSTED_JOB,)
-SPLIT_BACKEND_JOBS = SPLIT_EVIDENCE_JOBS + (PIECE_JOB,)
 # The marker of the single aggregate consumer before ELZ-542 is retired: no job of an accepted run may print it.
 RETIRED_PART_MARKERS = {"ELZOO AGGREGATE CONSUMER PASSED"}
 AGGREGATE_CONSTANTS = "test/support/aggregate_shards.json"
-PART_MARKERS = ({marker for _job, _part, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER}
+PART_MARKERS = ({marker for _job, _part, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER, ROOT_SHARD_MARKER}
                 | RETIRED_PART_MARKERS)
 
 
 def marker_pattern(marker):
     """The log-line pattern of a part marker: the exact line, or for the aggregate shard marker its prefix and the
     rest of the line (it carries the shard, the count and the digest)."""
-    return re.escape(marker) + (r" .*" if marker == AGGREGATE_SHARD_MARKER else "")
+    return re.escape(marker) + (r"(?: .*)?" if marker in (AGGREGATE_SHARD_MARKER, ROOT_SHARD_MARKER) else "")
 FULL_MARKER = "ELZOO CHECK PASSED"
 DOCS_MARKER = "ELZOO DOCS-ONLY CHECK PASSED"
 # Elzoo.CheckSelection.success_marker(%{mode: :piece}); scripts/test-merge-queue.py compares the two.
@@ -624,7 +631,7 @@ class Queue:
 
     def evidence(self, run_id, pr, workflow_id, allow_docs_only=True, allow_piece=True, allow_spike=True):
         """The successful run of the exact head, read as one evidence unit (ELZ-073). Returns (jobs, mode), where
-        jobs maps the complete legacy six-job or fixed split eight-job unit to API objects. Mode "full": all work
+        jobs maps the complete legacy, fixed root-a or root-a matrix unit to API objects. Mode "full": all work
         jobs ran in this attempt and succeeded, check-piece was skipped, each work job printed its part marker and
         the aggregating job printed the full marker. Mode "docs-only": the plan job passed the short check (marker
         line), all work jobs and check-piece were skipped and the aggregating job succeeded. Mode "piece" (small gate):
@@ -646,36 +653,56 @@ class Queue:
                           f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
         jobs = [job for page in pages for job in page["jobs"]]
         names = [job.get("name") for job in jobs]
-        # ELZ-542: the aggregate part's jobs are a matrix; the other jobs are the fixed split unit.
-        shard_names = [n for n in names if isinstance(n, str) and
-                       (AGGREGATE_SHARD_NAME.fullmatch(n) or n in (AGGREGATE_JOB, AGGREGATE_SKIPPED_NAME))]
-        fixed = [n for n in names if n not in shard_names]
-        spike_shape = sorted(fixed) == sorted(SPLIT_BACKEND_JOBS + (SPIKE_JOB,))
-        split = bool(shard_names) and (spike_shape or sorted(fixed) == sorted(SPLIT_BACKEND_JOBS))
-        legacy = sorted(names) == sorted(BACKEND_JOBS) and not shard_names
-        require(split or legacy,
+        require(all(isinstance(name, str) for name in names), "Invalid job name")
+        by_name = {job["name"]: job for job in jobs}
+        require(SHARDS is not None, "The queue's own scripts/aggregate-shards.py is missing or broken: "
+                                    "no sharded run is evidence")
+        root_names = [name for name in names if ROOT_SHARD_NAME.fullmatch(name) or name == ROOT_SKIPPED_NAME]
+        aggregate_names = [name for name in names if
+                           AGGREGATE_SHARD_NAME.fullmatch(name) or name in (AGGREGATE_JOB, AGGREGATE_SKIPPED_NAME)]
+        fixed = sorted(name for name in names if name not in aggregate_names and name not in root_names)
+        work_parts = SPLIT_WORK_PARTS if aggregate_names else WORK_PARTS
+        if root_names:
+            work_parts = tuple(part for part in work_parts if part[0] != ROOT_JOB)
+        required = {PLAN_JOB, HOSTED_JOB, PIECE_JOB, *(part[0] for part in work_parts)}
+        spike_shape = bool(aggregate_names) and fixed == sorted(required | {SPIKE_JOB})
+        require(fixed == sorted(required) or spike_shape,
                 "Expected exactly the five backend jobs and check-piece, or the split unit with its aggregate "
                 "shard jobs, once each")
-        # ELZ-542: the accepted shape is bound to the head's own constants. A head that has them is checked only
-        # as the sharded unit; the legacy unit stays evidence only for a head without them.
-        if legacy:
-            require(not self.head_has_shard_constants(pr),
-                    f"The head carries {AGGREGATE_CONSTANTS}: only the sharded unit is evidence for it, not the "
-                    "legacy unit")
-        work_parts = SPLIT_WORK_PARTS if split else WORK_PARTS
-        by_name = {job["name"]: job for job in jobs}
         require(len(by_name) == len(jobs), "A job name appears twice")
-        unexpanded = shard_names == [AGGREGATE_SKIPPED_NAME]
-        shards = []
-        if split and not unexpanded:
-            shards = self.aggregate_shard_jobs(jobs, shard_names, pr)
+        head = pr["headRefOid"]
+        def git(*args):
+            return self.text("git", *args)
+
+        try:
+            base_shape = SHARDS.constants_shape(SHARDS.constants_at(git, self.fetched_main))
+            constants = SHARDS.constants_at(git, head)
+            head_shape = SHARDS.constants_shape(constants)
+            require(head_shape >= base_shape, "The candidate downgrades the canonical main evidence shape")
+            require(bool(root_names) == (head_shape == SHARDS.MATRIX_ROOT),
+                    "Root-a jobs do not match the candidate's shard constants")
+            require(bool(aggregate_names) == (head_shape != SHARDS.LEGACY),
+                    f"The head and {AGGREGATE_CONSTANTS} disagree with the jobs: "
+                    "only the sharded unit is evidence for a head with the constants")
+            matrices = []
+            if aggregate_names:
+                catalogue = git("show", f"{head}:{SHARDS.CATALOGUE}")
+                expected = SHARDS.shards_from_bytes(catalogue, constants)
+                matrices.append(self.shard_jobs(by_name, AGGREGATE_MATRIX, aggregate_names, expected))
+            if root_names:
+                paths = git("ls-tree", "-r", "-z", "--name-only", head, "--", "pieces").split("\0")
+                expected = SHARDS.root_shards_from_paths(paths, constants)
+                matrices.append(self.shard_jobs(by_name, ROOT_MATRIX, root_names, expected))
+        except SHARDS.Invalid as error:
+            raise QueueError(f"The queue's partition refuses the head's catalogue or constants: {error}") from error
         for job in jobs:
             if job.get("conclusion") != "skipped":
                 self.check_backend_job(job, run_id, pr, began)
         plan, aggregate = by_name[PLAN_JOB], by_name[HOSTED_JOB]
         require(plan.get("conclusion") != "skipped" and aggregate.get("conclusion") != "skipped",
                 "The plan job and the aggregating job must have run")
-        work = [by_name[job] for job, _part, _marker in work_parts] + [job for job, _i, _k in shards]
+        work = [by_name[job] for job, _part, _marker in work_parts]
+        work.extend(job for _matrix, _count, jobs_in_matrix in matrices for job, _i, _digest in jobs_in_matrix)
         ran = [job for job in work if job.get("conclusion") != "skipped"]
         piece_ran = by_name[PIECE_JOB].get("conclusion") != "skipped"
         spike_ran = spike_shape and by_name[SPIKE_JOB].get("conclusion") != "skipped"
@@ -693,15 +720,17 @@ class Queue:
         else:
             require(not ran and allow_docs_only, "Full check jobs missing or skipped: not a full run")
             mode = "docs-only"
-        if split:
-            # ELZ-542: a full run needs every expanded shard job, run and successful; a selected or docs-only run
-            # needs the one unexpanded matrix job, skipped.
+        for matrix, _count, jobs_in_matrix in matrices:
+            name, _numbered, skipped, *_ = matrix
+            part = "aggregate" if name == AGGREGATE_JOB else "root-a"
             if mode == "full":
-                require(shards and not unexpanded, "A full run needs every aggregate shard job, run: the aggregate "
-                                                   "matrix was not expanded")
+                require(jobs_in_matrix, f"A full run needs every {part} shard job, run: the {part} matrix was not expanded")
             else:
-                require(unexpanded and by_name[AGGREGATE_SKIPPED_NAME].get("conclusion") == "skipped",
-                        f"A {mode} run needs the one unexpanded aggregate matrix job, skipped")
+                require(not jobs_in_matrix and by_name[skipped].get("conclusion") == "skipped",
+                        f"A {mode} run needs the one unexpanded {part} matrix job, skipped")
+        if mode == "full" and head_shape == SHARDS.FIXED_ROOT:
+            changes = SHARDS.fixed_root_changes(git, self.fetched_main, head)
+            require(not changes, f"Fixed root coverage inputs are missing or changed: {', '.join(changes)}")
         logs = {}
 
         def log(job):
@@ -716,13 +745,16 @@ class Queue:
         def has_line(job, text):
             return re.search(LOG_STAMP + text + r"\s*$", log(job)) is not None
 
-        if split:
-            # ELZ-542: the plan job prints exactly one well-formed count of aggregate shards, the queue's own K, in
-            # every shape of the split unit.
-            counts = re.findall(LOG_STAMP + re.escape(AGGREGATE_PLAN_LINE) + r"(.*?)\s*$", log(plan))
-            count = len(self.expected_shards(pr))
+        for matrix, count, _jobs_in_matrix in matrices:
+            name, _numbered, _skipped, plan_line, *_ = matrix
+            counts = re.findall(LOG_STAMP + re.escape(plan_line) + r"(.*?)\s*$", log(plan))
+            part = "aggregate" if name == AGGREGATE_JOB else "root-a"
             require(counts == [str(count)],
-                    f"The plan line does not give the queue's count of aggregate shards ({count}) exactly once: {counts}")
+                    f"The plan line does not give the queue's count of {part} shards ({count}) exactly once: {counts}")
+        if head_shape == SHARDS.MATRIX_ROOT:
+            require(not any(has_line(job, re.escape(ROOT_PLAN_LINE) + r".*")
+                            for job in jobs if job is not plan and job.get("conclusion") != "skipped"),
+                    "Root-a plan line outside the plan job")
         # The run's own plan log binds its successful comparison to this queue's
         # current base and exact head, including when a concurrent dispatch won.
         range_step = step(plan, "Check pull request whitespace")
@@ -781,8 +813,8 @@ class Queue:
                         f"Missing part marker or affected-mode marker present ({job})")
                 require(not any(has_line(by_name[job], marker_pattern(other)) for other in PART_MARKERS - {marker}),
                         f"Unexpected part marker ({job})")
-            if shards:
-                self.check_shard_markers(shards, plan, log, has_line, pr)
+            for matrix, count, jobs_in_matrix in matrices:
+                self.check_shard_markers(matrix, count, jobs_in_matrix, log, has_line)
             # ELZ-542: a part marker belongs to its own work job only, never to the plan or the aggregating job.
             require(not any(has_line(job, marker_pattern(marker)) for job in (plan, aggregate) for marker in PART_MARKERS),
                     "Part marker present in the plan or the aggregating job of a full run")
@@ -832,53 +864,36 @@ class Queue:
                 "Run changed while collecting evidence")
         return by_name, mode
 
-    def expected_shards(self, pr):
-        """ELZ-542: the aggregate shards of the exact head, computed by this queue's own copy of the partition over
-        the head's catalogue and constants (`git show <head>:<path>` on the fetched refs)."""
-        require(SHARDS is not None, "The queue's own scripts/aggregate-shards.py is missing or broken: no sharded "
-                                    "run is evidence")
-        head = pr["headRefOid"]
-        try:
-            shards = SHARDS.shards_from_bytes(self.text("git", "show", f"{head}:{SHARDS.CATALOGUE}"),
-                                              self.text("git", "show", f"{head}:{SHARDS.CONSTANTS}"))
-        except SHARDS.Invalid as error:
-            raise QueueError(f"The queue's partition refuses the head's catalogue or constants: {error}") from error
-        require(shards, "The queue's partition of the head has no shard")
-        return shards
-
-    def head_has_shard_constants(self, pr):
-        """ELZ-542: whether the exact head carries the aggregate shard constants (`git ls-tree` on the fetched head:
-        the path is printed when present, nothing when absent). A failed read raises, so no evidence is accepted."""
-        listed = self.text("git", "ls-tree", "--name-only", pr["headRefOid"], "--", AGGREGATE_CONSTANTS)
-        return listed == AGGREGATE_CONSTANTS
-
-    def aggregate_shard_jobs(self, jobs, shard_names, pr):
-        """ELZ-542: the expanded aggregate jobs of a split unit, as [(job, I, K)]: all K shard jobs `check-aggregate
-        (I/K)`, I in 1..K, once each, with K the queue's own count for the head. Anything else is no evidence."""
-        by_name = {job.get("name"): job for job in jobs}
-        parsed = [AGGREGATE_SHARD_NAME.fullmatch(name) for name in shard_names]
-        require(parsed and all(parsed), "The aggregate shard jobs are missing, or one has another name")
-        count = len(self.expected_shards(pr))
-        pairs = sorted((int(m.group(1)), int(m.group(2))) for m in parsed)
+    def shard_jobs(self, by_name, matrix, names, expected):
+        """Match each numbered job to the shard computed on the trusted checkout, or record one skipped job."""
+        name, numbered, skipped, *_ = matrix
+        count = len(expected)
+        require(count, f"The queue's partition of the head has no shard for {name}")
+        if names == [skipped]:
+            require(isinstance(by_name[skipped].get("id"), int), f"Invalid job ID ({skipped})")
+            return matrix, count, []
+        parsed = [numbered.fullmatch(job_name) for job_name in names]
+        part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+        require(parsed and all(parsed), f"The {part} shard jobs are missing, or one has another name")
+        pairs = sorted((int(match[1]), int(match[2])) for match in parsed)
         require(pairs == [(i, count) for i in range(1, count + 1)],
-                f"The aggregate shard jobs are not check-aggregate (I/{count}) for I in 1..{count}, once each "
-                f"(the queue's partition of the head has {count} shards): {sorted(shard_names)}")
-        return [(by_name[f"{AGGREGATE_JOB} ({i}/{k})"], i, k) for i, k in pairs]
+                f"The {part} shard jobs are not {name} (I/{count}) for I in 1..{count}, once each "
+                f"(the queue's partition of the head has {count} shards): {sorted(names)}")
+        return matrix, count, [(by_name[f"{name} ({i}/{k})"], i, SHARDS.digest(expected[i - 1])) for i, k in pairs]
 
-    def check_shard_markers(self, shards, plan, log, has_line, pr):
-        """ELZ-542: in a full run, the plan line names the queue's own K, and each shard job prints exactly one marker,
-        its own, with the queue's own digest of that shard's IDs. Budget warning lines are copied to the output."""
-        expected = self.expected_shards(pr)
-        for job, i, k in shards:
-            digest = SHARDS.digest(expected[i - 1])
-            lines = re.findall(LOG_STAMP + re.escape(AGGREGATE_SHARD_MARKER) + r" (.*?)\s*$", log(job))
-            require(lines == [f"{i}/{k} ids={digest}"],
-                    f"aggregate shard {i} differs from the queue's partition: its marker lines are {lines}, "
-                    f"expected exactly '{i}/{k} ids={digest}'")
-            require(not any(has_line(job, marker_pattern(other)) for other in PART_MARKERS - {AGGREGATE_SHARD_MARKER})
-                    and "ELZOO AFFECTED CHECK PASSED" not in log(job),
-                    f"Unexpected part marker or affected-mode marker in aggregate shard {i}")
-            for line in re.findall(LOG_STAMP + "(" + re.escape(AGGREGATE_BUDGET_LINE) + r" .*?)\s*$", log(job)):
+    def check_shard_markers(self, matrix, count, jobs, log, has_line):
+        """Require each shard's own digest and print its budget warnings."""
+        name, _numbered, _skipped, _plan_line, marker, key, budget = matrix
+        part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+        for job, i, digest in jobs:
+            lines = re.findall(LOG_STAMP + re.escape(marker) + r"(?: (.*?))?[ \t\r]*$", log(job))
+            require(lines == [f"{i}/{count} {key}={digest}"],
+                    f"{part} shard {i} differs from the queue's partition: its marker lines are {lines}, "
+                    f"expected exactly '{i}/{count} {key}={digest}'")
+            require(not any(has_line(job, marker_pattern(other)) for other in PART_MARKERS - {marker})
+                    and AFFECTED_MARKER not in log(job),
+                    f"Unexpected part marker or affected-mode marker in {part} shard {i}")
+            for line in re.findall(LOG_STAMP + "(" + re.escape(budget) + r" .*?)\s*$", log(job)):
                 self.emit(line, flush=True)
 
     def check_backend_job(self, job, run_id, pr, began):
@@ -1599,6 +1614,11 @@ class Queue:
         else:
             self.emit(f"ELZOO GLEAM GATE not required pr={number} head={pr['headRefOid']} ({why})", flush=True)
         names = (SPLIT_EVIDENCE_JOBS if "check-root-b" in jobs else EVIDENCE_JOBS) + ((PIECE_JOB,) if mode == "piece" else ())
+        if ROOT_JOB not in jobs:
+            names = tuple(name for name in names if name != ROOT_JOB)
+            root_shards = sorted((name for name in jobs if ROOT_SHARD_NAME.fullmatch(name)),
+                                 key=lambda name: int(ROOT_SHARD_NAME.fullmatch(name)[1]))
+            names += tuple(root_shards) if root_shards else (ROOT_SKIPPED_NAME,)
         names += tuple(sorted((name for name in jobs if AGGREGATE_SHARD_NAME.fullmatch(name)),
                               key=lambda name: int(AGGREGATE_SHARD_NAME.fullmatch(name).group(1))))
         if mode == "spike":

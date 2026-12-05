@@ -2877,4 +2877,100 @@ defmodule Elzoo.ArtifactTest do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveIndexScenarios.writer(m)
   end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: reap 50" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 50, :reap)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: delete_all 50" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 50, :delete_all)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: reap 500" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 500, :reap)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: delete_all 500" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 500, :delete_all)
+  end
+
+  test "ELZ-534 reaps staging and expiry on distinct selected paths" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.distinct_due_paths(m, fake)
+  end
+
+  test "ELZ-534 confirms successful deletes and retries refused and unknown outcomes" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.confirmation(m, fake)
+  end
+
+  test "ELZ-534 a regressed clock leaves deletion pending until its stamp" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.regressed_clock(m)
+  end
+
+  test "ELZ-534 a clock outside the timestamp domain leaves deletion pending" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.invalid_confirmation_clock(m)
+  end
+
+  test "ELZ-534 repeat after the window records absence and only sweep touches a stray key" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.repeat_window(m, fake)
+  end
+
+  test "ELZ-534 committed versions inside the window are settled but pending" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.committed_window(m, fake)
+  end
+
+  test "ELZ-534 legacy never-committed upload is pending until confirmation" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.legacy_window(m, fake)
+  end
+
+  test "ELZ-534 failed, indeterminate and racing confirmations preserve fold validity" do
+    for mode <- [:failed, :landed, :race] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.CleanupScenarios.confirmation_failure(m, mode)
+    end
+  end
+
+  test "ELZ-534 confirmation batches chain revisions and stop on failure" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.batch_interruption(m, fake)
+  end
+
+  test "ELZ-534 a new stage after confirmation retries the head without losing acknowledged cleanup" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.retry_after_confirmation(m, fake)
+  end
+
+  test "ELZ-534 a cleaner confirming between deletion batches avoids duplicate object work" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.concurrent_cleaner_during_erase(m, fake)
+  end
+
+  test "ELZ-534 abort confirmation and delete-all interruption" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.abort_and_interruption(m, fake)
+  end
+
+  test "ELZ-534 pending cleanup considers a deletion in the sampled tail" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.pending_tail(m, fake)
+  end
+
+  test "ELZ-534 a previous tree seeds migration and confirms all pending versions" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.migration(m, fake)
+  end
 end

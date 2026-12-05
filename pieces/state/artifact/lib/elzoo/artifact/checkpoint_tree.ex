@@ -289,6 +289,44 @@ defmodule Elzoo.Artifact.CheckpointTree do
     end
   end
 
+  def select_matching(tree, predicate) do
+    with {:ok, children} <-
+           matching_children(tree.children, tree.node.level, tree.context, predicate) do
+      {:ok, %{tree | children: children, values: Enum.flat_map(children, &values/1)}}
+    end
+  end
+
+  defp matching_children(children, level, context, predicate) do
+    case Enum.reduce_while(children, [], fn child, acc ->
+           case matching_child(child, level, context, predicate) do
+             {:ok, selected} -> {:cont, [selected | acc]}
+             error -> {:halt, error}
+           end
+         end) do
+      selected when is_list(selected) -> {:ok, Enum.reverse(selected)}
+      error -> error
+    end
+  end
+
+  # Tail paths have already been read. For their loaded nodes, visit only
+  # qualifying unread siblings; the fold handles the loaded leaf values.
+  defp matching_child(%{values: _} = child, _level, _context, _predicate),
+    do: {:ok, child}
+
+  defp matching_child(%{children: children} = child, level, context, predicate) do
+    with {:ok, selected} <- matching_children(children, level - 1, context, predicate),
+         do: {:ok, %{child | children: selected}}
+  end
+
+  defp matching_child(%{entry: entry} = child, level, context, predicate) do
+    if predicate.(entry) do
+      with {:ok, loaded} <- read_child(entry, level, context),
+           do: matching_child(loaded, level, context, predicate)
+    else
+      {:ok, child}
+    end
+  end
+
   def unread_head(tree), do: Enum.reduce(tree.children, 0, &max(unread_head_of(&1), &2))
 
   defp unread_head_of(%{children: children}),

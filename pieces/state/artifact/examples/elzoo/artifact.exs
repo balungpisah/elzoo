@@ -65,7 +65,9 @@ defmodule MyApp.ArtifactExample do
 
     # retention: caller-driven reaping
     {:ok, %{record: _, object: outcome}} = Elzoo.Artifact.delete(art, caller, "report-2026-02", 1)
-    {:ok, %{reaped: reaped, object: results}} = Elzoo.Artifact.reap(art, caller, "report-2026-02")
+
+    {:ok, %{reaped: reaped, cleanup: results, confirmed: confirmed}} =
+      Elzoo.Artifact.reap(art, caller, "report-2026-02")
 
     # Verify and retain through a full history checkpoint.
     {:ok, %{retained_through: retained_through}} =
@@ -86,6 +88,7 @@ defmodule MyApp.ArtifactExample do
       delete: outcome,
       reaped: reaped,
       cleanup: results,
+      confirmed: confirmed,
       retained_through: retained_through,
       erased: complete
     }

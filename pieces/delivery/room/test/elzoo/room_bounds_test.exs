@@ -58,6 +58,63 @@ defmodule Elzoo.RoomBoundsTest do
   defp posted(w, message_turns),
     do: for(p <- posts(w), p["turn_id"] in message_turns, do: p["member"])
 
+  defp rollover_slot_edge(role, attested) do
+    w = world(role, reserve: @reserve, attested: attested)
+    run = open!(w, "c", start())
+    fill(w, "c", run, 210)
+    assert {:ok, :applied} = put(w, "c", "m", mentions: ["bot-a", "bot-b"])
+    assert {:ok, :rollover} = deliver(w, "c")
+    settle_engine(w, run)
+    assert %{phase: :terminal, outcome: :completed} = view = view(w, run)
+    assert map_size(view.slots) == 212
+    assert status(w, "c", "m").state == :pending
+
+    stream = unit_stream(w, run)
+
+    expected_revision =
+      if attested do
+        assert {:ok, [], head, _identity} =
+                 Elzoo.DurableLog.read_with_prefix_identity(w.c.store, stream, 65_537, 1)
+
+        head.revision
+      else
+        assert {:error, :prefix_identity_unsupported} =
+                 Elzoo.DurableLog.read_with_prefix_identity(w.c.store, stream, 1, 1)
+
+        nil
+      end
+
+    {reply, diagnostics} =
+      observed_rollover(w, run, %{chain_id: "c", link_seq: 1, change: nil})
+
+    assert {:ok, %{seq: 2, carry_kind: :finished}} = reply
+
+    assert [%{call: :status}, %{call: :result} = result, %{call: :transcript} = transcript] =
+             diagnostics.calls
+
+    for call <- [result, transcript] do
+      assert call.exit == nil
+
+      if attested do
+        assert call.counts.ordinary == []
+        assert call.counts.attested != []
+        assert Enum.all?(call.counts.attested, &(&1 == expected_revision + 1))
+        assert call.counts.decodes == 0
+      else
+        assert 1 in call.counts.ordinary
+        assert call.counts.decodes > 0
+      end
+    end
+
+    assert status(w, "c", "m").state == :pending
+    assert %{tip: %{seq: 2, state: :live}} = chain(w, "c")
+    successor = ids(w, "c", 2)
+    settle_engine(w, successor)
+    assert {:ok, :delivered} = deliver(w, "c")
+    settle_engine(w, successor)
+    assert status(w, "c", "m") == %{state: :consumed, link_seq: 2, reason: nil}
+  end
+
   describe "case 3: the slot edge" do
     test "a message that mentions B bots is delivered at slots + A + 2 = 256 and all its turns fit",
          %{role: role} do
@@ -74,18 +131,11 @@ defmodule Elzoo.RoomBoundsTest do
     end
 
     test "with one more slot used the tip gets the rollover message first", %{role: role} do
-      w = world(role, reserve: @reserve)
-      run = open!(w, "c", start())
-      fill(w, "c", run, 210)
-      assert {:ok, :applied} = put(w, "c", "m", mentions: ["bot-a", "bot-b"])
-      assert {:ok, :rollover} = deliver(w, "c")
-      settle_engine(w, run)
-      assert %{phase: :terminal, outcome: :completed} = view = view(w, run)
-      assert map_size(view.slots) == 212
-      assert status(w, "c", "m").state == :pending
+      rollover_slot_edge(role, false)
+    end
 
-      assert {:ok, %{seq: 2, carry_kind: :finished}} =
-               Room.rollover(w.room, w.tenant, %{chain_id: "c", link_seq: 1, change: nil})
+    test "ELZ-505 attested Room rollover at 212 slots verifies both first reads", %{role: role} do
+      rollover_slot_edge(role, true)
     end
   end
 

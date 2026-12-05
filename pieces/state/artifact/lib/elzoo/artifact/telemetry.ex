@@ -12,7 +12,7 @@ defmodule Elzoo.Artifact.Telemetry do
   | --- | --- | --- | --- |
   | `[:elzoo, :artifact, :staged]` | after the staging record committed, the object put returned committed or unknown (`upload` says which); not on a refused put | `size_bytes`, `version` | `tenant`, `artifact_id`, `upload` |
   | `[:elzoo, :artifact, :committed]` | a version record committed | `size_bytes`, `version` | `tenant`, `artifact_id` |
-  | `[:elzoo, :artifact, :deleted]` | abort or delete moved a version to `:deleted` | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`) |
+  | `[:elzoo, :artifact, :deleted]` | abort, delete or reap moved a version to `:deleted` and attempted its object delete | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`), `confirmed` (boolean, acknowledged in the delete pass) |
   | `[:elzoo, :artifact, :integrity_failure]` | `get`/`status`/`commit` found hash evidence disagreeing with the record | `version` | `tenant`, `artifact_id`, `via` (`:get`, `:commit`, `:status`) |
 
   | `[:elzoo, :artifact, :checkpoint]` | after an automatic or explicit checkpoint attempt | `sequence`, `rows_since`, `chunks_written`, `nodes_written`, `depth` | `tenant`, `artifact_id` (nil for index), `stream`, `trigger`, `outcome` |
@@ -55,14 +55,15 @@ defmodule Elzoo.Artifact.Telemetry do
         artifact_id: id
       })
 
-  def deleted(%{tenant: t, artifact_id: id, version: v}, cause, object)
-      when cause in @causes and object in @objects,
+  def deleted(%{tenant: t, artifact_id: id, version: v}, cause, object, confirmed)
+      when cause in @causes and object in @objects and is_boolean(confirmed),
       do:
         emit([:elzoo, :artifact, :deleted], %{version: v}, %{
           tenant: t,
           artifact_id: id,
           cause: cause,
-          object: object
+          object: object,
+          confirmed: confirmed
         })
 
   def integrity_failure(%{tenant: t, artifact_id: id, version: v}, via) when via in @vias,

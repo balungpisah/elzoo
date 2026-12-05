@@ -198,7 +198,8 @@ defmodule Elzoo.Room.TestHelper do
   @doc """
   Options: `:reserve`, `:request_cap`, `:host_rules`, `:run_deadline` (a function of the link
   sequence), `:messages` (extra mailbox names), `:room_clock`, `:unit` (a function from the
-  Unit identity the room asks for to the one the host uses), `:read_limits`.
+  Unit identity the room asks for to the one the host uses), `:read_limits`,
+  `:attested` (migrate the engine's independent Store prefix).
   """
   def world(role, opts \\ []) do
     Process.register(self(), :room_observer)
@@ -226,6 +227,8 @@ defmodule Elzoo.Room.TestHelper do
 
     c =
       Engine.fixture(
+        attested: Keyword.get(opts, :attested, false),
+        unit_store_transform: Keyword.get(opts, :unit_store_transform, & &1),
         effect_bindings: %{"effect" => {Elzoo.RunEngine.TestBinding, poster}},
         budget: %{cap: 10_000_000, unit: "credits", id: "budget", incarnation: "sealed"}
       )
@@ -649,7 +652,106 @@ defmodule Elzoo.Room.TestHelper do
   end
 
   def engine(w, run_id), do: Agent.get(w.engines, &get_in(&1, [run_id, :engine]))
+  def unit_stream(w, run_id), do: Agent.get(w.engines, &get_in(&1, [run_id, :unit]))
   def view(w, run_id), do: Engine.view(engine(w, run_id))
+
+  # Observe the exact tip's calls in the rollover caller. The trace delivery
+  # barrier in observe_reader/3 precedes reading or reporting the events.
+  def observed_rollover(w, run_id, request) do
+    target = engine(w, run_id)
+    stream = unit_stream(w, run_id)
+    caller = self()
+    monitor = Process.monitor(target)
+
+    try do
+      {{reply, alive}, events} =
+        Engine.observe_reader(
+          target,
+          fn ->
+            reply = Room.rollover(w.room, w.tenant, request)
+            {reply, Process.alive?(target)}
+          end,
+          caller
+        )
+
+      down =
+        receive do
+          {:DOWN, ^monitor, :process, ^target, reason} -> {:down, reason}
+        after
+          if(alive, do: 0, else: 1_000) -> :not_observed
+        end
+
+      calls = rollover_calls(events, caller, target, stream)
+
+      printable =
+        Enum.map(calls, fn call ->
+          counts = call.counts
+
+          %{
+            call: call.call,
+            elapsed_ms: call.elapsed_ms,
+            exit: sanitized(call.exit),
+            decodes: counts.decodes,
+            ordinary_pages: length(counts.ordinary),
+            attested_pages: length(counts.attested)
+          }
+        end)
+
+      IO.puts(
+        "ELZ-505 Room rollover #{inspect(printable)} engine_alive=#{alive} down=#{inspect(sanitized(down))}"
+      )
+
+      {reply, %{calls: calls, engine_alive: alive, down: down}}
+    after
+      Process.demonitor(monitor, [:flush])
+    end
+  end
+
+  defp rollover_calls(events, caller, target, stream) do
+    for {{:call, ^caller, ^target, name, started}, index} <- Enum.with_index(events) do
+      ending =
+        events
+        |> Enum.drop(index + 1)
+        |> Enum.find(fn
+          {:return, ^caller, ^name, _} -> true
+          {:exception, ^caller, ^name, _, _} -> true
+          _ -> false
+        end)
+
+      {finished, exit_reason} =
+        case ending do
+          {:return, ^caller, ^name, finished} -> {finished, nil}
+          {:exception, ^caller, ^name, reason, finished} -> {finished, reason}
+          nil -> flunk("missing rollover trace outcome for #{name}")
+        end
+
+      between =
+        Enum.filter(events, fn event ->
+          at = elem(event, tuple_size(event) - 1)
+          at >= started and at <= finished
+        end)
+
+      %{
+        call: name,
+        elapsed_ms: System.convert_time_unit(finished - started, :native, :millisecond),
+        exit: exit_reason,
+        counts: Engine.reader_counts(between, target, stream)
+      }
+    end
+  end
+
+  # Keep the actual exit in the diagnostic value for the tests. Logs never
+  # inspect arbitrary process state, arguments, exception text or connection URLs.
+  defp sanitized({:exit, {reason, {GenServer, :call, [_engine, request, timeout]}}}) do
+    name = if is_tuple(request), do: elem(request, 0), else: request
+    {:exit, {sanitized(reason), {GenServer, :call, [sanitized(name), timeout]}}}
+  end
+
+  defp sanitized({tag, reason}) when tag in [:exit, :down, :shutdown],
+    do: {tag, sanitized(reason)}
+
+  defp sanitized(reason) when is_atom(reason) or is_integer(reason), do: reason
+  defp sanitized(_), do: :redacted
 
   @doc "Wait until the tip's Run is idle or terminal (the engine has no timer of its own)."
   def settle_engine(w, run_id) do

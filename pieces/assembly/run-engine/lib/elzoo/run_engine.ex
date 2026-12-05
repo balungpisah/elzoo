@@ -6,8 +6,10 @@ defmodule Elzoo.RunEngine do
   alias Elzoo.{DynamicUnits, EffectIntent, Outbox, PatternStep, PayloadSchema, RunResource}
   alias Elzoo.RunApprovalRelease, as: Run
   alias Elzoo.EffectIntent.Binding
+  alias Elzoo.RunEngine.ResultReader
 
   @record_bytes 16_777_216
+  @prefix_limits %{max_records: 65_536, max_bytes: 536_870_912}
   @ingress_bytes 262_144
   @control_bytes 2_097_152
   @request_bytes 4_456_448
@@ -81,7 +83,7 @@ defmodule Elzoo.RunEngine do
 
   def read_transcript(opts, scope, limits) do
     case cold_reader_state(opts) do
-      {:ok, s} -> read_retained(s, scope, limits, &Elzoo.RunEngine.ResultReader.transcript/8)
+      {:ok, s} -> read_retained(s, scope, limits, :transcript)
       {:error, _} = error -> error
     end
   end
@@ -1978,6 +1980,11 @@ defmodule Elzoo.RunEngine do
         state: nil,
         appended: false,
         decoded: %{},
+        verified_prefix: nil,
+        prefix_exhausted: nil,
+        prefix_limits: @prefix_limits,
+        prefix_ready: false,
+        prefix_unsupported: false,
         recovering: nil,
         released: MapSet.new(),
         pending_local: []
@@ -2016,7 +2023,7 @@ defmodule Elzoo.RunEngine do
            {:ok, s} <- release_waiting(s, "startup", %{}),
            {:ok, s} <- consume_resources(s),
            {:ok, s} <- drain(s) do
-        {:ok, s}
+        {:ok, advance_verified_prefix(%{s | prefix_ready: true})}
       else
         {:error, reason, _} -> {:stop, reason}
       end
@@ -2069,15 +2076,17 @@ defmodule Elzoo.RunEngine do
   end
 
   def handle_call({:result, scope, limits}, _, s) do
-    {:reply, do_read_result(s, scope, limits), s}
+    {reply, s} = live_read(s, scope, limits, :result)
+    {:reply, reply, s}
   end
 
   def handle_call({:event_waits, scope, limits}, _, s) do
-    {:reply, read_retained(s, scope, limits, &Elzoo.RunEngine.ResultReader.event_waits/8), s}
+    {:reply, read_retained(s, scope, limits, :event_waits), s}
   end
 
   def handle_call({:transcript, scope, limits}, _, s) do
-    {:reply, read_retained(s, scope, limits, &Elzoo.RunEngine.ResultReader.transcript/8), s}
+    {reply, s} = live_read(s, scope, limits, :transcript)
+    {:reply, reply, s}
   end
 
   def handle_call({:input, id, input, context}, _, s) do
@@ -2847,6 +2856,7 @@ defmodule Elzoo.RunEngine do
         {:ok, disposition} ->
           # The closed work's tasks are cancelled before the drain dispatches anything.
           s = closed_work(s, held, id)
+          s = if disposition == :applied, do: advance_verified_prefix(s), else: s
 
           case drain(s) do
             {:ok, s} ->
@@ -3490,8 +3500,10 @@ defmodule Elzoo.RunEngine do
   end
 
   defp do_resume_recovery(%{recovering: :drain} = s, true) do
-    with {:ok, s} <- drain(s),
-         do: flush_pending_local(%{s | recovering: nil, released: MapSet.new()})
+    with {:ok, s} <- drain(s) do
+      s = advance_verified_prefix(%{s | recovering: nil, released: MapSet.new()})
+      flush_pending_local(s)
+    end
   end
 
   # A view whose revision differs from the recorded one is a Run transition and is
@@ -5409,7 +5421,8 @@ defmodule Elzoo.RunEngine do
 
     case DurableUnit.step(s.unit, id, record, @call_limit) do
       {:ok, :applied} ->
-        {:ok, :applied, closed_work(%{s | state: nil, appended: true}, held, id)}
+        s = closed_work(%{s | state: nil, appended: true}, held, id)
+        {:ok, :applied, advance_verified_prefix(s)}
 
       {:ok, :duplicate} ->
         {:ok, :unchanged, %{s | state: nil}}
@@ -6590,6 +6603,127 @@ defmodule Elzoo.RunEngine do
     end
   end
 
+  # A verified prefix is optional. In particular, a failed optimization must not
+  # turn a completed Unit append or a valid startup into an engine failure.
+  # Pending-stop startup and replacement recovery must decide and deliver the
+  # committed stop before any optional attested journal replay.
+  defp advance_verified_prefix(%{prefix_ready: false} = s), do: s
+  defp advance_verified_prefix(%{recovering: stage} = s) when not is_nil(stage), do: s
+  defp advance_verified_prefix(%{prefix_unsupported: true} = s), do: s
+
+  defp advance_verified_prefix(
+         %{opts: %{result_reader: reader, store: {module, _} = store} = opts} = s
+       ) do
+    prefix =
+      if function_exported?(module, :read_with_prefix_identity, 4) do
+        ResultReader.advance_prefix(
+          store,
+          opts.identity,
+          opts.run_id,
+          reader.retention_count,
+          opts.bindings,
+          reader_config(s),
+          {__MODULE__, :step, empty_state(protocol_version(s))},
+          s.verified_prefix,
+          s.prefix_exhausted,
+          s.prefix_limits
+        )
+      else
+        :unsupported
+      end
+
+    case prefix do
+      :unsupported ->
+        %{s | verified_prefix: nil, prefix_exhausted: nil, prefix_unsupported: true}
+
+      {:budget_exhausted, marker} ->
+        %{s | verified_prefix: nil, prefix_exhausted: marker, prefix_unsupported: false}
+
+      _ ->
+        %{s | verified_prefix: prefix, prefix_exhausted: nil, prefix_unsupported: false}
+    end
+  end
+
+  defp advance_verified_prefix(s), do: s
+
+  # Stage the prefix for the live read. Its last observation must still agree
+  # after the projection and the existing owner/evidence checks, including when
+  # the projection returns an error. A failed attestation restarts the ordinary
+  # answer path; ordinary replay never gives a new identity to the cache.
+  defp live_read(s, scope, limits, reader) do
+    ordinary = fn state ->
+      case reader do
+        :result -> do_read_result(state, scope, limits)
+        :transcript -> read_retained(state, scope, limits, :transcript)
+      end
+    end
+
+    if valid_result_scope?(s, scope) and valid_result_limits?(limits) and
+         Map.has_key?(s.opts, :result_reader) do
+      case result_owner(s) do
+        {:ok, owner} ->
+          if history_needed?(s, owner, reader) do
+            # A migration can have been installed since an earlier read reported it
+            # unsupported. Probe on a live read, without probing every ordinary append.
+            s = advance_verified_prefix(%{s | prefix_unsupported: false})
+            reply = owner_read(s, owner, limits, reader)
+
+            if s.verified_prefix &&
+                 (reply == {:error, :prefix_changed} or
+                    not ResultReader.prefix_stable?(s.verified_prefix)) do
+              s = %{s | verified_prefix: nil}
+              {ordinary.(s), s}
+            else
+              {reply, s}
+            end
+          else
+            {owner_read(%{s | verified_prefix: nil}, owner, limits, reader), s}
+          end
+
+        error ->
+          {error, s}
+      end
+    else
+      {ordinary.(%{s | verified_prefix: nil}), s}
+    end
+  rescue
+    _ -> {{:error, :unavailable}, s}
+  catch
+    _, _ -> {{:error, :unavailable}, s}
+  end
+
+  defp history_needed?(s, owner, :transcript), do: valid_event_wait_owner?(owner, s.opts.run_id)
+
+  defp history_needed?(s, %{outcome: :failed} = owner, :result),
+    do: valid_event_wait_owner?(owner, s.opts.run_id)
+
+  defp history_needed?(s, %{outcome: :completed} = owner, :result),
+    do: valid_completion_owner?(owner, s.opts.run_id, Map.get(s.opts, :evidence))
+
+  defp history_needed?(_, _, :result), do: false
+
+  defp owner_read(s, owner, limits, :result), do: owner_result(s, owner, limits)
+  defp owner_read(s, owner, limits, :transcript), do: retained_owner(s, owner, limits, :transcript)
+
+  defp owner_result(s, owner, limits) do
+    case owner do
+      %{outcome: nil} ->
+        {:pending, :not_completed}
+
+      %{outcome: outcome} when outcome in [:cancelled, :out_of_budget, :out_of_time] ->
+        {:terminal, outcome}
+
+      %{outcome: :failed} ->
+        failed_result(s, owner, limits)
+
+      %{outcome: :completed} ->
+        completed_result(s, owner, limits)
+
+      _ ->
+        {:error, :completion_mismatch}
+    end
+  end
+
   defp do_read_result(s, scope, limits) do
     cond do
       not valid_result_scope?(s, scope) ->
@@ -6603,20 +6737,8 @@ defmodule Elzoo.RunEngine do
 
       true ->
         case result_owner(s) do
-          {:ok, %{outcome: nil}} ->
-            {:pending, :not_completed}
-
-          {:ok, %{outcome: outcome}} when outcome in [:cancelled, :out_of_budget, :out_of_time] ->
-            {:terminal, outcome}
-
-          {:ok, %{outcome: :failed} = owner} ->
-            failed_result(s, owner, limits)
-
-          {:ok, %{outcome: :completed} = owner} ->
-            completed_result(s, owner, limits)
-
-          {:ok, _} ->
-            {:error, :completion_mismatch}
+          {:ok, owner} ->
+            owner_result(s, owner, limits)
 
           error ->
             error
@@ -6645,25 +6767,7 @@ defmodule Elzoo.RunEngine do
       true ->
         case result_owner(s) do
           {:ok, owner} ->
-            with true <- valid_event_wait_owner?(owner, s.opts.run_id),
-                 {:ok, projection} <-
-                   reader.(
-                     s.opts.store,
-                     s.opts.identity,
-                     owner,
-                     s.opts.result_reader.retention_count,
-                     limits,
-                     s.opts.bindings,
-                     reader_config(s),
-                     {__MODULE__, :step, empty_state(protocol_version(s))}
-                   ),
-                 {:ok, current} <- result_owner(s),
-                 true <- owner_snapshot(owner) == owner_snapshot(current) do
-              {:ok, projection}
-            else
-              false -> {:error, :unavailable}
-              {:error, _} = error -> error
-            end
+            retained_owner(s, owner, limits, reader)
 
           error ->
             error
@@ -6674,6 +6778,38 @@ defmodule Elzoo.RunEngine do
   catch
     :exit, _ -> {:error, :unavailable}
     _, _ -> {:error, :unavailable}
+  end
+
+  defp retained_owner(s, owner, limits, reader) do
+    with true <- valid_event_wait_owner?(owner, s.opts.run_id),
+         {:ok, projection} <- retained_projection(s, owner, limits, reader),
+         {:ok, current} <- result_owner(s),
+         true <- owner_snapshot(owner) == owner_snapshot(current) do
+      {:ok, projection}
+    else
+      false -> {:error, :unavailable}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp retained_projection(s, owner, limits, reader) do
+    args = [
+      s.opts.store,
+      s.opts.identity,
+      owner,
+      s.opts.result_reader.retention_count,
+      limits,
+      s.opts.bindings,
+      reader_config(s),
+      {__MODULE__, :step, empty_state(protocol_version(s))}
+    ]
+
+    args =
+      if reader == :transcript,
+        do: args ++ [Map.get(s, :verified_prefix)],
+        else: args
+
+    apply(ResultReader, reader, args)
   end
 
   defp valid_event_wait_owner?(owner, run_id) when is_map(owner) and not is_struct(owner) do
@@ -6859,7 +6995,7 @@ defmodule Elzoo.RunEngine do
 
     with true <- valid_completion_owner?(owner, s.opts.run_id, evidence),
          {:ok, selected} <-
-           Elzoo.RunEngine.ResultReader.read(
+           ResultReader.read(
              s.opts.store,
              s.opts.identity,
              reader.evidence_store,
@@ -6869,7 +7005,8 @@ defmodule Elzoo.RunEngine do
              limits,
              s.opts.bindings,
              reader_config(s),
-             {__MODULE__, :step, empty_state(protocol_version(s))}
+             {__MODULE__, :step, empty_state(protocol_version(s))},
+             Map.get(s, :verified_prefix)
            ),
          {:ok, current} <- result_owner(s),
          true <- owner_snapshot(owner) == owner_snapshot(current) do
@@ -6899,7 +7036,7 @@ defmodule Elzoo.RunEngine do
 
     with true <- valid_event_wait_owner?(owner, s.opts.run_id),
          {:ok, selected} <-
-           Elzoo.RunEngine.ResultReader.read_failed(
+           ResultReader.read_failed(
              s.opts.store,
              s.opts.identity,
              reader.evidence_store,
@@ -6910,7 +7047,8 @@ defmodule Elzoo.RunEngine do
              limits,
              s.opts.bindings,
              reader_config(s),
-             {__MODULE__, :step, empty_state(protocol_version(s))}
+             {__MODULE__, :step, empty_state(protocol_version(s))},
+             Map.get(s, :verified_prefix)
            ),
          {:ok, current} <- result_owner(s),
          true <- owner_snapshot(owner) == owner_snapshot(current) do
@@ -7133,6 +7271,213 @@ defmodule Elzoo.RunEngine.ResultReader do
     :event_receipt
   ]
 
+  # The prefix keeps only verified Unit history and the identity of the Store
+  # that attested it. Ordinary replay is never a source of this state. A budget
+  # marker is separate: it suppresses repeated optional builds, never a reader.
+  def advance_prefix(
+        store,
+        stream,
+        run_id,
+        retention,
+        bindings,
+        audit,
+        operator,
+        previous,
+        exhausted,
+        limits
+      ) do
+    fold = DurableUnit.fold(operator: operator, retention_count: retention)
+
+    if exhausted do
+      refresh_exhaustion(exhausted, store, stream, run_id, limits, fold)
+    else
+      build_prefix(store, stream, run_id, bindings, audit, operator, previous, limits, fold)
+    end
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp build_prefix(store, stream, run_id, bindings, audit, operator, previous, limits, fold) do
+    version = elem(operator, 2).version
+
+    initial =
+      previous ||
+        %{
+          head: %{revision: 0},
+          model: fold.initial,
+          candidates: %{},
+          counters: %{records: 0, bytes: 0},
+          transcript: %{run_id: run_id, entries: []}
+        }
+
+    sequence = initial.head.revision + 1
+
+    with {:ok, rows, head, identity} <- attested_page(store, stream, sequence),
+         :ok <- unit_head(head),
+         true <- reusable_prefix?(previous, store, stream, run_id, head, identity),
+         page <- fn read_store, read_stream, from ->
+           if from == sequence do
+             {:ok, rows, head}
+           else
+             case attested_page(read_store, read_stream, from) do
+               {:ok, page_rows, page_head, ^identity} -> {:ok, page_rows, page_head}
+               _ -> {:error, :prefix_changed}
+             end
+           end
+         end do
+      snapshot = %{store: store, stream: stream, head: head, identity: identity}
+
+      case read_unit_history(
+             store,
+             stream,
+             sequence,
+             head,
+             fold,
+             version,
+             bindings,
+             audit,
+             limits,
+             initial.counters,
+             initial.model,
+             initial.candidates,
+             initial.transcript,
+             page,
+             true
+           ) do
+        {:ok, model, candidates, counters, ^head, transcript} ->
+          if is_nil(model.pending) and valid_model_version?(model, version) and
+               prefix_stable?(snapshot) do
+            Map.merge(snapshot, %{
+              model: model,
+              candidates: candidates,
+              counters: counters,
+              transcript: transcript
+            })
+          end
+
+        {:prefix_budget, charged} ->
+          if prefix_stable?(snapshot) do
+            {:budget_exhausted,
+             Map.merge(snapshot, %{run_id: run_id, limits: limits, charged: charged})}
+          end
+
+        _ ->
+          nil
+      end
+    else
+      {:error, :prefix_identity_unsupported} -> :unsupported
+      _ -> nil
+    end
+  end
+
+  # The original budget failure was on a validated row of the stable attested
+  # history. An unchanged identity, zero low-water and a nondecreasing head
+  # preserve that lower bound. Observe the new head and recheck its empty tail;
+  # a failed observation drops the marker, not just the reusable fold.
+  defp refresh_exhaustion(
+         %{
+           store: store,
+           stream: stream,
+           run_id: run_id,
+           limits: limits,
+           charged: charged,
+           head: before,
+           identity: identity
+         } = marker,
+         store,
+         stream,
+         run_id,
+         limits,
+         fold
+       ) do
+    with :ok <- unit_head(before),
+         true <- valid_exhaustion?(charged, limits, before, stream),
+         from = before.revision + 1,
+         {:ok, rows, head, ^identity} <- attested_page(store, stream, from),
+         :ok <- unit_head(head),
+         true <- head.revision >= before.revision and head.capabilities == before.capabilities,
+         :ok <- exhaustion_page(rows, head, stream, from, fold),
+         current = %{marker | head: head},
+         true <- prefix_stable?(current) do
+      {:budget_exhausted, current}
+    else
+      {:error, :prefix_identity_unsupported} -> :unsupported
+      _ -> nil
+    end
+  end
+
+  defp refresh_exhaustion(_, _, _, _, _, _), do: nil
+
+  defp valid_exhaustion?(%{records: records, bytes: bytes}, limits, head, stream)
+       when is_integer(records) and records > 0 and is_integer(bytes) and bytes > 0 do
+    # The charge that crossed the budget contains exactly one more valid row
+    # than the preceding, within-budget charge. Use the ordinary canonical
+    # framing and the Unit's two row kinds and payload bound, rather than a
+    # claimed byte total that this many rows could never hold.
+    frame = %{
+      stream: stream,
+      sequence: 1,
+      kind: "input",
+      schema_version: 1,
+      nonce: <<0::128>>,
+      payload: <<>>
+    }
+
+    least = byte_size(DurableLog.canonical_bytes(frame))
+    most = byte_size(DurableLog.canonical_bytes(%{frame | kind: "result"})) + @record_bytes
+    prior_least = (records - 1) * least
+    prior_most = min((records - 1) * most, limits.max_bytes)
+
+    records <= head.revision and records <= limits.max_records + 1 and
+      prior_least <= prior_most and bytes >= prior_least + least and
+      bytes <= prior_most + most and
+      (records > limits.max_records or bytes > limits.max_bytes)
+  end
+
+  defp valid_exhaustion?(_, _, _, _), do: false
+
+  defp exhaustion_page([], head, _, from, _) when from > head.revision, do: :ok
+
+  defp exhaustion_page([row], head, stream, from, fold) when from <= head.revision,
+    do: valid_row(row, stream, from, fold)
+
+  defp exhaustion_page(_, _, _, _, _), do: {:error, :history}
+
+  defp reusable_prefix?(nil, _, _, _, _, _), do: true
+
+  defp reusable_prefix?(previous, store, stream, run_id, head, identity) do
+    previous.store == store and previous.stream == stream and
+      previous.transcript.run_id == run_id and previous.identity == identity and
+      previous.head.revision <= head.revision and
+      previous.head.capabilities == head.capabilities
+  end
+
+  def prefix_stable?(%{store: store, stream: stream, head: expected, identity: identity}) do
+    case attested_page(store, stream, expected.revision + 1) do
+      {:ok, [], head, ^identity} -> stable_head(expected, head) == :ok
+      _ -> false
+    end
+  end
+
+  defp attested_page(store, stream, sequence) do
+    case DurableLog.read_with_prefix_identity(store, stream, sequence, 1) do
+      {:ok, rows, head, identity} when is_list(rows) and is_map(head) ->
+        {:ok, rows, head, identity}
+
+      {:error, :prefix_identity_unsupported} = unsupported ->
+        unsupported
+
+      _ ->
+        {:error, :prefix_changed}
+    end
+  rescue
+    _ -> {:error, :prefix_changed}
+  catch
+    _, _ -> {:error, :prefix_changed}
+  end
+
   def event_waits(unit_store, unit_stream, owner, retention, limits, bindings, audit, operator) do
     with {:ok, waits, nil} <-
            read_retained(
@@ -7144,13 +7489,24 @@ defmodule Elzoo.RunEngine.ResultReader do
              bindings,
              audit,
              operator,
+             nil,
              nil
            ) do
       {:ok, %{run_id: owner.id, attempt_id: owner.current_attempt, waits: waits}}
     end
   end
 
-  def transcript(unit_store, unit_stream, owner, retention, limits, bindings, audit, operator) do
+  def transcript(
+        unit_store,
+        unit_stream,
+        owner,
+        retention,
+        limits,
+        bindings,
+        audit,
+        operator,
+        prefix \\ nil
+      ) do
     transcript = %{run_id: owner.id, entries: []}
 
     with {:ok, _waits, transcript} <-
@@ -7163,7 +7519,8 @@ defmodule Elzoo.RunEngine.ResultReader do
              bindings,
              audit,
              operator,
-             transcript
+             transcript,
+             prefix
            ) do
       {:ok, %{run_id: owner.id, entries: Enum.reverse(transcript.entries)}}
     end
@@ -7180,27 +7537,23 @@ defmodule Elzoo.RunEngine.ResultReader do
          bindings,
          audit,
          operator,
-         transcript
+         transcript,
+         prefix
        ) do
     fold = DurableUnit.fold(operator: operator, retention_count: retention)
-    counters = %{records: 0, bytes: 0}
     version = elem(operator, 2).version
 
     with {:ok, model, provenance, counters, unit_head, transcript} <-
-           read_unit_history(
+           load_unit_history(
              unit_store,
              unit_stream,
-             1,
-             nil,
              fold,
              version,
              bindings,
              audit,
              limits,
-             counters,
-             fold.initial,
-             %{},
-             transcript
+             transcript,
+             prefix
            ),
          :ok <- if(is_nil(model.pending), do: :ok, else: {:error, :history}),
          :ok <-
@@ -7213,10 +7566,9 @@ defmodule Elzoo.RunEngine.ResultReader do
          true <- model.state.control.attempt_id == owner.current_attempt,
          {:ok, waits} <- project_event_waits(model.state, provenance, owner, bindings, audit),
          {:ok, _counters} <-
-           recheck_head(
+           recheck_unit_head(
              unit_store,
              unit_stream,
-             unit_head.revision + 1,
              unit_head,
              limits,
              counters
@@ -7344,7 +7696,8 @@ defmodule Elzoo.RunEngine.ResultReader do
         limits,
         bindings,
         audit,
-        operator
+        operator,
+        prefix \\ nil
       ) do
     with {:ok, model, candidates, counters, unit_head} <-
            read_history(
@@ -7355,7 +7708,8 @@ defmodule Elzoo.RunEngine.ResultReader do
              limits,
              bindings,
              audit,
-             operator
+             operator,
+             prefix
            ),
          {:ok, source} <- completed_source(model.state, candidates, owner, bindings) do
       read_evidence(
@@ -7388,7 +7742,8 @@ defmodule Elzoo.RunEngine.ResultReader do
         limits,
         bindings,
         audit,
-        operator
+        operator,
+        prefix \\ nil
       ) do
     with {:ok, model, candidates, counters, unit_head} <-
            read_history(
@@ -7399,15 +7754,15 @@ defmodule Elzoo.RunEngine.ResultReader do
              limits,
              bindings,
              audit,
-             operator
+             operator,
+             prefix
            ),
          {:ok, failure} <- failed_source(model.state, candidates, owner, owner_valid?) do
       if is_nil(failure) do
         with {:ok, _counters} <-
-               recheck_head(
+               recheck_unit_head(
                  unit_store,
                  unit_stream,
-                 unit_head.revision + 1,
                  unit_head,
                  limits,
                  counters
@@ -7432,25 +7787,31 @@ defmodule Elzoo.RunEngine.ResultReader do
   end
 
   # The whole retained Unit history, folded, paired and verified against the owner.
-  defp read_history(unit_store, unit_stream, owner, retention, limits, bindings, audit, operator) do
+  defp read_history(
+         unit_store,
+         unit_stream,
+         owner,
+         retention,
+         limits,
+         bindings,
+         audit,
+         operator,
+         prefix
+       ) do
     fold = DurableUnit.fold(operator: operator, retention_count: retention)
     version = elem(operator, 2).version
 
     with {:ok, model, candidates, counters, unit_head, nil} <-
-           read_unit_history(
+           load_unit_history(
              unit_store,
              unit_stream,
-             1,
-             nil,
              fold,
              version,
              bindings,
              audit,
              limits,
-             %{records: 0, bytes: 0},
-             fold.initial,
-             %{},
-             nil
+             nil,
+             prefix
            ),
          :ok <- if(is_nil(model.pending), do: :ok, else: {:error, :history}),
          :ok <- if(valid_model_version?(model, version), do: :ok, else: {:error, :history}),
@@ -7482,10 +7843,9 @@ defmodule Elzoo.RunEngine.ResultReader do
              counters
            ),
          {:ok, counters} <-
-           recheck_head(
+           recheck_unit_head(
              unit_store,
              unit_stream,
-             unit_head.revision + 1,
              unit_head,
              limits,
              counters
@@ -7507,6 +7867,49 @@ defmodule Elzoo.RunEngine.ResultReader do
     end
   end
 
+  defp load_unit_history(store, stream, fold, version, bindings, audit, limits, transcript, nil) do
+    read_unit_history(
+      store,
+      stream,
+      1,
+      nil,
+      fold,
+      version,
+      bindings,
+      audit,
+      limits,
+      %{records: 0, bytes: 0},
+      fold.initial,
+      %{},
+      transcript
+    )
+  end
+
+  defp load_unit_history(store, stream, _, _, _, _, limits, transcript, prefix) do
+    cond do
+      prefix.store != store or prefix.stream != stream or
+          (transcript != nil and prefix.transcript.run_id != transcript.run_id) ->
+        {:error, :prefix_changed}
+
+      prefix.counters.records > limits.max_records or prefix.counters.bytes > limits.max_bytes ->
+        {:error, :read_limit}
+
+      true ->
+        transcript = if transcript, do: prefix.transcript
+
+        {:ok, prefix.model, prefix.candidates, prefix.counters,
+         {:attested, prefix.head, prefix.identity}, transcript}
+    end
+  end
+
+  defp recheck_unit_head(store, stream, {:attested, head, identity}, _limits, counters) do
+    prefix = %{store: store, stream: stream, head: head, identity: identity}
+    if prefix_stable?(prefix), do: {:ok, counters}, else: {:error, :prefix_changed}
+  end
+
+  defp recheck_unit_head(store, stream, head, limits, counters),
+    do: recheck_head(store, stream, head.revision + 1, head, limits, counters)
+
   defp read_unit_history(
          store,
          stream,
@@ -7520,9 +7923,11 @@ defmodule Elzoo.RunEngine.ResultReader do
          counters,
          model,
          candidates,
-         transcript
+         transcript,
+         page_reader \\ &read_page/3,
+         mark_budget? \\ false
        ) do
-    with {:ok, rows, current_head} <- read_page(store, stream, sequence),
+    with {:ok, rows, current_head} <- page_reader.(store, stream, sequence),
          :ok <- unit_head(current_head),
          :ok <- stable_head(head, current_head),
          :ok <- if(valid_model_version?(model, version), do: :ok, else: {:error, :history}) do
@@ -7558,8 +7963,24 @@ defmodule Elzoo.RunEngine.ResultReader do
               counters,
               next,
               candidates,
-              transcript
+              transcript,
+              page_reader,
+              mark_budget?
             )
+          else
+            {:error, :read_limit} = error ->
+              if mark_budget? and valid_row(row, stream, sequence, fold) == :ok do
+                {:prefix_budget,
+                 %{
+                   records: counters.records + 1,
+                   bytes: counters.bytes + :erlang.iolist_size(DurableLog.canonical_bytes(row))
+                 }}
+              else
+                error
+              end
+
+            error ->
+              error
           end
       end
     end

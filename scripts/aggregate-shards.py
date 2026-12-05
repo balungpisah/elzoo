@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ELZ-542: the partition of the ready Piece IDs into aggregate shards. One rule, two readers.
+"""The partition rule used by the aggregate and root-a evidence readers.
 
 `Elzoo.CheckSelection.aggregate_shards/1` (Elixir, used by `test/export_test.exs` and `mix check --part aggregate`)
 and this script apply the same rule, and a root test compares them ID for ID:
@@ -30,10 +30,79 @@ sys.dont_write_bytecode = True
 
 CATALOGUE = "registry/catalogue.json"
 CONSTANTS = "test/support/aggregate_shards.json"
+AGGREGATE_KEYS = {"shard_size", "heavy"}
+ROOT_KEYS = {"root_shard_size", "root_heavy"}
+LEGACY, FIXED_ROOT, MATRIX_ROOT = range(3)
+# Keep these paths aligned with @root_b_tests in lib/elzoo/check_selection.ex.
+ROOT_B_TESTS = {
+    "test/export_test.exs",
+    "test/install_configuration_test.exs",
+    "test/registry_test.exs",
+    "test/elzoo_take_task_test.exs",
+    "pieces/assembly/run-engine/test/elzoo/run_engine_test.exs",
+    "pieces/workflow/context-selection/test/elzoo/context_selection_test.exs",
+    "pieces/assembly/durable-job/test/elzoo/durable_job_test.exs",
+    "pieces/delivery/data-stream/test/elzoo/data_stream_copy_test.exs",
+    "pieces/assembly/http-job/test/elzoo/http_job_test.exs",
+}
+FIXED_ROOT_FILES = (
+    ".github/workflows/symbolic-check.yml",
+    "scripts/run-ci-check.sh",
+    "lib/elzoo/check_selection.ex",
+    "lib/mix/tasks/check.ex",
+    "mix.exs",
+    "pieces/test_helper.exs",
+    "test/test_helper.exs",
+    "test/support/cure_consumer_case_test_helper.exs",
+)
 
 
 class Invalid(Exception):
     """The partition cannot be computed: malformed input or a constant that the rule refuses."""
+
+
+def constants_shape(constants_bytes):
+    """Order the exact evidence shapes from the historical unit to the two matrices."""
+    if constants_bytes is None:
+        return LEGACY
+    constants = read_json(constants_bytes)
+    if isinstance(constants, dict):
+        if constants.keys() == AGGREGATE_KEYS:
+            return FIXED_ROOT
+        if constants.keys() == AGGREGATE_KEYS | ROOT_KEYS:
+            return MATRIX_ROOT
+    raise Invalid("the constants must hold shard_size and heavy, with both root_shard_size and root_heavy or neither")
+
+
+def constants_at(git, rev):
+    """Read the constants of a Git revision; None means the path is absent."""
+    name = git("ls-tree", "--name-only", rev, "--", CONSTANTS)
+    if not name:
+        return None
+    if name != CONSTANTS:
+        raise Invalid(f"unexpected git ls-tree result for {CONSTANTS}")
+    return git("show", f"{rev}:{CONSTANTS}")
+
+
+def fixed_root_changes(git, base, head):
+    """Return the protected inputs that are missing or differ in mode or object ID."""
+    before = git("ls-tree", "-r", base, "--", *FIXED_ROOT_FILES).splitlines()
+    after = git("ls-tree", "-r", head, "--", *FIXED_ROOT_FILES).splitlines()
+    entries = {}
+    for rev, rows in ((base, before), (head, after)):
+        for row in rows:
+            mode_kind_id, name = row.split("\t", 1)
+            if mode_kind_id.startswith(("100644 blob ", "100755 blob ")):
+                entries[rev, name] = mode_kind_id
+    return [name for name in FIXED_ROOT_FILES
+            if (base, name) not in entries or entries[base, name] != entries.get((head, name))]
+
+
+def read_json(data):
+    try:
+        return json.loads(data)
+    except (ValueError, TypeError) as error:
+        raise Invalid(f"unreadable JSON: {error}") from error
 
 
 def ready_ids(catalogue):
@@ -51,7 +120,7 @@ def ready_ids(catalogue):
 
 def partition(ready, constants):
     """The shards, as a list of sorted ID lists, for the sorted ready IDs and the constants."""
-    if not isinstance(constants, dict) or set(constants) != {"shard_size", "heavy"}:
+    if not isinstance(constants, dict) or constants.keys() != AGGREGATE_KEYS:
         raise Invalid("the constants must hold exactly shard_size and heavy")
     size, heavy = constants["shard_size"], constants["heavy"]
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
@@ -75,11 +144,27 @@ def digest(ids):
 
 def shards_from_bytes(catalogue_bytes, constants_bytes):
     """The partition from the two files' bytes, as the queue reads them with `git show <head>:<path>`."""
-    try:
-        catalogue, constants = json.loads(catalogue_bytes), json.loads(constants_bytes)
-    except (ValueError, TypeError) as error:
-        raise Invalid(f"unreadable JSON: {error}") from error
-    return partition(ready_ids(catalogue), constants)
+    constants = read_json(constants_bytes)
+    if constants_shape(constants_bytes) == MATRIX_ROOT:
+        constants = {key: constants[key] for key in AGGREGATE_KEYS}
+    return partition(ready_ids(read_json(catalogue_bytes)), constants)
+
+
+def root_shards_from_paths(test_paths, constants_bytes):
+    """The root-a partition, as lists of full Piece directories for the evidence digest."""
+    if constants_shape(constants_bytes) != MATRIX_ROOT:
+        raise Invalid("root-a shards require root_shard_size and root_heavy")
+    constants = read_json(constants_bytes)
+    ids = set()
+    for path in test_paths:
+        components = path.split("/")
+        if (len(components) >= 4 and components[0] == "pieces" and path.endswith("_test.exs")
+                and not path.endswith("test_helper.exs") and "examples" not in components[:-1]
+                and not any(component.startswith(".") for component in components[1:])
+                and path not in ROOT_B_TESTS):
+            ids.add("/".join(components[1:3]))
+    shards = partition(ids, {"shard_size": constants["root_shard_size"], "heavy": constants["root_heavy"]})
+    return [[f"pieces/{piece_id}" for piece_id in shard] for shard in shards]
 
 
 def shards_at(root):

@@ -613,7 +613,7 @@ ELZ-420 a `failed` Run returned `{:terminal, :failed}` with no read). For v2, th
 selected completion source may be a directly completed `wait_event` or later
 `local_work` after an outside event. In either case, the reader cross-checks the
 activation record and accepted event receipt against the paired input/result
-history and completion evidence. The reader scans committed Unit rows from
+history and completion evidence. The ordinary reader scans committed Unit rows from
 sequence 1 one row per Store page, folds
 recorded input/result pairs with
 `DurableUnit.fold/1`, and cross-checks the first accepted settlement of the
@@ -621,9 +621,32 @@ exact completion source occurrence, Run, Attempt, operation, action, slot and
 canonical completion-evidence row referenced by the Run owner. It returns
 `{:ok, %{run_id, attempt_id, operation_id, action_id, schema_id,
 schema_version, payload, evidence_ref}}` with the original outcome payload and
-schema identity. The evidence row and every inspected Unit row share the same
-record and canonical-byte budgets; the 16,777,216-byte per-record limit still
+schema identity. The evidence row and every Unit row share the same record and canonical-byte
+budgets, including rows already verified; the 16,777,216-byte per-record limit still
 applies.
+
+For live `result/3` and `transcript/3`, an optional Store prefix identity
+allows the engine to retain a verified fold, its provenance candidates,
+transcript entries and cumulative charges. The engine builds it with a full
+attested replay after startup recovery (including delivery of a pending stop)
+and advances it after its own commits and at read
+time for other committed rows. On a stable, unpruned attested prefix the Unit
+verification and decode work covers only the new suffix, including the first
+read after settlement. Every page and the final empty-tail observation must
+agree on identity and head. The retained fold is discarded on unsupported,
+unavailable or malformed attestation, a changed identity or inconsistent head;
+the answer then uses the ordinary full replay from sequence 1. A mutation on
+another stream of the installation may conservatively invalidate the identity.
+A fresh attested fold requires a fresh verified replay; ordinary replay never
+assigns a new identity. When a stable attested build would exceed its maximum record
+or canonical-byte budget, the engine remembers only the exhausted budget and
+its Store identity and head. Later commits check that continuity before skipping
+another optional build. A changed or failed observation discards that marker.
+It cannot answer a read: the public reader still uses the existing ordinary
+replay and its own limits and error ordering. Owner and evidence verification and their rechecks
+are unchanged. Transcript projection and returned output still scale with the
+transcript; no wall-time guarantee is made. Cold `read_result/3` and `read_transcript/3`, and live `event_waits/3`,
+use ordinary full verification.
 
 A `failed` Run is read in the same way; the owner's `reason` is not read, since
 it describes and proves nothing. The reader looks in the folded history for the
@@ -648,7 +671,7 @@ presence and its value), also while the stop stays pending, and protocol v2 chec
 each step of its event waits under the same folds, with the mark among its close
 markers. Every terminal Run view is replayed so too, with or without a pending stop, in
 v1 and v2: its close as the revisions before ELZ-215 recorded it (the running local
-work closed, a waiting ask left open) is `{:error, :history}`. This holds for every read
+work closed, a waiting ask left open) is `{:error, :history}`. This holds for every verified fold
 of the history, the read of a `completed` Run, `event_waits/3` and `transcript/3`
 included, so a completion or a root failure that the reader selects belongs to the
 owner's current Attempt. With one, the Run, Attempt and

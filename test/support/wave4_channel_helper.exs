@@ -45,6 +45,275 @@ defmodule Elzoo.Wave4ChannelTestHelper do
 
   def start_database!, do: Elzoo.RunEngine.TestHelper.database()
 
+  def command_namespace!(fixture) do
+    prefix = fixture.prefix <> "_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
+    :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      SQL.query!(TestRepo, "DROP SCHEMA #{Postgres.identifier(prefix)} CASCADE", [], log: false)
+    end)
+
+    {_, store} = fixture.command_store
+    PostgresHarness.attach(TestRepo, prefix, store.fold, store.limits, fixture.controller)
+  end
+
+  def cutover_options(fixture, store, profile) do
+    alias Elzoo.Wave4ChannelExample.{CommandBindings, NativeBindings}
+
+    reply? = Map.has_key?(profile, :reply_source_id)
+    builder = if reply?, do: :build_reply, else: :build
+
+    {:ok, handles} =
+      apply(CommandBindings, builder, [store, fixture.gates, fixture.command_options])
+
+    native = %{fixture.native | engine: NativeBindings.build(profile)}
+
+    Keyword.merge(fixture.host_options,
+      profile: profile,
+      bindings: [trigger_binding(profile)],
+      command_store: store,
+      handles: handles,
+      native: native,
+      authority: default_authority(profile, handles, fixture.clock, reply?)
+    )
+  end
+
+  # Frozen PostgreSQL rows captured at c82906efc19a4313319ad2ef80bf457e2c32b33c
+  # (the parent before ELZ-419), using that revision's actual Wave 4 signed
+  # listener, checked-command descriptor/preparer, and advances through ack.
+  # The source event is old-cutover-event / old-cutover-input (hello wave4);
+  # the reply profile also admits old-cutover-event-reply (reply) at its wait.
+  # After the final ack, capture Store.read(stream, 1, 32), read_ack at each
+  # row's position 1, CheckedCommand.resource and the messages/associations
+  # from view. Encode %{rows: [{row, item_or_absent}], head: head,
+  # snapshot: snapshot, view: projection} with deterministic compressed ETF.
+  # These are archived bytes, not output of today's descriptor or preparer.
+  @historical_immediate """
+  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
+  Og7e+D9pIoYU
+  """
+  @historical_immediate_sha "b053f986a844a5ada49895102752ecf328038bc073bbbf67c48c4a610ca48d6d"
+  @historical_reply """
+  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
+  """
+  @historical_reply_sha "bf900ad10dab62b1c835d8d020e08c83477ffd4afbc83e5d73f649ad35ccf7a1"
+
+  def historical_archive(reply?) do
+    {encoded, sha} =
+      if reply?,
+        do: {@historical_reply, @historical_reply_sha},
+        else: {@historical_immediate, @historical_immediate_sha}
+
+    bytes = Base.decode64!(encoded, ignore: :whitespace)
+    ^sha = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    :erlang.binary_to_term(bytes, [:safe])
+  end
+
+  # The pre-ELZ-419 writer stored descriptor-v1 commands with this v1
+  # canonical request and mutation binding, without v2 timing fields.
+  def append_v1_command!(store, profile, command, sequence) do
+    alias Elzoo.{Authorization, CheckedCommand.Codec, CheckedCommand.Values}
+    alias Elzoo.DurableLog.Codec, as: LogCodec
+
+    identity = {profile.tenant, profile.actor, command.operation_id}
+    descriptor = {command.descriptor, 1, :crypto.hash(:sha256, command.descriptor)}
+    resource = profile.conversation_id
+    expected = command.revision
+    {:ok, portable} = Values.json_payload(command.payload)
+
+    {:ok, canonical} =
+      Codec.canonical_request(
+        profile.tenant,
+        profile.actor,
+        command.operation_id,
+        descriptor,
+        resource,
+        expected,
+        portable,
+        command.facts
+      )
+
+    {prepared, binding, decision, outcome, delta} =
+      case command do
+        %{writes: writes, response: response} ->
+          proposal = %{
+            tenant: profile.tenant,
+            resource: resource,
+            action_id: command.operation_id,
+            payload: portable,
+            writes: writes,
+            proposer: profile.actor,
+            effect_class: "conversation.write"
+          }
+
+          authority = %{
+            proposer: profile.actor,
+            effect_class: "conversation.write",
+            own: writes,
+            parent: :none
+          }
+
+          {:ok, decision} = Authorization.decide(policy(), proposal, authority)
+          outcome = {:completed, %{revision: expected + 1, response: response}}
+
+          {{writes, response}, Codec.mutation_binding(canonical, writes, response), decision,
+           outcome, {resource, expected, expected + 1, writes}}
+
+        _ ->
+          {:none, nil, :none, {:denied, {:gate, "maintenance"}}, :none}
+      end
+
+    bytes =
+      :erlang.term_to_binary(
+        {:checked_command_record, 1, identity, descriptor, canonical, LogCodec.hash(canonical),
+         resource, expected, command.payload, portable, command.facts, prepared, binding, decision,
+         outcome, delta, []},
+        [:deterministic]
+      )
+
+    row = command_row(profile.tenant, sequence, "checked_command", 1, bytes)
+
+    items =
+      case Map.get(command, :destination) do
+        nil ->
+          []
+
+        destination ->
+          item = %{
+            stream: row.stream,
+            sequence: sequence,
+            position: 1,
+            destination: destination,
+            payload:
+              Jason.encode!(%{
+                "type" => "checked_command",
+                "version" => 1,
+                "tenant" => profile.tenant,
+                "actor" => profile.actor,
+                "operation_id" => command.operation_id,
+                "resource" => resource,
+                "revision" => expected + 1
+              }),
+            nonce: row.nonce,
+            state: :pending,
+            ack_nonce: nil,
+            ack_digest: nil,
+            idempotency_key: LogCodec.item_key(row.stream, sequence, 1)
+          }
+
+          [Map.put(item, :digest, LogCodec.hash(LogCodec.item_bytes(item)))]
+      end
+
+    {:committed, ^sequence} = append_command_row(store, row, items)
+    {outcome, items}
+  end
+
+  def command_row(tenant, sequence, kind, schema, bytes) do
+    row = %Elzoo.DurableLog.Record{
+      stream: command_stream(tenant),
+      sequence: sequence,
+      kind: kind,
+      schema_version: schema,
+      payload: bytes,
+      nonce: :crypto.strong_rand_bytes(16)
+    }
+
+    %{row | digest: Elzoo.DurableLog.digest(row)}
+  end
+
+  def append_command_row(store, row, items \\ []) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
+    expected = row.sequence - 1
+
+    Store.write(store, :append, [row.stream, expected, [row], items], %{
+      operation: :append,
+      stream: row.stream,
+      expected: expected,
+      target: row.sequence,
+      nonce: row.nonce,
+      digest: Codec.hash([Elzoo.DurableLog.canonical_bytes(row)])
+    })
+  end
+
   def fixture(options \\ []) do
     ensure_registry!(Elzoo.RunEngine.TestRegistry)
     ensure_registry!(Elzoo.RunEngine.UnitRegistry)
@@ -333,7 +602,7 @@ defmodule Elzoo.Wave4ChannelTestHelper do
     webhook = [
       source_id: source_id,
       key: Keyword.get(options, :key, fn -> {:ok, signing_key} end),
-      clock: fn -> System.system_time(:second) end,
+      clock: Keyword.get(options, :webhook_clock, fn -> System.system_time(:second) end),
       principal: webhook_principal,
       admit:
         Keyword.get(options, :admit, fn event, trusted ->
