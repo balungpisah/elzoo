@@ -26,7 +26,8 @@ defmodule Elzoo.CureConsumerProgress do
         since: now,
         completed: %{},
         active: %{},
-        slowest: nil
+        slowest: nil,
+        timeout_files: nil
       }}}
   end
 
@@ -72,9 +73,20 @@ defmodule Elzoo.CureConsumerProgress do
       "ELZOO CONSUMER PHASE #{s.label} phase=#{s.phase} event=end elapsed_ms=#{elapsed} monotonic_ms=#{now}"
     )
 
+    files =
+      case s.timeout_files do
+        nil ->
+          ""
+
+        f ->
+          " ids=#{f.ids} loaded=#{f.loaded} missing=#{f.missing} compiled=#{f.compiled}" <>
+            " last=#{f.last || "none"} remaining_sample=#{Enum.join(Enum.take(f.remaining, 4), ",")}" <>
+            " long_sample=#{Enum.join(f.long, ",")}"
+      end
+
     IO.puts(
       device,
-      "ELZOO CONSUMER PROGRESS #{s.label} status=#{status} phase=#{s.phase} phase_elapsed_ms=#{elapsed} total_elapsed_ms=#{max(now - s.started, 0)} completed=#{completed} active=#{active} slowest=#{slowest}"
+      "ELZOO CONSUMER PROGRESS #{s.label} status=#{status} phase=#{s.phase} phase_elapsed_ms=#{elapsed} total_elapsed_ms=#{max(now - s.started, 0)} completed=#{completed} active=#{active} slowest=#{slowest}#{files}"
     )
   end
 end
@@ -174,8 +186,11 @@ defmodule Elzoo.CureConsumerCase do
     # loading, and register path cleanup before doing the first write.
     progress =
       case context[:consumer_id] || context[:new_piece_consumer] do
-        id when is_binary(id) -> start_progress("consumer=" <> id, :fixture_setup)
-        _ -> nil
+        id when is_binary(id) ->
+          start_progress("consumer=" <> id, :fixture_setup)
+
+        _ ->
+          if context[:timeout_guard], do: start_progress("timeout_guard", :guard_fixture_setup)
       end
 
     destination = destination_path()
@@ -273,8 +288,9 @@ defmodule Elzoo.CureConsumerCase do
   end
 
   @doc false
-  def with_consumer_progress(label, phase, fun) do
-    progress = start_progress(label, phase)
+  def with_consumer_progress(label, phase, fun, existing \\ nil) do
+    progress = existing || start_progress(label, phase)
+    progress_phase(progress, phase)
     finish_consumer_progress(progress, fn -> fun.(progress) end)
   end
 
@@ -297,7 +313,8 @@ defmodule Elzoo.CureConsumerCase do
     end
   end
 
-  defp progress_phase(progress, phase) do
+  @doc false
+  def progress_phase(progress, phase) do
     now = System.monotonic_time(:millisecond)
 
     case Progress.get_and_update(progress, fn s ->
@@ -704,15 +721,61 @@ defmodule Elzoo.CureConsumerCase do
   in a child VM with ExUnit started but not running any test (`mix run --no-start`, the root
   test/support helper, then `Kernel.ParallelCompiler.require/2`); an error there fails the caller.
   """
-  def declared_timeouts(files, root \\ File.cwd!()) do
+  def declared_timeouts(files, root \\ File.cwd!(), opts \\ []) do
+    case opts[:progress] do
+      nil ->
+        with_consumer_progress("timeout_guard", :timeout_lookup, fn progress ->
+          declared_timeouts_steps(files, root, opts, progress)
+        end)
+
+      progress ->
+        declared_timeouts_steps(files, root, opts, progress)
+    end
+  end
+
+  defp declared_timeouts_steps(files, root, opts, progress) do
+    progress_phase(progress, :timeout_lookup)
     absolute = Map.new(files, &{Path.expand(&1, root), &1})
     loaded = timeouts_of(for {module, _} <- :code.all_loaded(), do: module)
     missing = absolute |> Map.keys() |> Enum.reject(&Map.has_key?(loaded, &1)) |> Enum.sort()
-    found = if missing == [], do: loaded, else: Map.merge(loaded, child_timeouts(missing, root))
+
+    Progress.update(progress, fn s ->
+      %{
+        s
+        | timeout_files: %{
+            ids: opts[:ids] || 0,
+            loaded: map_size(absolute) - length(missing),
+            missing: length(missing),
+            compiled: 0,
+            last: nil,
+            remaining: Enum.map(missing, &timeout_file_label(&1, root)),
+            long: []
+          }
+      }
+    end)
+
+    found =
+      if missing == [],
+        do: loaded,
+        else: Map.merge(loaded, child_timeouts(missing, root, progress, opts))
 
     for file <- files,
         timeout <- Map.fetch!(found, Path.expand(file, root)),
         do: {file, timeout}
+  end
+
+  @doc false
+  def timeout_file_label(file, root) do
+    relative = Path.relative_to(file, root)
+
+    if Path.type(relative) == :relative and ".." not in Path.split(relative) and
+         safe_timeout_file?(relative), do: relative, else: "outside-root"
+  end
+
+  defp safe_timeout_file?(file) do
+    byte_size(file) in 1..160 and String.valid?(file) and
+      String.match?(file, ~r/^[A-Za-z0-9_.\/-]+$/) and Path.type(file) == :relative and
+      ".." not in Path.split(file)
   end
 
   @doc false
@@ -729,29 +792,60 @@ defmodule Elzoo.CureConsumerCase do
 
   # The child runs through `owned_cmd/3`, as a consumer VM does: when the calling test ends, also when ExUnit
   # kills it on its limit, the child and its descendants are stopped, and then its scratch directory is removed.
-  defp child_timeouts(files, root) do
-    dir = create_destination!()
+  defp child_timeouts(files, root, progress, opts) do
+    progress_phase(progress, :timeout_pre_child)
+    dir = destination_path()
     ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
 
     try do
+      File.mkdir!(dir)
+      if before_child = opts[:before_child], do: before_child.(progress, dir)
       script = Path.join(dir, "timeouts.exs")
       out = Path.join(dir, "timeouts.bin")
       helper = Path.join(root, "test/support/cure_consumer_case_test_helper.exs")
+      token = Base.encode16(:crypto.strong_rand_bytes(8))
+      profile = opts[:profile] == true
 
       File.write!(script, """
       [out | files] = System.argv()
+      mark = fn phase -> IO.puts(#{inspect("ELZOO COPIED PHASE|" <> token <> "|")} <> phase) end
+      mark.("timeout_start")
       {:ok, _} = Application.ensure_all_started(:ex_unit)
       Code.require_file(#{inspect(helper)})
-      {:ok, modules, _} = Kernel.ParallelCompiler.require(files, return_diagnostics: true)
-      File.write!(out, :erlang.term_to_binary(Elzoo.CureConsumerCase.timeouts_of(modules, files)))
+      completed = :ets.new(:completed, [:set, :public])
+      each_file = fn file ->
+        :ets.insert(completed, {Path.expand(file)})
+        mark.("timeout_file|" <> Integer.to_string(:ets.info(completed, :size)) <> "|" <>
+          Elzoo.CureConsumerCase.timeout_file_label(file, #{inspect(root)}))
+      end
+      each_long_compilation = fn file ->
+        mark.("timeout_long|" <> Elzoo.CureConsumerCase.timeout_file_label(file, #{inspect(root)}))
+      end
+      options = [return_diagnostics: true, each_file: each_file, each_long_compilation: each_long_compilation]
+      options = if #{profile}, do: [profile: :time] ++ options, else: options
+      mark.("timeout_require")
+      {:ok, modules, diagnostics} = Kernel.ParallelCompiler.require(
+        #{if opts[:compile_files], do: inspect(opts[:compile_files], limit: :infinity), else: "files"},
+        options)
+      mark.("timeout_collect")
+      actual = for {file} <- :ets.tab2list(completed), do: file
+      tags = Elzoo.CureConsumerCase.timeouts_of(modules, files)
+      mark.("timeout_write")
+      File.write!(out, :erlang.term_to_binary({tags, actual}))
+      mark.("timeout_written")
+      mark.("timeout_warnings|" <> Integer.to_string(length(diagnostics.compile_warnings) +
+        length(diagnostics.runtime_warnings)))
       """)
+
+      progress_phase(progress, :timeout_launch)
 
       {output, status} =
         owned_cmd(
           "mix",
           ["run", "--no-compile", "--no-start", "--no-deps-check", script, out | files],
           cd: root,
-          env: [{"MIX_ENV", "test"}]
+          env: [{"MIX_ENV", "test"}],
+          progress: {progress, token}
         )
 
       unless status == 0 and File.exists?(out),
@@ -760,9 +854,57 @@ defmodule Elzoo.CureConsumerCase do
             "compiling #{length(files)} test files for their timeouts failed (exit #{status}):\n#{output}"
           )
 
-      :erlang.binary_to_term(File.read!(out))
+      progress_phase(progress, :timeout_readback)
+      {tags, actual} = :erlang.binary_to_term(File.read!(out))
+
+      unless Enum.sort(actual) == files and Enum.sort(Map.keys(tags)) == files do
+        raise "timeout compilation coverage mismatch: requested #{length(files)}, completed #{length(actual)}"
+      end
+
+      Progress.update(progress, fn s ->
+        %{s | timeout_files: %{s.timeout_files | compiled: length(actual), remaining: [], long: []}}
+      end)
+
+      if profile, do: report_timeout_profile(output, token)
+      tags
     after
       File.rm_rf!(dir)
+    end
+  end
+
+  # The diagnostic profile is opt-in. Forward only compiler timing summaries
+  # and the four slowest safe file labels, never arbitrary buffered output.
+  defp report_timeout_profile(output, token) do
+    lines = String.split(output, "\n")
+
+    for line <- lines,
+        Regex.match?(
+          ~r/^\[profile\] Finished (compilation cycle|group pass check) of \d+ modules in \d+ms$/,
+          line
+        ) do
+      IO.puts("ELZOO TIMEOUT GUARD #{line}")
+    end
+
+    slow =
+      for line <- lines,
+          [_, compile, wait, file] <-
+            Regex.scan(
+              ~r/^\[profile\]\s+(\d+)ms compiling \+\s+(\d+)ms waiting while compiling (.+)$/,
+              line
+            ),
+          safe_timeout_file?(file),
+          do: {String.to_integer(compile), String.to_integer(wait), file}
+
+    for {compile, wait, file} <- slow |> Enum.sort(:desc) |> Enum.take(4) do
+      IO.puts("ELZOO TIMEOUT GUARD profile file=#{file} compile_ms=#{compile} wait_ms=#{wait}")
+    end
+
+    prefix = "ELZOO COPIED PHASE|" <> token <> "|timeout_warnings|"
+
+    for line <- lines,
+        String.starts_with?(line, prefix),
+        {count, ""} <- [Integer.parse(String.replace_prefix(line, prefix, ""))] do
+      IO.puts("ELZOO TIMEOUT GUARD compiler_warnings=#{count}")
     end
   end
 
@@ -1037,6 +1179,64 @@ defmodule Elzoo.CureConsumerCase do
           end
 
         %{s | active: Map.delete(s.active, name), slowest: slowest}
+      end)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp copied_progress(progress, ["timeout_start"]),
+    do: progress_phase(progress, :timeout_child_start)
+
+  defp copied_progress(progress, ["timeout_require"]),
+    do: progress_phase(progress, :timeout_require)
+
+  defp copied_progress(progress, ["timeout_collect"]),
+    do: progress_phase(progress, :timeout_collect)
+
+  defp copied_progress(progress, ["timeout_write"]), do: progress_phase(progress, :timeout_write)
+
+  defp copied_progress(progress, ["timeout_written"]),
+    do: progress_phase(progress, :timeout_written)
+
+  defp copied_progress(progress, ["timeout_file", count, file]) do
+    with true <- safe_timeout_file?(file),
+         {n, ""} when n >= 0 <- Integer.parse(count) do
+      Progress.update(progress, fn s ->
+        case s.timeout_files do
+          %{missing: missing} = f when n <= missing ->
+            %{
+              s
+              | timeout_files: %{
+                  f
+                  | compiled: max(f.compiled, n),
+                    last: file,
+                    remaining: List.delete(f.remaining, file),
+                    long: List.delete(f.long, file)
+                }
+            }
+
+          _ ->
+            s
+        end
+      end)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp copied_progress(progress, ["timeout_long", file]) do
+    if safe_timeout_file?(file) do
+      Progress.update(progress, fn s ->
+        case s.timeout_files do
+          %{long: long} = f ->
+            if file in f.remaining,
+              do: %{s | timeout_files: %{f | long: Enum.take(Enum.uniq([file | long]), 4)}},
+              else: s
+
+          _ ->
+            s
+        end
       end)
     end
   catch

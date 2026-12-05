@@ -1039,7 +1039,97 @@ the measurements. A guard test in `test/export_test.exs` recomputes each entry's
 an ID outside the table declares a test limit above 300 s or a test without a bound, or when a limit is above the cap.
 It reads each test's `:timeout` tag as ExUnit compiled it, not the source: from the loaded modules in a full check or
 one of its parts, and otherwise from a child VM that compiles the test files with ExUnit started but running no test
-(`Elzoo.CureConsumerCase.declared_timeouts/2`).
+(`Elzoo.CureConsumerCase.declared_timeouts/3`; the two-argument form remains available).
+
+**Catalogue timeout metadata guard (ELZ-587, #1515).** The guard is not a copied consumer: even an
+audit-log-only selection checks every ready ID outside the per-ID inventory. The loaded modules
+supply their compiled tags without another compiler; all missing files go together into one owned
+Mix child in the same test build, with no test-body execution. Its serialized map pre-seeds entries
+for requested files with no explicit tag, so the map's keys alone do not show compilation.
+Independently require equality of the actual pinned compiler's completed-file set with the requested
+missing-file set before using its metadata. The child remains subject to the guard's owner limit
+and existing process-tree cleanup. The guard's bounded retained progress covers inventory, lookup,
+pre-child, launch/start, require (including group type checking), file completions, tag collection,
+map write/readback and calculation. The final or owner-terminated line reports counts, elapsed
+times, last observed completion and limited remaining/long-running file samples; these are
+observations, not a diagnosis of a particular file. The opt-in
+`ELZOO_TIMEOUT_GUARD_PROFILE=true` diagnostic adds the compiler's cycle/group timings and the
+four slowest observed safe relative file labels. Neither the per-ID table nor the default or
+inner-test budgets change.
+
+The historical narrow check-piece run 47548971718 attempt 1 (3ed12e0d, job 145764493463)
+passed, while 47550868097 attempt 1 (433618c6, job 145770780212) exceeded 120 s waiting for
+the metadata child in `owned_cmd/3`. Both tested the same catalogue workload (126 IDs,
+205 manifest-listed tests, three audit-log files selected). The earlier run's whole suite
+took 202.2 s and the failed one's 301.7 s; these are not measurements of the guard itself.
+The failed guard's true completed duration is unknown: 120 s is a censored lower bound,
+and the internal compiler phase was not logged. The earlier older-seed probe was only
+diagnostic, not sizing evidence, because it produced undefined-code warnings.
+
+The local sizing checkout combined the ELZ-582 review head `904384d6`, main `42735d3b`
+and the ELZ-587 progress/coverage implementation (measurement revision `88d9190e`).
+On pinned Elixir 1.20.5 with four online schedulers the normal compiler command
+`MIX_ENV=test mix compile --warnings-as-errors` rebuilt 335 production files from the seed
+and regenerated the project with exit 0. The production source inputs were unchanged by the
+subsequent merge of these dependency and main revisions; rerunning that exact compiler command
+at the sizing revision exited 0. The child used the same test environment, project and build,
+with `mix run --no-compile --no-start --no-deps-check` and no alternate build path.
+All six completed sizing child compilations reported zero compiler warnings, including zero
+undefined-code warnings.
+
+The representative selection was computed with
+`s = Elzoo.CheckSelection.piece(Elzoo.Registry.load!(), %{pieces: ["state/audit-log"], added: []})`.
+The focused command was `mix test --warnings-as-errors --only timeout_guard --repeat-until-failure 2`
+with `s.test_paths`. The normal command was `mix test --repeat-until-failure 2` with the exact
+`Elzoo.CheckSelection.test_args(s)`: warnings as errors, exclusions for both aggregate tags and
+all 28 skipped per-ID consumers, inclusion of `new_piece_consumer:state/audit-log`, and the
+following paths: `pieces/state/audit-log/test`, `test/registry_test.exs`,
+`test/install_configuration_test.exs`, `test/elzoo_take_task_test.exs`,
+`test/cure_record_tags_test.exs`, `test/export_test.exs` and the three
+`test/consumer_group_[abc]_test.exs` files. Both launches completed an initial run and two repeats
+(exit 0); each normal repetition ran 114 tests, with a disposable PostgreSQL service and
+the application role configured. No shared-harness diff was classified as Piece-only.
+An earlier normal invocation omitted the application-role environment variable, invalidating
+the database setup; it was not counted as a successful repetition. All six successful guard
+measurements had 126 IDs, 3 loaded files and the requested 202 missing files independently
+observed completed by compiler callbacks (563 modules). The child profile separated compile and
+group type-check time; loads are sampled just before inventory and after calculation, while total
+includes real fixture setup. Durations in the table are milliseconds.
+
+| Run | One-minute load start → end | Fixture setup | Launch / child startup | Require | Compiler cycle / group type-check | Collect / write / child exit / readback | Guard total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Focused 1 | 1.79 → 3.60 | 1861 | 704 / 497 | 71976 | 69859 / 2115 | 5 / 0 / 48 / 11 | 75114 |
+| Focused 2 | 3.40 → 4.21 | 1754 | 708 / 477 | 73296 | 70718 / 2576 | 2 / 0 / 59 / 11 | 76320 |
+| Focused 3 | 4.21 → 4.44 | 1797 | 639 / 467 | 72161 | 69757 / 2402 | 2 / 0 / 52 / 11 | 75141 |
+| Normal 1 | 2.11 → 3.61 | 1796 | 692 / 457 | 72490 | 70186 / 2302 | 5 / 0 / 48 / 12 | 75513 |
+| Normal 2 | 2.20 → 3.73 | 1771 | 649 / 466 | 72495 | 70262 / 2231 | 2 / 0 / 62 / 11 | 75469 |
+| Normal 3 | 2.26 → 4.12 | 1784 | 655 / 470 | 72615 | 70498 / 2115 | 2 / 1 / 50 / 11 | 75600 |
+
+Inventory, lookup, pre-child setup and calculation together took at most 13 ms.
+The four slowest compile-file observations in these runs (parallel, not additive):
+`pieces/assembly/run-engine/test/elzoo/run_engine_test.exs`: 43.974–46.214 s; `pieces/state/artifact/test/elzoo/artifact_test.exs`: 12.414–12.972 s; `pieces/assembly/checked-command/test/elzoo/checked_command_test.exs`: 11.537–12.204 s; `pieces/state/artifact/test/elzoo/artifact_postgres_test.exs`: 8.743–9.277 s. No long-running file remained at completion.
+The samples identify compilation rather than metadata calculation as the expensive phase; they
+do not diagnose which phase or file was active in the original hosted failure.
+
+A separate all-loaded focused run of `mix test --warnings-as-errors --only timeout_guard`
+with the required disposable-service environment passed (1 test, 6,256 excluded). It observed
+126 IDs, 205 loaded files, zero missing files and no child launch. Its guard total was
+1,905 ms (1,887 ms fixture setup, 16 ms loaded-tag lookup, 2 ms calculation); the 130.9 s
+whole suite included compilation of the test suite and is not the guard's time.
+
+The guard alone now has an explicit `@tag timeout: 300_000` ms, pinned by a separate test.
+The six sizing runs above are on the revised ELZ-582 holder; none reached 120 s,
+so no temporary diagnostic ceiling was used. An earlier clean focused repeat
+on the previous ELZ-582 review head measured 83.631, 79.192 and 83.273 s; those completed
+observations provide additional headroom, but not the final implementation measurements.
+The slowest completed observation was 83.631 s (twice that is 167.262 s).
+The unchanged workload also exceeded the historical 120 s bound, so the chosen whole-minute
+limit must be strictly greater than 240 s as well as at least twice the slowest measured total.
+The resulting 300 s is the first whole-minute limit satisfying both conditions, within
+the hosted 120-minute check-piece job. It is not the copied-consumer default reused as a rule.
+A post-limit focused narrow run with the real fixture-setup holder and the final tag passed:
+75.579 s guard total, 72.532 s require, all 202 requested files compiled, zero compiler warnings.
+
 When the own consumers of one small gate add up to more than 3,600 s, `mix check --piece` prints
 `ELZOO OWN CONSUMERS OVER BUDGET: <s> s > 3600 s ids=<IDs>` (as a `::warning` line in a hosted run) and runs them
 anyway. Inside the copied consumer each test still stops at its own declared limit; a consumer that exceeds its

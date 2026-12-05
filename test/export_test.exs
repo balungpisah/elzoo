@@ -811,9 +811,102 @@ defmodule Elzoo.ExportTest do
   # the table declares none above the default and no test without a bound; a table limit is the one the rule
   # gives from its measured total, and at most the cap. The declared limits are the `:timeout` tags that ExUnit
   # compiled (`Elzoo.CureConsumerCase.declared_timeouts/2`, covered in test/cure_consumer_case_helper_test.exs).
+  @tag timeout: 300_000
+  @tag timeout_guard: true
   test "every own-consumer limit covers the longest test limit its Piece declares (ELZ-463)", ctx do
+    assert is_pid(ctx.consumer_progress), "the guard must retain progress from fixture setup"
+    profile = System.get_env("ELZOO_TIMEOUT_GUARD_PROFILE") == "true"
+    if profile, do: guard_load("start")
+
+    try do
+      assert_own_consumer_limits!(ctx.registry, Elzoo.CheckSelection.own_consumer_limits(),
+        profile: profile,
+        progress: ctx.consumer_progress
+      )
+    after
+      if profile, do: guard_load("end")
+    end
+  end
+
+  test "the own-consumer metadata guard retains its measured finite budget (ELZ-587)" do
+    assert [guard] = Enum.filter(__MODULE__.__ex_unit__().tests, & &1.tags[:timeout_guard])
+    assert Map.get(guard.tags, :timeout) == 300_000
+  end
+
+  defp guard_load(phase) do
+    load =
+      case File.read("/proc/loadavg") do
+        {:ok, contents} ->
+          case Regex.run(~r/^([0-9]+(?:\.[0-9]+)?) /, contents, capture: :all_but_first) do
+            [load] -> load
+            _ -> "unavailable"
+          end
+
+        _ ->
+          "unavailable"
+      end
+
+    IO.puts(
+      "ELZOO TIMEOUT GUARD load phase=#{phase} one_minute=#{load} schedulers=#{System.schedulers_online()}"
+    )
+  end
+
+  test "the own-consumer guard checks an unselected ready ID under audit-log selection", ctx do
     alias Elzoo.CheckSelection, as: S
-    table = S.own_consumer_limits()
+    selected = "state/audit-log"
+    unselected = "state/artifact"
+    selection = S.piece(ctx.registry, %{pieces: [selected], added: []})
+    assert selected in selection.new_piece_consumers
+    refute unselected in selection.affected
+    refute unselected in S.consumer_ids()
+
+    entry = fn id, source ->
+      dir = Path.join(ctx.destination, id)
+      File.mkdir_p!(Path.join(dir, "test"))
+      File.write!(Path.join(dir, "test/bound_test.exs"), source)
+      %{"status" => "ready", "directory" => dir, "files" => ["test/bound_test.exs"]}
+    end
+
+    registry = %{
+      ctx.registry
+      | entries: %{
+          selected =>
+            entry.(selected, """
+            defmodule Elzoo.GuardSelectedFixtureTest do
+              use ExUnit.Case
+              @tag timeout: 100
+              test "finite", do: flunk("must not run")
+            end
+            """),
+          unselected =>
+            entry.(unselected, """
+            defmodule Elzoo.GuardUnselectedFixtureTest do
+              use ExUnit.Case
+              @tag timeout: :infinity
+              test "unbounded", do: flunk("must not run")
+            end
+            """)
+        }
+    }
+
+    assert_raise ExUnit.AssertionError,
+                 ~r/state\/artifact: test\/bound_test.exs declares a test without a bound/,
+                 fn ->
+                   assert_own_consumer_limits!(registry, %{})
+                 end
+  end
+
+  defp assert_own_consumer_limits!(registry, table, opts \\ []) do
+    Elzoo.CureConsumerCase.with_consumer_progress(
+      "timeout_guard",
+      :guard_inventory,
+      fn progress -> check_own_consumer_limits!(registry, table, progress, opts) end,
+      opts[:progress]
+    )
+  end
+
+  defp check_own_consumer_limits!(registry, table, progress, opts) do
+    alias Elzoo.CheckSelection, as: S
 
     evidence =
       "a table entry in Elzoo.CheckSelection needs the own-consumer total measured alone without a limit " <>
@@ -822,13 +915,13 @@ defmodule Elzoo.ExportTest do
         "above the table"
 
     own =
-      for {id, %{"status" => "ready"}} <- ctx.registry.entries,
+      for {id, %{"status" => "ready"}} <- registry.entries,
           id not in S.consumer_ids(),
           do: id
 
     test_files =
       for id <- own,
-          entry = ctx.registry.entries[id],
+          entry = registry.entries[id],
           file <- entry["files"],
           String.starts_with?(file, "test/") and String.ends_with?(file, "_test.exs"),
           do: {Path.join(entry["directory"], file), {id, file}}
@@ -836,8 +929,13 @@ defmodule Elzoo.ExportTest do
     timeouts =
       test_files
       |> Enum.map(&elem(&1, 0))
-      |> Elzoo.CureConsumerCase.declared_timeouts()
+      |> Elzoo.CureConsumerCase.declared_timeouts(
+        File.cwd!(),
+        [progress: progress, ids: length(own)] ++ opts
+      )
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    Elzoo.CureConsumerCase.progress_phase(progress, :guard_calculate)
 
     declared = fn id ->
       for {path, {^id, file}} <- test_files,
