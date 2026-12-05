@@ -39,6 +39,8 @@ jobs:
       ash: ${{ steps.spike.outputs.ash }}
       aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}
       aggregate_count: ${{ steps.shards.outputs.aggregate_count }}
+      root_shards: ${{ steps.shards.outputs.root_shards }}
+      root_count: ${{ steps.shards.outputs.root_count }}
     steps:
       - name: Verify the GitHub-hosted runner
         run: |
@@ -80,6 +82,7 @@ jobs:
       - run: python3 scripts/test-merge-queue.py
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
+      - run: python3 scripts/check-roadmap.py --self-test
       - run: python3 scripts/test-task-amendment.py
       - run: python3 scripts/test-aggregate-shards.py
       - run: python3 scripts/test-worker-services.py
@@ -98,7 +101,7 @@ jobs:
           python3 scripts/check-claims.py
           python3 scripts/check-roadmap.py
           echo "ELZOO DOCS-ONLY CHECK PASSED"
-      - name: Plan the aggregate shards
+      - name: Plan the test shards
         id: shards
         run: python3 scripts/aggregate-shards.py github
       - name: Plan the work jobs
@@ -135,9 +138,14 @@ jobs:
     if: ${{ needs.check-plan.outputs.run == 'true' }}
     needs: check-plan
     runs-on: ubuntu-24.04
+    name: check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.check-plan.outputs.root_shards) }}
     permissions:
       contents: read
-    timeout-minutes: 120
+    timeout-minutes: 40
     env:
       ImageOS: ubuntu24
       ERL_FLAGS: '+S 4:4 +SDcpu 1 +SDio 1'
@@ -205,7 +213,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-minio.py
       - name: Save the pinned S3 test server binary
-        if: ${{ steps.minio.outputs.source != 'cache' }}
+        if: ${{ matrix.shard == 1 && steps.minio.outputs.source != 'cache' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elzoo-minio-cache
@@ -233,7 +241,7 @@ jobs:
       - run: mix local.rebar --force
       - run: mix setup
       - name: Save dependency cache after mix setup
-        if: ${{ steps.deps-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -243,12 +251,7 @@ jobs:
             spikes/ash_foundation/_build
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Run mix check
-        run: sh scripts/run-ci-check.sh --part root-a
-      - name: Run changed Piece own consumers
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
-        env:
-          COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
-        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"
+        run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}
       - name: Report container resource observations
         if: always()
         run: |
@@ -361,6 +364,11 @@ jobs:
       - run: mix setup
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-b
+      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"
       - name: Report container resource observations
         if: always()
         run: |

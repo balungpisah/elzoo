@@ -827,20 +827,21 @@ node's Unit and Writer (named from its Registry too). Every process in the list 
 test stops the processes itself. An empty list proves nothing. Only the test of the proof
 asked at each check scripts its answers.
 
-Time is measured on both sides of a loss only in these cases, each against a cutoff that
-the test measures itself (its own reading of the store clock, a re-claim's own sample, or
-the node times around a start on a lease clock that it does not move), less the host's
-sampling margin (250 ms) and plus a timer's (300 ms): the renewal whose reply would come
-after the deadline, the two Runs whose Memory readings are blocked at the deadline, and
-the renewal whose lease a same-holder re-claim shortened. These are bounded by events that
-the test controls and a measured upper bound instead: the renewal whose first reading
-fails (after the test lets it go on, before the start plus 4 s), the renewal whose lease
-is seized before its reading (after the seizure, before the claim's cutoff less the
-margin), and the two orderings of a shortened lease (no earlier than the lease clock's move
-or the short deadline, whichever comes first, and no later than that deadline plus 300 ms).
-Every other loss (the caller timeout, the indeterminate results, a worker's report, a
-seizure seen by a later reading) is checked by its reason, receipt and order, with no
-clock measurement.
+Time is measured on both sides of a loss for the two Runs whose Memory readings
+are blocked at the deadline, against the node times around each start on a lease
+clock that the test does not move: no earlier than the earliest possible cutoff,
+and no later than the latest plus a timer's margin (300 ms). These are bounded by events that the test controls and a
+measured upper bound instead: the renewal whose first reading fails (after the test lets
+it go on, before the start plus 4 s), and the two orderings of a shortened lease (no
+earlier than the lease clock's move or the short deadline, whichever comes first, and no
+later than that deadline plus 300 ms).
+For PostgreSQL, the renewal whose reply is held and the renewal whose lease a same-holder
+re-claim shortens are fenced at the driven node deadlines derived from their actual lease
+records, not by waiting for the real store clock to expire. The seized-before-reading
+renewal is lost on its correlated post-reply reading of the operator, not an ordinary
+expiry check. Every other loss (the caller timeout, the indeterminate results, a worker's
+report, a seizure seen by a later reading) is checked by its reason, receipt and order,
+with no clock measurement.
 
 - `test/elzoo/run_host_test.exs`: an AgentLoop Run answered end to end, on PostgreSQL and
   on one Memory namespace with a manual-clock Lease (the full Memory scenario, with
@@ -967,16 +968,21 @@ clock measurement.
   control, queued behind a sink completion that ends the Run, each refused `:terminal`
   with no engine call); the lease clock (a Memory clock moved past `until`, a claim that
   waits a TTL before its sample, a caller whose reading is older than a confirmed
-  renewal) and lease renewal (on PostgreSQL, a Run through several TTLs of 1 s with six
-  different messages 500 ms apart, each applied, at least four committed renewals and four
-  host-confirmed generations, and the Run completed with no loss; the due moment of a
-  renewal (half the TTL, and at least 1 ms, before the deadline: scheduling only); a step that is not
+  renewal) and lease renewal (on Memory, a Run through at least three logical TTLs of 1 s
+  with driven lease and node clocks, six different applied messages, at least four
+  committed renewals and four host-confirmed generations, and completion with no loss;
+  on PostgreSQL, real claims, renewals and post-reply record reads with new confirmed
+  generations, applied messages and completion with no loss, driving only the node clock;
+  the due moment of a renewal (half the TTL, and at least 1 ms, before the deadline:
+  scheduling only); a step that is not
   applied fails the test with the reply, the exits of the Run's processes, the callbacks,
   the host's lease state and the count of committed renewals, and no Store data; a seized
   lease, a renewal that commits but
-  whose reply would come after the deadline, lost there before that reply, a renewal
-  whose first reading after its reply fails, read again by a second reading task, one whose
-  lease is seized before its reading, a renewal reply delayed past the caller timeout, an
+  whose reply is held past the old confirmed node deadline derived from the PostgreSQL
+  lease record, lost there before that reply, a renewal whose first reading after its
+  reply fails, read again by a second reading task, one whose lease is seized before
+  its reading and lost on the correlated post-reply reading rather than an ordinary
+  expiry check, a renewal reply delayed past the caller timeout, an
   indeterminate renewal
   result that comes first and one that comes last, a worker's report of an indeterminate
   owner exit that comes first, a reap during a renewal, a reap that waits for the renewal
@@ -984,7 +990,8 @@ clock measurement.
   after it, Memory lease readings blocked at the deadline, behind a renewal's reply and
   behind a held renewal, each Run lost there with no blocked reading holding its
   teardown, a renewal whose lease a same-holder re-claim shortened before its reading,
-  lost at the shorter cutoff with no input and no renewal of the re-claim's record);
+  lost at the driven shorter node deadline derived from that actual PostgreSQL record,
+  with no input and no renewal of the re-claim's record);
   on Memory, with each ordering fixed by the test (the Run owner or the Lease backend
   suspended, a reading task held, or the host's own message sent by the test): a renewal
   confirmed first and then a same-holder re-claim's shorter reading, and separately the

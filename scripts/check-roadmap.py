@@ -30,13 +30,19 @@ def dependencies(body):
     return re.findall(r'ELZ-\d+', line[1])
 
 
-def check(d, live=False):
+def baseline_catalogue(d):
+    return json.loads(subprocess.check_output(['git', 'show', d['baseline'] + ':registry/catalogue.json'], cwd=ROOT, text=True))['entries']
+
+
+def check(d, live=False, *, catalogue=None):
     jobs = unique(d['jobs'], 'job')
     entries = unique(d['entries'], 'catalogue mapping')
     candidates = unique(d['candidate_gaps'], 'candidate')
     products = unique(d['products'], 'product')
-    registry = unique(json.loads((ROOT / 'registry/catalogue.json').read_text())['entries'], 'registry ID')
-    baseline = json.loads(subprocess.check_output(['git', 'show', d['baseline'] + ':registry/catalogue.json'], cwd=ROOT, text=True))['entries']
+    if catalogue is None:
+        catalogue = json.loads((ROOT / 'registry/catalogue.json').read_text())['entries']
+    registry = unique(catalogue, 'registry ID')
+    baseline = baseline_catalogue(d)
     require(len(baseline) == 97, 'original baseline must contain 97 entries')
     require(set(entries) == set(registry), 'current catalogue IDs differ from roadmap; reconcile additions explicitly')
     require(set(x['id'] for x in baseline) <= set(entries), 'lost original baseline entry')
@@ -209,6 +215,58 @@ def links(paths):
     return checked
 
 
+def self_test(d):
+    catalogue = json.loads((ROOT / 'registry/catalogue.json').read_text())['entries']
+    baseline_ids = {entry['id'] for entry in baseline_catalogue(d)}
+
+    def later_release(x, _catalogue):
+        release = next(job['release'] for job in x['jobs'] if job['id'] == 'RC-33')
+        next(job for job in x['jobs'] if job['release'] < release)['dependencies'].append('RC-33')
+
+    def candidate_as_baseline(x, candidate_catalogue):
+        row = {'id': x['candidate_gaps'][0]['id']}
+        x['entries'].append(row)
+        candidate_catalogue.append(row.copy())
+
+    def rewrite_baseline(x, _catalogue):
+        entry = next(row for row in x['entries'] if row['id'] in baseline_ids)
+        entry['baseline_status'] = 'planned' if entry['baseline_status'] == 'ready' else 'ready'
+
+    # The duplicate-output, duplicate-entry, dangling-owner, cycle and invalid-product
+    # rules inspect every row, so their first-row selectors do not depend on row order.
+    mutations = {
+        'duplicate primary output': ('duplicate primary job output',
+                                     lambda x, _: x['jobs'][0]['outputs'].append('core/operator')),
+        'duplicate entry': ('duplicate catalogue mapping',
+                            lambda x, _: x['entries'].append(copy.deepcopy(x['entries'][0]))),
+        'dangling owner': ('incomplete mapping', lambda x, _: x['entries'][0].update(job='NO-JOB')),
+        'cycle': ('dependency cycle at', lambda x, _: x['jobs'][0]['dependencies'].append(x['jobs'][0]['id'])),
+        'later-release prerequisite': ('prerequisite in later release', later_release),
+        'candidate counted as baseline': ('candidate gaps must remain separate', candidate_as_baseline),
+        'rewritten baseline status': ('original baseline status changed', rewrite_baseline),
+        'published dependency drift': ('published dependencies drift',
+                                       lambda x, _: next(j for j in x['jobs'] if j['id'] == 'ELZ-026')['dependencies'].append('ELZ-004')),
+        'invalid product': ('invalid product mapping', lambda x, _: x['jobs'][0]['product_aims'].append('P99')),
+    }
+    for label, (expected, mutate) in mutations.items():
+        bad = copy.deepcopy(d)
+        bad_catalogue = copy.deepcopy(catalogue)
+        try:
+            mutate(bad, bad_catalogue)
+        except Exception as error:
+            raise ValueError(f'negative control broken: {label}: {type(error).__name__}: {error}') from error
+        try:
+            check(bad, catalogue=bad_catalogue)
+        except ValueError as error:
+            require(expected in str(error), f'negative control tripped another rule: {label}: {error}')
+            print(f'{label}: {error}')
+        except Exception as error:
+            raise ValueError(f'negative control broken: {label}: {type(error).__name__}: {error}') from error
+        else:
+            raise ValueError('negative control accepted: ' + label)
+    print(f'{len(mutations)} invalid-plan negative controls rejected')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--write', action='store_true', help='regenerate only the roadmap views')
@@ -218,26 +276,7 @@ def main():
     d = json.loads(PLAN.read_text())
     result = check(d, args.live)
     if args.self_test:
-        mutations = {
-            'duplicate primary output': lambda x: x['jobs'][0]['outputs'].append('core/operator'),
-            'duplicate entry': lambda x: x['entries'].append(copy.deepcopy(x['entries'][0])),
-            'dangling owner': lambda x: x['entries'][0].update(job='NO-JOB'),
-            'cycle': lambda x: x['jobs'][0]['dependencies'].append(x['jobs'][0]['id']),
-            'later-release prerequisite': lambda x: x['jobs'][0]['dependencies'].append('RC-33'),
-            'candidate counted as baseline': lambda x: x['entries'].append({'id': x['candidate_gaps'][0]['id']}),
-            'rewritten baseline status': lambda x: x['entries'][0].update(baseline_status='ready'),
-            'published dependency drift': lambda x: next(j for j in x['jobs'] if j['id'] == 'ELZ-026')['dependencies'].append('ELZ-004'),
-            'invalid product': lambda x: x['jobs'][0]['product_aims'].append('P99'),
-        }
-        for label, mutate in mutations.items():
-            bad = copy.deepcopy(d)
-            mutate(bad)
-            try:
-                check(bad)
-            except ValueError:
-                continue
-            raise ValueError('negative control accepted: ' + label)
-        print(f'{len(mutations)} invalid-plan negative controls rejected')
+        self_test(d)
     for name, content in render(d, *result).items():
         path = PLAN.parent / name
         if args.write:

@@ -625,6 +625,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-576](https://github.com/balungpisah/elzoo/issues/1468) | V2 / later | ELZ-421 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-577](https://github.com/balungpisah/elzoo/issues/1469) | V2 / later | ELZ-154 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-578](https://github.com/balungpisah/elzoo/issues/1470) | V2 / later | ELZ-576 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-579](https://github.com/balungpisah/elzoo/issues/1495) | V2 / later | ELZ-578, ELZ-506 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-580](https://github.com/balungpisah/elzoo/issues/1499) | V2 / later | ELZ-552 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7598,6 +7600,26 @@ Publication copy: [tasks/ELZ-577-data-stream-bound-admission-sweep.md](../../tas
 ELZ-578 — assembly/run-host preserves the host exit reason during a child shutdown cascade
 
 Publication copy: [tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md](../../tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-579
+
+ELZ-579 — assembly/run-host drives renewal and paused-deadline scenarios by events and clocks
+
+Publication copy: [tasks/ELZ-579-runhost-renewal-timing.md](../../tasks/ELZ-579-runhost-renewal-timing.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-580
+
+ELZ-580 — CI: admit a newly published one-PR task through its own review and issue checks
+
+Publication copy: [tasks/ELZ-580-one-pr-publication-queue.md](../../tasks/ELZ-580-one-pr-publication-queue.md).
 
 **Product aims:** P09.
 

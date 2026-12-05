@@ -7,15 +7,15 @@ roles and the lane variable. "Hosted CI" below has the job shapes, the flip reco
 
 ## Current five-part full check (ELZ-129)
 
-This section supersedes the job counts, part names and consumer counts in the historical ELZ-073 sections below;
-their measurements describe that earlier shape, not the current one. With ELZ-158 the workflow had nine jobs; since
-ELZ-542 the aggregate is a matrix, so a full run has eight fixed jobs and K shard jobs (13 at K = 5):
+The sections below retain measurements of earlier CI layouts. Since ELZ-543, root-a and aggregate both use
+matrices. A full run lists seven fixed jobs, the root-a shards and the aggregate shards. With four root-a and
+seven aggregate shards, 16 of the 18 listed jobs run. The Piece and spike jobs are skipped.
 
 | Job | Part / work | Success marker |
 | --- | --- | --- |
-| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, and (ELZ-542) `aggregate_shards` and `aggregate_count` | Existing plan markers, spike plan line and `ELZOO AGGREGATE PLAN: shards=<K>` |
-| `check-root` | `root-a`: root tests outside the fixed root-b files, plus the Ash spike exactly once | `ELZOO ROOT A SUITE PASSED` |
-| `check-root-b` | `root-b`: the fixed files below | `ELZOO ROOT B SUITE PASSED` |
+| `check-plan` | Existing guards, roadmap self-test, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, `aggregate_shards`, `aggregate_count`, `root_shards` and `root_count` | Existing plan markers, spike plan line and one partition count for each matrix |
+| `check-root (I/K)` | `root-a --shard I/K`: the shard’s Piece tests outside the fixed root-b files. Shard 1 adds root test files and the Ash spike | `ELZOO ROOT A SHARD PASSED I/K dirs=<digest>` |
+| `check-root-b` | `root-b`: the fixed files below. Pull requests and dispatches also run changed Piece own consumers here | `ELZOO ROOT B SUITE PASSED` |
 | `check-aggregate (I/K)` | `aggregate --shard I/K` (ELZ-542): a matrix of K jobs, one per aggregate shard; shard 1 also runs the whole-catalogue test | `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>` |
 | `check-consumers-db` | `consumers-db`: the five PostgreSQL per-ID consumers | `ELZOO CONSUMERS DB PASSED` |
 | `check-consumers` | `consumers`: the 23 database-free per-ID consumers | `ELZOO CONSUMERS PASSED` |
@@ -23,9 +23,13 @@ ELZ-542 the aggregate is a matrix, so a full run has eight fixed jobs and K shar
 | `check-spike` | Root build (`mix setup`) plus the Ash spike when Ash changed, only for a spike-only pull request | `ELZOO SPIKE CHECK PASSED` |
 | `check-hosted` | Requires the complete planned result unit | `ELZOO CHECK PASSED` only for full execution |
 
+The plan job also runs `python3 scripts/check-roadmap.py --self-test` unconditionally (ELZ-546).
+Each of its nine invalid in-memory plans must trip its named roadmap rule. A publication that makes
+one control unconstructible repairs that control in the same pull request, under the full check.
+
 Every work job keeps the pinned disposable PostgreSQL service, S3 setup, runtime, four schedulers and dependency-cache
-restore. Databases are separate because jobs have separate services. `check-root` remains a real work shard and the sole
-writer of both caches, not a reducer. `scripts/run-ci-check.sh` is unchanged and forwards each fixed part to `mix check`.
+restore. Each job uses its own service database. Only root-a shard 1 saves the dependency and S3 caches on a cache miss.
+`scripts/run-ci-check.sh` forwards the part and shard arguments to `mix check`.
 
 The baseline all-file slowest-module profile selected nine root-b files: `test/export_test.exs`,
 `test/install_configuration_test.exs`, `test/registry_test.exs`, `test/elzoo_take_task_test.exs`, and the primary tests of
@@ -37,24 +41,24 @@ names. No file-path argument narrows loading. The existing partition test parses
 every loaded test identity belongs to exactly one part, preserves the consumer-module and PostgreSQL inventory checks,
 and keeps the aggregate and per-ID timeouts. Unsplit full, affected and Piece selection semantics are unchanged.
 
-The workflow guard pins the nine job definitions (`check-aggregate` is one definition, a matrix) and their own steps.
-Full execution requires every work job successful (`check-root`, `check-root-b`, each shard job, `check-consumers-db`,
+The workflow guard pins nine job definitions, including the two matrices, and their steps.
+Full execution requires every work job successful (each root-a and aggregate shard, `check-root-b`, `check-consumers-db`,
 `check-consumers`) and Piece and spike skipped. Piece execution requires the work jobs and spike skipped and Piece
 successful. Spike execution requires the work jobs and Piece skipped and spike successful. Docs-only or a qualified
-push skip requires the work jobs, Piece and spike skipped; in each skipped shape GitHub lists the aggregate matrix as
-its one unexpanded job. Only `check-hosted` emits the full marker, after checking every required result.
+push skip requires the work jobs, Piece and spike skipped. In each skipped shape GitHub lists one unexpanded
+job for each matrix. Only `check-hosted` emits the full marker after checking every required result.
 
-Since ELZ-542 the queue and the push-skip validator accept two shapes, each complete, with matching per-shape steps and
-markers: the legacy six-job unit (one `check-root`, no `check-root-b`, no aggregate job), only for a head without
-`test/support/aggregate_shards.json`; and the split unit, whose aggregate part is the matrix of shard jobs described
-in "Aggregate shards" below. A split unit with the single `check-aggregate` job of before ELZ-542 is refused, and so
-are mixed units. The push-skip validator accepts the same full and docs-only evidence as before with
-a skipped `check-spike` treated as neutral. An executed `check-spike` is never push-skip evidence:
-every spike merge gets a full check on main.
+The queue and push-skip reader validate the exact candidate's constants and require their corresponding job shape.
+The historical unit is eligible only on a legacy base and a candidate without shard constants. On the intermediate
+shape, the aggregate matrix runs alongside fixed root-a, and full fixed evidence requires the same coverage inputs
+as the trusted base. Once the base has both matrices, a candidate must keep both. The queue checks the canonical
+base for each candidate. The push-skip reader checks the merge's first parent. Push evidence retains the existing
+full and docs-only rules. An executed `check-spike` requires a full push check on main.
+
 Exact tree/head/current-base/latest-attempt, hosted identity, green-parent/docs qualification, full-main, merge-window and
 policy-refusal safeguards remain in force. A small gate is never full-main evidence.
 
-Before adoption, the task's PR records at least three complete attempts on each frozen arm, with matching non-CI source,
+The ELZ-129 adoption protocol calls for at least three complete attempts on each frozen arm, with matching non-CI source,
 bundle blobs and workload across arms. It records failures, actual cold/warm cache state, setup/stage/test durations,
 queue/wall/critical-path and summed runner time, medians and ranges. No cache hit is called a cold measurement, and no
 historical timing or planning target is a promised saving.
@@ -108,8 +112,7 @@ upstream code paths, and runs the install-configuration check and the runtime VM
 without the compiler and without Elzoo). It runs no inner test file. It keeps what only one consumer of every ready Piece
 shows: the copies compile together outside Elzoo, the merged install configuration applies, and every Piece's
 applications start together. Duplicate module names are refused by the root compile, and target or setting conflicts by
-the plan-only test "every ready Piece plans into one destination". Until the root-a sharding task (ELZ-543), the root
-parts run all Piece tests in one VM, under the root configuration.
+the plan-only test "every ready Piece plans into one destination". The root parts run the Piece tests under the root configuration, with separate VMs for the root-a shards and root-b.
 
 **The workflow.** The plan job runs `python3 scripts/aggregate-shards.py github` for every event: it writes the outputs
 `aggregate_shards` (`[1, ..., K]`) and `aggregate_count`, prints one line per shard and `ELZOO AGGREGATE PLAN:
@@ -145,6 +148,62 @@ were 254.8 (50), 617.0 (74), 377.0 (52), 234.4 (52), 471.7 (50), 574.0 (59) and 
 ran on slow-class runners. The largest measured or scaled slow-runner total was 832.3 s, and all seven shard jobs
 passed without a budget warning. The run wall time was 50 min 26 s; the full run failed on the unrelated
 `integration/ai-text` consumer timeout (#1352).
+
+## Root-a shards (ELZ-543)
+
+The ELZ-543 baseline covers 28 main push runs. Their fixed root-a jobs took 31.1–46.8 minutes
+(median 37.7), and the full push check took a median of 45.8 minutes. This is the comparison baseline
+for the activation measurements.
+
+Root-a shards use the aggregate partition rule with `root_shard_size` (60 initially) and `root_heavy`
+(initially `["assembly/checked-command"]`). A Piece contributes its directory when Mix discovers a test there
+outside the fixed root-b files. Examples and dot paths are excluded by the discovery rule. The aggregate
+inventory still comes from ready registry entries.
+
+Run a shard with `mix check --part root-a --shard I/K`. The command checks the index and the repository count
+before any stage. Each shard loads the full test suite and uses file exclusions to run its assigned files. Shard 1
+also runs root tests outside root-b and the Ash spike. The partition test checks each loaded test identity against
+the actual arguments for every shard and part. The root tests still run in the compiled root project with the
+root configuration and services. Tests in separate shards run in separate VMs, so the check does not exercise
+test interference across those VMs.
+
+Each root-a job has a 40-minute limit. A `root_suite` stage over 1,200 seconds prints a non-failing budget warning
+as an annotation and in the job summary. The log lists the Piece directories and the 20 slowest modules.
+Lower `root_shard_size` or add a directory to `root_heavy` to rebalance. The coordinator guide gives the warning
+follow-up. Shard 1 is the only cache writer when a cache save is due.
+
+The full hosted pull request and dispatch workflow runs ELZ-569’s changed Piece own-consumer step
+once after the root-b check. It uses the validated comparison base and the existing 120-minute root-b job.
+The root-a shards keep the 40-minute limit.
+
+The plan emits `ELZOO ROOT A PLAN: shards=<K>`. The queue computes the count and each shard's directory digest
+with the rule in its clean main checkout. Push-skip uses the rule from the merge's first parent. Both use the
+candidate's tracked test paths and constants. A full run needs every numbered shard and exactly one matching
+marker in each. The digest covers the sorted directories joined by newlines. Skipped evidence needs the same
+plan count and the one unexpanded root job marked skipped.
+
+**Activation measurement (ELZ-543).** [Hosted run 47521650390](https://github.com/balungpisah/elzoo/actions/runs/47521650390) at head `ae48eaae` listed 18 jobs and executed 16 in each attempt, with four root-a shards and seven aggregate shards. Attempt 1 completed in 31 min 06 s; every root-a job passed, but aggregate shard 5 failed the unrelated RunHostTime renewal overtake start assertion (#1493). The complete same-head retry (attempt 2) passed in 23 min 34 s.
+
+| Root-a shard | Piece directories | Attempt 1 suite s | Attempt 1 job min | Runner class (setup) | Attempt 2 suite s | Attempt 2 job min | Runner class (setup) |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| 1/4 | 1 | 707.7 | 15.23 | fast (52 s) | 812.0 | 16.98 | fast (58 s) |
+| 2/4 | 51 | 509.4 | 10.58 | fast (54 s) | 505.0 | 10.48 | fast (52 s) |
+| 3/4 | 51 | 876.0 | 16.80 | fast (51 s) | 1160.5 | 21.72 | slow (76 s) |
+| 4/4 | 50 | 922.9 | 17.58 | fast (53 s) | 961.4 | 17.97 | fast (53 s) |
+
+The runner classes use the observed `mix setup` times. Every suite stayed below the 1,200 s warning budget and the 1,800 s acceptance ceiling. The Ash spike ran only in shard 1 in both attempts. Both caches were already available; all save steps were skipped.
+
+| Aggregate shard | Attempt 1 job min | Attempt 2 job min |
+| --- | ---: | ---: |
+| 1/7 | 9.80 | 9.53 |
+| 2/7 | 12.10 | 11.62 |
+| 3/7 | 12.13 | 10.27 |
+| 4/7 | 12.75 | 12.77 |
+| 5/7 | 16.25 (failed) | 17.98 |
+| 6/7 | 6.52 | 6.53 |
+| 7/7 | 17.97 | 16.78 |
+
+Work jobs waited for runners in attempt 1: their start times were 43–746 s after plan completion. The retry started every work job 2–3 s after plan completion. The wall times above are pull-request measurements; the coordinator records the first main push and permitted skipped run on #1303 after the merge.
 
 ## Spike-only pull requests (ELZ-158)
 
@@ -309,7 +368,8 @@ position after `scripts/test-ci-skip.py`, the token on that line and on the S3 s
 step-level `if:` conditions. The five work jobs run or are skipped as a whole (`if: needs.check-plan.outputs.run ==
 'true'`); `check-piece` and `check-spike` run on their own plan outputs (`piece` and `spike`). Inside the work jobs and `check-piece`
 only the resource report (`always()`) carries a step condition, and in `check-root` also the cache saves
-(`steps.minio.outputs.source != 'cache'` and `cache-hit != 'true'`). In `check-spike` only the Ash spike step carries one
+(each requires `matrix.shard == 1` as well as its cache miss). The changed Piece own-consumer step has an event
+condition in `check-root-b`. In `check-spike` only the Ash spike step carries one
 (`needs.check-plan.outputs.ash == 'true'`). In the plan job only the roadmap step and the docs-only
 step carry one. A different `if:` on `Run mix check`, or on any other step, fails the guard. Like the other guard rules
 this is a source-convention check, not proof against every YAML form.
