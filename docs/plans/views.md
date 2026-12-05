@@ -633,6 +633,8 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-584](https://github.com/balungpisah/elzoo/issues/1506) | V2 / later | ELZ-562, ELZ-583 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-585](https://github.com/balungpisah/elzoo/issues/1507) | V2 / later | none | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-586](https://github.com/balungpisah/elzoo/issues/1508) | V2 / later | ELZ-504, ELZ-575 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-587](https://github.com/balungpisah/elzoo/issues/1516) | V2 / later | ELZ-463, ELZ-582 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-588](https://github.com/balungpisah/elzoo/issues/1519) | V2 / later | ELZ-586 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7686,6 +7688,26 @@ Publication copy: [tasks/ELZ-585-dynamic-units-dy3-live-capacity.md](../../tasks
 ELZ-586 — assembly/run-engine: state-bound scenarios wait for the real input call contract
 
 Publication copy: [tasks/ELZ-586-run-engine-state-bound-call-budget.md](../../tasks/ELZ-586-run-engine-state-bound-call-budget.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-587
+
+ELZ-587 — harness: measure and bound the catalogue-wide own-consumer timeout guard
+
+Publication copy: [tasks/ELZ-587-own-consumer-timeout-guard-budget.md](../../tasks/ELZ-587-own-consumer-timeout-guard-budget.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-588
+
+ELZ-588 — assembly/run-engine: settle Unit shutdown before the fixtures stop it
+
+Publication copy: [tasks/ELZ-588-run-engine-stop-settling-fixtures.md](../../tasks/ELZ-588-run-engine-stop-settling-fixtures.md).
 
 **Product aims:** P09.
 

@@ -20,6 +20,44 @@ defmodule Elzoo.RunEngineTest.ResultReadProbe do
   end
 end
 
+# Script the public directory call replies, independently of the real Store
+# reply-loss cases below. Each unexpected operation fails rather than waiting.
+defmodule Elzoo.RunEngineTest.UnitStopProbe do
+  use GenServer
+
+  def start_link(state), do: GenServer.start_link(__MODULE__, state)
+  def init(state), do: {:ok, state}
+
+  def handle_call({op, "unit"}, _from, %{test: test, script: script} = state) do
+    send(test, {:unit_stop_call, self(), op})
+
+    case script do
+      [{^op, :hold} | rest] ->
+        {:noreply, %{state | script: rest}}
+
+      [{^op, :hold_process} | rest] ->
+        # A real sys request must block here, independent of the caller's
+        # timeout. The test also releases it in its own after clause.
+        receive do
+          :release -> :ok
+        after
+          10_000 -> :ok
+        end
+
+        {:reply, {:error, :busy}, %{state | script: rest}}
+
+      [{^op, reply} | rest] ->
+        {:reply, reply, %{state | script: rest}}
+
+      {:repeat_find, reply} when op == :find ->
+        {:reply, reply, state}
+
+      _ ->
+        {:reply, {:error, :unexpected_operation}, state}
+    end
+  end
+end
+
 defmodule Elzoo.RunEngineTest do
   use ExUnit.Case, async: false
   import Elzoo.RunEngine.TestHelper
@@ -43,6 +81,194 @@ defmodule Elzoo.RunEngineTest do
     for p <- [registry, units], do: Process.unlink(p)
     on_exit(fn -> for p <- [registry, units, pid], Process.alive?(p), do: Supervisor.stop(p) end)
     :ok
+  end
+
+  describe "ELZ-588 fixture settlement" do
+    test "the terminal path observes absence even if the departing Unit is still live" do
+      probe =
+        unit_stop_probe([
+          {:find, {:ok, self()}},
+          {:find, {:error, :busy}},
+          {:find, :not_found},
+          {:stop, :ok}
+        ])
+
+      assert :ok = stop_settled_unit!(probe, "unit", :absent)
+      for op <- [:find, :find, :find, :stop], do: assert_receive({:unit_stop_call, ^probe, ^op})
+      refute_received {:unit_stop_call, ^probe, _}
+    end
+
+    test "a stable fixture permits a live survivor or an absent Unit, not busy" do
+      for stable <- [{:ok, self()}, :not_found] do
+        probe =
+          unit_stop_probe([{:find, {:error, :busy}}, {:find, stable}, {:stop, :ok}])
+
+        assert :ok = stop_settled_unit!(probe, "unit")
+        for op <- [:find, :find, :stop], do: assert_receive({:unit_stop_call, ^probe, ^op})
+        refute_received {:unit_stop_call, ^probe, _}
+      end
+    end
+
+    test "an unexpected find error fails without attempting a stop" do
+      probe = unit_stop_probe([{:find, {:error, :unavailable}}])
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/unexpected Unit find reply: \{:error, :unavailable\}/,
+                   fn ->
+                     stop_settled_unit!(probe, "unit")
+                   end
+
+      assert_receive {:unit_stop_call, ^probe, :find}
+      refute_received {:unit_stop_call, ^probe, _}
+    end
+
+    test "cold reads observe confirmed absence after the single successful stop" do
+      probe =
+        unit_stop_probe([
+          {:find, {:ok, self()}},
+          {:stop, :ok},
+          {:find, {:ok, self()}},
+          {:find, {:error, :busy}},
+          {:find, :not_found}
+        ])
+
+      assert :ok = stop_cold_unit!(probe, "unit")
+
+      for op <- [:find, :stop, :find, :find, :find],
+          do: assert_received({:unit_stop_call, ^probe, ^op})
+
+      refute_received {:unit_stop_call, ^probe, _}
+    end
+
+    test "a blocked post-stop absence observation fails without a second stop" do
+      probe = unit_stop_probe([{:find, {:ok, self()}}, {:stop, :ok}, {:find, :hold}])
+      owner = settlement_owner(fn -> stop_cold_unit!(probe, "unit", 500) end)
+
+      for op <- [:find, :stop, :find],
+          do: assert_receive({:unit_stop_call, ^probe, ^op}, 5_000)
+
+      message = settlement_failure_message(owner)
+      assert message =~ "Unit did not settle; find still pending; last find: :post_stop"
+      refute_received {:unit_stop_call, ^probe, :stop}
+    end
+
+    test "a failed stop retains the last successful find and redacted directory and supervisor evidence" do
+      supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+      {:ok, unit} = DynamicSupervisor.start_child(supervisor, {Agent, fn -> nil end})
+
+      probe =
+        unit_stop_probe(
+          [{:find, {:ok, unit}}, {:stop, {:error, :busy}}],
+          %{
+            supervisor: supervisor,
+            entries: %{
+              "unit" => %{
+                phase: :reconciling,
+                pid: unit,
+                terminal: false,
+                private: "not diagnostic data"
+              }
+            }
+          }
+        )
+
+      error = assert_raise ExUnit.AssertionError, fn -> stop_settled_unit!(probe, "unit") end
+      assert error.message =~ "single Unit stop returned {:error, :busy}; last find: {:ok, :pid}"
+
+      assert error.message =~ "directory entry: %{"
+      assert error.message =~ "phase: :reconciling"
+      assert error.message =~ "pid_alive: true"
+      assert error.message =~ "terminal: false"
+
+      assert error.message =~ "supervisor: %{"
+      assert error.message =~ "entry_pid_listed: true"
+      assert error.message =~ "live: 1"
+      assert error.message =~ "specs: 1"
+      refute error.message =~ "not diagnostic data"
+      refute error.message =~ inspect(unit)
+    end
+
+    test "a blocked directory diagnostic cannot extend the settlement wait without bound" do
+      probe = unit_stop_probe([{:find, :hold_process}])
+      owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit", :stable, 500) end)
+
+      try do
+        assert_receive {:unit_stop_call, ^probe, :find}, 5_000
+        message = settlement_failure_message(owner, 3_000)
+        assert message =~ "Unit did not settle; find still pending; last find: :unobserved"
+        assert message =~ "directory entry: :unavailable; supervisor: :unavailable"
+        refute_received {:unit_stop_call, ^probe, :stop}
+      after
+        send(probe, :release)
+      end
+    end
+
+    test "a blocked supervisor diagnostic preserves the original stop failure" do
+      supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+
+      probe =
+        unit_stop_probe(
+          [{:find, :not_found}, {:stop, {:error, :busy}}],
+          %{supervisor: supervisor, entries: %{}}
+        )
+
+      :ok = :sys.suspend(supervisor)
+
+      try do
+        owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit") end)
+        assert_receive {:unit_stop_call, ^probe, :stop}, 5_000
+        message = settlement_failure_message(owner, 3_000)
+        assert message =~ "single Unit stop returned {:error, :busy}; last find: :not_found"
+        assert message =~ "directory entry: :absent; supervisor: :unavailable"
+      after
+        :ok = :sys.resume(supervisor)
+      end
+    end
+
+    test "persistent busy exhausts the total bound without a stop" do
+      assert_unit_stop_bound({:repeat_find, {:error, :busy}}, "{:error, :busy}")
+    end
+
+    test "a held find cannot outlive the total bound" do
+      assert_unit_stop_bound([{:find, :hold}], "find still pending")
+    end
+  end
+
+  defp assert_unit_stop_bound(script, last) do
+    probe = unit_stop_probe(script)
+
+    owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit", :stable, 500) end)
+
+    assert_receive {:unit_stop_call, ^probe, :find}, 5_000
+    message = settlement_failure_message(owner)
+    assert message =~ "Unit did not settle"
+    assert message =~ last
+    refute_received {:unit_stop_call, ^probe, :stop}
+  end
+
+  defp settlement_owner(fun) do
+    Task.async(fn ->
+      try do
+        fun.()
+      rescue
+        e in ExUnit.AssertionError -> {:failed, Exception.message(e)}
+      end
+    end)
+  end
+
+  defp settlement_failure_message(owner, timeout \\ 5_000) do
+    # Independent safety wait catches failures of the fixture's inner bound.
+    assert {:ok, {:failed, message}} =
+             Task.yield(owner, timeout) || Task.shutdown(owner, :brutal_kill)
+
+    message
+  end
+
+  defp unit_stop_probe(script, diagnostic \\ %{}) do
+    state =
+      Map.merge(%{test: self(), script: script, entries: %{}, supervisor: nil}, diagnostic)
+
+    start_supervised!({Elzoo.RunEngineTest.UnitStopProbe, state}, id: make_ref())
   end
 
   describe "Recorded cycle and non-agent flow" do
@@ -1221,7 +1447,7 @@ defmodule Elzoo.RunEngineTest do
       {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
       assert {:committed, checkpoint} = DurableUnit.checkpoint(unit)
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
 
       writer =
         start_supervised!(%{
@@ -1394,7 +1620,7 @@ defmodule Elzoo.RunEngineTest do
         assert {:error, :storage_unknown} = send_input(engine)
         assert_receive {:sample, ^target}
         GenServer.stop(engine)
-        assert :ok = DynamicUnits.stop(directory, c.prefix)
+        stop_settled_unit!(directory, c.prefix, :absent)
 
         engine =
           start(c,
@@ -1630,7 +1856,7 @@ defmodule Elzoo.RunEngineTest do
         GenServer.stop(engine)
         # These deterministic facilities have completed/rolled back the write.
         # Host fencing and explicit startup, never an incoming result, reopen it.
-        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        stop_settled_unit!(c.directory, c.prefix, :absent)
         engine = start(c)
         assert {:ok, disposition} = send_input(engine)
         assert disposition in [:applied, :duplicate]
@@ -2242,7 +2468,7 @@ defmodule Elzoo.RunEngineTest do
       {:ok, run} = Run.status(c.run, "run")
       assert run.effects == %{}
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(directory, c.prefix)
+      stop_settled_unit!(directory, c.prefix, :absent)
 
       changed =
         Map.update!(
@@ -3702,7 +3928,7 @@ defmodule Elzoo.RunEngineTest do
       assert view(engine).slots == %{}
       assert view(engine).classification == :invalid_request
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       # A smaller host checkpoint allowance exercises canonical whole-snapshot
       # refusal without manufacturing a huge journal or changing the engine cap.
       unit_opts = Keyword.put(c.unit_opts, :max_checkpoint_bytes, 512)
@@ -3728,7 +3954,7 @@ defmodule Elzoo.RunEngineTest do
       assert {:rejected, :checkpoint_too_large} = DurableUnit.checkpoint(unit)
       assert view(engine).request_count == 1
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(directory, c.prefix)
+      stop_settled_unit!(directory, c.prefix)
       engine = start(c, directory: directory)
       assert view(engine).request_count == 1
 
@@ -6141,7 +6367,7 @@ defmodule Elzoo.RunEngineTest do
   # ELZ-190 helpers.
   defp restart(c, engine, overrides) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     Agent.update(c.host_mode, fn _ -> :recover end)
     start(c, overrides)
   end
@@ -7064,7 +7290,7 @@ defmodule Elzoo.RunEngineTest do
   # A restart with an explicit limit on the start: `start_supervised!` waits for ever.
   defp bounded_restart(c, engine, overrides) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     Agent.update(c.host_mode, fn _ -> :recover end)
     opts = Keyword.merge(c.opts, overrides)
 
@@ -7310,7 +7536,7 @@ defmodule Elzoo.RunEngineTest do
     ref = Process.monitor(engine)
     Process.exit(engine, :kill)
     assert_receive {:DOWN, ^ref, :process, ^engine, _}, 5_000
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     Agent.update(c.host_mode, fn _ -> :recover end)
   end
 
@@ -9745,7 +9971,7 @@ defmodule Elzoo.RunEngineTest do
       # No engine runs, so no recovery step reconciles the sent tool calls: the unit
       # folds the journal and nothing else.
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       assert {:ok, _} = DynamicUnits.start(c.directory, c.prefix)
       assert unit_state(c) == before
       assert length(rows(c)) == count
@@ -9948,7 +10174,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
       assert kept_ids(c, ids) == kept
@@ -10042,7 +10268,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
@@ -10086,7 +10312,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
       assert byte_size(encoded(unit_state(c).control.callables["root"].state)) == 65_536
@@ -10125,7 +10351,7 @@ defmodule Elzoo.RunEngineTest do
       assert old2 == %{name: "g2", script: [{:grow, 1_024}]}
 
       # The first child grows to 1,025 bytes: its state is not stored.
-      assert {:ok, :applied} = bounded(fn -> cost_known(c, engine, "hold-1") end)
+      assert {:ok, :applied} = cost_known(c, engine, "hold-1")
 
       assert_receive {:pattern_input, "g1", %{"action_id" => "hold-1", "outcome" => "completed"}},
                      5_000
@@ -10142,7 +10368,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       # The second child grows to exactly its bound: the state is stored.
-      assert {:ok, :applied} = bounded(fn -> cost_known(c, engine, "hold-2") end)
+      assert {:ok, :applied} = cost_known(c, engine, "hold-2")
 
       assert_receive {:pattern_input, "g2", %{"action_id" => "hold-2", "outcome" => "completed"}},
                      5_000
@@ -10202,7 +10428,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
     end
   end
 
@@ -10275,11 +10501,12 @@ defmodule Elzoo.RunEngineTest do
     )
   end
 
-  # The case of issue #502. 31 children of the default bound each hold a tool call and
-  # grow to exactly their bound on its outcome. At the start every state is small, so
+  # The case of issue #502. Offer 31 nested starts whose default-bound child scripts
+  # grow to exactly their bound on the tool outcome. At the start every state is small, so
   # without a reserve for the growth more starts are kept than the bound allows once they
   # have grown. `order` sorts the kept children for the order of their outcomes.
-  defp growth_after_start(order) do
+  defp growth_after_start(order, scenario, held? \\ false) do
+    setup_started = System.monotonic_time(:millisecond)
     ids = bound_ids(31)
 
     scripts =
@@ -10302,6 +10529,12 @@ defmodule Elzoo.RunEngineTest do
     holders = Enum.filter(kept, &match?(%{phase: :running}, calls["hold-#{&1}"]))
     refused = Enum.filter(kept, &match?(%{outcome: "refused"}, calls["hold-#{&1}"]))
     holds_running(c, Enum.map(holders, &"hold-#{&1}"))
+
+    facts =
+      "offered=#{length(ids)} kept=#{length(kept)} holders=#{length(holders)} grew_on_refusal=#{length(refused)}"
+
+    growth_phase(scenario, :setup, setup_started, facts)
+    growth_started = System.monotonic_time(:millisecond)
 
     # The growth comes first and the counts after it: with no reserve a step fails here.
     for id <- order.(holders) do
@@ -10354,7 +10587,10 @@ defmodule Elzoo.RunEngineTest do
 
     # The unit is alive and answers the next input; the bound holds.
     bound_holds!(c)
-    assert {:ok, :applied} = bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+    facts = facts <> " headroom=#{control_headroom(state)}"
+    growth_phase(scenario, :growth_and_checks, growth_started, facts)
+    assert {:ok, :applied} = growth_final_wake(engine, scenario, held?, facts)
+    post_started = System.monotonic_time(:millisecond)
     bound_holds!(c)
     assert kept_ids(c, ids) == kept
 
@@ -10364,18 +10600,115 @@ defmodule Elzoo.RunEngineTest do
             byte_size(encoded(unit_state(c).control.callables[callable_of(c, id)].state)) == 65_536
           )
 
+    assert [_] =
+             for(
+               %{kind: "input", payload: payload} <- rows(c),
+               {1, {"next", %{kind: :protocol, input: %{"kind" => "wake"}}}} <-
+                 [:erlang.binary_to_term(payload, [:safe])],
+               do: :next
+             )
+
+    growth_phase(scenario, :post_wake_checks, post_started, facts)
     {c, engine, bindings, holders}
+  end
+
+  defp growth_phase(scenario, phase, started, facts) do
+    elapsed = System.monotonic_time(:millisecond) - started
+    IO.puts("ELZ-586 scenario=#{scenario} phase=#{phase} elapsed_ms=#{elapsed} #{facts}")
+  end
+
+  defp growth_final_wake(engine, scenario, held?, facts) do
+    started = System.monotonic_time(:millisecond)
+    call = fn -> RunEngine.input(engine, "next", wake(), verified()) end
+
+    try do
+      reply = if held?, do: hold_final_wake(engine, call), else: call.()
+      outcome = if reply == {:ok, :applied}, do: :applied, else: :unexpected_reply
+      growth_phase(scenario, :final_wake, started, facts <> " outcome=#{outcome}")
+      reply
+    catch
+      kind, reason ->
+        growth_phase(scenario, :final_wake, started, facts <> " outcome=#{kind}")
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  # The held scenario uses the same public call as the unheld cases. The
+  # independent monitored releaser observes the exact submitted request, not
+  # a delay guessed from the fixture's startup. It always resumes the engine,
+  # even if the old bounded/1 wrapper kills its waiting caller.
+  defp hold_final_wake(engine, call) do
+    parent = self()
+    :ok = :sys.suspend(engine)
+
+    {releaser, monitor} =
+      spawn_monitor(fn ->
+        try do
+          await_final_submission(engine, System.monotonic_time(:millisecond) + 5_000)
+          submitted = System.monotonic_time(:millisecond)
+          Process.sleep(3_500)
+          released = System.monotonic_time(:millisecond)
+          send(parent, {:final_wake_released, self(), submitted, released})
+        after
+          if Process.alive?(engine), do: :sys.resume(engine)
+        end
+      end)
+
+    try do
+      reply = call.()
+      returned = System.monotonic_time(:millisecond)
+      assert_receive {:final_wake_released, ^releaser, submitted, released}, 5_000
+      assert released - submitted >= 3_500
+      assert returned >= released
+
+      IO.puts(
+        "ELZ-586 final_wake hold_ms=#{released - submitted}, returned_after_release_ms=#{returned - released}"
+      )
+
+      reply
+    after
+      receive do
+        {:DOWN, ^monitor, :process, ^releaser, :normal} ->
+          :ok
+
+        {:DOWN, ^monitor, :process, ^releaser, _} ->
+          if Process.alive?(engine), do: :sys.resume(engine)
+          flunk("final wake releaser failed")
+      after
+        10_000 ->
+          Process.exit(releaser, :kill)
+          if Process.alive?(engine), do: :sys.resume(engine)
+          flunk("final wake releaser did not complete")
+      end
+    end
+  end
+
+  defp await_final_submission(engine, deadline) do
+    assert {:messages, messages} = Process.info(engine, :messages)
+
+    if Enum.any?(messages, &match?({:"$gen_call", _, {:input, "next", %{"kind" => "wake"}, _}}, &1)) do
+      :ok
+    else
+      assert System.monotonic_time(:millisecond) < deadline, "final wake was not submitted"
+      Process.sleep(5)
+      await_final_submission(engine, deadline)
+    end
   end
 
   describe "state_grows_after_start" do
     @tag timeout: 240_000
     test "children that grow to their bound after the start: the bound holds at every input, in ascending order" do
-      growth_after_start(& &1)
+      growth_after_start(& &1, :ascending)
     end
 
     @tag timeout: 240_000
     test "children that grow to their bound after the start: the bound holds at every input, in descending order" do
-      growth_after_start(&Enum.reverse/1)
+      growth_after_start(&Enum.reverse/1, :descending)
+    end
+
+    @tag timeout: 240_000
+    test "the same grown state holds its submitted final wake past the old caller wait and applies it once" do
+      growth_after_start(& &1, :held_final_wake, true)
     end
   end
 
@@ -10482,7 +10815,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
@@ -10574,14 +10907,14 @@ defmodule Elzoo.RunEngineTest do
       refute_inputs_to(ids)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
 
     @tag timeout: 240_000
     test "the unit alone replays an equal state and journal after the growth of the children" do
-      {c, engine, bindings, holders} = growth_after_start(& &1)
+      {c, engine, bindings, holders} = growth_after_start(& &1, :replay)
       ids = bound_ids(31)
       kept = kept_ids(c, ids)
       refused = ids -- kept
@@ -10594,7 +10927,7 @@ defmodule Elzoo.RunEngineTest do
       # No engine runs, so no recovery step reconciles the sent tool calls: the unit
       # folds the journal and nothing else.
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       assert {:ok, _} = DynamicUnits.start(c.directory, c.prefix)
       assert unit_state(c) == before
       assert length(rows(c)) == count
@@ -10647,7 +10980,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
     end
   end
 
@@ -11339,7 +11672,7 @@ defmodule Elzoo.RunEngineTest do
       engine = start(c)
       padded = pad_invocations(unit_state(c), 64)
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
 
       {:ok, writer} =
         Elzoo.DurableLog.Writer.start_link(
@@ -12249,7 +12582,7 @@ defmodule Elzoo.RunEngineTest do
       assert Task.Supervisor.children(c.task_supervisor) == []
 
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       GenServer.stop(c.run)
       PostgresHarness.hook(c.store, :reopen, [])
 
@@ -12888,7 +13221,7 @@ defmodule Elzoo.RunEngineTest do
 
   defp stop_engine(c, engine) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
   end
 
   # Stops the Run owner, runs `between`, and starts another owner on the lease token

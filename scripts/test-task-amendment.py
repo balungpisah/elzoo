@@ -152,6 +152,13 @@ class AmendmentCheck(unittest.TestCase):
         self.repo.write("scripts/x.py", "print(1)\n")
         self.assertAccepted("ELZOO TASK AMENDMENT: tasks/ELZ-102-new.md", branch="task/ELZ-102")
 
+    def test_one_pr_row_title_and_file_must_name_own_id(self):
+        text = "# ELZ-103 — a different task\n\n- Dependencies: none\n"
+        self.repo.write("tasks/ELZ-102-new.md", text)
+        self.repo.write_plan(self.rows + [row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)])
+        self.repo.write("lib/code.ex", "new\n")
+        self.assertRefused("ELZ-102: the new row's title must start with ELZ-102 — ", branch="task/ELZ-102")
+
     def test_a_change_with_no_task_file_and_no_job_row(self):
         self.repo.write("lib/code.ex", "new\n")
         self.assertAccepted("ELZOO TASK AMENDMENT: none")
