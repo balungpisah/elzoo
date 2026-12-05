@@ -972,11 +972,60 @@ defmodule Elzoo.RunHost.TestHelper do
     end
   end
 
+  def submission_probe(worker, engine, clock, hook) do
+    engine_probe(worker, engine, fn request, forward ->
+      Agent.update(clock.probe, &%{&1 | events: &1.events ++ [{:call, request}]})
+      hook.(request, forward)
+    end)
+  end
+
+  def assert_submission_follows_sample(clock, deadline, id) do
+    events = Agent.get(clock.probe, & &1.events)
+
+    assert [{:sample, ^deadline}, {:call, {:input, ^id, _, _}} | _] =
+             Enum.drop_while(events, &(&1 != {:sample, deadline}))
+  end
+
+  # Queue a system request while the Runner is still inside the held engine call.
+  def after_held_engine_call(worker, release, update) do
+    next = Task.async(fn -> :sys.replace_state(worker, update) end)
+
+    eventually(fn ->
+      {:messages, messages} = Process.info(worker, :messages)
+      Enum.any?(messages, &match?({:system, _, {:replace_state, _}}, &1))
+    end)
+
+    release.()
+    Task.await(next)
+  end
+
+  def restore_engine_after_exit(worker, probe, engine) do
+    ref = Process.monitor(probe)
+
+    state =
+      after_held_engine_call(worker, fn -> send(probe, :exit_input_probe) end, fn s ->
+        %{s | engine: engine}
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^probe, :held_input_call}, 5_000
+    assert_receive {:trace, ^worker, :exception_from, {RunEngine, :input, 4}, {:exit, _}}, 5_000
+    assert Process.alive?(engine)
+    state
+  end
+
+  def wait_to_exit_input_probe do
+    receive do
+      :exit_input_probe -> exit(:held_input_call)
+    after
+      8_000 -> raise "input exit barrier was not released"
+    end
+  end
+
   def pause_probe_clock do
     now = clock()
 
     {:ok, probe} =
-      Agent.start_link(fn -> %{now: now, window: 100, worker: nil, samples: []} end)
+      Agent.start_link(fn -> %{now: now, window: 100, worker: nil, samples: [], events: []} end)
 
     clock = fn -> Agent.get(probe, & &1.now) end
 
@@ -989,7 +1038,11 @@ defmodule Elzoo.RunHost.TestHelper do
 
           state =
             if state.worker == caller,
-              do: %{state | samples: state.samples ++ [deadline]},
+              do: %{
+                state
+                | samples: state.samples ++ [deadline],
+                  events: state.events ++ [{:sample, deadline}]
+              },
               else: state
 
           {deadline, state}

@@ -65,10 +65,13 @@ defmodule Elzoo.RunHostAiTest do
       env = postgres()
       stub = stub([answer("once")])
       {host, _} = host(env, notify())
-      spec = spec("dup", stub)
+      clock = pause_probe_clock()
+      spec = spec("dup", stub, budget_rule: :finish, context: clock.context)
       trace([{AiText.Sink, :deliver, 4}, {RunEngine, :input, 4}])
 
       assert :ok = RunHost.start_run(host, :dup, spec)
+      worker = run(host, :dup).worker
+      Agent.update(clock.probe, &%{&1 | worker: worker})
       assert {:ok, :applied} = RunHost.input(host, :dup, "start", start_input(), verified(spec))
       assert_receive {:terminal, :dup, :completed}, 5_000
       assert_receive {:trace, _, :call, {AiText.Sink, :deliver, [sink, key, attempt, outcome]}}
@@ -124,6 +127,7 @@ defmodule Elzoo.RunHostAiTest do
 
       assert length(ai_inputs(env, spec)) == 1
       assert length(requests(stub)) == 1
+      assert Agent.get(clock.probe, & &1.samples) == []
     end
 
     test "under budget_rule :pause the duplicate is recognized after the context gives another pause deadline" do
@@ -246,6 +250,51 @@ defmodule Elzoo.RunHostAiTest do
       test "ELZ-576 outcome #{scenario} samples the pause deadline after readiness" do
         outcome_samples_after_readiness(unquote(scenario))
       end
+    end
+
+    for scenario <- [:first, :resample] do
+      test "ELZ-576 outcome #{scenario} with no future pause operand follows its retry policy" do
+        outcome_samples_after_readiness(unquote(scenario), true)
+      end
+    end
+
+    test "ELZ-576 outcome retries the same bytes after an unknown input call exit" do
+      {host, env, spec, clock, worker, engine, provider} = held_pause_outcome()
+      trace([{RunEngine, :input, 4}])
+      test = self()
+
+      probe =
+        engine_probe(worker, engine, fn
+          {:input, "ai:" <> _, _, _}, _ ->
+            send(test, {:outcome_exit_held, self()})
+            wait_to_exit_input_probe()
+
+          _, forward ->
+            forward.()
+        end)
+
+      send(provider, :release)
+      assert_receive {:outcome_exit_held, ^probe}, 5_000
+
+      assert_receive {:trace, ^worker, :call, {RunEngine, :input, [^probe, id, frame, context]}},
+                     5_000
+
+      assert ai_inputs(env, spec) == []
+      Agent.update(clock.probe, &%{&1 | window: 800})
+
+      assert %{inputs: %{^id => %{context: ^context}}} =
+               restore_engine_after_exit(worker, probe, engine)
+
+      retry = engine_input(&(&1 == id))
+      assert retry.reply == {:ok, :applied}
+
+      assert :erlang.term_to_binary({retry.id, retry.frame, retry.context}, [:deterministic]) ==
+               :erlang.term_to_binary({id, frame, context}, [:deterministic])
+
+      assert_receive {:terminal, :probe, :completed}, 5_000
+      assert [{^id, _}] = ai_inputs(env, spec)
+      assert Agent.get(clock.probe, & &1.samples) == [context.pause_deadline]
+      assert {:ok, %{outcome: :completed}} = RunHost.status(host, :probe)
     end
 
     test "acknowledged inputs: no second journal input after Unit dedup eviction, no submission by a retry after success" do
@@ -996,7 +1045,7 @@ defmodule Elzoo.RunHostAiTest do
 
   def held_start_step(state, input), do: TestAgent.step(state, input)
 
-  defp outcome_samples_after_readiness(scenario) do
+  defp held_pause_outcome do
     env = postgres()
     clock = pause_probe_clock()
     {host, _} = host(env, notify() ++ [clock: clock.clock])
@@ -1015,10 +1064,15 @@ defmodule Elzoo.RunHostAiTest do
 
     assert_receive {:stub_entered, provider}, 5_000
     %{worker: worker, pids: %{engine: engine}} = run(host, :probe)
-    :sys.replace_state(worker, &%{&1 | refreshing: true})
     Agent.update(clock.probe, &%{&1 | worker: worker})
+    {host, env, spec, clock, worker, engine, provider}
+  end
 
-    {probe, mode} = pause_outcome_probe(worker, engine, scenario)
+  defp outcome_samples_after_readiness(scenario, invalid? \\ false) do
+    {host, env, spec, clock, worker, engine, provider} = held_pause_outcome()
+    :sys.replace_state(worker, &%{&1 | refreshing: true})
+    {probe, mode} = pause_outcome_probe(worker, engine, clock, scenario)
+    if invalid? and scenario == :first, do: trace([{AiText.Sink, :deliver, 4}])
 
     control = fn ->
       RunHost.control(
@@ -1083,36 +1137,91 @@ defmodule Elzoo.RunHostAiTest do
 
     later = clock.now + 500
     Agent.update(clock.probe, &%{&1 | now: later})
-    send(probe, :release_outcome_read)
+
+    if invalid? do
+      assert_invalid_outcome(host, env, spec, clock, worker, probe, scenario, later)
+    else
+      send(probe, :release_outcome_read)
+    end
 
     assert_receive {:outcome_submitted, ^probe, id, context, {:ok, :applied}}, 5_000
-    assert Agent.get(clock.probe, & &1.samples) == prior_samples ++ [later + 100]
+
+    unless invalid?,
+      do: assert(Agent.get(clock.probe, & &1.samples) == prior_samples ++ [later + 100])
+
     assert context.pause_deadline == later + 100
+    assert_submission_follows_sample(clock, later + 100, id)
     assert context.attempt_id == spec.attempt_id
     assert id == Ai.input_id(spec.run_id, spec.attempt_id, context.occurrence)
     assert [{^id, %{context: %{pause_deadline: deadline}}}] = ai_inputs(env, spec)
     assert deadline == later + 100
   end
 
-  defp pause_outcome_probe(worker, engine, scenario) do
+  defp assert_invalid_outcome(host, env, spec, clock, worker, probe, scenario, sampled_at) do
+    action_id = "bot:m:1"
+
+    id =
+      Ai.input_id(
+        spec.run_id,
+        spec.attempt_id,
+        occurrence(transcript(host, :probe, spec), action_id)
+      )
+
+    subject = if scenario == :first, do: action_id, else: id
+    Agent.update(clock.probe, &%{&1 | window: 0})
+
+    {state, log} =
+      with_log(fn ->
+        after_held_engine_call(worker, fn -> send(probe, :release_outcome_read) end, & &1)
+      end)
+
+    assert log =~ "no future pause deadline for an input"
+    assert log =~ inspect(subject)
+    assert List.last(Agent.get(clock.probe, & &1.samples)) == sampled_at
+    refute_received {:outcome_submitted, ^probe, _, _, _}
+    assert ai_inputs(env, spec) == []
+
+    case scenario do
+      :first ->
+        refute Map.has_key?(state.inputs, id)
+        refute Map.has_key?(state.retries, id)
+
+        assert_receive {:trace, _, :call, {AiText.Sink, :deliver, [sink, key, attempt, outcome]}},
+                       5_000
+
+        Agent.update(clock.probe, &%{&1 | window: 100})
+        assert :ok = AiText.Sink.deliver(sink, key, attempt, outcome)
+
+      :resample ->
+        assert %{resample: true} = state.inputs[id]
+        assert state.retries[id] >= 2
+        Agent.update(clock.probe, &%{&1 | window: 100})
+    end
+  end
+
+  defp pause_outcome_probe(worker, engine, clock, scenario) do
     parent = self()
     {:ok, mode} = Agent.start_link(fn -> %{read: :pass, hold_input: scenario == :resample} end)
 
     probe =
-      engine_probe(worker, engine, fn
+      submission_probe(worker, engine, clock, fn
         {:control, "pause", _, _}, forward ->
           reply = forward.()
           Agent.update(mode, &%{&1 | read: :fail})
           reply
 
         :deadlines, forward ->
+          if Agent.get(mode, &(&1.read == :fail)) do
+            send(parent, {:outcome_read_failed, self()})
+            {:error, :unavailable}
+          else
+            forward.()
+          end
+
+        :status, forward ->
           case Agent.get_and_update(mode, fn state ->
                  {state.read, if(state.read == :hold, do: %{state | read: :pass}, else: state)}
                end) do
-            :fail ->
-              send(parent, {:outcome_read_failed, self()})
-              {:error, :unavailable}
-
             :hold ->
               send(parent, {:outcome_read_held, self()})
 
@@ -1122,7 +1231,7 @@ defmodule Elzoo.RunHostAiTest do
                 8_000 -> raise "outcome readiness barrier was not released"
               end
 
-            :pass ->
+            _ ->
               forward.()
           end
 
