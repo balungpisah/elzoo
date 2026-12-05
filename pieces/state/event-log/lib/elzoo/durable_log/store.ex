@@ -44,7 +44,18 @@ defmodule Elzoo.DurableLog.Store do
   deletes. Optional: only a consumer that uses lookup keys needs it.
   """
   @callback lookup(store(), binary(), binary()) :: {:ok, map() | :absent} | {:error, term()}
-  @optional_callbacks lookup: 3
+  @doc """
+  An ordinary page and its raw head, with an opaque prefix identity from the
+  same snapshot. Callers may reuse a completely verified prefix only for the
+  same authoritative Store installation, stream, and row visibility, while
+  identity matches and the head still covers the unpruned prefix. The token
+  must change after a committed replacement or removal in the prefix even
+  if head revision and low-water are unchanged. Identity may change after
+  unrelated mutations. Ordinary fresh appends and rollback keep it equal.
+  """
+  @callback read_with_prefix_identity(store(), binary(), pos_integer(), pos_integer()) ::
+              {:ok, [map()], map(), binary()} | {:error, term()}
+  @optional_callbacks lookup: 3, read_with_prefix_identity: 4
   @rejections ~w(empty_batch batch_too_large record_too_large invalid_stream invalid_revision unknown_kind unsupported_version invalid_outbox_item checkpoint_too_large checkpoint_beyond_tail checkpoint_below_low_water invalid_retention_range retention_beyond_checkpoint retention_beyond_pending_outbox torn_repair_unsupported unfenced_tail caller_transaction invalid_lookup_key duplicate_lookup_key lookup_unsupported)a
 
   def read(store, operation, args) do
@@ -102,7 +113,12 @@ defmodule Elzoo.DurableLog.Store do
 
   defp invoke({module, _} = store, operation, args) do
     try do
-      {:reply, apply(module, operation, [store | args])}
+      if operation == :read_with_prefix_identity and Code.ensure_loaded?(module) and
+           not function_exported?(module, operation, 4) do
+        {:reply, {:error, :prefix_identity_unsupported}}
+      else
+        {:reply, apply(module, operation, [store | args])}
+      end
     rescue
       _ -> {:failure, :exception}
     catch
@@ -117,6 +133,11 @@ defmodule Elzoo.DurableLog.Store do
 
   defp read_reply?(:head, {:ok, h}), do: head?(h)
   defp read_reply?(:read, {:ok, rows, h}), do: proper_list?(rows) and head?(h)
+
+  defp read_reply?(:read_with_prefix_identity, {:ok, rows, h, identity}),
+    do: proper_list?(rows) and head?(h) and prefix_identity?(identity)
+
+  defp read_reply?(:read_with_prefix_identity, {:error, :prefix_identity_unsupported}), do: true
   defp read_reply?(:read_at, {:ok, row, h}), do: (row == :absent or is_map(row)) and head?(h)
   defp read_reply?(:pending, {:ok, rows}), do: proper_list?(rows)
   defp read_reply?(:lookup, {:ok, row}), do: is_map(row) or row == :absent
@@ -132,6 +153,12 @@ defmodule Elzoo.DurableLog.Store do
     do: reason in [:unavailable, :malformed, :caller_transaction]
 
   defp read_reply?(_, _), do: false
+
+  defp prefix_identity?(<<installation::128, counter::signed-big-64>>),
+    do: installation != 0 and counter >= 0
+
+  defp prefix_identity?(_), do: false
+
   defp head?(%{revision: r, low_water: l}), do: Codec.uint?(r) and Codec.uint?(l) and l <= r
   defp head?(_), do: false
   defp proper_list?([]), do: true

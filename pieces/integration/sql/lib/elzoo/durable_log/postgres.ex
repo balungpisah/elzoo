@@ -135,16 +135,73 @@ defmodule Elzoo.DurableLog.Postgres do
       if from <= h.low_water do
         {:error, {:pruned, h.low_water}}
       else
-        rows =
-          query(
-            opts,
-            "SELECT #{@record_fields} FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND sequence >= $2 ORDER BY sequence LIMIT $3",
-            [stream, from, limit]
-          ).rows
-
-        {:read_snapshot, rows, h}
+        {:read_snapshot, read_rows(opts, stream, from, limit), h}
       end
     end)
+  end
+
+  @impl true
+  def read_with_prefix_identity(store, stream, from, limit) do
+    read(store, :read_with_prefix_identity, fn opts ->
+      # TRUNCATE can expose an empty relation to a pre-existing snapshot that
+      # has not locked the relation. Lock before the first snapshot query.
+      query(opts, "LOCK TABLE #{table(opts, "elzoo_log_records")} IN ACCESS SHARE MODE")
+      identity = read_prefix_identity(opts)
+      head = fetch_head(opts, stream)
+      barrier(opts, :read_with_prefix_identity, :after_head_before_page)
+
+      if from <= head.low_water do
+        {:error, {:pruned, head.low_water}}
+      else
+        {:prefix_snapshot, read_rows(opts, stream, from, limit), head, identity}
+      end
+    end)
+  end
+
+  defp read_rows(opts, stream, from, limit) do
+    query(
+      opts,
+      "SELECT #{@record_fields} FROM #{table(opts, "elzoo_log_records")} WHERE stream = $1 AND sequence >= $2 ORDER BY sequence LIMIT $3",
+      [stream, from, limit]
+    ).rows
+  end
+
+  defp read_prefix_identity(opts) do
+    marker = table(opts, "elzoo_log_prefix_identity")
+    records = table(opts, "elzoo_log_records")
+
+    bump = table(opts, "elzoo_log_bump_prefix_identity") <> "()"
+
+    [[marker_exists, trigger_active, function_exists]] =
+      query(
+        opts,
+        """
+        SELECT pg_catalog.to_regclass($1) IS NOT NULL,
+               EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                       WHERE tgrelid = pg_catalog.to_regclass($2)
+                         AND tgname = 'elzoo_log_prefix_identity_bump'
+                         AND tgenabled IN ('O', 'A')),
+               pg_catalog.to_regprocedure($3) IS NOT NULL
+        """,
+        [marker, records, bump]
+      ).rows
+
+    case {marker_exists, trigger_active, function_exists} do
+      {false, false, false} -> throw(:prefix_identity_unsupported)
+      {true, true, true} -> fetch_prefix_identity(opts, marker)
+      _ -> throw(:malformed)
+    end
+  end
+
+  defp fetch_prefix_identity(opts, marker) do
+    case query(opts, "SELECT installation, generation FROM #{marker} WHERE singleton").rows do
+      [[<<installation::binary-size(16)>>, generation]]
+      when installation != <<0::128>> and is_integer(generation) and generation >= 0 ->
+        <<installation::binary, generation::signed-big-64>>
+
+      _ ->
+        throw(:malformed)
+    end
   end
 
   @impl true
@@ -559,6 +616,11 @@ defmodule Elzoo.DurableLog.Postgres do
           {:ok, {:read_snapshot, rows, head}} when operation == :read ->
             finish_read(opts, rows, head)
 
+          {:ok, {:prefix_snapshot, rows, head, identity}}
+          when operation == :read_with_prefix_identity ->
+            barrier(opts, operation, :after_snapshot_before_validation)
+            {:ok, Enum.map(rows, &record(opts, &1)), head, identity}
+
           {:ok, {:read_at_snapshot, rows, head}} when operation == :read_at ->
             finish_read_at(opts, rows, head)
 
@@ -575,6 +637,7 @@ defmodule Elzoo.DurableLog.Postgres do
       :throw, :malformed -> {:error, :malformed}
       :throw, :caller_transaction -> {:error, :caller_transaction}
       :throw, :lookup_unsupported -> {:error, :lookup_unsupported}
+      :throw, :prefix_identity_unsupported -> {:error, :prefix_identity_unsupported}
       _, _ -> {:error, :unavailable}
     end
   end

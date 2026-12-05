@@ -954,6 +954,111 @@ defmodule Elzoo.RunHost.TestHelper do
     end
   end
 
+  # The probe forwards the actual call to the started engine unless the test
+  # supplies a failure. The worker retains the links and monitors of its engine.
+  def engine_probe(worker, engine, hook) do
+    pid = spawn(fn -> probe_engine_calls(engine, hook) end)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :shutdown) end)
+    :sys.replace_state(worker, &%{&1 | engine: pid})
+    pid
+  end
+
+  defp probe_engine_calls(engine, hook) do
+    receive do
+      {:"$gen_call", caller, request} ->
+        reply = hook.(request, fn -> GenServer.call(engine, request, 60_000) end)
+        GenServer.reply(caller, reply)
+        probe_engine_calls(engine, hook)
+    end
+  end
+
+  def submission_probe(worker, engine, clock, hook) do
+    engine_probe(worker, engine, fn request, forward ->
+      Agent.update(clock.probe, &%{&1 | events: &1.events ++ [{:call, request}]})
+      hook.(request, forward)
+    end)
+  end
+
+  def assert_submission_follows_sample(clock, deadline, id) do
+    events = Agent.get(clock.probe, & &1.events)
+
+    assert [{:sample, ^deadline}, {:call, {:input, ^id, _, _}} | _] =
+             Enum.drop_while(events, &(&1 != {:sample, deadline}))
+  end
+
+  # Queue a system request while the Runner is still inside the held engine call.
+  def after_held_engine_call(worker, release, update) do
+    next = Task.async(fn -> :sys.replace_state(worker, update) end)
+
+    eventually(fn ->
+      {:messages, messages} = Process.info(worker, :messages)
+      Enum.any?(messages, &match?({:system, _, {:replace_state, _}}, &1))
+    end)
+
+    release.()
+    Task.await(next)
+  end
+
+  def restore_engine_after_exit(worker, probe, engine) do
+    ref = Process.monitor(probe)
+
+    state =
+      after_held_engine_call(worker, fn -> send(probe, :exit_input_probe) end, fn s ->
+        %{s | engine: engine}
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^probe, :held_input_call}, 5_000
+    assert_receive {:trace, ^worker, :exception_from, {RunEngine, :input, 4}, {:exit, _}}, 5_000
+    assert Process.alive?(engine)
+    state
+  end
+
+  def wait_to_exit_input_probe do
+    receive do
+      :exit_input_probe -> exit(:held_input_call)
+    after
+      8_000 -> raise "input exit barrier was not released"
+    end
+  end
+
+  def pause_probe_clock do
+    now = clock()
+
+    {:ok, probe} =
+      Agent.start_link(fn -> %{now: now, window: 100, worker: nil, samples: [], events: []} end)
+
+    clock = fn -> Agent.get(probe, & &1.now) end
+
+    context = fn ->
+      caller = self()
+
+      deadline =
+        Agent.get_and_update(probe, fn state ->
+          deadline = state.now + state.window
+
+          state =
+            if state.worker == caller,
+              do: %{
+                state
+                | samples: state.samples ++ [deadline],
+                  events: state.events ++ [{:sample, deadline}]
+              },
+              else: state
+
+          {deadline, state}
+        end)
+
+      %{
+        policy: policy(),
+        authority: @writes,
+        resource_names: ["document"],
+        pause_deadline: deadline
+      }
+    end
+
+    %{probe: probe, clock: clock, context: context, now: now}
+  end
+
   def ai_input?(id), do: String.starts_with?(id, "ai:")
 
   def hex(n), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)

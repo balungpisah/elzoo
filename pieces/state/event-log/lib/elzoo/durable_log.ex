@@ -20,6 +20,22 @@ defmodule Elzoo.DurableLog do
     end
   end
 
+  @doc """
+  Reads a page with its head and the Store's prefix identity from the same
+  snapshot. See `Elzoo.DurableLog.Store` for when a client may reuse a prefix.
+  Returns `{:error, :prefix_identity_unsupported}` on a Store without the
+  optional operation. Any read error leaves no reusable identity.
+  """
+  def read_with_prefix_identity(store, stream, from, limit) do
+    alias Elzoo.DurableLog.Store
+
+    with %{append_visibility: capability} <- Store.read(store, :capabilities, []),
+         {:ok, rows, head, identity} <-
+           Store.read(store, :read_with_prefix_identity, [stream, from, limit]) do
+      {:ok, rows, Map.put(head, :capabilities, %{append_visibility: capability}), identity}
+    end
+  end
+
   defmodule Record do
     @moduledoc """
     An immutable record with a format-version-1 SHA-256 digest.
