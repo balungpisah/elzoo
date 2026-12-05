@@ -432,7 +432,7 @@ defmodule Elzoo.ExportTest do
   end
 
   # PostgreSQL consumers share one disposable CI database: in sequence, here. The
-  # database-free consumers run from test/consumer_group_{a,b,c}_test.exs (ELZ-049).
+  # Other database-free consumers run from test/consumer_group_{a,b,c}_test.exs (ELZ-049).
   # ELZ-062 (owner approval 2026-11-08, time limit only): `assembly/durable-job` alone gets 300 s. It exceeded
   # the 120 s default on the slow VPS runner in runs 42484236992 and 42492726966. Measured under the full suite with
   # the limits raised (branch measure/ELZ-062): 77.6 s on the first fast runner (run 42500718766), 91.3 s on
@@ -458,6 +458,12 @@ defmodule Elzoo.ExportTest do
   )
 
   Elzoo.CureConsumerCase.consumer_tests([@durable_job_id, @ai_text_id], timeout: 300_000)
+
+  # ELZ-582: the sole database-free serial consumer, outside the async groups.
+  # Keep its previous finite per-ID limit, not the sequential default.
+  Elzoo.CureConsumerCase.consumer_tests(Elzoo.CheckSelection.serial_database_free_consumer_ids(),
+    timeout: 240_000
+  )
 
   test "affected selection only filters the existing consumer tests", ctx do
     selection =
@@ -504,10 +510,11 @@ defmodule Elzoo.ExportTest do
 
     # The per-test limits are part of the measured layout: 240 s for the concurrent groups, 120 s for the
     # sequential PostgreSQL consumers except `assembly/durable-job` (ELZ-062) and `integration/ai-text`
-    # (ELZ-557), 300 s each.
+    # (ELZ-557), 300 s each; and exactly 240 s for the ELZ-582 database-free serial consumer.
     for test <- per_id do
       expected =
         cond do
+          test.tags.consumer_id == "assembly/request-route-retry" -> 240_000
           test.module != __MODULE__ -> Elzoo.CureConsumerCase.concurrent_timeout()
           test.tags.consumer_id in ["assembly/durable-job", "integration/ai-text"] -> 300_000
           true -> 120_000
@@ -517,7 +524,16 @@ defmodule Elzoo.ExportTest do
     end
 
     groups = Elzoo.CureConsumerCase.database_free_groups()
-    database_free = Enum.flat_map([:a, :b, :c], &Map.fetch!(groups, &1))
+    concurrent = Enum.flat_map([:a, :b, :c], &Map.fetch!(groups, &1))
+    serial = Elzoo.CheckSelection.serial_database_free_consumer_ids()
+    assert serial == ["assembly/request-route-retry"]
+    refute "assembly/request-route-retry" in concurrent
+    refute "assembly/request-route-retry" in Elzoo.CureConsumerCase.postgres_consumer_ids()
+
+    assert [%{module: __MODULE__, tags: %{timeout: 240_000}}] =
+             Enum.filter(per_id, &(&1.tags.consumer_id == "assembly/request-route-retry"))
+
+    database_free = concurrent ++ serial
 
     assert Enum.sort(database_free ++ Elzoo.CureConsumerCase.postgres_consumer_ids()) ==
              Enum.sort(Elzoo.CheckSelection.consumer_ids())
@@ -526,7 +542,7 @@ defmodule Elzoo.ExportTest do
         entry <- Elzoo.Registry.select!(ctx.registry, [id]),
         provider <- Map.get(entry, "providers", []) do
       refute provider in Elzoo.CureConsumerCase.postgres_providers(),
-             "#{id} copies #{entry["id"]}, which needs #{provider}; it cannot run concurrently"
+             "#{id} copies #{entry["id"]}, which needs #{provider}; it is not database-free"
     end
 
     assert Enum.sort(Enum.map(per_id, & &1.tags.consumer_id)) ==

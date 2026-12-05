@@ -488,6 +488,30 @@ defmodule Elzoo.CheckSelectionTest do
     assert_raise FunctionClauseError, fn -> Selection.part("everything") end
   end
 
+  test "the serial database-free consumer keeps each existing gate selection exactly once" do
+    id = "assembly/request-route-retry"
+    assert Selection.serial_database_free_consumer_ids() == [id]
+    refute id in Selection.postgres_consumer_ids()
+    tag = "consumer_id:#{id}"
+    assert Enum.count(Selection.part_filters("consumers").include, &(&1 == tag)) == 1
+    refute tag in Selection.part_filters("consumers-db").include
+
+    registry = Elzoo.Registry.load!()
+
+    affected =
+      Selection.for_changes(registry, {:ok, ["pieces/assembly/request-route-retry/README.md"]})
+
+    piece = Selection.piece(registry, %{pieces: [id], added: []})
+
+    for selection <- [Selection.full(registry), affected, piece] do
+      assert Enum.count(selection.selected, &(&1 == id)) == 1
+      refute id in selection.skipped
+      refute id in Map.get(selection, :new_piece_consumers, [])
+      refute tag in Selection.test_args(selection)
+      refute "new_piece_consumer:#{id}" in Selection.test_args(selection)
+    end
+  end
+
   test "the PostgreSQL consumers belong to the consumers-db part and nowhere else" do
     db = Selection.part_filters("consumers-db").include
     rest = Selection.part_filters("consumers").include
