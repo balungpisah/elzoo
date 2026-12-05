@@ -180,7 +180,7 @@ one VM. That is not a Contract claim, and root-b already runs its files apart.
 Paths:
 - `lib/elzoo/check_selection.ex`, `lib/mix/tasks/check.ex`, `test/check_selection_test.exs`, `test/export_test.exs`;
 - ELZ-542's data file (`test/support/aggregate_shards.json`) and `scripts/aggregate-shards.py` and `scripts/test-aggregate-shards.py` for plan outputs and their tests;
-- `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`;
+- `.github/workflows/symbolic-check.yml`, `scripts/check-ci-runners.py`, `scripts/test-ci-runners.py`, `scripts/test-ci-change-class.py` (add only the exact scoped root-a discovery line to the reviewed documentation-read scan, with its reason);
 - `docs/development/10-symbolic-ci.md` and `docs/development/13-coordinator.md` (the warning rule extended to root-a).
 
 New external dependencies: none. Repository settings: none (branch protection is unchanged).
