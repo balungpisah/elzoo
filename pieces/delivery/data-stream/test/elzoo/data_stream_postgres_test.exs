@@ -412,7 +412,12 @@ defmodule Elzoo.DataStream.PostgresTest do
         :missing_checkpoint
 
       %{worker: worker, bootstrap: bootstrap} = held ->
-        events = sample_trace_events(sample)
+        events =
+          case sample_trace_events(sample.trace, sample.observe_until) do
+            {:ok, events} -> events
+            {:timeout, _partial} -> []
+          end
+
         supervisor = sample.entry.sup
         session = sample.entry.session
 
@@ -600,6 +605,36 @@ defmodule Elzoo.DataStream.PostgresTest do
     refute Enum.any?([owner, peer, session, supervisor, worker], &Process.alive?/1)
   end
 
+  @tag :admission_sweep
+  test "an owner snapshot timeout reaps the unobserved admission custody", c do
+    settings = Keyword.put(c.settings, :total_timeout_ms, 1_000)
+    cutoff = now_ms() + 1_000
+
+    assert {:inconclusive, {:admission_unobserved, :unavailable}} =
+             with_admission_sample(
+               settings,
+               c.mode,
+               "unobserved-admission",
+               cutoff,
+               fn _ -> flunk("a suspended owner supplied its state") end,
+               before_snapshot: fn owner, sample ->
+                 assert {:held, worker, _} = await_checkpoint(sample, remaining_ms(cutoff))
+                 %{entries: entries} = sample_state(owner, cutoff)
+                 assert [%{session: session, sup: supervisor}] = Map.values(entries)
+                 assert :erlang.suspend_process(session)
+                 assert :erlang.suspend_process(owner)
+
+                 send(
+                   self(),
+                   {:unobserved_custody, [owner, sample.peer.pid, session, supervisor, worker]}
+                 )
+               end
+             )
+
+    assert_receive {:unobserved_custody, processes}
+    refute Enum.any?(processes, &Process.alive?/1)
+  end
+
   defp assert_sample_terminal(sample, terminal) do
     # Fixture.terminal/2 receives only this handle. Its owner entry binds
     # that handle to the same logical identity as the checkpoint and peer.
@@ -608,7 +643,7 @@ defmodule Elzoo.DataStream.PostgresTest do
     assert terminal.correlation == :absent or terminal.correlation.intent_key == sample.intent_key
   end
 
-  defp with_admission_sample(settings, mode, name, cutoff, run) do
+  defp with_admission_sample(settings, mode, name, cutoff, run, options \\ []) do
     key = name <> "-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     identity = [settings[:tenant], "workspace-test", "stream-test", "generate_stream", key]
     intent_key = Elzoo.EffectIntent.Model.key(identity)
@@ -637,7 +672,11 @@ defmodule Elzoo.DataStream.PostgresTest do
 
       result =
         try do
-          sample_result(owner, sample, cutoff, cleanup_until, run)
+          sample_result(owner, sample, cutoff, cleanup_until, run, options)
+        catch
+          kind, reason ->
+            reap_unobserved([owner], trace, cleanup_until)
+            :erlang.raise(kind, reason, __STACKTRACE__)
         after
           reap_if_live(owner)
           :trace.session_destroy(trace)
@@ -650,17 +689,20 @@ defmodule Elzoo.DataStream.PostgresTest do
     after
       :ets.insert(mode, {:mode, :normal})
       :ets.delete(checkpoint)
-      Peer.stop(peer, 0)
+      Peer.stop(peer, remaining_ms(cleanup_until))
     end
   end
 
-  defp sample_result(owner, sample, cutoff, cleanup_until, run) do
+  defp sample_result(owner, sample, cutoff, cleanup_until, run, options) do
     if now_ms() >= cutoff do
       {:inconclusive, :admission_cutoff}
     else
       effect = Fixture.effect(%{"idempotency_key" => sample.key})
 
+      before_snapshot = Keyword.get(options, :before_snapshot, fn _, _ -> :ok end)
+
       with {:ok, handle} <- Stream.start(owner, effect, &Fixture.ack/1),
+           _ <- before_snapshot.(owner, sample),
            %{entries: entries} <- sample_state(owner, sample.observe_until),
            {:ok, entry} <- Map.fetch(entries, handle.ref) do
         sample = Map.merge(sample, %{handle: handle, entry: entry})
@@ -673,11 +715,41 @@ defmodule Elzoo.DataStream.PostgresTest do
             {:error, roles} -> {:inconclusive, {:cleanup_cutoff, roles, outcome}}
           end
         after
-          for {_role, pid} <- sample_processes(owner, sample), do: reap_if_live(pid)
+          processes = sample_processes(owner, sample)
+          for {_role, pid} <- processes, do: reap_if_live(pid)
+          for {_role, pid} <- processes, do: stopped?(pid, cleanup_until)
         end
       else
-        result -> {:inconclusive, {:admission_unobserved, result}}
+        result ->
+          timing = {:admission_unobserved, result}
+
+          case reap_unobserved([owner], sample.trace, cleanup_until) do
+            :ok -> {:inconclusive, timing}
+            {:error, cause} -> {:inconclusive, {:cleanup_cutoff, cause, timing}}
+          end
       end
+    end
+  end
+
+  # The owner inherits tracing down its process tree before admission. Once
+  # a known parent is down, flush its spawn traces before deciding whether
+  # any child remains. Repeat after stopping newly discovered children.
+  defp reap_unobserved(pids, trace, cutoff) do
+    Enum.each(pids, &reap_if_live/1)
+    down? = Enum.all?(pids, &stopped?(&1, cutoff))
+    {delivery, events} = sample_trace_events(trace, cutoff)
+    children = for {:trace_ts, _, :spawn, child, _, _} <- events, Process.alive?(child), do: child
+
+    cond do
+      not down? or delivery == :timeout ->
+        Enum.each(children, &reap_if_live/1)
+        {:error, :unobserved_custody}
+
+      children == [] ->
+        :ok
+
+      true ->
+        reap_unobserved(children, trace, cutoff)
     end
   end
 
@@ -772,20 +844,20 @@ defmodule Elzoo.DataStream.PostgresTest do
     trace
   end
 
-  defp sample_trace_events(sample) do
-    delivered = :trace.delivered(sample.trace, :all)
-    collect_sample_trace(delivered, sample.observe_until, [])
+  defp sample_trace_events(trace, cutoff) do
+    delivered = :trace.delivered(trace, :all)
+    collect_sample_trace(delivered, cutoff, [])
   end
 
   defp collect_sample_trace(delivered, cutoff, events) do
     receive do
       {:trace_delivered, :all, ^delivered} ->
-        Enum.reverse(events)
+        {:ok, Enum.reverse(events)}
 
       event when elem(event, 0) == :trace_ts ->
         collect_sample_trace(delivered, cutoff, [event | events])
     after
-      remaining_ms(cutoff) -> []
+      remaining_ms(cutoff) -> {:timeout, Enum.reverse(events)}
     end
   end
 
