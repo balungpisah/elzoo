@@ -829,6 +829,47 @@ defmodule Elzoo.RunEngine.TestHelper do
         )
   end
 
+  def wait_for_finish_status(engine, predicate, started_at, deadline) do
+    wait_for_finish_status(engine, predicate, started_at, deadline, nil)
+  end
+
+  defp wait_for_finish_status(engine, predicate, started_at, deadline, last_view) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0, do: finish_wait_failed("poll deadline exhausted", started_at, last_view)
+
+    # Match RunEngine.status/1's ordinary 60-second limit within the fixture deadline.
+    case status_with_timeout(engine, min(remaining, 60_000)) do
+      {:ok, view} ->
+        if predicate.(view) and System.monotonic_time(:millisecond) < deadline do
+          view
+        else
+          Process.sleep(min(5, max(0, deadline - System.monotonic_time(:millisecond))))
+          wait_for_finish_status(engine, predicate, started_at, deadline, view)
+        end
+
+      :timed_out ->
+        finish_wait_failed("status call timed out", started_at, last_view)
+    end
+  end
+
+  defp status_with_timeout(engine, timeout) do
+    GenServer.call(engine, :status, timeout)
+  catch
+    :exit, {:timeout, {GenServer, :call, _}} -> :timed_out
+  end
+
+  defp finish_wait_failed(phase, started_at, last_view) do
+    elapsed = System.monotonic_time(:millisecond) - started_at
+
+    observation =
+      if is_nil(last_view),
+        do: "No status succeeded.",
+        else: "Last successful view was #{inspect(last_view)}."
+
+    flunk("Finish-room setup #{phase} after #{elapsed} ms. #{observation}")
+  end
+
   def rows(c) do
     {:ok, rows, _} = Elzoo.DurableLog.read(c.store, c.prefix, 1, 1_000)
     rows

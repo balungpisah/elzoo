@@ -14978,7 +14978,7 @@
       ],
       "issue": 1229,
       "url": "https://github.com/balungpisah/elzoo/issues/1229",
-      "issue_body_sha256": "c684edcc7f146faa4bce9ce1111403d43ca17056d2502256b8ce16040fb63a4b"
+      "issue_body_sha256": "a3e2d7f388bf3efa9f2f9665dcafb281632a55fcd41a89f7bc18750cf3af75fc"
     },
     {
       "id": "ELZ-506",
@@ -15764,7 +15764,7 @@
       ],
       "issue": 1269,
       "url": "https://github.com/balungpisah/elzoo/issues/1269",
-      "issue_body_sha256": "15ec3c9b1fede969d815ef66170271bfac0580581e0e915ee968dc4e38eb4173"
+      "issue_body_sha256": "80f08290f119edbc927be4bd825b4b658309c6a42648bf13e994977309a4eb17"
     },
     {
       "id": "ELZ-533",
@@ -16674,6 +16674,27 @@
       "issue_body_sha256": "d1a171998819ac7b5689eb6d0c30cd82b9c08615d676136999d664fdf14ba137"
     },
     {
+      "id": "ELZ-569",
+      "title": "ELZ-569 \u2014 the exact-head hosted check is the required gate",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-04",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-569-hosted-required-gate.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1454,
+      "url": "https://github.com/balungpisah/elzoo/issues/1454",
+      "issue_body_sha256": "19ea099094400e65e8df0362f30da7709b37906d2c445aa004f4491bfaaf2afa"
+    },
+    {
       "id": "ELZ-570",
       "title": "ELZ-570 \u2014 CI: prepare the evidence readers for the root-a matrix",
       "kind": "published",
@@ -16696,6 +16717,148 @@
       "issue": 1457,
       "url": "https://github.com/balungpisah/elzoo/issues/1457",
       "issue_body_sha256": "6c9e36d70e5e7d0c4bc196bd656fcba4433347f806d0540361541bd3003db876"
+    },
+    {
+      "id": "ELZ-571",
+      "title": "ELZ-571 \u2014 Wave 4 exposes the conversation window in its read view",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-419",
+        "ELZ-567"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-571-wave4-conversation-view-window.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1465,
+      "url": "https://github.com/balungpisah/elzoo/issues/1465",
+      "issue_body_sha256": "da514db13f60009eee6b2c669bddd27b27de0588770c085dd6269a98cf6ea7fe"
+    },
+    {
+      "id": "ELZ-572",
+      "title": "ELZ-572 \u2014 Wave 4 supports an offline cutover from the old checked-command resource",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-419",
+        "ELZ-567",
+        "ELZ-571"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-572-wave4-checked-command-v1-cutover.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1466,
+      "url": "https://github.com/balungpisah/elzoo/issues/1466",
+      "issue_body_sha256": "c17c3f77764b00e80511520a739efb639fb8efa126b0b5e14edd7da38985f098"
+    },
+    {
+      "id": "ELZ-575",
+      "title": "ELZ-575 \u2014 assembly/run-engine lets later slots progress when an event wait cannot activate within the state bound",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-430",
+        "ELZ-505"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-575-run-engine-skip-oversize-event-activation.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1467,
+      "url": "https://github.com/balungpisah/elzoo/issues/1467",
+      "issue_body_sha256": "c80c78c03b4fddf39899523c87a5fcc19f3b1a42c171d3184ae17d496522a2ac"
+    },
+    {
+      "id": "ELZ-576",
+      "title": "ELZ-576 \u2014 assembly/run-host samples the pause deadline after confirming engine readiness",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-421"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-576-run-host-sample-pause-at-submit.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1468,
+      "url": "https://github.com/balungpisah/elzoo/issues/1468",
+      "issue_body_sha256": "e5d07e78e80e70655d3bf8bf0143bdd3568f00ec62f7d24c6e49ab1eb1c2f8f7"
+    },
+    {
+      "id": "ELZ-577",
+      "title": "ELZ-577 \u2014 delivery/data-stream keeps admission deadline coverage when a sample misses its time window",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-154"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-577-data-stream-bound-admission-sweep.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1469,
+      "url": "https://github.com/balungpisah/elzoo/issues/1469",
+      "issue_body_sha256": "029981c8c149428167be6324c51c0aec8fb053b5ee59023dd7d202013d05775a"
+    },
+    {
+      "id": "ELZ-578",
+      "title": "ELZ-578 \u2014 assembly/run-host preserves the host exit reason during a child shutdown cascade",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-576"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1470,
+      "url": "https://github.com/balungpisah/elzoo/issues/1470",
+      "issue_body_sha256": "40a6f517fb953376d007ff3488999aa484cda05410b5c3184eb959998ffa9c91"
     }
   ],
   "entries": [
@@ -17793,12 +17956,12 @@
     {
       "id": "state/artifact",
       "job": "ELZ-096",
-      "note": "Tenant-owned, versioned artifact references in the ready Store whose bytes live in the ready integration/object-store Piece: stage, commit, abort, put, new_version, head, get, list, versions, delete, reap, status, delete_all and sweep_unrecorded. One Store stream artifact/<tenant>/<artifact_id> of self-contained non_state_bearing records \u2014 artifact_staged, artifact_committed and artifact_deleted each carry the full version record plus resulting state/state_at, with no inference of complete history from surviving rows \u2014 under head-revision CAS, plus a best-effort tenant index stream artifact-index/<tenant>. Content hash is SHA-256 over <<hash_format::8, bytes>>, the declared positive format stamped per record and used for verification on every get; a format change is a declared migration. Object keys are artifacts/<tenant>/<artifact_id>/v<version>/<stage>/<sha256>, stage being 32 hex characters (128 random bits) drawn once per stage and recorded before the PUT, so a key exists only through its own stage's PUT; records of earlier revisions keep artifacts/<tenant>/<artifact_id>/v<version>/<sha256>, and every operation takes the key from the record; tenant and artifact_id are validated to a safe segment before key construction. Every operation presents caller %{tenant, principal, scopes} as consumer-vouched attribution: read paths enforce the recorded access terms and access_expires_at_unix_ms (a hash never grants access), versions filters each returned record by its own terms after the head gate, mutating operations require caller.tenant == record.tenant which the tenant-scoped stream makes structural (plus the recorded terms for delete), and cross-tenant lookup returns :not_found. Appending to an artifact with a committed head enforces that head's recorded terms and access_expires_at_unix_ms: new_version checks before staging and commit re-checks before every staging-to-committed transition, so a denied caller cannot append a head through put, new_version or manual stage+commit; with no committed head appends follow the tenant rule and the first commit establishes the face, and a caller who passes the head's terms may declare the new version's access (narrowing or widening is their declaration). Artifact and index streams validate a checkpoint tree and sampled tail, or the full unpruned history. A successful seed skips earlier rows and checks its witness row when retained. Damage in the skipped rows leaves the seeded answer unchanged. Without a usable seed a retained prefix fails closed as {:store_damaged, :incomplete_prefix}; malformed or incomplete sampled history and illegal transitions fail closed before object effects. compact/3 and compact_index/2 select the caller's tenant and retain only after verifying a full tree; compaction removes full-history fallback below the retained point. An index with committed rows but no artifact IDs refuses compaction as {:error, {:invalid, :empty_index}} without retaining. The new fold kind artifact_absent maps a valid observation to the deletion's confirmed absence stamp; ELZ-531 operations do not write it. stage reserves the largest encoded lifecycle payload, including the maximum valid state_at timestamp width, then appends the staging record (upload uncertain) under the head-revision CAS before it puts any byte, so every object key the Piece writes is named by a record first; a lost, rejected or indeterminate append puts nothing, and a refused put aborts the record it wrote. A version staged by this revision and never committed stays unsettled in delete_all until a pass's reading is at or past created_at_unix_ms + staging_ttl_ms, object present or not (no Contract forbids a lower layer from replaying a PUT); nothing is recorded and the fold is unchanged. sweep_unrecorded lists one bounded page of the artifact's object prefix, then loads the stream, and deletes each listed key that no record names. commit verifies object presence, stored transport checksum and size through reconcile_put before the Store write; an unknown put persists an upload: :uncertain staging record resolved by verification, never blind re-put; a Store {:conflict, _} is {:commit_failed, %{expected, observed}} and an indeterminate write is {:commit_failed, :indeterminate}. Object deletes on abort/delete/reap are best-effort with reported outcomes; every already-deleted version's bytes are deletion-attempted again under reap's cleanup result, so a refused/unknown delete is retried by the next reap; list propagates storage and damage failures as errors, never a partial page; reap is caller-driven. put aborts the version it staged after a definite commit failure (a lost commit CAS before its bounded retry and when the retries are spent, an object or size mismatch, an absent object after its own acknowledged upload, staging_expired, access_denied, expired), trying an abort that loses its own CAS again at most twice more, and keeps it after every other failure. delete_all moves every recorded version that is not deleted to deleted in CAS batches through the pure Cure erase_event (staging aborted, due committed reaped under the tenant rule, other committed deleted under its own recorded terms, a denied version reported under refused), reloads at most twice after a CAS conflict and then reports interrupted with the bare reason, deletes the moved versions' bytes and retries every already-deleted version's bytes under cleanup, reads the stream head again after the object deletes and runs another pass within the same retry budget when it moved, lists a never-committed version whose upload is uncertain and younger than staging_ttl_ms under unsettled, and reports complete exactly when nothing is refused, interrupted or unsettled and every object outcome is deleted or absent. Creation, access-expiry and retention fields use the published created_at_unix_ms, access_expires_at_unix_ms and retain_until_unix_ms names in input, public records and persisted JSON.",
+      "note": "Tenant-owned, versioned artifact references in the ready Store whose bytes live in the ready integration/object-store Piece: stage, commit, abort, put, new_version, head, get, list, versions, delete, reap, status, delete_all and sweep_unrecorded. One Store stream artifact/<tenant>/<artifact_id> of self-contained non_state_bearing records — artifact_staged, artifact_committed and artifact_deleted each carry the full version record plus resulting state/state_at, with no inference of complete history from surviving rows — under head-revision CAS, plus a best-effort tenant index stream artifact-index/<tenant>. Content hash is SHA-256 over <<hash_format::8, bytes>>, the declared positive format stamped per record and used for verification on every get; a format change is a declared migration. Object keys are artifacts/<tenant>/<artifact_id>/v<version>/<stage>/<sha256>, stage being 32 hex characters (128 random bits) drawn once per stage and recorded before the PUT, so a key exists only through its own stage's PUT; records of earlier revisions keep artifacts/<tenant>/<artifact_id>/v<version>/<sha256>, and every operation takes the key from the record; tenant and artifact_id are validated to a safe segment before key construction. Every operation presents caller %{tenant, principal, scopes} as consumer-vouched attribution: read paths enforce the recorded access terms and access_expires_at_unix_ms (a hash never grants access), versions filters each returned record by its own terms after the head gate, mutating operations require caller.tenant == record.tenant which the tenant-scoped stream makes structural (plus the recorded terms for delete), and cross-tenant lookup returns :not_found. Appending to an artifact with a committed head enforces that head's recorded terms and access_expires_at_unix_ms: new_version checks before staging and commit re-checks before every staging-to-committed transition, so a denied caller cannot append a head through put, new_version or manual stage+commit; with no committed head appends follow the tenant rule and the first commit establishes the face, and a caller who passes the head's terms may declare the new version's access (narrowing or widening is their declaration). Artifact and index streams validate a checkpoint tree and sampled tail, or the full unpruned history. A successful seed skips earlier rows and checks its witness row when retained. Selective artifact operations validate the root, the nodes and chunks they read, and the sampled tail. Damage in skipped rows or unread children leaves the selective answer unchanged. Incremental writes carry unread links forward, including links to damaged children. Full-view operations validate the entire tree and apply the fallback rule when it is unusable. Without a usable seed a retained prefix fails closed as {:store_damaged, :incomplete_prefix}; malformed or incomplete sampled history and illegal transitions fail closed before object effects. compact/3 and compact_index/2 select the caller's tenant and retain only after verifying a full tree; compaction removes full-history fallback below the retained point. An index with committed rows but no artifact IDs refuses compaction as {:error, {:invalid, :empty_index}} without retaining. The new fold kind artifact_absent maps a valid observation to the deletion's confirmed absence stamp; ELZ-531 operations do not write it. stage reserves the largest encoded lifecycle payload, including the maximum valid state_at timestamp width, then appends the staging record (upload uncertain) under the head-revision CAS before it puts any byte, so every object key the Piece writes is named by a record first; a lost, rejected or indeterminate append puts nothing, and a refused put aborts the record it wrote. A version staged by this revision and never committed stays unsettled in delete_all until a pass's reading is at or past created_at_unix_ms + staging_ttl_ms, object present or not (no Contract forbids a lower layer from replaying a PUT); nothing is recorded and the fold is unchanged. sweep_unrecorded validates the stream before listing one bounded page under the artifact's prefix. Its fresh load uses the latest sampled maximum and retrieves the records for listed versions in either supported layout. The sweep compares listed keys with the record keys, keeps any unrecorded earlier-layout key above the maximum that an earlier copy may still record, and deletes the other unrecorded keys. commit verifies object presence, stored transport checksum and size through reconcile_put before the Store write; an unknown put persists an upload: :uncertain staging record resolved by verification, never blind re-put; a Store {:conflict, _} is {:commit_failed, %{expected, observed}} and an indeterminate write is {:commit_failed, :indeterminate}. Object deletes on abort/delete/reap are best-effort with reported outcomes; every already-deleted version's bytes are deletion-attempted again under reap's cleanup result, so a refused/unknown delete is retried by the next reap; list propagates storage and damage failures as errors, never a partial page; reap is caller-driven. put aborts the version it staged after a definite commit failure (a lost commit CAS before its bounded retry and when the retries are spent, an object or size mismatch, an absent object after its own acknowledged upload, staging_expired, access_denied, expired), trying an abort that loses its own CAS again at most twice more, and keeps it after every other failure. delete_all moves every recorded version that is not deleted to deleted in CAS batches through the pure Cure erase_event (staging aborted, due committed reaped under the tenant rule, other committed deleted under its own recorded terms, a denied version reported under refused), reloads at most twice after a CAS conflict and then reports interrupted with the bare reason, deletes the moved versions' bytes and retries every already-deleted version's bytes under cleanup, reads the stream head again after the object deletes and runs another pass within the same retry budget when it moved, lists a never-committed version whose upload is uncertain and younger than staging_ttl_ms under unsettled, and reports complete exactly when nothing is refused, interrupted or unsettled and every object outcome is deleted or absent. Creation, access-expiry and retention fields use the published created_at_unix_ms, access_expires_at_unix_ms and retain_until_unix_ms names in input, public records and persisted JSON.",
       "baseline_status": "deferred",
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/artifact/piece.json",
-      "manifest_sha256": "19f82bd988030d25583cc9b027f51eb0c8d991f57ec890d23e671a154e29beb8"
+      "manifest_sha256": "d588aa9e154b186a52eb7afd16c03e51e29cba0183f262b938caf1cbf3bc2a96"
     },
     {
       "id": "state/audit-log",

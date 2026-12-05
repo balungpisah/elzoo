@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Exact current main SHA
+        required: true
+        type: string
+      head:
+        description: Exact pull request head SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,6 +32,7 @@ jobs:
       pull-requests: read
     timeout-minutes: 20
     outputs:
+      comparison_base: ${{ steps.range.outputs.base }}
       run: ${{ steps.plan.outputs.run }}
       piece: ${{ steps.plan.outputs.piece }}
       spike: ${{ steps.plan.outputs.spike }}
@@ -44,6 +54,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check pull request whitespace
+        id: range
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
+        run: python3 scripts/ci-pr-range.py
       - name: Classify the change
         id: class
         run: python3 scripts/ci-change-class.py github
@@ -58,6 +75,7 @@ jobs:
       - run: python3 scripts/check-claims.py
       - run: python3 scripts/check-ci-runners.py
       - run: python3 scripts/test-ci-runners.py
+      - run: python3 scripts/test-ci-pr-range.py
       - run: python3 scripts/test-ci-install-runtime.py
       - run: python3 scripts/test-merge-queue.py
       - run: python3 scripts/test-ci-minio.py
@@ -225,6 +243,11 @@ jobs:
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-a
+      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"
       - name: Report container resource observations
         if: always()
         run: |

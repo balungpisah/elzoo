@@ -358,6 +358,42 @@ class DecisionTest(unittest.TestCase):
             skip.decide(env, run_git, api)
         return api
 
+    def test_range_aware_dispatch_requires_exact_merge_parents(self):
+        env, real_git, second = self.scenario("merge")
+        first = real_git("rev-parse", "HEAD^1")
+        def range_git(*args):
+            if args == ("ls-tree", "--name-only", second, "--", "scripts/ci-pr-range.py"):
+                return "scripts/ci-pr-range.py"
+            return real_git(*args)
+        api = FakeApi(second)
+        api.plan_steps = [{"name": "Classify the change", "conclusion": "success"},
+                          {"name": "Docs-only check", "conclusion": "skipped"},
+                          {"name": "Check pull request whitespace", "conclusion": "success"}]
+        def plan(base):
+            return (FakeApi.STAMP + "ELZOO PLAN: run=true skip=false docs_only=false\n" +
+                    FakeApi.STAMP + f"ELZOO PR RANGE base={base} head={second}\n")
+        api.logs_by_job["check-plan"] = plan(second)
+        with self.assertRaisesRegex(skip.Full, "range"):
+            skip.decide(env, range_git, api)
+        api.logs_by_job["check-plan"] = plan(first)
+        self.assertTrue(skip.decide(env, range_git, api)[0])
+        correct = api.logs_by_job["check-plan"]
+        for record in ("", correct + FakeApi.STAMP + f"ELZOO PR RANGE base={first} head={second}\n",
+                       plan(first).replace(f"head={second}", f"head={first}")):
+            api.logs_by_job["check-plan"] = record
+            with self.assertRaisesRegex(skip.Full, "range"):
+                skip.decide(env, range_git, api)
+        api.logs_by_job["check-plan"] = correct
+        api.plan_steps[-1]["conclusion"] = "skipped"
+        with self.assertRaisesRegex(skip.Full, "range"):
+            skip.decide(env, range_git, api)
+        api.plan_steps[-1]["conclusion"] = "success"
+        api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+        self.assertTrue(skip.decide(env, range_git, api)[0])
+        api.logs_by_job["check-plan"] = plan(second)
+        with self.assertRaisesRegex(skip.Full, "range"):
+            skip.decide(env, range_git, api)
+
     def test_identical_tree_and_passed_exact_head_run_skips(self):
         (verdict, reason, details), api, second = self.decide("merge")
         self.assertTrue(verdict)

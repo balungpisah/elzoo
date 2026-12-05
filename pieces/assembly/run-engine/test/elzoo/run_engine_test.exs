@@ -9365,10 +9365,13 @@ defmodule Elzoo.RunEngineTest do
   # child at any order of the engine's own steps (30 reached the bound by chance); the
   # request cap is 100.
   @parents 28
+  @finish_room_budget_ms 180_000
 
   # `script.(i)` is the script of the child of parent "n<i>". The parents expire at
   # 20,000 ms; their tool costs at 40,000 ms.
-  defp room_run(script) do
+  defp room_run({scenario, script}) do
+    started_at = System.monotonic_time(:millisecond)
+    deadline = started_at + @finish_room_budget_ms
     ids = Enum.to_list(1..@parents)
     children = Map.new(ids, fn i -> {"n#{i}", script.(i)} end)
 
@@ -9399,7 +9402,16 @@ defmodule Elzoo.RunEngineTest do
 
     engine = start(c, bindings: bindings)
     assert {:ok, :applied} = send_input(engine)
-    wait_for(engine, &Enum.all?(ids, fn i -> settled?(&1, "done-#{i}") end), 20_000)
+
+    wait_for_finish_status(
+      engine,
+      &Enum.all?(ids, fn i -> settled?(&1, "done-#{i}") end),
+      started_at,
+      deadline
+    )
+
+    elapsed = System.monotonic_time(:millisecond) - started_at
+    IO.puts("ELZ-565 finish-room setup #{scenario} took #{elapsed} ms")
 
     {c, engine, bindings}
   end
@@ -9459,10 +9471,67 @@ defmodule Elzoo.RunEngineTest do
                    5_000
   end
 
+  describe "finish-room status wait" do
+    test "the poll deadline reports the last view when the engine keeps answering" do
+      view = %{phase: :running, request_count: 1}
+      engine = status_proxy(view, :always)
+      assert_finish_wait_failure(start_finish_wait(engine), "poll deadline exhausted", view)
+    end
+
+    test "a stalled status call reports the earlier view within the remaining deadline" do
+      view = %{phase: :running, request_count: 1}
+      engine = status_proxy(view, :once)
+      task = start_finish_wait(engine)
+
+      assert_receive {:status_stalled, ^engine}
+      assert_finish_wait_failure(task, "status call timed out", view)
+    end
+  end
+
+  defp start_finish_wait(engine) do
+    Task.async(fn ->
+      started_at = System.monotonic_time(:millisecond)
+
+      assert_raise ExUnit.AssertionError, fn ->
+        wait_for_finish_status(engine, fn _ -> false end, started_at, started_at + 1_000)
+      end
+    end)
+  end
+
+  defp assert_finish_wait_failure(task, phase, view) do
+    outcome = Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+    assert {:ok, %ExUnit.AssertionError{message: message}} = outcome
+    assert message =~ "Finish-room setup #{phase}"
+    assert message =~ ~r/after \d+ ms/
+    assert message =~ "Last successful view was #{inspect(view)}."
+  end
+
+  defp status_proxy(view, mode) do
+    parent = self()
+    pid = spawn_link(fn -> status_proxy_loop(parent, view, mode) end)
+    on_exit(fn -> send(pid, :stop) end)
+    pid
+  end
+
+  defp status_proxy_loop(parent, view, mode) do
+    receive do
+      {:"$gen_call", _caller, :status} when mode == :stalled ->
+        send(parent, {:status_stalled, self()})
+        status_proxy_loop(parent, view, mode)
+
+      {:"$gen_call", caller, :status} ->
+        GenServer.reply(caller, {:ok, view})
+        status_proxy_loop(parent, view, if(mode == :once, do: :stalled, else: mode))
+
+      :stop ->
+        :ok
+    end
+  end
+
   describe "finish_without_room_is_refused" do
     @tag timeout: 240_000
     test "the finish that would pass the bound is refused with record_size, the earlier ones are kept, and the parent expires later" do
-      {c, engine, _} = room_run(&big_script/1)
+      {c, engine, _} = room_run({:refusal, &big_script/1})
       state = unit_state(c)
       parents = parent_numbers(state)
       bound_holds!(c)
@@ -9539,7 +9608,7 @@ defmodule Elzoo.RunEngineTest do
         big_script(i) ++ [:wait, {:tool_finish, "second-#{i}", "again-#{i}", "again-#{i}"}]
       end
 
-      {c, engine, _} = room_run(script)
+      {c, engine, _} = room_run({:room_comes_back, script})
       state = unit_state(c)
       parents = parent_numbers(state)
       kept = kept_finishes(state)
@@ -9593,7 +9662,8 @@ defmodule Elzoo.RunEngineTest do
     @tag timeout: 240_000
     test "after the refusal a finish with a small payload of the same child is admitted and reaches the parent" do
       small = %{"choice" => "small"}
-      {c, engine, _} = room_run(fn i -> big_script(i) ++ [{:finish_with, "small-#{i}", small}] end)
+      script = fn i -> big_script(i) ++ [{:finish_with, "small-#{i}", small}] end
+      {c, engine, _} = room_run({:smaller_finish, script})
       state = unit_state(c)
       parents = parent_numbers(state)
 
@@ -9629,7 +9699,7 @@ defmodule Elzoo.RunEngineTest do
   describe "replay_is_equal (finish without room)" do
     @tag timeout: 240_000
     test "a restart after the refusal gives an equal view and journal, and the refused finish is not asked again" do
-      {c, engine, bindings} = room_run(&big_script/1)
+      {c, engine, bindings} = room_run({:replay_equal, &big_script/1})
       state = unit_state(c)
       parents = parent_numbers(state)
       open = open_children(state)
@@ -9659,7 +9729,7 @@ defmodule Elzoo.RunEngineTest do
 
     @tag timeout: 240_000
     test "the unit alone replays an equal state and journal right after the refusal" do
-      {c, engine, bindings} = room_run(&big_script/1)
+      {c, engine, bindings} = room_run({:unit_replay, &big_script/1})
       state = unit_state(c)
       parents = parent_numbers(state)
       open = open_children(state)
@@ -9692,7 +9762,7 @@ defmodule Elzoo.RunEngineTest do
 
     @tag timeout: 240_000
     test "a restart with the refusal in place changes nothing a second restart would change" do
-      {c, engine, bindings} = room_run(&big_script/1)
+      {c, engine, bindings} = room_run({:second_restart, &big_script/1})
       state = unit_state(c)
       parents = parent_numbers(state)
       open = open_children(state)

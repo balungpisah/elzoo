@@ -517,6 +517,14 @@ def decide(env, run_git=git, api=None):
         need(not any(has_line(job, re.escape(ROOT_PLAN_LINE) + r".*")
                         for job in jobs if job is not plan and job.get("conclusion") != "skipped"),
                 "Root-a plan line outside the plan job")
+    # Older heads did not emit a comparison range. Range-aware heads must
+    # prove that their own run checked exactly the merge's two parents.
+    range_path = "scripts/ci-pr-range.py"
+    if run_git("ls-tree", "--name-only", second, "--", range_path) == range_path:
+        checked = step(plan, "Check pull request whitespace")
+        ranges = re.findall(LOG_STAMP + r"ELZOO PR RANGE base=([0-9a-f]{40}) head=([0-9a-f]{40})\s*$", log(plan))
+        need(len(checked) == 1 and checked[0].get("conclusion") == "success" and
+             ranges == [(parents[1], second)], "comparison range does not match the merge parents")
     classify, docs_step = step(plan, "Classify the change"), step(plan, "Docs-only check")
     need(len(classify) == 1 and classify[0].get("conclusion") == "success", "the classification step is not green")
     need(len(step(aggregate, "Require every job")) == 1 and step(aggregate, "Require every job")[0].get("conclusion") == "success",
