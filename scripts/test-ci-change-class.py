@@ -766,10 +766,13 @@ LITERALS = [
 # The README of a piece, as an explicit path of exactly two directories: not the root README.md. Removed from a line
 # before the patterns run ("pieces/../README.md" and other odd forms are not removed, so they are reported).
 PIECE_README_PATH = re.compile(r"""pieces[/\\](?:[A-Za-z0-9_-]+[/\\]){2}README\.md""")
+# Mask only whole Mix source tokens so a nested occurrence cannot hide a documentation path.
+MIX_TASK_PATH = re.compile(
+    r"""(?<![^\s"'`()\[\],])lib/mix/tasks/[A-Za-z0-9_.-]+\.exs?(?![^\s"'`()\[\],])"""
+)
 # (file, the stripped line) -> why it is not a read of a documentation file that the allowlist accepts. The key is the
 # line itself, so a new read in a file that already has a reviewed line is still new and fails the test.
 PIECE_README = "README.md of a piece directory (pieces/**), not the root README.md"
-MIX_TASK = "path of a Mix task source file (lib/mix/tasks/), not a read of tasks/"
 FIXTURE = "string in a selection or export fixture, not a read"
 REVIEWED = {
     ("test/export_test.exs", 'guide = Path.join(root, "docs/consuming.md")'):
@@ -782,11 +785,9 @@ REVIEWED = {
         "lists the temporary consumer destination to check read-only planning, not the repository root",
     ("test/source_only_provider_test.exs", 'File.write!(Path.join([registry.root, directory, "README.md"]), "# Dependency fixture\\n")'):
         "writes a dependency Piece README in the temporary source root, not repository documentation",
-    ("pieces/delivery/data-stream/test/elzoo/data_stream_copy_test.exs", 'compiler = "lib/mix/tasks/compile_cure.ex"'): MIX_TASK,
     ("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'):
         "READ: the export copies it into every bundle; docs/consuming.md is not in the allowlist (READ_BY_CODE)",
     ("lib/elzoo/export.ex", '{".elzoo/#{piece["directory"]}/README.md", "#{piece["directory"]}/README.md"},'): PIECE_README,
-    ("lib/elzoo/export.ex", 'do: [{"lib/mix/tasks/compile_cure.ex", "lib/mix/tasks/compile_cure.ex"}],'): MIX_TASK,
     ("lib/elzoo/registry.ex", 'source!(root, "#{directory}/README.md")'): PIECE_README,
     ("lib/elzoo/registry.ex", '"| [#{entry["id"]}](#{entry["directory"]}/README.md) | ready (subset) | #{entry["kind"]} | #{providers} | #{evidence} | #{operations} | #{cell(entry["contract"])} |"'): PIECE_README,
     ("lib/elzoo/registry.ex", "guarantees beyond the declared Contract. See docs/operational-contracts.md."): "text of a message, not a read",
@@ -796,8 +797,6 @@ REVIEWED = {
     ("test/check_selection_test.exs", '"docs/unknown.md"'): FIXTURE,
     ("test/check_selection_test.exs", '["pieces/runtime/host//README.md"],'): "invalid piece path in a selection fixture",
     ("test/check_selection_test.exs", '["pieces\\\\runtime\\\\host\\\\README.md"],'): "invalid piece path in a selection fixture",
-    ("test/check_selection_test.exs", '"lib/mix/tasks/check.ex",'): MIX_TASK,
-    ("test/export_test.exs", 'refute Map.has_key?(plan.files, "lib/mix/tasks/compile_cure.ex")'): MIX_TASK,
     ("test/registry_test.exs", '{&put_in(&1, ["operations", "config", "evidence"], ["README.md"]),'):
         PIECE_README + " (manifest fixture)",
     ("spikes/ash_foundation/test/elz010_job_provider_test.exs", "# docs/work/ELZ-010.md; not a shipped adapter."): "comment",
@@ -839,6 +838,8 @@ def documentation_literals(root):
         relative = path.relative_to(root).as_posix()
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             text = line.strip()
+            # Match Mix token boundaries before removing any other path.
+            line = MIX_TASK_PATH.sub("", line)
             line = PIECE_README_PATH.sub("", line)
             for pattern in LITERALS:
                 for match in pattern.finditer(line):
@@ -994,6 +995,44 @@ class AllowlistGuard(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.assertEqual(set(forms), {file for file, _line in documentation_literals(scratch)})
+
+    def test_mix_task_sources_do_not_mask_task_documentation(self):
+        with tempfile.TemporaryDirectory(prefix="elzoo-class-scratch-") as directory:
+            scratch = Path(directory)
+            relative = "lib/mix/tasks/sample.ex"
+            source = scratch / relative
+            source.parent.mkdir(parents=True)
+            mix_sources = [
+                'File.read!("lib/mix/tasks/check.ex")',
+                "File.read!(~s(lib/mix/tasks/check-v2_0.parser.exs))",
+            ]
+            task_reads = {
+                'File.read!("tasks/x.md")': "tasks/x.md",
+                'File.read!("../../tasks/x.md")': "tasks/x.md",
+                'File.read!("#{root}/tasks/x.md")': "tasks/x.md",
+                'Path.join([root, "tasks"])': "tasks",
+                'File.read!("tasks/archive/lib/mix/tasks/check.ex.md")':
+                    "tasks/archive/lib/mix/tasks/check.ex.md",
+                'File.read!("lib/mix/tasks/check.ex/child")': "tasks/check.ex/child",
+                'File.read!("archive/lib/mix/tasks/check.ex")': "tasks/check.ex",
+                'File.read!("lib/mix/tasks/check+local.ex")': "tasks/check+local.ex",
+                'File.read!("pieces/a/b/README.mdlib/mix/tasks/check.ex")': "tasks/check.ex",
+                'File.read!("lib/mix/tasks/check.expieces/a/b/README.md")': "tasks/check.ex",
+            }
+            mixed = 'sources = ["lib/mix/tasks/check.ex", "tasks/x.md"]'
+            source.write_text("\n".join([*mix_sources, *task_reads, mixed]) + "\n")
+
+            hits = documentation_literals(scratch)
+            for line in mix_sources:
+                with self.subTest(line=line):
+                    self.assertNotIn((relative, line), hits)
+
+            for number, (line, literal) in enumerate(task_reads.items(), len(mix_sources) + 1):
+                with self.subTest(line=line):
+                    self.assertIn((literal, number), hits.get((relative, line), []))
+
+            mixed_number = len(mix_sources) + len(task_reads) + 1
+            self.assertEqual([("tasks/x.md", mixed_number), ("tasks", mixed_number)], hits[(relative, mixed)])
 
     def test_a_clean_scratch_tree_and_look_alikes_are_not_reported(self):
         scratch = Path(tempfile.mkdtemp(prefix="elzoo-class-scratch-"))
@@ -1229,6 +1268,48 @@ class SpikeClass(unittest.TestCase):
         self.assertEqual((True, True), cc.classify_spike_github({"GITHUB_EVENT_NAME": "pull_request"}, run))
         self.assertEqual((False, False), cc.classify_spike_github(
             {"GITHUB_EVENT_NAME": "pull_request"}, FakeRun(stdout="not a merge")))
+
+
+class AmendedTaskText(unittest.TestCase):
+    """ELZ-544: a task pull request that amends its own task text (its task file and its plan row) is classified by its
+    code, never as documentation only: full for code outside the Pieces, Piece-only for code of a Piece."""
+    TEXT = [file_entry("tasks/ELZ-100-own-task.md"), file_entry("docs/plans/release-plan.json")]
+
+    def test_root_code_with_its_own_task_file_and_the_plan_is_not_docs_only_and_keeps_the_full_check(self):
+        entries = [file_entry("lib/elzoo/x.ex")] + self.TEXT
+        self.assertFalse(cc.docs_only(entries))
+        self.assertEqual((False, []), cc.piece_only(entries))
+
+    def test_piece_code_with_its_own_task_file_and_the_plan_is_piece_only_and_keeps_the_small_gate(self):
+        entries = [file_entry("pieces/family/name/lib/x.ex")] + self.TEXT
+        self.assertFalse(cc.docs_only(entries))
+        self.assertEqual((True, ["family/name"]), cc.piece_only(entries))
+
+    def test_the_same_in_a_real_repository_through_the_range_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=temp, check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+                git("config", key, value)
+            for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", "lib/elzoo/x.ex",
+                         "pieces/family/name/lib/x.ex"):
+                Path(temp, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(temp, path).write_text("old\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for code, piece in (("lib/elzoo/x.ex", (False, [])), ("pieces/family/name/lib/x.ex", (True, ["family/name"]))):
+                with self.subTest(code=code):
+                    git("checkout", "-q", "-B", "task", base)
+                    for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", code):
+                        Path(temp, path).write_text("new\n")
+                    git("commit", "-q", "-am", "head")
+                    head = git("rev-parse", "HEAD")
+                    with contextlib.chdir(temp):
+                        self.assertFalse(cc.classify_range(base, head))
+                        self.assertEqual(piece, cc.classify_piece_range(base, head))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Exact current main SHA
+        required: true
+        type: string
+      head:
+        description: Exact pull request head SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,6 +32,7 @@ jobs:
       pull-requests: read
     timeout-minutes: 20
     outputs:
+      comparison_base: ${{ steps.range.outputs.base }}
       run: ${{ steps.plan.outputs.run }}
       piece: ${{ steps.plan.outputs.piece }}
       spike: ${{ steps.plan.outputs.spike }}
@@ -44,6 +54,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check pull request whitespace
+        id: range
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
+        run: python3 scripts/ci-pr-range.py
       - name: Classify the change
         id: class
         run: python3 scripts/ci-change-class.py github
@@ -53,13 +70,17 @@ jobs:
       - name: Classify a spike change
         id: spike
         run: python3 scripts/ci-change-class.py github-spike
+      - name: Check the task amendment
+        run: python3 scripts/check-task-amendment.py github
       - run: python3 scripts/check-claims.py
       - run: python3 scripts/check-ci-runners.py
       - run: python3 scripts/test-ci-runners.py
+      - run: python3 scripts/test-ci-pr-range.py
       - run: python3 scripts/test-ci-install-runtime.py
       - run: python3 scripts/test-merge-queue.py
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
+      - run: python3 scripts/test-task-amendment.py
       - run: python3 scripts/test-aggregate-shards.py
       - run: python3 scripts/test-worker-services.py
       - run: python3 scripts/test-ci-skip.py
@@ -158,6 +179,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -222,6 +244,11 @@ jobs:
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-a
+      - name: Run changed Piece own consumers
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        env:
+          COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
+        run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"
       - name: Report container resource observations
         if: always()
         run: |
@@ -285,6 +312,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -401,6 +429,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -512,6 +541,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -623,6 +653,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -734,6 +765,7 @@ jobs:
           createdb -O elzoo_test elzoo_test
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
           echo 'ELZOO_TEST_DATABASE_URL=ecto://elzoo_test:elzoo_test@localhost/elzoo_test' >> "$GITHUB_ENV"
+          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"
           echo 'ELZOO_TEST_APP_ROLE=elzoo_app' >> "$GITHUB_ENV"
           psql -d elzoo_test -c 'SHOW server_version'
           psql -d elzoo_test -v ON_ERROR_STOP=1 -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'"
@@ -885,7 +917,7 @@ jobs:
       - name: Record the spike check
         run: echo "ELZOO SPIKE CHECK PASSED"
   check-hosted:
-    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ always() }}
     needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db, check-consumers, check-piece, check-spike]
     runs-on: ubuntu-24.04
     permissions:
@@ -902,6 +934,16 @@ jobs:
           test "$VERSION_ID" = 24.04
           echo "Hosted runner: $RUNNER_NAME"
           free -h || true
+      - name: Refuse a fork pull request
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "fork pull requests are not checked; push the change to a task/ELZ-### branch of this repository"
+            exit 1
+          fi
       - name: Require every job
         env:
           PLAN: ${{ needs.check-plan.result }}

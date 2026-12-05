@@ -6,6 +6,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   alias Elzoo.AuditLog
 
   alias Elzoo.AuditLog.{
+    AdminRepo,
     AppRepo,
     AppSingleRepo,
     Harness,
@@ -31,6 +32,24 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   setup context do
+    if context[:audit_admin], do: setup_admin_fixture(context.test), else: setup_fixture(context)
+  end
+
+  defp setup_admin_fixture(test) do
+    case Harness.start_admin!(TestRepo) do
+      :ok ->
+        install = Harness.install!(TestRepo, cleanup_repo: AdminRepo)
+        Harness.grant_app!(TestRepo, install)
+        IO.puts("ELZOO AUDIT ELZ-562 #{test} ADMIN READY")
+        Map.put(install, :audit_admin, :ready)
+
+      :not_exercised ->
+        IO.puts("ELZOO AUDIT ELZ-562 #{test} NOT EXERCISED: ELZOO_TEST_ADMIN_DATABASE_URL is unset")
+        %{audit_admin: :not_exercised}
+    end
+  end
+
+  defp setup_fixture(context) do
     install =
       Harness.install!(TestRepo, Map.get(context, :install, []))
 
@@ -1413,10 +1432,12 @@ defmodule Elzoo.AuditLog.PostgresTest do
   defp v3(c, repo \\ AppRepo), do: AuditLog.verify(repo, c.prefix, c.carbonite)
   defp v4(c, repo \\ AppRepo), do: AuditLog.verify(repo, c.prefix, c.carbonite, probe: true)
 
+  defp verify_modes(c), do: {v3(c), v4(c)}
+
   # Both modes, then the probe leaves no row and no audit transaction behind.
   defp both(c) do
     before = transactions(c)
-    result = {v3(c), v4(c)}
+    result = verify_modes(c)
     assert probe_rows(c) == 0
     assert transactions(c) == before
     result
@@ -1709,28 +1730,140 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert accepted == []
   end
 
-  test "ELZ-550 5 mixed_owner_refused: a third non-superuser owner; a superuser owner", c do
-    if Harness.role_capable?(TestRepo) do
-      role = "elzoo_audit_third_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
-      ddl!("CREATE ROLE #{role} NOLOGIN NOSUPERUSER")
-      ddl!("GRANT CREATE ON SCHEMA #{c.carbonite} TO #{role}")
-      ddl!("ALTER FUNCTION #{signature(c, "set_transaction_id")} OWNER TO #{role}")
-      assert both(c) == @ns
-      ddl!("REASSIGN OWNED BY #{role} TO current_user")
-      ddl!("DROP OWNED BY #{role}")
-      ddl!("DROP ROLE #{role}")
-    else
-      IO.puts(
-        "ELZOO AUDIT ELZ-550 5 third owner role NOT EXERCISED: connected role cannot create roles"
-      )
+  describe "ELZ-562 isolated audit ownership controls" do
+    @describetag audit_admin: true
+
+    test "dedicated audit owner verifies in both modes", c do
+      if c.audit_admin == :ready do
+        dedicated_owner!(c)
+        assert verify_modes(c) == {:ok, :ok}
+      end
     end
 
-    if Harness.superuser?(TestRepo),
-      do: assert(v3(c) == {:error, :not_secured}),
-      else:
-        IO.puts(
-          "ELZOO AUDIT ELZ-550 5 superuser owner NOT EXERCISED: connected role is not superuser"
-        )
+    test "coherent superuser audit owner is refused", c do
+      if c.audit_admin == :ready do
+        owner = dedicated_owner!(c)
+        assert verify_modes(c) == {:ok, :ok}
+        ddl!("ALTER ROLE #{owner} SUPERUSER", AdminRepo)
+        assert verify_modes(c) == @ns
+      end
+    end
+
+    test "a third non-superuser owning one audit object is refused", c do
+      if c.audit_admin == :ready do
+        dedicated_owner!(c)
+        assert verify_modes(c) == {:ok, :ok}
+        third = admin_role!()
+        ddl!("ALTER FUNCTION #{signature(c, "set_transaction_id")} OWNER TO #{third}", AdminRepo)
+        assert verify_modes(c) == @ns
+      end
+    end
+
+    test "membership in the dedicated audit owner is refused", c do
+      if c.audit_admin == :ready do
+        owner = dedicated_owner!(c)
+        assert verify_modes(c) == {:ok, :ok}
+        grant_membership!(owner, app())
+        assert_membership_only!(owner)
+        assert verify_modes(c) == @ns
+      end
+    end
+
+    test "transitive membership in the dedicated audit owner is refused", c do
+      if c.audit_admin == :ready do
+        owner = dedicated_owner!(c)
+        intermediary = admin_role!()
+        assert verify_modes(c) == {:ok, :ok}
+        grant_membership!(owner, intermediary)
+        grant_membership!(intermediary, app())
+        assert_membership_only!(owner)
+        assert verify_modes(c) == @ns
+      end
+    end
+
+    test "membership in the Store-table owner is refused without TRIGGER or TRUNCATE", c do
+      if c.audit_admin == :ready do
+        dedicated_owner!(c)
+        store_owner = admin_role!()
+        ddl!("ALTER TABLE #{table(c)} OWNER TO #{store_owner}", AdminRepo)
+        assert verify_modes(c) == {:ok, :ok}
+        grant_membership!(store_owner, app())
+        assert_membership_only!(store_owner)
+
+        assert [[false, false]] =
+                 query!(
+                   AppRepo,
+                   """
+                   SELECT has_table_privilege(current_user, $1, 'TRIGGER'),
+                          has_table_privilege(current_user, $1, 'TRUNCATE')
+                   """,
+                   [table(c)]
+                 ).rows
+
+        assert verify_modes(c) == @ns
+      end
+    end
+  end
+
+  defp admin_role! do
+    role = "elzoo_audit_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    ddl!("CREATE ROLE #{role} NOLOGIN NOSUPERUSER", AdminRepo)
+
+    on_exit(fn ->
+      ddl!("DROP OWNED BY #{role} CASCADE", AdminRepo)
+      ddl!("DROP ROLE #{role}", AdminRepo)
+    end)
+
+    role
+  end
+
+  defp grant_membership!(owner, member) do
+    ddl!(~s(GRANT #{owner} TO "#{member}" WITH INHERIT FALSE, SET FALSE), AdminRepo)
+    on_exit(fn -> ddl!(~s(REVOKE #{owner} FROM "#{member}"), AdminRepo) end)
+  end
+
+  defp assert_membership_only!(owner) do
+    assert [[true, false, false]] =
+             query!(
+               AppRepo,
+               """
+               SELECT pg_has_role(current_user, $1, 'MEMBER'),
+                      pg_has_role(current_user, $1, 'USAGE'),
+                      pg_has_role(current_user, $1, 'SET')
+               """,
+               [owner]
+             ).rows
+  end
+
+  defp dedicated_owner!(c) do
+    owner = admin_role!()
+    ddl!("ALTER SCHEMA #{c.carbonite} OWNER TO #{owner}", AdminRepo)
+
+    # The installed audit schema consists of tables (and their attached indexes,
+    # sequences and row types), enums and functions. Preserve existing grants.
+    for [sql] <-
+          query!(
+            AdminRepo,
+            """
+            SELECT format('ALTER TABLE %I.%I OWNER TO %I', n.nspname, c.relname, $2::text)
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
+            UNION ALL
+            SELECT format('ALTER TYPE %I.%I OWNER TO %I', n.nspname, t.typname, $2::text)
+              FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+              WHERE n.nspname = $1 AND t.typtype = 'e'
+            UNION ALL
+            SELECT format('ALTER FUNCTION %I.%I(%s) OWNER TO %I',
+                          n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), $2::text)
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = $1
+            """,
+            [c.carbonite, owner]
+          ).rows do
+      ddl!(sql, AdminRepo)
+    end
+
+    owner
   end
 
   test "ELZ-550 6 trigger_calls_other_function_refused (D2)", c do

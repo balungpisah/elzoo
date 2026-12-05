@@ -3055,6 +3055,7 @@ defmodule Elzoo.Wave4ChannelTest do
     assert take_hash_calls() == [event["text"]]
   end
 
+  @tag native_input_fence: true
   test "native input append remains live and unresolved until its PostgreSQL writer is released", %{
     fixture: fixture
   } do
@@ -3080,22 +3081,30 @@ defmodule Elzoo.Wave4ChannelTest do
     before_native_write =
       Elzoo.DurableLog.PostgresHarness.hook(fixture.native.unit_store, :snapshot, [])
 
-    Elzoo.DurableLog.PostgresHarness.hook(
-      fixture.native.unit_store,
-      :inject,
-      [:append, {:pause, token}]
-    )
-
-    caller = Task.async(fn -> Wave4ChannelExample.advance(fixture.host) end)
-
     writer =
-      wait_for_paused(fixture.native_controller, token, System.monotonic_time(:millisecond) + 5_000)
+      with_native_input_fencing(fixture, unit_id, :ok, fn ->
+        Elzoo.DurableLog.PostgresHarness.hook(
+          fixture.native.unit_store,
+          :inject,
+          [:append, {:pause, token}]
+        )
 
-    assert writer.operation == :append
-    assert is_integer(writer.backend)
-    assert Process.alive?(writer.pid)
-    assert {:unknown, :native_input} = Task.await(caller, 10_000)
-    assert {:blocked, :native_input} = Wave4ChannelExample.advance(fixture.host)
+        caller = Task.async(fn -> Wave4ChannelExample.advance(fixture.host) end)
+
+        writer =
+          wait_for_paused(
+            fixture.native_controller,
+            token,
+            System.monotonic_time(:millisecond) + 5_000
+          )
+
+        assert writer.operation == :append
+        assert is_integer(writer.backend)
+        assert Process.alive?(writer.pid)
+        assert {:unknown, :native_input} = Task.await(caller, 20_000)
+        writer
+      end)
+
     assert Process.alive?(writer.pid)
 
     assert before_native_write ==
@@ -3235,9 +3244,46 @@ defmodule Elzoo.Wave4ChannelTest do
     assert_terminal_work_outcome(fixture, :out_of_time)
   end
 
+  @tag native_input_fence: true
   test "uncertain native input stays fenced until safe reopen and original-ID confirmation", %{
     fixture: fixture
   } do
+    assert_native_input_reply_loss(fixture, :ok)
+  end
+
+  @tag native_input_fence: true
+  test "native input fencing survives a failed retry and a later successful retry", %{
+    fixture: fixture
+  } do
+    assert_native_input_reply_loss(fixture, {:error, :stop_failed})
+  end
+
+  @tag native_input_fence: true
+  test "an owned native engine exit outside input fencing reports native_child_exit", %{
+    fixture: fixture
+  } do
+    listener = Elzoo.Wave4ChannelTestHelper.listener!(fixture)
+    event = Elzoo.Wave4ChannelTestHelper.event()
+
+    assert {:ok, {{_, 202, _}, _, _}} = Elzoo.Wave4ChannelTestHelper.post(listener, event)
+    assert {:observed, _} = Wave4ChannelExample.advance(fixture.host)
+    assert {:associated, _} = Wave4ChannelExample.advance(fixture.host)
+    assert {:run_created, _} = Wave4ChannelExample.advance(fixture.host)
+    assert {:attempt_started, _} = Wave4ChannelExample.advance(fixture.host)
+    assert {:engine_started, _} = Wave4ChannelExample.advance(fixture.host)
+
+    host = fixture.host
+    %{engine: engine, engine_ref: engine_ref, poison: nil} = :sys.get_state(host)
+
+    with_native_fence_trace(host, fn ->
+      :ok = GenServer.stop(engine)
+      assert_native_exit_call(host, engine, engine_ref, nil)
+      assert_native_exit_return(host)
+      assert {:blocked, :native_child_exit} = Wave4ChannelExample.advance(host)
+    end)
+  end
+
+  defp assert_native_input_reply_loss(fixture, retry) do
     listener = Elzoo.Wave4ChannelTestHelper.listener!(fixture)
     event = Elzoo.Wave4ChannelTestHelper.event()
     input_id = event["input_id"]
@@ -3257,9 +3303,15 @@ defmodule Elzoo.Wave4ChannelTest do
     before_native_input =
       Elzoo.DurableLog.PostgresHarness.hook(fixture.native.unit_store, :snapshot, [])
 
-    Elzoo.DurableLog.PostgresHarness.hook(fixture.native.unit_store, :inject, [:append, :reply_loss])
+    with_native_input_fencing(fixture, unit_id, retry, fn ->
+      Elzoo.DurableLog.PostgresHarness.hook(fixture.native.unit_store, :inject, [
+        :append,
+        :reply_loss
+      ])
 
-    assert {:unknown, :native_input} = Wave4ChannelExample.advance(fixture.host)
+      assert {:unknown, :native_input} = Wave4ChannelExample.advance(fixture.host)
+    end)
+
     assert Agent.get(fixture.native_controller, &Map.get(&1.faults, :append)) == nil
 
     after_native_input =
@@ -3267,7 +3319,7 @@ defmodule Elzoo.Wave4ChannelTest do
 
     refute before_native_input == after_native_input
     assert {:blocked, :native_input} = Wave4ChannelExample.advance(fixture.host)
-    assert Registry.lookup(fixture.native.registry, unit_id) == []
+    assert is_nil(GenServer.whereis({:via, Registry, {fixture.native.registry, unit_id}}))
     assert :not_found = Elzoo.DynamicUnits.find(fixture.directory, unit_id)
     assert Task.Supervisor.children(fixture.native.task_supervisor) == []
 
@@ -3310,7 +3362,7 @@ defmodule Elzoo.Wave4ChannelTest do
     assert {:unknown, :native_input} = Wave4ChannelExample.advance(fixture.host)
     assert Agent.get(fixture.native_controller, &Map.get(&1.faults, :read)) == nil
     assert {:blocked, :native_input} = Wave4ChannelExample.advance(fixture.host)
-    assert Registry.lookup(fixture.native.registry, unit_id) == []
+    assert is_nil(GenServer.whereis({:via, Registry, {fixture.native.registry, unit_id}}))
     assert :not_found = Elzoo.DynamicUnits.find(fixture.directory, unit_id)
     assert Task.Supervisor.children(fixture.native.task_supervisor) == []
 
@@ -13334,6 +13386,111 @@ defmodule Elzoo.Wave4ChannelTest do
              Outbox.ack(fixture.command_store, item.idempotency_key, item.nonce)
 
     result
+  end
+
+  @native_child_fields [:engine, :engine_ref, :async_work, :async_work_ref, :writer, :writer_ref]
+  @native_exit_callback {Wave4ChannelExample, :contain_native_exit, 4}
+  @native_fence_callback {Wave4ChannelExample, :fence_native_v1, 1}
+
+  defp with_native_input_fencing(fixture, unit_id, retry, advance) do
+    host = fixture.host
+    initial = :sys.get_state(host)
+
+    %{
+      engine: engine,
+      engine_ref: engine_ref,
+      async_work: work,
+      async_work_ref: work_ref,
+      writer: writer,
+      writer_ref: writer_ref
+    } = initial
+
+    assert Enum.all?([engine, work, writer], &Process.alive?/1)
+    assert Enum.all?([engine_ref, work_ref, writer_ref], &is_reference/1)
+    tracked = Map.take(initial, @native_child_fields)
+
+    with_native_fence_trace(host, fn ->
+      # Suspend scheduling so the child cannot process the system stop request.
+      true = :erlang.suspend_process(work)
+
+      result =
+        try do
+          result = advance.()
+          assert_native_fence_return(host, {:error, :stop_failed})
+          state = assert_native_exit_call(host, engine, engine_ref, {:native_input, :fencing})
+          assert Map.take(state, @native_child_fields) == tracked
+
+          if retry != :ok do
+            assert_native_fence_return(host, retry)
+            state = assert_native_exit_return(host)
+            assert Map.take(state, @native_child_fields) == tracked
+            assert {:blocked, :native_input} = Wave4ChannelExample.advance(host)
+          end
+
+          result
+        after
+          if Process.alive?(work), do: :erlang.resume_process(work)
+        end
+
+      if retry != :ok do
+        # The timed-out stop may still stop AsyncWork on resume. If it does not,
+        # the evidence writer's real monitor exit also drives the next fence.
+        Process.exit(writer, :kill)
+
+        assert_receive {:trace, ^host, :call,
+                        {Wave4ChannelExample, :contain_native_exit, [state, child, ref, _reason]}}
+                       when (child == work and ref == work_ref) or
+                              (child == writer and ref == writer_ref),
+                       10_000
+
+        assert state.poison == {:native_input, :fencing}
+        assert Map.take(state, @native_child_fields) == tracked
+      end
+
+      assert_native_fence_return(host, :ok)
+      assert_native_fence_cleanup(host, fixture.directory, unit_id)
+      assert {:blocked, :native_input} = Wave4ChannelExample.advance(host)
+      result
+    end)
+  end
+
+  defp with_native_fence_trace(host, run) do
+    session = :trace.session_create(:wave4_native_fence, self(), [])
+    returns = [{:_, [], [{:return_trace}]}]
+
+    try do
+      assert 1 = :trace.function(session, @native_exit_callback, returns, [:local])
+      assert 1 = :trace.function(session, @native_fence_callback, returns, [:local])
+      assert 1 = :trace.process(session, host, true, [:call])
+      run.()
+    after
+      :trace.session_destroy(session)
+    end
+  end
+
+  defp assert_native_exit_call(host, child, ref, poison) do
+    assert_receive {:trace, ^host, :call,
+                    {Wave4ChannelExample, :contain_native_exit,
+                     [%{poison: ^poison} = state, ^child, ^ref, :normal]}},
+                   10_000
+
+    state
+  end
+
+  defp assert_native_fence_return(host, expected) do
+    assert_receive {:trace, ^host, :return_from, @native_fence_callback, result}, 10_000
+    assert result == expected
+  end
+
+  defp assert_native_exit_return(host) do
+    assert_receive {:trace, ^host, :return_from, @native_exit_callback, {:noreply, state}}, 10_000
+    state
+  end
+
+  defp assert_native_fence_cleanup(host, directory, unit_id) do
+    state = assert_native_exit_return(host)
+    assert Enum.all?(@native_child_fields, &is_nil(Map.fetch!(state, &1)))
+    assert :not_found = Elzoo.DynamicUnits.find(directory, unit_id)
   end
 
   defp trace_native_hash(task_supervisor) do

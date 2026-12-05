@@ -7,12 +7,13 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   Governing rule: every schema `build/2` accepts is validated as its canonical
   copy (every `$id` removed, every `$ref` the canonical root pointer of the
   target the scan resolved), which validates every value as JSV 0.28.1 does
-  against the original; where JSV would refuse the original, or its meaning is
-  ambiguous, `build/2` refuses. The refusal rules are listed in the Piece
-  README ("Untrusted schemas"). Building and validation run in an unlinked
-  worker bounded by its reductions and heap, with the wall clock only as a
-  backstop, so no schema can make the caller loop or allocate without bound,
-  and a busy node does not refuse an ordinary schema.
+  against the original. The checker translates the HTTPS spelling of
+  draft-07 to HTTP, which JSV recognizes. Apart from that spelling,
+  `build/2` refuses where JSV would refuse the original or its meaning is
+  ambiguous. The Piece README ("Untrusted schemas") lists the refusal rules.
+  The caller monitors a worker and its guard. The worker receives the input
+  directly and runs within reduction and heap bounds. The guard links to the
+  worker and owns its wall-clock backstop.
   """
 
   @max_bytes 1_048_576
@@ -47,9 +48,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @name_maps ~w(properties patternProperties $defs definitions dependentSchemas dependencies dependentRequired)
 
   @doc """
-  The budgets of one build or check: `%{max_bytes:, max_depth:, heap_words:,
-  max_reductions:, backstop_ms:}`. `backstop_ms` is the default wall-clock
-  backstop; the work itself is bounded by `max_reductions` and `heap_words`.
+  `max_bytes` and `max_depth` bound the schema in `build/1,2`.
+  `heap_words` includes the worker's input copy, including the value in
+  `check/3`. Both operations also have a `max_reductions` bound.
+  `backstop_ms` is the default wall-clock backstop.
   """
   def limits,
     do: %{
@@ -63,7 +65,8 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   @doc """
   Compile an untrusted decoded schema object: `{:ok, checked}`,
   `{:error, :invalid_schema}`, or `{:error, :budget_exceeded}` when the worker
-  hit its reduction, heap or wall-clock budget. Option `backstop_ms`
+  hit its reduction, heap or wall-clock budget, or the worker or guard was
+  killed externally. Option `backstop_ms`
   (1,000..600,000, default 30,000) sets the wall-clock backstop.
   """
   def build(schema, opts \\ []) do
@@ -90,31 +93,16 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   def check(_, _, _), do: {:error, :schema_mismatch}
 
   @doc false
-  # Runs `fun` in a worker bounded by work done, not by load: the caller
-  # samples the worker's reductions every #{@sample_ms} ms and kills it past
-  # `max_reductions`, the worker checks the same bound before it answers, and
-  # `:max_heap_size` kills it past `heap_words`. A wall-clock backstop
-  # (`backstop_ms`) is kept only for a worker that is starved or blocked. The
-  # only option is `backstop_ms`; any other option raises `ArgumentError`.
-  #
-  # Lifecycle, by construction: the caller first starts a guard (unlinked,
-  # monitored). The guard monitors the caller and only then starts the worker,
-  # linked to itself, so there is no moment in which a worker has no guard. The
-  # worker answers with its exit reason, so the guard can forward the answer
-  # only after the worker has ended, and the guard ends after the worker in
-  # every case. If the caller dies, the guard kills the worker and ends; if
-  # anything raises in the caller after the guard started, the caller tells the
-  # guard to stop and waits for it before the raise goes on. `run/2` returns
-  # only after the guard's DOWN, so the worker and the guard have both ended;
-  # it leaves no message or monitor behind. Returns `{:ok, result}` or
-  # `:overrun`.
+  # The caller monitors both processes and sends the input only to the worker.
+  # The worker monitors the caller while waiting to start. Once linked, the
+  # guard owns the backstop and kills the worker if the caller dies. An answer
+  # travels through the worker's exit reason. The caller waits for both DOWNs
+  # even if the guard was killed, and drains any answer on abort.
   def run(fun, opts \\ []) when is_function(fun, 0), do: run(fun, opts, %{})
 
   @doc false
-  # Test-only entry: `hooks` may hold `:caller` (called in the caller at
-  # `:guard_started`, `:worker_known` and `:sampling`) and `:guard` (called in
-  # the guard at `:before_exit`, after the worker has ended and any answer was
-  # forwarded). Not reachable through `build/2`, `check/3` or `run/2`.
+  # Test-only hooks: the caller has :worker_spawned, :guard_started,
+  # :worker_known and :sampling. The guard has :before_link and :before_exit.
   def run(fun, opts, hooks) when is_function(fun, 0) and is_map(hooks) do
     backstop = backstop(opts)
     step = Map.get(hooks, :caller, fn _ -> :ok end)
@@ -122,75 +110,92 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     caller = self()
     tag = make_ref()
 
-    {guard, guard_monitor} =
-      spawn_monitor(fn -> guard(caller, tag, fun, backstop, guard_step) end)
+    {worker, _} =
+      worker_monitor =
+      :erlang.spawn_opt(
+        fn -> work(caller, tag) end,
+        [
+          :monitor,
+          {:max_heap_size,
+           %{
+             size: @heap_words,
+             kill: true,
+             error_logger: false,
+             include_shared_binaries: true
+           }}
+        ]
+      )
+
+    {guard, _} =
+      guard_monitor =
+      try do
+        step.(:worker_spawned)
+        spawn_monitor(fn -> guard(caller, tag, worker, backstop, guard_step) end)
+      catch
+        kind, reason ->
+          kill_and_wait(worker_monitor)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
 
     try do
       step.(:guard_started)
-
-      receive do
-        {^tag, :worker, worker} ->
-          step.(:worker_known)
-          deadline = System.monotonic_time(:millisecond) + backstop
-          await(worker, guard, guard_monitor, tag, deadline, step)
-
-        {:DOWN, ^guard_monitor, :process, ^guard, _} ->
-          flush(tag)
-          :overrun
-      end
+      send(worker, {tag, :work, fun})
+      step.(:worker_known)
+      deadline = System.monotonic_time(:millisecond) + backstop
+      await(worker_monitor, guard_monitor, tag, deadline, step)
     catch
       kind, reason ->
-        # The guard is still monitored here (its DOWN is consumed only on the
-        # way out of a normal return): stop it, wait for it, then raise on.
         send(guard, {tag, :stop})
-        receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok)
-        flush(tag)
+        wait_down(guard_monitor)
+        kill_and_wait(worker_monitor)
         flush(tag)
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
 
-  defp guard(caller, tag, fun, backstop, guard_step) do
-    Process.flag(:trap_exit, true)
+  defp work(caller, tag) do
     caller_ref = Process.monitor(caller)
 
-    worker =
-      spawn_link(fn ->
-        {:ok, timer} = :timer.kill_after(backstop, self())
+    # A small job can finish before the guard gets scheduled. Wait for its
+    # link so that the guard receives the worker's actual exit reason.
+    receive do
+      {^tag, :ready} ->
+        receive do
+          {^tag, :work, fun} ->
+            :erlang.garbage_collect()
+            result = fun.()
 
-        Process.flag(:max_heap_size, %{
-          size: @heap_words,
-          kill: true,
-          error_logger: false,
-          include_shared_binaries: true
-        })
+            case Process.info(self(), :reductions) do
+              {:reductions, n} when n > @max_reductions -> exit(:budget_exceeded)
+              _ -> exit({tag, :result, result})
+            end
 
-        result = fun.()
-
-        # The same work bound, checked by the worker itself before it answers,
-        # so work that crosses the bound between two samples is still an overrun.
-        case Process.info(self(), :reductions) do
-          {:reductions, n} when n > @max_reductions ->
-            exit(:budget_exceeded)
-
-          _ ->
-            {:ok, :cancel} = :timer.cancel(timer)
-            # The answer is the exit reason: the guard can only see it once
-            # the worker has ended.
-            exit({tag, :result, result})
+          {:DOWN, ^caller_ref, :process, ^caller, _} ->
+            :ok
         end
-      end)
 
-    send(caller, {tag, :worker, worker})
+      {:DOWN, ^caller_ref, :process, ^caller, _} ->
+        :ok
+    end
+  end
+
+  defp guard(caller, tag, worker, backstop, guard_step) do
+    Process.flag(:trap_exit, true)
+    guard_step.(:before_link)
+    Process.link(worker)
+    caller_ref = Process.monitor(caller)
+    :erlang.send_after(backstop, self(), {tag, :backstop})
+    send(worker, {tag, :ready})
 
     receive do
-      {:DOWN, ^caller_ref, :process, _, _} ->
-        Process.exit(worker, :kill)
-        receive do: ({:EXIT, ^worker, _} -> :ok)
+      {:DOWN, ^caller_ref, :process, ^caller, _} ->
+        stop_worker(worker)
 
       {^tag, :stop} ->
-        Process.exit(worker, :kill)
-        receive do: ({:EXIT, ^worker, _} -> :ok)
+        stop_worker(worker)
+
+      {^tag, :backstop} ->
+        stop_worker(worker)
 
       {:EXIT, ^worker, {^tag, :result, result}} ->
         send(caller, {tag, :result, result})
@@ -202,13 +207,19 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     guard_step.(:before_exit)
   end
 
-  # Returns once the guard has ended (its DOWN consumed); the worker ended first.
-  defp await(worker, guard, guard_monitor, tag, deadline, step) do
+  defp stop_worker(worker) do
+    Process.exit(worker, :kill)
+    receive do: ({:EXIT, ^worker, _} -> :ok)
+  end
+
+  defp await({worker, _} = worker_monitor, {guard, ref} = guard_monitor, tag, deadline, step) do
     receive do
       {^tag, :result, result} ->
-        receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> {:ok, result})
+        wait_down(worker_monitor)
+        if wait_down(guard_monitor) == :normal, do: {:ok, result}, else: :overrun
 
-      {:DOWN, ^guard_monitor, :process, ^guard, _} ->
+      {:DOWN, ^ref, :process, ^guard, _} ->
+        kill_and_wait(worker_monitor)
         :overrun
     after
       @sample_ms ->
@@ -221,19 +232,28 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           end
 
         if over_work or System.monotonic_time(:millisecond) >= deadline do
-          Process.exit(worker, :kill)
-          receive do: ({:DOWN, ^guard_monitor, :process, ^guard, _} -> :ok)
+          kill_and_wait(worker_monitor)
+          wait_down(guard_monitor)
           flush(tag)
           :overrun
         else
-          await(worker, guard, guard_monitor, tag, deadline, step)
+          await(worker_monitor, guard_monitor, tag, deadline, step)
         end
     end
   end
 
+  defp kill_and_wait({worker, _} = monitor) do
+    Process.exit(worker, :kill)
+    wait_down(monitor)
+  end
+
+  defp wait_down({pid, ref}) do
+    receive do: ({:DOWN, ^ref, :process, ^pid, reason} -> reason)
+  end
+
   defp flush(tag) do
     receive do
-      {^tag, _, _} -> :ok
+      {^tag, :result, _} -> :ok
     after
       0 -> :ok
     end

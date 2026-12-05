@@ -2,6 +2,11 @@ defmodule Elzoo.RegistryTest do
   use ExUnit.Case, async: true
   @root File.cwd!()
 
+  test "compiled Piece references stay in their declared closure" do
+    assert :ok =
+             Elzoo.PieceReferences.check!(Elzoo.Registry.load!(@root), Mix.Project.compile_path())
+  end
+
   defp scratch do
     path = Path.join(System.tmp_dir!(), "elzoo-registry-#{System.unique_integer([:positive])}")
     File.mkdir_p!(path)

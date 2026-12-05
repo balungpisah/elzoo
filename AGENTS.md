@@ -6,7 +6,7 @@ agent. If a file under `docs/development/` disagrees with it, this file wins.
 
 The tools are Git, Git worktrees, GitHub issues, pull requests and Mix.
 
-    pick -> claim -> build -> local gate -> pull request -> one review -> merge
+    pick -> claim -> build -> pull request -> hosted check -> one review -> merge
 
 One task is one branch, one worktree, one worker and one pull request.
 
@@ -14,7 +14,9 @@ One task is one branch, one worktree, one worker and one pull request.
 
 1. This file.
 2. [CONTEXT.md](CONTEXT.md): the vocabulary.
-3. Your task: the GitHub issue body. It is the Contract of the task.
+3. Your task: the GitHub issue body. It is the Contract of the task. If your
+   pull request amends your task's text (section 4), the task file at your
+   head is the text under review.
 4. `piece.json` and `README.md` of each Piece that the task names.
 
 Open one of these only when the task touches its subject:
@@ -42,14 +44,14 @@ the heavier gate. Every implementation PR gets the review that section 6
 requires, an exact-head hosted check and the merge queue (section 7).
 Separate publication PRs keep the coordinator merge path (section 9).
 
-| Change | Publication and claim | Local gate → hosted check |
+| Change | Publication and claim | Hosted check |
 | --- | --- | --- |
 | New or changed Piece Contract | New capability or split: coordinator publishes the new Piece ID first; then claim (sections 2–4, 9). Changed Contract of a ready Piece: a published task on the same ID (section 4) | Piece gate below; full ID rule in section 4: a breaking change keeps the ID and adds an entry to the `## Changes` section of the Piece README; a consumer's copy changes only when it takes again, and its receipt names the revision that `## Changes` is read from |
-| Piece-only implementation | Published task, claim, implementation PR (sections 2–3); a test-only Piece repair may use the coordinator one-PR path below | Small gate (section 5; the exact-head hosted `check-piece` run may be its evidence) → `check-piece`; full check on main covers omitted tests |
-| Documents only | Published task or coordinator one-PR path below; claim | Roadmap/claims checks and diff check → docs-only check; no executable inputs changed |
-| Spike only, including dependencies or pins confined to the spike's own files (`mix.exs`, `mix.lock`, etc.) | Own task; published or coordinator one-PR path; claim | Changed spike's own checks and roadmap/diff checks → `check-spike` and Gleam when applicable; root tests do not consume spike contents, full check on main |
-| Non-Piece root/shared dependency, advisory or harness repair | Own task; published or coordinator one-PR path; claim | Full/affected gate as section 5 requires → full hosted check; no selected-gate shortcut |
-| CI, workflow or queue change | Same non-Piece flow; never docs-only | Relevant guard tests plus full/affected gate → full hosted check; no spike shortcut |
+| Piece-only implementation | Published task, claim, implementation PR (sections 2–3); a test-only Piece repair may use the coordinator one-PR path below | Exact-head `check-piece`; full check on main covers omitted tests |
+| Documents only | Published task or coordinator one-PR path below; claim | Docs-only hosted check; no executable inputs changed |
+| Spike only, including dependencies or pins confined to the spike's own files (`mix.exs`, `mix.lock`, etc.) | Own task; published or coordinator one-PR path; claim | Hosted `check-spike` and Gleam when applicable; root tests do not consume spike contents, full check on main |
+| Non-Piece root/shared dependency, advisory or harness repair | Own task; published or coordinator one-PR path; claim | Full hosted check; no selected-gate shortcut |
+| CI, workflow or queue change | Same non-Piece flow; never docs-only | Full hosted check (including relevant guard tests); no spike shortcut |
 
 For a coordinator-owned non-Piece change with no output Piece ID or Piece
 Contract change, publication and implementation may share one PR. So may a
@@ -57,7 +59,7 @@ coordinator-owned test-only Piece repair: it changes only files that the
 `piece.json` of one ready Piece already lists under that Piece's `test/`
 directory, with no output Piece ID, no Contract change and no change to
 `lib/`, `cure/`, `examples/`, `README.md`, `piece.json` or an index row
-(section 3), and it keeps the Piece flow's gates (small gate, exact-head
+(section 3), and it keeps the Piece flow's gates (exact-head
 `check-piece`, section 6 review, merge queue). For either: create the
 issue from the task file without `task`, claim with the section 2 API lock,
 and commit the task, its published job row with live body hash and the change
@@ -65,8 +67,7 @@ on `task/ELZ-###`. Close the task issue and the reporting issue if any.
 Do not offer it to another worker. All review, gate and queue rules remain.
 See the coordinator guide for publication details.
 
-If a local service is unavailable, record the command and reason; the hosted
-substitution in section 5 applies, not a lighter change class.
+Local service availability does not change the hosted check class.
 
 ## 2. Pick and claim
 
@@ -102,7 +103,8 @@ a pull request is open.
 ## 3. Lanes: how many workers stay safe
 
 **Your lane.** `pieces/<family>/<name>/**` of your Piece, and each path that
-the task body lists.
+the task body lists; and your own task file and your job row's
+`issue_body_sha256`, only for an amendment under section 4.
 
 **Shared paths.** `mix.exs`, `mix.lock`, `config/`, `lib/`, the root `test/`,
 `pieces/test_helper.exs`, `scripts/`, `.github/`, the directory of another
@@ -165,9 +167,47 @@ agent writes in a worktree at a time.
 
 ## 4. Build
 
-- The issue body decides scope and acceptance. If it is wrong or incomplete,
-  stop and comment on the issue. Do not weaken a Contract or a test to get a
-  green result.
+- The issue body decides scope and acceptance. Do not weaken a Contract or a
+  test to get a green result.
+- **Amending your task's text (ELZ-544).** If the text is wrong or incomplete,
+  stop and comment on the issue with the passage and the reason. A correction
+  of your own task's text may then ride in your pull request.
+  - **What changes.** Only text below the `- Dependencies:` line. The lines
+    from the title to the Dependencies line stay as they are, and that line
+    stays the file's one and only Dependencies line, in the strict form
+    `- Dependencies: none` or `- Dependencies: ELZ-NNN, ELZ-NNN`. Use only `\n`
+    line breaks and no control character other than tab. For fenced code use
+    only a line of three or more backticks at column 0, closed by the same
+    backticks alone; any other fence-like line is refused, and outside such a
+    fence so is a line that starts with `<` (raw HTML) or holds an HTML
+    comment marker or a details or summary tag anywhere, also in inline code. Set `issue_body_sha256` in your job
+    row of `docs/plans/release-plan.json` to the SHA-256 of the new file, in
+    the same pull request (the check reads the net change of the pull
+    request). Change no other field of the row and no other task's file or
+    row.
+  - **What still needs a publication.** A change of the Dependencies line, the
+    title or any line above the Dependencies line, the task's paths or outputs,
+    or another task's text. A pull request
+    that changes only the task file, the plan file and the generated views is
+    a publication too, and is refused.
+  - **Narrowing needs the coordinator.** An amendment that removes or narrows
+    an acceptance item, a negative control or a Contract rule needs the
+    coordinator's decision as a comment on the issue, and the `Amended:` line
+    (section 5) cites it by its URL. The queue requires that citation whenever
+    an acceptance line or a negative-control line is removed or changed.
+  - **When.** Commit the amendment before the ready mark. A later text change
+    needs the coordinator to give the branch back, and a second review pass.
+  - **No self-weakening.** Never amend a text to make a failing test or a
+    missing case pass. That is still "do not weaken a Contract or a test to
+    get a green result".
+
+  `scripts/check-task-amendment.py` checks in the plan job what a machine can
+  check of the first two points: which task files and job-row fields change,
+  the title and the Dependencies line, the hash, and that the text has no line
+  break other than a newline and no control character other than tab. The task's paths and
+  outputs are prose: the reviewer checks them. The queue runs its own copy of
+  the check before the merge, and counts a review record only from an owner,
+  member or collaborator of the repository.
 - Cure owns new pure decisions when it fits. Elixir/OTP and maintained
   libraries own runtime and integration work. A pure Operator does no I/O.
   Effects go through Adapters with declared Needs.
@@ -216,38 +256,30 @@ agent writes in a worktree at a time.
   the edit. Never commit the edit. A
   scratch copy does not work when the test finds the file by its path.
 
-## 5. Local gate, then pull request
+## 5. Pull request and hosted check
 
-While you build, run the tests of your Piece:
+The exact-head hosted check is the required gate for every change; the queue
+requires the run on its own head when it makes one. Local checks are recommended
+for catching failures early, but are optional and need not be recorded for ready
+or merge. Their absence or host limitations block neither. This also applies
+when a task or plan calls for a local small, affected or full gate or its
+recording. Task-specific
+scenarios and evidence remain required; a known failure is not excused.
 
-    mix test pieces/<family>/<name>/test
-
-Before you open the pull request, run the local gate. Before a later push,
-repeat a passing check only when its checked diff or relevant inputs changed;
-do not repeat it solely for ceremony. Exact-head hosted checks, current-base
-and merge requirements still apply. For a Piece task, the local gate is the small gate:
-
-    mix check --piece "$(git merge-base origin/main HEAD)"
-    git diff --check
-
-A Piece task of any weight may open its draft pull request and use the hosted
-`check-piece` run on the exact head as its small-gate evidence instead of the
-local run, because that job runs the same `mix check --piece` on the merge
-checkout against current `main` on a clean runner; a second run on a loaded
-development host adds hours and timeouts, not evidence. Record `Local gate:
-hosted check-piece <run ID>` with the Piece's own tests and `git diff --check`
-run locally. Where a task text published before ELZ-541 asks for the local
-small gate or for `mix check --piece` against the merge base, whichever words
-it uses, the exact-head hosted `check-piece` run recorded as above satisfies
-that line. The weight of a Piece (untrusted input, authentication,
+For early feedback, a builder may run `mix test pieces/<family>/<name>/test`,
+`mix check --piece "$(git merge-base origin/main HEAD)"`, or, for shared
+executable paths, `mix check --affected origin/main`. After changes to root
+dependencies, configuration or toolchain pins, `mix check` covers the full
+local suite. On a new checkout, `mix setup` prepares it. Observe the database
+limits in section 3. The weight of a Piece (untrusted input, authentication,
 authorization, identity, secrets, cryptography, durable state, concurrency,
-unknown outcomes, external-effect boundaries or native code) still decides its
-review depth in section 6 and the adversarial cases and real-service evidence
-that the paragraph "Choose local evidence" below asks for.
+unknown outcomes, external-effect boundaries or native code) determines review
+depth and relevant adversarial and real-service evidence.
 
 A Piece task changes only files in Piece directories, the index and generated
 files of section 3, and documents. `scripts/ci-change-class.py` decides this.
-The small gate runs format, compile, the ledger and Registry checks, the
+The small gate runs format, compile, the ledger and Registry checks (including
+compiled Piece references against their declared closure), the
 classifier guard `scripts/test-ci-change-class.py`, the tests
 of each changed Piece and of each ready Piece that depends on it, the root
 tests that read the index, and the per-ID consumers of those IDs. One of the
@@ -261,49 +293,14 @@ see one thing: the tests of the dependencies do not run in the consumer of the
 changed Piece. It is a selected check, not the full check. It refuses a change
 with any other path.
 
-For a change of shared executable paths, the local gate is:
-
-    mix check --affected origin/main
-    git diff --check
-
-For shared executable paths, `--affected` selects everything. Then it runs each test of
-the full check, but its marker still says `AFFECTED`: take the one slot of the
-database server (section 3). After a change of `mix.exs`, `mix.lock`,
-`config/` or a toolchain pin, run `mix check` with no flag. On a new checkout,
-run `mix setup` first.
-
-If a required local command cannot run on the host (for example PostgreSQL 19
-with pgvector or MinIO is unavailable), record the command and exact reason
-in `Local gate:`. The hosted check is the evidence for that command.
-
-Choose local evidence from the exact diff and its root compilation, test and
-runtime-loading paths, independently of hosted job selection. Ordinary
-documentation and bounded pure policy use their existing focused gates.
-Durability, authorization, identity, concurrency, unknown outcomes and
+Choose evidence from the exact diff and its compilation, test and runtime
+paths. Durability, authorization, identity, concurrency, unknown outcomes and
 external-effect boundaries need relevant adversarial cases and real-service
-evidence where applicable. Higher risk adds relevant scenarios and review,
-not unrelated root tests by default. Shared executable paths, root
-dependencies or pins, scripts or workflows, exports, transitive root
-consumption, or uncertain impact keep the existing full/affected gate. This
-does not waive checks required by a task Contract or excuse a known failure.
+evidence where applicable. Spike checks must exercise the spike; a hosted root
+suite that does not execute it is not spike evidence. The hosted classifier
+selects the required check independently of any optional local run.
 
-For an isolated spike plus non-executable reports, task or plan documents,
-first establish isolation from the exact diff and root compilation, test and
-runtime-loading paths. Run the spike's exact checks (Ash: `MIX_ENV=test mix
-deps.get`, `mix format --check-formatted` and `mix test --warnings-as-errors`
-with `MIX_ENV=test` from its directory; Gleam: its setup/check scripts), the
-task's boundary/fault cases and relevant real-service checks, plus roadmap,
-claims and diff checks. The hosted classifier is independent: an unregistered
-spike path may select the full hosted check, but that alone does not require
-an unrelated local root full run. `mix check --affected origin/main` keeps
-its existing root fallback when actual shared impact requires it; it is not
-a selective spike command. Root/Piece executable paths, root dependencies or
-pins, scripts/workflows, exports, transitive root consumption or uncertainty
-require the full/affected gate. A full hosted suite that did not execute the
-spike is not spike evidence.
-
-A strictly planned-only publication may use roadmap, live-roadmap, claims,
-diff and the existing Registry test locally only when the exact diff preserves
+A strictly planned-only publication has the narrow shape only when the exact diff preserves
 every existing catalogue row and adds only planned entries without manifests;
 changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain
@@ -341,16 +338,20 @@ this body, and leave out a line that does not apply:
     ELZ-###: <outcome in one sentence>
     Closes #<issue number>
     Contract: <unchanged | what changed>
-    Local gate: <each command and its exit code>
+    Amended: <each changed passage of the task file, quoted or named by its heading, and its reason (a finding, a fact of main with file and line, or the coordinator's comment)> | none
+    Test: <commands run and exit codes, named scenarios and negative controls>
     Proof: <named Cure laws that Cure checked>
     Type check: <the checker and what it checked>
-    Test: <named scenarios and negative controls>
     Monitored: <the observation and its environment>
     Upstream: <pinned library behavior that the claim relies on>
     Assumptions: <what is not verified>
     Limits: <claims that this task does not make>
     Shared paths: <each path outside the Piece directory, or none>
     Friction: <a step that cost time and gave nothing, or none>
+
+Write `Amended: ` exactly so, at the start of a line, one item per line
+(repeat the line for each item); the queue reads no other form and no
+continuation lines.
 
 Keep the five kinds of grounding apart. A test is not a proof. A monitor is
 not a proof. An upstream contract is not our proof. Write "selected law
@@ -366,10 +367,8 @@ section 5 gets the full review of "Reviewer by risk" in the coordinator guide; a
 small low-risk Piece gets one light review. Do not repeat a review of
 unchanged code.
 
-Freeze the diff for review; the local gate can run alongside that review.
-When the reviewed delta is unchanged, avoid repeated main chasing and local
-gate runs; this does not waive section 5's required local gates, base and
-exact-head requirements, or hosted checks on a new head.
+Freeze the diff for review. When the reviewed delta is unchanged, avoid repeated
+main chasing; base and exact-head requirements and hosted checks on a new head remain.
 
 - The reviewer is a different agent session, and a model of another family
   where one is available. Give it the issue body and the diff, not your summary. The
@@ -385,11 +384,39 @@ exact-head requirements, or hosted checks on a new head.
   names, and you record each command and its exit code in the review comment.
 - For a `NOTE`: correct it if that is quick. If not, open a follow-up issue or
   decline it in one line.
+- **An amended task text (section 4).** When the pull request amends its task
+  text, the reviewer also judges every changed passage against its stated
+  reason, and against the original text. A passage that weakens acceptance
+  without the coordinator's comment is a `BLOCKER`. The `Reviewed:` line then
+  reads `Reviewed: <SHA> (code and amended task text)`, with the full
+  40-character SHA of the exact head, and the Findings line names each passage
+  it accepts or refuses. A second pass reads
+  `Reviewed: second pass <SHA>..<SHA>`, with both SHAs in full, and adds
+  ` (code and amended task text)` when the text changed in its range. The
+  queue reads records by an owner, member or collaborator of the repository:
+  every comment with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:`.
+  Each must have the five lines once each, full SHAs and the verdict
+  `no blocker open` or `blockers open` exactly, or it refuses the merge. A
+  reviewer is the comment's author login with its `Reviewer:` line. Its records
+  form a chain in posting order: a full record, then passes (`second pass`,
+  `third pass`, ...) that start where its previous record ends, also after a
+  merge of `main` (start at the previous record's SHA, not at the merge);
+  `blockers open` records are part of the chain, and a later full record
+  starts a new one. The merge needs one reviewer whose
+  newest record reads `no blocker open` and ends at the exact head, with the
+  mark on every record of its chain whose range changes the task file; no
+  reviewer whose newest record reads `blockers open`; and no unmarked pass
+  over a range that changes the task file. After the last review, nobody but
+  the queue merges `main` into the pull request: any other merge needs a new
+  record. A text change after the reviewed
+  SHA is a change of reviewed code: it gets the second pass. The automated reviewer and the
+  hosted checks run on the head that carries the amendment, because the
+  amendment is committed before the ready mark.
 - The record is one pull request comment for each pass. Write no review file.
   Use these five lines:
 
       Reviewer: <role>; <model>[, same model, different session (no other model family available)]
-      Reviewed: <SHA> | second pass <first reviewed SHA>..<head>
+      Reviewed: <SHA>[ (code and amended task text)] | second pass <first reviewed SHA>..<head>[ (code and amended task text)]
       Findings: <BLOCKER or NOTE, each with file and line> | none
       Tests: <commands that the reviewer ran, and exit codes> | reviewer could not run tests; worker ran <command>: exit <code>
       Verdict: <no blocker open | blockers open>
@@ -460,11 +487,7 @@ exact-head requirements, or hosted checks on a new head.
   reading and citation rule. Each finding becomes its own task (owner
   decision).
 
-A local command can be impossible on your host, for example when a service is
-missing. Then record the command and the reason in `Local gate:`. The hosted
-check is the evidence for that command.
-
-When the required local checks (or recorded hosted substitution), the hosted check and the review are green, mark the pull
+When the exact-head hosted check and the review are green, mark the pull
 request ready for review. That is the request to merge. The automated reviewer
 reviews only a pull request that is not a draft, so its pass starts then; the
 coordinator starts the queue only after that pass on the exact head has
@@ -480,12 +503,22 @@ worker with no coordinator takes the coordinator role for its own pull request.
 
 - Mark a pull request ready before merging it; a draft is not eligible to merge.
 
+    git fetch origin && git checkout --detach origin/main
     python3 scripts/merge-queue.py <PR number> [<PR number> ...]
+
+The queue runs only from a clean checkout of the current `main`: check it out
+before each run, also right after one, because the run's merges move `main`.
 
 The queue takes only a pull request that is not a draft, from a branch named
 `task/ELZ-###`. It updates the branch from `main` if necessary, waits for the
-hosted check on the exact head and then merges with a merge commit. The
-required checks on `main` are `check-hosted` and `gleam-hosted`. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
+hosted check on the exact head and then merges with a merge commit. After it
+merges a pull request that amended its task text, the queue sets the issue
+body to the merged task file (a new task's issue of the one-PR path is only
+verified: its body must already be the new file before the merge). The
+required checks on `main` are `check-hosted` and `gleam-hosted`. Only the
+identity that runs the queue can merge into `main`, including under protection
+enforced for administrators, and a fork pull request is refused because its
+required checks fail. A red push run on `main` freezes all merges except a text-only change (below) and the classified repair path in the coordinator guide.
 
 **Text-only change** (owner decision, 2026-12-03, ELZ-554). A pull request
 whose every changed path is a file under `tasks/`, or one of

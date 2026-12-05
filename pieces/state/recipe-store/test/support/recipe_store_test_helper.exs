@@ -1,4 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
+# The ready integration/sql harness (hooks for the Store conformance checks K1–K11),
+# located in the repository layout or in the copied consumer layout.
+[
+  Path.expand(
+    "../../../../integration/sql/test/support/durable_log_postgres_test_helper.exs",
+    __DIR__
+  ),
+  Path.expand("durable_log_postgres_test_helper.exs", __DIR__)
+]
+|> Enum.find(&File.exists?/1)
+|> case do
+  nil ->
+    raise "integration/sql test support not found: state/recipe-store depends on integration/sql"
+
+  path ->
+    Code.require_file(path)
+end
+
+Postgrex.Types.define(Elzoo.RecipeStore.QuoteOnTypes, [], [])
+
+defmodule Elzoo.RecipeStore.QuoteOnRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.RecipeStore.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -26,6 +50,15 @@ defmodule Elzoo.RecipeStore.TestStore do
 
   def read({_, %{inner: {m, _} = i}}, stream, from, limit), do: m.read(i, stream, from, limit)
   def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
+
+  def latest_checkpoint({_, %{inner: {m, _} = i}}, stream, version),
+    do: m.latest_checkpoint(i, stream, version)
+
+  def read_checkpoint({_, %{inner: {m, _} = i}}, stream, sequence, version),
+    do: m.read_checkpoint(i, stream, sequence, version)
+
+  def put_checkpoint({_, %{inner: {m, _} = i}}, checkpoint),
+    do: m.put_checkpoint(i, checkpoint)
 
   def append({_, %{inner: {m, _} = i, hook: hook}}, stream, expected, records, items) do
     case hook.(stream, expected, records) do
@@ -57,7 +90,7 @@ defmodule Elzoo.RecipeStore.TestHelper do
   disposable test server (fail closed), package and facts builders, and hooks.
   """
   alias Ecto.Adapters.SQL
-  alias Elzoo.DurableLog.{Codec, Memory, Postgres}
+  alias Elzoo.DurableLog.{Codec, Memory, Postgres, PostgresHarness}
   alias Elzoo.RecipeStore.{TestStore, TestRepo}
   alias Elzoo.{Artifact, RecipeStore}
 
@@ -120,24 +153,27 @@ defmodule Elzoo.RecipeStore.TestHelper do
       do: raise("ELZOO_TEST_DATABASE_EXPECT does not match the configured database: fail closed")
 
     actual =
-      case SQL.query(repo, "SELECT current_database()", [], timeout: 2_000, log: false) do
+      case current_database(repo) do
         {:ok, %{rows: [[name]]}} ->
           name
 
-        _ ->
-          raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+        error ->
+          raise PostgresHarness.failure_message(error)
       end
 
     if actual != parsed,
       do: raise("effective database differs from the configured one: fail closed")
 
     :ok
-  rescue
-    e in RuntimeError ->
-      reraise e, __STACKTRACE__
+  end
 
-    _ ->
-      raise "ELZOO_TEST_DATABASE_URL is unreachable: PostgreSQL tests fail closed (never skipped)"
+  defp current_database(repo) do
+    case GenServer.whereis(repo.get_dynamic_repo()) do
+      nil -> {:error, %DBConnection.ConnectionError{message: "Repo is stopped"}}
+      pid -> SQL.query(pid, "SELECT current_database()", [], timeout: 2_000, log: false)
+    end
+  rescue
+    exception -> {:error, exception}
   end
 
   def url!,

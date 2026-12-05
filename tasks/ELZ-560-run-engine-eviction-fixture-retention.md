@@ -1,6 +1,6 @@
 # ELZ-560 — assembly/run-engine exercises committed-input eviction with a small real FIFO
 
-- Dependencies: ELZ-504, ELZ-505
+- Dependencies: ELZ-504
 
 Closes #1343.
 
@@ -8,7 +8,7 @@ Closes #1343.
 
 Test-only repair of the ready Piece. At `0a32c72e`, "live caller timeout reuses committed bytes, and eviction never repeats a logical invocation" commits 1,025 extra inputs through the real PostgreSQL Store to evict one ID from the fixture's 1,024-entry DurableUnit FIFO. Use an opt-in small fixture retention for this test, for example eight entries. Keep the fixture default at 1,024 and use the same retention for any result reader built by the fixture. Size the eviction inputs from the selected retention and keep the existing test timeout.
 
-Paths: `pieces/assembly/run-engine/test/elzoo/run_engine_test.exs` and `pieces/assembly/run-engine/test/support/run_engine_test_helper.exs`. Runtime, Piece Contract and index rows are unchanged. RunEngine lane order is ELZ-504, ELZ-505, this task, then ELZ-565.
+Paths: `pieces/assembly/run-engine/test/elzoo/run_engine_test.exs` and `pieces/assembly/run-engine/test/support/run_engine_test_helper.exs`. Runtime, Piece Contract and index rows are unchanged. ELZ-560 follows ELZ-504 and precedes ELZ-565.
 
 ## Scenarios and acceptance
 
