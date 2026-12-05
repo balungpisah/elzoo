@@ -6,6 +6,7 @@ defmodule Elzoo.RunHostTimeTest do
   # trusted engine clock of the node (Unix milliseconds) and the store clock of the
   # lease, and on Memory with a manual lease clock moved independently.
   use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
   import Elzoo.RunHost.TestHelper
   alias Elzoo.{Lease, RunEngine, RunHost}
   alias Elzoo.DurableLog.Memory
@@ -429,6 +430,26 @@ defmodule Elzoo.RunHostTimeTest do
       assert_receive {:terminal, :rewoken, :out_of_time}, 5_000
       assert [wake] = wakes(transcript(host, :rewoken, spec))
       assert wake.input_id == id
+    end
+  end
+
+  describe "wake_submission" do
+    for scenario <- [:first, :resample, :ambiguous, :unknown_exit, :finish] do
+      test "ELZ-576 timer #{scenario} keeps the pause operand at submission" do
+        wake_samples_at_submission(unquote(scenario))
+      end
+    end
+
+    for scenario <- [:first, :resample] do
+      test "ELZ-576 timer #{scenario} with no future pause operand retries only by its timer" do
+        wake_samples_at_submission(unquote(scenario), true)
+      end
+    end
+
+    for scenario <- [:new_deadline, :new_attempt] do
+      test "ELZ-576 timer confirms #{scenario} before choosing the wake ID" do
+        wake_rechecks_target(unquote(scenario))
+      end
     end
   end
 
@@ -3910,6 +3931,373 @@ defmodule Elzoo.RunHostTimeTest do
         pause_deadline: clock() + margin
       }
     end
+  end
+
+  defp wake_samples_at_submission(scenario, invalid? \\ false) do
+    env = postgres()
+    clock = pause_probe_clock()
+    {host, _} = host(env, notify() ++ [clock: hold_initial_arm(clock)])
+    deadline = clock.now + 30_000
+
+    spec =
+      spec("timer-submit", stub([]),
+        budget_rule: if(scenario == :finish, do: :finish, else: :pause),
+        context: clock.context,
+        run_deadline: deadline
+      )
+
+    mfas = [{Process, :send_after, 3}]
+    mfas = if scenario == :unknown_exit, do: [{RunEngine, :input, 4} | mfas], else: mfas
+    trace(mfas)
+    assert :ok = RunHost.start_run(host, :timer_submit, spec)
+    %{worker: worker, pids: %{engine: engine}} = run(host, :timer_submit)
+    state = park_initial_wake(worker, deadline)
+    {probe, mode} = wake_submission_probe(worker, engine, clock, scenario)
+    id = wake_id(spec, deadline)
+
+    Agent.update(clock.probe, &%{&1 | worker: worker, now: deadline})
+    fire_wake(worker, state)
+    assert_receive {:wake_read_held, ^probe}, 5_000
+    assert Agent.get(clock.probe, & &1.samples) == []
+    Agent.update(clock.probe, &%{&1 | now: deadline + 200})
+
+    if invalid? and scenario == :first do
+      assert_invalid_wake(host, spec, clock, worker, probe, id, deadline, :first)
+    else
+      send(probe, :release_wake_read)
+    end
+
+    case scenario do
+      :first ->
+        assert_receive {:wake_submitted, ^probe, ^id, _, first, {:ok, :applied}}, 5_000
+        assert first.pause_deadline == deadline + 300
+        expected = if invalid?, do: [deadline + 200, deadline + 300], else: [deadline + 300]
+        assert Agent.get(clock.probe, & &1.samples) == expected
+        assert_submission_follows_sample(clock, deadline + 300, id)
+
+      :resample ->
+        assert_receive {:wake_input_held, ^probe, ^id}, 5_000
+        Agent.update(clock.probe, &%{&1 | now: deadline + 400})
+        send(probe, :forward_wake_input)
+
+        assert_receive {:wake_submitted, ^probe, ^id, _, first, {:error, :pause_deadline_required}},
+                       5_000
+
+        assert first.pause_deadline == deadline + 300
+        assert_submission_follows_sample(clock, deadline + 300, id)
+        assert %{inputs: %{^id => %{resample: true}}} = state = release_wake_reply(worker, probe)
+        assert wakes(transcript(host, :timer_submit, spec)) == []
+        Agent.update(mode, &%{&1 | hold_read: true})
+        fire_wake(worker, state)
+        assert_receive {:wake_read_held, ^probe}, 5_000
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+        Agent.update(clock.probe, &%{&1 | now: deadline + 600})
+
+        if invalid? do
+          assert_invalid_wake(host, spec, clock, worker, probe, id, deadline, :resample)
+        else
+          send(probe, :release_wake_read)
+        end
+
+        assert_receive {:wake_submitted, ^probe, ^id, _, second, {:ok, :applied}}, 5_000
+        assert second.pause_deadline == deadline + 700
+
+        expected =
+          if invalid?,
+            do: [deadline + 300, deadline + 600, deadline + 700],
+            else: [deadline + 300, deadline + 700]
+
+        assert Agent.get(clock.probe, & &1.samples) == expected
+        assert_submission_follows_sample(clock, deadline + 700, id)
+
+      :ambiguous ->
+        assert_receive {:wake_submitted, ^probe, ^id, frame, first, {:error, :unavailable}},
+                       5_000
+
+        assert first.pause_deadline == deadline + 300
+        assert %{inputs: %{^id => %{context: ^first}}} = state = release_wake_reply(worker, probe)
+
+        Agent.update(clock.probe, &%{&1 | window: 800})
+        fire_wake(worker, state)
+        assert_receive {:wake_submitted, ^probe, ^id, again, second, {:ok, :applied}}, 5_000
+
+        assert :erlang.term_to_binary({id, again, second}, [:deterministic]) ==
+                 :erlang.term_to_binary({id, frame, first}, [:deterministic])
+
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+
+      :unknown_exit ->
+        assert_receive {:wake_exit_held, ^probe}, 5_000
+
+        assert_receive {:trace, ^worker, :call, {RunEngine, :input, [^probe, ^id, frame, context]}},
+                       5_000
+
+        assert wakes(transcript(host, :timer_submit, spec)) == []
+        Agent.update(clock.probe, &%{&1 | window: 800})
+
+        assert %{inputs: %{^id => %{context: ^context}}} =
+                 restore_engine_after_exit(worker, probe, engine)
+
+        # The failed call's own refresh retry rearms the wake on the restored engine.
+        retry = engine_input(&(&1 == id))
+        assert retry.reply == {:ok, :applied}
+
+        assert :erlang.term_to_binary({retry.id, retry.frame, retry.context}, [:deterministic]) ==
+                 :erlang.term_to_binary({id, frame, context}, [:deterministic])
+
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+
+      :finish ->
+        assert_receive {:wake_submitted, ^probe, ^id, _, context, {:ok, :applied}}, 5_000
+        refute Map.has_key?(context, :pause_deadline)
+        assert Agent.get(clock.probe, & &1.samples) == []
+    end
+
+    assert_receive {:terminal, :timer_submit, :out_of_time}, 5_000
+    assert [%{input_id: ^id}] = wakes(transcript(host, :timer_submit, spec))
+  end
+
+  defp assert_invalid_wake(host, spec, clock, worker, probe, id, deadline, scenario) do
+    Agent.update(clock.probe, &%{&1 | window: 0})
+    test = self()
+
+    {state, log} =
+      with_log(fn ->
+        after_held_engine_call(
+          worker,
+          fn -> send(probe, :release_wake_read) end,
+          fn state ->
+            send(test, {:scheduled_wake, state.timer.ref})
+            park_worker_timer(state)
+          end
+        )
+      end)
+
+    assert log =~ "no future pause deadline for an input"
+    assert log =~ inspect(id)
+
+    assert %{timer: %{target: ^deadline}, retries: retries, inputs: inputs} = state
+    assert retries == %{}
+    assert_receive {:scheduled_wake, ref}
+
+    assert_receive {:trace, ^worker, :call,
+                    {Process, :send_after, [^worker, {:wake_timer, ^ref}, delay]}},
+                   5_000
+
+    assert delay == 1_000
+    refute_received {:wake_submitted, ^probe, _, _, _, _}
+    assert wakes(transcript(host, :timer_submit, spec)) == []
+
+    case scenario do
+      :first -> refute Map.has_key?(inputs, id)
+      :resample -> assert %{resample: true} = inputs[id]
+    end
+
+    Agent.update(clock.probe, &%{&1 | window: 100})
+    fire_wake(worker, state)
+  end
+
+  defp wake_rechecks_target(scenario) do
+    env = postgres()
+    clock = pause_probe_clock()
+    {host, _} = host(env, notify() ++ [clock: hold_initial_arm(clock)])
+    original = clock.now + 30_000
+
+    spec =
+      spec("timer-replaced", stub([]),
+        budget_rule: :pause,
+        context: clock.context,
+        run_deadline: original
+      )
+
+    trace([{Process, :send_after, 3}])
+    assert :ok = RunHost.start_run(host, :timer_replace, spec)
+    %{worker: worker, pids: %{engine: engine}} = run(host, :timer_replace)
+    state = park_initial_wake(worker, original)
+    Agent.update(clock.probe, &%{&1 | worker: worker})
+    {probe, _} = wake_submission_probe(worker, engine, clock, :first)
+    old_id = wake_id(spec, original)
+
+    {current_spec, current_target} =
+      case scenario do
+        :new_deadline ->
+          target = original + 10_000
+
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "pause",
+                     %{kind: :pause, pause_deadline: original + 5_000},
+                     verified(spec)
+                   )
+
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "continue",
+                     %{kind: :continue, person_id: "person", run_deadline: target},
+                     verified(spec, %{verified_person: "person"})
+                   )
+
+          {spec, target}
+
+        :new_attempt ->
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "second",
+                     %{kind: :begin_attempt, attempt_id: "second"},
+                     verified(spec)
+                   )
+
+          {%{spec | attempt_id: "second"}, original}
+      end
+
+    Agent.update(clock.probe, &%{&1 | now: original})
+    fire_wake(worker, state)
+    assert_receive {:wake_read_held, ^probe}, 5_000
+    assert Agent.get(clock.probe, & &1.samples) == []
+    send(probe, :release_wake_read)
+
+    if scenario == :new_deadline do
+      assert %{timer: %{target: ^current_target}} =
+               state = :sys.replace_state(worker, &park_worker_timer/1)
+
+      assert Agent.get(clock.probe, & &1.samples) == []
+      assert wakes(transcript(host, :timer_replace, spec)) == []
+      refute_received {:wake_submitted, ^probe, ^old_id, _, _, _}
+      Agent.update(clock.probe, &%{&1 | now: current_target})
+      fire_wake(worker, state)
+    end
+
+    current_id = wake_id(current_spec, current_target)
+    assert current_id != old_id
+    assert_receive {:wake_submitted, ^probe, ^current_id, _, context, {:ok, :applied}}, 5_000
+    assert context.attempt_id == current_spec.attempt_id
+    assert context.pause_deadline == current_target + 100
+    refute_received {:wake_submitted, ^probe, ^old_id, _, _, _}
+    assert_receive {:terminal, :timer_replace, :out_of_time}, 5_000
+    assert [%{input_id: ^current_id}] = wakes(transcript(host, :timer_replace, spec))
+  end
+
+  # start_run can answer before the worker first samples the clock to arm its timer.
+  # Hold that sample so the test can order parking ahead of moving the driven clock.
+  defp hold_initial_arm(clock) do
+    test = self()
+
+    fn ->
+      if :proc_lib.translate_initial_call(self()) == {RunHost.Runner, :init, 1} and
+           not Process.get(:initial_wake_arm, false) do
+        Process.put(:initial_wake_arm, true)
+        send(test, {:initial_wake_arm, self()})
+
+        receive do
+          :release_initial_wake_arm -> :ok
+        after
+          8_000 -> raise "initial wake arm barrier was not released"
+        end
+      end
+
+      clock.clock.()
+    end
+  end
+
+  defp park_initial_wake(worker, target) do
+    assert_receive {:initial_wake_arm, ^worker}, 5_000
+
+    assert %{timer: %{target: ^target}} =
+             state =
+             after_held_engine_call(
+               worker,
+               fn -> send(worker, :release_initial_wake_arm) end,
+               &park_worker_timer/1
+             )
+
+    assert_receive {:trace, ^worker, :call,
+                    {Process, :send_after, [^worker, {:wake_timer, _}, delay]}},
+                   5_000
+
+    assert delay == 30_000
+    state
+  end
+
+  defp fire_wake(worker, %{timer: %{ref: ref}}), do: send(worker, {:wake_timer, ref})
+
+  defp release_wake_reply(worker, proxy) do
+    after_held_engine_call(
+      worker,
+      fn -> send(proxy, :release_wake_reply) end,
+      &park_worker_timer/1
+    )
+  end
+
+  defp park_worker_timer(%{timer: %{timer: timer}} = state) do
+    Process.cancel_timer(timer)
+    # Retire the physical timer's correlation too, in case it was already queued.
+    put_in(state.timer.ref, make_ref())
+  end
+
+  defp wake_submission_probe(worker, engine, clock, scenario) do
+    parent = self()
+    {:ok, mode} = Agent.start_link(fn -> %{hold_read: true, first: scenario} end)
+
+    proxy =
+      submission_probe(worker, engine, clock, fn
+        :status, forward ->
+          if Agent.get_and_update(mode, &{&1.hold_read, %{&1 | hold_read: false}}) do
+            send(parent, {:wake_read_held, self()})
+
+            receive do
+              :release_wake_read -> forward.()
+            after
+              8_000 -> raise "timer readiness barrier was not released"
+            end
+          else
+            forward.()
+          end
+
+        {:input, "wake:" <> _ = id, frame, context}, forward ->
+          first = Agent.get_and_update(mode, &{&1.first, %{&1 | first: nil}})
+
+          reply =
+            case first do
+              :resample ->
+                send(parent, {:wake_input_held, self(), id})
+
+                receive do
+                  :forward_wake_input -> forward.()
+                after
+                  8_000 -> raise "wake submission barrier was not released"
+                end
+
+              :ambiguous ->
+                {:error, :unavailable}
+
+              :unknown_exit ->
+                send(parent, {:wake_exit_held, self()})
+                wait_to_exit_input_probe()
+
+              _ ->
+                forward.()
+            end
+
+          send(parent, {:wake_submitted, self(), id, frame, context, reply})
+
+          if first in [:resample, :ambiguous] do
+            receive do
+              :release_wake_reply -> reply
+            after
+              8_000 -> raise "wake retry barrier was not released"
+            end
+          else
+            reply
+          end
+
+        _, forward ->
+          forward.()
+      end)
+
+    {proxy, mode}
   end
 
   defp wakes(entries), do: for(%{type: :input, kind: "wake"} = e <- entries, do: e)
