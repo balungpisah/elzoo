@@ -4,7 +4,7 @@ Code.require_file("../support/run_engine_test_helper.exs", __DIR__)
 defmodule Elzoo.RunEngineColdRecoveryTest do
   use ExUnit.Case, async: false
   import Elzoo.RunEngine.TestHelper
-  alias Elzoo.{DurableLog, DynamicUnits, RunEngine}
+  alias Elzoo.{DurableLog, RunEngine}
   alias Elzoo.RunEngine.TestPattern
 
   setup_all do
@@ -98,7 +98,7 @@ defmodule Elzoo.RunEngineColdRecoveryTest do
            ) == frozen_hash
 
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.opts[:identity])
+    stop_settled_unit!(c.directory, c.opts[:identity])
     GenServer.stop(c.run)
     GenServer.stop(c.evidence)
 

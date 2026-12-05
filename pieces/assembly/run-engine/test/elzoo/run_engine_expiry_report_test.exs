@@ -53,7 +53,7 @@ defmodule Elzoo.RunEngineExpiryReportTest do
       assert {:error, :incompatible_recovery} =
                start_link(c0, bindings: bindings0, expiry_reports: :owner)
 
-      assert :ok = DynamicUnits.stop(c0.directory, identity(c0))
+      stop_settled_unit!(c0.directory, identity(c0))
 
       {c1, bindings1} = reports_setup([:wait], %{}, %{})
       engine1 = start(c1, bindings: bindings1, expiry_reports: :owner)
@@ -584,7 +584,7 @@ defmodule Elzoo.RunEngineExpiryReportTest do
       expected_state = unit_state(c0)
       {"w", committed} = List.keyfind(expected_records, "w", 0)
       GenServer.stop(engine0)
-      assert :ok = DynamicUnits.stop(c0.directory, identity(c0))
+      stop_settled_unit!(c0.directory, identity(c0))
 
       %{c: c, engine: engine, bindings: bindings} = two_asks()
 
@@ -785,7 +785,7 @@ defmodule Elzoo.RunEngineExpiryReportTest do
 
   defp restart(c, engine, overrides) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, identity(c))
+    stop_settled_unit!(c.directory, identity(c))
     Agent.update(c.host_mode, fn _ -> :recover end)
     start(c, overrides)
   end

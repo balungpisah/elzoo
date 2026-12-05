@@ -350,6 +350,49 @@ defmodule Elzoo.RunEngine.TestHelper do
   alias Elzoo.RunEngine.{TestRepo, TestPattern, TestBinding}
   alias Elzoo.EffectIntent.{Binding, StoreHost}
 
+  # Engine termination is not a barrier for its separate Unit. The terminal
+  # append paths must see absence even if find first sees the departing PID.
+  # Other fixtures may legitimately retain an already recovered Unit.
+  def stop_settled_unit!(directory, identity, settlement \\ :stable, timeout \\ 5_000)
+      when settlement in [:stable, :absent] do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    await_unit_settlement(directory, identity, settlement, deadline, :unobserved)
+    assert :ok = DynamicUnits.stop(directory, identity)
+  end
+
+  defp await_unit_settlement(directory, identity, settlement, deadline, last) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0, do: flunk("Unit did not settle (last find: #{inspect(last)})")
+
+    # Bound even a blocked find, not just the time between observations.
+    task = Task.async(fn -> DynamicUnits.find(directory, identity) end)
+
+    case Task.yield(task, remaining) do
+      {:ok, :not_found} ->
+        :ok
+
+      {:ok, {:ok, pid}} when is_pid(pid) and settlement == :stable ->
+        :ok
+
+      {:ok, {kind, value} = answer}
+      when (kind == :error and value == :busy) or
+             (settlement == :absent and kind == :ok and is_pid(value)) ->
+        Process.sleep(1)
+        await_unit_settlement(directory, identity, settlement, deadline, answer)
+
+      {:ok, answer} ->
+        flunk("unexpected Unit find reply: #{inspect(answer)}")
+
+      {:exit, reason} ->
+        flunk("Unit find exited: #{inspect(reason)}")
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        flunk("Unit did not settle (last find: #{inspect(last)}; find still pending)")
+    end
+  end
+
   def database do
     {:ok, pid} =
       TestRepo.start_link(url: PostgresHarness.database_url!(), pool_size: 12, log: false)

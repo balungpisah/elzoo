@@ -1301,7 +1301,7 @@ defmodule Elzoo.RunEngineV2SourceTest do
       recovered = unit_state(c)
       journal = rows(c)
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       reopened = start(c)
       assert unit_state(c) == recovered
       assert rows(c) == journal
@@ -1443,7 +1443,7 @@ defmodule Elzoo.RunEngineV2SourceTest do
       Agent.update(journal, &Map.put(&1, :activation_fault, nil))
 
       GenServer.stop(tree.engine)
-      assert :ok = DynamicUnits.stop(tree.directory, c.prefix)
+      stop_settled_unit!(tree.directory, c.prefix, :absent)
       reopened = start(c, directory: tree.directory)
       [activation] = activation_records(c)
       assert activation.id == RunEngine.event_activation_id("run", "attempt", {1, 0}, "events")
@@ -1814,7 +1814,7 @@ defmodule Elzoo.RunEngineV2SourceTest do
     ]
 
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     stream = c.prefix <> "-packed"
     c = %{c | prefix: stream, opts: Keyword.put(c.opts, :identity, stream)}
 
