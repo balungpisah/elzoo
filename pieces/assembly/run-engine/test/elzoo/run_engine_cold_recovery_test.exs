@@ -98,7 +98,7 @@ defmodule Elzoo.RunEngineColdRecoveryTest do
            ) == frozen_hash
 
     GenServer.stop(engine)
-    stop_settled_unit!(c.directory, c.opts[:identity])
+    stop_cold_unit!(c.directory, c.opts[:identity])
     GenServer.stop(c.run)
     GenServer.stop(c.evidence)
 

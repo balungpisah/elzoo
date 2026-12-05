@@ -535,7 +535,7 @@ defmodule Elzoo.RunEngineColdReadsTest do
       live_res = RunEngine.result(engine, scope(), limits())
       live_tr = RunEngine.transcript(engine, scope(), limits())
       GenServer.stop(engine)
-      stop_settled_unit!(c.directory, c.opts[:identity])
+      stop_cold_unit!(c.directory, c.opts[:identity])
 
       # Wrap unit_store so that reading unit page 1 triggers a sibling Run creation on c.run
       triggered = start_supervised!({Agent, fn -> false end}, id: make_ref())
@@ -619,7 +619,7 @@ defmodule Elzoo.RunEngineColdReadsTest do
       {:ok, eng2} = start_engine_with_reader(c2)
       assert {:ok, _} = RunEngine.input(eng2, "start", start_input(), verified())
       GenServer.stop(eng2)
-      stop_settled_unit!(c2.directory, c2.opts[:identity])
+      stop_cold_unit!(c2.directory, c2.opts[:identity])
 
       mutated = start_supervised!({Agent, fn -> false end}, id: make_ref())
 
@@ -995,7 +995,7 @@ defmodule Elzoo.RunEngineColdReadsTest do
 
   defp stop_all_processes(c, engine) do
     if Process.alive?(engine), do: GenServer.stop(engine)
-    stop_settled_unit!(c.directory, c.opts[:identity])
+    stop_cold_unit!(c.directory, c.opts[:identity])
     if Process.alive?(c.run), do: GenServer.stop(c.run)
     if Process.alive?(c.evidence), do: GenServer.stop(c.evidence)
     :ok

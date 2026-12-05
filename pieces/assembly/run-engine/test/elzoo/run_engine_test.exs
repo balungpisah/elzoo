@@ -25,17 +25,35 @@ end
 defmodule Elzoo.RunEngineTest.UnitStopProbe do
   use GenServer
 
-  def start_link({test, script}), do: GenServer.start_link(__MODULE__, {test, script})
+  def start_link(state), do: GenServer.start_link(__MODULE__, state)
   def init(state), do: {:ok, state}
 
-  def handle_call({op, "unit"}, _from, {test, script} = state) do
+  def handle_call({op, "unit"}, _from, %{test: test, script: script} = state) do
     send(test, {:unit_stop_call, self(), op})
 
     case script do
-      [{^op, :hold} | rest] -> {:noreply, {test, rest}}
-      [{^op, reply} | rest] -> {:reply, reply, {test, rest}}
-      {:repeat_find, reply} when op == :find -> {:reply, reply, state}
-      _ -> {:reply, {:error, :unexpected_operation}, state}
+      [{^op, :hold} | rest] ->
+        {:noreply, %{state | script: rest}}
+
+      [{^op, :hold_process} | rest] ->
+        # A real sys request must block here, independent of the caller's
+        # timeout. The test also releases it in its own after clause.
+        receive do
+          :release -> :ok
+        after
+          10_000 -> :ok
+        end
+
+        {:reply, {:error, :busy}, %{state | script: rest}}
+
+      [{^op, reply} | rest] ->
+        {:reply, reply, %{state | script: rest}}
+
+      {:repeat_find, reply} when op == :find ->
+        {:reply, reply, state}
+
+      _ ->
+        {:reply, {:error, :unexpected_operation}, state}
     end
   end
 end
@@ -104,6 +122,109 @@ defmodule Elzoo.RunEngineTest do
       refute_received {:unit_stop_call, ^probe, _}
     end
 
+    test "cold reads observe confirmed absence after the single successful stop" do
+      probe =
+        unit_stop_probe([
+          {:find, {:ok, self()}},
+          {:stop, :ok},
+          {:find, {:ok, self()}},
+          {:find, {:error, :busy}},
+          {:find, :not_found}
+        ])
+
+      assert :ok = stop_cold_unit!(probe, "unit")
+
+      for op <- [:find, :stop, :find, :find, :find],
+          do: assert_received({:unit_stop_call, ^probe, ^op})
+
+      refute_received {:unit_stop_call, ^probe, _}
+    end
+
+    test "a blocked post-stop absence observation fails without a second stop" do
+      probe = unit_stop_probe([{:find, {:ok, self()}}, {:stop, :ok}, {:find, :hold}])
+      owner = settlement_owner(fn -> stop_cold_unit!(probe, "unit", 500) end)
+
+      for op <- [:find, :stop, :find],
+          do: assert_receive({:unit_stop_call, ^probe, ^op}, 5_000)
+
+      message = settlement_failure_message(owner)
+      assert message =~ "Unit did not settle; find still pending; last find: :post_stop"
+      refute_received {:unit_stop_call, ^probe, :stop}
+    end
+
+    test "a failed stop retains the last successful find and redacted directory and supervisor evidence" do
+      supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+      {:ok, unit} = DynamicSupervisor.start_child(supervisor, {Agent, fn -> nil end})
+
+      probe =
+        unit_stop_probe(
+          [{:find, {:ok, unit}}, {:stop, {:error, :busy}}],
+          %{
+            supervisor: supervisor,
+            entries: %{
+              "unit" => %{
+                phase: :reconciling,
+                pid: unit,
+                terminal: false,
+                private: "not diagnostic data"
+              }
+            }
+          }
+        )
+
+      error = assert_raise ExUnit.AssertionError, fn -> stop_settled_unit!(probe, "unit") end
+      assert error.message =~ "single Unit stop returned {:error, :busy}; last find: {:ok, :pid}"
+
+      assert error.message =~ "directory entry: %{"
+      assert error.message =~ "phase: :reconciling"
+      assert error.message =~ "pid_alive: true"
+      assert error.message =~ "terminal: false"
+
+      assert error.message =~ "supervisor: %{"
+      assert error.message =~ "entry_pid_listed: true"
+      assert error.message =~ "live: 1"
+      assert error.message =~ "specs: 1"
+      refute error.message =~ "not diagnostic data"
+      refute error.message =~ inspect(unit)
+    end
+
+    test "a blocked directory diagnostic cannot extend the settlement wait without bound" do
+      probe = unit_stop_probe([{:find, :hold_process}])
+      owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit", :stable, 500) end)
+
+      try do
+        assert_receive {:unit_stop_call, ^probe, :find}, 5_000
+        message = settlement_failure_message(owner, 3_000)
+        assert message =~ "Unit did not settle; find still pending; last find: :unobserved"
+        assert message =~ "directory entry: :unavailable; supervisor: :unavailable"
+        refute_received {:unit_stop_call, ^probe, :stop}
+      after
+        send(probe, :release)
+      end
+    end
+
+    test "a blocked supervisor diagnostic preserves the original stop failure" do
+      supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+
+      probe =
+        unit_stop_probe(
+          [{:find, :not_found}, {:stop, {:error, :busy}}],
+          %{supervisor: supervisor, entries: %{}}
+        )
+
+      :ok = :sys.suspend(supervisor)
+
+      try do
+        owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit") end)
+        assert_receive {:unit_stop_call, ^probe, :stop}, 5_000
+        message = settlement_failure_message(owner, 3_000)
+        assert message =~ "single Unit stop returned {:error, :busy}; last find: :not_found"
+        assert message =~ "directory entry: :absent; supervisor: :unavailable"
+      after
+        :ok = :sys.resume(supervisor)
+      end
+    end
+
     test "persistent busy exhausts the total bound without a stop" do
       assert_unit_stop_bound({:repeat_find, {:error, :busy}}, "{:error, :busy}")
     end
@@ -116,28 +237,38 @@ defmodule Elzoo.RunEngineTest do
   defp assert_unit_stop_bound(script, last) do
     probe = unit_stop_probe(script)
 
-    owner =
-      Task.async(fn ->
-        try do
-          stop_settled_unit!(probe, "unit", :stable, 500)
-        rescue
-          e in ExUnit.AssertionError -> {:failed, Exception.message(e)}
-        end
-      end)
+    owner = settlement_owner(fn -> stop_settled_unit!(probe, "unit", :stable, 500) end)
 
     assert_receive {:unit_stop_call, ^probe, :find}, 5_000
-    # The probe's held call never blocks its GenServer; supervision and the
-    # outer Task shutdown still clean up if the inner bound is broken.
-    assert {:ok, {:failed, message}} =
-             Task.yield(owner, 5_000) || Task.shutdown(owner, :brutal_kill)
-
+    message = settlement_failure_message(owner)
     assert message =~ "Unit did not settle"
     assert message =~ last
     refute_received {:unit_stop_call, ^probe, :stop}
   end
 
-  defp unit_stop_probe(script) do
-    start_supervised!({Elzoo.RunEngineTest.UnitStopProbe, {self(), script}}, id: make_ref())
+  defp settlement_owner(fun) do
+    Task.async(fn ->
+      try do
+        fun.()
+      rescue
+        e in ExUnit.AssertionError -> {:failed, Exception.message(e)}
+      end
+    end)
+  end
+
+  defp settlement_failure_message(owner, timeout \\ 5_000) do
+    # Independent safety wait catches failures of the fixture's inner bound.
+    assert {:ok, {:failed, message}} =
+             Task.yield(owner, timeout) || Task.shutdown(owner, :brutal_kill)
+
+    message
+  end
+
+  defp unit_stop_probe(script, diagnostic \\ %{}) do
+    state =
+      Map.merge(%{test: self(), script: script, entries: %{}, supervisor: nil}, diagnostic)
+
+    start_supervised!({Elzoo.RunEngineTest.UnitStopProbe, state}, id: make_ref())
   end
 
   describe "Recorded cycle and non-agent flow" do

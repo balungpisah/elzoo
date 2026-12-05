@@ -71,7 +71,7 @@ defmodule Elzoo.RunEngineColdReader do
       end
 
     GenServer.stop(engine)
-    stop_settled_unit!(c.directory, opts[:identity])
+    stop_cold_unit!(c.directory, opts[:identity])
     assert {:ok, ^rows, _} = DurableLog.read(c.store, opts[:identity], 1, 1_000)
     assert {:error, :incompatible_recovery} = RunEngine.start_link(changed)
 
