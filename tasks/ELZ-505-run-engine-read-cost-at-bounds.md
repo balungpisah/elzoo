@@ -57,8 +57,9 @@ numbers can move: confirm the code they name). If one differs, stop and ask.
   underlying call exit, call timing or matching RunEngine termination
   report. Its immediate focused rerun passed. The fixture had observed
   the live engine's terminal, completed view and 212 slots before
-  calling rollover. It did not install Unit prefix attestation. Status
-  has no journal verification loop. Both result and transcript read,
+  calling rollover. It did not install Unit prefix attestation. A healthy
+  status skips the result and transcript verification loop; status can
+  still recover from a checkpoint when its Unit or snapshot call fails. Both result and transcript read,
   decode and fold the entire Unit journal one row per page. The
   measurements identify replay cost in both reads and make timeout
   the leading explanation. The saved failure cannot identify which
