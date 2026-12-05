@@ -215,11 +215,11 @@ owner then stays read-only.
   `session_replication_role = replica`, and the audit owner (or a member of it, or a superuser)
   can edit or delete existing `transactions` and `changes` rows, or reset their sequences (the
   next capture then fails, so it fails closed). Tests show TRUNCATE and the table-owner trigger
-  disable. The T9 replica-session bypass subcase and the T10 application-role boundary and
-  reader-role reads still depend on the ordinary migration test role having superuser or
-  CREATEROLE privilege respectively; the hosted checks do not exercise those subcases
-  through that role (the tests print `NOT EXERCISED`). The separate ELZ-562 admin ownership
-  fixtures below do not exercise these older subcases. Audit-owner edits are not shown by a test.
+  disable. Separate ELZ-584 fixtures exercise the T9 replica-session bypass and T10
+  application/reader boundaries through the guarded disposable admin connection; the ordinary
+  migration role is neither superuser nor CREATEROLE. Hosted checks require those cases;
+  local absence of admin configuration prints distinct `NOT EXERCISED` markers. Audit-owner
+  edits are not shown by a test.
 - **Time of check against time of use.** `verify` reads, and with `probe: true` probes, once. A
   superuser, the audit owner or the Store-table owner can change any of the above after it
   returns, and change it back. An event trigger would see each change, but creating one needs a
@@ -254,17 +254,17 @@ owner then stays read-only.
   writes; a holder killed between write and reset on the commit and the rollback path (new
   backend, empty setting, the dead holder's own record not insertable unbound); retention DELETE
   audited and a narrower setting refused; retention query; TRUNCATE and disabled-trigger limits
-  (and `session_replication_role` where the role is superuser); without the migration nothing is
+  (and the separate T9 replica-session limit below); without the migration nothing is
   installed and the Store behaves as before; both definer functions with the exact `search_path`
   owned by the named non-superuser audit owner after the initial migration, after a Carbonite
   re-migration plus `secure/1`, and after down/up; `secure/1` and `up/1` run in a migration
   with `quote_all_identifiers` on store the quoted `search_path` and `verify/3` is `:ok` from
   sessions with the setting off and on, while another `search_path` (another schema, another
   order, an extra schema, only `pg_catalog`, an upper-case quoted name) under either setting and
-  `SECURITY INVOKER` with the right path are `:not_secured` (ELZ-526); the application-role boundary (no audit-schema
-  privilege; captured append works; direct audit DML, TRUNCATE, trigger configuration, disable
-  and schema creation refused) and reader-role reads where the ordinary migration test role
-  may create roles (T10; those subcases are not exercised through that role in hosted checks).
+  `SECURITY INVOKER` with the right path are `:not_secured` (ELZ-526); the application-role boundary (only audit-schema USAGE and EXECUTE on
+  `elzoo_capture_on()`; captured append works; direct audit DML, TRUNCATE, trigger configuration, disable
+  and schema creation refused) and reader-role reads in the separate T10 admin-provisioned
+  fixture below. The ordinary T9 table-owner and T14 migration cases remain unconditional.
 - ELZ-562 in `test/elzoo/audit_log_postgres_test.exs`: six isolated disposable fixtures
   provisioned through the guarded admin Repo, with application-role verification in both
   catalog-only (`verify/3`) and probe (`verify/4` with `probe: true`) modes. A dedicated
@@ -277,6 +277,23 @@ owner then stays read-only.
   admin endpoint or a non-superuser admin connection fails setup, as does missing admin
   configuration in GitHub Actions. Hosted PostgreSQL jobs supply the admin URL. These are
   finite observations at the instant of verification, not protection from later privileged changes.
+- ELZ-584 in `test/elzoo/audit_log_postgres_test.exs`: the guarded T9 replica-session fixture
+  asserts a captured baseline; on the checked-out effective admin connection the unbound
+  append advances the Store record and head without changing audit transactions or changes.
+  The original settings are restored on that backend and normal bound capture resumes.
+  T10 creates unique restricted app and reader roles, asserts their effective identity and
+  attributes, schema/owner membership and exact table/column and executable-function grants,
+  and verifies in both modes as the app. The captured bound append carries the expected
+  attribution; the unbound append is refused without record, head or audit side effects.
+  App direct audit insert/update/delete/truncate, configuration/trigger-disable, schema
+  creation, audit read and retention query are refused with the expected privilege result;
+  the reader returns the real captured row and its retention transaction ID and cannot
+  delete. Roles and schemas are checked absent after teardown; session and role settings are
+  checked restored on the same still-open backend after success and injected failure.
+  Injected failure after role creation also exercises teardown; independent safety cleanup
+  remains. Both new cases require valid admin configuration on hosted checks, and explicitly
+  report local absence as `NOT EXERCISED`. No resistance to privileged changes after
+  verification is claimed.
 - `test/elzoo/audit_log_effect_intent_test.exs`: the real `Elzoo.EffectIntent` owner and
   `StoreHost` over bound Stores — each decision record is exactly one insert change in its own
   audit transaction with the requester's attribution, host markers carry the operator's,

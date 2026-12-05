@@ -32,19 +32,26 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   setup context do
-    if context[:audit_admin], do: setup_admin_fixture(context.test), else: setup_fixture(context)
+    if context[:audit_admin], do: setup_admin_fixture(context), else: setup_fixture(context)
   end
 
-  defp setup_admin_fixture(test) do
+  defp setup_admin_fixture(context) do
+    marker =
+      case context.audit_admin do
+        :t9_replica -> "ELZ-584 T9 replica-session"
+        :t10_roles -> "ELZ-584 T10 application/reader roles"
+        _ -> "ELZ-562 #{context.test}"
+      end
+
     case Harness.start_admin!(TestRepo) do
       :ok ->
         install = Harness.install!(TestRepo, cleanup_repo: AdminRepo)
         Harness.grant_app!(TestRepo, install)
-        IO.puts("ELZOO AUDIT ELZ-562 #{test} ADMIN READY")
+        IO.puts("ELZOO AUDIT #{marker} ADMIN READY")
         Map.put(install, :audit_admin, :ready)
 
       :not_exercised ->
-        IO.puts("ELZOO AUDIT ELZ-562 #{test} NOT EXERCISED: ELZOO_TEST_ADMIN_DATABASE_URL is unset")
+        IO.puts("ELZOO AUDIT #{marker} NOT EXERCISED: ELZOO_TEST_ADMIN_DATABASE_URL is unset")
         %{audit_admin: :not_exercised}
     end
   end
@@ -474,26 +481,111 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert changes(c) == before
     query!(TestRepo, "ALTER TABLE #{c.prefix}.elzoo_log_records ENABLE TRIGGER USER")
     assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+  end
 
-    # a superuser can also switch triggers off for the session; only shown where available
-    if Harness.superuser?(TestRepo) do
-      replica =
-        TestRepo.checkout(fn ->
-          query!(TestRepo, "SET session_replication_role = replica")
+  @tag audit_admin: :t9_replica
+  test "T9 replica-session bypass is an exercised privileged limit", c do
+    if c.audit_admin == :ready do
+      with_admin_fixture(c, fn ->
+        assert not Harness.superuser?(TestRepo)
+        assert not Harness.role_capable?(TestRepo)
+        store = Harness.store(AppRepo, c.prefix)
+        {:ok, bound} = AuditLog.bind(store, @a)
+        assert {:committed, 1} = write(bound, :append, ["s", 0, [row("s", 1)], []])
+        before = changes(c)
+
+        assert [
+                 [
+                   %{
+                     "actor" => "user:1",
+                     "action" => "refund.request",
+                     "reason" => "customer request"
+                   },
+                   "insert",
+                   ["1", "s"],
+                   _
+                 ]
+               ] = before
+
+        assert transactions(c) == 1
+
+        AdminRepo.checkout(fn ->
+          original = admin_session!()
+          assert original.superuser
+          assert original.replica == "origin"
 
           try do
-            write(c.store, :append, ["s", 2, [row("s", 3)], []])
+            assert_raise RuntimeError, "injected replica failure", fn ->
+              with_replica_session(original, fn ->
+                assert admin_session!() == %{original | replica: "replica"}
+                raise "injected replica failure"
+              end)
+            end
+
+            assert admin_session!() == original
+
+            with_replica_session(original, fn ->
+              assert admin_session!() == %{original | replica: "replica"}
+              admin_store = Harness.store(AdminRepo, c.prefix)
+              assert {:committed, 2} = write(admin_store, :append, ["s", 1, [row("s", 2)], []])
+            end)
+
+            assert admin_session!() == original
           after
-            query!(TestRepo, "RESET session_replication_role")
+            # Independent safety reset even if a restoration assertion fails.
+            query!(AdminRepo, "SELECT set_config('session_replication_role', $1, false)", [
+              original.replica
+            ])
           end
         end)
 
-      assert {:committed, 3} = replica
-      assert changes(c) == before
-    else
-      IO.puts(
-        "ELZOO AUDIT T9 session_replication_role NOT EXERCISED: connected role is not superuser"
-      )
+        assert {:ok, %{revision: 2}} = Log.Store.read(store, :head, ["s"])
+        assert Harness.records(TestRepo, c.prefix) == 2
+        assert changes(c) == before
+        assert transactions(c) == 1
+        assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+        assert {:committed, 3} = write(bound, :append, ["s", 2, [row("s", 3)], []])
+        assert {:ok, %{revision: 3}} = Log.Store.read(store, :head, ["s"])
+        assert Harness.records(TestRepo, c.prefix) == 3
+        assert transactions(c) == 2
+        assert [first, [_, "insert", ["3", "s"], _]] = changes(c)
+        assert [first] == before
+      end)
+
+      IO.puts("ELZOO AUDIT ELZ-584 T9 replica-session PASSED")
+    end
+  end
+
+  defp admin_session! do
+    [[pid, role, session, role_setting, replica, superuser]] =
+      query!(
+        AdminRepo,
+        """
+        SELECT pg_backend_pid(), current_user::text, session_user::text,
+               current_setting('role'), current_setting('session_replication_role'),
+               (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+        """
+      ).rows
+
+    %{
+      pid: pid,
+      role: role,
+      session: session,
+      role_setting: role_setting,
+      replica: replica,
+      superuser: superuser
+    }
+  end
+
+  defp with_replica_session(original, fun) do
+    query!(AdminRepo, "SET session_replication_role = replica")
+
+    try do
+      fun.()
+    after
+      query!(AdminRepo, "SELECT set_config('session_replication_role', $1, false)", [
+        original.replica
+      ])
     end
   end
 
@@ -519,7 +611,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
              [[0]]
   end
 
-  test "T14 T10 definer functions: fixed search_path, named non-superuser owner, every migration path; application role boundary",
+  test "T14 definer functions: fixed search_path, named non-superuser owner, every migration path",
        c do
     owner = owner_role!(c)
     assert_secured!(c, owner)
@@ -548,13 +640,48 @@ defmodule Elzoo.AuditLog.PostgresTest do
     owner = owner_role!(c)
     assert_secured!(c, owner)
     assert {:committed, 1} = write(c.bound, :append, ["s", 0, [row("s", 1)], []])
+  end
 
-    if Harness.role_capable?(TestRepo),
-      do: application_role!(c),
-      else:
-        IO.puts(
-          "ELZOO AUDIT T10 application role NOT EXERCISED: connected role cannot create roles"
-        )
+  @tag audit_admin: :t10_roles
+  test "T10 application and reader role boundaries under the disposable admin fixture", c do
+    if c.audit_admin == :ready do
+      assert not Harness.superuser?(TestRepo)
+      assert not Harness.role_capable?(TestRepo)
+
+      with_admin_fixture(c, fn ->
+        # An exception after creating a role must still remove that role and its probe schema.
+        failed = new_role_name("failure")
+        failed_schema = "#{c.prefix}_failure"
+
+        assert_raise RuntimeError, "injected role creation failure", fn ->
+          with_restricted_role(failed, fn ->
+            with_probe_schema(failed_schema, fn ->
+              query!(AdminRepo, "CREATE SCHEMA #{failed_schema} AUTHORIZATION #{failed}")
+              raise "injected role creation failure"
+            end)
+          end)
+        end
+
+        assert_role_absent!(failed)
+        assert_schema_absent!(failed_schema)
+
+        app = new_role_name("app")
+        reader = new_role_name("reader")
+
+        with_restricted_role(app, fn ->
+          with_restricted_role(reader, fn ->
+            grant_role_fixtures!(c, app, reader)
+            application_and_reader_boundaries!(c, app, reader)
+          end)
+
+          assert_role_absent!(reader)
+        end)
+
+        assert_role_absent!(app)
+      end)
+
+      IO.puts("ELZOO AUDIT ELZ-584 T10 application/reader roles PASSED")
+    end
   end
 
   # The audit owner named by the fixture: the connected migration role when it is not a
@@ -636,128 +763,284 @@ defmodule Elzoo.AuditLog.PostgresTest do
     def down, do: :ok
   end
 
-  defp application_role!(c) do
-    role = "elzoo_audit_app_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
+  defp new_role_name(kind),
+    do: "elzoo_audit_#{kind}_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
+  defp assert_role_absent!(role) do
+    assert [[false]] =
+             query!(AdminRepo, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", [role]).rows
+  end
+
+  defp assert_schema_absent!(schema) do
+    assert [[false]] =
+             query!(AdminRepo, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", [
+               schema
+             ]).rows
+  end
+
+  defp cleanup_restricted_role!(role) do
+    if query!(AdminRepo, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", [role]).rows ==
+         [[true]] do
+      query!(AdminRepo, "DROP OWNED BY #{role} CASCADE")
+      query!(AdminRepo, "DROP ROLE #{role}")
+    end
+
+    assert_role_absent!(role)
+  end
+
+  defp with_restricted_role(role, fun) do
     query!(
-      TestRepo,
+      AdminRepo,
       "CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS"
     )
 
-    on_exit(fn -> drop_role(role) end)
-    query!(TestRepo, "GRANT USAGE ON SCHEMA #{c.prefix} TO #{role}")
+    on_exit(fn -> cleanup_restricted_role!(role) end)
 
-    query!(
-      TestRepo,
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA #{c.prefix} TO #{role}"
-    )
-
-    assert query!(
-             TestRepo,
-             """
-             SELECT r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolbypassrls,
-                    has_database_privilege($1, current_database(), 'CREATE'),
-                    has_schema_privilege($1, $2, 'USAGE'), has_schema_privilege($1, $2, 'CREATE'),
-                    EXISTS (SELECT 1 FROM pg_tables WHERE tableowner = $1)
-             FROM pg_roles r WHERE r.rolname = $1
-             """,
-             [role, c.carbonite]
-           ).rows == [[false, false, false, false, false, false, false, false, false]]
-
-    results =
-      TestRepo.checkout(fn ->
-        query!(TestRepo, "SET ROLE #{role}")
-
-        try do
-          attempt = fn sql ->
-            case Ecto.Adapters.SQL.query(TestRepo, sql, []) do
-              {:ok, _} -> :ok
-              {:error, %Postgrex.Error{postgres: %{code: code}}} -> code
-            end
-          end
-
-          %{
-            bound: write(c.bound, :append, ["r", 0, [row("r", 1)], []]),
-            unbound: write(c.store, :append, ["r", 1, [row("r", 2)], []]),
-            insert:
-              attempt.(
-                "INSERT INTO #{c.carbonite}.transactions (meta, inserted_at) VALUES ('{}', now())"
-              ),
-            update: attempt.("UPDATE #{c.carbonite}.changes SET op = 'insert'"),
-            delete: attempt.("DELETE FROM #{c.carbonite}.transactions"),
-            truncate: attempt.("TRUNCATE #{c.carbonite}.changes"),
-            config: attempt.("UPDATE #{c.carbonite}.triggers SET mode = 'ignore'"),
-            disable: attempt.("ALTER TABLE #{c.prefix}.elzoo_log_records DISABLE TRIGGER USER"),
-            schema: attempt.("CREATE SCHEMA elzoo_audit_forbidden_probe")
-          }
-        after
-          query!(TestRepo, "RESET ROLE")
-        end
-      end)
-
-    assert {:committed, 1} = results.bound
-    assert refused?(results.unbound)
-
-    for key <- [:insert, :update, :delete, :truncate, :config, :disable, :schema],
-        do: assert(results[key] == :insufficient_privilege, "#{key}")
-
-    assert [%{"actor" => "user:1"}, "insert", ["1", "r"], _] = List.last(changes(c))
-    reader_role!(c, role)
+    try do
+      fun.()
+    after
+      cleanup_restricted_role!(role)
+      assert_role_absent!(role)
+    end
   end
 
-  # Reads under the production grants: the application role cannot read the audit log; a
-  # separate reader role with USAGE and SELECT can, and cannot write it.
-  defp reader_role!(c, app) do
-    reader = "elzoo_audit_reader_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
+  defp cleanup_probe_schema!(schema) do
+    query!(AdminRepo, "DROP SCHEMA IF EXISTS #{schema} CASCADE")
+    assert_schema_absent!(schema)
+  end
+
+  defp with_probe_schema(schema, fun) do
+    on_exit(fn -> cleanup_probe_schema!(schema) end)
+
+    try do
+      fun.()
+    after
+      cleanup_probe_schema!(schema)
+      assert_schema_absent!(schema)
+    end
+  end
+
+  defp with_admin_fixture(c, fun) do
+    # The setup already registered independent on_exit schema cleanup.
+    try do
+      fun.()
+    after
+      Harness.drop!(AdminRepo, c)
+      assert_schema_absent!(c.prefix)
+      assert_schema_absent!(c.carbonite)
+    end
+  end
+
+  defp grant_role_fixtures!(c, app, reader) do
+    Harness.grant_app!(AdminRepo, c, role: app)
+    query!(AdminRepo, "GRANT USAGE ON SCHEMA #{c.carbonite} TO #{reader}")
 
     query!(
-      TestRepo,
-      "CREATE ROLE #{reader} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS"
-    )
-
-    on_exit(fn -> drop_role(reader) end)
-    query!(TestRepo, "GRANT USAGE ON SCHEMA #{c.carbonite} TO #{reader}")
-
-    query!(
-      TestRepo,
+      AdminRepo,
       "GRANT SELECT ON #{c.carbonite}.transactions, #{c.carbonite}.changes TO #{reader}"
     )
+  end
 
+  defp with_role(role, fun) do
+    query!(AdminRepo, "SET ROLE #{role}")
+
+    try do
+      fun.()
+    after
+      query!(AdminRepo, "RESET ROLE")
+    end
+  end
+
+  defp assert_restricted_role!(c, role, app?) do
+    assert [[^role, false, false, false, false, false, false, ^app?, false, true, false, false]] =
+             query!(
+               AdminRepo,
+               """
+               SELECT current_user::text, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin,
+                      r.rolbypassrls, has_database_privilege(current_user, current_database(), 'CREATE'),
+                      has_schema_privilege(current_user, $1, 'USAGE'),
+                      has_schema_privilege(current_user, $1, 'CREATE'),
+                      has_schema_privilege(current_user, $2, 'USAGE'),
+                      has_schema_privilege(current_user, $2, 'CREATE'),
+                      EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname IN ($1,$2)
+                        AND pg_has_role(current_user, n.nspowner, 'MEMBER'))
+                        OR EXISTS (SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+                          WHERE n.nspname IN ($1,$2) AND pg_has_role(current_user, t.relowner, 'MEMBER'))
+                        OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                          WHERE n.nspname IN ($1,$2) AND pg_has_role(current_user, p.proowner, 'MEMBER'))
+               FROM pg_roles r WHERE r.rolname = current_user
+               """,
+               [c.prefix, c.carbonite]
+             ).rows
+
+    table_grants =
+      query!(
+        AdminRepo,
+        """
+        SELECT n.nspname, t.relname, has_table_privilege(current_user,t.oid,'SELECT'),
+               has_table_privilege(current_user,t.oid,'INSERT'),
+               has_table_privilege(current_user,t.oid,'UPDATE'),
+               has_any_column_privilege(current_user,t.oid,'SELECT'),
+               has_any_column_privilege(current_user,t.oid,'INSERT'),
+               has_any_column_privilege(current_user,t.oid,'UPDATE'),
+               has_table_privilege(current_user,t.oid,'DELETE'),
+               has_table_privilege(current_user,t.oid,'TRUNCATE'),
+               has_any_column_privilege(current_user,t.oid,'REFERENCES'),
+               has_table_privilege(current_user,t.oid,'TRIGGER')
+        FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+        WHERE n.nspname IN ($1,$2) AND t.relkind IN ('r','p')
+        """,
+        [c.prefix, c.carbonite]
+      ).rows
+
+    assert Enum.any?(table_grants, fn [schema | _] -> schema == c.prefix end)
+
+    for name <- ["transactions", "changes"] do
+      assert Enum.any?(table_grants, fn [schema, table | _] ->
+               schema == c.carbonite and table == name
+             end)
+    end
+
+    Enum.each(table_grants, fn [schema, name, select, insert, update | grants] ->
+      expected =
+        cond do
+          app? and schema == c.prefix ->
+            [true, true, true, true, false, false, false]
+
+          not app? and schema == c.carbonite and name in ["transactions", "changes"] ->
+            [true, false, false, false, false, false, false]
+
+          true ->
+            List.duplicate(false, 7)
+        end
+
+      assert [select, insert, update] == Enum.take(expected, 3), "#{schema}.#{name} table grants"
+      assert grants == expected, "#{schema}.#{name} effective grants"
+    end)
+
+    executable =
+      query!(
+        AdminRepo,
+        """
+        SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname=$1 AND has_function_privilege(current_user,p.oid,'EXECUTE')
+        """,
+        [c.carbonite]
+      ).rows
+
+    assert executable == if(app?, do: [["elzoo_capture_on"]], else: [])
+  end
+
+  defp attempt(sql) do
+    case Ecto.Adapters.SQL.query(AdminRepo, sql, []) do
+      {:ok, _} -> :ok
+      {:error, %Postgrex.Error{postgres: %{code: code}}} -> code
+    end
+  end
+
+  defp application_and_reader_boundaries!(c, app, reader) do
+    probe = "#{c.prefix}_forbidden"
     rule = %{keep_days: 1, effective_from: ~D[2000-01-01]}
     now = ~U[2100-01-01 00:00:00Z]
 
-    as = fn role, fun ->
-      TestRepo.checkout(fn ->
-        query!(TestRepo, "SET ROLE #{role}")
+    with_probe_schema(probe, fn ->
+      AdminRepo.checkout(fn ->
+        original = admin_session!()
+        assert original.superuser and original.role == original.session
+        assert original.role_setting == "none"
 
         try do
-          fun.()
+          for role <- [app, reader] do
+            assert_raise RuntimeError, "injected SET ROLE failure", fn ->
+              with_role(role, fn ->
+                assert admin_session!() == %{
+                         original
+                         | role: role,
+                           role_setting: role,
+                           superuser: false
+                       }
+
+                raise "injected SET ROLE failure"
+              end)
+            end
+
+            assert admin_session!() == original
+          end
+
+          with_role(app, fn ->
+            assert admin_session!() == %{original | role: app, role_setting: app, superuser: false}
+            assert_restricted_role!(c, app, true)
+            assert :ok = AuditLog.verify(AdminRepo, c.prefix, c.carbonite)
+            assert :ok = AuditLog.verify(AdminRepo, c.prefix, c.carbonite, probe: true)
+            store = Harness.store(AdminRepo, c.prefix)
+            {:ok, bound} = AuditLog.bind(store, @a)
+            assert {:committed, 1} = write(bound, :append, ["r", 0, [row("r", 1)], []])
+            assert refused?(write(store, :append, ["r", 1, [row("r", 2)], []]))
+            assert {:ok, %{revision: 1}} = Log.Store.read(store, :head, ["r"])
+
+            for sql <- [
+                  "INSERT INTO #{c.carbonite}.transactions (meta, inserted_at) VALUES ('{}', now())",
+                  "UPDATE #{c.carbonite}.changes SET op = 'insert'",
+                  "DELETE FROM #{c.carbonite}.transactions",
+                  "TRUNCATE #{c.carbonite}.changes",
+                  "UPDATE #{c.carbonite}.triggers SET mode = 'ignore'",
+                  "ALTER TABLE #{c.prefix}.elzoo_log_records DISABLE TRIGGER USER",
+                  "CREATE SCHEMA #{probe}"
+                ] do
+              assert attempt(sql) == :insufficient_privilege
+            end
+
+            assert {:error, :insufficient_privilege} = AuditLog.read(AdminRepo, c.carbonite)
+
+            assert {:error, :insufficient_privilege} =
+                     Retention.expired(AdminRepo, c.carbonite, rule, now, 10)
+          end)
+
+          assert admin_session!() == original
+          assert Harness.records(AdminRepo, c.prefix) == 1
+          assert Harness.transactions(AdminRepo, c.carbonite) == 1
+
+          assert [
+                   [
+                     %{
+                       "actor" => "user:1",
+                       "action" => "refund.request",
+                       "reason" => "customer request"
+                     },
+                     "insert",
+                     ["1", "r"],
+                     _
+                   ]
+                 ] = Harness.changes(AdminRepo, c.carbonite)
+
+          with_role(reader, fn ->
+            assert admin_session!() == %{
+                     original
+                     | role: reader,
+                       role_setting: reader,
+                       superuser: false
+                   }
+
+            assert_restricted_role!(c, reader, false)
+
+            assert {:ok,
+                    [%{transaction_id: id, actor: "user:1", changes: [%{stream: "r", sequence: 1}]}]} =
+                     AuditLog.read(AdminRepo, c.carbonite, stream: "r")
+
+            assert {:ok, [^id]} = Retention.expired(AdminRepo, c.carbonite, rule, now, 10)
+            assert attempt("DELETE FROM #{c.carbonite}.transactions") == :insufficient_privilege
+          end)
+
+          assert admin_session!() == original
+          assert Harness.records(AdminRepo, c.prefix) == 1
+          assert Harness.transactions(AdminRepo, c.carbonite) == 1
+          assert [[_, "insert", ["1", "r"], _]] = Harness.changes(AdminRepo, c.carbonite)
         after
-          query!(TestRepo, "RESET ROLE")
+          # Independent safety reset for the restoration negative control.
+          query!(AdminRepo, "RESET ROLE")
         end
       end)
-    end
-
-    assert {:error, :insufficient_privilege} =
-             as.(app, fn -> AuditLog.read(TestRepo, c.carbonite) end)
-
-    assert {:error, :insufficient_privilege} =
-             as.(app, fn -> Retention.expired(TestRepo, c.carbonite, rule, now, 10) end)
-
-    assert {:ok, [%{actor: "user:1", changes: [%{stream: "r", sequence: 1}]}]} =
-             as.(reader, fn -> AuditLog.read(TestRepo, c.carbonite, stream: "r") end)
-
-    assert {:ok, [_ | _]} =
-             as.(reader, fn -> Retention.expired(TestRepo, c.carbonite, rule, now, 10) end)
-
-    assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
-             as.(reader, fn ->
-               Ecto.Adapters.SQL.query(
-                 TestRepo,
-                 "DELETE FROM #{c.carbonite}.transactions",
-                 []
-               )
-             end)
+    end)
   end
 
   defp drop_role(role) do
