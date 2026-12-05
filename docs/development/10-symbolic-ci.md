@@ -199,23 +199,22 @@ check even when the local change is only that spike and non-executable
 reports, task or plan documents. Hosted selection alone does not require an
 unrelated local root full run. For a local spike-only selection, inspect the
 exact diff and establish isolation from root compilation, test and
-runtime-loading paths; run the spike's exact checks, its task's boundary and
-fault cases, relevant real-service checks, and roadmap/claims/diff checks.
+runtime-loading paths. The spike's checks, task boundary and fault cases, and
+relevant real-service evidence remain required; local runs are optional.
 
 Durability, authorization, identity, concurrency, unknown outcomes and
 external-effect boundaries need relevant adversarial and real-service
 evidence where applicable. This strengthens relevant scenarios and review,
 not unrelated tests by default. Shared executable paths, root dependencies or
 pins, scripts/workflows, exports, transitive consumption or uncertain impact
-use the full/affected local gate. The existing `mix check --affected` root
+require the full hosted check; a local full/affected run is optional. The existing `mix check --affected` root
 fallback is unchanged and is not a selective spike command. Record isolation,
 actual classifier result, checks and limitations in the existing PR evidence
 fields. A green root suite that did not execute the spike is not spike
 evidence. Do not add a checklist, approval loop or marker. Existing exact-head
 hosted, current-base, freeze, main-green and queue requirements remain.
 
-A strictly planned-only publication may use roadmap, live-roadmap, claims,
-diff and the existing Registry test locally only when the exact diff preserves
+A strictly planned-only publication has the narrow shape only when the exact diff preserves
 every existing catalogue row and adds only planned entries without manifests;
 changes no Piece, ready entry, manifest, provider, executable input, or
 generated-ledger input beyond those planned additions; and has no uncertain
@@ -440,12 +439,12 @@ timeline or pull request listing that is not a list of lists refuses the merge. 
 starts on the new head. It logs `Adopted pull_request run <id> for PR #N head=<sha>` and **never cancels that run**.
 The pull request job runs the full check (no affected mode), so the run is the exact-head full run, and it counts as a
 pull request status for branch protection. Only when GitHub started no such run within the wait does the queue
-dispatch `symbolic-check.yml` on that branch (no input) as a fallback, logs why (`No pull_request run for PR #N
+dispatch `symbolic-check.yml` on that branch with the current base and exact head as a fallback, logs why (`No pull_request run for PR #N
 head=<sha> within 300 s; dispatching ...`), records the existing run IDs before the dispatch, never chooses an old or
 merely latest green run, and refuses an ambiguous match. A dispatch run is valid merge evidence but not a pull request
 status. A run for another head, another branch, another workflow, a dispatch, push or fork run is never adopted.
 
-The completed run must succeed. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
+The completed run must succeed. Its plan job must report exactly one successful comparison range with the queue’s current base and exact PR head; a stale or missing range on an adopted PR run triggers a fresh full dispatch, and a mismatching dispatch is refused. Its exact attempt must have exactly the jobs of one evidence unit, each once. At
 ELZ-073 these were the five jobs `check-plan`, `check-root`, `check-consumers-db`, `check-consumers` and `check-hosted`;
 since ELZ-542 they are the shapes of "Current five-part full check" and "Aggregate shards" above. The job
 `check-piece` is listed once, skipped except in the small-gate shape ("Small gate for Piece-only pull requests"). Every executed job
@@ -1251,14 +1250,16 @@ run and the variable. There is one lane.
 **Jobs.** At ELZ-069 `symbolic-check.yml` had five jobs (since ELZ-073: `check-plan`, `check-root`,
 `check-consumers-db`, `check-consumers` and the aggregating job `check-hosted`, see "Parallel jobs (ELZ-073)") and a
 sixth, `check-piece`, for the small gate; the current jobs are in "Current five-part full check"; `symbolic-gleam.yml` has one job, `gleam-hosted`. All run
-on the one label `ubuntu-24.04`, without a job container. A push to `main`, a manual run (`workflow_dispatch`, no
-inputs), or a same-repository pull request follows the usual job selection. A fork pull request runs only the
-two required jobs, which stop at the refusal step described below.
+on the one label `ubuntu-24.04`, without a job container. A push to `main`, a manual run
+(`workflow_dispatch`), or a same-repository pull request follows the usual job selection. A fork pull request runs only
+the two required jobs, which stop at the refusal step described below. The backend dispatch requires the current main
+SHA and exact PR head SHA; it checks the head and ancestry, runs the whitespace and changed-Piece consumer checks
+against that range, and the queue rechecks that main has not moved before merging. The Gleam dispatch has no inputs.
 `scripts/check-ci-runners.py` pins their job conditions and header lines exactly: token permissions, time limit,
 `ERL_FLAGS`, and for the work jobs the Postgres service container (image pinned by digest, health check; since ELZ-084
 the pgvector image, see "PostgreSQL service with the pgvector extension (ELZ-084)"). It rejects
 every other label (`ubuntu-latest`, larger runners, expressions), any `self-hosted` text, any `labels:` list on a job,
-any workflow input, any use of `vars` or of the former variable name `ELZOO_CI_LANE` (in any letter case, also in script
+any workflow input beyond the pinned backend range inputs, any use of `vars` or of the former variable name `ELZOO_CI_LANE` (in any letter case, also in script
 text and comments), a job container, and a job of any other name, so the removed shapes cannot return silently. The
 plan job runs `python3 scripts/check-roadmap.py` (plain, offline), so a stale generated roadmap view fails
 the check; the guard pins that step and the `Run mix check` step of every work job by their exact text. The
