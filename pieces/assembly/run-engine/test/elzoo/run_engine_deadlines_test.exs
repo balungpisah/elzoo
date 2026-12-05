@@ -238,7 +238,7 @@ defmodule Elzoo.RunEngineDeadlinesTest do
   # original start options.
   defp restart(c, engine) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     Agent.update(c.host_mode, fn _ -> :recover end)
     start(c)
   end

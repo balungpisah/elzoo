@@ -52,7 +52,7 @@ defmodule Elzoo.RunEngineMessagesTest do
       assert {:error, :incompatible_recovery} =
                start_link(c0, bindings: bindings0, messages: :while_active)
 
-      assert :ok = DynamicUnits.stop(c0.directory, identity(c0))
+      stop_settled_unit!(c0.directory, identity(c0))
 
       {c1, bindings1} = messages_setup([:wait])
       engine1 = start(c1, bindings: bindings1, messages: :while_active)
@@ -743,7 +743,7 @@ defmodule Elzoo.RunEngineMessagesTest do
   # Copied from run_engine_test.exs (ELZ-190 helpers).
   defp restart(c, engine, overrides) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, identity(c))
+    stop_settled_unit!(c.directory, identity(c))
     Agent.update(c.host_mode, fn _ -> :recover end)
     start(c, overrides)
   end

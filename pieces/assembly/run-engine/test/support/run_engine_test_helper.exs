@@ -350,6 +350,178 @@ defmodule Elzoo.RunEngine.TestHelper do
   alias Elzoo.RunEngine.{TestRepo, TestPattern, TestBinding}
   alias Elzoo.EffectIntent.{Binding, StoreHost}
 
+  # Engine termination is not a barrier for its separate Unit. The terminal
+  # append paths must see absence even if find first sees the departing PID.
+  # Other fixtures may legitimately retain an already recovered Unit.
+  def stop_settled_unit!(directory, identity, settlement \\ :stable, timeout \\ 5_000)
+      when settlement in [:stable, :absent] do
+    last = await_unit_settlement(directory, identity, settlement, deadline(timeout), :unobserved)
+
+    result =
+      try do
+        {:reply, DynamicUnits.stop(directory, identity)}
+      catch
+        :exit, reason -> {:exited, reason}
+      end
+
+    case result do
+      {:reply, :ok} ->
+        :ok
+
+      {:reply, other} ->
+        settlement_failure!(
+          directory,
+          identity,
+          "single Unit stop returned #{show_reply(other)}",
+          last
+        )
+
+      {:exited, reason} ->
+        # Do not mistake a failed call for a successful stop or retry it.
+        settlement_failure!(directory, identity, "Unit stop exited: #{show_reply(reason)}", last)
+    end
+  end
+
+  # Cold evidence must start with a confirmed absent Unit. A successful
+  # effectful stop is necessary but the observation is separate and bounded.
+  def stop_cold_unit!(directory, identity, timeout \\ 5_000) do
+    stop_settled_unit!(directory, identity, :stable, timeout)
+    await_unit_settlement(directory, identity, :absent, deadline(timeout), :post_stop)
+    :ok
+  end
+
+  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+
+  defp await_unit_settlement(directory, identity, settlement, deadline, last) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0, do: settlement_failure!(directory, identity, "Unit did not settle", last)
+
+    # Bound even a blocked find, not just the time between observations.
+    task =
+      Task.async(fn ->
+        try do
+          {:reply, DynamicUnits.find(directory, identity)}
+        catch
+          :exit, reason -> {:exited, reason}
+        end
+      end)
+
+    case Task.yield(task, remaining) do
+      {:ok, {:reply, :not_found}} ->
+        :not_found
+
+      {:ok, {:reply, {:ok, pid} = answer}} when is_pid(pid) and settlement == :stable ->
+        answer
+
+      {:ok, {:reply, {kind, value} = answer}}
+      when (kind == :error and value == :busy) or
+             (settlement == :absent and kind == :ok and is_pid(value)) ->
+        Process.sleep(1)
+        await_unit_settlement(directory, identity, settlement, deadline, answer)
+
+      {:ok, {:reply, answer}} ->
+        settlement_failure!(
+          directory,
+          identity,
+          "unexpected Unit find reply: #{show_reply(answer)}",
+          last
+        )
+
+      {:ok, {:exited, reason}} ->
+        settlement_failure!(directory, identity, "Unit find exited: #{show_reply(reason)}", last)
+
+      {:exit, reason} ->
+        settlement_failure!(
+          directory,
+          identity,
+          "Unit find task exited: #{show_reply(reason)}",
+          last
+        )
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        settlement_failure!(directory, identity, "Unit did not settle; find still pending", last)
+    end
+  end
+
+  # Each failure observation gets its own small wait, independent of the
+  # settlement deadline. Never include the directory's options, other entries,
+  # actual identity, arbitrary reply payload or supervisor child specifications.
+  @diagnostic_ms 500
+  defp settlement_failure!(directory, identity, message, last) do
+    {entry, children} =
+      case diagnostic(fn -> :sys.get_state(directory) end) do
+        {:ok, %{entries: entries, supervisor: supervisor}} when is_map(entries) ->
+          entry = Map.get(entries, identity)
+          {entry_summary(entry), children_summary(supervisor, entry)}
+
+        _ ->
+          {:unavailable, :unavailable}
+      end
+
+    flunk(
+      "#{message}; last find: #{show_reply(last)}; directory entry: #{inspect(entry)}; supervisor: #{inspect(children)}"
+    )
+  end
+
+  defp diagnostic(fun) do
+    task =
+      Task.async(fn ->
+        try do
+          {:ok, fun.()}
+        catch
+          _, _ -> :unavailable
+        end
+      end)
+
+    case Task.yield(task, @diagnostic_ms) do
+      {:ok, result} ->
+        result
+
+      {:exit, _} ->
+        :unavailable
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        :unavailable
+    end
+  end
+
+  defp entry_summary(nil), do: :absent
+
+  defp entry_summary(%{phase: phase, pid: pid, terminal: terminal})
+       when phase in [:starting, :live, :settling, :reconciling] and is_boolean(terminal) do
+    %{phase: phase, pid_alive: is_pid(pid) and Process.alive?(pid), terminal: terminal}
+  end
+
+  defp entry_summary(_), do: :unavailable
+
+  defp children_summary(supervisor, entry) do
+    case diagnostic(fn -> DynamicSupervisor.which_children(supervisor) end) do
+      {:ok, children} when is_list(children) ->
+        pids = for {_, pid, _, _} <- children, do: pid
+        pid = if is_map(entry), do: Map.get(entry, :pid)
+
+        %{
+          specs: length(pids),
+          live: Enum.count(pids, &(is_pid(&1) and Process.alive?(&1))),
+          restarting: Enum.count(pids, &(&1 == :restarting)),
+          entry_pid_listed: is_pid(pid) and pid in pids
+        }
+
+      _ ->
+        :unavailable
+    end
+  end
+
+  defp show_reply({:ok, pid}) when is_pid(pid), do: "{:ok, :pid}"
+  defp show_reply({:error, reason}) when is_atom(reason), do: inspect({:error, reason})
+  defp show_reply({:error, _}), do: "{:error, :redacted}"
+  defp show_reply({reason, _}) when is_atom(reason), do: inspect({reason, :redacted})
+  defp show_reply(reason) when is_atom(reason), do: inspect(reason)
+  defp show_reply(_), do: ":redacted"
+
   def database do
     {:ok, pid} =
       TestRepo.start_link(url: PostgresHarness.database_url!(), pool_size: 12, log: false)
