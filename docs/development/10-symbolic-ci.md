@@ -178,6 +178,29 @@ candidate's tracked test paths and constants. A full run needs every numbered sh
 marker in each. The digest covers the sorted directories joined by newlines. Skipped evidence needs the same
 plan count and the one unexpanded root job marked skipped.
 
+**Activation measurement (ELZ-543).** [Hosted run 47521650390](https://github.com/balungpisah/elzoo/actions/runs/47521650390) at head `ae48eaae` listed 18 jobs and executed 16 in each attempt, with four root-a shards and seven aggregate shards. Attempt 1 completed in 31 min 06 s; every root-a job passed, but aggregate shard 5 failed the unrelated RunHostTime renewal overtake start assertion (#1493). The complete same-head retry (attempt 2) passed in 23 min 34 s.
+
+| Root-a shard | Piece directories | Attempt 1 suite s | Attempt 1 job min | Runner class (setup) | Attempt 2 suite s | Attempt 2 job min | Runner class (setup) |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| 1/4 | 1 | 707.7 | 15.23 | fast (52 s) | 812.0 | 16.98 | fast (58 s) |
+| 2/4 | 51 | 509.4 | 10.58 | fast (54 s) | 505.0 | 10.48 | fast (52 s) |
+| 3/4 | 51 | 876.0 | 16.80 | fast (51 s) | 1160.5 | 21.72 | slow (76 s) |
+| 4/4 | 50 | 922.9 | 17.58 | fast (53 s) | 961.4 | 17.97 | fast (53 s) |
+
+The runner classes use the observed `mix setup` times. Every suite stayed below the 1,200 s warning budget and the 1,800 s acceptance ceiling. The Ash spike ran only in shard 1 in both attempts. Both caches were already available; all save steps were skipped.
+
+| Aggregate shard | Attempt 1 job min | Attempt 2 job min |
+| --- | ---: | ---: |
+| 1/7 | 9.80 | 9.53 |
+| 2/7 | 12.10 | 11.62 |
+| 3/7 | 12.13 | 10.27 |
+| 4/7 | 12.75 | 12.77 |
+| 5/7 | 16.25 (failed) | 17.98 |
+| 6/7 | 6.52 | 6.53 |
+| 7/7 | 17.97 | 16.78 |
+
+Work jobs waited for runners in attempt 1: their start times were 43–746 s after plan completion. The retry started every work job 2–3 s after plan completion. The wall times above are pull-request measurements; the coordinator records the first main push and permitted skipped run on #1303 after the merge.
+
 ## Spike-only pull requests (ELZ-158)
 
 `scripts/ci-change-class.py` is the shared workflow/queue classifier. A spike-only
