@@ -244,6 +244,8 @@ class Fake:
         self.checkout_head = None      # None: the queue's checkout is at the canonical main
         self.checkout_dirty = ""       # the porcelain status of the queue's checkout
         self.checkout_repo = None      # a real repository that stands for the queue's checkout
+        self.issue_event_pages = {}
+        self.issue_event_error = False
         self.issue_objects = {}        # issue number -> the issue as the API returns it (one-PR path)
 
     @staticmethod
@@ -545,6 +547,12 @@ class Fake:
                 out = {"status": self.compare_status}
             elif path.startswith(f"repos/{queue.REPO}/issues?state=all"):
                 out = self.issue_pages
+            elif re.search(r"/issues/[0-9]+/events\?per_page=", path):
+                if self.issue_event_error:
+                    raise queue.QueueError("issue event history unavailable")
+                number = int(path.split("/")[-2])
+                pages = self.issue_event_pages.get(number, [[]])
+                out = pages if "--paginate" in argv else pages[:1]
             elif "/issues/comments/" in path:
                 out = self.issue_comments.get(int(path.rsplit("/", 1)[1]), {})
             elif re.search(r"/issues/(?!98/)[0-9]+/comments\?per_page=", path):
@@ -5492,27 +5500,35 @@ class TaskAmendment(unittest.TestCase):
         head = self.commit("one-PR path")
         self.fake.sha_map = {M: self.base, A: head, B: head, HEAD_MERGE: head}
         self.fake.pr["headRefName"] = "task/ELZ-102"
-        self.review()
+        self.review(suffix="")
+        self.fake.pr["body"] = f"ELZ-102: new work\nOne-PR: https://github.com/{queue.REPO}/issues/{issue}#issuecomment-123456"
+        self.fake.pr["createdAt"] = "2026-11-09T01:03:00Z"
+        self.fake.issue_objects[issue] = dict(number=issue, state="open", title=title, body=text,
+                                               user={"login": self.fake.login}, labels=[],
+                                               created_at="2026-11-09T01:00:00Z")
+        self.fake.issue_comments[123456] = {
+            "id": 123456, "issue_url": f"https://api.github.com/repos/{queue.REPO}/issues/{issue}",
+            "body": "One-PR publication: ELZ-102, freshly created without task label",
+            "user": {"login": self.fake.login}, "created_at": "2026-11-09T01:01:00Z",
+            "updated_at": "2026-11-09T01:01:00Z"
+        }
         return text
 
     def test_the_one_pr_issue_must_be_this_tasks_open_issue_with_the_file_as_its_body(self):
         cases = {
-            "a pull request": dict(pull_request={"url": "x"}),
-            "a closed issue": dict(state="closed"),
-            "another title": dict(title="ELZ-555 — something else"),
-            "another body": dict(body="an unrelated report"),
+            "it is a pull request": dict(pull_request={"url": "x"}),
+            "it is not open": dict(state="closed"),
+            "its title is not the row's title": dict(title="ELZ-555 — something else"),
+            "its body is not the new task file": dict(body="an unrelated report"),
         }
         for label, change in cases.items():
             with self.subTest(label=label):
                 self.setUp()
                 text = self.one_pr_head()
-                issue = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
-                issue.update(change)
-                self.fake.issue_objects[902] = issue
-                self.refuses(f"one-PR issue #902 is not this task's issue")
+                self.fake.issue_objects[902].update(change)
+                self.refuses(f"one-PR issue #902 is not this task's issue: {label}")
         self.setUp()
         text = self.one_pr_head()
-        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
         self.q.process(79)
         self.assertTrue(self.fake.merged)
         self.assertEqual([], self.patch_calls())
@@ -5520,7 +5536,6 @@ class TaskAmendment(unittest.TestCase):
         # Pre-review pass 3, note 7: a failed read-back on this path says NOT VERIFIED, since nothing is set.
         self.setUp()
         text = self.one_pr_head()
-        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
         original = self.fake.execute
 
         def edited_after_merge(argv, allowed=(0,)):
@@ -5538,12 +5553,309 @@ class TaskAmendment(unittest.TestCase):
         # Pass 4, note 5: an unconfirmed merge on the one-PR path says NOT VERIFIED as well.
         self.setUp()
         text = self.one_pr_head()
-        self.fake.issue_objects[902] = dict(number=902, state="open", title="ELZ-102 — family/new: a new task", body=text)
         self.fake.unconfirmed_merge = True
         with self.assertRaises(queue.StopRun):
             self.q.process(79)
         self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT VERIFIED #902") for m in self.fake.messages))
         self.assertFalse(any("NOT UPDATED" in m for m in self.fake.messages))
+
+    def test_one_pr_absent_or_none_amended_merges_with_ordinary_review(self):
+        for amended in ("", "\nAmended: none"):
+            with self.subTest(amended=amended):
+                self.setUp()
+                text = self.one_pr_head()
+                self.fake.pr["body"] += amended
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+                self.assertEqual(1, len(self.fake.commands(["gh", "pr", "merge"])))
+                self.assertIn(f"ELZOO ISSUE BODY VERIFIED #902 sha256={digest(text)}", self.fake.messages)
+                self.assertEqual([], self.patch_calls())
+
+    def test_one_pr_unmarked_successive_review_of_new_file(self):
+        text = self.one_pr_head()
+        first = self.fake.sha_map[A]
+        text += "\nA review correction.\n"
+        self.write("tasks/ELZ-102-new.md", text)
+        self.write_plan(self.rows + [self.row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)])
+        head = self.commit("review correction")
+        earlier = "1" * 40
+        self.fake.sha_map = {M: self.base, earlier: first, A: head, B: head, HEAD_MERGE: head}
+        self.fake.pr_comments.clear()
+        self.review(earlier, suffix="")
+        self.review_pass(earlier, A)
+        self.fake.issue_objects[902]["body"] = text
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertIn(f"ELZOO ISSUE BODY VERIFIED #902 sha256={digest(text)}", self.fake.messages)
+        self.assertEqual([], self.patch_calls())
+
+    def test_one_pr_missing_review_refused(self):
+        self.one_pr_head()
+        self.fake.pr_comments.clear()
+        self.refuses("no review record covers the head")
+
+    def test_one_pr_stale_review_refused(self):
+        self.one_pr_head()
+        first = self.fake.sha_map[A]
+        self.write("lib/code.ex", "later code\n")
+        head = self.commit("later code")
+        earlier = "1" * 40
+        self.fake.sha_map = {M: self.base, earlier: first, A: head, B: head, HEAD_MERGE: head}
+        self.fake.pr_comments.clear()
+        self.review(earlier, suffix="")
+        self.refuses("no review record covers the head: .*unbroken chain")
+
+    def test_one_pr_broken_chain_refused(self):
+        self.one_pr_head()
+        self.review_pass("1" * 40, A)
+        self.refuses("no review record covers the head: .*unbroken chain")
+
+    def test_one_pr_unauthorized_review_refused(self):
+        self.one_pr_head()
+        self.fake.pr_comments[0]["author_association"] = "NONE"
+        self.refuses("no review record covers the head")
+
+    def test_one_pr_blocking_review_refused(self):
+        self.one_pr_head()
+        self.fake.pr_comments[0]["body"] = self.fake.pr_comments[0]["body"].replace("no blocker open", "blockers open")
+        self.refuses("no review record covers the head: .*blockers open")
+
+    def test_one_pr_fresh_blocking_review_refused(self):
+        self.one_pr_head()
+        prior = self.q.await_required_checks
+        def changed(pr):
+            prior(pr)
+            self.review_pass(A, A, verdict="blockers open")
+        self.q.await_required_checks = changed
+        self.refuses("no review record covers the head: .*blockers open")
+
+    def test_one_pr_automated_review_still_required(self):
+        self.one_pr_head()
+        self.fake.status_pages[A] = [[]]
+        self.refuses("the automated reviewer's pass on the head is not finished")
+
+    def test_one_pr_unresolved_thread_still_refused(self):
+        self.one_pr_head()
+        self.fake.thread_pages = [self.fake.thread_page([dict(isResolved=False, comments={"nodes": [
+            {"url": "https://example.invalid/thread"}]})])]
+        self.refuses("an unresolved review thread: https://example.invalid/thread")
+
+    def test_one_pr_wrong_body_refused(self):
+        self.one_pr_head()
+        self.fake.issue_objects[902]["body"] += "another body"
+        self.refuses("one-PR issue #902 is not this task's issue: its body is not the new task file")
+
+    def test_one_pr_missing_attestation_refused(self):
+        self.one_pr_head()
+        self.fake.pr["body"] = "ELZ-102: new work"
+        self.refuses("fresh-publication provenance: missing or malformed One-PR line")
+
+    def test_one_pr_previously_used_issue_without_decision_refused(self):
+        self.one_pr_head()
+        self.fake.pr["body"] = "ELZ-102: new work"
+        self.fake.issue_event_pages[902] = [[{"event": "renamed"}]]
+        self.refuses("fresh-publication provenance: missing or malformed One-PR line")
+
+    def test_one_pr_malformed_url_refused(self):
+        self.one_pr_head()
+        self.fake.pr["body"] = "One-PR: https://example.invalid/issuecomment-123456"
+        self.refuses("fresh-publication provenance: wrong or malformed issue comment URL")
+
+    def test_one_pr_wrong_issue_url_refused(self):
+        self.one_pr_head()
+        self.fake.pr["body"] = self.fake.pr["body"].replace("/issues/902#", "/issues/900#")
+        self.refuses("fresh-publication provenance: wrong or malformed issue comment URL")
+
+    def test_one_pr_attestation_not_on_issue_refused(self):
+        self.one_pr_head()
+        self.fake.issue_comments[123456]["issue_url"] = f"https://api.github.com/repos/{queue.REPO}/issues/900"
+        self.refuses("fresh-publication provenance: attestation is not by the queue login on this issue")
+
+    def test_one_pr_wrong_attestation_line_refused(self):
+        self.one_pr_head()
+        self.fake.issue_comments[123456]["body"] = "One-PR publication: ELZ-101, freshly created without task label"
+        self.refuses("fresh-publication provenance: missing exact attestation line")
+
+    def test_one_pr_attestation_by_other_author_refused(self):
+        self.one_pr_head()
+        self.fake.issue_comments[123456]["user"] = {"login": "other"}
+        self.refuses("fresh-publication provenance: attestation is not by the queue login on this issue")
+
+    def test_one_pr_issue_by_other_creator_refused(self):
+        self.one_pr_head()
+        self.fake.issue_objects[902]["user"] = {"login": "other"}
+        self.refuses("fresh-publication provenance: issue creator is not the queue login")
+
+    def test_one_pr_too_late_attestation_refused(self):
+        self.one_pr_head()
+        self.fake.issue_comments[123456].update(created_at="2026-11-09T01:04:00Z", updated_at="2026-11-09T01:04:00Z")
+        self.refuses("fresh-publication provenance: attestation chronology or edit time is invalid")
+
+    def test_one_pr_edited_attestation_refused(self):
+        self.one_pr_head()
+        self.fake.issue_comments[123456]["updated_at"] = "2026-11-09T01:04:00Z"
+        self.refuses("fresh-publication provenance: attestation chronology or edit time is invalid")
+
+    def test_one_pr_invalid_timestamp_refused(self):
+        self.one_pr_head()
+        self.fake.issue_objects[902]["created_at"] = "not a timestamp"
+        self.refuses("fresh-publication provenance: invalid timestamp")
+
+    def test_one_pr_attestation_before_issue_refused(self):
+        self.one_pr_head()
+        self.fake.issue_objects[902]["created_at"] = "2026-11-09T01:02:00Z"
+        self.refuses("fresh-publication provenance: attestation chronology or edit time is invalid")
+
+    def test_one_pr_current_task_label_refused(self):
+        self.one_pr_head()
+        self.fake.issue_objects[902]["labels"] = [{"name": "task"}]
+        self.refuses("fresh-publication provenance: current task label")
+
+    def test_one_pr_prior_rename_later_page_refused(self):
+        self.one_pr_head()
+        self.fake.issue_event_pages[902] = [[{"event": "labeled", "label": {"name": "other"}}], [{"event": "renamed"}]]
+        self.refuses("fresh-publication provenance: prior title rename")
+
+    def test_one_pr_prior_task_label_later_page_refused(self):
+        self.one_pr_head()
+        self.fake.issue_event_pages[902] = [[{"event": "assigned"}], [{"event": "labeled", "label": {"name": "task"}},
+                                                                  {"event": "unlabeled", "label": {"name": "task"}}]]
+        self.refuses("fresh-publication provenance: prior task label")
+
+    def test_one_pr_unreadable_history_refused(self):
+        self.one_pr_head()
+        self.fake.issue_event_error = True
+        self.refuses("issue event history unavailable")
+
+    def test_one_pr_malformed_history_refused(self):
+        for pages, reason in (([], "unreadable issue event history"),
+                              ([[{}]], "malformed issue event"),
+                              ([[{"event": "labeled"}]], "malformed issue label event")):
+            with self.subTest(pages=pages):
+                self.setUp()
+                self.one_pr_head()
+                self.fake.issue_event_pages[902] = pages
+                self.refuses("fresh-publication provenance: " + reason)
+
+    def test_one_pr_provenance_rechecked_before_merge(self):
+        for change, reason in (
+            (lambda fake: fake.issue_objects[902].update(body="changed body"), "body is not the new task file"),
+            (lambda fake: fake.issue_objects[902].update(labels=[{"name": "task"}]), "current task label"),
+            (lambda fake: fake.issue_comments[123456].update(body="removed attestation"), "missing exact attestation line"),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.one_pr_head()
+                prior = self.q.await_required_checks
+                def changed(pr):
+                    prior(pr)
+                    change(self.fake)
+                self.q.await_required_checks = changed
+                self.refuses(reason)
+
+    def test_one_pr_wrong_title_prefix_refused(self):
+        self.one_pr_head(title="ELZ-103 — another task")
+        self.refuses("the new row's title must start with ELZ-102")
+
+    def test_one_pr_wrong_plan_digest_refused(self):
+        text = self.one_pr_head()
+        row = self.row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)
+        row["issue_body_sha256"] = "0" * 64
+        self.write_plan(self.rows + [row])
+        self.fake.sha_map[A] = self.commit("wrong digest")
+        self.refuses("issue_body_sha256 is not the SHA-256")
+
+    def test_one_pr_base_file_already_exists_refused(self):
+        self.write("tasks/ELZ-102-new.md", "existing file\n")
+        self.base = self.commit("existing file at both bases")
+        self.one_pr_head()
+        self.refuses("the one-PR path may only add a new file: .* exists at the base")
+
+    def current_base(self, change):
+        self.git("checkout", "-q", "-b", "base-moved", self.base)
+        change()
+        self.fake.sha_map[M] = self.commit("main moved")
+
+    def test_one_pr_nonregular_new_file_refused(self):
+        self.one_pr_head()
+        path = self.root / "tasks/ELZ-102-new.md"
+        path.unlink()
+        path.symlink_to("ELZ-100-own-task.md")
+        self.fake.sha_map[A] = self.commit("non-regular file")
+        self.refuses("tasks/ELZ-102-new.md is not a regular file")
+
+    def test_one_pr_current_base_file_already_exists_refused(self):
+        self.one_pr_head()
+        self.current_base(lambda: self.write("tasks/ELZ-102-new.md", "existing file\n"))
+        self.refuses("the one-PR path may only add a new file: .* exists at the base")
+
+    def test_one_pr_current_base_row_already_exists_refused(self):
+        text = self.one_pr_head()
+        def publish():
+            self.write("tasks/ELZ-102-new.md", text)
+            self.write_plan(self.rows + [self.row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)])
+        self.current_base(publish)
+        self.refuses("its job row already exists at the current base but not at the merge base")
+
+    def test_one_pr_merge_base_row_already_exists_refused(self):
+        text = "# ELZ-102 — family/new: a new task\n\n- Dependencies: none\n"
+        self.write("tasks/ELZ-102-new.md", text)
+        new_row = self.row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)
+        self.write_plan(self.rows + [new_row])
+        self.base = self.commit("already published")
+        self.one_pr_head()
+        self.current_base(lambda: self.write_plan(self.rows))
+        self.refuses("the merge base has its job row and the base has not")
+
+    def test_one_pr_merge_base_file_already_exists_refused(self):
+        self.write("tasks/ELZ-102-new.md", "existing file\n")
+        self.base = self.commit("file at merge base")
+        self.one_pr_head()
+        self.current_base(lambda: (self.root / "tasks/ELZ-102-new.md").unlink())
+        self.refuses("the one-PR path may only add a new file: .* exists at the base")
+
+    def test_one_pr_existing_row_issue_refused(self):
+        self.one_pr_head(issue=901)
+        self.refuses("the new row's issue #901 is the issue of ELZ-101")
+
+    def test_one_pr_current_base_row_issue_refused(self):
+        self.one_pr_head()
+        def publish():
+            text = "# ELZ-103 — another task\n\n- Dependencies: none\n"
+            self.write("tasks/ELZ-103-another.md", text)
+            self.write_plan(self.rows + [self.row("ELZ-103", "tasks/ELZ-103-another.md", text, 902)])
+        self.current_base(publish)
+        self.refuses("the new row's issue #902 is the issue of ELZ-103")
+
+    def test_one_pr_replacement_or_rename_other_file_refused(self):
+        for rename in (False, True):
+            with self.subTest(rename=rename):
+                self.setUp()
+                self.one_pr_head()
+                if rename:
+                    (self.root / OTHER).rename(self.root / "tasks/ELZ-101-renamed.md")
+                else:
+                    self.write(OTHER, "replaced\n")
+                self.fake.sha_map[A] = self.commit("change unrelated file")
+                self.refuses("another task's file (modified|deleted|added)")
+
+    def test_one_pr_unrelated_row_refused(self):
+        text = self.one_pr_head()
+        rows = [dict(row) for row in self.rows]
+        rows[1]["issue_body_sha256"] = "0" * 64
+        self.write_plan(rows + [self.row("ELZ-102", "tasks/ELZ-102-new.md", text, 902)])
+        self.fake.sha_map[A] = self.commit("change unrelated row")
+        self.refuses("another task's job row changed: ELZ-101")
+
+    def test_one_pr_existing_amendment_still_requires_item_and_mark(self):
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review()
+        self.fake.pr["body"] = "Amended: none"
+        self.refuses("amended task text without an Amended: line")
+        self.setUp()
+        self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+        self.review(suffix="")
+        self.refuses("amended task text without a review of it")
 
     # Pre-review pass 2: every failure after the merge call stops the run with the NOT UPDATED line.
 

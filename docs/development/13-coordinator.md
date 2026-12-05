@@ -12,14 +12,27 @@
   repairs.** If the coordinator does
   the work itself, there is no output Piece ID or Piece Contract change, and
   the task is not offered to another worker, publication and implementation
-  may share one `task/ELZ-###` PR. Write the task, create its issue from the
-  file without `task`, and claim the branch with the section 2 API lock.
+  may share one `task/ELZ-###` PR. Write the task and create a fresh issue from
+  the file without `task`. The coordinator decides that the issue was never used
+  for another report or publication. Before claiming or opening the PR, post the
+  exact line `One-PR publication: ELZ-NNN, freshly created without task label`
+  on that issue. Do not edit this attestation later or reuse a previously used
+  issue. Claim with the section 2 API lock and include
+  `One-PR: <URL of that issue comment>` in the PR body.
   Commit the task file, its job row (the fields in step 3 below, including the
   live issue-body hash, with no outputs) and implementation. Regenerate the
   plan views. Close the task issue and reporting issue if any in the PR.
   No separate publication PR, publication merge wait or task label is needed:
   no worker is waiting to claim it. The review that `AGENTS.md` section 6 requires, exact-head hosted
-  evidence, freeze rules and the queue are unchanged. Classify the actual
+  evidence, freeze rules and the queue apply. This new task uses ordinary review
+  (no nonempty `Amended:` item or special marked review). If a review correction changes
+  the new file, update the live issue body and row digest and obtain covering review;
+  keep the original attestation. The API checks issue creator and attestation author,
+  current label and content, unedited issue-comment chronology through PR creation,
+  and all pages of issue history for renames or task-label history. The API cannot
+  verify the branch-claim time or prove historical freshness beyond those signals;
+  the coordinator's pre-claim procedure and historical-use decision remain required.
+  Classify the actual
   paths using the decision tree in `AGENTS.md` section 1. A test-only repair
   of one ready Piece may use this path too, under the conditions of
   `AGENTS.md` section 1 (listed test files only, no output, Contract, library,

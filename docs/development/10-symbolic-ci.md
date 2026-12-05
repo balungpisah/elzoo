@@ -683,9 +683,11 @@ refuses anyway.
   most 65,536 characters.
 - A change of only the own task file, the plan file and the generated views is refused ("a text-only change of a task
   is a publication").
-- **The coordinator one-PR path** (no row of `ELZ-NNN` at the base) may add only a new file `tasks/ELZ-NNN-<slug>.md`
-  that exists neither at the base nor at the merge base, whose line 1 is `# ` and the row's title, with a new row whose
-  `issue` is a positive integer that no other row has.
+- **The coordinator one-PR path** (no row of `ELZ-NNN` at either base) may add only a new regular file
+  `tasks/ELZ-NNN-<slug>.md` that exists neither at the current base nor the merge base, whose line 1 is
+  `# ` and the row's title. The title starts with the branch's exact ID followed by ` — `, and the new row's positive
+  integer `issue` belongs to no other row on either base. The checker retains the new-row flag and marker for
+  downstream consumers.
 - **Acceptance changes.** Each line of the `## Acceptance` section, and each line that contains "negative control",
   that the head removes or changes is printed: `ELZOO TASK AMENDMENT CHANGES ACCEPTANCE: <line>`. Lines are read as a
   reader of the rendered issue sees them: a line inside a fenced code block is not visible, so an acceptance line put
@@ -708,7 +710,7 @@ Git failure, an unreadable plan file) is a refusal.
 **The queue** loads its own copy of the check (next to `scripts/merge-queue.py`, as it loads the classifier; a missing
 or broken copy refuses every pull request) and runs it over the merge base and the exact head before it starts or
 reuses evidence, and again right before the merge on the fresh head and body. A fault refuses the pull request. When
-the check reports an amendment, the queue also requires:
+the check reports an amendment of previously published text (not a validated new row), the queue also requires:
 
 - **an `Amended:` line**: `Amended: <item>` in that strict ASCII form at the start of a line, read over every line
   break, one item per line; an item that reads `none` (NFKC, without format characters, any case, a final dot) is no
@@ -738,9 +740,17 @@ the check reports an amendment, the queue also requires:
 - **the coordinator's comment** when an acceptance line was printed: an `Amended:` item that cites a comment on the
   task's issue (`https://github.com/balungpisah/elzoo/issues/<n>#issuecomment-<id>`) whose author is the queue's login
   (`gh api user`), read through the API. Else "acceptance changed without the coordinator's comment".
-- **the one-PR issue** of a new row: an open issue, not a pull request, whose title is the row's title and whose body
-  is already the new task file (the coordinator creates it from the file first). Else "one-PR issue #<n> is not this
-  task's issue".
+**The validated new-row route (ELZ-580)** needs no nonempty `Amended:` item or special review mark; the ordinary
+review rule below covers the whole new task file and code, including corrected versions. The open live issue (not
+a PR) must match the row title and checked file digest. The coordinator creates it fresh without `task` and posts
+`One-PR publication: ELZ-NNN, freshly created without task label` on it before claiming; the PR body includes
+`One-PR: <URL of that issue comment>`. At both admissions the queue verifies the issue creator and comment author
+are the queue login, the comment is on that issue with the exact own-ID line, issue creation precedes or coincides
+with the unedited comment's creation, and the comment precedes or coincides with PR creation. Current labels must
+not include `task`; the complete issue event history must have no rename or prior task-label event. Missing,
+malformed or unreadable required evidence refuses. The API establishes chronology up to PR creation, not the
+branch-claim time or historical use beyond these signals; the coordinator decides historical freshness and
+eligibility before publication. The new issue is verified, never patched, after the confirmed merge.
 
 **Review admission for every task pull request (ELZ-552).** The same five-line review record, reviewer identity,
 chain and verdict rules apply even without amendments (without the mark requirement). The queue refuses with
@@ -799,8 +809,9 @@ the read-back are the one window left, and a queue that dies in it is found by t
 - The row's `acceptance` summary is not updated by an amendment.
 - Until merges are locked to the queue identity, a manual merge by an administrator bypasses the queue's copy of the
   check. The queue's lock covers runs on one repository on one host, not runs on other hosts.
-- The coordinator one-PR path lets a `task/ELZ-NNN` pull request add its own file and whole row; the check cannot tell
-  the coordinator from a worker.
+- The coordinator one-PR path lets a `task/ELZ-NNN` pull request add its own file and whole row; the queue verifies
+  fresh-publication evidence but cannot distinguish actors of its login, verify the API branch-claim time, or prove
+  historical freshness beyond the API signals. The coordinator's decision and independent review remain required.
 - A task whose Dependencies line is not in the strict form cannot be amended in its pull request: its correction is a
   publication. On `main` 35 task files have such a line: 27 have no plan row, and the 8 published rows among them have
   no open issue.
