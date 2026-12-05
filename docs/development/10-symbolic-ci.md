@@ -13,7 +13,7 @@ seven aggregate shards, 16 of the 18 listed jobs run. The Piece and spike jobs a
 
 | Job | Part / work | Success marker |
 | --- | --- | --- |
-| `check-plan` | Existing guards, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, `aggregate_shards`, `aggregate_count`, `root_shards` and `root_count` | Existing plan markers, spike plan line and one partition count for each matrix |
+| `check-plan` | Existing guards, roadmap self-test, classification and skip decision; outputs `run`, `piece`, `spike`, `ash`, `aggregate_shards`, `aggregate_count`, `root_shards` and `root_count` | Existing plan markers, spike plan line and one partition count for each matrix |
 | `check-root (I/K)` | `root-a --shard I/K`: the shard’s Piece tests outside the fixed root-b files. Shard 1 adds root test files and the Ash spike | `ELZOO ROOT A SHARD PASSED I/K dirs=<digest>` |
 | `check-root-b` | `root-b`: the fixed files below. Pull requests and dispatches also run changed Piece own consumers here | `ELZOO ROOT B SUITE PASSED` |
 | `check-aggregate (I/K)` | `aggregate --shard I/K` (ELZ-542): a matrix of K jobs, one per aggregate shard; shard 1 also runs the whole-catalogue test | `ELZOO AGGREGATE SHARD PASSED I/K ids=<digest>` |
@@ -22,6 +22,10 @@ seven aggregate shards, 16 of the 18 listed jobs run. The Piece and spike jobs a
 | `check-piece` | Unchanged small gate, only for a Piece-only pull request | Existing Piece marker, never the full marker |
 | `check-spike` | Root build (`mix setup`) plus the Ash spike when Ash changed, only for a spike-only pull request | `ELZOO SPIKE CHECK PASSED` |
 | `check-hosted` | Requires the complete planned result unit | `ELZOO CHECK PASSED` only for full execution |
+
+The plan job also runs `python3 scripts/check-roadmap.py --self-test` unconditionally (ELZ-546).
+Each of its nine invalid in-memory plans must trip its named roadmap rule. A publication that makes
+one control unconstructible repairs that control in the same pull request, under the full check.
 
 Every work job keeps the pinned disposable PostgreSQL service, S3 setup, runtime, four schedulers and dependency-cache
 restore. Each job uses its own service database. Only root-a shard 1 saves the dependency and S3 caches on a cache miss.
