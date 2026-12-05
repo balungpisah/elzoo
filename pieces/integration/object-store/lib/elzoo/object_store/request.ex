@@ -5,8 +5,8 @@ defmodule Elzoo.ObjectStore.Request do
   # attached, every credential, endpoint and region passed explicitly), performs one
   # operation and sends back one sanitized result map. Every exception, exit and throw is
   # caught here and turned into a reason atom, so no Req structure (which holds the resolved
-  # credential) and no exception term leaves this process. The caller kills it at the
-  # deadline; it is started with spawn_monitor (no link, no proc_lib crash report).
+  # credential) and no exception term leaves this process. runtime/bounded-call stops it at the
+  # deadline or on caller death (no link to the caller).
 
   alias Elzoo.ObjectStore.{Config, Result}
 
