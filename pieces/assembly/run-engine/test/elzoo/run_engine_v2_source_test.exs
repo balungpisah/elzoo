@@ -1399,6 +1399,95 @@ defmodule Elzoo.RunEngineV2SourceTest do
       assert_ready_refusal(c)
     end
 
+    test "a genuinely approved ready event with a request key refuses at its deadline and later work progresses" do
+      {c, engine, calls, key} = approved_ready_event()
+      assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+      assert activation_records(c) == [] and waiting_events(engine) == []
+      sampled = Agent.get(calls, & &1.heads)
+
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "approved-expired")
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(engine, "approved-expired")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "an approved size-deferred ready event refuses at its deadline after replay" do
+      {c, engine, calls, key} = approved_ready_event()
+      ready = unit_state(c)
+      slot = ready.slots[{1, 0}]
+
+      activation = %{
+        version: 2,
+        kind: :event_activation,
+        id: RunEngine.event_activation_id("run", "attempt", {1, 0}, "events"),
+        occurrence: {1, 0},
+        attempt_id: "attempt",
+        source_id: "events",
+        source_version: 1,
+        ticket: RunEngine.event_ticket("tenant", "principal", "run", "attempt", {1, 0}, "events"),
+        cursor: 3,
+        deadline_ms: slot.deadline_ms,
+        at_ms: 2_000
+      }
+
+      assert {:Transition, candidate, :none} = RunEngine.step(ready, activation)
+      delta = control_usage(candidate) - control_usage(ready)
+      assert delta > 0
+      target = 2_097_152 - 695 - delta + 1
+      size = control_padding_size(put_in(ready, [:control, :test_retained_control], ""), target)
+      [{id, configure} | tail] = unit_inputs(c)
+
+      packed_inputs = [
+        {id, put_in(configure, [:control, :test_retained_control], String.duplicate("x", size))}
+        | tail
+      ]
+
+      GenServer.stop(engine)
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stream = c.prefix <> "-packed"
+      c = %{c | prefix: stream, opts: Keyword.put(c.opts, :identity, stream)}
+
+      packed =
+        write_activation_history(
+          c,
+          %{version: 2, control: nil, slots: %{}, requests: %{}},
+          packed_inputs
+        )
+
+      assert control_usage(packed) == target
+      assert {:Transition, projected, :none} = RunEngine.step(packed, activation)
+      assert control_usage(projected) <= 2_097_152
+      assert control_usage(projected) + 695 > 2_097_152
+
+      # The same actual owner still holds the released approval. The source is
+      # now healthy; startup's fresh activation fails only the admission room.
+      assert {:ok, %{approvals: [%{request_key: ^key, status: :released}]}} =
+               Run.status(c.run, "run")
+
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+      reopened = start(c)
+      assert Agent.get(calls, & &1.heads) > sampled
+      sampled = Agent.get(calls, & &1.heads)
+      reopened_state = unit_state(c)
+      assert %{phase: :ready, request_key: ^key} = reopened_state.slots[{1, 0}]
+      assert {:Transition, projected, :none} = RunEngine.step(reopened_state, activation)
+      assert control_usage(projected) <= 2_097_152
+      assert control_usage(projected) + 695 > 2_097_152
+      assert activation_records(c) == [] and waiting_events(reopened) == []
+
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(reopened, "packed-approved-expired")
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(reopened, "packed-approved-expired")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
     test "crossing the ready wait deadline inside a successful head read refuses the same slot" do
       c = activation_boundary([action("wait", "wait_event")], :admission_room)
       engine = start(c)
@@ -1428,6 +1517,48 @@ defmodule Elzoo.RunEngineV2SourceTest do
       assert {:ok, :applied} = continue_activation_fixture(engine)
       assert_ready_refusal(c)
     end
+  end
+
+  defp approved_ready_event do
+    calls = agent(%{heads: 0, reads: 0, head: {:error, :unavailable}, read: nil})
+    wait = String.duplicate("w", 100)
+
+    pattern =
+      {Elzoo.RunEngine.TestPattern, :step,
+       %{
+         requests: [
+           request_v2([action(wait, "wait_event")]),
+           request_v2([action("later", "ask_person")])
+         ]
+       }}
+
+    c = v2_fixture(source(calls), pattern: pattern)
+    require_approval(c)
+
+    bindings =
+      c.opts[:bindings]
+      |> Map.update!("wait_event", &%{&1 | effect_class: "publish"})
+      |> Map.update!("ask_person", fn binding ->
+        %{binding | facts: fn action -> %{binding.facts.(action) | deadline_ms: 55_000} end}
+      end)
+
+    c = %{c | opts: Keyword.put(c.opts, :bindings, bindings)}
+    engine = start(c)
+    assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+    assert {:ok, %{approvals: [%{request_key: key}]}} = Run.status(c.run, "run")
+    assert %{phase: :approval, request_key: ^key} = unit_state(c).slots[{1, 0}]
+
+    assert {:error, :source_unavailable} =
+             RunEngine.control(
+               engine,
+               "consent",
+               %{kind: :approval_evidence, request_key: key, evidence: consent(key)},
+               verified()
+             )
+
+    assert {:ok, %{approvals: [%{request_key: ^key, status: :released}]}} = Run.status(c.run, "run")
+    assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+    {c, engine, calls, key}
   end
 
   defp activation_boundary(actions, boundary, opts \\ []) do

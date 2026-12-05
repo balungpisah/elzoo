@@ -4095,17 +4095,29 @@ defmodule Elzoo.RunEngine do
       {act, s} = read_action(s, state, key)
       decision = Authorization.decide(context.policy, context.proposal, context.authority)
 
-      if permitted?(state, slot, s.opts.clock.()) and check_payload(s, act) == :ok and
-           match?({:ok, %{verdict: :allow}}, decision) do
-        dispatch(s, key, slot)
-      else
-        if match?({:ok, %{verdict: :ask}}, decision) and slot[:request_key] do
+      at = s.opts.clock.()
+      ready = state.slots[key]
+
+      cond do
+        protocol_version(s) == 2 and match?(%{phase: :ready, kind: "wait_event"}, ready) and
+          dispatch_allowed?(state, ready) and is_integer(at) and at <= @max_time and
+            at >= ready.deadline_ms ->
+          # An approved wait retains its request key when activation is deferred.
+          # At its ready-slot deadline, refuse it before ASK can call release_waiting
+          # (which cannot release an expired slot, and would end this drain without progress).
+          internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
+
+        permitted?(state, slot, at) and check_payload(s, act) == :ok and
+            match?({:ok, %{verdict: :allow}}, decision) ->
+          dispatch(s, key, slot)
+
+        match?({:ok, %{verdict: :ask}}, decision) and slot[:request_key] ->
           # An approved event wait still takes its activation turn in the drain.
           event_key = if protocol_version(s) == 2 and slot.kind == "wait_event", do: key
           release_waiting(s, "dispatch", %{}, event_key)
-        else
+
+        true ->
           internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
-        end
       end
     end
   end

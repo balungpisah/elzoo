@@ -383,8 +383,10 @@ leaves the triggering call's applied or duplicate reply intact. Use
 read a waiting ticket after activation commits.
 
 At the deadline, an eligible ready slot of the current Attempt takes the
-`run_or_authority` refusal. This also applies when a successful source-head
-read crosses the deadline and the owner and slot are still eligible. A
+`run_or_authority` refusal, including an approved ready event that still has its
+request key after a failed or size-deferred activation. This also applies when
+a successful source-head read crosses the deadline and the owner and slot are
+still eligible. A
 paused drain leaves a ready slot for the next eligible drain. Source
 failures, fenced lookup failures and storage errors keep their error paths.
 
