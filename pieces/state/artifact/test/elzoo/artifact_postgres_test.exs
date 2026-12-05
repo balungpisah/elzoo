@@ -86,6 +86,15 @@ defmodule Elzoo.ArtifactPostgresTest do
     end
   end
 
+  @tag timeout: 180_000
+  test "ELZ-533 PostgreSQL seeded pages use the selected index paths", ctx do
+    {pg, _fake} = pg_fake(ctx)
+
+    for size <- [100, 5_000] do
+      Elzoo.Artifact.SelectiveIndexScenarios.page_cost(pg, size)
+    end
+  end
+
   test "ELZ-531 PostgreSQL retains through a full anchor during an append", %{pg: pg} do
     Elzoo.Artifact.CheckpointScenarios.retention_race(pg)
   end

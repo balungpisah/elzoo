@@ -187,9 +187,12 @@ def obtain_minio(arch, cache, get=None, sleep=time.sleep, clock=time.monotonic):
 
 # --- environment file ---------------------------------------------------------------------------------------------
 
-ENV_KEYS = ("ELZOO_TEST_DATABASE_URL", "ELZOO_TEST_APP_ROLE", "ELZOO_TEST_S3_URL", "ELZOO_TEST_S3_BUCKET",
+BASE_ENV_KEYS = ("ELZOO_TEST_DATABASE_URL", "ELZOO_TEST_APP_ROLE", "ELZOO_TEST_S3_URL", "ELZOO_TEST_S3_BUCKET",
             "ELZOO_TEST_S3_ACCESS_KEY_ID", "ELZOO_TEST_S3_SECRET_ACCESS_KEY", "ELZOO_TEST_S3_REGION",
             "ELZOO_WORKER_SERVICES_ID")
+
+ADMIN_URL_KEY = "ELZOO_TEST_ADMIN_DATABASE_URL"
+ENV_KEYS = (*BASE_ENV_KEYS, ADMIN_URL_KEY)
 
 
 def env_text(values):
@@ -210,7 +213,7 @@ def read_env(path):
     except OSError:
         return {}
     values = dict(re.findall(r"^export ([A-Z0-9_]+)='([^']*)'$", text, re.M))
-    return values if all(k in values for k in ENV_KEYS) else {}
+    return values if all(k in values for k in BASE_ENV_KEYS) else {}
 
 
 def write_private(path, text):
@@ -716,6 +719,11 @@ class Services:
         if not password:
             raise Stop("the database URL of the env file is not one that this command wrote")
         self._wait_postgres()
+        # The password file also exists in services started before the admin URL was exported.
+        code, admin_password, _ = self.runner(
+            ["docker", "exec", self.n["pg"], "cat", f"{SECRETS_DIR}/postgres-password"])
+        if code != 0 or not re.fullmatch(r"[0-9a-f]{32}", admin_password):
+            raise Stop("could not read the disposable PostgreSQL admin credential")
         query = ("SELECT current_setting('server_version'), current_setting('max_connections'), "
                  "(SELECT extversion FROM pg_extension WHERE extname = 'vector')")
         # As a test connects: from this host, through the published port, as the test role with its password.
@@ -750,7 +758,9 @@ class Services:
         self.check_s3(base, values["ELZOO_TEST_S3_ACCESS_KEY_ID"], values["ELZOO_TEST_S3_SECRET_ACCESS_KEY"])
         self.out(f"ELZOO SERVICES s3: {base} bucket={ci_minio.BUCKET} region={ci_minio.REGION} "
                  f"version={MINIO_VERSION} signed HEAD of the bucket: HTTP 200")
-        return {**values, "ELZOO_TEST_DATABASE_URL": database_url(password, pg_port), "ELZOO_TEST_S3_URL": base}
+        return {**values, "ELZOO_TEST_DATABASE_URL": database_url(password, pg_port),
+                ADMIN_URL_KEY: f"ecto://postgres:{admin_password}@127.0.0.1:{pg_port}/{PG_DATABASE}",
+                "ELZOO_TEST_S3_URL": base}
 
     # -- status and down
 
@@ -770,10 +780,12 @@ class Services:
             healthy = healthy and running
         values = read_env(self.env_path)
         self.out(f"{STATE_DIR}/{ENV_FILE}: {'present' if values else 'absent'}")
-        for role, key in (("pg", "ELZOO_TEST_DATABASE_URL"), ("s3", "ELZOO_TEST_S3_URL")):
+        for role, key, name in (("pg", "ELZOO_TEST_DATABASE_URL", "pg"),
+                                ("pg", ADMIN_URL_KEY, "pg admin"),
+                                ("s3", "ELZOO_TEST_S3_URL", "s3")):
             written = url_port(values.get(key))
             if values and ports.get(role) and written != ports[role]:
-                self.out(f"{STATE_DIR}/{ENV_FILE}: {role} port {written} differs from the port that Docker "
+                self.out(f"{STATE_DIR}/{ENV_FILE}: {name} port {written} differs from the port that Docker "
                          f"publishes now ({ports[role]}); run up to rewrite the file")
                 healthy = False
         self.out(f"network: {' '.join(self.docker.networks(self.ident)) or '-'}")

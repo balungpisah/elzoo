@@ -14,8 +14,9 @@ defmodule Elzoo.ObjectStore do
   are refused before any connection.
 
   Local checks (key, body, bounds, arguments, deadline) are decided in the caller before any
-  connection is opened. The request itself runs in a monitored process that the caller kills at
-  the deadline; a deadline reached after dispatch is `unknown{deadline}`, never `absent` or
+  connection is opened. The request itself runs through runtime/bounded-call, which stops it at
+  the deadline or on caller death; a deadline reached after dispatch is `unknown{deadline}`,
+  never `absent` or
   `committed`. `presign/3` performs no I/O.
   """
 
@@ -234,38 +235,10 @@ defmodule Elzoo.ObjectStore do
   # ---- execution
 
   defp execute(c, op, base, deadline_ms) do
-    parent = self()
-    tag = make_ref()
-
-    {pid, mref} =
-      spawn_monitor(fn -> send(parent, {tag, Request.run(c, op, base, deadline_ms)}) end)
-
-    receive do
-      {^tag, result} ->
-        Process.demonitor(mref, [:flush])
-        result
-
-      {:DOWN, ^mref, :process, ^pid, _reason} ->
-        receive do
-          {^tag, result} -> result
-        after
-          0 -> Result.unknown(base, :adapter_error)
-        end
-    after
-      deadline_ms ->
-        Process.exit(pid, :kill)
-
-        receive do
-          {:DOWN, ^mref, :process, ^pid, _} -> :ok
-        end
-
-        receive do
-          {^tag, _late} -> :ok
-        after
-          0 -> :ok
-        end
-
-        Result.unknown(base, :deadline)
+    case Elzoo.BoundedCall.run(fn -> Request.run(c, op, base, deadline_ms) end, deadline_ms) do
+      {:ok, result} -> result
+      {:error, :crashed} -> Result.unknown(base, :adapter_error)
+      {:error, :timeout} -> Result.unknown(base, :deadline)
     end
   end
 

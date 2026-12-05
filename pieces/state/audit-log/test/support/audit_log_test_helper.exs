@@ -16,6 +16,10 @@ defmodule Elzoo.AuditLog.TestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+defmodule Elzoo.AuditLog.AdminRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.AuditLog.SingleTestRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
@@ -52,6 +56,7 @@ end
 defmodule Elzoo.AuditLog.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL
+  alias Elzoo.AuditLog.AdminRepo
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{PostgresHarness, Record}
 
@@ -108,6 +113,91 @@ defmodule Elzoo.AuditLog.Harness do
     :ok
   end
 
+  def start_admin!(test_repo) do
+    case System.get_env("ELZOO_TEST_ADMIN_DATABASE_URL") do
+      nil ->
+        if System.get_env("GITHUB_ACTIONS") == "true",
+          do: raise("ELZOO_TEST_ADMIN_DATABASE_URL is required for hosted audit ownership cases")
+
+        :not_exercised
+
+      url ->
+        start_admin!(url, PostgresHarness.database_url!(), test_repo)
+    end
+  end
+
+  defp start_admin!(url, test_url, test_repo) do
+    {host, port, database} = target = admin_target!(url)
+    if target != admin_target!(test_url), do: raise("audit admin and test database targets differ")
+
+    {:ok, %URI{userinfo: userinfo}} = URI.new(url)
+
+    {user, password} =
+      case String.split(userinfo || "", ":", parts: 2) do
+        [user, password] when user != "" and password != "" ->
+          {URI.decode(user), URI.decode(password)}
+
+        _ ->
+          raise "ELZOO_TEST_ADMIN_DATABASE_URL must include a login and password"
+      end
+
+    options = [
+      hostname: host,
+      port: port,
+      database: database,
+      username: user,
+      password: password,
+      pool_size: 1,
+      log: false
+    ]
+
+    case AdminRepo.start_link(options) do
+      {:ok, pid} ->
+        Process.unlink(pid)
+        ExUnit.Callbacks.on_exit(fn -> Supervisor.stop(pid) end)
+
+      _ ->
+        raise "could not start the disposable audit admin Repo"
+    end
+
+    endpoint = "SELECT current_database(), inet_server_addr()::text, inet_server_port()"
+    [[^database, address, server_port]] = query!(test_repo, endpoint).rows
+    check = endpoint <> ", (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+
+    case SQL.query(AdminRepo, check, [], timeout: 2_000, log: false) do
+      {:ok, %{rows: [[^database, ^address, ^server_port, true]]}} ->
+        :ok
+
+      _ ->
+        raise "the audit admin connection must reach the same disposable endpoint as a superuser"
+    end
+  end
+
+  # Only accept direct TCP URLs: options such as socket_dir or parameters supplied in a
+  # query string must not redirect either connection after comparing the targets.
+  defp admin_target!(url) do
+    case URI.new(url) do
+      {:ok,
+       %URI{
+         scheme: scheme,
+         host: host,
+         port: port,
+         path: "/" <> database,
+         query: nil,
+         fragment: nil
+       }}
+      when scheme in ["ecto", "postgres", "postgresql"] and is_binary(host) and host != "" and
+             database != "" ->
+        if String.contains?(database, ["/", "%"]),
+          do: raise("audit database URLs must name a single database")
+
+        {host, port || 5432, database}
+
+      _ ->
+        raise "audit ownership cases require direct PostgreSQL database URLs without options"
+    end
+  end
+
   def query!(repo, sql, params \\ []), do: SQL.query!(repo, sql, params, log: false)
 
   @doc "The fixed application role of ELZ-285; the test fails, not skips, when it is unset."
@@ -161,10 +251,12 @@ defmodule Elzoo.AuditLog.Harness do
     prefix = "audst_" <> hex
     carbonite = "audcb_" <> hex
     query!(repo, "CREATE SCHEMA #{prefix}")
+    register_schema_cleanup(opts[:cleanup_repo], prefix)
     :ok = Ecto.Migrator.up(repo, 1, Elzoo.DurableLog.TestMigration, prefix: prefix, log: false)
 
     if Keyword.get(opts, :audit, true) do
       query!(repo, "CREATE SCHEMA #{carbonite}")
+      register_schema_cleanup(opts[:cleanup_repo], carbonite)
 
       migration =
         Keyword.merge(
@@ -180,6 +272,11 @@ defmodule Elzoo.AuditLog.Harness do
 
     %{prefix: prefix, carbonite: carbonite}
   end
+
+  defp register_schema_cleanup(nil, _schema), do: :ok
+
+  defp register_schema_cleanup(repo, schema),
+    do: ExUnit.Callbacks.on_exit(fn -> query!(repo, "DROP SCHEMA IF EXISTS #{schema} CASCADE") end)
 
   def drop!(repo, %{prefix: prefix, carbonite: carbonite}) do
     query!(repo, "DROP SCHEMA IF EXISTS #{prefix} CASCADE")

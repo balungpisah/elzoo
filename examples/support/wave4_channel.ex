@@ -14,6 +14,21 @@ defmodule Elzoo.Wave4ChannelExample do
   never `.` or `..`); the earlier 128-byte allowance for `conversation_id` is
   gone.
 
+  ## Conversation read view
+
+  Both profiles expose `conversation_window: %{first_sequence: first, last_sequence: last}`
+  in `view/2` and in the JSON GET view. The inclusive sequences describe one
+  sampled tail of at most 32 delivered entries, counting inputs, answers and
+  associations together. An empty tail has `first_sequence: nil` (JSON `null`)
+  and `last_sequence: 0`. The view's `revision` is the CheckedCommand resource
+  revision and can differ from both endpoints.
+
+  When `first_sequence > 1`, the view omits earlier rows. An answer or
+  association can refer to one of those rows. Clients with an authorized
+  Conversation Store scope can use `Conversation.page/5` to read earlier
+  rows. Strict response schemas must accept the new field. The complete
+  JSON response, including the window, is limited to 1 MiB.
+
   ## Version 2 CheckedCommand contract and no-retention Need
 
   Every command on the tenant stream uses CheckedCommand schema version 2 with
@@ -7546,7 +7561,7 @@ defmodule Elzoo.Wave4ChannelExample do
 
         with {:ok, snapshot} <-
                CheckedCommand.resource(state.handles.input, scope, state.profile.conversation_id),
-             {:ok, %{entries: entries}} <-
+             {:ok, %{revision: last_sequence, entries: entries}} <-
                Conversation.tail(
                  state.conversation.store,
                  resource_scope(state.profile),
@@ -7564,6 +7579,10 @@ defmodule Elzoo.Wave4ChannelExample do
                tenant: state.profile.tenant,
                resource: state.profile.conversation_id,
                revision: snapshot.revision,
+               conversation_window: %{
+                 first_sequence: List.first(entries, %{sequence: nil}).sequence,
+                 last_sequence: last_sequence
+               },
                messages: messages,
                associations: associations,
                runs: summaries
@@ -7587,8 +7606,7 @@ defmodule Elzoo.Wave4ChannelExample do
   end
 
   # View entries shape: inputs read as their source/user messages and answers
-  # as assistant messages; associations read as run attachments. Delivered
-  # sequence positions are not part of the view.
+  # as assistant messages; associations read as run attachments.
   defp view_messages(entries) do
     for entry <- entries, entry.kind in [:input, :answer] do
       case entry do
