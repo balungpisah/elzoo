@@ -560,6 +560,7 @@ defmodule Elzoo.ExportTest do
   # ELZ-129: CI can run the full check as five parts at the same time (`mix check --part ...`). The
   # parts must be disjoint and must together run exactly the tests of the full check, and the limits of
   # the consumers must travel with their tests.
+  @tag :ci_partition
   test "the five parts partition the suite and every consumer limit is kept (ELZ-129)" do
     for module <- Elzoo.CureConsumerCase.consumer_test_modules() do
       assert Code.ensure_loaded?(module),
@@ -642,6 +643,40 @@ defmodule Elzoo.ExportTest do
 
     assert length(per_part.("root-a")) + length(per_part.("root-b")) ==
              length(tests) - length(shards) - 1 - length(Elzoo.CheckSelection.consumer_ids())
+
+    # ELZ-543: parse the real root-a commands and check that every root-a test
+    # is selected by one shard. The root-b files and consumer tags remain outside.
+    root_shards = Elzoo.CheckSelection.root_a_shards()
+    root_count = length(root_shards)
+
+    root_by_shard =
+      for {dirs, index} <- Enum.with_index(root_shards, 1) do
+        {:ok, selection} = Elzoo.CheckSelection.root_a_part("#{index}/#{root_count}")
+        assert selection.dirs == dirs
+        assert Elzoo.CheckSelection.ash_spike?(selection) == (index == 1)
+
+        {opts, [], []} =
+          OptionParser.parse(Elzoo.CheckSelection.test_args(selection),
+            strict: [exclude: :keep, warnings_as_errors: :boolean, slowest_modules: :integer]
+          )
+
+        assert opts[:slowest_modules] == 20
+        excludes = opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
+
+        Enum.filter(tests, fn test ->
+          tags = Map.put(test.tags, :test, test.name)
+          ExUnit.Filters.eval([], excludes, tags, [test]) == :ok
+        end)
+      end
+
+    seen = root_by_shard |> List.flatten() |> Enum.frequencies()
+
+    for test <- per_part.("root-a") do
+      assert Map.get(seen, test) == 1,
+             "#{test.tags.file}: root-a test #{inspect(test.name)} must run in exactly one shard"
+    end
+
+    assert Map.keys(seen) |> Enum.sort() == Enum.sort(per_part.("root-a"))
 
     # ELZ-542: `mix check --part aggregate --shard I/K` selects shard I's test, and shard 1 also the
     # whole-catalogue test; together the shards select the aggregate part.

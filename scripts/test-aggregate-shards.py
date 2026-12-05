@@ -154,6 +154,27 @@ class Commands(unittest.TestCase):
         self.assertEqual(lines[-1], "ELZOO AGGREGATE PLAN: shards=3")
         self.assertEqual(lines[0], f"ELZOO AGGREGATE SHARD 1/3: 1 IDs ids={shards.digest(['h/h'])}")
 
+    def test_github_writes_both_matrices_and_one_count_per_part(self):
+        import os
+
+        root = self.tree(ids(3), {"shard_size": 2, "heavy": [], "root_shard_size": 1, "root_heavy": []})
+        for name in ("a/a", "b/b", "c/c"):
+            test = root / f"pieces/{name}/test/visible_test.exs"
+            test.parent.mkdir(parents=True)
+            test.touch()
+        output = root / "github_output"
+        lines = []
+        cwd = os.getcwd()
+        os.chdir(root)
+        try:
+            self.assertEqual(shards.main(["github"], env={"GITHUB_OUTPUT": str(output)}, out=lines.append), 0)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(output.read_text(), "aggregate_shards=[1, 2]\naggregate_count=2\n"
+                                            "root_shards=[1, 2, 3]\nroot_count=3\n")
+        self.assertEqual(lines.count("ELZOO AGGREGATE PLAN: shards=2"), 1)
+        self.assertEqual(lines.count("ELZOO ROOT A PLAN: shards=3"), 1)
+
     def test_github_refuses_bad_constants_and_an_empty_partition(self):
         import os
         for constants, ready in (({"shard_size": 0, "heavy": []}, ids(3)), ({"shard_size": 2, "heavy": []}, [])):

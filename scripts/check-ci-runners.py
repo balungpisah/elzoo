@@ -29,6 +29,8 @@ HOSTED_PLAN_HEADER = """    permissions:
       ash: ${{ steps.spike.outputs.ash }}
       aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}
       aggregate_count: ${{ steps.shards.outputs.aggregate_count }}
+      root_shards: ${{ steps.shards.outputs.root_shards }}
+      root_count: ${{ steps.shards.outputs.root_count }}
     steps:""".split("\n")
 HOSTED_AGG_HEADER = """    permissions:
       contents: read
@@ -71,6 +73,14 @@ AGGREGATE_MATRIX_LINES = """    name: check-aggregate (${{ matrix.shard }}/${{ n
         shard: ${{ fromJSON(needs.check-plan.outputs.aggregate_shards) }}""".split("\n")
 HOSTED_AGGREGATE_HEADER = (AGGREGATE_MATRIX_LINES + HOSTED_BACKEND_HEADER[:2] + ["    timeout-minutes: 60"]
                            + HOSTED_BACKEND_HEADER[3:])
+# ELZ-543: each root-a shard runs in its own job; only shard 1 owns the caches.
+ROOT_MATRIX_LINES = """    name: check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.check-plan.outputs.root_shards) }}""".split("\n")
+HOSTED_ROOT_HEADER = (ROOT_MATRIX_LINES + HOSTED_BACKEND_HEADER[:2] + ["    timeout-minutes: 40"]
+                      + HOSTED_BACKEND_HEADER[3:])
 HOSTED_GLEAM_HEADER = """    timeout-minutes: 30
     defaults:
       run:
@@ -181,7 +191,7 @@ WORK_DATABASE_STEP = SPIKE_DATABASE_STEP.replace(
 expected = {
     "symbolic-check.yml": [
         ("check-plan", [HOSTED_BACKEND_GATE], HOSTED_LABEL, HOSTED_PLAN_HEADER, "plan"),
-        ("check-root", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
+        ("check-root", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_ROOT_HEADER, "work"),
         ("check-root-b", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
         ("check-aggregate", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_AGGREGATE_HEADER, "work"),
         ("check-consumers-db", [WORK_IF, WORK_NEEDS], HOSTED_LABEL, HOSTED_BACKEND_HEADER, "work"),
@@ -213,8 +223,8 @@ MINIO_START_STEP = """      - name: Start the disposable S3 test server
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-minio.py"""
-MINIO_SAVE_IF = "        if: ${{ steps.minio.outputs.source != 'cache' }}"
-DEPS_SAVE_IF = "        if: ${{ steps.deps-cache.outputs.cache-hit != 'true' }}"
+MINIO_SAVE_IF = "        if: ${{ matrix.shard == 1 && steps.minio.outputs.source != 'cache' }}"
+DEPS_SAVE_IF = "        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}"
 MINIO_CACHE_STEPS = [
     """      - name: Restore the pinned S3 test server binary
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -251,6 +261,8 @@ PIECE_STEP = """      - name: Run the small gate
         run: sh scripts/run-ci-check.sh --piece HEAD^1"""
 MIX_CHECK_STEPS["check-piece"] = PIECE_STEP
 # ELZ-542: one shard of the aggregate part per matrix job.
+MIX_CHECK_STEPS["check-root"] = """      - name: Run mix check
+        run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}"""
 MIX_CHECK_STEPS["check-aggregate"] = """      - name: Run mix check
         run: sh scripts/run-ci-check.sh --part aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}"""
 ROADMAP_STEP = """      - name: Check the roadmap views
@@ -310,7 +322,8 @@ PLAN_STEP = '''      - name: Plan the work jobs
 # the full-check marker.
 FULL_MARKER = "ELZOO CHECK PASSED"
 # The marker lines that `mix check --part` and `mix check --piece` print (Elzoo.CheckSelection.success_marker/1).
-PART_MARKERS = ("ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED", "ELZOO AGGREGATE SHARD PASSED",
+PART_MARKERS = ("ELZOO ROOT A SUITE PASSED", "ELZOO ROOT A SHARD PASSED",
+                "ELZOO ROOT B SUITE PASSED", "ELZOO AGGREGATE SHARD PASSED",
                 "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED", "ELZOO PIECE CHECK PASSED",
                 "ELZOO ROOT SUITE PASSED")
 FORK_REFUSAL_STEP = """      - name: Refuse a fork pull request
@@ -396,8 +409,8 @@ SPIKE_CLASS_STEP = """      - name: Classify a spike change
 AMENDMENT_STEP = """      - name: Check the task amendment
         run: python3 scripts/check-task-amendment.py github"""
 AMENDMENT_TEST_STEP = "      - run: python3 scripts/test-task-amendment.py"
-# ELZ-542: the plan job computes the aggregate shards (its outputs feed the matrix) and runs the partition's tests.
-AGGREGATE_PLAN_STEP = """      - name: Plan the aggregate shards
+# The plan job computes both shard matrices and runs the partition tests.
+SHARD_PLAN_STEP = """      - name: Plan the test shards
         id: shards
         run: python3 scripts/aggregate-shards.py github"""
 AGGREGATE_TEST_STEP = "      - run: python3 scripts/test-aggregate-shards.py"
@@ -408,13 +421,14 @@ PR_DIFF_STEP = """      - name: Check pull request whitespace
           INPUT_BASE: ${{ inputs.base }}
           INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
         run: python3 scripts/ci-pr-range.py"""
+OWN_CONSUMERS_IF = "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"
 OWN_CONSUMERS_STEP = '''      - name: Run changed Piece own consumers
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+''' + OWN_CONSUMERS_IF + '''
         env:
           COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
         run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"'''
 PLAN_PINNED = ["      - run: python3 scripts/test-ci-pr-range.py", PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
-               AGGREGATE_TEST_STEP, AGGREGATE_PLAN_STEP + "\n" + PLAN_STEP]
+               AGGREGATE_TEST_STEP, SHARD_PLAN_STEP + "\n" + PLAN_STEP]
 PLAN_STEP_IFS = [
     ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
     ("      - name: Check the roadmap views", SKIP_IF),
@@ -425,10 +439,9 @@ WORK_STEP_IFS = {
     "check-root": [
         ("      - name: Save the pinned S3 test server binary", MINIO_SAVE_IF),
         ("      - name: Save dependency cache after mix setup", DEPS_SAVE_IF),
-        ("      - name: Run changed Piece own consumers", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
         REPORT_STEP_IF,
     ],
-    "check-root-b": [REPORT_STEP_IF],
+    "check-root-b": [("      - name: Run changed Piece own consumers", OWN_CONSUMERS_IF), REPORT_STEP_IF],
     "check-aggregate": [REPORT_STEP_IF],
     "check-consumers-db": [REPORT_STEP_IF],
     "check-consumers": [REPORT_STEP_IF],
@@ -832,7 +845,7 @@ for file in files:
                 if checkout_ok and database is not None and database + len(WORK_DATABASE_STEP.splitlines()) != checkouts[0]:
                     errors.append(f'{file}: the disposable database step must immediately precede checkout ({name})')
                 check_at = pin(MIX_CHECK_STEPS[name])
-                if name == "check-root":
+                if name == "check-root-b":
                     own_at = pin(OWN_CONSUMERS_STEP)
                     if check_at is not None and own_at is not None and own_at <= check_at:
                         errors.append(f"{file}: changed Piece consumers must run after the root check ({name})")
@@ -884,6 +897,9 @@ for file in files:
             part_lines = [i for i in block if any(marker in lines[i] for marker in PART_MARKERS)]
             if part_lines:
                 errors.append(f'{file}: a part marker may be printed by mix check --part only, not by the workflow ({name})')
+            own_steps = sum("scripts/check-changed-piece-consumers.exs" in lines[i] for i in block)
+            if own_steps != (1 if name == "check-root-b" else 0):
+                errors.append(f'{file}: changed Piece own consumers run once in check-root-b ({name})')
             # Only the root job saves caches (three jobs saving one key would race, and a save step that no pinned
             # condition covers is invisible to the step-level comparison). `actions/cache@` saves in its post step too.
             # Case-insensitive (ELZ-078): the pinned-action check allows capitals in an action name, and GitHub resolves

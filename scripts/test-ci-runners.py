@@ -12,7 +12,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUARD = pathlib.Path(os.environ.get("ELZOO_CI_GUARD", ROOT / "scripts" / "check-ci-runners.py"))
 WORKFLOWS = pathlib.Path(os.environ.get("ELZOO_CI_WORKFLOWS", ROOT / ".github" / "workflows"))
 # ELZ-542: the argument of each work job's `mix check --part`; the aggregate part runs one matrix shard per job.
-PART_ARG = {"root-a": "root-a", "root-b": "root-b",
+PART_ARG = {"root-a": "root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}",
+            "root-b": "root-b",
             "aggregate": "aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}",
             "consumers-db": "consumers-db", "consumers": "consumers"}
 IMAGE = "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
@@ -53,7 +54,7 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_pr_diff_and_changed_consumers_cannot_be_dropped(self):
         for job, name in (("check-plan", "Check pull request whitespace"),
-                          ("check-root", "Run changed Piece own consumers")):
+                          ("check-root-b", "Run changed Piece own consumers")):
             condition = "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}\n"
             with self.subTest(job=job):
                 self.change_in_job("symbolic-check.yml", job, condition,
@@ -855,10 +856,10 @@ class RunnerPolicyTest(unittest.TestCase):
                                "      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1\n        if: ${{ needs.check-plan.outputs.run == 'true' }}\n"),
                               ("check-root", "        if: always()\n", "        if: ${{ success() }}\n"),
                               ("check-consumers-db", "        if: always()\n", "        if: ${{ success() }}\n"),
-                              ("check-root", "        if: ${{ steps.deps-cache.outputs.cache-hit != 'true' }}\n", ""),
-                              ("check-root", "        if: ${{ steps.deps-cache.outputs.cache-hit != 'true' }}\n",
-                               "        if: ${{ steps.deps-cache.outputs.cache-hit != 'false' }}\n"),
-                              ("check-root", "        if: ${{ steps.minio.outputs.source != 'cache' }}\n", "")):
+                              ("check-root", "        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}\n", ""),
+                              ("check-root", "        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}\n",
+                               "        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'false' }}\n"),
+                              ("check-root", "        if: ${{ matrix.shard == 1 && steps.minio.outputs.source != 'cache' }}\n", "")):
             with self.subTest(job=job, new=new.strip()[:60]):
                 self.change_in_job("symbolic-check.yml", job, old, new)
                 self.assertIn("step-level conditions are not the reviewed ones", self.check(1).stderr)
@@ -962,7 +963,7 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_hosted_job_header_is_pinned(self):
         for filename, job, old, new in (
                 # work jobs: time limit, environment and the database service
-                ("symbolic-check.yml", "check-root", "timeout-minutes: 120", "timeout-minutes: 360"),
+                ("symbolic-check.yml", "check-root", "timeout-minutes: 40", "timeout-minutes: 360"),
                 ("symbolic-check.yml", "check-consumers-db", "timeout-minutes: 120", "timeout-minutes: 360"),
                 ("symbolic-check.yml", "check-consumers", "      contents: read\n", "      contents: write\n"),
                 ("symbolic-check.yml", "check-root", "      contents: read\n", "      contents: read\n      actions: read\n"),
@@ -1127,7 +1128,7 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_a_part_marker_is_never_printed_by_the_workflow(self):
         for job in self.BACKEND_JOB_NAMES:
-            for marker in ("ELZOO ROOT SUITE PASSED", "ELZOO ROOT A SUITE PASSED", "ELZOO ROOT B SUITE PASSED",
+            for marker in ("ELZOO ROOT SUITE PASSED", "ELZOO ROOT A SUITE PASSED", "ELZOO ROOT A SHARD PASSED", "ELZOO ROOT B SUITE PASSED",
                            "ELZOO AGGREGATE SHARD PASSED 1/5 ids=0", "ELZOO CONSUMERS DB PASSED", "ELZOO CONSUMERS PASSED"):
                 with self.subTest(job=job, marker=marker):
                     step = f"      - run: echo \"{marker}\"\n"
@@ -1161,11 +1162,47 @@ class RunnerPolicyTest(unittest.TestCase):
                            "    strategy:\n      matrix:\n        shard: [1, 2]\n    permissions:\n")
         self.assertIn("the hosted job header lines below runs-on changed (check-root-b)", self.check(1).stderr)
 
-    def test_the_plan_job_computes_the_aggregate_shards(self):
+    def test_the_root_matrix_is_pinned(self):
+        for old, new in (
+            ("      fail-fast: false\n", ""),
+            ("        shard: ${{ fromJSON(needs.check-plan.outputs.root_shards) }}\n", "        shard: [1]\n"),
+            ("    name: check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})\n", ""),
+        ):
+            with self.subTest(removed=old):
+                self.change_in_job("symbolic-check.yml", "check-root", old, new)
+                self.assertIn("the hosted job header lines below runs-on changed (check-root)", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_changed_piece_own_consumers_run_only_in_root_b(self):
+        command = ('        run: MIX_ENV=test mix run --no-start '
+                   'scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"\n')
+        self.change_in_job("symbolic-check.yml", "check-root-b", command, "        run: true\n")
+        self.assertIn("changed Piece own consumers run once in check-root-b (check-root-b)", self.check(1).stderr)
+        self.tearDown()
+        self.setUp()
+
+        report = "      - name: Report container resource observations\n"
+        duplicate = command.replace("        run:", "      - run:")
+        self.change_in_job("symbolic-check.yml", "check-root", report, duplicate + report)
+        self.assertIn("changed Piece own consumers run once in check-root-b (check-root)", self.check(1).stderr)
+
+    def test_only_root_shard_one_saves_the_caches(self):
+        for condition in ("steps.minio.outputs.source != 'cache'", "steps.deps-cache.outputs.cache-hit != 'true'"):
+            with self.subTest(condition=condition):
+                self.change_in_job("symbolic-check.yml", "check-root",
+                                   f"matrix.shard == 1 && {condition}", condition)
+                self.assertIn("step-level conditions are not the reviewed ones (check-root)", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_the_plan_job_computes_both_shard_matrices(self):
         # ELZ-542: the plan job's shard step and outputs feed the matrix; the partition's tests run in the plan job.
         for old, new in (("      aggregate_shards: ${{ steps.shards.outputs.aggregate_shards }}\n", ""),
                          ("      aggregate_count: ${{ steps.shards.outputs.aggregate_count }}\n",
-                          "      aggregate_count: 1\n")):
+                          "      aggregate_count: 1\n"),
+                         ("      root_shards: ${{ steps.shards.outputs.root_shards }}\n", ""),
+                         ("      root_count: ${{ steps.shards.outputs.root_count }}\n", "      root_count: 1\n")):
             with self.subTest(old=old.strip()):
                 self.change_in_job("symbolic-check.yml", "check-plan", old, new)
                 self.assertIn("the hosted job header lines below runs-on changed (check-plan)", self.check(1).stderr)
@@ -1173,9 +1210,9 @@ class RunnerPolicyTest(unittest.TestCase):
                 self.setUp()
         for old, new, pinned in (
                 ("        run: python3 scripts/aggregate-shards.py github\n",
-                 "        run: python3 scripts/aggregate-shards.py github || true\n", "Plan the aggregate shards"),
-                ("      - name: Plan the aggregate shards\n        id: shards\n        run: python3 scripts/aggregate-shards.py github\n",
-                 "", "Plan the aggregate shards"),
+                 "        run: python3 scripts/aggregate-shards.py github || true\n", "Plan the test shards"),
+                ("      - name: Plan the test shards\n        id: shards\n        run: python3 scripts/aggregate-shards.py github\n",
+                 "", "Plan the test shards"),
                 ("      - run: python3 scripts/test-aggregate-shards.py\n", "", "run: python3 scripts/test-aggregate-shards.py")):
             with self.subTest(old=old.strip()[:60]):
                 self.change_in_job("symbolic-check.yml", "check-plan", old, new)
@@ -1187,11 +1224,11 @@ class RunnerPolicyTest(unittest.TestCase):
         # Review of PR #144, note 2: the end of a pinned step is part of the pin.
         # ELZ-078: each case names the pinned step it must break, with the job.
         for job, pinned, step, extra in (
-                ("check-root", "name: Run mix check", "        run: sh scripts/run-ci-check.sh --part root-a\n", "        env:\n          X: y\n"),
+                ("check-root", "name: Run mix check", "        run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}\n", "        env:\n          X: y\n"),
                 ("check-consumers", "name: Run mix check", "        run: sh scripts/run-ci-check.sh --part consumers\n", "        timeout-minutes: 1\n"),
                 ("check-hosted", "name: Require every job", "            test \"$CONSUMERS\" = skipped\n          fi\n", "        timeout-minutes: 1\n"),
                 # (this case also prints the message of the `continue-on-error:` check; the assertion names the pin)
-                ("check-plan", "name: Plan the aggregate shards",
+                ("check-plan", "name: Plan the test shards",
                  "          echo \"ELZOO PLAN: run=$RUN skip=${SKIP:-unset} docs_only=${DOCS_ONLY:-unset}\"\n",
                  "        continue-on-error: true\n")):
             with self.subTest(job=job, extra=extra.strip()):
