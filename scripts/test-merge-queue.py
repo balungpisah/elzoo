@@ -5558,6 +5558,7 @@ class TaskAmendment(unittest.TestCase):
             self.q.process(79)
         self.assertTrue(any(m.startswith("ELZOO ISSUE BODY NOT VERIFIED #902") for m in self.fake.messages))
         self.assertFalse(any("NOT UPDATED" in m for m in self.fake.messages))
+        self.assertEqual([], self.patch_calls())
 
     def test_one_pr_absent_or_none_amended_merges_with_ordinary_review(self):
         for amended in ("", "\nAmended: none"):
@@ -5816,6 +5817,17 @@ class TaskAmendment(unittest.TestCase):
 
     def test_one_pr_existing_row_issue_refused(self):
         self.one_pr_head(issue=901)
+        self.refuses("the new row's issue #901 is the issue of ELZ-101")
+
+    def test_one_pr_merge_base_only_row_issue_refused(self):
+        # The candidate and merge base retain ELZ-101's original issue; canonical main
+        # has since changed that row's issue. Only the merge-base half detects reuse.
+        self.one_pr_head(issue=901)
+        def change_issue():
+            rows = [dict(row) for row in self.rows]
+            rows[1]["issue"] = 903
+            self.write_plan(rows)
+        self.current_base(change_issue)
         self.refuses("the new row's issue #901 is the issue of ELZ-101")
 
     def test_one_pr_current_base_row_issue_refused(self):
