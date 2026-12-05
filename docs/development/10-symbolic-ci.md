@@ -731,12 +731,14 @@ the check reports an amendment of previously published text (not a validated new
   changed, no reviewer whose newest record says `blockers open`, and no unmarked pass over a range that changes the
   task file in any reviewer's current chain, broken or not. A reviewer whose newest record says `no blocker open` on an older head neither helps nor blocks. Else
   "amended task text without a review of it", with the reason.
-- **the queue's own update.** `gh pr update-branch` returns no SHA. The queue records the head that it reads from the
-  pull request right after the call, with the head it started from and the `main` SHA that it read just before the
-  call. That head counts as the head it started from only when its first parent is that head, its second parent that
-  `main` commit, and `git show --remerge-diff --no-ext-diff --format= <head>` is empty (Git 2.36 or later). Any other
-  head (a merge of `main` pushed by anyone else, or one with a conflict resolution) needs its own review record: after
-  the last review of an amending pull request, nobody but the queue merges `main` into it.
+- **A positively identified queue-made merge.** A queue-owned merge can inherit marked review or automated review
+  only when its exact result commit is independently identified, its first parent is the starting head, its second
+  parent is the merged main and its remerge diff is empty. Since ELZ-581 the conditional asynchronous REST
+  `update-branch` response does not identify the result commit; observing the first changed head is not proof of
+  authorship, even if its lineage and remerge diff match. No such result gets queue-made marked-review or automated
+  review inheritance. An amended task needs fresh marked review and exact-head automated review or authorized
+  replacement; an ordinary task can still use the eligible canonical-main merge exemption below for its ordinary
+  record, but needs the exact-head automated pass or replacement.
 - **the coordinator's comment** when an acceptance line was printed: an `Amended:` item that cites a comment on the
   task's issue (`https://github.com/balungpisah/elzoo/issues/<n>#issuecomment-<id>`) whose author is the queue's login
   (`gh api user`), read through the API. Else "acceptance changed without the coordinator's comment".
@@ -761,14 +763,36 @@ and `docs/plans/dependencies.mmd`. A chain can cross those merges, including a p
 amendment rule above is unchanged. This examines the merge's own resolution, not how main changes code meaning.
 
 Before merging, the queue reads every page of statuses for the exact head, not the combined status, and requires
-the newest `Devin Review` status from `devin-ai-integration[bot]` to be successful. Only the queue's own clean
-update merge described above can inherit success from its starting head. A pending status is waited on within
+the newest `Devin Review` status from `devin-ai-integration[bot]` to be successful. Only a positively identified queue-made clean merge described above can inherit success from its starting head;
+the asynchronous server update cannot. A pending status is waited on within
 the PR deadline; failure, error, absence or pending at the deadline requires a comment by the queue login with
 `Automated review replaced: <full head SHA>`. This is an attestation, not an authentication of which actor posted
 it or whether the 10-minute condition in section 6 passed. The queue reads every page of GraphQL review threads
 and refuses any unresolved thread. These checks bind only queue-made merges; without ELZ-495's main protection
 (`enforce_admins: true` and merges restricted to the queue's login), hand merges bypass every queue check.
 With the protection in force, only the queue's identity can merge.
+
+**Last admission and conditional branch update (ELZ-581).** Backend and required Gleam evidence retain the checked
+run ID, workflow, event, branch, head, attempt number (positive plain integer) and attempt start time. Every executed
+job, including Gleam's one executed job, has a valid start at or after that attempt start. Collection-end reads and
+the final reads after review, live task/issue admission, thread and settings checks require the same identity,
+attempt and start, completed success. The latest applicable IDs are checked again for backend and Gleam: a later
+applicable PR run refuses, while unrelated newer dispatch runs do not become a new refusal. A subsequent attempt
+needs a new collection of its jobs; green required statuses do not attest to a complete rerun.
+
+The last PR read does not wait for unknown mergeability and refuses an observed change in eligibility, head, branch,
+base or checked body/citations. The final canonical-main read follows that PR read and must match the base of the
+checked evidence. The queue retains the server's head-match guard on the merge. A refusal requires a fresh queue
+run, not updating the stored base or attempt to fit the later observation. The merge API has no atomic predicate
+on main or Actions attempt; a change after the last observation but before GitHub acts can still race.
+
+Before the stale-head branch update the queue rechecks freeze and the canonical base/head and PR eligibility. It
+uses the REST [update-branch operation](https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request-branch)
+with `expected_head_sha`, not an unconditional update. Refusal or an ambiguous response stops the run (no write retry).
+The result must be fetched at the requested lineage and base; a mismatched result stops. Even the correct clean
+lineage is not identified as authored by this run, so no queue-made review inheritance applies. Obtain any required
+fresh marked/automated review before restarting the queue. One serial coordinator remains required; there is no
+stronger atomic base or attempt guarantee.
 
 **The queue's start.** It runs from a clean checkout of the current `main`: it compares the checkout's `HEAD` with the
 API's `main` and refuses local changes to tracked files, because `--live` reads that checkout's plan. Run

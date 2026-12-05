@@ -17,6 +17,8 @@ queue = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(queue)
 A, B, M = "a" * 40, "b" * 40, "c" * 40
+UPDATE_PREFIX = ["gh", "api", "-X", "PUT", "--include"]
+UPDATE_CMD = UPDATE_PREFIX + [f"repos/{queue.REPO}/pulls/79/update-branch", "-f", f"expected_head_sha={A}"]
 # ELZ-066, ELZ-069: job fields of a job that a GitHub-hosted runner ran (observed on a real hosted job).
 HOSTED_FIELDS = dict(runner_name="GitHub Actions 7", runner_group_name="GitHub Actions", labels=["ubuntu-24.04"])
 
@@ -99,7 +101,8 @@ class Fake:
         self.messages = []
         self.pr = dict(number=79, state="OPEN", isDraft=False, isCrossRepository=False,
                        baseRefName="main", headRefName="task/ELZ-039", headRefOid=A,
-                       headRepository={"nameWithOwner": queue.REPO}, mergeable="MERGEABLE")
+                       headRepository={"nameWithOwner": queue.REPO}, mergeable="MERGEABLE",
+                       body="", createdAt="2026-11-09T01:00:00Z")
         self.stale = False
         self.move_main = False
         self.move_head = False
@@ -244,6 +247,16 @@ class Fake:
         self.checkout_head = None      # None: the queue's checkout is at the canonical main
         self.checkout_dirty = ""       # the porcelain status of the queue's checkout
         self.checkout_repo = None      # a real repository that stands for the queue's checkout
+        self.update_race = False
+        self.update_error = None
+        self.update_response = None
+        self.remote_head = None
+        self.remote_missing = False
+        self.gleam_end_changes = {}
+        self.update_head = B
+        self.update_parents = None
+        self.gleam_later_runs = None
+        self.gleam_listing_reads = 0
         self.issue_event_pages = {}
         self.issue_event_error = False
         self.issue_objects = {}        # issue number -> the issue as the API returns it (one-PR path)
@@ -331,7 +344,7 @@ class Fake:
         result = dict(id=501, workflow_id=20, path=".github/workflows/symbolic-gleam.yml",
                       event="pull_request", head_branch=self.pr["headRefName"],
                       head_sha=self.pr["headRefOid"], status="completed", conclusion="success",
-                      run_attempt=1)
+                      run_attempt=1, run_started_at="2026-11-09T01:00:05Z")
         result.update(self.gleam_changes)
         return result
 
@@ -452,8 +465,7 @@ class Fake:
             if self.merged and not self.unconfirmed_merge:
                 out.update(state="MERGED", mergeCommit={"oid": self.merge_oid})
         elif argv[:3] == ["gh", "pr", "update-branch"]:
-            self.pr["headRefOid"] = B
-            self.stale = False
+            raise AssertionError("Unconditional branch update forbidden")
         elif argv[:3] == ["gh", "pr", "merge"]:
             if self.merge_race:
                 raise queue.QueueError("head changed: match-head-commit refused")
@@ -495,10 +507,11 @@ class Fake:
             code = self.live_code if self.checkout_repo is None else self.live_of_checkout()
             if code:
                 return subprocess.CompletedProcess(argv, code, "", self.live_stderr)
-        elif argv[:4] == ["git", "rev-list", "--parents", "-n1"] and self.real_repo is not None:
-            out = self.real_git_text(argv[1:])
-        elif argv[:3] == ["git", "show", "--remerge-diff"] and self.real_repo is not None:
-            out = self.real_git_text(argv[1:])
+        elif argv[:4] == ["git", "rev-list", "--parents", "-n1"]:
+            out = self.real_git_text(argv[1:]) if self.real_repo is not None else (
+                self.update_parents or f"{argv[-1]} {A} {self.canonical_main}")
+        elif argv[:3] == ["git", "show", "--remerge-diff"]:
+            out = self.real_git_text(argv[1:]) if self.real_repo is not None else ""
         elif argv[:3] == ["git", "ls-tree", "--name-only"]:
             rev = argv[3]
             out = argv[-1] if (argv[-1] in self.shard_files if rev == self.pr["headRefOid"]
@@ -532,7 +545,24 @@ class Fake:
                 self.transient_calls += 1
                 raise queue.QueueError(f"gh api exited 1: {self.transient_text}")
             path = argv[-1]
-            if argv[2:4] == ["-X", "POST"]:
+            if argv[:5] == UPDATE_PREFIX:
+                if self.update_error:
+                    raise queue.QueueError(self.update_error)
+                if self.update_race:
+                    self.remote_head = "d" * 40
+                    self.pr["headRefOid"] = self.remote_head
+                expected = next((arg.split("=", 1)[1] for arg in argv if arg.startswith("expected_head_sha=")), None)
+                if expected is not None and expected != (self.remote_head or self.pr["headRefOid"]):
+                    raise queue.QueueError("HTTP 422: expected head changed")
+                self.pr["headRefOid"] = self.update_head
+                self.remote_head = self.update_head
+                self.stale = False
+                out = self.update_response if self.update_response is not None else (
+                    "HTTP/2 202 Accepted\n\n" + json.dumps({
+                        "message": "Updating pull request branch.",
+                        "url": f"https://api.github.com/repos/{queue.REPO}/pulls/{self.pr['number']}"
+                    }))
+            elif argv[2:4] == ["-X", "POST"]:
                 raise AssertionError(f"The queue must not write through gh api: {argv}")
             elif argv[2:4] == ["-X", "PATCH"]:
                 self.require_merged_before_patch()
@@ -626,6 +656,10 @@ class Fake:
                 out = [{"workflow_runs": runs}]  # malformed bodies are passed through as they are
             elif path.endswith("git/ref/heads/main"):
                 out = {"object": {"sha": self.canonical_main}}
+            elif "/git/ref/heads/task/" in path:
+                if self.remote_missing:
+                    raise queue.QueueError("HTTP 404: branch missing")
+                out = {"object": {"sha": self.remote_head or self.pr["headRefOid"]}}
             elif path.endswith("/branches/main/protection"):
                 self.settings_reads += 1
                 if "protection" in self.settings_errors:
@@ -646,12 +680,15 @@ class Fake:
                 out = self.check_run_pages if self.check_run_pages is not None else [
                     {"total_count": len(runs), "check_runs": runs}]
             elif "/workflows/symbolic-gleam.yml/runs?" in path:
-                out = [{"workflow_runs": [] if self.gleam_missing else [self.gleam_run()]}]
+                self.gleam_listing_reads += 1
+                out = [{"workflow_runs": [] if self.gleam_missing else
+                        ([self.gleam_run()] if self.gleam_later_runs is None or self.gleam_listing_reads == 1
+                         else self.gleam_later_runs)}]
             elif path.endswith("/workflows/symbolic-gleam.yml"):
                 out = {"id": 20}
             elif "/actions/runs/501/attempts/" in path:
                 job = dict(id=601, run_id=501, name="gleam-hosted", head_sha=self.pr["headRefOid"],
-                           status="completed", conclusion="success", **HOSTED_FIELDS,
+                           status="completed", conclusion="success", started_at="2026-11-09T01:00:10Z", **HOSTED_FIELDS,
                            steps=[{"name": "Verify the GitHub-hosted runner", "conclusion": "success"},
                                   {"name": "Run ./scripts/check.sh", "conclusion": "success"}])
                 job.update(self.gleam_job_changes)
@@ -662,8 +699,10 @@ class Fake:
             elif path.endswith("/actions/runs/501"):
                 self.gleam_reads += 1
                 out = self.gleam_run()
-                if self.gleam_rerun and self.gleam_reads == 2:
-                    out["run_attempt"] = 2
+                if self.gleam_reads == 2:
+                    out.update(self.gleam_end_changes)
+                    if self.gleam_rerun:
+                        out["run_attempt"] = 2
             elif "/workflows/" in path and "/runs?" not in path:
                 out = {"id": 10}
             elif "/workflows/" in path and "/runs?" in path:
@@ -856,8 +895,8 @@ class QueueTest(unittest.TestCase):
     def test_stale_main_updates_by_merge_and_checks_new_head(self):
         self.fake.stale = True
         self.q.process(79)
-        self.assertEqual(self.fake.commands(["gh", "pr", "update-branch"]),
-                         [["gh", "pr", "update-branch", "79", "-R", queue.REPO]])
+        self.assertEqual(self.fake.commands(UPDATE_PREFIX),
+                         [UPDATE_CMD])
         self.assertEqual(self.fake.commands(["gh", "pr", "merge"])[0][-1], B)
         self.assertIn(f"head={B}", self.fake.messages[-1])
 
@@ -995,7 +1034,7 @@ class QueueTest(unittest.TestCase):
         self.fake.move_main = True
         self.q.process(79)
         self.assertEqual(self.fake.dispatches, 2)
-        self.assertEqual(len(self.fake.commands(["gh", "pr", "update-branch"])), 1)
+        self.assertEqual(len(self.fake.commands(UPDATE_PREFIX)), 1)
         self.assertIn(f"run=102 jobs={jobs_text(202)} head={B}", self.fake.messages[-1])
 
     def test_dispatch_with_wrong_reported_base_is_refused(self):
@@ -1552,11 +1591,11 @@ class PullRequestEvidence(unittest.TestCase):
         self.fake.pr_runs = [self.fake.pr_run(700, head_sha=B)]
         self.q.process(79)
         self.assertEqual(0, self.fake.dispatches)
-        self.assertEqual(self.fake.commands(["gh", "pr", "update-branch"]),
-                         [["gh", "pr", "update-branch", "79", "-R", queue.REPO]])
+        self.assertEqual(self.fake.commands(UPDATE_PREFIX),
+                         [UPDATE_CMD])
         self.assertEqual(B, self.fake.commands(["gh", "pr", "merge"])[0][-1])
         # The fake refuses every write through gh api (cancel is a POST), so a cancel would have failed the test.
-        self.assertFalse([c for c in self.fake.calls if c[:2] == ["gh", "api"] and ("-X" in c or "POST" in c)])
+        self.assertEqual([UPDATE_CMD], [c for c in self.fake.calls if c[:2] == ["gh", "api"] and ("-X" in c or "POST" in c)])
         self.assertIn(f"run=700 jobs={jobs_text(200)} head={B}", self.fake.messages[-1])
 
     def test_the_queue_waits_for_the_run_of_the_new_head(self):
@@ -1698,14 +1737,16 @@ class PullRequestEvidence(unittest.TestCase):
         last_listing = max(i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and "/pulls?head=" in c[-1])
         merge = next(i for i, c in enumerate(calls) if c[:3] == ["gh", "pr", "merge"])
         evidence = max(i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and c[-1].endswith("/logs"))
-        gleam = max(i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and "symbolic-gleam.yml/runs?" in c[-1])
+        gleam = min(i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and "symbolic-gleam.yml/runs?" in c[-1])
+        final_gleam = max(i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and "symbolic-gleam.yml/runs?" in c[-1])
         last_view = max(i for i, c in enumerate(calls[:merge]) if c[:3] == ["gh", "pr", "view"])
         fetch = max(i for i, c in enumerate(calls[:merge]) if c[:2] == ["git", "fetch"])
         # The recheck comes after everything that takes time (evidence, Gleam wait, head and ancestry rereads).
-        self.assertTrue(max(evidence, gleam, last_view, fetch) < last_listing < merge)
+        self.assertTrue(max(evidence, gleam, fetch) < last_listing < last_view < merge)
         newer = [i for i, c in enumerate(calls) if c[:2] == ["gh", "api"] and "head_sha=" in c[-1] and "event=" not in c[-1]]
         self.assertEqual(1, len(newer))
-        self.assertTrue(max(evidence, gleam, last_view, fetch) < newer[0] < merge)
+        self.assertTrue(max(evidence, gleam, fetch, last_listing) < newer[0] < final_gleam < last_view < merge)
+        self.assertEqual(["gh", "api", f"repos/{queue.REPO}/git/ref/heads/main"], calls[merge - 1])
 
     def newer_run(self, run_id, **changes):
         run = dict(id=run_id, workflow_id=10, path=".github/workflows/symbolic-check.yml", event="pull_request",
@@ -1854,7 +1895,7 @@ class PullRequestEvidence(unittest.TestCase):
         self.fake.move_head = True
         self.refuses()
 
-    def test_the_queue_never_writes_through_the_api(self):
+    def test_the_queue_only_writes_the_conditional_branch_update_through_the_api(self):
         for stale in (False, True):
             with self.subTest(stale=stale):
                 self.setUp()
@@ -1862,7 +1903,7 @@ class PullRequestEvidence(unittest.TestCase):
                 self.fake.pr_runs = [self.fake.pr_run(700, head_sha=B if stale else A)]
                 self.q.process(79)
                 writes = [c for c in self.fake.calls if c[:2] == ["gh", "api"] and not queue.is_read_only(c)]
-                self.assertEqual([], writes)
+                self.assertEqual([UPDATE_CMD] if stale else [], writes)
                 self.assertFalse(hasattr(self.q, "cancel_duplicate_pr_run"))
 
 
@@ -1889,7 +1930,7 @@ class FreezeRule(unittest.TestCase):
         self.assertFalse(self.fake.merged)
         self.assertEqual(0, self.fake.dispatches)
         self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
-        self.assertFalse(self.fake.commands(["gh", "pr", "update-branch"]))
+        self.assertFalse(self.fake.commands(UPDATE_PREFIX))
 
     def test_green_main_does_not_freeze(self):
         self.q.process(79)
@@ -3084,8 +3125,8 @@ class DocsOnlyFastPath(unittest.TestCase):
         self.fake.main_runs = self.red_main()
         self.fake.main_head_runs = [self.fake.main_head_run(conclusion="failure")]
         self.q.process(79)
-        self.assertEqual([["gh", "pr", "update-branch", "79", "-R", queue.REPO]],
-                         self.fake.commands(["gh", "pr", "update-branch"]))
+        self.assertEqual([UPDATE_CMD],
+                         self.fake.commands(UPDATE_PREFIX))
         self.assertEqual(B, self.fake.commands(["gh", "pr", "merge"])[0][-1])
 
     def freeze_reads(self):
@@ -3151,8 +3192,8 @@ class DocsOnlyFastPath(unittest.TestCase):
         self.fake.main_runs = self.red_main()
         self.refuses("Main is frozen")
         self.assertEqual(0, self.fake.dispatches)
-        self.assertEqual([["gh", "pr", "update-branch", "79", "-R", queue.REPO]],
-                         self.fake.commands(["gh", "pr", "update-branch"]))
+        self.assertEqual([UPDATE_CMD],
+                         self.fake.commands(UPDATE_PREFIX))
         # No run of either head was looked up, adopted or dispatched.
         self.assertFalse([c for c in self.fake.calls if c[:2] == ["gh", "api"] and "/runs?" in c[-1]
                           and "event=push" not in c[-1]])
@@ -5034,14 +5075,15 @@ class TaskAmendment(unittest.TestCase):
         self.q.process(79)
         self.assertTrue(self.fake.merged)
 
-    def test_automated_queue_update_can_inherit_success(self):
+    def test_automated_async_update_cannot_inherit_success(self):
         head, moved, made = self.merges(None)
         self.use_merge(head, moved, made["clean"])
         self.review(A)
         self.fake.stale = True
         self.fake.status_pages[B] = [[]]
-        self.q.process(79)
-        self.assertTrue(self.fake.merged)
+        self.refuses("the automated reviewer's pass on the head is not finished")
+        self.assertEqual({}, self.q.updates)
+        self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
 
     def test_automated_worker_merge_needs_own_pass(self):
         self.ordinary_merge()
@@ -5097,16 +5139,26 @@ class TaskAmendment(unittest.TestCase):
         merged = self.git("rev-parse", "HEAD")
         self.fake.sha_map = {M: moved, A: head, B: made, HEAD_MERGE: merged}
 
-    def test_the_head_that_the_queue_made_in_this_run_counts_as_the_reviewed_head(self):
+    def test_async_update_cannot_inherit_amended_text_review(self):
         text = OWN_TEXT.replace("Close the gap.", "Close it.")
         head, moved, made = self.merges(text)
         self.use_merge(head, moved, made["clean"])
         self.review(A)
-        self.fake.stale = True                         # the queue merges main into the branch: the new head is B
+        self.fake.stale = True
+        self.refuses("amended task text without a review of it")
+        self.assertEqual({}, self.q.updates)
+
+    def test_async_update_with_fresh_marked_review_merges(self):
+        text = OWN_TEXT.replace("Close the gap.", "Close it.")
+        head, moved, made = self.merges(text)
+        self.use_merge(head, moved, made["clean"])
+        self.review(B)
+        self.fake.stale = True
         self.q.process(79)
         self.assertTrue(self.fake.merged)
         self.assertEqual([(900, text)], self.fake.patches)
-        self.assertEqual("", self.fake.real_git_text(["show", "--remerge-diff", "--format=", B]).strip())
+        self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
+        self.assertEqual({}, self.q.updates)
 
     def test_a_queue_made_head_with_a_conflict_resolution_or_other_parents_is_refused(self):
         for label in ("resolved", "other"):
@@ -5116,7 +5168,7 @@ class TaskAmendment(unittest.TestCase):
                 self.use_merge(head, moved, made[label])
                 self.review(A)
                 self.fake.stale = True
-                self.refuses("amended task text without a review of it")
+                self.refuses("Branch update result does not match its requested lineage")
 
     def test_a_merge_pushed_by_another_identity_is_refused_though_its_tree_equals_the_queues(self):
         # The head B is the queue's clean merge of main, with the reviewed head as first parent, but no update-branch
@@ -5868,6 +5920,348 @@ class TaskAmendment(unittest.TestCase):
         self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
         self.review(suffix="")
         self.refuses("amended task text without a review of it")
+
+    # ELZ-581: admission races, with actual ordinary, amended and new-row task files.
+    def admission(self, kind, adopted=False):
+        if kind == "ordinary":
+            self.head()
+            self.review(suffix="")
+        elif kind == "amendment":
+            self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
+            self.review()
+        elif kind == "publication":
+            self.one_pr_head()
+        else:
+            raise AssertionError(kind)
+        if adopted:
+            self.fake.pr_runs = [self.fake.pr_run(700)]
+
+    def after_final_check(self, method, action):
+        original = getattr(self.q, method)
+        def checked(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if self.fake.reads >= 2:
+                action()
+            return result
+        setattr(self.q, method, checked)
+
+    def later_final_pr(self, before=None, after=None):
+        original = self.q.pr
+        def final(number, *args, **kwargs):
+            last = kwargs.get("wait") is False and not self.fake.stale
+            if last and before:
+                before()
+            pr = original(number, *args, **kwargs)
+            if last and after:
+                after()
+            return pr
+        self.q.pr = final
+
+    def new_ancestor(self):
+        earlier = self.fake.sha_map[A]
+        self.write("later", "reviewed later code\n")
+        now = self.commit("reviewed later head")
+        self.fake.sha_map.update({A: now, HEAD_MERGE: now, "d" * 40: earlier})
+        self.git("merge-base", "--is-ancestor", earlier, now)
+        return "d" * 40
+
+    def test_late_base_moves_during_final_admission_checks(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for method in ("amendment", "reviewed", "resolved_threads", "check_main_not_frozen_unless_text_only",
+                           "check_settings"):
+                with self.subTest(kind=kind, method=method):
+                    self.setUp()
+                    self.admission(kind)
+                    # The changed canonical base is already an ancestor of the checked head.
+                    ancestor = self.new_ancestor()
+                    self.after_final_check(method, lambda: setattr(self.fake, "canonical_main", ancestor))
+                    self.refuses("Canonical main changed after evidence")
+
+    def test_last_pr_changed_body_refused_for_each_admission(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.admission(kind)
+                self.later_final_pr(before=lambda: self.fake.pr.update(body="changed after checks"))
+                self.refuses("PR admission changed: body")
+
+    def test_last_pr_unknown_or_conflicting_mergeability_refused_without_wait(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for state in ("UNKNOWN", "CONFLICTING"):
+                with self.subTest(kind=kind, state=state):
+                    self.setUp()
+                    self.admission(kind)
+                    now = []
+                    def changed():
+                        now.append(self.fake.now)
+                        self.fake.pr["mergeable"] = state
+                    self.later_final_pr(before=changed)
+                    self.refuses("PR is not mergeable")
+                    self.assertEqual([self.fake.now], now)
+
+    def test_main_advances_during_last_pr_read(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.admission(kind)
+                ancestor = self.new_ancestor()
+                self.later_final_pr(after=lambda: setattr(self.fake, "canonical_main", ancestor))
+                self.refuses("Canonical main changed after evidence")
+
+    def test_last_pr_changed_head_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.admission(kind)
+                self.later_final_pr(before=lambda: self.fake.pr.update(headRefOid=B))
+                self.refuses("PR admission changed: headRefOid")
+
+    def test_last_pr_missing_body_or_created_time_refused(self):
+        for key, diagnostic in (("body", "Missing or invalid PR body"),
+                                ("createdAt", "Invalid PR creation time")):
+            with self.subTest(key=key):
+                self.setUp()
+                self.admission("ordinary")
+                self.later_final_pr(before=lambda: self.fake.pr.pop(key))
+                self.refuses(diagnostic)
+
+    def test_unchanged_final_admission_merges_once(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.admission(kind, adopted=True)
+                self.q.process(79)
+                self.assertEqual(1, len(self.fake.commands(["gh", "pr", "merge"])))
+                if kind == "amendment":
+                    self.assertEqual(1, len(self.patch_calls()))
+                elif kind == "publication":
+                    self.assertEqual([], self.patch_calls())
+                    self.assertTrue(any(m.startswith("ELZOO ISSUE BODY VERIFIED #902") for m in self.fake.messages))
+                else:
+                    self.assertEqual([], self.patch_calls())
+
+    def test_late_backend_attempt_in_progress_or_green_partial_rerun_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for adopted in (False, True):
+                for status, conclusion in (("in_progress", None), ("completed", "success")):
+                    with self.subTest(kind=kind, adopted=adopted, status=status):
+                        self.setUp()
+                        self.admission(kind, adopted=adopted)
+                        self.after_final_check("check_settings", lambda: self.fake.run_changes.update(
+                            run_attempt=2, status=status, conclusion=conclusion,
+                            run_started_at="2026-11-09T01:00:15Z"))
+                        self.refuses("Run changed after evidence")
+                        # No attempt-2 jobs can cover the attempt-1 jobs already collected.
+                        self.assertFalse(any("/attempts/2/jobs" in call[-1] for call in self.fake.calls))
+
+    def test_late_backend_attempt_only_changes_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for adopted in (True, False):
+                with self.subTest(kind=kind, adopted=adopted):
+                    self.setUp()
+                    self.admission(kind, adopted=adopted)
+                    # Isolate the attempt number, even when the API reports the same start.
+                    self.after_final_check("check_settings", lambda: self.fake.run_changes.update(run_attempt=2))
+                    self.refuses("Run changed after evidence")
+
+    def test_late_backend_identity_start_conclusion_or_invalid_attempt_refused(self):
+        for change, diagnostic in (
+            ({"run_attempt": None}, "Missing or invalid Run attempt"),
+            ({"run_attempt": True}, "Missing or invalid Run attempt"),
+            ({"run_attempt": 0}, "Missing or invalid Run attempt"),
+            ({"run_started_at": None}, "Invalid Run start"),
+            ({"run_started_at": "2026-11-09T01:00:06Z"}, "Run changed after evidence"),
+            ({"id": 9999}, "Run changed after evidence"),
+            ({"head_sha": B}, "Run changed after evidence"),
+            ({"conclusion": "failure"}, "Run changed after evidence"),
+        ):
+            with self.subTest(change=change):
+                self.setUp()
+                self.admission("ordinary")
+                self.after_final_check("check_settings", lambda: self.fake.run_changes.update(change))
+                self.refuses(diagnostic)
+
+    def test_initial_backend_attempt_must_be_plain_positive_integer(self):
+        for attempt in (None, True, "1", 0, -1):
+            with self.subTest(attempt=attempt):
+                self.setUp()
+                self.admission("ordinary")
+                self.fake.run_changes["run_attempt"] = attempt
+                self.refuses("Missing or invalid Run attempt")
+
+    def test_late_newer_backend_pr_run_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for adopted in (True, False):
+                with self.subTest(kind=kind, adopted=adopted):
+                    self.setUp()
+                    self.admission(kind, adopted=adopted)
+                    self.after_final_check("check_settings", lambda: self.fake.extra_head_runs.append(
+                        self.fake.pr_run(9999)))
+                    self.refuses("is newer than the evidence run")
+
+    def test_late_unrelated_backend_dispatch_run_not_a_refusal(self):
+        self.admission("ordinary", adopted=True)
+        self.after_final_check("check_settings", lambda: self.fake.extra_head_runs.append(
+            self.fake.pr_run(9999, event="workflow_dispatch")))
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+
+    def test_late_gleam_attempt_or_newer_id_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for change, diagnostic in (
+                (lambda: self.fake.gleam_changes.update(run_attempt=2), "Gleam run changed after evidence"),
+                (lambda: self.fake.gleam_changes.update(run_started_at="2026-11-09T01:00:06Z"),
+                 "Gleam run changed after evidence"),
+                (lambda: self.fake.gleam_changes.update(status="in_progress", conclusion=None),
+                 "Gleam run changed after evidence"),
+                (lambda: setattr(self.fake, "gleam_later_runs",
+                                 [self.fake.gleam_run(), dict(self.fake.gleam_run(), id=9999)]),
+                 "Latest Gleam run does not match the checked run"),
+            ):
+                with self.subTest(kind=kind, diagnostic=diagnostic):
+                    self.setUp()
+                    self.admission(kind)
+                    self.after_final_check("check_settings", change)
+                    self.refuses(diagnostic)
+
+    def test_late_gleam_identity_or_malformed_attempt_refused(self):
+        for change, diagnostic in (
+            ({"id": 9999}, "Gleam run changed after evidence"),
+            ({"head_sha": B}, "Gleam run changed after evidence"),
+            ({"run_attempt": True}, "Missing or invalid Gleam run attempt"),
+            ({"run_attempt": None}, "Missing or invalid Gleam run attempt"),
+            ({"run_started_at": None}, "Invalid Gleam run start"),
+            ({"conclusion": "failure"}, "Gleam run changed after evidence"),
+        ):
+            with self.subTest(change=change):
+                self.setUp()
+                self.admission("ordinary")
+                self.after_final_check("check_settings", lambda: self.fake.gleam_changes.update(change))
+                self.refuses(diagnostic)
+
+    def test_gleam_run_without_required_path_has_no_gleam_reads(self):
+        self.admission("ordinary")
+        self.fake.diff_paths = ["pieces/state/audit-log/README.md"]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual(0, self.fake.gleam_reads)
+        self.assertEqual(0, self.fake.gleam_listing_reads)
+
+    def test_initial_gleam_executed_job_must_belong_to_checked_attempt(self):
+        for run, job, diagnostic in (
+            ({}, {"started_at": "2026-11-09T01:00:04Z"}, "Gleam job did not execute"),
+            ({}, {"started_at": None}, "Invalid Gleam job start"),
+            ({}, {"started_at": "wrong"}, "Invalid Gleam job start"),
+            ({"run_started_at": None}, {}, "Invalid Gleam run start"),
+            ({"run_started_at": "wrong"}, {}, "Invalid Gleam run start"),
+            ({"run_attempt": None}, {}, "Missing or invalid Gleam run attempt"),
+            ({"run_attempt": True}, {}, "Missing or invalid Gleam run attempt"),
+            ({"run_attempt": 0}, {}, "Missing or invalid Gleam run attempt"),
+            ({"run_attempt": "1"}, {}, "Missing or invalid Gleam run attempt"),
+        ):
+            with self.subTest(run=run, job=job):
+                self.setUp()
+                self.admission("ordinary")
+                self.fake.gleam_changes.update(run)
+                self.fake.gleam_job_changes.update(job)
+                self.refuses(diagnostic)
+
+    def test_gleam_attempt_start_changes_on_collection_reread(self):
+        self.admission("ordinary")
+        self.fake.gleam_end_changes["run_started_at"] = "2026-11-09T01:00:06Z"
+        self.refuses("Gleam run changed while collecting evidence")
+
+    def test_complete_new_attempt_is_checked_on_fresh_queue_run(self):
+        self.admission("ordinary", adopted=True)
+        self.fake.run_changes.update(run_attempt=2, run_started_at="2026-11-09T01:00:06Z")
+        self.fake.gleam_changes.update(run_attempt=2, run_started_at="2026-11-09T01:00:06Z")
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertTrue(any("/attempts/2/jobs" in call[-1] for call in self.fake.calls))
+
+    def test_conditional_update_race_preserves_new_remote_head(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.admission(kind)
+                self.fake.stale = True
+                self.fake.update_race = True
+                try:
+                    self.refuses("HTTP 422: expected head changed")
+                finally:
+                    self.assertEqual("d" * 40, self.fake.remote_head)
+                self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
+                self.assertEqual({}, self.q.updates)
+                self.assertEqual(0, self.fake.dispatches)
+
+    def test_stale_update_missing_or_mismatched_canonical_branch_refused(self):
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                self.setUp()
+                self.admission("ordinary")
+                self.fake.stale = True
+                self.fake.remote_missing = missing
+                self.fake.remote_head = "d" * 40
+                self.refuses("branch missing" if missing else "Canonical branch changed before update")
+                self.assertEqual([], self.fake.commands(UPDATE_PREFIX))
+
+    def test_stale_update_failed_or_ambiguous_write_not_retried(self):
+        for error, response, diagnostic in (
+            ("HTTP 502: Bad Gateway", None, "HTTP 502"),
+            (None, "HTTP/2 200 OK\n\n{}", "Ambiguous branch update response"),
+            (None, "HTTP/2 202 Accepted\n\nnot JSON", "Ambiguous branch update response"),
+        ):
+            with self.subTest(error=error, response=response):
+                self.setUp()
+                self.admission("ordinary")
+                self.fake.stale = True
+                self.fake.update_error = error
+                self.fake.update_response = response
+                self.refuses(diagnostic)
+                self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
+                self.assertEqual({}, self.q.updates)
+                self.assertEqual(0, self.fake.dispatches)
+
+    def test_stale_update_unrelated_push_before_readback_refused(self):
+        head, moved, made = self.merges(None)
+        self.use_merge(head, moved, made["other"])
+        self.review(A, suffix="")
+        self.fake.stale = True
+        self.refuses("Branch update result does not match its requested lineage")
+        self.assertEqual({}, self.q.updates)
+
+    def test_async_clean_update_with_ordinary_coverage_and_exact_bot_pass_merges(self):
+        head, moved, made = self.merges(None)
+        self.use_merge(head, moved, made["clean"])
+        self.review(A, suffix="")
+        self.fake.stale = True
+        self.fake.status_pages[B] = [[self.fake.status()]]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
+        self.assertEqual(1, len(self.fake.commands(["gh", "pr", "merge"])))
+        self.assertEqual({}, self.q.updates)
+        self.assertEqual([], self.patch_calls())
+
+    def test_both_async_result_authorships_need_exact_head_review(self):
+        for amendment in (False, True):
+            for other in (False, True):
+                with self.subTest(amendment=amendment, other=other):
+                    self.setUp()
+                    text = OWN_TEXT.replace("Close the gap.", "Close it.") if amendment else None
+                    head, moved, made = self.merges(text)
+                    chosen = made["clean"]
+                    if other:
+                        chosen = self.git("commit-tree", self.git("rev-parse", chosen + "^{tree}"),
+                                          "-p", head, "-p", moved, "-m", "independent same-lineage push")
+                    self.use_merge(head, moved, chosen)
+                    self.review(A, suffix=" (code and amended task text)" if amendment else "")
+                    self.fake.stale = True
+                    self.fake.status_pages[B] = [[]]
+                    self.refuses("amended task text without a review of it" if amendment else
+                                 "the automated reviewer's pass on the head is not finished")
+                    self.assertEqual({}, self.q.updates)
+                    self.assertEqual([UPDATE_CMD], self.fake.commands(UPDATE_PREFIX))
 
     # Pre-review pass 2: every failure after the merge call stops the run with the NOT UPDATED line.
 
