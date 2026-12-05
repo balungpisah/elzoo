@@ -16859,6 +16859,30 @@
       "issue": 1470,
       "url": "https://github.com/balungpisah/elzoo/issues/1470",
       "issue_body_sha256": "40a6f517fb953376d007ff3488999aa484cda05410b5c3184eb959998ffa9c91"
+    },
+    {
+      "id": "ELZ-579",
+      "title": "ELZ-579 \u2014 assembly/run-host drives renewal and paused-deadline scenarios by events and clocks",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-578",
+        "ELZ-506"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-579-runhost-renewal-timing.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1495,
+      "url": "https://github.com/balungpisah/elzoo/issues/1495",
+      "issue_body_sha256": "05cfa316fba7f444e7e49fb77493bbbb325c8f03568befb57315327be2742dc6"
     }
   ],
   "entries": [
