@@ -1240,14 +1240,36 @@ defmodule Elzoo.RecipeStoreTest do
       assert {:ok, :pinned} = RecipeStore.pin(rs, c, pinned, "run-1")
       advance(ctx)
 
-      assert {:ok, p1} = RecipeStore.sweep_deleted(rs, c, limit: 2)
-      assert {:ok, p2} = RecipeStore.sweep_deleted(rs, c, limit: 2, after: p1.next)
-      assert {:ok, p3} = RecipeStore.sweep_deleted(rs, c, limit: 2, after: p2.next)
+      # Inspect the effects immediately after each page, not only at the
+      # end: the implementation must not erase later-page versions early.
+      check_page = fn seen ->
+        for id <- [live, pinned] do
+          assert {:ok, [%{state: :committed}]} = artifact_versions(art, c, id)
+          assert {:ok, %{"identity" => ^id}} = RecipeStore.get(rs, c, id)
+        end
 
-      for id <- [live, pinned] do
-        assert {:ok, [%{state: :committed}]} = artifact_versions(art, c, id)
-        assert {:ok, %{"identity" => ^id}} = RecipeStore.get(rs, c, id)
+        for id <- ids do
+          if id in seen do
+            assert 2 == length(assert_erased(art, c, id))
+          else
+            assert {:ok, [%{state: :deleted}, %{state: :committed} = leftover]} =
+                     artifact_versions(art, c, id)
+
+            assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, leftover.object_key)
+          end
+        end
       end
+
+      assert {:ok, p1} = RecipeStore.sweep_deleted(rs, c, limit: 2)
+      seen = Map.keys(p1.results)
+      check_page.(seen)
+
+      assert {:ok, p2} = RecipeStore.sweep_deleted(rs, c, limit: 2, after: p1.next)
+      seen = seen ++ Map.keys(p2.results)
+      check_page.(seen)
+
+      assert {:ok, p3} = RecipeStore.sweep_deleted(rs, c, limit: 2, after: p2.next)
+      check_page.(seen ++ Map.keys(p3.results))
 
       assert p1 == %{results: %{a => :deleted, b => :deleted}, next: b}
       assert p2 == %{results: %{d => :deleted, e => :deleted}, next: e}
@@ -1277,6 +1299,34 @@ defmodule Elzoo.RecipeStoreTest do
 
       assert {:error, {:invalid, :caller}} = RecipeStore.sweep_deleted(rs, %{}, [])
       assert {:error, {:invalid, :store}} = RecipeStore.sweep_deleted(nil, c, [])
+    end
+
+    dual "one live generation read per sweep; default limit and both accepted endpoints",
+         %{store: store, c: c, stream: stream} = ctx do
+      ids = for n <- 1..21, do: H.package(version: "bound-#{n}")["identity"]
+      sorted = Enum.sort(ids)
+      payloads = Enum.map(ids, &Jason.encode!(%{"v" => 1, "identity" => &1}))
+      :ok = H.append!(store, stream, "recipe_stored", payloads)
+      :ok = H.append!(store, stream, "recipe_deleted", payloads)
+      parent = self()
+
+      hook = fn stream, from, limit ->
+        send(parent, {:sweep_tenant_read, stream, from, limit})
+      end
+
+      %{rs: rs} = sweep_handles(store, ctx, read_hook: hook)
+      advance(ctx)
+
+      for {opts, limit} <- [{[limit: 1], 1}, {[], 20}, {[limit: 100], 100}] do
+        {page, rest} = Enum.split(sorted, limit)
+        expected = Map.new(page, &{&1, :deleted})
+        next = if rest == [], do: nil, else: List.last(page)
+        assert {:ok, %{results: ^expected, next: ^next}} = RecipeStore.sweep_deleted(rs, c, opts)
+
+        # All 42 records fit in one range read, excluding head probes.
+        assert_received {:sweep_tenant_read, ^stream, 1, 42}
+        refute_received {:sweep_tenant_read, _, _, _}
+      end
     end
 
     dual "a deterministic racing mark is left for the next cycle; live and marked puts keep their rules",
@@ -1313,17 +1363,57 @@ defmodule Elzoo.RecipeStoreTest do
       assert 1 == length(assert_erased(art, c, z))
     end
 
-    dual "no recorded artifact is complete but a malformed tenant log refuses the read",
-         %{store: store, c: c, stream: stream} = ctx do
-      %{rs: rs} = sweep_handles(store, ctx)
+    defp unrecorded_mark!(store, stream, art, c) do
       id = H.package()["identity"]
       payload = Jason.encode!(%{"v" => 1, "identity" => id})
       :ok = H.append!(store, stream, "recipe_stored", [payload])
       :ok = H.append!(store, stream, "recipe_deleted", [payload])
+      key = "artifacts/#{c.tenant}/#{H.artifact_id(id)}/no-record"
+      assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, key, "v")
+      assert {:error, :not_found} = Artifact.delete_all(art, c, H.artifact_id(id))
+      {id, key}
+    end
+
+    dual "no recorded artifact still sweeps unrecorded keys; malformed tenant log refuses the read",
+         %{store: store, c: c, stream: stream} = ctx do
+      %{rs: rs, art: art} = sweep_handles(store, ctx)
+      {id, key} = unrecorded_mark!(store, stream, art, c)
       advance(ctx)
       assert {:ok, %{results: %{^id => :deleted}, next: nil}} = RecipeStore.sweep_deleted(rs, c, [])
+      assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, key)
       :ok = H.append!(store, stream, "recipe_stored", ["not json"])
       assert {:error, {:log, :malformed}} = RecipeStore.sweep_deleted(rs, c, [])
+    end
+
+    dual "no recorded artifact with refused listing is incomplete",
+         %{store: store, c: c, stream: stream} = ctx do
+      %{rs: rs, art: art} = sweep_handles(store, ctx)
+      {id, key} = unrecorded_mark!(store, stream, art, c)
+      advance(ctx)
+
+      refused =
+        H.object_store_reply!(fn head ->
+          case String.split(head, " ", parts: 2) do
+            ["GET", _] ->
+              sweep_response("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>")
+
+            ["DELETE", _] ->
+              sweep_response("204 No Content")
+          end
+        end)
+
+      %{rs: rs_refused} = sweep_handles(store, ctx, object_store: refused)
+
+      assert {:ok,
+              %{
+                results: %{^id => {:delete_incomplete, {:object_store_refused, :denied}}},
+                next: nil
+              }} =
+               RecipeStore.sweep_deleted(rs_refused, c, [])
+
+      assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, key)
+      assert {:ok, %{results: %{^id => :deleted}, next: nil}} = RecipeStore.sweep_deleted(rs, c, [])
+      assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, key)
     end
 
     dual "unrecorded keys are swept over multiple pages; refused listing is incomplete",

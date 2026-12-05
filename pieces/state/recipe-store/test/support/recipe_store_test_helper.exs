@@ -36,7 +36,8 @@ end
 # A Store of the test that wraps a ready Store and lets a hook of the test see
 # each append first. The hook gives `:pass` or `{:reply, reply}`; the reply is
 # the raw Store reply (a refusal, a conflict) and nothing is written then. An
-# optional `:head_hook` sees the stream of each head read first.
+# optional `:head_hook` sees the stream of each head read first, and
+# `:read_hook` sees each range read.
 defmodule Elzoo.RecipeStore.TestStore do
   def wrap({_, inner_opts} = inner, hook),
     do: {__MODULE__, inner_opts |> Map.new() |> Map.merge(%{inner: inner, hook: hook})}
@@ -48,7 +49,11 @@ defmodule Elzoo.RecipeStore.TestStore do
     m.head(i, stream)
   end
 
-  def read({_, %{inner: {m, _} = i}}, stream, from, limit), do: m.read(i, stream, from, limit)
+  def read({_, %{inner: {m, _} = i} = opts}, stream, from, limit) do
+    if hook = Map.get(opts, :read_hook), do: hook.(stream, from, limit)
+    m.read(i, stream, from, limit)
+  end
+
   def read_at({_, %{inner: {m, _} = i}}, stream, seq), do: m.read_at(i, stream, seq)
 
   def latest_checkpoint({_, %{inner: {m, _} = i}}, stream, version),
@@ -199,7 +204,8 @@ defmodule Elzoo.RecipeStore.TestHelper do
   @doc """
   A RecipeStore over `store`. `:artifact_hook` and `:log_hook` wrap the Store
   of the artifact handle and the `log` of the Piece; `:max_bytes` bounds an
-  artifact. `:head_hook` sees each head read of the `log`, and `:log_limits`
+  artifact. `:head_hook` and `:read_hook` see head and range reads of the
+  `log`, respectively, and `:log_limits`
   replaces the limits that the Piece reads from its `log`. `:clock` and
   `:staging_ttl_ms` go to the artifact handle.
   """
@@ -216,12 +222,13 @@ defmodule Elzoo.RecipeStore.TestHelper do
       )
 
     log =
-      if opts[:head_hook] || opts[:log_limits] do
+      if opts[:head_hook] || opts[:read_hook] || opts[:log_limits] do
         {m, o} = TestStore.wrap(store, opts[:log_hook] || fn _, _, _ -> :pass end)
 
         {m,
          o
          |> Map.put(:head_hook, opts[:head_hook])
+         |> Map.put(:read_hook, opts[:read_hook])
          |> Map.update!(:limits, &(opts[:log_limits] || &1))}
       else
         wrap.(store, opts[:log_hook])
