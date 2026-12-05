@@ -78,7 +78,7 @@ Paths: `pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs`,
 
 ## Acceptance
 
-1. On a disposable PostgreSQL 16 service, with the ordinary migration role not a superuser and not CREATEROLE,
+1. On the pinned disposable PostgreSQL 19 service, with the ordinary migration role not a superuser and not CREATEROLE,
    and the admin variable valid, exercise T9 and T10 and all unchanged T14 and ELZ-562 tests. Require named
    success evidence of both privileged subcases, not simply a green suite. The recorded audit changes and
    Store records show the bypass/no-bypass distinction and authorization expected outcomes. Preserve the

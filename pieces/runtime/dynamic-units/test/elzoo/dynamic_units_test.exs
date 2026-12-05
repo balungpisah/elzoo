@@ -75,8 +75,10 @@ defmodule Elzoo.DynamicUnitsTest do
   defp pool(ctx, registry \\ RegistryA, extra \\ []) do
     start_supervised!({Registry, keys: :unique, name: registry}, id: registry)
 
+    {max_children, extra} = Keyword.pop(extra, :max_children, 2)
+
     sup =
-      start_supervised!({DynamicSupervisor, strategy: :one_for_one, max_children: 2},
+      start_supervised!({DynamicSupervisor, strategy: :one_for_one, max_children: max_children},
         id: {registry, :children}
       )
 
@@ -345,6 +347,9 @@ defmodule Elzoo.DynamicUnitsTest do
     assert_receive {:starting, {:ok, first}}
     assert_receive {:waiting, {:ok, ^first}}
     {:ok, second} = DynamicUnits.start(d, "two")
+    assert_supervisor_members(p, [first, second])
+    assert Registry.lookup(p.registry, "one") == [{first, nil}]
+    assert Registry.lookup(p.registry, "two") == [{second, nil}]
     assert {:error, :capacity} = DynamicUnits.start(d, "three")
     assert {:error, :capacity} = DynamicUnits.route(d, "three", {:durable_unit_input, "id", 1})
     assert rows(ctx.store, "three") == []
@@ -404,48 +409,159 @@ defmodule Elzoo.DynamicUnitsTest do
 
     assert_receive {:third, {:ok, third}}
     refute Process.alive?(second)
-    assert DynamicSupervisor.count_children(p.supervisor).active == 2
-    assert Process.alive?(third)
+    assert_dy3_members(p, first, second, third, true, false)
+    dy3_restart(ctx, p, first, second, third, false)
+    eventually(fn -> Registry.lookup(p.registry, "two") == [] end)
+  end
 
+  test "DY3 delayed Registry cleanup is not a third live child or a free supervisor slot", ctx do
+    ctx = Map.put(ctx, :observer, self())
+    # Separate held-restart fixture: the earlier ordinary capacity checks
+    # must not mask a change to the pool's cap at this boundary.
+    p = pool(ctx, RegistryA, max_children: 2)
+    d = p.directory
+    {:ok, first} = DynamicUnits.start(d, "one")
+    {:ok, second} = DynamicUnits.start(d, "two")
+    assert_supervisor_members(p, [first, second])
+    assert Registry.lookup(p.registry, "one") == [{first, nil}]
+    assert Registry.lookup(p.registry, "two") == [{second, nil}]
+
+    # The unique Registry has one partition in this fixture. Registry lookup
+    # is an ETS read; delaying the partition's EXIT handling leaves the dead
+    # second registration present without occupying a supervisor child slot.
+    assert [{_, partition, :worker, _}] = Supervisor.which_children(p.registry)
+    :ok = :sys.suspend(partition)
+
+    try do
+      assert :ok = DynamicUnits.stop(d, "two")
+      refute Process.alive?(second)
+      assert Registry.lookup(p.registry, "two") == [{second, nil}]
+      assert {:ok, third} = DynamicUnits.start(d, "three")
+      assert_dy3_members(p, first, second, third, true, true)
+      dy3_restart(ctx, p, first, second, third, true)
+
+      # Demonstrate the stale row actually goes away, not merely that it was
+      # tolerated. The outer cleanup is independent of this ordinary resume.
+      :ok = :sys.resume(partition)
+      eventually(fn -> Registry.lookup(p.registry, "two") == [] end)
+    after
+      if Process.alive?(partition), do: :sys.resume(partition)
+    end
+  end
+
+  defp dy3_restart(ctx, p, first, second, third, stale?) do
+    d = p.directory
     assert {:ok, :applied} = DurableUnit.step(first, "state", 5)
     probe(%{block_offer: true})
     Process.exit(first, :kill)
-    assert_receive {:offered, restarted, %Outbox.Item{}}
-    # Skip the earlier offer made by the original live child.
-    restarted =
-      if restarted == first do
-        receive do: ({:offered, pid, %Outbox.Item{}} -> pid)
-      else
-        restarted
-      end
+
+    assert_receive {:offered, restarted, %Outbox.Item{stream: "one"}}
+                   when restarted != first,
+                   30_000
 
     async_call(:restart_start, fn -> DynamicUnits.start(d, "one") end)
     async_call(:restart_capacity, fn -> DynamicUnits.start(d, "four") end)
 
-    if recovery_after_init?() do
-      # ELZ-517: the restart's recovery runs after init; the restarting identity's start waits
-      # for its first answer (or is busy before the restart announced itself).
-      assert Registry.count(p.registry) == 2
+    after_init? = recovery_after_init?()
+
+    try do
+      if after_init? do
+        # The held recovery runs after init on the pinned runtime. The
+        # supervisor can answer and must refuse "four" before we release it.
+        assert_receive {:restart_capacity, capacity}, 30_000
+        snapshot = dy3_snapshot(p, true)
+        assert capacity == {:error, :capacity}, "DY3 held capacity: #{inspect(snapshot)}"
+        assert_dy3_members(p, restarted, second, third, true, stale?)
+
+        if stale? do
+          IO.puts(
+            "ELZ-585 held restart: raw Registry rows=#{Registry.count(p.registry)}, active=#{snapshot.supervisor.counts.active}, specs=#{snapshot.supervisor.counts.specs}, fourth=capacity"
+          )
+        end
+      else
+        # In-init recovery occupies the supervisor. Do not query it until
+        # release; the pending call cannot be mistaken for a free slot.
+        refute_receive {:restart_start, _}, 30
+        refute_receive {:restart_capacity, _}, 30
+        assert_dy3_members(p, restarted, second, third, false, stale?)
+      end
+    after
       probe(%{block_offer: false})
       send(restarted, :continue)
-      assert_receive {:restart_start, start_reply}, 30_000
-      assert start_reply in [{:ok, restarted}, {:error, :busy}]
-    else
-      # With recovery in init/1 the restart holds the supervisor, and a call about the
-      # restarting identity reads the supervisor, so it waits; the start of "four" waits in
-      # its own starter.
-      refute_receive {:restart_start, _}, 30
-      assert Registry.count(p.registry) == 2
-      probe(%{block_offer: false})
-      send(restarted, :continue)
-      assert_receive {:restart_start, start_reply}, 30_000
-      assert start_reply in [{:ok, restarted}, {:error, :busy}]
     end
 
-    assert_receive {:restart_capacity, {:error, :capacity}}, 30_000
+    assert_receive {:restart_start, start_reply}, 30_000
+    assert start_reply in [{:ok, restarted}, {:error, :busy}]
+
+    unless after_init? do
+      assert_receive {:restart_capacity, capacity}, 30_000
+
+      assert capacity == {:error, :capacity},
+             "DY3 released capacity: #{inspect(dy3_snapshot(p, true))}"
+    end
+
     eventually(fn -> DynamicUnits.find(d, "one") == {:ok, restarted} end)
     assert DurableUnit.snapshot(restarted) == 11
-    assert DynamicSupervisor.count_children(p.supervisor).active == 2
+    assert_dy3_members(p, restarted, second, third, true, stale?)
+    assert DynamicUnits.find(d, "four") == :not_found
+
+    assert {:error, :capacity} =
+             DynamicUnits.route(d, "four", {:durable_unit_input, "no-room", 99})
+
+    assert rows(ctx.store, "four") == []
+    refute_received {:evaluated, _, _, 99}
+  end
+
+  # This snapshot never synchronously asks an occupied in-init supervisor.
+  # Only the Registry identity/liveness evidence is available until release.
+  defp dy3_snapshot(p, supervisor?) do
+    registry =
+      Map.new(["one", "two", "three", "four"], fn id ->
+        {id, for({pid, _} <- Registry.lookup(p.registry, id), do: {pid, Process.alive?(pid)})}
+      end)
+
+    supervisor =
+      if supervisor? do
+        %{
+          counts: DynamicSupervisor.count_children(p.supervisor),
+          children: DynamicSupervisor.which_children(p.supervisor)
+        }
+      else
+        :held_in_init
+      end
+
+    %{registry: registry, supervisor: supervisor}
+  end
+
+  defp assert_supervisor_members(p, expected) do
+    snapshot = dy3_snapshot(p, true)
+    assert_exact_children(snapshot, expected)
+  end
+
+  defp assert_exact_children(snapshot, expected) do
+    %{counts: counts, children: children} = snapshot.supervisor
+    pids = Enum.map(children, fn {_, pid, _, _} -> pid end)
+    message = "DY3 supervisor membership: #{inspect(snapshot)}"
+    assert counts.active == 2 and counts.specs == 2, message
+    assert Enum.sort(pids) == Enum.sort(expected), message
+    assert Enum.all?(pids, &Process.alive?/1), message
+  end
+
+  defp assert_dy3_members(p, one, stopped, three, supervisor?, stale?) do
+    snapshot = dy3_snapshot(p, supervisor?)
+    registry = snapshot.registry
+    message = "DY3 identity/liveness: #{inspect(snapshot)}"
+    assert registry["one"] == [{one, true}], message
+    assert registry["three"] == [{three, true}], message
+    assert registry["two"] in [[], [{stopped, false}]], message
+    assert registry["four"] == [], message
+    if supervisor?, do: assert_exact_children(snapshot, [one, three])
+
+    if stale? do
+      assert registry["two"] == [{stopped, false}], message
+      # Observation only: the raw count includes the deliberately stale row.
+      assert Registry.count(p.registry) == 3, message
+    end
   end
 
   test "DY4 OTP abnormal replacement, durable recovery, named shutdown and intensity", ctx do
