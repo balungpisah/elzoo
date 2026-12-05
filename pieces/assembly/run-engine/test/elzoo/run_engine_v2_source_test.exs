@@ -261,17 +261,58 @@ end
 # Forward to the real Run owner except for an armed release reply.
 defmodule Elzoo.RunEngine.V2SourceReleaseProbe do
   use GenServer
+  alias Elzoo.Run
 
   def init(state), do: {:ok, state}
 
-  def handle_call({:command, %{kind: :release_approved}} = message, _from, {owner, mode} = state) do
+  def handle_call({:status, run_id} = message, _from, {owner, mode} = state) do
+    rollover =
+      Agent.get_and_update(mode, fn
+        {:rollover, 1, parent} -> {parent, {:observe_release, parent}}
+        {:rollover, remaining, parent} -> {nil, {:rollover, remaining - 1, parent}}
+        other -> {nil, other}
+      end)
+
+    if rollover do
+      {:ok, before} = Run.status(owner, run_id)
+
+      {:ok, revision, _} =
+        Run.command(owner, %{
+          kind: :begin_attempt,
+          run_id: run_id,
+          attempt_id: "second",
+          expected_revision: before.revision
+        })
+
+      send(rollover, {:owner_rolled_over, before.current_attempt, revision})
+    end
+
+    {:reply, GenServer.call(owner, message), state}
+  end
+
+  def handle_call(
+        {:command, %{kind: :release_approved} = command} = message,
+        _from,
+        {owner, mode} = state
+      ) do
     reply =
       Agent.get_and_update(mode, fn
         {:persistent, reply} = armed -> {reply, armed}
         reply -> {reply, nil}
       end)
 
-    {:reply, reply || GenServer.call(owner, message), state}
+    reply =
+      case reply do
+        {:observe_release, parent} ->
+          result = GenServer.call(owner, message)
+          send(parent, {:targeted_release, command.attempt_id, result})
+          result
+
+        other ->
+          other || GenServer.call(owner, message)
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call(message, _from, {owner, _} = state),
@@ -1559,6 +1600,62 @@ defmodule Elzoo.RunEngineV2SourceTest do
         if reason == :delivery_unknown,
           do: assert(view(engine).reconciliation == :delivery_unknown)
       end
+    end
+
+    test "owner rollover during the targeted release read closes the old Attempt before any refusal" do
+      mode = agent(nil)
+
+      {c, engine, calls, key} =
+        approved_ready_event(messages: :while_active, release_probe: mode)
+
+      assert %{phase: :ready, attempt_id: "attempt", request_key: ^key} =
+               unit_state(c).slots[{1, 0}]
+
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+
+      # Input admission and ready-slot selection read the old owner. The next
+      # status read belongs to release_approved: roll over in that read, then
+      # forward the actual release command to the real owner.
+      parent = self()
+      Agent.update(mode, fn _ -> {:rollover, 3, parent} end)
+
+      message = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "message",
+        "schema_id" => "message",
+        "schema_version" => 1,
+        "payload" => %{"text" => "later work"}
+      }
+
+      assert {:ok, :applied} = RunEngine.input(engine, "rollover-release", message, verified())
+      assert_receive {:owner_rolled_over, "attempt", revision}
+      assert {:ok, %{current_attempt: "second", revision: ^revision}} = Run.status(c.run, "run")
+
+      # The owner-view transition, not an action_outcome delivered to the old
+      # pattern, must close this old Attempt's ready slot.
+      assert [] =
+               for(
+                 {_, %{kind: :protocol, correlation: %{occurrence: {1, 0}}, input: input}} <-
+                   unit_inputs(c),
+                 input["kind"] == "action_outcome",
+                 do: input
+               )
+
+      assert_receive {:targeted_release, "attempt", {:unchanged, :stale, _}}
+
+      assert [_] =
+               for(
+                 {_, %{kind: :run_view, view: %{current_attempt: "second", revision: ^revision}}} <-
+                   unit_inputs(c),
+                 do: :closed_by_owner
+               )
+
+      assert unit_state(c).control.attempt_id == "second"
+      assert unit_state(c).slots[{1, 0}].phase == :settled
+      assert activation_records(c) == []
+      assert Agent.get(calls, & &1.heads) == sampled
     end
 
     test "crossing the ready wait deadline inside a successful head read refuses the same slot" do

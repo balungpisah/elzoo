@@ -5195,8 +5195,16 @@ defmodule Elzoo.RunEngine do
             ])
 
           if slot.kind not in ["tool_call", "model_call"] do
-            result =
-              run_command(acc, :release_approved, %{request_key: slot.request_key, context: fresh})
+            fields = %{request_key: slot.request_key, context: fresh}
+
+            # The targeted event belongs to the selected Attempt, not whatever
+            # Attempt the owner's next status read might see. An owner rollover
+            # must return stale so its Run view closes the old slot, not an
+            # unknown_request refusal in the old Attempt.
+            fields =
+              if is_nil(event_key), do: fields, else: Map.put(fields, :attempt_id, slot.attempt_id)
+
+            result = run_command(acc, :release_approved, fields)
 
             case result do
               {:ok, _, %{approval: :released}} ->
