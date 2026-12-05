@@ -627,6 +627,12 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-578](https://github.com/balungpisah/elzoo/issues/1470) | V2 / later | ELZ-576 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-579](https://github.com/balungpisah/elzoo/issues/1495) | V2 / later | ELZ-578, ELZ-506 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-580](https://github.com/balungpisah/elzoo/issues/1499) | V2 / later | ELZ-552 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-581](https://github.com/balungpisah/elzoo/issues/1503) | V2 / later | ELZ-552, ELZ-580 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-582](https://github.com/balungpisah/elzoo/issues/1504) | V2 / later | none | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-583](https://github.com/balungpisah/elzoo/issues/1505) | V2 / later | ELZ-562 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-584](https://github.com/balungpisah/elzoo/issues/1506) | V2 / later | ELZ-562, ELZ-583 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-585](https://github.com/balungpisah/elzoo/issues/1507) | V2 / later | none | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-586](https://github.com/balungpisah/elzoo/issues/1508) | V2 / later | ELZ-504, ELZ-575 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7620,6 +7626,66 @@ Publication copy: [tasks/ELZ-579-runhost-renewal-timing.md](../../tasks/ELZ-579-
 ELZ-580 — CI: admit a newly published one-PR task through its own review and issue checks
 
 Publication copy: [tasks/ELZ-580-one-pr-publication-queue.md](../../tasks/ELZ-580-one-pr-publication-queue.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-581
+
+ELZ-581 — CI: bind the queue's last merge admission to the checked base, run attempt and branch head
+
+Publication copy: [tasks/ELZ-581-queue-final-evidence-and-head-guard.md](../../tasks/ELZ-581-queue-final-evidence-and-head-guard.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-582
+
+ELZ-582 — harness: diagnose and repair the copied request-route-retry consumer's local timeout
+
+Publication copy: [tasks/ELZ-582-request-route-retry-consumer-budget.md](../../tasks/ELZ-582-request-route-retry-consumer-budget.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-583
+
+ELZ-583 — state/audit-log: record the six exercised isolated ownership boundaries
+
+Publication copy: [tasks/ELZ-583-audit-log-ownership-grounding.md](../../tasks/ELZ-583-audit-log-ownership-grounding.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-584
+
+ELZ-584 — state/audit-log: exercise T9 replica-session bypass and T10 role boundaries on hosted PostgreSQL
+
+Publication copy: [tasks/ELZ-584-audit-log-t9-t10-admin-fixtures.md](../../tasks/ELZ-584-audit-log-t9-t10-admin-fixtures.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-585
+
+ELZ-585 — runtime/dynamic-units: DY3 measures supervisor capacity rather than stale registry rows
+
+Publication copy: [tasks/ELZ-585-dynamic-units-dy3-live-capacity.md](../../tasks/ELZ-585-dynamic-units-dy3-live-capacity.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-586
+
+ELZ-586 — assembly/run-engine: state-bound scenarios wait for the real input call contract
+
+Publication copy: [tasks/ELZ-586-run-engine-state-bound-call-budget.md](../../tasks/ELZ-586-run-engine-state-bound-call-budget.md).
 
 **Product aims:** P09.
 
