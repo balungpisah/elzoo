@@ -79,6 +79,28 @@ defmodule Elzoo.ArtifactPostgresTest do
                  fn -> H.database_guard!(UnreachableRepo) end
   end
 
+  @tag timeout: 180_000
+  test "ELZ-531 PostgreSQL seeded reads account for the tail", %{pg: pg} do
+    for count <- [0, 3_000], mode <- [:automatic, :compact] do
+      Elzoo.Artifact.CheckpointScenarios.history_cost(pg, count, mode)
+    end
+  end
+
+  test "ELZ-531 PostgreSQL retains through a full anchor during an append", %{pg: pg} do
+    Elzoo.Artifact.CheckpointScenarios.retention_race(pg)
+  end
+
+  test "ELZ-531 PostgreSQL seeded and full views give matching lifecycle results", %{pg: pg} do
+    prefix = H.schema!(TestRepo)
+    on_exit(fn -> H.drop!(TestRepo, prefix) end)
+    reference = H.pg(TestRepo, prefix, pg.art.object_store)
+    Elzoo.Artifact.CheckpointScenarios.equal_views(pg, reference)
+  end
+
+  test "ELZ-531 PostgreSQL compaction tolerates append and detects retention races", %{pg: pg} do
+    Elzoo.Artifact.CheckpointScenarios.compact_outcomes(pg)
+  end
+
   test "P1 durable lifecycle: put, head, get, versions, delete on the real Store", %{
     pg: %{art: art}
   } do
@@ -308,4 +330,15 @@ defmodule Elzoo.ArtifactPostgresTest do
   test("PR9 sweep_unrecorded/4 fails closed before it deletes anything", ctx,
     do: R.sweep_fails_closed(pg_fx(ctx))
   )
+
+  test "ELZ-532 PostgreSQL recovers from a pruned right-edge link", %{pg: pg} do
+    Elzoo.Artifact.SelectiveScenarios.right_edge_retention(pg)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-532 PostgreSQL seeded reads and threshold writes follow requested paths", %{pg: pg} do
+    for {versions, depth} <- [{40, 2}, {800, 4}] do
+      Elzoo.Artifact.SelectiveScenarios.read_cost(pg, versions, depth)
+    end
+  end
 end

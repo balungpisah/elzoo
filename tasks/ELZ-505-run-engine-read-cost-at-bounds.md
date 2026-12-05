@@ -11,12 +11,14 @@ Owner decision: repair the read cost. Do not declare it as a Limit.
 
 ## Outcome and scope
 
-A repair of the ready Piece `assembly/run-engine`, in place under the same
-Piece ID. One Piece directory. ELZ-496 and ELZ-504 precede edits to the same
-source and README. ELZ-568 supplies the optional Store operation and its
-PostgreSQL implementation. It must merge before implementation resumes:
-a committed earlier row can be replaced or removed under an unchanged head,
-and the existing answers require the reader to observe that damage.
+A repair of the ready Piece `assembly/run-engine`, in place under the
+same Piece ID. ELZ-496 and ELZ-504 precede edits to the same source and
+README. ELZ-568 supplies the optional Store operation and its PostgreSQL
+implementation. It must merge before implementation resumes: a committed
+earlier row can be replaced or removed under an unchanged head, and the
+existing answers require the reader to observe that damage. The Room
+lane is limited to its named test and test helper for the committed
+rollover regression and ordinary-fixture diagnostics.
 
 Facts checked on `main` at `ac5701ff`. Confirm each when you start (line
 numbers can move: confirm the code they name). If one differs, stop and ask.
@@ -50,10 +52,20 @@ numbers can move: confirm the code they name). If one differs, stop and ask.
 - The README says the 60,000 ms limit "is not a bound on the work" (lines
   1268-1273). At the declared bounds (64 active, 256 lifetime actions), one
   read costs 7.5 s or more of one core.
-- **Evidence: likely only.** An exit at 60 s needs about an 8× slowdown. That
-  is plausible at the load of 15 to 40 that #1204 reports, but it was not
-  reproduced. A crash of the engine would also give `:no_reply`, and the
-  reporting run kept no log, so a crash is not ruled out.
+- **Original failure.** The ELZ-468 local gate (PR #1201) printed the
+  failed Room assertion and the public `{:engine, :no_reply}`, with no
+  underlying call exit, call timing or matching RunEngine termination
+  report. Its immediate focused rerun passed. The fixture had observed
+  the live engine's terminal, completed view and 212 slots before
+  calling rollover. It did not install Unit prefix attestation. A healthy
+  status skips the result and transcript verification loop; status can
+  still recover from a checkpoint when its Unit or snapshot call fails. Both result and transcript read,
+  decode and fold the entire Unit journal one row per page. The
+  measurements identify replay cost in both reads and make timeout
+  the leading explanation. The saved failure cannot identify which
+  call exited or exclude an unreported engine death. The repair
+  covers both expensive reads, and the acceptance distinguishes their
+  timeouts from a status timeout or an engine exit.
 
 ## The repair
 
@@ -109,9 +121,14 @@ rechecks. A Unit identity says nothing about another stream or Store.
   `piece.json` `files` and its test grounding, so that this task does not edit
   `run_engine_test.exs`.
 
-Paths: `pieces/assembly/run-engine/**`, its `entries` row in
-`docs/plans/release-plan.json`, and the generated `LEDGER.md`,
-`docs/plans/views.md` and `docs/plans/dependencies.mmd`.
+Paths: `pieces/assembly/run-engine/**`,
+`pieces/delivery/room/test/elzoo/room_bounds_test.exs`,
+`pieces/delivery/room/test/support/room_test_helper.exs`, the RunEngine
+`entries` row in `docs/plans/release-plan.json`, and the generated
+`LEDGER.md`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`.
+Room production code and its Contract stay as published. Keep the
+fixture migration in RunEngine test support and enable it from the
+named Room scenario.
 
 ## Acceptance
 
@@ -148,33 +165,61 @@ Paths: `pieces/assembly/run-engine/**`, its `entries` row in
    or an unmigrated Store, and a previously warm migrated Store whose
    attestation subsequently fails. In both cases prove the ordinary
    revision-1 read occurs and returns its existing answer.
-4. Record before and after times and engine decode counts for the
-   212-slot `Room.rollover/3` fixture with `+S 1:1`. Use only the RunEngine
-   test-support lane to enable the ELZ-568 migration for the disposable Unit
-   journal before its first Store use. For example, use an opt-in test-only
-   migration in the RunEngine fixture shared by Room, immediately after its
-   base migration. Migrate the Unit journal's own prefix, separate from the
-   mailbox prefix. Apply marker read grants if the Unit fixture uses a
-   restricted role. In the measured fixture assert the actual Unit Store's
-   production identity operation succeeds. During the rollover's live result
-   and transcript calls, observe the production attested reads and verify
-   that neither call falls back to ordinary revision-1 replay. Keep any measurement instrumentation outside committed
-   Room files. Also run the uninstrumented `room_bounds_test.exs` with its
-   ordinary setup for compatibility. Times are observations.
-5. Negative controls, reverted after recording: force a full replay on the
-   supported fixture and show the first-read decode assertion fails.
-   Independently omit the Engine's final identity comparison while keeping
-   the head check, and show the unchanged-head race fails at its answer
-   assertion.
-6. `mix test pieces/assembly/run-engine/test`, `mix test pieces/delivery/room/test`,
+4. **`attested_room_rollover_at_212_slots`**: commit the migrated version
+   of the reported slot-edge case to the normal Room suite. Use the real
+   Room and RunEngine, the existing reserve, terminal/completed tip with
+   exactly 212 slots, and pending mail. Require a finished carry on link
+   2 with the expected mail and successor disposition. Apply the ELZ-568
+   migration before the first use of the disposable Unit prefix, separate
+   from the mailbox prefix. Use the production PostgreSQL identity
+   operation through the actual engine Store, including any fixture
+   delegate, with marker read grants where required. Assert that both
+   first live reads in rollover, result and transcript, verify a stable
+   attested prefix and neither falls back to revision 1. Keep this test
+   active in the Piece gate and copied consumers where the Room suite
+   runs. Record before and after per-call elapsed time and engine decode
+   counts at 212 slots with `+S 1:1` as observations.
+5. **`ordinary_room_rollover_at_212_slots`**: retain a separate version of
+   the original Room case with the base Unit migration only. Assert the
+   same outcome and confirm that the production readers use ordinary
+   revision-1 verification. Keep fixture-only observations around the
+   actual rollover so a failure prints which `RunEngine.status/1`,
+   `RunEngine.result/3` or `RunEngine.transcript/3` call exited, its
+   monotonic elapsed time and its raw exit reason. Correlate to the exact
+   monitored engine and retain any `:DOWN` reason for that call; distinguish
+   a caller timeout with a live engine from a confirmed engine exit.
+   Capture calls and exceptions in the rollover caller and synchronize
+   trace delivery before asserting diagnostics. Bound any wait, remove
+   tracing and monitors in cleanup and report only sanitized diagnostics.
+   Keep ordinary Store verification and the public Room reply semantics.
+6. **Negative controls and mechanism check**: on the attested fixture,
+   force ordinary replay and require both the rollover's attestation
+   assertions and the first-read decode bound to detect it. Independently
+   omit the final identity comparison but keep the head check, and require
+   the unchanged-head mutation case to fail its answer assertion. With a
+   bounded, acknowledged test barrier in the ordinary fixture, hold the
+   first result read through the call limit with the engine still live,
+   then independently hold the transcript after result succeeds. Verify
+   `:no_reply` and the corresponding call, timeout and live-engine
+   diagnostic. Use an exact engine monitor in a separate forced-exit
+   control and require the diagnostic to distinguish its exit reason.
+   Keep the call timeout and test retry policy in production and revert
+   temporary edits after recording their effects.
+7. `mix test pieces/assembly/run-engine/test`, `mix test pieces/delivery/room/test`,
    `mix check --piece "$(git merge-base origin/main HEAD)"` and `git diff --check`
    exit 0, with a green exact-head `check-piece`. One full independent review:
    durable state and read integrity.
 
-## What would show that this did not fix the report
+## Completion of the reporting issue
 
-The repair reduces measured Unit decode work. If `Room.rollover/3` still
-returns `{:engine, :no_reply}` at the slot edge, the next report should keep
-the engine's crash log and time each engine call. Even when the decode
-bound holds, a read may still reach its 60 s limit through lock waits, I/O
-or other work. Record which call exited and whether the engine crashed.
+Keep the original gate observation distinct from the two reproduced
+read-timeout mechanisms. Record the supported and ordinary fixture
+outcomes, per-call evidence and the controlled timeout and engine-exit
+diagnostics in this task's pull request. Run the ordinary fixture with
+the original seed and reproducible scheduler contention on disposable
+services, with a bounded repeat run and the measured decode counts.
+If an unforced rollover still exits, use the captured call and engine
+evidence to identify and fix that failure within this task before asking
+to merge. If that fix needs another path, amend the lane or merge its
+prerequisite before completing ELZ-505. The coordinator can close #1198
+after the four repair tasks merge and this task meets those checks.

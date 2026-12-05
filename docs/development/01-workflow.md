@@ -1,3 +1,5 @@
+> Current rule: the exact-head hosted check is required; local gates are optional and do not block ready or merge. AGENTS.md section 5 supersedes historical local-gate statements below.
+
 # Development workflow
 
 > **Replaced for workflow rules.** `AGENTS.md` at the repository root is the workflow. Where this page
@@ -142,11 +144,10 @@ mix check must compile real Cure, execute selected Cure proofs, meaningful
 runtime tests and negative controls. It is not documentation or formatting
 lint. The default retains every independent consumer, including the full
 aggregate; it is the form CI runs on every pull request head that is not
-documentation-only (ELZ-071 gives those the short check) and the form a worker
-runs after a dependency, configuration or toolchain change.
+documentation-only (ELZ-071 gives those the short check) and is available locally after a dependency, configuration or toolchain change.
 
-The worker gate before every push (ELZ-076) is `mix check --affected origin/main`
-plus the changed Piece's own tests (`mix test pieces/<family>/<name>/test`).
+For early feedback, a worker may run `mix check --affected origin/main`
+and the changed Piece's own tests (`mix test pieces/<family>/<name>/test`).
 The affected run selects the affected
 fixed per-ID consumers; the aggregate also runs if any affected ready ID is
 outside their dependency closures. All other root checks remain. Shared or

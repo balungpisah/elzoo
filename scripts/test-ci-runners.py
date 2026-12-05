@@ -51,6 +51,17 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_reviewed_routing_passes(self):
         self.check(0)
 
+    def test_pr_diff_and_changed_consumers_cannot_be_dropped(self):
+        for job, name in (("check-plan", "Check pull request whitespace"),
+                          ("check-root", "Run changed Piece own consumers")):
+            condition = "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}\n"
+            with self.subTest(job=job):
+                self.change_in_job("symbolic-check.yml", job, condition,
+                                   "        if: ${{ github.event_name == 'pull_request' }}\n")
+                self.assertTrue(self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
     def test_runtime_helper_is_pinned_in_every_install_job(self):
         for filename, jobs, command in (
             ('symbolic-check.yml', ('check-root', 'check-root-b', 'check-aggregate', 'check-consumers-db', 'check-consumers'),
@@ -146,23 +157,59 @@ class RunnerPolicyTest(unittest.TestCase):
         self.change("symbolic-gleam.yml", "    steps:\n", "    container:\n      image: " + IMAGE + "\n    steps:\n")
         self.assertIn("a hosted job must not use a job container", self.check(1).stderr)
 
-    def test_fork_pr_job_gate_cannot_be_removed(self):
-        # The backend job runs for same-repository pull requests only; a fork pull request must not reach it.
-        self.change(
-            "symbolic-check.yml",
-            "    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
-            "    if: ${{ true }}",
-        )
-        self.check(1)
+    def test_check_hosted_cannot_restore_the_fork_skip(self):
+        gate = self.source().split("  check-plan:\n", 1)[1].splitlines()[0].strip()
+        self.change_in_job("symbolic-check.yml", "check-hosted", "if: ${{ always() }}",
+                           "if: ${{ always() && (" + gate.removeprefix("if: ${{ ").removesuffix(" }}") + ") }}")
+        self.assertIn("check-hosted: expected job header if: ${{ always() }}", self.check(1).stderr)
 
-    def test_gleam_fork_pr_job_gate_cannot_be_removed(self):
-        self.change(
-            "symbolic-gleam.yml",
-            "    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
-            "    if: ${{ true }}",
-        )
-        self.check(1)
+    def test_backend_header_error_does_not_hide_gleam_refusal_error(self):
+        self.change_in_job("symbolic-check.yml", "check-hosted", "if: ${{ always() }}",
+                           "if: ${{ !cancelled() }}")
+        step = self.fork_refusal_step("symbolic-gleam.yml")
+        self.change_in_job("symbolic-gleam.yml", "gleam-hosted", step, step.replace("exit 1", "exit 0"))
 
+        diagnostics = self.check(1).stderr
+        self.assertIn("check-hosted: expected job header if: ${{ always() }}", diagnostics)
+        self.assertIn("symbolic-gleam.yml: the pinned fork refusal must immediately follow the identity gate "
+                      "(gleam-hosted)", diagnostics)
+
+    def test_gleam_hosted_cannot_add_a_job_condition(self):
+        self.change_in_job("symbolic-gleam.yml", "gleam-hosted", "    runs-on:",
+                           "    if: ${{ true }}\n    runs-on:")
+        self.assertIn("gleam-hosted", self.check(1).stderr)
+
+    def fork_refusal_step(self, filename):
+        source = (self.root / ".github" / "workflows" / filename).read_text()
+        header = "      - name: Refuse a fork pull request\n"
+        return header + source.split(header, 1)[1].split("      - ", 1)[0]
+
+    def test_fork_refusal_is_pinned_as_the_second_step(self):
+        for filename, job in (("symbolic-check.yml", "check-hosted"), ("symbolic-gleam.yml", "gleam-hosted")):
+            step = self.fork_refusal_step(filename)
+            for change in ("", "      - run: true\n" + step, step.replace("!=", "="),
+                           step.replace("exit 1", "exit 0")):
+                with self.subTest(job=job, change=change):
+                    self.change_in_job(filename, job, step, change)
+                    self.assertIn("pinned fork refusal", self.check(1).stderr)
+                    self.tearDown()
+                    self.setUp()
+
+    def test_fork_refusal_exit_codes(self):
+        repo = "example/project"
+        for filename in ("symbolic-check.yml", "symbolic-gleam.yml"):
+            step = self.fork_refusal_step(filename)
+            script = "\n".join(line[10:] for line in step.split("        run: |\n", 1)[1].splitlines())
+            for event, head, code in (("pull_request", repo, 0), ("pull_request", "fork/project", 1),
+                                      ("pull_request", "", 1), ("push", "", 0), ("workflow_dispatch", "", 0)):
+                with self.subTest(workflow=filename, event=event, head=head):
+                    result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                            env={**os.environ, "EVENT": event, "HEAD_REPO": head, "REPO": repo})
+                    self.assertEqual(code, result.returncode, result.stderr)
+                    if code:
+                        self.assertEqual(
+                            "fork pull requests are not checked; push the change to a task/ELZ-### branch of this repository",
+                            result.stdout.strip())
 
     def test_additional_ungated_backend_job_rejected(self):
         self.add_ungated_job("symbolic-check.yml")
@@ -228,31 +275,18 @@ class RunnerPolicyTest(unittest.TestCase):
 
     # Script text and comments are not YAML keys (ELZ-040 review finding 3).
     def test_run_script_text_and_comments_allowed(self):
-        # ELZ-057: apply to the backend jobs; their bodies must stay identical. ELZ-431: check-spike is
-        # pinned whole, byte for byte, so its gate script is restored after the mutation.
-        self.change_all(
-            "symbolic-check.yml",
-            "          free -h || true\n",
-            "          free -h || true\n"
+        script = (
             "          cat > /tmp/daemon.json <<'JSON'\n"
             "          {\"registry-mirrors\": []}\n"
             "          \"debug\": false\n"
             "          JSON\n"
             "          image: not-a-container-key\n"
-            "          echo pull_request_target is not used here\n",
+            "          echo pull_request_target is not used here\n"
         )
-        self.change_in_job(
-            "symbolic-check.yml",
-            "check-spike",
-            "          free -h || true\n"
-            "          cat > /tmp/daemon.json <<'JSON'\n"
-            "          {\"registry-mirrors\": []}\n"
-            "          \"debug\": false\n"
-            "          JSON\n"
-            "          image: not-a-container-key\n"
-            "          echo pull_request_target is not used here\n",
-            "          free -h || true\n",
-        )
+        gate_end = "          free -h || true\n"
+        for job in ("check-plan", "check-root", "check-root-b", "check-aggregate",
+                    "check-consumers-db", "check-consumers", "check-piece"):
+            self.change_in_job("symbolic-check.yml", job, gate_end, gate_end + script)
         self.change("symbolic-gleam.yml", "\njobs:\n", "\n# No pull_request_target trigger.\njobs:\n")
         self.check(0)
 
@@ -943,8 +977,8 @@ class RunnerPolicyTest(unittest.TestCase):
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", "      pull-requests: write\n"),
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", ""),
                 ("symbolic-check.yml", "check-plan", "      run: ${{ steps.plan.outputs.run }}\n", "      run: true\n"),
-                ("symbolic-check.yml", "check-plan", "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n",
-                 "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n      other: ${{ steps.plan.outputs.run }}\n"),
+                ("symbolic-check.yml", "check-plan", "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n",
+                 "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n      other: ${{ steps.plan.outputs.run }}\n"),
                 # the aggregating job
                 ("symbolic-check.yml", "check-hosted", "timeout-minutes: 10", "timeout-minutes: 360"),
                 ("symbolic-check.yml", "check-hosted", "      contents: read\n", "      contents: write\n"),
@@ -981,15 +1015,13 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_job_gates_are_pinned(self):
         for filename, job, old, new in (
-                ("symbolic-check.yml", "check-hosted", "github.event_name == 'push' || ", ""),
-                ("symbolic-check.yml", "check-hosted", "github.event_name == 'workflow_dispatch' || ", ""),
-                ("symbolic-check.yml", "check-hosted", "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)", "github.event_name == 'pull_request'"),
-                ("symbolic-check.yml", "check-hosted", "github.event_name == 'push' ||", "github.event_name == 'pull_request_target' || github.event_name == 'push' ||"),
-                ("symbolic-gleam.yml", "gleam-hosted", "github.event.pull_request.head.repo.full_name == github.repository", "true"),
-                ("symbolic-gleam.yml", "gleam-hosted", "github.event_name != 'pull_request' || ", "")):
+                ("symbolic-check.yml", "check-plan", "github.event_name == 'push' || ", ""),
+                ("symbolic-check.yml", "check-plan", "github.event_name == 'workflow_dispatch' || ", ""),
+                ("symbolic-check.yml", "check-plan", "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)", "github.event_name == 'pull_request'"),
+                ("symbolic-check.yml", "check-plan", "github.event_name == 'push' ||", "github.event_name == 'pull_request_target' || github.event_name == 'push' ||")):
             with self.subTest(job=job, old=old[:40], new=new[:30]):
                 self.change_in_job(filename, job, old, new)
-                self.assertIn("same-repository PR job gate is missing or changed", self.check(1).stderr)
+                self.assertIn(f"{job}: expected job header if: ${{{{ github.event_name == 'push' ||", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
@@ -1478,7 +1510,7 @@ class RunnerPolicyTest(unittest.TestCase):
                         "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n    needs: check-root\n"):
                 with self.subTest(job=job, new=new.strip()[:70]):
                     self.change_in_job("symbolic-check.yml", job, self.WORK_HEAD, new)
-                    self.assertIn(f"{job}: same-repository PR job gate is missing or changed", self.check(1).stderr)
+                    self.assertIn(f"{job}: expected job header " + self.WORK_HEAD.strip().splitlines()[0], self.check(1).stderr)
                     self.tearDown()
                     self.setUp()
 
@@ -1549,9 +1581,9 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_the_aggregating_job_is_pinned(self):
         agg = self.agg_step()
-        gate = "    if: ${{ always() && (github.event_name == 'push'"
-        for old, new in ((gate, "    if: ${{ (github.event_name == 'push'"),                                     # no always()
-                         (gate, "    if: ${{ !cancelled() && (github.event_name == 'push'"),
+        gate = "    if: ${{ always() }}\n"
+        for old, new in ((gate, ""),
+                         (gate, "    if: ${{ !cancelled() }}\n"),
                          ("    needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db, check-consumers, check-piece, check-spike]\n", "    needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db]\n"),
                          ("    needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db, check-consumers, check-piece, check-spike]\n", "    needs: [check-root, check-consumers-db, check-consumers]\n"),
                          ("    needs: [check-plan, check-root, check-root-b, check-aggregate, check-consumers-db, check-consumers, check-piece, check-spike]\n", "    needs: check-plan\n"),
@@ -1568,7 +1600,7 @@ class RunnerPolicyTest(unittest.TestCase):
                          ("          ROOT: ${{ needs.check-root.result }}\n", "          ROOT: ${{ needs.check-plan.result }}\n"),
                          ("        run: |\n          echo \"plan=", "        continue-on-error: true\n        run: |\n          echo \"plan="),
                          ("        run: |\n          echo \"plan=", "        run: |\n          exit 0\n          echo \"plan="),
-                         (agg, agg + "      - run: true\n"),                                                  # a third step
+                         (agg, agg + "      - run: true\n"),                                                  # an extra step
                          ("      - name: Require every job\n", "      - run: true\n      - name: Require every job\n")):
             with self.subTest(new=new.strip()[:70], old=old.strip()[:40]):
                 self.change_in_job("symbolic-check.yml", "check-hosted", old, new)
@@ -1637,7 +1669,7 @@ class RunnerPolicyTest(unittest.TestCase):
                     "    if: ${{ needs.check-plan.outputs.piece == 'true' }}\n    needs: [check-plan, check-root]\n"):
             with self.subTest(new=new.strip()[:70]):
                 self.change_in_job("symbolic-check.yml", "check-piece", self.PIECE_HEAD, new)
-                self.assertIn("check-piece: same-repository PR job gate is missing or changed", self.check(1).stderr)
+                self.assertIn("check-piece: expected job header " + self.PIECE_HEAD.strip().splitlines()[0], self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 

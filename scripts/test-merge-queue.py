@@ -90,6 +90,8 @@ class Fake:
         self.merge_race = False
         self.dispatches = 0
         self.dispatch_args = []
+        self.run_ranges = {}
+        self.range_by_job_base = {}
         self.pr_runs = None            # None: GitHub started no pull_request run for the exact head
         self.transient_calls = 0
         self.transient_left = 0          # ELZ-058 item 4: the next N read-only gh api calls fail transiently
@@ -184,6 +186,21 @@ class Fake:
         self.protection = {"enabled": True, "required_status_checks": {
             "checks": [{"app_id": 15368, "context": "check-hosted"}, {"app_id": 15368, "context": "gleam-hosted"}],
             "contexts": ["check-hosted", "gleam-hosted"], "enforcement_level": "non_admins"}}
+        self.settings = {
+            "required_status_checks": {
+                "strict": False,
+                "checks": copy.deepcopy(self.protection["required_status_checks"]["checks"]),
+                "contexts": ["check-hosted", "gleam-hosted"],
+            },
+            "enforce_admins": {"enabled": True},
+            "restrictions": {"users": [{"login": "queue-user"}], "teams": [], "apps": []},
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
+        }
+        self.approval_policy = {"approval_policy": "all_external_contributors"}
+        self.settings_errors = {}
+        self.settings_reads = 0
+        self.settings_later = None
         self.branch = None             # None: the main branch with self.protection; else the raw body
         self.check_runs = {}           # name -> listings; the n-th listing of a name shows the n-th, the last repeats
         self.check_run_pages = None    # raw pages instead
@@ -294,15 +311,18 @@ class Fake:
         spike = read_run in self.spike_runs
         docs = read_run in self.docs_runs or piece or spike
         base = self.job_base(read_run)
+        self.range_by_job_base[base] = self.run_ranges.setdefault(read_run, (self.canonical_main, self.pr["headRefOid"]))
         run_id = read_run if docs else 100 + self.dispatches if self.dispatches else self.adopted()
         gate = {"name": "Verify the GitHub-hosted runner", "conclusion": "success"}
         plan_steps = (list(self.piece_steps) if piece else list(self.docs_steps) if docs else
                       [{"name": "Classify the change", "conclusion": "success"},
                        {"name": "Docs-only check", "conclusion": "skipped"}])
+        plan_steps.append({"name": "Check pull request whitespace", "conclusion": "success"})
         if spike:
             plan_steps = [{"name": "Classify the change", "conclusion": "success"},
                           {"name": "Classify a spike change", "conclusion": "success"},
-                          {"name": "Docs-only check", "conclusion": "skipped"}]
+                          {"name": "Docs-only check", "conclusion": "skipped"},
+                          {"name": "Check pull request whitespace", "conclusion": "success"}]
         jobs = []
         for name in self.ALL:
             if name in self.drop_jobs:
@@ -329,6 +349,8 @@ class Fake:
             if not skipped:
                 job.update(self.job_changes)
             job.update(self.jobs_changes.get(name, {}))
+            if name == "check-plan" and not any(item.get("name") == "Check pull request whitespace" for item in job["steps"]):
+                job["steps"] = job["steps"] + [{"name": "Check pull request whitespace", "conclusion": "success"}]
             jobs.append(job)
         if self.other_job_changes is not None:
             jobs.append(dict(jobs[0], id=998, **self.other_job_changes))
@@ -337,6 +359,16 @@ class Fake:
         return jobs
 
     def job_log(self, job_id):
+        base, position = divmod(job_id, 100 if self.split else 10)
+        output = self.raw_job_log(job_id)
+        if self.ALL[position] == "check-plan":
+            first, second = self.range_by_job_base.get(base, (self.canonical_main, self.pr["headRefOid"]))
+            if "ELZOO PR RANGE base=" in output:
+                return output
+            output += f"\n2026-11-07T13:00:00.0000000Z ELZOO PR RANGE base={first} head={second}\n"
+        return output
+
+    def raw_job_log(self, job_id):
         base, position = divmod(job_id, 100 if self.split else 10)
         name = self.ALL[position]
         if name in self.logs_by_job:
@@ -465,6 +497,8 @@ class Fake:
                 body = self.readback_body if self.readback_body is not None else self.issue_bodies.get(number, "")
                 out = {"number": number, "body": body}
             elif argv[2:4] == ["user", "--jq"]:
+                if "user" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["user"])
                 out = self.login
             elif "/workflows/symbolic-check.yml/runs?" in path and "head_sha=" in path and "event=" not in path:
                 runs = [r for r in (self.pr_runs or []) if isinstance(r, dict)]
@@ -517,6 +551,15 @@ class Fake:
                 out = [{"workflow_runs": runs}]  # malformed bodies are passed through as they are
             elif path.endswith("git/ref/heads/main"):
                 out = {"object": {"sha": self.canonical_main}}
+            elif path.endswith("/branches/main/protection"):
+                self.settings_reads += 1
+                if "protection" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["protection"])
+                out = self.settings_later if self.settings_reads > 1 and self.settings_later is not None else self.settings
+            elif path.endswith("/actions/permissions/fork-pr-contributor-approval"):
+                if "approval" in self.settings_errors:
+                    raise queue.QueueError(self.settings_errors["approval"])
+                out = self.approval_policy
             elif path.endswith("/branches/main"):
                 out = self.branch if self.branch is not None else {"name": "main", "protected": True,
                                                                     "protection": self.protection}
@@ -643,6 +686,70 @@ class Fake:
         return [call for call in self.calls if call[:len(prefix)] == prefix]
 
 
+class QueueSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake()
+        self.q = self.fake.make_queue()
+
+    def refuses(self, field):
+        with self.assertRaisesRegex(queue.QueueError, field):
+            self.q.process(79)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    def test_settings_match_in_standalone_mode_and_at_merge(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(0, queue.main(["--check-settings"], queue=self.q))
+        self.assertEqual("ELZOO SETTINGS OK\n", stdout.getvalue())
+        self.assertFalse(self.fake.commands(["gh", "pr"]))
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertEqual(3, self.fake.settings_reads)
+
+    def test_refuses_each_protection_drift(self):
+        for path, value, diagnostic in (
+                (("required_status_checks", "checks", 0, "context"), "other", "required_status_checks.checks"),
+                (("required_status_checks", "checks", 1, "app_id"), 1, "app_id"),
+                (("required_status_checks", "checks"), [], "required_status_checks.checks"),
+                (("required_status_checks", "strict"), True, "required_status_checks.strict"),
+                (("required_status_checks", "contexts"), ["check-hosted", "gleam-hosted", "extra"],
+                 "required_status_checks.contexts"),
+                (("enforce_admins", "enabled"), False, "enforce_admins.enabled"),
+                (("allow_force_pushes", "enabled"), True, "allow_force_pushes.enabled"),
+                (("allow_deletions", "enabled"), True, "allow_deletions.enabled"),
+                (("restrictions", "users"), [{"login": "someone-else"}], "restrictions.users"),
+                (("restrictions", "users"), [{"login": "queue-user"}, {"login": "someone-else"}], "restrictions.users"),
+                (("restrictions", "teams"), [{"slug": "maintainers"}], "restrictions.teams"),
+                (("restrictions", "apps"), [{"slug": "automation"}], "restrictions.apps"),
+                (("restrictions",), None, "restrictions")):
+            with self.subTest(path=path, value=value):
+                self.setUp()
+                field = self.fake.settings
+                for key in path[:-1]:
+                    field = field[key]
+                field[path[-1]] = value
+                self.refuses(diagnostic)
+
+    def test_refuses_another_fork_approval_policy(self):
+        self.fake.approval_policy["approval_policy"] = "first_time_contributors"
+        self.refuses("approval_policy")
+
+    def test_refuses_failed_settings_reads(self):
+        for field, endpoint in (("protection", "branches/main/protection"),
+                                ("approval", "actions/permissions/fork-pr-contributor-approval"),
+                                ("user", "restrictions.users")):
+            for code in (403, 404):
+                with self.subTest(endpoint=endpoint, code=code):
+                    self.setUp()
+                    self.fake.settings_errors[field] = f"gh api exited 1: HTTP {code}"
+                    self.refuses(f"{endpoint}.*HTTP {code}")
+
+    def test_settings_changed_during_ci_wait_refuse_before_merge(self):
+        self.fake.settings_later = copy.deepcopy(self.fake.settings)
+        self.fake.settings_later["enforce_admins"]["enabled"] = False
+        self.refuses("enforce_admins.enabled")
+
+
 class QueueTest(unittest.TestCase):
     def setUp(self):
         self.fake = Fake()
@@ -664,13 +771,12 @@ class QueueTest(unittest.TestCase):
                              for flag in ("--rebase", "--force", "--admin", "--delete-branch", "--auto")))
         self.assertFalse(self.fake.commands(["git", "push"]))
 
-    # ELZ-069: the workflow has no dispatch inputs; the queue sends none.
-    def test_dispatch_sends_no_input(self):
+    def test_dispatch_sends_current_base_and_exact_head(self):
         self.q.process(79)
         self.assertEqual(1, len(self.fake.dispatch_args))
-        args = self.fake.dispatch_args[0]
-        self.assertEqual(["gh", "workflow", "run", queue.WORKFLOW, "-R", queue.REPO, "--ref", self.fake.pr["headRefName"]], args)
-        self.assertNotIn("-f", args)
+        self.assertEqual(["gh", "workflow", "run", queue.WORKFLOW, "-R", queue.REPO,
+                          "--ref", self.fake.pr["headRefName"], "-f", f"base={M}", "-f", f"head={A}"],
+                         self.fake.dispatch_args[0])
 
     def test_stale_main_updates_by_merge_and_checks_new_head(self):
         self.fake.stale = True
@@ -816,6 +922,63 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.fake.dispatches, 2)
         self.assertEqual(len(self.fake.commands(["gh", "pr", "update-branch"])), 1)
         self.assertIn(f"run=102 jobs={jobs_text(202)} head={B}", self.fake.messages[-1])
+
+    def test_dispatch_with_wrong_reported_base_is_refused(self):
+        self.fake.run_ranges[101] = (A, A)
+        with self.assertRaisesRegex(queue.QueueError, "range"):
+            self.q.process(79)
+        self.assertFalse(self.fake.merged)
+
+    def test_dispatch_refuses_wrong_head_and_duplicate_range_records(self):
+        for ranges in ([(M, B)], [(M, A), (M, A)]):
+            with self.subTest(ranges=ranges):
+                self.setUp()
+                stamp = "2026-11-07T13:00:00.0000000Z "
+                records = "".join(stamp + f"ELZOO PR RANGE base={base} head={head}\n" for base, head in ranges)
+                self.fake.logs_by_job["check-plan"] = stamp + "ELZOO PLAN: run=true skip=false docs_only=false\n" + records
+                with self.assertRaisesRegex(queue.QueueError, "range"):
+                    self.q.process(79)
+                self.assertFalse(self.fake.merged)
+
+    def test_stale_pr_run_is_not_reused_after_ancestor_base_move(self):
+        self.fake.pr_runs = [self.fake.pr_run(700)]
+        original = self.fake.execute
+        moved = False
+
+        def move_after_evidence(argv, allowed=(0,)):
+            nonlocal moved
+            result = original(argv, allowed=allowed)
+            if self.fake.reads >= 2 and not moved:
+                self.fake.canonical_main = "d" * 40
+                moved = True
+            return result
+
+        self.q = queue.Queue(run=move_after_evidence, sleep=self.fake.sleep, clock=lambda: self.fake.now,
+                             emit=lambda text, **_: self.fake.messages.append(text), timeout=1800,
+                             pr_run_wait=0, git=self.fake.git)
+        self.q.process(79)
+        self.assertEqual(1, self.fake.dispatches)
+        self.assertIn(f"base={'d' * 40}", self.fake.dispatch_args[0])
+
+    def test_ancestor_main_move_rechecks_with_the_new_dispatch_base(self):
+        original = self.fake.execute
+        moved = False
+
+        def run_and_move(argv, allowed=(0,)):
+            nonlocal moved
+            result = original(argv, allowed=allowed)
+            if self.fake.reads >= 2 and not moved:
+                self.fake.canonical_main = "d" * 40
+                moved = True
+            return result
+
+        self.q = queue.Queue(run=run_and_move, sleep=self.fake.sleep, clock=lambda: self.fake.now,
+                             emit=lambda text, **_: self.fake.messages.append(text), timeout=1800,
+                             pr_run_wait=0, git=self.fake.git)
+        self.q.process(79)
+        self.assertEqual(2, self.fake.dispatches)
+        self.assertIn(f"base={M}", self.fake.dispatch_args[0])
+        self.assertIn(f"base={'d' * 40}", self.fake.dispatch_args[1])
 
     def test_ineligible_prs(self):
         for change in ({"isDraft": True}, {"isCrossRepository": True},
@@ -3882,7 +4045,7 @@ class TaskAmendment(unittest.TestCase):
                     self.setUp()
                     self.head(OWN_TEXT.replace("Close the gap.", "Close it."))
                     self.review()
-                    self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended:" + value, "Local gate: none", ""])
+                    self.fake.pr["body"] = newline.join(["ELZ-100: x", "Amended:" + value, "Test: none", ""])
                     self.refuses("amended task text without an Amended: line")
 
     def test_an_amended_line_with_an_item_counts_with_every_line_terminator(self):
