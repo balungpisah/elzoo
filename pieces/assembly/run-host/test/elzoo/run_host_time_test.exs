@@ -3936,7 +3936,7 @@ defmodule Elzoo.RunHostTimeTest do
   defp wake_samples_at_submission(scenario, invalid? \\ false) do
     env = postgres()
     clock = pause_probe_clock()
-    {host, _} = host(env, notify() ++ [clock: clock.clock])
+    {host, _} = host(env, notify() ++ [clock: hold_initial_arm(clock)])
     deadline = clock.now + 30_000
 
     spec =
@@ -3946,15 +3946,17 @@ defmodule Elzoo.RunHostTimeTest do
         run_deadline: deadline
       )
 
+    mfas = [{Process, :send_after, 3}]
+    mfas = if scenario == :unknown_exit, do: [{RunEngine, :input, 4} | mfas], else: mfas
+    trace(mfas)
     assert :ok = RunHost.start_run(host, :timer_submit, spec)
     %{worker: worker, pids: %{engine: engine}} = run(host, :timer_submit)
-    Agent.update(clock.probe, &%{&1 | worker: worker, now: deadline})
+    state = park_initial_wake(worker, deadline)
     {probe, mode} = wake_submission_probe(worker, engine, clock, scenario)
     id = wake_id(spec, deadline)
-    if invalid?, do: trace([{Process, :send_after, 3}])
-    if scenario == :unknown_exit, do: trace([{RunEngine, :input, 4}])
 
-    fire_wake(worker)
+    Agent.update(clock.probe, &%{&1 | worker: worker, now: deadline})
+    fire_wake(worker, state)
     assert_receive {:wake_read_held, ^probe}, 5_000
     assert Agent.get(clock.probe, & &1.samples) == []
     Agent.update(clock.probe, &%{&1 | now: deadline + 200})
@@ -3983,10 +3985,10 @@ defmodule Elzoo.RunHostTimeTest do
 
         assert first.pause_deadline == deadline + 300
         assert_submission_follows_sample(clock, deadline + 300, id)
-        assert %{inputs: %{^id => %{resample: true}}} = release_wake_reply(worker, probe)
+        assert %{inputs: %{^id => %{resample: true}}} = state = release_wake_reply(worker, probe)
         assert wakes(transcript(host, :timer_submit, spec)) == []
         Agent.update(mode, &%{&1 | hold_read: true})
-        fire_wake(worker)
+        fire_wake(worker, state)
         assert_receive {:wake_read_held, ^probe}, 5_000
         assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
         Agent.update(clock.probe, &%{&1 | now: deadline + 600})
@@ -4013,10 +4015,10 @@ defmodule Elzoo.RunHostTimeTest do
                        5_000
 
         assert first.pause_deadline == deadline + 300
-        assert %{inputs: %{^id => %{context: ^first}}} = release_wake_reply(worker, probe)
+        assert %{inputs: %{^id => %{context: ^first}}} = state = release_wake_reply(worker, probe)
 
         Agent.update(clock.probe, &%{&1 | window: 800})
-        fire_wake(worker)
+        fire_wake(worker, state)
         assert_receive {:wake_submitted, ^probe, ^id, again, second, {:ok, :applied}}, 5_000
 
         assert :erlang.term_to_binary({id, again, second}, [:deterministic]) ==
@@ -4036,8 +4038,7 @@ defmodule Elzoo.RunHostTimeTest do
         assert %{inputs: %{^id => %{context: ^context}}} =
                  restore_engine_after_exit(worker, probe, engine)
 
-        send(worker, :refresh)
-        fire_wake(worker)
+        # The failed call's own refresh retry rearms the wake on the restored engine.
         retry = engine_input(&(&1 == id))
         assert retry.reply == {:ok, :applied}
 
@@ -4058,21 +4059,26 @@ defmodule Elzoo.RunHostTimeTest do
 
   defp assert_invalid_wake(host, spec, clock, worker, probe, id, deadline, scenario) do
     Agent.update(clock.probe, &%{&1 | window: 0})
+    test = self()
 
     {state, log} =
       with_log(fn ->
         after_held_engine_call(
           worker,
           fn -> send(probe, :release_wake_read) end,
-          &cancel_worker_timer/1
+          fn state ->
+            send(test, {:scheduled_wake, state.timer.ref})
+            park_worker_timer(state)
+          end
         )
       end)
 
     assert log =~ "no future pause deadline for an input"
     assert log =~ inspect(id)
 
-    assert %{timer: %{target: ^deadline, ref: ref}, retries: retries, inputs: inputs} = state
+    assert %{timer: %{target: ^deadline}, retries: retries, inputs: inputs} = state
     assert retries == %{}
+    assert_receive {:scheduled_wake, ref}
 
     assert_receive {:trace, ^worker, :call,
                     {Process, :send_after, [^worker, {:wake_timer, ^ref}, delay]}},
@@ -4088,13 +4094,13 @@ defmodule Elzoo.RunHostTimeTest do
     end
 
     Agent.update(clock.probe, &%{&1 | window: 100})
-    fire_wake(worker)
+    fire_wake(worker, state)
   end
 
   defp wake_rechecks_target(scenario) do
     env = postgres()
     clock = pause_probe_clock()
-    {host, _} = host(env, notify() ++ [clock: clock.clock])
+    {host, _} = host(env, notify() ++ [clock: hold_initial_arm(clock)])
     original = clock.now + 30_000
 
     spec =
@@ -4104,9 +4110,10 @@ defmodule Elzoo.RunHostTimeTest do
         run_deadline: original
       )
 
+    trace([{Process, :send_after, 3}])
     assert :ok = RunHost.start_run(host, :timer_replace, spec)
     %{worker: worker, pids: %{engine: engine}} = run(host, :timer_replace)
-    %{timer: %{target: ^original} = timer} = :sys.get_state(worker)
+    state = park_initial_wake(worker, original)
     Agent.update(clock.probe, &%{&1 | worker: worker})
     {probe, _} = wake_submission_probe(worker, engine, clock, :first)
     old_id = wake_id(spec, original)
@@ -4147,19 +4154,20 @@ defmodule Elzoo.RunHostTimeTest do
       end
 
     Agent.update(clock.probe, &%{&1 | now: original})
-    Process.cancel_timer(timer.timer)
-    send(worker, {:wake_timer, timer.ref})
+    fire_wake(worker, state)
     assert_receive {:wake_read_held, ^probe}, 5_000
     assert Agent.get(clock.probe, & &1.samples) == []
     send(probe, :release_wake_read)
 
     if scenario == :new_deadline do
-      assert %{timer: %{target: ^current_target}} = :sys.get_state(worker)
+      assert %{timer: %{target: ^current_target}} =
+               state = :sys.replace_state(worker, &park_worker_timer/1)
+
       assert Agent.get(clock.probe, & &1.samples) == []
       assert wakes(transcript(host, :timer_replace, spec)) == []
       refute_received {:wake_submitted, ^probe, ^old_id, _, _, _}
       Agent.update(clock.probe, &%{&1 | now: current_target})
-      fire_wake(worker)
+      fire_wake(worker, state)
     end
 
     current_id = wake_id(current_spec, current_target)
@@ -4172,23 +4180,61 @@ defmodule Elzoo.RunHostTimeTest do
     assert [%{input_id: ^current_id}] = wakes(transcript(host, :timer_replace, spec))
   end
 
-  defp fire_wake(worker) do
-    %{timer: %{ref: ref, timer: timer}} = :sys.get_state(worker)
-    Process.cancel_timer(timer)
-    send(worker, {:wake_timer, ref})
+  # start_run can answer before the worker first samples the clock to arm its timer.
+  # Hold that sample so the test can order parking ahead of moving the driven clock.
+  defp hold_initial_arm(clock) do
+    test = self()
+
+    fn ->
+      if :proc_lib.translate_initial_call(self()) == {RunHost.Runner, :init, 1} and
+           not Process.get(:initial_wake_arm, false) do
+        Process.put(:initial_wake_arm, true)
+        send(test, {:initial_wake_arm, self()})
+
+        receive do
+          :release_initial_wake_arm -> :ok
+        after
+          8_000 -> raise "initial wake arm barrier was not released"
+        end
+      end
+
+      clock.clock.()
+    end
   end
+
+  defp park_initial_wake(worker, target) do
+    assert_receive {:initial_wake_arm, ^worker}, 5_000
+
+    assert %{timer: %{target: ^target}} =
+             state =
+             after_held_engine_call(
+               worker,
+               fn -> send(worker, :release_initial_wake_arm) end,
+               &park_worker_timer/1
+             )
+
+    assert_receive {:trace, ^worker, :call,
+                    {Process, :send_after, [^worker, {:wake_timer, _}, delay]}},
+                   5_000
+
+    assert delay == 30_000
+    state
+  end
+
+  defp fire_wake(worker, %{timer: %{ref: ref}}), do: send(worker, {:wake_timer, ref})
 
   defp release_wake_reply(worker, proxy) do
     after_held_engine_call(
       worker,
       fn -> send(proxy, :release_wake_reply) end,
-      &cancel_worker_timer/1
+      &park_worker_timer/1
     )
   end
 
-  defp cancel_worker_timer(%{timer: %{timer: timer}} = state) do
+  defp park_worker_timer(%{timer: %{timer: timer}} = state) do
     Process.cancel_timer(timer)
-    state
+    # Retire the physical timer's correlation too, in case it was already queued.
+    put_in(state.timer.ref, make_ref())
   end
 
   defp wake_submission_probe(worker, engine, clock, scenario) do
