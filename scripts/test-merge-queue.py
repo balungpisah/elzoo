@@ -161,6 +161,8 @@ class Fake:
         self.raw_paths_by_ref = None   # ELZ-554: paths for a diff that names the tracking ref instead of the head SHA
         self.raw_paths_later = None    # from the third raw diff on (the second class check), these paths
         self.raw_entries = None        # full entries (old_mode, new_mode, status, path) instead of paths
+        self.backend_selected_id = None
+        self.backend_listing_changes = {}
         self.extra_head_runs = []      # more runs of the backend workflow on the head, as the unfiltered listing shows them
         self.head_run_pages = None     # raw pages for that listing (malformed bodies)
         self.head_prs_later = None     # from the second listing on, the listing shows these pull requests
@@ -612,6 +614,12 @@ class Fake:
                     # ID than the dispatch run (the fixtures use large IDs for readability).
                     runs = [dict(r, id=r["id"] // 10) if isinstance(r.get("id"), int) else r for r in runs]
                     runs.append(self.run_data(100 + self.dispatches))
+                # The final list normally observes the completed selected detail, not its initial in-progress
+                # adoption fixture. A test may independently alter just the listing's selected observation.
+                runs = [dict(self.run_data(run["id"]), **self.run_changes)
+                        if run.get("id") == self.backend_selected_id else run for run in runs]
+                runs = [dict(run, **self.backend_listing_changes)
+                        if run.get("id") == self.backend_selected_id else run for run in runs]
                 out = self.head_run_pages if self.head_run_pages is not None else [
                     {"workflow_runs": runs + self.extra_head_runs}]
             elif "/pulls?head=" in path:
@@ -720,7 +728,8 @@ class Fake:
                 out = self.job_log(int(path.rsplit("/", 2)[1]))
             elif "/runs/" in path:
                 self.reads += 1
-                out = self.run_data(int(path.rsplit("/", 1)[1]))
+                self.backend_selected_id = int(path.rsplit("/", 1)[1])
+                out = self.run_data(self.backend_selected_id)
                 out.update(self.run_changes)
                 if self.reads == 2:
                     if self.rerun:
@@ -1749,9 +1758,7 @@ class PullRequestEvidence(unittest.TestCase):
         self.assertEqual(["gh", "api", f"repos/{queue.REPO}/git/ref/heads/main"], calls[merge - 1])
 
     def newer_run(self, run_id, **changes):
-        run = dict(id=run_id, workflow_id=10, path=".github/workflows/symbolic-check.yml", event="pull_request",
-                   head_branch="task/ELZ-039", head_sha=A, status="completed", conclusion="success", run_attempt=1,
-                   head_repository={"full_name": queue.REPO})
+        run = self.fake.pr_run(run_id, status="completed", conclusion="success")
         run.update(changes)
         return run
 
@@ -6054,6 +6061,18 @@ class TaskAmendment(unittest.TestCase):
                         # No attempt-2 jobs can cover the attempt-1 jobs already collected.
                         self.assertFalse(any("/attempts/2/jobs" in call[-1] for call in self.fake.calls))
 
+    def test_selected_backend_final_listing_changes_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for adopted in (True, False):
+                for change in ({"run_attempt": 2}, {"run_started_at": "2026-11-09T01:00:06Z"},
+                               {"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
+                               {"head_sha": B}):
+                    with self.subTest(kind=kind, adopted=adopted, change=change):
+                        self.setUp()
+                        self.admission(kind, adopted=adopted)
+                        self.fake.backend_listing_changes = change
+                        self.refuses("Run changed in final listing")
+
     def test_late_backend_attempt_only_changes_refused(self):
         for kind in ("ordinary", "amendment", "publication"):
             for adopted in (True, False):
@@ -6123,6 +6142,17 @@ class TaskAmendment(unittest.TestCase):
                     self.admission(kind)
                     self.after_final_check("check_settings", change)
                     self.refuses(diagnostic)
+
+    def test_selected_gleam_final_listing_changes_refused(self):
+        for kind in ("ordinary", "amendment", "publication"):
+            for change in ({"run_attempt": 2}, {"run_started_at": "2026-11-09T01:00:06Z"},
+                           {"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
+                           {"head_sha": B}):
+                with self.subTest(kind=kind, change=change):
+                    self.setUp()
+                    self.admission(kind)
+                    self.fake.gleam_later_runs = [dict(self.fake.gleam_run(), **change)]
+                    self.refuses("Gleam run changed in final listing")
 
     def test_late_gleam_identity_or_malformed_attempt_refused(self):
         for change, diagnostic in (

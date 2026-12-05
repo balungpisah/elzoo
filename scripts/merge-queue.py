@@ -594,13 +594,14 @@ class Queue:
                 return True
         return False
 
-    def newer_run_of_head(self, run_id, pr):
+    def newer_run_of_head(self, checked, pr):
         """ID of a same-repository pull_request run of the backend workflow on the exact head that is newer than
         the evidence run, or None. The push-run skip decision lets the run with the highest ID on the second parent
         decide, and a pull_request run tests the merge with its base, so a later run of a sibling pull request would
         decide in place of the run that the queue checked. A newer workflow_dispatch run is not counted: it tests
         the head itself, and the skip decision accepts it only as a completed success with the full marker, else
         the full check runs."""
+        run_id = checked["id"]
         query = urlencode({"head_sha": pr["headRefOid"], "per_page": 100})
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?{query}")
@@ -608,6 +609,10 @@ class Queue:
                 all(isinstance(page.get("workflow_runs"), list) for page in pages), "Invalid run pages")
         newest = None
         for run in [run for page in pages for run in page["workflow_runs"]]:
+            if isinstance(run, dict) and run.get("id") == run_id:
+                self.checked_observation(run, checked,
+                    lambda observed: self.run_matches(observed, pr, checked["workflow_id"]),
+                    "Run", "in final listing")
             if not isinstance(run, dict) or run.get("head_sha") != pr["headRefOid"] or \
                     run.get("path") != f".github/workflows/{WORKFLOW}":
                 continue
@@ -685,15 +690,19 @@ class Queue:
         return {key: run[key] for key in ("id", "workflow_id", "event", "head_branch", "head_sha",
                                           "path", "run_attempt", "run_started_at")}
 
+    def checked_observation(self, observed, checked, matches, label, phase):
+        require(isinstance(observed, dict) and observed.get("status") == "completed" and
+                observed.get("conclusion") == "success" and matches(observed) and
+                self.checked_run(observed, label) == checked, f"{label} changed {phase}")
+
     def same_checked_run(self, checked, matches, label, phase):
         latest = self.api(f"actions/runs/{checked['id']}")
-        require(isinstance(latest, dict) and latest.get("status") == "completed" and
-                latest.get("conclusion") == "success" and matches(latest) and
-                self.checked_run(latest, label) == checked, f"{label} changed {phase}")
+        self.checked_observation(latest, checked, matches, label, phase)
 
     def evidence(self, run_id, pr, workflow_id, allow_docs_only=True, allow_piece=True, allow_spike=True):
-        """The successful run of the exact head, read as one evidence unit (ELZ-073). Returns (jobs, mode), where
-        jobs maps the complete legacy, fixed root-a or root-a matrix unit to API objects. Mode "full": all work
+        """The successful run of the exact head, read as one evidence unit (ELZ-073). Returns (jobs, mode, checked), where
+        checked is the exact run identity, attempt and start whose jobs passed, and jobs maps the complete legacy,
+        fixed root-a or root-a matrix unit to API objects. Mode "full": all work
         jobs ran in this attempt and succeeded, check-piece was skipped, each work job printed its part marker and
         the aggregating job printed the full marker. Mode "docs-only": the plan job passed the short check (marker
         line), all work jobs and check-piece were skipped and the aggregating job succeeded. Mode "piece" (small gate):
@@ -1102,15 +1111,22 @@ class Queue:
                 run.get("workflow_id") == workflow_id and
                 run.get("path") == f".github/workflows/{GLEAM_WORKFLOW}")
 
-    def gleam_runs(self, pr, workflow_id):
+    def gleam_runs(self, pr, workflow_id, checked=None):
         query = urlencode({"event": "pull_request", "branch": pr["headRefName"],
                            "head_sha": pr["headRefOid"], "per_page": 100})
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/actions/workflows/{GLEAM_WORKFLOW}/runs?{query}")
         require(isinstance(pages, list) and all(isinstance(page, dict) and
                 isinstance(page.get("workflow_runs"), list) for page in pages), "Invalid Gleam run pages")
-        candidates = [run for page in pages for run in page["workflow_runs"]
-                      if isinstance(run, dict) and self.gleam_matches(run, pr, workflow_id)]
+        candidates = []
+        for run in [run for page in pages for run in page["workflow_runs"]]:
+            if not isinstance(run, dict):
+                continue
+            if checked is not None and run.get("id") == checked["id"]:
+                self.checked_observation(run, checked, lambda observed: self.gleam_matches(observed, pr, workflow_id),
+                                         "Gleam run", "in final listing")
+            if self.gleam_matches(run, pr, workflow_id):
+                candidates.append(run)
         require(all(type(run.get("id")) is int and run["id"] > 0 for run in candidates), "Invalid Gleam run ID")
         return candidates
 
@@ -1704,13 +1720,13 @@ class Queue:
         """Final observations after the potentially lengthy checks, before the conditional merge request."""
         self.same_checked_run(backend, lambda run: self.run_matches(run, fresh, backend["workflow_id"]),
                               "Run", "after evidence")
-        newer = self.newer_run_of_head(backend["id"], fresh)
+        newer = self.newer_run_of_head(backend, fresh)
         require(newer is None, f"Run {newer} on head {fresh['headRefOid']} is newer than the evidence run "
                                f"{backend['id']}; the push run could decide on it; refusing to merge")
         if gleam is not None:
             self.same_checked_run(gleam, lambda run: self.gleam_matches(run, fresh, gleam["workflow_id"]),
                                   "Gleam run", "after evidence")
-            candidates = self.gleam_runs(fresh, gleam["workflow_id"])
+            candidates = self.gleam_runs(fresh, gleam["workflow_id"], checked=gleam)
             require(candidates and max(run["id"] for run in candidates) == gleam["id"],
                     "Latest Gleam run does not match the checked run; restart queue")
         final = self.pr(fresh["number"], wait=False)
