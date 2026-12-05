@@ -1381,7 +1381,7 @@ defmodule Elzoo.ArtifactTest do
       assert calls.calls[{:latest_checkpoint, stream}] == 2
     end
 
-    assert calls.calls[{:read_checkpoint, long}] == 50
+    assert calls.calls[{:read_checkpoint, long}] == 1
     assert calls.calls[{:read_checkpoint, index}] == 13
     for aid <- short, do: assert(calls.calls[{:read_checkpoint, Record.stream(c.tenant, aid)}] == 1)
   end
@@ -2200,13 +2200,14 @@ defmodule Elzoo.ArtifactTest do
     }
 
     alter_checkpoint(m.store, stream, 16, root_key, root_with_hash)
-    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.head(art, c, id)
+    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.versions(art, c, id)
 
     alter_checkpoint(m.store, stream, 16, root_key, root)
     alter_checkpoint(m.store, stream, 16, child_key, %{child | seen: %{16 => <<0::256>>}})
-    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.head(art, c, id)
+    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.versions(art, c, id)
     alter_checkpoint(m.store, stream, 16, child_key, child)
-    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+    assert {:ok, [%{version: 1} | _] = records} = Artifact.versions(art, c, id)
+    assert List.last(records).version == 8
   end
 
   defp binary_replace(binary, offset, replacement) do
@@ -2421,13 +2422,14 @@ defmodule Elzoo.ArtifactTest do
     child_version = Artifact.checkpoint_version() + index
     assert {:ok, child} = store.read(m.store, :read_checkpoint, [stream, 16, child_version])
     H.corrupt_row(m.store, stream, 1, %{digest: <<0::256>>})
-    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+    assert {:ok, [%{version: 1} | _] = records} = Artifact.versions(art, c, id)
+    assert List.last(records).version == 8
 
     child_model = binary_replace(child.model, 33, <<2::64>>)
     alter_checkpoint(m.store, stream, 16, child_version, %{child | model: child_model})
     root_model = binary_replace(model, 69, :crypto.hash(:sha256, child_model))
     alter_checkpoint(m.store, stream, 16, root_version, %{root | model: root_model})
-    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.head(art, c, id)
+    assert {:error, {:store_damaged, %{first: {:unreadable, 1}}}} = Artifact.versions(art, c, id)
   end
 
   test "ELZ-531 an index with only foreign rows refuses compaction" do
@@ -2474,5 +2476,327 @@ defmodule Elzoo.ArtifactTest do
 
     assert MapSet.size(expected) == length(names)
     assert actual == expected
+  end
+
+  test "ELZ-532 selecting checkpoint paths reads shared nodes once" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    caller = caller("selective-checkpoint")
+    id = "artifact"
+    stream = Record.stream(caller.tenant, id)
+    scope = %{tenant: caller.tenant, artifact_id: id}
+    store = Elzoo.DurableLog.Store
+    tree = Elzoo.Artifact.CheckpointTree
+
+    for version <- 1..8 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, caller, id, H.input("bytes"))
+    end
+
+    assert {:ok, %{retained_through: 16}} = Artifact.compact(art, caller, id)
+    key = tree.root_version(:artifact, :anchor)
+    assert {:ok, checkpoint} = store.read(m.store, :read_checkpoint, [stream, 16, key])
+    assert {:ok, head} = store.read(m.store, :head, [stream])
+    counted = Elzoo.Artifact.CountingStore.wrap(m.store, self())
+
+    assert {:ok, seed} = tree.open(counted, stream, scope, :artifact, checkpoint, head)
+    assert drain_store_calls().calls == %{}
+    assert {:ok, first} = tree.select(seed, [1, 3])
+    assert Enum.map(first.values, & &1.record.version) == [1, 2, 3, 4]
+    assert drain_store_calls().calls == %{{:read_checkpoint, stream} => 3}
+    assert tree.unread_head(first) == 8
+
+    assert {:ok, cached} = tree.select(first, [1, 8])
+    assert Enum.map(cached.values, & &1.record.version) == [1, 2, 3, 4, 7, 8]
+    assert drain_store_calls().calls == %{{:read_checkpoint, stream} => 2}
+    assert tree.unread_head(cached) == 6
+
+    assert {:ok, _} = tree.select(cached, [2, 8])
+    assert drain_store_calls().calls == %{}
+  end
+
+  test "ELZ-532 a tail that deletes the head descends to the highest untouched chunk" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("selective-head")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self())}
+
+    for version <- 1..16 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("v#{version}"))
+    end
+
+    assert {:ok, %{retained_through: 32}} = Artifact.compact(art, c, id)
+    assert {:ok, %{version: 16}} = Artifact.head(counted, c, id)
+    assert drain_store_calls().calls[{:read_checkpoint, stream}] == 3
+
+    for version <- 16..13//-1 do
+      assert {:ok, _} = Artifact.delete(art, c, id, version)
+    end
+
+    assert {:ok, %{version: 12}} = Artifact.head(counted, c, id)
+    calls = drain_store_calls()
+    assert calls.calls[{:read_checkpoint, stream}] == 6
+    assert calls.rows == %{stream => 4}
+
+    for version <- 12..9//-1, do: assert({:ok, _} = Artifact.delete(art, c, id, version))
+    assert {:ok, %{version: 8}} = Artifact.head(counted, c, id)
+    calls = drain_store_calls()
+    assert calls.calls[{:read_checkpoint, stream}] == 10
+    assert calls.rows == %{stream => 8}
+  end
+
+  test "ELZ-532 head descent skips empty checkpoint branches and returns no head after deletion" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("empty-head-branches")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self())}
+
+    for version <- 1..16 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("record"))
+    end
+
+    for version <- 9..15, do: assert({:ok, _} = Artifact.delete(art, c, id, version))
+    assert {:ok, %{retained_through: 39}} = Artifact.compact(art, c, id)
+    assert {:ok, _} = Artifact.delete(art, c, id, 16)
+
+    assert {:ok, %{version: 8}} = Artifact.head(counted, c, id)
+    assert %{calls: calls, rows: %{^stream => 1}} = drain_store_calls()
+    assert calls[{:read_checkpoint, stream}] == 6
+
+    for version <- 1..8, do: assert({:ok, _} = Artifact.delete(art, c, id, version))
+    assert {:error, :not_found} = Artifact.head(counted, c, id)
+    assert %{calls: calls, rows: %{^stream => 9}} = drain_store_calls()
+    assert calls[{:read_checkpoint, stream}] == 10
+  end
+
+  test "ELZ-532 commit loads the access gate in a different subtree than its staging record" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("cross-subtree-commit", principal: "owner")
+    outsider = caller(c.tenant, principal: "outsider")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self())}
+    input = H.input("record", access: %{tenant: c.tenant, principals: ["owner"], scopes: :any})
+
+    for version <- 1..7 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, input)
+    end
+
+    assert {:ok, %{version: 8, state: :staging}} = Artifact.stage(art, c, id, input)
+    for version <- 5..7, do: assert({:ok, _} = Artifact.delete(art, c, id, version))
+    assert {:ok, %{retained_through: 18}} = Artifact.compact(art, c, id)
+
+    assert {:error, :access_denied} = Artifact.commit(counted, outsider, id, 8)
+    assert drain_store_calls().calls[{:read_checkpoint, stream}] == 4
+    assert {:ok, %{version: 8}} = Artifact.commit(counted, c, id, 8)
+    assert drain_store_calls().calls[{:read_checkpoint, stream}] == 4
+  end
+
+  test "ELZ-532 seeded read costs follow requested paths at both tested depths" do
+    for {versions, depth} <- [{40, 2}, {800, 4}] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveScenarios.read_cost(m, versions, depth)
+    end
+  end
+
+  test "ELZ-532 tail rows update versions on three different node paths" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("tail-node-paths")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self())}
+
+    for version <- 1..16 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("record"))
+    end
+
+    assert {:ok, %{retained_through: 32}} = Artifact.compact(art, c, id)
+
+    for version <- [2, 6, 10] do
+      assert {:ok, _} = Artifact.delete(art, c, id, version)
+    end
+
+    for version <- [2, 6, 10] do
+      assert {:ok, %{record: %{version: ^version, state: :deleted}}} =
+               Artifact.status(counted, c, %{artifact_id: id, version: version})
+
+      assert %{calls: calls, rows: %{^stream => 3}} = drain_store_calls()
+      assert calls[{:read_checkpoint, stream}] == 8
+    end
+  end
+
+  test "ELZ-532 fifteen tail rows read the union of five chunk paths" do
+    for {versions, branch_nodes} <- [{40, 2}, {800, 4}] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveScenarios.tail_cost(m, versions, branch_nodes)
+    end
+  end
+
+  test "ELZ-532 MinIO sweep keeps recorded keys and only claimable legacy orphans" do
+    for {versions, depth} <- [{40, 2}, {800, 4}] do
+      Elzoo.Artifact.SelectiveScenarios.sweep_cost(s3_memory(), versions, depth)
+    end
+  end
+
+  test "ELZ-532 selective reads and writes skip a damaged unrelated branch until full compaction" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("selective-damage")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    broken_key = Artifact.checkpoint_version() + 0x800000
+    store = Elzoo.DurableLog.Store
+
+    for version <- 1..8 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("v#{version}"))
+    end
+
+    assert {:ok, %{sequence: 16}} =
+             store.read(m.store, :read_checkpoint, [stream, 16, broken_key])
+
+    :ok =
+      Elzoo.DurableLog.Memory.corrupt(m.store, :checkpoints, {stream, 16, broken_key}, %{
+        digest: <<0::256>>
+      })
+
+    observer = self()
+
+    observe_broken = fn
+      :read_checkpoint, [^stream, 16, ^broken_key] ->
+        send(observer, :broken_chunk_read)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self(), observe_broken)}
+    assert {:ok, %{version: 8}} = Artifact.head(counted, c, id)
+    assert drain_store_calls().calls[{:read_checkpoint, stream}] == 2
+    refute_received :broken_chunk_read
+
+    assert {:ok, %{bytes: "v1"}} = Artifact.get(counted, c, id, 1)
+    assert drain_store_calls().rows == %{stream => 17}
+    assert_received :broken_chunk_read
+
+    assert {:ok, versions} = Artifact.versions(counted, c, id)
+    assert length(versions) == 8
+    assert drain_store_calls().rows == %{stream => 16}
+    assert_received :broken_chunk_read
+
+    Elzoo.Artifact.CheckpointScenarios.append_foreign(m.store, stream, 15)
+    assert {:ok, %{version: 9}} = Artifact.stage(counted, c, id, H.input("next"))
+    refute_received :broken_chunk_read
+
+    assert {:ok, %{sequence: 32}} =
+             store.read(m.store, :latest_checkpoint, [stream, Artifact.checkpoint_version()])
+
+    drain_store_calls()
+
+    assert {:ok, versions} = Artifact.versions(counted, c, id)
+    assert length(versions) == 9
+    assert drain_store_calls().rows == %{stream => 32}
+    assert_received :broken_chunk_read
+
+    assert {:ok, %{retained_through: 32}} = Artifact.compact(art, c, id)
+    assert {:ok, :absent} = store.read(m.store, :read_checkpoint, [stream, 16, broken_key])
+    assert {:ok, ^versions} = Artifact.versions(counted, c, id)
+    refute Map.has_key?(drain_store_calls().rows, stream)
+    refute_received :broken_chunk_read
+
+    assert {:ok, %{sequence: 32}} = store.read(m.store, :read_checkpoint, [stream, 32, broken_key])
+
+    :ok =
+      Elzoo.DurableLog.Memory.corrupt(m.store, :checkpoints, {stream, 32, broken_key}, %{
+        digest: <<0::256>>
+      })
+
+    assert {:ok, %{version: 8}} = Artifact.head(art, c, id)
+    assert {:error, {:store_damaged, :incomplete_prefix}} = Artifact.versions(art, c, id)
+    assert {:error, {:store_damaged, :incomplete_prefix}} = Artifact.get(art, c, id, 1)
+  end
+
+  test "ELZ-532 validates tail transitions for versions outside the requested path" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    c = caller("selective-tail-validation")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+
+    for version <- 1..8 do
+      assert {:ok, %{version: ^version}} = Artifact.put(art, c, id, H.input("bytes"))
+    end
+
+    assert {:ok, %{record: deleted}} = Artifact.delete(art, c, id, 1)
+    assert {:ok, %{retained_through: 17}} = Artifact.compact(art, c, id)
+    illegal = %{deleted | state: :committed}
+
+    Elzoo.Artifact.CheckpointScenarios.append_specs(m.store, stream, [
+      {Record.committed(), 1, Record.payload(illegal)}
+    ])
+
+    assert {:error, {:store_damaged, %{first: {:illegal_transition, 1}}}} =
+             Artifact.head(art, c, id)
+  end
+
+  test "ELZ-532 resolves the head alias from a seed and over a lower committed tail version" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never}
+    c = caller("selective-head-alias")
+    id = "artifact"
+    request = %{artifact_id: id, version: :head}
+
+    assert {:ok, %{version: 1}} = Artifact.stage(art, c, id, H.input("older"))
+    assert {:ok, %{version: 2}} = Artifact.put(art, c, id, H.input("head"))
+    assert {:ok, %{retained_through: 3}} = Artifact.compact(art, c, id)
+    assert {:ok, %{record: %{version: 2}, object: :verified}} = Artifact.status(art, c, request)
+    assert {:error, {:invalid, :state}} = Artifact.abort(art, c, request)
+
+    assert {:ok, %{version: 1}} = Artifact.commit(art, c, id, 1)
+    assert {:ok, %{record: %{version: 2}}} = Artifact.status(art, c, request)
+    assert {:ok, %{record: %{version: 2, state: :deleted}}} = Artifact.delete(art, c, id, :head)
+    assert {:ok, %{version: 1}} = Artifact.head(art, c, id)
+
+    assert {:ok, %{retained_through: 5}} = Artifact.compact(art, c, id)
+    assert {:ok, %{record: %{version: 1, state: :deleted}}} = Artifact.delete(art, c, id, :head)
+  end
+
+  test "ELZ-532 rejects a gap after a verified seed" do
+    {m, _fake} = fake_memory()
+    art = %{m.art | checkpoint_rows: :never}
+    c = caller("selective-gap")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, first} = Artifact.put(art, c, id, H.input("first"))
+    assert {:ok, %{retained_through: 2}} = Artifact.compact(art, c, id)
+    assert {:ok, ^first} = Artifact.head(art, c, id)
+    key = Record.object_key(c.tenant, id, 3, first.sha256)
+    gap = %{first | version: 3, object_key: key, state: :staging}
+
+    Elzoo.Artifact.CheckpointScenarios.append_specs(m.store, stream, [
+      {Record.staged(), 1, Record.payload(gap)}
+    ])
+
+    assert {:error, {:store_damaged, :incomplete_prefix}} = Artifact.head(art, c, id)
+  end
+
+  test "ELZ-532 a transient right-edge failure is not retried after a committed append" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.right_edge_failure(m)
+  end
+
+  test "ELZ-532 a pruned right-edge link recovers from the retained anchor" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.right_edge_retention(m)
+  end
+
+  test "ELZ-532 the read after a threshold stage seeds from the new root" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveScenarios.threshold_root(m)
   end
 end
