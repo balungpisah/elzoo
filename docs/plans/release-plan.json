@@ -18230,7 +18230,7 @@
       "baseline_status": "not in baseline (new row, RC-50)",
       "disposition": "ready-contract",
       "manifest": "pieces/assembly/run-engine/piece.json",
-      "manifest_sha256": "2902d550258f5f354fed47a84b6cb317720f39ce28195d4cda90ca19d18f61aa",
+      "manifest_sha256": "15d26d0af01e330eb155fd5678f1094cb9a084d26ee915afad2743c712c33ef7",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
