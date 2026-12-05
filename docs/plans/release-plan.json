@@ -17067,6 +17067,29 @@
       "issue": 1516,
       "url": "https://github.com/balungpisah/elzoo/issues/1516",
       "issue_body_sha256": "c59f0a91d2335355e11a6fbd1d9d4e53a0aac1bbc2ca7e2747850d0b743b2472"
+    },
+    {
+      "id": "ELZ-588",
+      "title": "ELZ-588 \u2014 assembly/run-engine: settle Unit shutdown before the fixtures stop it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-586"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-588-run-engine-stop-settling-fixtures.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1519,
+      "url": "https://github.com/balungpisah/elzoo/issues/1519",
+      "issue_body_sha256": "5a3fd66485293eb570be3d9ceb86fef54453a89e82dca9e598cb3b80eb746cca"
     }
   ],
   "entries": [
