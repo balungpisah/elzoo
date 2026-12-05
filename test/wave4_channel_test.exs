@@ -1183,6 +1183,7 @@ defmodule Elzoo.Wave4ChannelTest do
   test "startup scans all tenant rows and uses descriptor version for legacy commands", %{
     fixture: fixture
   } do
+    Process.flag(:trap_exit, true)
     helper = Elzoo.Wave4ChannelTestHelper
     profile = fixture.profile
     store = fixture.command_store
@@ -1352,6 +1353,7 @@ defmodule Elzoo.Wave4ChannelTest do
   defp assert_startup_refused(fixture, store, reason) do
     alias Elzoo.Wave4ChannelTest.ReadProbe
 
+    Process.flag(:trap_exit, true)
     options = if store, do: startup_options(fixture, store), else: fixture.host_options
     {command_observed, command_probe} = ReadProbe.attach(options[:command_store])
 
@@ -1476,7 +1478,7 @@ defmodule Elzoo.Wave4ChannelTest do
                old_identity
              )
 
-    old_before = cutover_command_state(archive, old_identity)
+    old_before = cutover_command_state(archive)
     assert {:ok, []} = helper.pending_outbox(archive)
 
     assert {:conflict, :identity} =
@@ -1577,9 +1579,6 @@ defmodule Elzoo.Wave4ChannelTest do
       })
 
     finish_cutover_round!(migrated, new_event, reply?)
-    new_operation = helper.input_operation(new_profile, new_event["event_id"])
-    new_identity = {new_profile.tenant, new_profile.actor, new_operation}
-
     assert {:ok, entries} = helper.conversation_entries(migrated)
     assert {:ok, successful_view} = Wave4ChannelExample.view(host, new_scope)
     assert Enum.take(successful_view.messages, length(old_view.messages)) == old_view.messages
@@ -1592,13 +1591,13 @@ defmodule Elzoo.Wave4ChannelTest do
 
     assert successful_view.revision == if(reply?, do: 5, else: 3)
     assert {:ok, []} = helper.pending_outbox(migrated)
-    state_after = cutover_command_state(migrated, new_identity)
+    state_after = cutover_command_state(migrated)
     GenServer.stop(host)
 
     restarted = helper.start_host!(fixture, new_options)
     migrated = %{migrated | host: restarted}
     assert {:ok, ^entries} = helper.conversation_entries(migrated)
-    assert cutover_command_state(migrated, new_identity) == state_after
+    assert cutover_command_state(migrated) == state_after
 
     listener = helper.listener!(migrated)
 
@@ -1610,8 +1609,8 @@ defmodule Elzoo.Wave4ChannelTest do
     end
 
     assert_old_source_refused!(archive, migrated, old_event)
-    assert cutover_command_state(migrated, new_identity) == state_after
-    assert cutover_command_state(archive, old_identity) == old_before
+    assert cutover_command_state(migrated) == state_after
+    assert cutover_command_state(archive) == old_before
 
     assert CheckedCommand.result(
              archive.handles.input,
@@ -1622,7 +1621,7 @@ defmodule Elzoo.Wave4ChannelTest do
     assert {:ok, {{_, 202, _}, _, _}} = helper.post(listener, new_event)
     altered = Map.put(new_event, "text", "different request with the same identity")
     assert {:ok, {{_, 409, _}, _, _}} = helper.post(listener, altered)
-    assert cutover_command_state(migrated, new_identity) == state_after
+    assert cutover_command_state(migrated) == state_after
     assert {:ok, ^entries} = helper.conversation_entries(migrated)
   end
 
@@ -1636,15 +1635,34 @@ defmodule Elzoo.Wave4ChannelTest do
     assert_round_completes!(fixture, event, 3)
   end
 
-  defp cutover_command_state(fixture, identity) do
+  defp cutover_command_state(fixture) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
     helper = Elzoo.Wave4ChannelTestHelper
     scope = helper.scope(fixture.profile)
+    identity_scope = Map.take(scope, [:tenant, :actor])
     handle = fixture.handles.input
+    store = fixture.command_store
+    stream = checked_stream(fixture.profile.tenant)
+    assert {:ok, rows, head} = Store.read(store, :read, [stream, 1, 32])
+    assert length(rows) == head.revision
+
+    receipts =
+      for row <- rows do
+        assert {:ok, record} = CheckedCommand.Codec.decode_record(row.payload)
+        {record.identity, CheckedCommand.result(handle, identity_scope, record.identity)}
+      end
+
+    acknowledgements =
+      for row <- rows do
+        Store.read(store, :read_ack, [Codec.item_key(stream, row.sequence, 1)])
+      end
 
     {
       CheckedCommand.resource(handle, scope, fixture.profile.conversation_id),
-      CheckedCommand.result(handle, Map.take(scope, [:tenant, :actor]), identity),
-      helper.command_head(fixture),
+      receipts,
+      acknowledgements,
+      head,
       helper.pending_outbox(fixture)
     }
   end
@@ -1701,7 +1719,8 @@ defmodule Elzoo.Wave4ChannelTest do
     request = [body: body, signature: signature, timestamp: stamp]
 
     assert {:ok, {{_, 503, _}, _, _}} = helper.post(old_listener, event, request)
-    assert_receive {:old_source_admit, ^event}
+    assert_receive {:old_source_admit, admitted}
+    assert Map.new(admitted, fn {key, value} -> {Atom.to_string(key), value} end) == event
     assert {:ok, {{_, 401, _}, _, _}} = helper.post(new_listener, event, request)
     refute_receive {:new_source_admit, _}, 0
   end
@@ -1747,7 +1766,7 @@ defmodule Elzoo.Wave4ChannelTest do
               facts = if reply_key, do: Map.put(facts, "primary_key", primary_key), else: facts
 
               facts =
-                if reply_key and not primary?,
+                if is_binary(reply_key) and not primary?,
                   do: Map.put(facts, "reply_key", reply_key),
                   else: facts
 
@@ -1762,7 +1781,16 @@ defmodule Elzoo.Wave4ChannelTest do
 
               command = %{
                 descriptor: if(primary?, do: "wave4/association", else: "wave4/reply-association"),
-                operation_id: "old-association-#{revision}",
+                operation_id:
+                  if(primary?,
+                    do: helper.association_operation(profile, event_id, input_id),
+                    else:
+                      helper.association_operation_for(
+                        profile,
+                        helper.reply_operation(profile, event_id <> "-reply"),
+                        id
+                      )
+                  ),
                 facts: archive_record(facts),
                 payload: %{"message_id" => id},
                 response:

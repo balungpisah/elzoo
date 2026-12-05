@@ -7954,6 +7954,8 @@ defmodule Elzoo.Wave4ChannelExample do
            CheckedCommand.Codec.decode_record(bytes),
          :ok <- CheckedCommand.Projection.validate_record(record, tenant) do
       {:ok, descriptor_version == 1 and id in @legacy_descriptor_ids}
+    else
+      _ -> {:error, :invalid_options}
     end
   end
 
@@ -7964,6 +7966,8 @@ defmodule Elzoo.Wave4ChannelExample do
     with {:ok, watermark} <- CheckedCommand.Codec.decode_marker(bytes),
          true <- DurableLog.Codec.uint?(watermark) do
       {:ok, false}
+    else
+      _ -> {:error, :invalid_options}
     end
   end
 

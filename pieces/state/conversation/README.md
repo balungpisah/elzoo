@@ -330,8 +330,8 @@ The offline step, in this order:
 2. Read the frozen old resource under its trusted scope. Pass a snapshot
    with only the `"conversation"` field to `Conversation.import_v1/3`.
    Use a new segment-valid conversation reference, retaining message IDs
-   and Run IDs. Do not copy old reply custody metadata into the new
-   resource. Keep the destination exclusive until the import returns
+   and Run IDs. Let the new deployment establish its own reply custody.
+   Keep the destination exclusive until the import returns
    `{:ok, _}`. After an interruption use the same frozen snapshot and
    target. A legacy tenant outside the segment rules can export to a valid
    reference. To resume that tenant's live channel also requires moving
@@ -345,10 +345,12 @@ The offline step, in this order:
    new resource ID alone shares the old tenant command stream.
 4. Start the channel and switch signed ingress only after validation and
    import succeed. Producers start at CheckedCommand resource revision 0
-   and then use its live revision. Operators reconcile old retries via
-   scoped reads of the archive. Keep ingress stopped on a failed
-   preflight. If the new deployment has accepted a write, reconcile both
-   histories offline before reopening the old deployment.
+   and then use its live revision. Operators read archived outcomes with
+   `CheckedCommand.result/3` using the old tenant, actor and operation ID.
+   Read the old resource with `CheckedCommand.resource/3` using the old
+   resource grant. Keep ingress stopped on a failed preflight. If the new
+   deployment has accepted a write, reconcile both histories offline before
+   reopening the old deployment.
 
 ## Evidence
 
@@ -436,10 +438,10 @@ consumer's.
 
 - ELZ-572: the Wave 4 example adds an offline cutover from its version 1
   CheckedCommand resource. Follow the procedure above. The new resource
-  starts at revision 0; its Conversation history and native Run summaries
+  starts at revision 0. Its Conversation history and native Run summaries
   remain available. Sign new operations under the new binding and use
-  scoped archive reads for old outcomes. A retained old outcome is not an
-  exact replay under the current descriptor.
+  scoped archive reads for old outcomes. Exact retries must match the
+  current descriptor and signed request.
 
   Before starting the Conversation owner, `start_link/1` checks that all
   active handles use the configured atomic command Store, including when
