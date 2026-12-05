@@ -191,13 +191,17 @@ defmodule Elzoo.Artifact.CheckpointTree do
   end
 
   def load(store, stream, scope, kind, checkpoint, head) do
-    with {:ok, tree} <- open(store, stream, scope, kind, checkpoint, head),
-         {:ok, children} <- read_children(tree.children, tree.node.level, tree.context),
+    with {:ok, tree} <- open(store, stream, scope, kind, checkpoint, head), do: complete(tree)
+  end
+
+  def complete(tree, limit \\ :unlimited) do
+    with {:ok, children, _remaining} <-
+           read_children(tree.children, tree.node.level, tree.context, limit),
          values = Enum.flat_map(children, &values/1),
-         true <- length(values) == tree.node.count and unique_values?(kind, values) do
+         true <- length(values) == tree.node.count and unique_values?(tree.node.kind, values) do
       {:ok, %{tree | children: children, values: values}}
     else
-      :retained -> :retained
+      error when error in [:retained, :limit] -> error
       _ -> :invalid
     end
   end
@@ -249,11 +253,39 @@ defmodule Elzoo.Artifact.CheckpointTree do
 
   def open(_store, _stream, _scope, _kind, _checkpoint, _head), do: :invalid
 
-  def select(tree, versions) do
-    keys = versions |> Enum.filter(&(&1 in 1..tree.node.count)) |> Enum.uniq() |> Enum.sort()
+  def select(tree, positions) do
+    select_keys(tree, Enum.filter(positions, &(&1 in 1..tree.node.count)))
+  end
+
+  def select_members(tree, ids), do: select_keys(tree, Enum.map(ids, &bucket_key/1))
+
+  def positions(tree, first, last) do
+    Enum.flat_map(tree.children, &position_values(&1, first, last))
+  end
+
+  defp position_values(%{entry: entry}, first, last) when entry.last < first or entry.first > last,
+    do: []
+
+  defp position_values(%{children: children}, first, last),
+    do: Enum.flat_map(children, &position_values(&1, first, last))
+
+  defp position_values(%{entry: entry, values: values}, first, last) do
+    offset = max(first, entry.first) - entry.first
+    count = min(last, entry.last) - entry.first - offset + 1
+    Enum.slice(values, offset, count)
+  end
+
+  defp position_values(%{entry: _entry}, _first, _last), do: []
+
+  defp select_keys(tree, keys) do
+    keys = keys |> Enum.uniq() |> Enum.sort()
 
     with {:ok, children} <- select_children(tree.children, tree.node.level, tree.context, keys) do
-      {:ok, %{tree | children: children, values: Enum.flat_map(children, &values/1)}}
+      values = Enum.flat_map(children, &values/1)
+
+      if unique_values?(tree.node.kind, values),
+        do: {:ok, %{tree | children: children, values: values}},
+        else: :invalid
     end
   end
 
@@ -317,26 +349,33 @@ defmodule Elzoo.Artifact.CheckpointTree do
   defp unique_values?(:artifact, _values), do: true
   defp unique_values?(_kind, values), do: MapSet.size(MapSet.new(values)) == length(values)
 
-  defp read_children(entries, level, context) do
-    case Enum.reduce_while(entries, [], fn %{entry: entry}, children ->
-           case read_full_child(entry, level, context) do
-             {:ok, child} -> {:cont, [child | children]}
+  defp read_children(entries, level, context, remaining) do
+    case Enum.reduce_while(entries, {:ok, [], remaining}, fn %{entry: entry}, {:ok, acc, left} ->
+           case read_full_child(entry, level, context, left) do
+             {:ok, child, left} -> {:cont, {:ok, [child | acc], left}}
              error -> {:halt, error}
            end
          end) do
-      children when is_list(children) -> {:ok, Enum.reverse(children)}
+      {:ok, children, left} -> {:ok, Enum.reverse(children), left}
       error -> error
     end
   end
 
-  defp read_full_child(entry, level, context) do
+  defp read_full_child(_entry, _level, _context, 0), do: :limit
+
+  defp read_full_child(entry, level, context, remaining) do
+    left = if remaining == :unlimited, do: remaining, else: remaining - 1
+
     case read_child(entry, level, context) do
       {:ok, %{children: children} = child} ->
-        with {:ok, children} <- read_children(children, level - 1, context),
-             do: {:ok, %{child | children: children}}
+        with {:ok, children, left} <- read_children(children, level - 1, context, left),
+             do: {:ok, %{child | children: children}, left}
 
-      result ->
-        result
+      {:ok, child} ->
+        {:ok, child, left}
+
+      error ->
+        error
     end
   end
 
@@ -581,7 +620,7 @@ defmodule Elzoo.Artifact.CheckpointTree do
 
     result =
       cond do
-        fanout < 2 or items == [] ->
+        fanout < 2 or count == 0 ->
           {:error, :checkpoint_too_large, context}
 
         previous ->
@@ -776,7 +815,9 @@ defmodule Elzoo.Artifact.CheckpointTree do
     |> Enum.sort_by(&elem(&1, 0))
   end
 
-  def position_items(ids), do: ids |> Enum.with_index(1) |> Enum.map(fn {id, pos} -> {pos, id} end)
+  def position_items(ids, offset \\ 0),
+    do: ids |> Enum.with_index(offset + 1) |> Enum.map(fn {id, pos} -> {pos, id} end)
+
   def membership_items(ids), do: Enum.sort(Enum.map(ids, &{bucket_key(&1), &1}))
 
   defp rewrite(children, level, updates, context),
