@@ -145,6 +145,9 @@ defmodule Elzoo.RunEngine.TestHistoryStore do
       result? = Enum.any?(records, &(&1.kind == "result"))
 
       cond do
+        input? and state[:activation_fault] == :unfenced ->
+          {:before_input, state}
+
         input? and state[:activation_fault] == :before_input ->
           {:before_input, Map.put(state, :activation_fault, nil)}
 
@@ -253,6 +256,73 @@ defmodule Elzoo.RunEngine.RecoveryPattern do
       end
     end
   end
+end
+
+# Forward to the real Run owner except for an armed release reply.
+defmodule Elzoo.RunEngine.V2SourceReleaseProbe do
+  use GenServer
+  alias Elzoo.Run
+
+  def init(state), do: {:ok, state}
+
+  def handle_call({:status, run_id} = message, _from, {owner, mode} = state) do
+    rollover =
+      Agent.get_and_update(mode, fn
+        {:rollover, 1, parent} -> {parent, {:observe_release, parent}}
+        {:rollover, remaining, parent} -> {nil, {:rollover, remaining - 1, parent}}
+        other -> {nil, other}
+      end)
+
+    if rollover do
+      {:ok, before} = Run.status(owner, run_id)
+
+      {:ok, revision, _} =
+        Run.command(owner, %{
+          kind: :begin_attempt,
+          run_id: run_id,
+          attempt_id: "second",
+          expected_revision: before.revision
+        })
+
+      send(rollover, {:owner_rolled_over, before.current_attempt, revision})
+    end
+
+    {:reply, GenServer.call(owner, message), state}
+  end
+
+  def handle_call(
+        {:command, %{kind: :release_approved} = command} = message,
+        _from,
+        {owner, mode} = state
+      ) do
+    reply =
+      Agent.get_and_update(mode, fn
+        {:persistent, reply} = armed -> {reply, armed}
+        reply -> {reply, nil}
+      end)
+
+    reply =
+      case reply do
+        {:observe_release, parent} ->
+          result = GenServer.call(owner, message)
+          send(parent, {:targeted_release, command.attempt_id, result})
+          result
+
+        {:advance_after_release, parent, clock, at} ->
+          result = GenServer.call(owner, message)
+          Agent.update(clock, fn _ -> at end)
+          send(parent, {:targeted_release, command.attempt_id, result})
+          result
+
+        other ->
+          other || GenServer.call(owner, message)
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call(message, _from, {owner, _} = state),
+    do: {:reply, GenServer.call(owner, message), state}
 end
 
 defmodule Elzoo.RunEngineV2SourceTest do
@@ -1177,6 +1247,830 @@ defmodule Elzoo.RunEngineV2SourceTest do
     assert after_slot == before_slot
     assert is_nil(after_slot[:event_receipt])
     assert is_nil(after_slot[:pending_input])
+  end
+
+  describe "ELZ-575 activation room" do
+    for boundary <- [:hard_fit, :admission_room] do
+      test "an event wait at #{boundary} leaves later work dispatchable" do
+        wait = String.duplicate("w", 100)
+        actions = [action(wait, "wait_event"), action("ask", "ask_person")]
+        c = activation_boundary(actions, unquote(boundary))
+        engine = start(c)
+        before = unit_state(c).slots[{1, 0}]
+
+        result = continue_activation_fixture(engine)
+        state = unit_state(c)
+        assert {result, state.slots[{1, 1}].phase} == {{:ok, :applied}, :waiting}
+        assert state.slots[{1, 0}] == before
+        assert activation_records(c) == []
+        assert waiting_events(engine) == []
+        assert folded_unit_state(c) == state
+
+        assert {:ok, :applied} = activation_wake(engine, "bound-wake")
+        before_duplicate = rows(c)
+        samples = activation_samples(c)
+        assert {:ok, :duplicate} = activation_wake(engine, "bound-wake")
+        assert activation_samples(c) == samples ++ [{wait, 3}]
+        assert rows(c) == before_duplicate
+        assert activation_records(c) == []
+        assert unit_state(c).slots[{1, 0}] == before
+      end
+    end
+
+    test "a deferred event activates after an ordinary settlement frees room" do
+      actions = [action("wait", "wait_event"), action("ask", "ask_person")]
+      c = activation_boundary(actions, :admission_room)
+      engine = start(c)
+      assert {:ok, :applied} = continue_activation_fixture(engine)
+      assert waiting_events(engine) == []
+      assert activation_records(c) == []
+
+      Agent.update(c.activation_calls, &%{&1 | revision: 19})
+      Agent.update(c.clock, fn _ -> 30_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "ask-settled")
+      assert unit_state(c).slots[{1, 1}].phase == :settled
+
+      id = RunEngine.event_activation_id("run", "attempt", {1, 0}, "events")
+      assert [%{id: ^id, cursor: 19, ticket: ticket}] = activation_records(c)
+      assert has_result_row?(rows(c), id)
+      assert [%{correlation_id: ^ticket, cursor: 19}] = waiting_events(engine)
+
+      assert Enum.find_index(unit_inputs(c), &(elem(&1, 0) == "ask-settled")) <
+               Enum.find_index(unit_inputs(c), &(elem(&1, 0) == id))
+
+      recovered = unit_state(c)
+      journal = rows(c)
+      GenServer.stop(engine)
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      reopened = start(c)
+      assert unit_state(c) == recovered
+      assert rows(c) == journal
+      assert [%{correlation_id: ^ticket, cursor: 19}] = waiting_events(reopened)
+    end
+
+    test "two ready waits are each tried once in a drain with no intermediate append" do
+      actions = [action("one", "wait_event"), action("two", "wait_event")]
+      c = activation_boundary(actions, :admission_room)
+      engine = start(c)
+
+      assert {:ok, :applied} = continue_activation_fixture(engine)
+      assert activation_samples(c) == [{"one", 3}, {"two", 3}]
+      assert activation_records(c) == []
+      assert waiting_events(engine) == []
+      assert for({_, slot} <- Enum.sort(unit_state(c).slots), do: slot.phase) == [:ready, :ready]
+    end
+
+    test "an owner view append resets old deferrals but keeps the newly refused occurrence" do
+      actions = [action("one", "wait_event"), action("two", "wait_event")]
+      c = activation_boundary(actions, :admission_room)
+      engine = start(c)
+      before = unit_state(c).control.run_revision
+      parent = self()
+
+      Agent.update(c.activation_calls, fn calls ->
+        %{
+          calls
+          | after_head: fn action, sample ->
+              send(parent, {:head_in_state, action, unit_state(c).control.run_revision})
+
+              if sample == 1 do
+                assert {:ok, _, _} =
+                         Run.command(c.run, %{
+                           kind: :create,
+                           run_id: "another-run",
+                           operation_id: "another-operation",
+                           provider_refs: %{},
+                           expected_revision: before
+                         })
+              end
+            end
+        }
+      end)
+
+      :erlang.trace_pattern({RunEngine, :drain_round, 2}, true, [:local])
+
+      :erlang.trace_pattern(
+        {RunEngine, :activate_event_wait, 3},
+        [{[:_, :"$1", :_], [], [{:message, :"$1"}]}],
+        [:local]
+      )
+
+      :erlang.trace(engine, true, [:call, :arity])
+
+      try do
+        assert {:ok, :applied} = continue_activation_fixture(engine)
+        assert_receive {:head_in_state, "one", ^before}
+        assert_receive {:head_in_state, "two", after_append}
+        assert after_append > before
+        assert_receive {:head_in_state, "one", ^after_append}
+        assert activation_samples(c) == [{"one", 3}, {"two", 3}, {"one", 3}]
+
+        assert [{_, %{view: %{revision: ^after_append}}}] =
+                 Enum.filter(unit_inputs(c), fn {_, record} -> record.kind == :run_view end)
+
+        delivered = :erlang.trace_delivered(engine)
+        assert_receive {:trace_delivered, ^engine, ^delivered}
+
+        assert drain_activation_trace(engine, []) == [
+                 :priorities,
+                 {1, 0},
+                 {1, 1},
+                 :priorities,
+                 {1, 0}
+               ]
+      after
+        :erlang.trace(engine, false, [:call, :arity])
+        :erlang.trace_pattern({RunEngine, :drain_round, 2}, false, [:local])
+        :erlang.trace_pattern({RunEngine, :activate_event_wait, 3}, false, [:local])
+      end
+
+      assert activation_records(c) == []
+    end
+
+    test "source failure is an error and leaves later work pending" do
+      c = activation_boundary([action("wait", "wait_event"), action("ask", "ask_person")], :room)
+      engine = start(c)
+      Agent.update(c.activation_calls, &%{&1 | after_head: fn _, _ -> {:error, :unavailable} end})
+      assert {:error, :source_unavailable} = continue_activation_fixture(engine)
+      assert unit_state(c).slots[{1, 1}].phase == :ready
+      assert activation_records(c) == []
+      assert waiting_events(engine) == []
+    end
+
+    test "a failed fenced lookup samples no head and does not defer the slot" do
+      journal = agent(%{read_failure: false, result_barrier: :disabled})
+
+      c =
+        activation_boundary(
+          [action("wait", "wait_event"), action("ask", "ask_person")],
+          :room,
+          before_activation: fn -> TestHistoryStore.arm_read_failure(journal) end
+        )
+        |> wrap_unit_store(journal)
+
+      engine = start(c)
+      assert {:error, :source_unavailable} = continue_activation_fixture(engine)
+      assert activation_samples(c) == []
+      assert unit_state(c).slots[{1, 1}].phase == :ready
+      assert activation_records(c) == []
+    end
+
+    test "an unfenced activation append halts before later work and retries only through recovery" do
+      journal = agent(%{read_failure: false, result_barrier: :disabled})
+
+      c =
+        activation_boundary([action("wait", "wait_event"), action("ask", "ask_person")], :room)
+        |> wrap_unit_store(journal)
+
+      tree = start_owned_tree(c, c.run)
+      on_exit(fn -> stop_owned_tree(tree) end)
+
+      Agent.update(c.activation_calls, fn calls ->
+        %{
+          calls
+          | after_head: fn _, sample ->
+              if sample == 1, do: Agent.update(journal, &Map.put(&1, :activation_fault, :unfenced))
+              :ok
+            end
+        }
+      end)
+
+      result = continue_activation_fixture(tree.engine)
+      assert result in [{:error, :storage_unknown}, {:error, :delivery_unknown}]
+      assert activation_records(c) == []
+      assert folded_unit_state(c).slots[{1, 1}].phase == :ready
+      assert activation_samples(c) == [{"wait", 3}]
+      Agent.update(journal, &Map.put(&1, :activation_fault, nil))
+
+      GenServer.stop(tree.engine)
+      assert :ok = DynamicUnits.stop(tree.directory, c.prefix)
+      reopened = start(c, directory: tree.directory)
+      [activation] = activation_records(c)
+      assert activation.id == RunEngine.event_activation_id("run", "attempt", {1, 0}, "events")
+      assert has_result_row?(rows(c), activation.id)
+      assert activation_samples(c) == [{"wait", 3}, {"wait", 3}]
+      assert [%{correlation_id: ticket}] = waiting_events(reopened)
+      assert ticket == activation.ticket
+      assert view(reopened).slots[{1, 1}].phase == :waiting
+    end
+
+    test "an already-ready deferred wait refuses once it can be selected at its deadline" do
+      c = activation_boundary([action("wait", "wait_event")], :admission_room)
+      engine = start(c)
+      assert {:ok, :applied} = continue_activation_fixture(engine)
+      assert unit_state(c).slots[{1, 0}].phase == :ready
+
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "expired-ready")
+      assert {:ok, :duplicate} = activation_wake(engine, "expired-ready")
+      assert_ready_refusal(c)
+    end
+
+    test "a genuinely approved ready event with a request key refuses at its deadline and later work progresses" do
+      {c, engine, calls, key} = approved_ready_event()
+      assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+      assert activation_records(c) == [] and waiting_events(engine) == []
+      sampled = Agent.get(calls, & &1.heads)
+
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "approved-expired")
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(engine, "approved-expired")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "an approved size-deferred ready event refuses at its deadline after replay" do
+      {c, reopened, calls, _key} = packed_approved_ready_event()
+      sampled = Agent.get(calls, & &1.heads)
+
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(reopened, "packed-approved-expired")
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(reopened, "packed-approved-expired")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "an expired released approval does not block already eligible later work" do
+      {c, engine, calls, key} =
+        approved_ready_event(messages: :while_active, later_deadline: 30_000)
+
+      before = unit_state(c).slots[{1, 0}]
+      assert %{phase: :ready, request_key: ^key, deadline_ms: 40_000} = before
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+      Agent.update(c.clock, fn _ -> 21_000 end)
+
+      message = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "message",
+        "schema_id" => "message",
+        "schema_version" => 1,
+        "payload" => %{"text" => "later work"}
+      }
+
+      assert {:ok, :applied} = RunEngine.input(engine, "after-approval-expiry", message, verified())
+
+      assert %{phase: :waiting, action_id: "later", deadline_ms: 30_000} =
+               unit_state(c).slots[{2, 0}]
+
+      assert_approval_refusal(c)
+
+      assert {:ok, :duplicate} =
+               RunEngine.input(engine, "after-approval-expiry", message, verified())
+
+      assert_approval_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "a size-deferred event whose released approval expires before its slot deadline refuses and permits later work" do
+      {c, engine, calls, key} = packed_approved_ready_event(later_deadline: 30_000)
+      assert %{phase: :ready, request_key: ^key, deadline_ms: 40_000} = unit_state(c).slots[{1, 0}]
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(c.clock, fn _ -> 21_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "approval-expired")
+      assert %{phase: :settled, outcome: "refused"} = unit_state(c).slots[{1, 0}]
+
+      assert %{phase: :waiting, action_id: "later", deadline_ms: 30_000} =
+               unit_state(c).slots[{2, 0}]
+
+      assert_approval_refusal(c)
+      assert {:ok, :duplicate} = activation_wake(engine, "approval-expired")
+      assert_approval_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "a still-waiting release skips the ready slot without blocking later work" do
+      mode = agent(nil)
+
+      {c, engine, calls, key} =
+        approved_ready_event(messages: :while_active, release_probe: mode)
+
+      assert {:ok, %{revision: revision}} = Run.status(c.run, "run")
+      reply = {:ok, revision, %{approval: :waiting, request_key: key}}
+      Agent.update(mode, fn _ -> {:persistent, reply} end)
+      sampled = Agent.get(calls, & &1.heads)
+
+      message = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "message",
+        "schema_id" => "message",
+        "schema_version" => 1,
+        "payload" => %{"text" => "later work"}
+      }
+
+      assert {:ok, :applied} = RunEngine.input(engine, "still-waiting", message, verified())
+      assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert activation_records(c) == []
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "release errors do not become event refusals or size deferrals" do
+      for {reply, reason} <- [
+            {{:error, :unavailable}, :unavailable},
+            {{:refused, :conflict}, :conflict},
+            {{:refused, :record_too_large}, :record_too_large},
+            {{:indeterminate, %{cause: :unavailable}}, :delivery_unknown}
+          ] do
+        mode = agent(nil)
+
+        {c, engine, calls, key} =
+          approved_ready_event(messages: :while_active, release_probe: mode)
+
+        sampled = Agent.get(calls, & &1.heads)
+        Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+        Agent.update(mode, fn _ -> reply end)
+
+        message = %{
+          "type" => "input",
+          "version" => 2,
+          "kind" => "message",
+          "schema_id" => "message",
+          "schema_version" => 1,
+          "payload" => %{"text" => "later work"}
+        }
+
+        assert {:error, ^reason} = RunEngine.input(engine, "release-error", message, verified())
+        assert Agent.get(mode, & &1) == nil
+        assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+        assert %{phase: :checking, action_id: "later"} = unit_state(c).slots[{2, 0}]
+        assert activation_records(c) == []
+        assert Agent.get(calls, & &1.heads) == sampled
+
+        if reason == :delivery_unknown,
+          do: assert(view(engine).reconciliation == :delivery_unknown)
+      end
+    end
+
+    test "an actual approval refusal returned at the wait deadline takes the ready deadline refusal" do
+      mode = agent(nil)
+      {c, engine, calls, key} = approved_ready_event(release_probe: mode)
+      assert %{phase: :ready, request_key: ^key, deadline_ms: 40_000} = unit_state(c).slots[{1, 0}]
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+      Agent.update(c.clock, fn _ -> 39_999 end)
+
+      # The real released consent expired at 20,000. Revalidate it before the
+      # ready wait's deadline, then cross that deadline before returning the
+      # owner's actual definitive refusal to the engine.
+      parent = self()
+      Agent.update(mode, fn _ -> {:advance_after_release, parent, c.clock, 40_000} end)
+      assert {:ok, :applied} = activation_wake(engine, "approval-at-deadline")
+      assert_receive {:targeted_release, "attempt", {:refused, reason}}
+      assert reason in [:expired, :evidence_too_old]
+      assert Agent.get(c.clock, & &1) == 40_000
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(engine, "approval-at-deadline")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "owner rollover during the targeted release read closes the old Attempt before any refusal" do
+      mode = agent(nil)
+
+      {c, engine, calls, key} =
+        approved_ready_event(messages: :while_active, release_probe: mode)
+
+      assert %{phase: :ready, attempt_id: "attempt", request_key: ^key} =
+               unit_state(c).slots[{1, 0}]
+
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+
+      # Input admission and ready-slot selection read the old owner. The next
+      # status read belongs to release_approved: roll over in that read, then
+      # forward the actual release command to the real owner.
+      parent = self()
+      Agent.update(mode, fn _ -> {:rollover, 3, parent} end)
+
+      message = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "message",
+        "schema_id" => "message",
+        "schema_version" => 1,
+        "payload" => %{"text" => "later work"}
+      }
+
+      assert {:ok, :applied} = RunEngine.input(engine, "rollover-release", message, verified())
+      assert_receive {:owner_rolled_over, "attempt", revision}
+      assert {:ok, %{current_attempt: "second", revision: ^revision}} = Run.status(c.run, "run")
+
+      # The owner-view transition, not an action_outcome delivered to the old
+      # pattern, must close this old Attempt's ready slot.
+      assert [] =
+               for(
+                 {_, %{kind: :protocol, correlation: %{occurrence: {1, 0}}, input: input}} <-
+                   unit_inputs(c),
+                 input["kind"] == "action_outcome",
+                 do: input
+               )
+
+      assert_receive {:targeted_release, "attempt", {:unchanged, :stale, _}}
+
+      assert [_] =
+               for(
+                 {_, %{kind: :run_view, view: %{current_attempt: "second", revision: ^revision}}} <-
+                   unit_inputs(c),
+                 do: :closed_by_owner
+               )
+
+      assert unit_state(c).control.attempt_id == "second"
+      assert unit_state(c).slots[{1, 0}].phase == :settled
+      assert activation_records(c) == []
+      assert Agent.get(calls, & &1.heads) == sampled
+    end
+
+    test "crossing the ready wait deadline inside a successful head read refuses the same slot" do
+      c = activation_boundary([action("wait", "wait_event")], :admission_room)
+      engine = start(c)
+      clock = c.clock
+
+      Agent.update(
+        c.activation_calls,
+        &Map.put(&1, :after_head, fn _, _ ->
+          Agent.update(clock, fn _ -> 40_000 end)
+        end)
+      )
+
+      assert {:ok, :applied} = continue_activation_fixture(engine)
+      assert_ready_refusal(c)
+    end
+
+    test "a paused ready wait stays ready until an eligible drain" do
+      c = activation_boundary([action("wait", "wait_event")], :admission_room)
+      engine = start(c)
+      before = unit_state(c).slots[{1, 0}]
+      Agent.update(c.clock, fn _ -> 40_000 end)
+      assert {:ok, :applied} = activation_wake(engine, "paused-ready")
+      assert view(engine).phase == :paused
+      assert unit_state(c).slots[{1, 0}] == before
+      assert activation_records(c) == []
+      assert waiting_events(engine) == []
+      assert {:ok, :applied} = continue_activation_fixture(engine)
+      assert_ready_refusal(c)
+    end
+  end
+
+  defp approved_ready_event(opts \\ []) do
+    calls = agent(%{heads: 0, reads: 0, head: {:error, :unavailable}, read: nil})
+    wait = String.duplicate("w", 100)
+
+    pattern =
+      {Elzoo.RunEngine.TestPattern, :step,
+       %{
+         requests: [
+           request_v2([action(wait, "wait_event")]),
+           request_v2([action("later", "ask_person")])
+         ]
+       }}
+
+    c = v2_fixture(source(calls), [pattern: pattern] ++ Keyword.take(opts, [:messages]))
+    require_approval(c)
+
+    bindings =
+      c.opts[:bindings]
+      |> Map.update!("wait_event", &%{&1 | effect_class: "publish"})
+      |> Map.update!("ask_person", fn binding ->
+        %{
+          binding
+          | facts: fn action ->
+              %{binding.facts.(action) | deadline_ms: Keyword.get(opts, :later_deadline, 55_000)}
+            end
+        }
+      end)
+
+    c = %{c | opts: Keyword.put(c.opts, :bindings, bindings)}
+
+    c =
+      case opts[:release_probe] do
+        nil ->
+          c
+
+        mode ->
+          probe =
+            start_supervised!(%{
+              id: make_ref(),
+              start: {GenServer, :start_link, [Elzoo.RunEngine.V2SourceReleaseProbe, {c.run, mode}]}
+            })
+
+          %{c | opts: Keyword.put(c.opts, :run_owner, probe)}
+      end
+
+    engine = start(c)
+    assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+    assert {:ok, %{approvals: [%{request_key: key}]}} = Run.status(c.run, "run")
+    assert %{phase: :approval, request_key: ^key} = unit_state(c).slots[{1, 0}]
+
+    assert {:error, :source_unavailable} =
+             RunEngine.control(
+               engine,
+               "consent",
+               %{kind: :approval_evidence, request_key: key, evidence: consent(key)},
+               verified()
+             )
+
+    assert {:ok, %{approvals: [%{request_key: ^key, status: :released}]}} = Run.status(c.run, "run")
+    assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
+    {c, engine, calls, key}
+  end
+
+  defp packed_approved_ready_event(opts \\ []) do
+    {c, engine, calls, key} = approved_ready_event(opts)
+    ready = unit_state(c)
+    slot = ready.slots[{1, 0}]
+
+    activation = %{
+      version: 2,
+      kind: :event_activation,
+      id: RunEngine.event_activation_id("run", "attempt", {1, 0}, "events"),
+      occurrence: {1, 0},
+      attempt_id: "attempt",
+      source_id: "events",
+      source_version: 1,
+      ticket: RunEngine.event_ticket("tenant", "principal", "run", "attempt", {1, 0}, "events"),
+      cursor: 3,
+      deadline_ms: slot.deadline_ms,
+      at_ms: 2_000
+    }
+
+    assert {:Transition, candidate, :none} = RunEngine.step(ready, activation)
+    delta = control_usage(candidate) - control_usage(ready)
+    assert delta > 0
+    target = 2_097_152 - 695 - delta + 1
+    size = control_padding_size(put_in(ready, [:control, :test_retained_control], ""), target)
+    [{id, configure} | tail] = unit_inputs(c)
+
+    packed_inputs = [
+      {id, put_in(configure, [:control, :test_retained_control], String.duplicate("x", size))}
+      | tail
+    ]
+
+    GenServer.stop(engine)
+    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stream = c.prefix <> "-packed"
+    c = %{c | prefix: stream, opts: Keyword.put(c.opts, :identity, stream)}
+
+    packed =
+      write_activation_history(
+        c,
+        %{version: 2, control: nil, slots: %{}, requests: %{}},
+        packed_inputs
+      )
+
+    assert control_usage(packed) == target
+    assert {:Transition, projected, :none} = RunEngine.step(packed, activation)
+    assert control_usage(projected) <= 2_097_152
+    assert control_usage(projected) + 695 > 2_097_152
+
+    # The same actual owner still holds the released approval. The source is
+    # now healthy; startup's fresh activation fails only the admission room.
+    assert {:ok, %{approvals: [%{request_key: ^key, status: :released}]}} =
+             Run.status(c.run, "run")
+
+    sampled = Agent.get(calls, & &1.heads)
+    Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+    reopened = start(c)
+    assert Agent.get(calls, & &1.heads) > sampled
+    reopened_state = unit_state(c)
+    assert %{phase: :ready, request_key: ^key} = reopened_state.slots[{1, 0}]
+    assert {:Transition, projected, :none} = RunEngine.step(reopened_state, activation)
+    assert control_usage(projected) <= 2_097_152
+    assert control_usage(projected) + 695 > 2_097_152
+    assert activation_records(c) == [] and waiting_events(reopened) == []
+
+    {c, reopened, calls, key}
+  end
+
+  defp activation_boundary(actions, boundary, opts \\ []) do
+    pattern = {Elzoo.RunEngine.TestPattern, :step, %{requests: [request_v2(actions)]}}
+    head = fn _ -> {:ok, %{revision: 3, low_water: 0}} end
+    source_spec = %{id: "events", version: 1, head: head, read: fn _, _ -> {:error, :not_found} end}
+    reference = v2_fixture(source_spec, pattern: pattern) |> short_activation_ask()
+    reference_engine = start(reference)
+
+    assert {:ok, :applied} =
+             RunEngine.input(reference_engine, "start", start_input_v2(), verified())
+
+    assert {:ok, :applied} =
+             RunEngine.control(
+               reference_engine,
+               "seed-pause",
+               %{kind: :pause, pause_deadline: 50_000},
+               verified()
+             )
+
+    assert {:ok, :applied} = continue_activation_fixture(reference_engine)
+
+    captured = unit_inputs(reference)
+
+    ready_log =
+      Enum.filter(captured, fn {_id, record} ->
+        record.kind in [:configure, :protocol, :gate, :admission, :authorization, :lifecycle]
+      end)
+
+    {_, resume} = List.last(ready_log)
+    assert resume.command.control == :continue
+    paused_log = Enum.drop(ready_log, -1)
+    empty = %{version: 2, control: nil, slots: %{}, requests: %{}}
+
+    resumed =
+      Enum.reduce(ready_log, empty, fn {_, record}, state ->
+        legacy_activation_step(state, record)
+      end)
+
+    [activation | _] = activation_records(reference)
+    assert {:Transition, candidate, :none} = RunEngine.step(resumed, activation)
+    delta = control_usage(candidate) - control_usage(resumed)
+    assert delta > 0
+
+    target =
+      case boundary do
+        :hard_fit -> 2_097_152 - delta + 1
+        :admission_room -> 2_097_152 - 695 - delta + 1
+        :room -> control_usage(resumed)
+      end
+
+    [{id, configure} | rest] = paused_log
+
+    paused_log =
+      if boundary == :room do
+        paused_log
+      else
+        size = control_padding_size(put_in(resumed, [:control, :test_retained_control], ""), target)
+
+        [
+          {id, put_in(configure, [:control, :test_retained_control], String.duplicate("x", size))}
+          | rest
+        ]
+      end
+
+    calls = agent(%{revision: 3, samples: [], after_head: fn _, _ -> :ok end})
+    before_activation = Keyword.get(opts, :before_activation, fn -> :ok end)
+
+    observed_source =
+      Map.put(source_spec, :head, fn _ ->
+        action = Process.get({__MODULE__, :activation_action})
+
+        {revision, after_head, sample} =
+          Agent.get_and_update(calls, fn state ->
+            {{state.revision, state.after_head, length(state.samples) + 1},
+             %{state | samples: [{action, state.revision} | state.samples]}}
+          end)
+
+        case after_head.(action, sample) do
+          {:error, _} = error -> error
+          _ -> {:ok, %{revision: revision, low_water: 0}}
+        end
+      end)
+
+    c = v2_fixture(observed_source, pattern: pattern) |> short_activation_ask()
+
+    opts =
+      Keyword.update!(c.opts, :bindings, fn bindings ->
+        Map.update!(bindings, "wait_event", fn binding ->
+          %{
+            binding
+            | proposal: fn action ->
+                Process.put({__MODULE__, :activation_action}, action["id"])
+                before_activation.()
+                binding.proposal.(action)
+              end
+          }
+        end)
+      end)
+
+    c = %{c | opts: opts}
+    paused = write_activation_history(c, empty, paused_log)
+    projected = legacy_activation_step(paused, resume)
+
+    if boundary != :room do
+      assert control_usage(projected) == target
+
+      if boundary == :hard_fit do
+        assert control_usage(projected) + delta > 2_097_152
+      else
+        assert {:Transition, packed_candidate, :none} = RunEngine.step(projected, activation)
+        assert control_usage(packed_candidate) + 695 > 2_097_152
+      end
+    end
+
+    Map.put(c, :activation_calls, calls)
+  end
+
+  defp short_activation_ask(c) do
+    opts =
+      Keyword.update!(c.opts, :bindings, fn bindings ->
+        Map.update!(bindings, "ask_person", fn binding ->
+          %{binding | facts: fn action -> %{binding.facts.(action) | deadline_ms: 30_000} end}
+        end)
+      end)
+
+    %{c | opts: opts}
+  end
+
+  defp activation_samples(c), do: Agent.get(c.activation_calls, &Enum.reverse(&1.samples))
+
+  defp drain_activation_trace(engine, acc) do
+    receive do
+      {:trace, ^engine, :call, {RunEngine, :drain_round, 2}} ->
+        drain_activation_trace(engine, [:priorities | acc])
+
+      {:trace, ^engine, :call, {RunEngine, :activate_event_wait, 3}, key} ->
+        drain_activation_trace(engine, [key | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp legacy_activation_step(%{control: nil} = state, record) do
+    assert {:Transition, next, :none} = RunEngine.step(state, record)
+    next
+  end
+
+  defp legacy_activation_step(state, record) do
+    assert {:Transition, next, _} = RunEngine.step(Map.put(state, :legacy_fold, :base), record)
+    Map.delete(next, :legacy_fold)
+  end
+
+  defp write_activation_history(c, empty, inputs) do
+    {:ok, writer} =
+      Writer.start_link(
+        store: c.store,
+        stream: c.prefix,
+        fold: DurableUnit.fold(c.unit_opts),
+        limits: DurableUnit.limits(c.unit_opts)
+      )
+
+    try do
+      Enum.reduce(inputs, empty, fn {id, record}, state ->
+        next = legacy_activation_step(state, record)
+
+        assert {:committed, _} =
+                 Writer.append(writer, [{"input", 1, activation_bytes({1, {id, record}})}])
+
+        assert {:committed, _} =
+                 Writer.append(writer, [{"result", 1, activation_bytes({1, {id, next}})}])
+
+        next
+      end)
+    after
+      GenServer.stop(writer)
+    end
+  end
+
+  defp activation_bytes(term),
+    do: :erlang.term_to_binary(term, [:deterministic, {:minor_version, 2}])
+
+  defp unit_inputs(c) do
+    for %{kind: "input", payload: payload} <- rows(c),
+        {1, input} <- [:erlang.binary_to_term(payload, [:safe])],
+        do: input
+  end
+
+  defp continue_activation_fixture(engine) do
+    RunEngine.control(
+      engine,
+      "seed-continue",
+      %{kind: :continue, person_id: "person", run_deadline: 60_000},
+      verified(%{verified_person: "person"})
+    )
+  end
+
+  defp activation_wake(engine, id),
+    do: RunEngine.input(engine, id, Map.put(wake(), "version", 2), verified())
+
+  defp waiting_events(engine) do
+    assert {:ok, %{waits: waits}} =
+             RunEngine.event_waits(
+               engine,
+               %{tenant: "tenant", principal: "principal", run_id: "run"},
+               %{max_records: 65_536, max_bytes: 536_870_912}
+             )
+
+    waits
+  end
+
+  defp assert_approval_refusal(c), do: assert_ready_refusal(c, "approval_refused")
+
+  defp assert_ready_refusal(c, reason \\ "run_or_authority") do
+    assert activation_records(c) == []
+    assert unit_state(c).slots[{1, 0}].phase == :settled
+
+    assert [%{"outcome" => "refused", "payload" => %{"reason" => ^reason}}] =
+             for(
+               {_, %{kind: :protocol, correlation: %{occurrence: {1, 0}}, input: input}} <-
+                 unit_inputs(c),
+               input["kind"] == "action_outcome",
+               do: input
+             )
   end
 
   defp agent(initial),
