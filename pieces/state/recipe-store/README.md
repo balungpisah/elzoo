@@ -44,11 +44,13 @@ caller = %{tenant: "acme", principal: "publisher", scopes: []}
 {:ok, :unpinned} = Elzoo.RecipeStore.unpin(recipes, caller, identity, run_id)
 {:error, :published} = Elzoo.RecipeStore.delete(recipes, caller, identity)  # refused while published
 {:ok, versions}  = Elzoo.RecipeStore.versions(recipes, caller)
+{:ok, %{results: _, next: cursor}} = Elzoo.RecipeStore.sweep_deleted(recipes, caller, limit: 20)
+# The host repeats with after: cursor until next is nil.
 ```
 
 The Store of the artifact handle and `log` can be the same or different. The
 checked example [examples/recipe_store.exs](examples/recipe_store.exs) runs the
-whole interface on the Memory Store.
+recipe lifecycle on the Memory Store.
 
 ## Interface and results
 
@@ -74,6 +76,32 @@ only then calls `Artifact.delete_all/3`, which moves every artifact version
 (staging ones included) to deleted and deletes its bytes. The delete is complete
 when that call finds no version or reports `complete: true`. `versions/2` is folded from the live generation only, in the order of the
 `stored` records.
+
+`sweep_deleted/3` finishes erases for the identities of the caller's tenant
+that already carry a mark, in ascending byte order. It takes `after:` (a
+well-formed identity or `nil`, default `nil`) and `limit:` (integer 1–100,
+default 20). It returns `{:ok, %{results: results, next: next}}`, where
+`results` maps each identity to `:deleted` or `{:delete_incomplete, reason}`
+with the reasons of `delete/3`, followed by those of the unrecorded-key walk.
+`next` is the last identity of the page if more marks follow, else `nil`.
+An arbitrary well-formed cursor works even if that identity is not stored.
+Unknown options or invalid option values give `{:error, {:invalid, :opts}}`;
+the other top-level refusals are `{:invalid, :caller}`, `{:invalid, :store}`
+and `{:log, reason}`. The sweep appends nothing to the tenant stream and
+never erases an unmarked identity.
+
+For each complete recorded-version erase (including no artifact), it walks
+`Artifact.sweep_unrecorded/4` with page size the smaller of 100 and the
+configured object-store `max_page_size`, until the continuation is nil.
+A refused or unknown unrecorded-key delete is counted across pages in
+`{:delete_incomplete, {:unrecorded_pending, count}}`; refused or unknown
+listing gives `{:delete_incomplete, {:object_store_refused, reason}}` or
+`{:delete_incomplete, {:object_store_unknown, reason}}`. Other dependency
+errors give `{:delete_incomplete, reason}`. Only keys the dependency
+identifies as unrecorded are deleted: its exception for a claimable legacy
+key whose version is greater than the highest recorded version applies.
+A repeated successful cycle returns `:deleted` without changing any
+artifact version's state (artifact cleanup records may be appended).
 
 Reasons, as `{:error, reason}`: `:not_found` (also for a version of another
 tenant), `:invalid_package`, `:not_checked`, `:deleted`, `:pinned`,
@@ -158,8 +186,24 @@ state is too large, not the history.
   that identity erases it and reports the result. Such a leftover, an
   incomplete erase whose caller never calls again, or a version left by a
   `put/3` that answered `:contended`, `:indeterminate` or `{:log, _}` after its
-  artifact write, stays until ELZ-537 (a sweep of the marked identities)
-  merges.
+  artifact write, stays until a successful `sweep_deleted/3` cycle reaches
+  its marked identity (or another put or delete resumes the recorded-version
+  erase).
+- The host runs full `sweep_deleted/3` cycles for each tenant that has ever
+  called `delete/3`, from `after: nil` until `next` is nil, retrying incomplete
+  identities in a later cycle. Run a full cycle after any unanswered put or
+  delete (crash, timeout or restart), at least the artifact's
+  `staging_ttl_ms` after it, and otherwise at a chosen, stated interval.
+  Eligible bytes can stay until the next successful cycle reaches their
+  identity; the interval schedules cycles rather than bounding their duration,
+  unsettled uploads or recovery from failures. A mark committed after a page's
+  read is left to its delete or the next cycle. Racing puts are erased by
+  the put, sweep or next cycle, subject to the dependency's settle window.
+  The object-store binding must allow `list`. One call reads the live
+  generation once, performs at most `limit` bounded `delete_all/3` calls,
+  and walks all unrecorded-key pages for each complete erase; the limit
+  bounds identities, not object pages. Cost grows with marked identities
+  (at most 5,000 marks in a 10,000-record generation).
 - A pin record is a record, not a lease: a Run that never unpins keeps the
   version. The host pins before a Run starts, unpins when it has ended (also
   after a crash) and never calls `delete`, `delete_all` or `reap` of
@@ -190,11 +234,11 @@ state is too large, not the history.
 
 ## Evidence and operations
 
-- `test/elzoo/recipe_store_test.exs`: the ten named groups
+- `test/elzoo/recipe_store_test.exs`: the named groups
   (`immutable_versions`, `only_checked_is_published`, `go_back`,
   `two_publishes_one_order`, `pinned_is_not_deleted`,
   `pin_and_delete_one_winner`, `delete_mark_before_artifact`,
-  `reap_keeps_recipes`, `tenant_isolation`, `bounds_and_redaction`), each
+  `sweep_deleted`, `reap_keeps_recipes`, `tenant_isolation`, `bounds_and_redaction`), each
   scenario on the Memory Store and on the ready PostgreSQL Store
   (`ELZOO_TEST_DATABASE_URL`, one schema for each test) over the disposable S3
   test server (`ELZOO_TEST_S3_*`); both fail closed and are never skipped.
@@ -232,3 +276,6 @@ selected law is not a proof of the fold or of the storage.
   there before the call. To move: treat it like `{:error, :deleted}` and call
   `delete/3` of the identity again later (for `:uploads_unsettled`, after the
   artifact's `staging_ttl_ms`); nothing else.
+
+- ELZ-537: new `sweep_deleted/3`, and the host Needs to run it and to allow
+  `list` on the object-store binding; no existing result changes.

@@ -568,6 +568,8 @@ defmodule Elzoo.Artifact.FakeS3 do
         end
       end)
 
+    query = target |> URI.parse() |> Map.get(:query)
+    headers = if query, do: Map.put(headers, :query, URI.decode_query(query)), else: headers
     {method, key, headers, body}
   end
 
@@ -639,6 +641,37 @@ defmodule Elzoo.Artifact.FakeS3 do
     {response, %{state | objects: objects}}
   end
 
+  defp dispatch(
+         state,
+         "get",
+         "",
+         %{query: %{"list-type" => "2", "prefix" => prefix} = query},
+         _body
+       ) do
+    limit = String.to_integer(query["max-keys"])
+    after_key = Map.get(query, "continuation-token", "")
+
+    keys =
+      state.objects
+      |> Map.keys()
+      |> Enum.filter(&(&1 > after_key and String.starts_with?(&1, prefix)))
+      |> Enum.sort()
+
+    {page, rest} = Enum.split(keys, limit)
+    contents = Enum.map_join(page, &("<Contents><Key>" <> xml_text(&1) <> "</Key></Contents>"))
+
+    token =
+      if rest == [],
+        do: "",
+        else: "<NextContinuationToken>" <> xml_text(List.last(page)) <> "</NextContinuationToken>"
+
+    body =
+      "<ListBucketResult><IsTruncated>#{rest != []}</IsTruncated>" <>
+        contents <> token <> "</ListBucketResult>"
+
+    {Elzoo.Artifact.TestHelper.response(200, [{"content-type", "application/xml"}], body), state}
+  end
+
   defp dispatch(state, "get", key, _headers, _body) do
     case Map.fetch(state.objects, key) do
       {:ok, %{body: body}} ->
@@ -688,6 +721,13 @@ defmodule Elzoo.Artifact.FakeS3 do
 
   defp dispatch(state, _method, _key, _headers, _body),
     do: {Elzoo.Artifact.TestHelper.response(400, []), state}
+
+  defp xml_text(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
 end
 
 # A validation tripwire: even a Store read is an effect in these tests.
@@ -1116,13 +1156,15 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
     assert states(fx.art, c, aid) == %{1 => :deleted, 2 => :deleted, 3 => :deleted, 4 => :deleted}
     for k <- keys, do: assert(%{status: :absent} = Elzoo.ObjectStore.head(fx.object_store, k))
 
-    # A repeat moves nothing and attempts every deleted version's bytes again.
+    # All four deletes were confirmed; a repeat moves nothing and skips their keys.
     assert {:ok, %{deleted: [], object: %{}, refused: %{}, complete: true} = again} =
              Artifact.delete_all(later(fx.art), c, aid)
 
     # S3 answers 204 to a DELETE of an absent key, so the object store reports :deleted, not
     # :absent; complete counts both as removed.
-    assert again.cleanup == %{1 => :deleted, 2 => :deleted, 3 => :deleted, 4 => :deleted}
+    assert result.confirmed == [1, 2, 3, 4]
+    assert again.cleanup == %{}
+    assert again.confirmed == []
 
     # Another tenant's artifact of the same ID is untouched; an unknown ID is not found.
     assert {:ok, %{state: :committed}} = Artifact.head(fx.art, other, aid)
@@ -1572,7 +1614,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
 
   @doc """
   Every key under the artifact's prefix is the object_key of a record of its stream. With
-  `fake` (FakeS3, which has no list) the keys are read from its object map.
+  `fake` the keys are read from its object map.
   """
   def assert_recorded!(fx, c, aid, fake \\ nil) do
     prefix = "artifacts/#{c.tenant}/#{aid}/"
@@ -1944,7 +1986,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     end
   end
 
-  @doc "sweep_unrecorded/4 removes objects with no record and keeps every recorded one."
+  @doc "sweep_unrecorded/4 removes unclaimable objects and keeps live and pending records."
   def sweep(fx) do
     c = H.caller("t-#{id("t")}")
     other = H.caller("o-#{id("t")}")
@@ -1955,7 +1997,7 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
     assert {:ok, %{object_key: committed}} = Artifact.put(fx.art, c, aid, H.input("two"))
 
     # A deleted version whose bytes are back under its key (an upload that landed after the
-    # delete): recorded, so the sweep keeps it; reap's cleanup owns it.
+    # delete): still pending inside its window, so the sweep keeps it.
     assert {:ok, %{version: 3, object_key: gone}} = Artifact.put(fx.art, c, aid, H.input("three"))
     assert {:ok, %{object: :deleted}} = Artifact.delete(fx.art, c, aid, 3)
     assert %{status: :committed} = Elzoo.ObjectStore.put(fx.object_store, gone, "three")
@@ -2997,4 +3039,1631 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
 
     {art, c, id, stream, revision}
   end
+end
+
+defmodule Elzoo.Artifact.SelectiveIndexScenarios do
+  @moduledoc false
+  import ExUnit.Assertions
+
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{CheckpointScenarios, CheckpointTree, CountingStore, Record}
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.DurableLog.Store
+
+  def page_cost(%{art: base}, size) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    no_writes = %{art | checkpoint_rows: :never}
+    caller = H.caller("index-page-#{size}-#{Record.stage_segment()}")
+    stream = Record.index_stream(caller.tenant)
+    ids = Enum.map(1..size, &"id-#{&1}")
+    inside = Enum.slice(ids, 40, 20)
+    ending = Enum.take(ids, -20)
+
+    append_ids(art.store, stream, ids)
+    materialize(no_writes, caller, inside ++ ending)
+
+    # The first eligible list writes the full pair and leaves row R as a
+    # retained witness of the unpruned index.
+    assert {:ok, _} = Artifact.list(art, caller, 1, nil)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    membership = load_full(art, caller, stream, head, :membership)
+    assert length(position.values) == size
+    assert length(membership.values) == size
+    total_full = child_reads(position) + child_reads(membership) + 1
+    assert total_full == if(size == 100, do: 35, else: 1671)
+
+    counted = observe_index_checkpoints(art, stream)
+    repeats = Enum.take(ending, -6)
+    new = Enum.map(1..9, &"tail-#{&1}")
+
+    [within, at_end, beyond, controlled] =
+      if size == 100,
+        do: [{4, 0}, {5, 1}, {4, 12}, {4, 14}],
+        else: [{7, 0}, {9, 1}, {8, 39}, {8, 56}]
+
+    assert_page(counted, caller, stream, position, membership, 40, inside,
+      cursor: 60,
+      limit: 20,
+      tail: nil,
+      path_reads: within
+    )
+
+    assert_page(counted, caller, stream, position, membership, size - 20, ending,
+      cursor: nil,
+      limit: 20,
+      tail: [],
+      path_reads: at_end
+    )
+
+    append_ids(art.store, stream, repeats)
+    materialize(no_writes, caller, Enum.take(new, 4))
+
+    assert_page(
+      counted,
+      caller,
+      stream,
+      position,
+      membership,
+      size - 10,
+      Enum.take(ids, -10) ++ Enum.take(new, 4),
+      cursor: nil,
+      limit: 20,
+      tail: repeats ++ Enum.take(new, 4),
+      path_reads: beyond
+    )
+
+    materialize(no_writes, caller, Enum.drop(new, 4))
+
+    assert_page(
+      counted,
+      caller,
+      stream,
+      position,
+      membership,
+      size - 10,
+      Enum.take(ids, -10) ++ new,
+      cursor: nil,
+      limit: 20,
+      tail: repeats ++ new,
+      path_reads: controlled
+    )
+
+    CheckpointScenarios.append_foreign(art.store, stream, 1)
+
+    assert_page(counted, caller, stream, position, membership, 40, inside,
+      cursor: 60,
+      limit: 20,
+      tail: nil,
+      path_reads: within
+    )
+  end
+
+  def equal_pages(%{art: base}, size) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    reference = H.memory(object_store: base.object_store).art
+    reference = %{reference | checkpoint_rows: :never}
+    caller = H.caller("index-equality-#{size}")
+    index = Record.index_stream(caller.tenant)
+    ids = Enum.map(1..size, &"id-#{&1}")
+    [first | rest] = ids
+    no_writes = %{art | checkpoint_rows: :never}
+    assert {:ok, prototype} = Artifact.put(no_writes, caller, first, H.input("record"))
+
+    append_ids(art.store, index, rest)
+    append_ids(reference.store, index, ids)
+    for id <- rest, do: append_artifact(art.store, prototype, id)
+    {first_rows, _head} = H.stream_rows(art.store, Record.stream(caller.tenant, first))
+
+    CheckpointScenarios.append_specs(
+      reference.store,
+      Record.stream(caller.tenant, first),
+      Enum.map(first_rows, &{&1.kind, &1.schema_version, &1.payload})
+    )
+
+    for id <- rest, do: append_artifact(reference.store, prototype, id)
+    assert {:ok, %{entries: [_], cursor: 1}} = Artifact.list(art, caller, 1, nil)
+
+    repeats = Enum.take(ids, 6)
+    new = Enum.map(1..4, &"tail-#{&1}")
+    for store <- [art.store, reference.store], id <- new, do: append_artifact(store, prototype, id)
+
+    phases = [
+      {repeats, ids},
+      {new, ids ++ new},
+      {Enum.take(new, 2), ids ++ new},
+      {List.duplicate(first, 4), ids ++ new}
+    ]
+
+    for {rows, expected} <- phases do
+      append_ids(art.store, index, rows)
+      append_ids(reference.store, index, rows)
+      assert compare_pages(art, reference, caller, nil, []) == expected
+    end
+
+    for kind <- [:position, :membership] do
+      key = CheckpointTree.root_version(kind, :incremental)
+      revision = size + 16
+      assert {:ok, %{sequence: ^revision}} = Store.read(art.store, :latest_checkpoint, [index, key])
+
+      for family <- [:anchor, :incremental] do
+        key = CheckpointTree.root_version(kind, family)
+        assert {:ok, :none} = Store.read(reference.store, :latest_checkpoint, [index, key])
+      end
+    end
+  end
+
+  defp compare_pages(art, reference, caller, cursor, acc) do
+    assert {:ok, %{entries: entries, cursor: next} = page} = Artifact.list(art, caller, 100, cursor)
+    assert {:ok, ^page} = Artifact.list(reference, caller, 100, cursor)
+    seen = Enum.map(entries, & &1.artifact_id)
+
+    if next do
+      assert next == (cursor || 0) + 100
+      compare_pages(art, reference, caller, next, [seen | acc])
+    else
+      List.flatten(Enum.reverse([seen | acc]))
+    end
+  end
+
+  defp append_artifact(store, prototype, id) do
+    key = Record.object_key(prototype.tenant, id, 1, prototype.sha256)
+    committed = %{prototype | artifact_id: id, object_key: key}
+    staged = %{committed | state: :staging}
+    stream = Record.stream(prototype.tenant, id)
+
+    CheckpointScenarios.append_specs(store, stream, [
+      {Record.staged(), 1, Record.payload(staged)},
+      {Record.committed(), 1, Record.payload(committed)}
+    ])
+  end
+
+  def writer(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    store = art.store
+    caller = H.caller("index-writer-#{Record.stage_segment()}")
+    stream = Record.index_stream(caller.tenant)
+    ids = Enum.map(1..100, &"id-#{&1}")
+    counted = observe_index_checkpoints(art, stream)
+    append_ids(store, stream, Enum.drop(ids, -1))
+
+    assert {:ok, %{version: 1}} =
+             Artifact.stage(counted, caller, List.last(ids), H.input("seed"))
+
+    original = index_writes(stream)
+    drain_index_reads(stream)
+    {:ok, head} = Store.read(store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    membership = load_full(art, caller, stream, head, :membership)
+
+    old_ids = Enum.take(ids, 10)
+    new_ids = Enum.map(1..6, &"new-#{&1}")
+    append_ids(store, stream, old_ids ++ Enum.take(new_ids, 5))
+
+    assert {:ok, %{version: 1}} =
+             Artifact.stage(counted, caller, List.last(new_ids), H.input("new"))
+
+    position_reads = selected_checkpoints(position, [100])
+    member_reads = selected_checkpoints(membership, Enum.map(old_ids ++ new_ids, &member_key/1))
+    assert {length(position_reads), length(member_reads)} == {2, 11}
+    membership_root = {membership.sequence, membership.checkpoint.fold_version}
+
+    assert_received {:store, :head, ^stream}
+    for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
+    assert_received {:store, :read, ^stream, 16}
+    assert_checkpoint_reads(stream, position_reads ++ [membership_root | member_reads])
+    refute_received {:store, _, ^stream}
+    refute_received {:store, :read, ^stream, _}
+
+    written = index_writes(stream)
+    member_root = CheckpointTree.root_version(:membership, :incremental)
+    position_root = CheckpointTree.root_version(:position, :incremental)
+
+    published =
+      for cp <- written, cp.fold_version in [member_root, position_root], do: cp.fold_version
+
+    assert published == [member_root, position_root]
+    assert Enum.all?(written, &(&1.sequence == 116))
+
+    {:ok, head} = Store.read(store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position, :incremental)
+    membership = load_full(art, caller, stream, head, :membership, :incremental)
+    assert position.values == ids ++ new_ids
+    assert MapSet.new(membership.values) == MapSet.new(position.values)
+
+    {member_models, position_models} =
+      Enum.split_with(original ++ written, &(&1.fold_version >= member_root))
+
+    assert_model_budget(member_models, membership, 116, {7_441, 349_128})
+    assert_model_budget(position_models, position, 116, {4_800, 239_850})
+  end
+
+  def replaced_witness(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+    assert {:ok, %{entries: entries, cursor: 15}} = Artifact.list(art, caller, 2, 13)
+
+    assert {:ok, witness, _head} = Store.read(art.store, :read_at, [stream, 16])
+    foreign = %{witness | kind: "foreign", payload: ~s({"v":1})}
+
+    H.corrupt_row(art.store, stream, 16, %{
+      kind: foreign.kind,
+      payload: foreign.payload,
+      digest: Elzoo.DurableLog.digest(foreign)
+    })
+
+    assert {:ok, %{entries: ^entries, cursor: nil}} = Artifact.list(counted, caller, 2, 13)
+    assert_received {:store, :read, ^stream, 1}
+    assert_received {:store, :read, ^stream, 16}
+  end
+
+  def mismatched_membership_count(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    key = CheckpointTree.root_version(:membership, :anchor)
+    assert {:ok, root} = Store.read(art.store, :read_checkpoint, [stream, 16, key])
+    <<header::binary-size(11), 16::64, body::binary>> = root.model
+    wrong = %{root | model: <<header::binary, 15::64, body::binary>>}
+    codec = Elzoo.DurableLog.Codec
+    changes = %{model: wrong.model, digest: codec.hash(codec.checkpoint_bytes(wrong))}
+
+    assert :ok =
+             Elzoo.DurableLog.Memory.corrupt(art.store, :checkpoints, {stream, 16, key}, changes)
+
+    assert {:ok, wrong} = Store.read(art.store, :read_checkpoint, [stream, 16, key])
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+
+    assert {:ok, %{node: %{count: 15}}} =
+             CheckpointTree.open(art.store, stream, scope, :membership, wrong, %{
+               revision: 16,
+               low_water: 0
+             })
+
+    append_ids(art.store, stream, ["id-1"])
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, 16)
+    assert_received {:store, :read, ^stream, 2}
+    refute_received {:store, :read, ^stream, _}
+    # The membership root and both position chunks are read. Skipping the
+    # count check reads only the membership root and the queried member leaf.
+    for _ <- 1..3, do: assert_received({:store, :read_checkpoint, ^stream})
+    refute_received {:store, :read_checkpoint, ^stream}
+  end
+
+  def duplicate_position(%{art: base}, mode) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    assert %{node: %{level: 0}, children: [first, second]} = position
+    [id | _] = first.values
+
+    {damaged, ids, unread_offset, unread_id} =
+      case mode do
+        :within -> {first, List.replace_at(first.values, 1, id), 8, "id-9"}
+        :across -> {second, List.replace_at(second.values, 0, id), 0, "id-1"}
+      end
+
+    replace_index_leaf(art.store, stream, position, damaged, ids)
+    counted = observe_index_checkpoints(art, stream)
+
+    # A page reading only the other chunk must not discover this corruption.
+    assert {:ok, %{entries: [%{artifact_id: ^unread_id}]}} =
+             Artifact.list(counted, caller, 1, unread_offset)
+
+    assert_checkpoint_reads(stream, selected_checkpoints(position, [unread_offset + 1]))
+    drain_index_reads(stream)
+
+    # The retained anchor cannot fall back to replay. The across case reads
+    # both chunks, even though the duplicate in position one is not in the page.
+    {offset, limit} = if mode == :within, do: {0, 2}, else: {6, 4}
+
+    assert {:error, {:store_damaged, :incomplete_prefix}} =
+             Artifact.list(counted, caller, limit, offset)
+
+    assert_received {:index_checkpoint_read, ^stream, _, _}
+  end
+
+  def duplicate_membership(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    membership = load_full(art, caller, stream, head, :membership)
+    position = load_full(art, caller, stream, head, :position)
+    assert %{node: %{level: 0}, children: [first, second]} = membership
+    [duplicate | _] = first.values
+    [other | _] = second.values
+    replace_index_leaf(art.store, stream, membership, first, [duplicate | first.values])
+
+    # Tail IDs select a single membership chunk. Damage elsewhere must
+    # not cause a full position recovery.
+    append_ids(art.store, stream, [other])
+    counted = observe_index_checkpoints(art, stream)
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, 16)
+    member_root = {membership.sequence, membership.checkpoint.fold_version}
+
+    assert_checkpoint_reads(stream, [
+      member_root | selected_checkpoints(membership, [member_key(other)])
+    ])
+
+    drain_index_reads(stream)
+
+    # Requiring the duplicate-containing membership chunk triggers full
+    # position verification, not a second candidate ID or a damaged page.
+    append_ids(art.store, stream, [duplicate])
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, 16)
+
+    assert_checkpoint_reads(
+      stream,
+      [member_root] ++
+        selected_checkpoints(membership, [member_key(other), member_key(duplicate)]) ++
+        selected_checkpoints(position, Enum.to_list(1..16))
+    )
+
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+  end
+
+  def membership_omission(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    membership = load_full(art, caller, stream, head, :membership)
+    position = load_full(art, caller, stream, head, :position)
+    id = "id-16"
+    omit_member(art, caller, stream, head, membership, id)
+
+    append_ids(art.store, stream, List.duplicate(id, 16))
+    counted = observe_index_checkpoints(art, stream)
+
+    # The boundary page already holds the last seeded position. The
+    # membership miss must not create a duplicate, even at the threshold.
+    assert {:ok, %{entries: [%{artifact_id: ^id}], cursor: nil}} =
+             Artifact.list(counted, caller, 2, 15)
+
+    root = {membership.sequence, membership.checkpoint.fold_version}
+
+    assert_checkpoint_reads(
+      stream,
+      [root] ++
+        selected_checkpoints(membership, [member_key(id)]) ++
+        selected_checkpoints(position, [16]) ++ selected_checkpoints(position, Enum.to_list(1..16))
+    )
+
+    assert_received {:store, :read, ^stream, 16}
+    refute_received {:store, :read, ^stream, _}
+    written = index_writes(stream)
+    roots = for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :anchor)
+    assert Enum.filter(Enum.map(written, & &1.fold_version), &(&1 in roots)) == roots
+    assert Enum.all?(written, &(&1.sequence == 32))
+    assert {:ok, %{revision: 32} = fresh} = Store.read(art.store, :head, [stream])
+    restored = load_full(art, caller, stream, fresh, :position)
+    repaired = load_full(art, caller, stream, fresh, :membership)
+    assert restored.values == position.values
+    assert MapSet.new(repaired.values) == MapSet.new(position.values)
+  end
+
+  def membership_omission_budget(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    caller = H.caller("index-omission-budget")
+    stream = Record.index_stream(caller.tenant)
+    size = 2_052
+    id = "id-#{size}"
+    append_ids(art.store, stream, Enum.map(1..size, &"id-#{&1}"))
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    membership = load_full(art, caller, stream, head, :membership)
+    assert child_reads(position) > 2_048
+    omit_member(art, caller, stream, head, membership, id)
+    append_ids(art.store, stream, List.duplicate(id, 16))
+    counted = observe_index_checkpoints(art, stream)
+
+    assert {:error, :index_repair_limit} = Artifact.list(counted, caller, 2, size - 1)
+    root = {membership.sequence, membership.checkpoint.fold_version}
+    recovery = selected_checkpoints(position, Enum.to_list(1..size))
+
+    assert_checkpoint_reads(
+      stream,
+      [root] ++
+        selected_checkpoints(membership, [member_key(id)]) ++
+        selected_checkpoints(position, [size]) ++ Enum.take(recovery, 2_048)
+    )
+
+    assert_received {:store, :read, ^stream, 17}
+    refute_received {:store, :read, ^stream, _}
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+  end
+
+  defp omit_member(art, caller, stream, head, membership, id) do
+    path = member_path(membership.children, member_key(id))
+    leaf = List.last(path)
+    assert id in leaf.values and length(leaf.values) > 1
+    replace_index_path(art.store, stream, membership, path, List.delete(leaf.values, id))
+    # The omission is checksum-valid and the selected membership leaf
+    # itself is still well formed. Only the decoded position contradicts it.
+    key = membership.checkpoint.fold_version
+    assert {:ok, root} = Store.read(art.store, :latest_checkpoint, [stream, key])
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    assert {:ok, tree} = CheckpointTree.open(art.store, stream, scope, :membership, root, head)
+    assert {:ok, selected} = CheckpointTree.select_members(tree, [id])
+    refute CheckpointTree.member?(selected, id)
+  end
+
+  # Re-hash every changed checkpoint and its parent reference. Otherwise
+  # a digest mismatch would reject the fixture before the semantic checks.
+  defp replace_index_leaf(store, stream, tree, leaf, ids),
+    do: replace_index_path(store, stream, tree, [leaf], ids)
+
+  defp replace_index_path(store, stream, tree, path, ids) do
+    [leaf | parents] = Enum.reverse(path)
+    entry = leaf.entry
+    kind = tree.node.kind
+    version = CheckpointTree.child_version(kind, entry.index)
+    assert {:ok, chunk} = Store.read(store, :read_checkpoint, [stream, entry.sequence, version])
+    model = chunk.model |> Jason.decode!() |> Map.put("ids", ids) |> Jason.encode!()
+    replace_checkpoint_model(store, stream, chunk, model)
+    initial = {entry, Elzoo.DurableLog.Codec.hash(model)}
+
+    Enum.reduce(parents ++ [tree], initial, fn parent, {child, digest} ->
+      checkpoint =
+        case parent do
+          %{checkpoint: checkpoint} ->
+            checkpoint
+
+          %{entry: entry} ->
+            version = CheckpointTree.child_version(kind, entry.index)
+
+            assert {:ok, checkpoint} =
+                     Store.read(store, :read_checkpoint, [stream, entry.sequence, version])
+
+            checkpoint
+        end
+
+      number = Enum.find_index(parent.children, &(&1.entry.index == child.index))
+      offset = 33 + 100 * number + 36
+      <<prefix::binary-size(^offset), _digest::binary-size(32), suffix::binary>> = checkpoint.model
+      model = prefix <> digest <> suffix
+      replace_checkpoint_model(store, stream, checkpoint, model)
+      {Map.get(parent, :entry), Elzoo.DurableLog.Codec.hash(model)}
+    end)
+  end
+
+  defp replace_checkpoint_model(store, stream, checkpoint, model) do
+    codec = Elzoo.DurableLog.Codec
+    updated = %{checkpoint | model: model}
+    digest = codec.hash(codec.checkpoint_bytes(updated))
+
+    assert :ok =
+             Elzoo.DurableLog.Memory.corrupt(
+               store,
+               :checkpoints,
+               {stream, checkpoint.sequence, checkpoint.fold_version},
+               %{model: model, digest: digest}
+             )
+  end
+
+  def repair_membership(%{art: base}, damage) do
+    {art, caller, stream, head, membership} = damage_fixture(base, :retained)
+    [node | _] = path = member_path(membership.children, member_key("id-1"))
+    root = membership.checkpoint
+
+    {sequence, version} =
+      case damage do
+        :root -> {root.sequence, root.fold_version}
+        :node -> member_checkpoint(node.entry)
+        :chunk -> member_checkpoint(List.last(path).entry)
+      end
+
+    damage_checkpoint(art.store, stream, sequence, version)
+    counted = observe_checkpoint(art, stream, sequence, version)
+    append_ids(art.store, stream, List.duplicate("id-1", 15) ++ ["new"])
+
+    assert {:ok, %{entries: entries, cursor: nil}} = Artifact.list(counted, caller, 5, 30)
+    assert Enum.map(entries, & &1.artifact_id) == ["id-31", "id-32", "new"]
+    assert_received {:damaged_checkpoint_read, ^sequence, ^version}
+    # The retained witness cannot be replayed. The validated tail is read
+    # once and the bounded repair verifies the complete position tree.
+    assert_received {:store, :read, ^stream, 16}
+    refute_received {:store, :read, ^stream, _}
+
+    written = index_writes(stream)
+    roots = for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :anchor)
+    assert Enum.filter(Enum.map(written, & &1.fold_version), &(&1 in roots)) == roots
+    revision = head.revision + 16
+    assert Enum.all?(written, &(&1.sequence == revision))
+
+    assert {:ok, %{low_water: 32, revision: ^revision} = fresh} =
+             Store.read(art.store, :head, [stream])
+
+    position = load_full(art, caller, stream, fresh, :position)
+    members = load_full(art, caller, stream, fresh, :membership)
+    assert position.values == Enum.map(1..32, &"id-#{&1}") ++ ["new"]
+    assert MapSet.new(members.values) == MapSet.new(position.values)
+  end
+
+  def repair_pruned_membership(%{art: base}) do
+    {art, caller, stream, head, membership} = damage_fixture(base, :retained)
+    store = art.store
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    position = load_full(art, caller, stream, head, :position)
+
+    # Updating both membership branches at 48 keeps the root readable
+    # after retention through 47 but leaves older descendants.
+    additions =
+      for %{first: first, last: last} <- membership.node.entries do
+        Enum.find_value(1..128, fn number ->
+          id = "post-floor-#{number}"
+          if member_key(id) in first..last, do: id
+        end)
+      end
+
+    assert Enum.all?(additions, &is_binary/1)
+    append_ids(store, stream, additions ++ List.duplicate("id-1", 15 - length(additions)))
+    assert {:ok, %{retained_through: 47}} = Artifact.compact_index(art, caller)
+    append_ids(store, stream, ["id-1"])
+    assert {:ok, %{digest: witness}, head} = Store.read(store, :read_at, [stream, 48])
+
+    positions = CheckpointTree.position_items(position.values ++ additions)
+    members = CheckpointTree.membership_items(position.values ++ additions)
+    added_members = CheckpointTree.membership_items(additions)
+    count = length(positions)
+
+    assert {:ok, :written, position, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :position,
+               48,
+               witness,
+               positions,
+               position,
+               positions,
+               count
+             )
+
+    assert {:ok, :written, membership, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :membership,
+               48,
+               witness,
+               members,
+               membership,
+               added_members,
+               count
+             )
+
+    assert Enum.map(membership.node.entries, & &1.sequence) == [48, 48]
+    key = CheckpointTree.root_version(:membership, :incremental)
+    assert {:ok, checkpoint} = Store.read(store, :read_checkpoint, [stream, 48, key])
+    assert :invalid = CheckpointTree.load(store, stream, scope, :membership, checkpoint, head)
+
+    id =
+      Enum.find(position.values, fn candidate ->
+        membership.children
+        |> member_path(member_key(candidate))
+        |> Enum.any?(&(&1.entry.sequence < 47))
+      end)
+
+    assert is_binary(id)
+    append_ids(store, stream, [id])
+    counted = observe_index_checkpoints(art, stream)
+
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, count)
+    key = CheckpointTree.child_version(:position, hd(position.node.entries).index)
+    assert_received {:index_checkpoint_read, ^stream, 48, ^key}
+  end
+
+  def carry_membership_damage(%{art: base}) do
+    {art, caller, stream, head, membership} = damage_fixture(base, :unpruned)
+    path = member_path(membership.children, member_key("id-1"))
+    {sequence, version} = member_checkpoint(List.last(path).entry)
+    damage_checkpoint(art.store, stream, sequence, version)
+    counted = observe_checkpoint(art, stream, sequence, version)
+    CheckpointScenarios.append_foreign(art.store, stream, 16)
+
+    assert {:ok, %{entries: [%{artifact_id: "id-32"}], cursor: nil}} =
+             Artifact.list(counted, caller, 1, 31)
+
+    refute_received {:damaged_checkpoint_read, _, _}
+    revision = head.revision + 16
+
+    roots =
+      for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :incremental)
+
+    assert Enum.map(index_writes(stream), & &1.fold_version) == roots
+
+    fresh = %{head | revision: revision}
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    [membership_key, _] = roots
+    assert {:ok, root} = Store.read(art.store, :latest_checkpoint, [stream, membership_key])
+    assert :invalid = CheckpointTree.load(counted.store, stream, scope, :membership, root, fresh)
+    assert_received {:damaged_checkpoint_read, ^sequence, ^version}
+
+    assert {:ok, %{retained_through: ^revision}} = Artifact.compact_index(counted, caller)
+    assert_received {:damaged_checkpoint_read, ^sequence, ^version}
+    assert {:ok, :absent} = Store.read(art.store, :read_checkpoint, [stream, sequence, version])
+  end
+
+  def repair_budget(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 1, checkpoint_fanout: 2}
+    caller = H.caller("index-repair-bound")
+    stream = Record.index_stream(caller.tenant)
+    size = 1_026
+    append_ids(art.store, stream, Enum.map(1..size, &"id-#{&1}"))
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    assert child_reads(position) > 2_048
+
+    key = CheckpointTree.root_version(:membership, :anchor)
+    damage_checkpoint(art.store, stream, size, key)
+    append_ids(art.store, stream, List.duplicate("id-1", 16))
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+
+    assert {:error, :index_repair_limit} = Artifact.list(counted, caller, 1, size)
+    assert_received {:store, :read, ^stream, 17}
+    refute_received {:store, :read, ^stream, _}
+    # One failed membership root read, then the entire position-read budget.
+    for _ <- 1..2_049, do: assert_received({:store, :read_checkpoint, ^stream})
+    refute_received {:store, :read_checkpoint, ^stream}
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+
+    before = size + 16
+    assert {:ok, %{low_water: 0, revision: ^before}} = Store.read(art.store, :head, [stream])
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+
+    assert {:ok, %{version: 1}} =
+             Artifact.stage(counted, caller, "after-budget-refusal", H.input("staged"))
+
+    assert {:ok, %{low_water: 0, revision: after_stage}} = Store.read(art.store, :head, [stream])
+    assert after_stage == before + 1
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+    key = CheckpointTree.root_version(:position, :anchor)
+    assert {:ok, %{sequence: ^size}} = Store.read(art.store, :latest_checkpoint, [stream, key])
+  end
+
+  defp damage_fixture(base, mode) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 4, checkpoint_fanout: 2}
+    caller = H.caller("index-damage-#{Record.stage_segment()}")
+    stream = Record.index_stream(caller.tenant)
+    ids = Enum.map(2..32, &"id-#{&1}")
+
+    assert {:ok, first} =
+             Artifact.put(%{art | checkpoint_rows: :never}, caller, "id-1", H.input("first"))
+
+    append_ids(art.store, stream, ids)
+    for id <- ["id-31", "id-32", "new"], do: append_artifact(art.store, first, id)
+
+    case mode do
+      :retained -> assert {:ok, %{retained_through: 32}} = Artifact.compact_index(art, caller)
+      :unpruned -> assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    end
+
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    membership = load_full(art, caller, stream, head, :membership)
+    {art, caller, stream, head, membership}
+  end
+
+  defp member_path([], _key), do: []
+
+  defp member_path(children, key) do
+    child = Enum.find(children, &(&1.entry.first <= key and key <= &1.entry.last))
+    [child | member_path(Map.get(child, :children, []), key)]
+  end
+
+  defp member_checkpoint(entry),
+    do: {entry.sequence, CheckpointTree.child_version(:membership, entry.index)}
+
+  defp damage_checkpoint(store, stream, sequence, version) do
+    assert :ok =
+             Elzoo.DurableLog.Memory.corrupt(store, :checkpoints, {stream, sequence, version}, %{
+               digest: <<0::256>>
+             })
+  end
+
+  defp observe_checkpoint(art, stream, sequence, version) do
+    observer = self()
+
+    hook = fn
+      :read_checkpoint, [^stream, ^sequence, ^version] ->
+        send(observer, {:damaged_checkpoint_read, sequence, version})
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    %{art | store: CountingStore.wrap(art.store, observer, hook)}
+  end
+
+  defp small_index(base) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    caller = H.caller("index-fallback-#{Record.stage_segment()}")
+    materialize(%{art | checkpoint_rows: :never}, caller, Enum.map(1..16, &"id-#{&1}"))
+    assert {:ok, %{entries: [_], cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    {art, caller, Record.index_stream(caller.tenant)}
+  end
+
+  defp assert_model_budget(checkpoints, tree, rows, counts) do
+    models = Enum.map(checkpoints, & &1.model)
+    total = models |> Enum.map(&byte_size/1) |> Enum.sum()
+
+    largest_chunk =
+      models |> Enum.filter(&String.starts_with?(&1, "{")) |> Enum.map(&byte_size/1) |> Enum.max()
+
+    depth = tree.node.level + 1
+
+    bound = 2 * (rows + 1) * (largest_chunk + depth * (33 + 100 * tree.node.fanout))
+    assert {total, bound} == counts
+    assert total <= bound
+  end
+
+  defp index_writes(stream, acc \\ []) do
+    receive do
+      {:checkpoint_write, %{stream: ^stream} = checkpoint} ->
+        index_writes(stream, [checkpoint | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp drain_index_reads(stream) do
+    receive do
+      {:store, _, ^stream} -> drain_index_reads(stream)
+      {:store, :read, ^stream, _} -> drain_index_reads(stream)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp append_ids(store, stream, ids) do
+    specs =
+      Enum.map(ids, &{Record.index_kind(), Record.version(), Record.index_payload(&1, H.epoch())})
+
+    CheckpointScenarios.append_specs(store, stream, specs)
+  end
+
+  defp materialize(art, caller, ids) do
+    for id <- ids,
+        do: assert({:ok, %{version: 1}} = Artifact.put(art, caller, id, H.input("record")))
+  end
+
+  defp load_full(art, caller, stream, head, kind, family \\ :anchor) do
+    key = CheckpointTree.root_version(kind, family)
+    assert {:ok, checkpoint} = Store.read(art.store, :latest_checkpoint, [stream, key])
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    assert {:ok, root} = CheckpointTree.load(art.store, stream, scope, kind, checkpoint, head)
+    root
+  end
+
+  defp assert_page(art, caller, stream, position, membership, offset, ids, opts) do
+    limit = Keyword.fetch!(opts, :limit)
+    tail = Keyword.fetch!(opts, :tail)
+    next = Keyword.fetch!(opts, :cursor)
+
+    assert {:ok, %{entries: entries, cursor: ^next}} = Artifact.list(art, caller, limit, offset)
+    assert Enum.map(entries, & &1.artifact_id) == ids
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+
+    positions = (offset + 1)..min(offset + limit, position.node.count)//1
+    position_reads = selected_checkpoints(position, positions)
+
+    membership_reads =
+      if tail do
+        root = {membership.sequence, membership.checkpoint.fold_version}
+        [root | selected_checkpoints(membership, Enum.map(tail, &member_key/1))]
+      else
+        []
+      end
+
+    assert {length(position_reads), length(membership_reads)} == Keyword.fetch!(opts, :path_reads)
+    assert_received {:store, :head, ^stream}
+    for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
+
+    rows = if tail, do: length(tail) + 1, else: 1
+    assert_received {:store, :read, ^stream, ^rows}
+    assert_checkpoint_reads(stream, position_reads ++ membership_reads)
+    refute_received {:store, _, ^stream}
+    refute_received {:store, :read, ^stream, _}
+  end
+
+  defp observe_index_checkpoints(art, stream) do
+    observer = self()
+
+    hook = fn
+      :read_checkpoint, [^stream, sequence, version] ->
+        send(observer, {:index_checkpoint_read, stream, sequence, version})
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    %{art | store: CountingStore.wrap(art.store, observer, hook)}
+  end
+
+  defp assert_checkpoint_reads(stream, expected) do
+    reads =
+      Enum.map(expected, fn _ ->
+        assert_received {:store, :read_checkpoint, ^stream}
+        assert_received {:index_checkpoint_read, ^stream, sequence, version}
+        {sequence, version}
+      end)
+
+    assert Enum.sort(reads) == Enum.sort(expected)
+    refute_received {:index_checkpoint_read, ^stream, _, _}
+  end
+
+  defp child_reads(tree) do
+    Enum.reduce(tree.children, 0, fn
+      %{children: _} = child, count -> count + 1 + child_reads(child)
+      _, count -> count + 1
+    end)
+  end
+
+  defp selected_checkpoints(tree, keys) do
+    for entry <- selected_entries(tree.children, keys) do
+      {entry.sequence, CheckpointTree.child_version(tree.node.kind, entry.index)}
+    end
+  end
+
+  defp selected_entries(children, keys) do
+    Enum.flat_map(children, fn %{entry: %{first: first, last: last} = entry} = child ->
+      inside = Enum.filter(keys, &(&1 >= first and &1 <= last))
+
+      case {inside, child} do
+        {[], _} -> []
+        {_, %{children: nested}} -> [entry | selected_entries(nested, inside)]
+        {_, _} -> [entry]
+      end
+    end)
+  end
+
+  defp member_key(id) do
+    <<key::64, _::binary>> = :crypto.hash(:sha256, id)
+    key
+  end
+end
+
+defmodule Elzoo.Artifact.CleanupScenarios do
+  @moduledoc false
+  import ExUnit.Assertions
+
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{CheckpointScenarios, CountingStore, Record, TestClock}
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.DurableLog.Store
+
+  def cost_fixture(%{art: base, clock: clock}, count) do
+    TestClock.set(clock, H.epoch())
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    caller = H.caller("cleanup-cost-#{Record.stage_segment()}")
+    id = "artifact"
+    stream = Record.stream(caller.tenant, id)
+    assert {:ok, first} = Artifact.put(art, caller, id, H.input("first"))
+    assert %{status: :committed} = Elzoo.ObjectStore.delete(art.object_store, first.object_key)
+    now = H.epoch() + art.staging_ttl_ms
+
+    first_deleted = %{first | state: :deleted}
+
+    initial = [
+      {Record.deleted(), 1, Record.payload(first_deleted)},
+      {Record.absent(), 1, Record.absent_payload(first_deleted, :deleted, now)}
+    ]
+
+    # Reap's pending/due records cover both of the final two chunks at
+    # both fixture sizes. Delete-all reads those same two chunks.
+    specs =
+      Enum.flat_map(2..(count + 10), fn version ->
+        offset = version - count
+        key = Record.object_key(caller.tenant, id, version, first.sha256)
+        record = %{first | version: version, object_key: key}
+        record = if offset in 9..10, do: %{record | retain_until_unix_ms: now}, else: record
+        staged = {Record.staged(), 1, Record.payload(%{record | state: :staging})}
+        committed = {Record.committed(), 1, Record.payload(record)}
+        deleted = %{record | state: :deleted}
+
+        cond do
+          offset <= 0 ->
+            [
+              staged,
+              committed,
+              {Record.deleted(), 1, Record.payload(deleted)},
+              {Record.absent(), 1, Record.absent_payload(deleted, :deleted, now)}
+            ]
+
+          offset in 1..3 ->
+            [staged, committed, {Record.deleted(), 1, Record.payload(deleted)}]
+
+          true ->
+            [staged, committed]
+        end
+      end)
+
+    CheckpointScenarios.append_specs(art.store, stream, initial ++ specs)
+    # The three pending records model earlier refused deletion (keys
+    # still present); due and untouched live versions also hold bytes.
+    for version <- (count + 1)..(count + 10) do
+      key = Record.object_key(caller.tenant, id, version, first.sha256)
+      assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, key, "first")
+    end
+
+    assert {:ok, %{retained_through: revision}} = Artifact.compact(art, caller, id)
+    TestClock.set(clock, now)
+    {art, caller, id, stream, revision}
+  end
+
+  def cost(fixture, fake, count, operation) do
+    {art, caller, id, stream, revision} = cost_fixture(fixture, count)
+    wrapped = %{art | store: CountingStore.wrap(art.store, self())}
+
+    deletes = fn ->
+      if fake, do: Enum.count(H.fake_requests(fake), &match?({"delete", _}, &1)), else: 0
+    end
+
+    before = deletes.()
+    expected = if operation == :reap, do: 5, else: 10
+    mfa = {Elzoo.ObjectStore, :delete, 3}
+    assert :erlang.trace_pattern(mfa, true, [:call_count]) == 1
+
+    result =
+      try do
+        assert {:ok, result} = apply(Artifact, operation, [wrapped, caller, id])
+        assert :erlang.trace_info(mfa, :call_count) == {:call_count, expected}
+        result
+      after
+        :erlang.trace_pattern(mfa, false, [:call_count])
+      end
+
+    assert map_size(result.object) + map_size(result.cleanup) == expected
+    assert length(result.confirmed) == expected, inspect(result)
+    if fake, do: assert(deletes.() - before == expected)
+    assert_received {:store, :head, ^stream}
+    for _ <- 1..2, do: assert_received({:store, :latest_checkpoint, ^stream})
+    refute_received {:store, :latest_checkpoint, ^stream}
+    # Both acted-on leaves share the rightmost path to their parent.
+    depth = if count == 50, do: 2, else: 3
+    assert cleanup_child_reads(stream) == depth + 1
+    refute_received {:store, :read, ^stream, _}
+    assert {:ok, %{revision: updated}} = Store.read(art.store, :head, [stream])
+    assert updated == revision + expected + map_size(result.object)
+  end
+
+  def distinct_due_paths(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 1, checkpoint_fanout: 4}
+    c = H.caller("distinct-cleanup-aggregates")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    deadline = H.epoch() + art.staging_ttl_ms
+    assert {:ok, %{version: 1}} = Artifact.stage(art, c, id, H.input("stage"))
+
+    assert {:ok, %{version: 2}} =
+             Artifact.put(art, c, id, Map.put(H.input("due"), :retain_until_unix_ms, deadline))
+
+    assert {:ok, %{version: 3}} = Artifact.put(art, c, id, H.input("live"))
+    assert {:ok, %{retained_through: 5}} = Artifact.compact(art, c, id)
+    TestClock.set(clock, deadline)
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+    before = delete_count(fake)
+
+    assert {:ok, %{reaped: [1, 2], confirmed: [1, 2], cleanup: %{}}} =
+             Artifact.reap(counted, c, id)
+
+    assert delete_count(fake) - before == 2
+    for _ <- 1..2, do: assert_received({:store, :read_checkpoint, ^stream})
+    refute_received {:store, :read_checkpoint, ^stream}
+    assert {:ok, %{version: 3, state: :committed}} = Artifact.head(art, c, id)
+  end
+
+  def confirmation(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("confirmation")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, first} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{version: 2}} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{version: 3} = third} = Artifact.put(art, c, id, H.input("bytes"))
+    now = H.epoch() + art.staging_ttl_ms
+    TestClock.set(clock, now)
+
+    handler = make_ref()
+    parent = self()
+
+    assert :ok =
+             :telemetry.attach(
+               handler,
+               [:elzoo, :artifact, :deleted],
+               fn _event, measurement, metadata, _config ->
+                 send(parent, {measurement.version, metadata.object, metadata.confirmed})
+               end,
+               nil
+             )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+
+    H.fake_fail_once(fake, :delete, 403)
+    assert {:ok, %{object: :refused}} = Artifact.delete(art, c, id, 1)
+    H.fake_fail_once(fake, :delete, 500)
+    assert {:ok, %{object: :unknown}} = Artifact.delete(art, c, id, 2)
+    assert {:ok, %{object: :deleted}} = Artifact.delete(art, c, id, 3)
+
+    assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, first.object_key)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, third.object_key)
+    assert [{3, "deleted", ^now}] = stamped(art.store, stream)
+    assert_received {1, :refused, false}
+    assert_received {2, :unknown, false}
+    assert_received {3, :deleted, true}
+
+    before = delete_count(fake)
+
+    assert {:ok, %{cleanup: %{1 => :deleted, 2 => :deleted}, confirmed: [1, 2]}} =
+             Artifact.reap(art, c, id)
+
+    assert delete_count(fake) - before == 2
+    assert Enum.sort(stamped(art.store, stream)) == Enum.map(1..3, &{&1, "deleted", now})
+    before = H.fake_requests(fake)
+    assert {:ok, %{cleanup: %{}, confirmed: []}} = Artifact.reap(art, c, id)
+    assert H.fake_requests(fake) == before
+  end
+
+  def regressed_clock(%{art: base, clock: clock}) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("regressed-clock")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, rec} = Artifact.put(art, c, id, H.input("bytes"))
+    expiry = H.epoch() + art.staging_ttl_ms
+    deletion_stamp = expiry + 10
+    deleted = %{rec | state: :deleted, state_at: deletion_stamp}
+
+    CheckpointScenarios.append_specs(art.store, stream, [
+      {Record.deleted(), Record.version(), Record.payload(deleted)}
+    ])
+
+    TestClock.set(clock, expiry)
+
+    assert {:ok, %{complete: false, cleanup: %{1 => :deleted}, confirmed: []} = result} =
+             Artifact.delete_all(art, c, id)
+
+    refute Map.has_key?(result, :interrupted)
+    assert stamped(art.store, stream) == []
+
+    TestClock.set(clock, deletion_stamp)
+    assert {:ok, %{complete: true, confirmed: [1]}} = Artifact.delete_all(art, c, id)
+    assert stamped(art.store, stream) == [{1, "deleted", deletion_stamp}]
+    assert {:ok, [%{state: :deleted}]} = Artifact.versions(art, c, id)
+  end
+
+  def invalid_confirmation_clock(%{art: base, clock: clock}) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("invalid-confirmation-clock")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, rec} = Artifact.put(art, c, id, H.input("bytes"))
+    deletion_stamp = H.epoch() + art.staging_ttl_ms
+    deleted = %{rec | state: :deleted, state_at: deletion_stamp}
+
+    CheckpointScenarios.append_specs(art.store, stream, [
+      {Record.deleted(), Record.version(), Record.payload(deleted)}
+    ])
+
+    assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+
+    # The reading clears both lower bounds, but is outside the valid
+    # signed-bigint timestamp domain. No confirmation may be attempted.
+    invalid = 0x8000000000000000
+    refute Record.stamp?(invalid)
+    TestClock.set(clock, invalid)
+    parent = self()
+
+    intercept = fn
+      :append, [^stream, _, _, _] ->
+        send(parent, :invalid_clock_append)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+
+    assert {:ok, result} = Artifact.delete_all(counted, c, id)
+    refute_received :invalid_clock_append
+    assert %{complete: false, cleanup: %{1 => :deleted}, confirmed: []} = result
+    refute Map.has_key?(result, :interrupted)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+    assert stamped(art.store, stream) == []
+
+    TestClock.set(clock, deletion_stamp)
+    assert {:ok, %{complete: true, confirmed: [1]}} = Artifact.delete_all(art, c, id)
+    assert stamped(art.store, stream) == [{1, "deleted", deletion_stamp}]
+    assert {:ok, [%{state: :deleted}]} = Artifact.versions(art, c, id)
+  end
+
+  def repeat_window(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("window-repeat")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+
+    assert {:ok, committed} = Artifact.put(art, c, id, H.input("committed"))
+    assert {:ok, staging} = Artifact.stage(art, c, id, H.input("staging"))
+
+    assert {:ok, %{complete: false, unsettled: [2], confirmed: []}} =
+             Artifact.delete_all(art, c, id)
+
+    before = delete_count(fake)
+
+    assert {:ok, %{complete: false, unsettled: [2], confirmed: [], cleanup: cleanup}} =
+             Artifact.delete_all(art, c, id)
+
+    assert cleanup == %{1 => :deleted, 2 => :deleted}
+    assert delete_count(fake) - before == 2
+    assert stamped(art.store, stream) == []
+
+    # The replayed upload can land before the declared window expires.
+    assert %{status: :committed} =
+             Elzoo.ObjectStore.put(art.object_store, committed.object_key, "committed")
+
+    TestClock.advance(clock, art.staging_ttl_ms)
+    before = delete_count(fake)
+
+    assert {:ok, past_window} = Artifact.delete_all(art, c, id)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, committed.object_key)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, staging.object_key)
+    assert delete_count(fake) - before == 2
+    assert %{complete: true, unsettled: [], confirmed: [1, 2]} = past_window
+
+    before = H.fake_requests(fake)
+
+    assert {:ok, %{complete: true, cleanup: %{}, confirmed: []}} =
+             Artifact.delete_all(art, c, id)
+
+    assert H.fake_requests(fake) == before
+
+    assert {:ok, _} = Artifact.compact(art, c, id)
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+
+    assert {:ok, %{complete: true, cleanup: %{}, confirmed: []}} =
+             Artifact.delete_all(counted, c, id)
+
+    assert H.fake_requests(fake) == before
+    refute_received {:store, :read_checkpoint, ^stream}
+    refute_received {:store, :read, ^stream, _}
+
+    # A broken Need is reported separately from an unrecorded key even
+    # when that other key names the same recorded version.
+    fake_key = Record.object_key(c.tenant, id, 1, Record.content_hash(1, "different"))
+
+    assert %{status: :committed} =
+             Elzoo.ObjectStore.put(art.object_store, committed.object_key, "committed")
+
+    assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, fake_key, "different")
+    before = delete_count(fake)
+    assert {:ok, %{cleanup: %{}, confirmed: []}} = Artifact.reap(art, c, id)
+    assert {:ok, %{cleanup: %{}, complete: true}} = Artifact.delete_all(art, c, id)
+    assert delete_count(fake) == before
+
+    assert {:ok, %{stray: stray, deleted: unrecorded, kept: 0}} =
+             Artifact.sweep_unrecorded(art, c, id)
+
+    assert stray == %{committed.object_key => :deleted}
+    assert unrecorded == %{fake_key => :deleted}
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, committed.object_key)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, fake_key)
+    assert {:ok, %{cleanup: %{}, confirmed: []}} = Artifact.reap(art, c, id)
+  end
+
+  def committed_window(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("committed-window")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+
+    assert {:ok, record} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{complete: true} = early} = Artifact.delete_all(art, c, id)
+    early_stamps = stamped(art.store, stream)
+
+    assert %{status: :committed} =
+             Elzoo.ObjectStore.put(art.object_store, record.object_key, "bytes")
+
+    before = delete_count(fake)
+    assert {:ok, replay} = Artifact.reap(art, c, id)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, record.object_key)
+    assert delete_count(fake) - before == 1
+    assert %{confirmed: []} = early
+    assert early_stamps == []
+    assert %{cleanup: %{1 => :deleted}, confirmed: []} = replay
+    assert stamped(art.store, stream) == []
+
+    TestClock.advance(clock, art.staging_ttl_ms)
+    assert {:ok, %{cleanup: %{1 => :deleted}, confirmed: [1]}} = Artifact.reap(art, c, id)
+    before = H.fake_requests(fake)
+    assert {:ok, %{cleanup: %{}, confirmed: []}} = Artifact.reap(art, c, id)
+    assert H.fake_requests(fake) == before
+  end
+
+  def legacy_window(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("legacy-upload-window")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, original} = Artifact.stage(art, c, "template", H.input("bytes"))
+
+    legacy = %{
+      original
+      | artifact_id: id,
+        upload: :committed,
+        object_key: Record.object_key(c.tenant, id, 1, original.sha256)
+    }
+
+    assert %{status: :committed} =
+             Elzoo.ObjectStore.put(art.object_store, legacy.object_key, "bytes")
+
+    CheckpointScenarios.append_specs(art.store, stream, [
+      {Record.staged(), 1, Record.payload(legacy)}
+    ])
+
+    assert {:ok, %{object: :deleted}} = Artifact.abort(art, c, %{artifact_id: id, version: 1})
+
+    assert {:ok, %{complete: false, unsettled: [], confirmed: [], cleanup: %{1 => :deleted}}} =
+             Artifact.delete_all(art, c, id)
+
+    assert stamped(art.store, stream) == []
+    TestClock.advance(clock, art.staging_ttl_ms)
+    assert {:ok, %{complete: true, confirmed: [1]}} = Artifact.delete_all(art, c, id)
+    assert [{1, "deleted", _}] = stamped(art.store, stream)
+    before = H.fake_requests(fake)
+    assert {:ok, %{complete: true, cleanup: %{}}} = Artifact.delete_all(art, c, id)
+    assert H.fake_requests(fake) == before
+  end
+
+  def confirmation_failure(%{art: base, clock: clock}, mode) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("confirmation-#{mode}")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, rec} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{complete: true, confirmed: []}} = Artifact.delete_all(art, c, id)
+    assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, rec.object_key, "bytes")
+    TestClock.advance(clock, art.staging_ttl_ms)
+    parent = self()
+
+    intercept = fn
+      :append, [^stream, _expected, [%{kind: "artifact_absent"}], _] = args ->
+        assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+        send(parent, :confirm_attempt)
+
+        case mode do
+          :failed ->
+            {:reply, {:error, :unavailable}}
+
+          :landed ->
+            {module, _opts} = art.store
+            assert {:committed, _} = apply(module, :append, [art.store | args])
+            {:reply, {:error, :unavailable}}
+
+          :race ->
+            assert {:ok, %{confirmed: [1]}} = Artifact.reap(art, c, id)
+            :pass
+        end
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+    assert {:ok, %{confirmed: [], confirm_interrupted: reason}} = Artifact.reap(counted, c, id)
+    assert_received :confirm_attempt
+
+    case mode do
+      :failed ->
+        assert reason == {:commit_failed, :indeterminate}
+        assert stamped(art.store, stream) == []
+        assert {:ok, %{confirmed: [1]}} = Artifact.reap(art, c, id)
+
+      :landed ->
+        assert reason == {:commit_failed, :indeterminate}
+        assert {:ok, %{confirmed: [], cleanup: %{}}} = Artifact.reap(art, c, id)
+
+      :race ->
+        assert {:commit_failed, %{expected: _, observed: _}} = reason
+        assert {:ok, %{confirmed: [], cleanup: %{}}} = Artifact.reap(art, c, id)
+    end
+
+    assert [{1, "deleted", _}] = stamped(art.store, stream)
+  end
+
+  def batch_interruption(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("confirmation-batches")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+
+    for v <- 1..10 do
+      assert {:ok, %{version: ^v}} = Artifact.put(art, c, id, H.input("bytes"))
+    end
+
+    assert {:ok, %{complete: true, confirmed: []}} = Artifact.delete_all(art, c, id)
+    TestClock.advance(clock, art.staging_ttl_ms)
+    parent = self()
+
+    intercept = fn
+      :append, [^stream, revision, [%{kind: "artifact_absent"} | _] = rows, _] ->
+        send(parent, {:confirm_batch, revision, length(rows)})
+        if revision == 34 and length(rows) == 4, do: {:reply, {:error, :unavailable}}, else: :pass
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+
+    assert {:ok, result} = Artifact.reap(counted, c, id)
+
+    # Batches are 4 + 4 + 2. The second fails; the final two-row
+    # batch would succeed if mistakenly attempted at the same revision.
+    assert_received {:confirm_batch, 30, 4}
+    assert_received {:confirm_batch, 34, 4}
+    refute_received {:confirm_batch, _, _}
+
+    assert %{confirmed: [1, 2, 3, 4], confirm_interrupted: {:commit_failed, :indeterminate}} =
+             result
+
+    assert Enum.map(stamped(art.store, stream), &elem(&1, 0)) == [1, 2, 3, 4]
+    before = delete_count(fake)
+
+    pending = Enum.to_list(5..10)
+    cleanup = Map.new(pending, &{&1, :deleted})
+    assert {:ok, %{confirmed: ^pending, cleanup: ^cleanup}} = Artifact.reap(art, c, id)
+    assert delete_count(fake) - before == 6
+    assert Enum.map(stamped(art.store, stream), &elem(&1, 0)) == Enum.to_list(1..10)
+  end
+
+  def retry_after_confirmation(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("confirmation-retry")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, _} = Artifact.put(art, c, id, H.input("one"))
+    assert {:ok, %{complete: true, confirmed: []}} = Artifact.delete_all(art, c, id)
+    TestClock.advance(clock, art.staging_ttl_ms)
+
+    intercept = fn
+      :append, [^stream, _, [%{kind: "artifact_absent"}], _] = args ->
+        {module, _opts} = art.store
+        assert {:committed, revision} = apply(module, :append, [art.store | args])
+        assert {:ok, %{version: 2}} = Artifact.stage(art, c, id, H.input("two"))
+        {:reply, {:committed, revision}}
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+    before = delete_count(fake)
+
+    assert {:ok,
+            %{
+              complete: false,
+              confirmed: [1],
+              cleanup: %{1 => :deleted},
+              deleted: [2],
+              object: %{2 => :deleted},
+              unsettled: [2]
+            } = result} =
+             Artifact.delete_all(counted, c, id)
+
+    refute Map.has_key?(result, :interrupted)
+    assert delete_count(fake) - before == 2
+    TestClock.advance(clock, art.staging_ttl_ms)
+    assert {:ok, %{complete: true, confirmed: [2]}} = Artifact.delete_all(art, c, id)
+  end
+
+  def concurrent_cleaner_during_erase(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("concurrent-cleaner")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+
+    for v <- 1..6 do
+      assert {:ok, %{version: ^v}} = Artifact.put(art, c, id, H.input("bytes"))
+    end
+
+    TestClock.advance(clock, art.staging_ttl_ms)
+
+    intercept = fn
+      :append, [^stream, 12, [%{kind: "artifact_deleted"} | _] = rows, _] = args ->
+        assert length(rows) == 4
+        {module, _opts} = art.store
+        assert {:committed, 16} = apply(module, :append, [art.store | args])
+        assert {:ok, %{confirmed: [1, 2, 3, 4]}} = Artifact.reap(art, c, id)
+        {:reply, {:committed, 16}}
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+    before = delete_count(fake)
+
+    assert {:ok,
+            %{
+              complete: true,
+              deleted: [1, 2, 3, 4, 5, 6],
+              object: %{5 => :deleted, 6 => :deleted},
+              cleanup: %{},
+              confirmed: [5, 6]
+            }} =
+             Artifact.delete_all(counted, c, id)
+
+    assert delete_count(fake) - before == 6
+    assert Enum.map(stamped(art.store, stream), &elem(&1, 0)) == Enum.to_list(1..6)
+  end
+
+  def abort_and_interruption(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("abort-confirmation")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, %{version: 1}} = Artifact.stage(art, c, id, H.input("early"))
+    assert {:ok, %{object: :deleted}} = Artifact.abort(art, c, %{artifact_id: id, version: 1})
+    assert stamped(art.store, stream) == []
+
+    assert {:ok, %{version: 2}} = Artifact.stage(art, c, id, H.input("late"))
+    TestClock.advance(clock, art.staging_ttl_ms)
+    assert {:ok, %{object: :deleted}} = Artifact.abort(art, c, %{artifact_id: id, version: 2})
+    assert [{2, "deleted", _}] = stamped(art.store, stream)
+
+    reject_confirmation = fn
+      :append, [^stream, _, [%{kind: "artifact_absent"}], _] ->
+        {:reply, {:error, :unavailable}}
+
+      _, _ ->
+        :pass
+    end
+
+    failing = %{art | store: CountingStore.wrap(art.store, self(), reject_confirmation)}
+    before = delete_count(fake)
+
+    assert {:ok,
+            %{
+              complete: false,
+              cleanup: %{1 => :deleted},
+              confirmed: [],
+              interrupted: {:commit_failed, :indeterminate}
+            }} =
+             Artifact.delete_all(failing, c, id)
+
+    assert delete_count(fake) - before == 1
+    assert [{2, "deleted", _}] = stamped(art.store, stream)
+    assert {:ok, %{complete: true, confirmed: [1]}} = Artifact.delete_all(art, c, id)
+
+    # A direct abort/delete keeps its original public result even if its
+    # eligible confirmation append fails; later reap settles the obligation.
+    assert {:ok, %{version: 3}} = Artifact.stage(art, c, id, H.input("abort"))
+    assert {:ok, %{version: 4}} = Artifact.put(art, c, id, H.input("delete"))
+    TestClock.advance(clock, art.staging_ttl_ms)
+
+    assert {:ok, %{record: %{state: :deleted}, object: :deleted}} =
+             Artifact.abort(failing, c, %{artifact_id: id, version: 3})
+
+    assert {:ok, %{record: %{state: :deleted}, object: :deleted}} =
+             Artifact.delete(failing, c, id, 4)
+
+    assert Enum.sort(Enum.map(stamped(art.store, stream), &elem(&1, 0))) == [1, 2]
+    assert {:ok, %{confirmed: [3, 4]}} = Artifact.reap(art, c, id)
+  end
+
+  def pending_tail(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: 16}
+    c = H.caller("pending-tail")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, _} = Artifact.put(art, c, id, H.input("bytes"))
+    assert {:ok, %{retained_through: 2}} = Artifact.compact(art, c, id)
+    TestClock.advance(clock, art.staging_ttl_ms)
+
+    H.fake_fail_once(fake, :delete, 403)
+    assert {:ok, %{object: :refused}} = Artifact.delete(art, c, id, 1)
+    assert stamped(art.store, stream) == []
+    before = delete_count(fake)
+
+    assert {:ok, %{cleanup: %{1 => :deleted}, confirmed: [1]}} = Artifact.reap(art, c, id)
+    assert delete_count(fake) - before == 1
+    assert [{1, "deleted", _}] = stamped(art.store, stream)
+  end
+
+  def migration(%{art: base, clock: clock}, fake) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 8, checkpoint_fanout: 4}
+    c = H.caller("cleanup-migration")
+    id = "artifact"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, first} = Artifact.put(art, c, id, H.input("first"))
+    assert %{status: :committed} = Elzoo.ObjectStore.delete(art.object_store, first.object_key)
+
+    specs =
+      [{Record.deleted(), 1, Record.payload(%{first | state: :deleted})}] ++
+        Enum.flat_map(2..30, fn version ->
+          key = Record.object_key(c.tenant, id, version, first.sha256)
+          rec = %{first | version: version, object_key: key}
+
+          [
+            {Record.staged(), 1, Record.payload(%{rec | state: :staging})},
+            {Record.committed(), 1, Record.payload(rec)},
+            {Record.deleted(), 1, Record.payload(%{rec | state: :deleted})}
+          ]
+        end)
+
+    CheckpointScenarios.append_specs(art.store, stream, specs)
+    assert {:ok, %{retained_through: 90}} = Artifact.compact(art, c, id)
+    TestClock.advance(clock, art.staging_ttl_ms)
+    counted = %{art | store: CountingStore.wrap(art.store, self())}
+    before = delete_count(fake)
+    assert {:ok, %{confirmed: confirmed, cleanup: cleanup}} = Artifact.reap(counted, c, id)
+    assert confirmed == Enum.to_list(1..30)
+    assert cleanup == Map.new(1..30, &{&1, :deleted})
+    assert delete_count(fake) - before == 30
+    # The packed legacy anchor, with x=null, seeded the cleanup.
+    for _ <- 1..4, do: assert_received({:store, :read_checkpoint, ^stream})
+    refute_received {:store, :read, ^stream, _}
+    assert length(stamped(art.store, stream)) == 30
+
+    # Threshold 16 publishes the two touched chunks and their level-zero root.
+    # The other two chunks stay linked to the pre-existing anchor.
+    key = Elzoo.Artifact.CheckpointTree.root_version(:artifact, :incremental)
+
+    for _ <- 1..2 do
+      assert_received {:checkpoint_write,
+                       %{stream: ^stream, sequence: 106, model: <<"{", _::binary>>}}
+    end
+
+    assert_received {:checkpoint_write, %{stream: ^stream, sequence: 106, fold_version: ^key}}
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+    assert {:ok, root} = Store.read(art.store, :latest_checkpoint, [stream, key])
+    assert {:ok, head} = Store.read(art.store, :head, [stream])
+    scope = %{tenant: c.tenant, artifact_id: id}
+
+    assert {:ok, tree} =
+             Elzoo.Artifact.CheckpointTree.open(art.store, stream, scope, :artifact, root, head)
+
+    assert Enum.map(tree.node.entries, & &1.sequence) == [106, 106, 90, 90]
+
+    # Even without compaction the last 14 confirmation rows have to be
+    # folded onto their two chunks, but there is no object work left.
+    before = H.fake_requests(fake)
+
+    assert {:ok, %{complete: true, confirmed: [], cleanup: %{}}} =
+             Artifact.delete_all(counted, c, id)
+
+    assert cleanup_child_reads(stream) == 2
+    assert_received {:store, :read, ^stream, 15}
+    refute_received {:store, :read, ^stream, _}
+    assert H.fake_requests(fake) == before
+    assert {:ok, %{confirmed: [], cleanup: %{}}} = Artifact.reap(art, c, id)
+    assert H.fake_requests(fake) == before
+  end
+
+  defp stamped(store, stream) do
+    {rows, _head} = H.stream_rows(store, stream)
+
+    for %{kind: "artifact_absent", payload: payload} <- rows do
+      %{"version" => version, "observed" => observed, "at" => at} = Jason.decode!(payload)
+      {version, observed, at}
+    end
+  end
+
+  defp cleanup_child_reads(stream, count \\ 0) do
+    receive do
+      {:store, :read_checkpoint, ^stream} -> cleanup_child_reads(stream, count + 1)
+    after
+      0 -> count
+    end
+  end
+
+  defp delete_count(fake), do: Enum.count(H.fake_requests(fake), &match?({"delete", _}, &1))
 end

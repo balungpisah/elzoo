@@ -1,6 +1,6 @@
 # ELZ-562 — state/audit-log exercises isolated ownership refusals with a disposable admin connection
 
-- Dependencies: ELZ-546
+- Dependencies: ELZ-569
 
 Closes #1361.
 
@@ -14,7 +14,7 @@ Paths: `pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs`, `pieces/
 
 - Provide `ELZOO_TEST_ADMIN_DATABASE_URL` for setup and teardown using the existing disposable PostgreSQL service. It must identify the same endpoint and database as `ELZOO_TEST_DATABASE_URL`. Keep the application/verification connection and existing test-role privileges. Validate the match and admin capability before privileged DDL. Start the admin Repo only for these cases.
 - Worker services keep the admin URL in their private service environment file with the current mapped port. Cover start/reuse and existing service state created before the variable was present. Keep credentials out of status, failure output and PR evidence.
-- Supply the URL in hosted test execution that can run these cases. Preserve the pinned workflow setup and update the applicable guards with a control that catches missing admin provisioning. Hosted audit cases fail explicitly for missing or unusable admin setup. Local runs without the optional variable emit a distinct `NOT EXERCISED` message. A supplied but invalid URL fails visibly.
+- Export `ELZOO_TEST_ADMIN_DATABASE_URL` in every GitHub-hosted job that has PostgreSQL and runs Piece or copied-consumer tests: `check-root`, `check-root-b`, every `check-aggregate` shard, `check-consumers-db`, `check-consumers`, and `check-piece`. This includes `check-piece` when it selects only `integration/sql`. Preserve the pinned workflow setup and add a guard control that removes the admin export from each of these jobs in turn and requires the guard to refuse it. Hosted audit cases fail explicitly for missing or unusable admin setup. Local runs without the optional variable emit a distinct `NOT EXERCISED` message. A supplied but invalid URL fails visibly.
 - Use unique disposable roles and schemas. Register cleanup as each fixture resource is acquired. Remove memberships and owned objects before dropping roles, including after a failed assertion. The tests use `AppRepo` for verification.
 
 ## Scenarios and acceptance

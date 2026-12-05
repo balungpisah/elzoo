@@ -14,7 +14,7 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+  "contract": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. Optional same-snapshot Store pages with a committed prefix identity.",
   "limits": [
     "Memory is volatile. No disk/fsync/replication, WAL, lease, tamper evidence or exactly-once claim.",
     "L1a–L5 cover count_step with supplied decisions only, not classify, refold equivalence, reducers, the Elixir shell or providers.",
@@ -28,6 +28,7 @@
     "Writer start: :head (ELZ-453, same ID, additive; default :replay): init reconciles and repairs a staged torn tail as before, then reads only the head and the row above it and starts at cursor {head.revision, false, []} with fold.initial as the model and no seen index, and keeps none after its appends, so its state does not grow with the records it writes; a conflict re-reads the head the same way. When other writers commit between the head read and the read above it, it starts from the head that read returns and reads above that again until the two agree: after the first read above the head it re-reads at most 16 times, then stops with {:storage, :unavailable} (at start, and as {:shutdown, {:storage, :unavailable}} after a conflict), so it never replays a committed record at or below its cursor. A read pruned past its head (another writer committed and retained in between) re-reads the head within the same budget. Such a Writer does not read, validate or fold records written before its start or by another writer, so it detects no damage in them and its model covers only its own appends; it is for streams whose fold state the caller does not need, for example appends decided by lookup/5. It is refused with :invalid_start together with :checkpoint."
   ],
   "files": [
+    "test/elzoo/durable_log_prefix_identity_test.exs",
     "cure/elzoo/replay.cure",
     "lib/elzoo/durable_log.ex",
     "lib/elzoo/durable_log/codec.ex",
@@ -43,6 +44,7 @@
     "test/elzoo/durable_log_writer_test.exs"
   ],
   "grounding": [
+    {"kind": "test", "file": "test/elzoo/durable_log_prefix_identity_test.exs", "claim": "ELZ-568 exercises legacy read compatibility, unsupported dispatch, identity and decorated-head validation, and normalized read failures."},
     {
       "kind": "proof",
       "file": "cure/elzoo/replay.cure",

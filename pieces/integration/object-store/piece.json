@@ -14,7 +14,8 @@
   "dependencies": [
     "core/envelope",
     "core/effect",
-    "delivery/effect-intent"
+    "delivery/effect-intent",
+    "runtime/bounded-call"
   ],
   "applications": [
     "crypto"
@@ -25,6 +26,7 @@
     "One request per operation, except that head may send one bucket HEAD when a 404 carries no error code; the pinned MinIO server (RELEASE.2025-09-07T16-13-09Z) always sends the code, and every :gcs missing-key head takes the fallback (the HMAC key's role then needs bucket read access, else refused{denied}, not absent), so that fallback is tested against a loopback stub only.",
     "No versioning, retention, lifecycle, ACL, object lock, content ownership, cross-store atomicity or provider durability claim; an unversioned bucket is assumed and a put overwrites unless if_absent is given (under :gcs if_absent: true is refused{invalid_request} before any connection: the provider has no create-only put under SigV4).",
     "The access-key ID occurs in a returned presigned URL (a bearer capability, redacted from inspect and errors, never emitted by the Adapter) and in the signed request headers that consumer-installed upstream Req/Finch telemetry handlers can observe; their collection and redaction are the consumer's responsibility.",
+    "The request process runs through the plain form of runtime/bounded-call: a deadline starts the stop (an answer already reaching the guard may win), caller death starts the stop when observed, and the return is bounded by the deadline plus 5,000 ms, subject to that Piece's scheduling and native-call limits.",
     "A connection refusal is reported unknown{transport}, not a no-send attestation; only checks decided before a connection is opened are attested as not dispatched.",
     "Telemetry is planned (no event is emitted); no TLS certification, loopback or LAN endpoints only in the tested evidence; other S3 implementations are an unverified assumption, and GCS through the :gcs dialect rests on the loopback stub rows, the upstream contract and one manual run of examples/gcs_monitor.exs against one bucket (2026-12-03, outside CI; no CI job reaches GCS).",
     "The Binding seal is process-local: after a restart nothing completes a recovered attempt through this boundary; a recovered intent needs host reconciliation as delivery/effect-intent requires."
@@ -52,7 +54,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/object_store_stub_test.exs",
-      "claim": "Loopback stub rows (unverified 200, 5xx, unexpected status, integrity mismatch, connection refused, silent server deadline, HEAD 404 disambiguation, no connection for local refusals) and the delivery mapping of every row; the :gcs dialect rows (G1-G16), each reading the request the stub received: Config dialect values and OS.new equality without and with dialect: :s3; put committed only when x-goog-hash carries the sent MD5 (two header values crc32c first, or one comma-separated value) with Content-MD5, x-amz-meta-elzoo-sha256 and x-amz-content-sha256 and no x-amz-checksum-sha256, an empty-body put, unverified without the sent MD5, BadDigest refusal; local refusals of a streamed put, if_absent: true and a presigned PUT with no connection, decided after every existing local check of put/4; a Binding put body function returning a stream refused invalid_request, a no-send tag; get and head reading the metadata SHA-256, never x-amz-checksum-sha256; a missing-key head through the bucket HEAD with the observed reply shapes; delete 204, 404 NoSuchKey committed and 404 NoSuchBucket refused, with no <Details> text in any result or delivery map; reconcile_put match, mismatch and absent; the :s3 calls sending exactly the header names and values recorded on the base commit; :s3 delete 404 NoSuchKey unknown{unexpected}; no result carrying the dialect; secret and access-key ID absence from each :gcs result, delivery map, the Config and a presign value; the stub reporting each request head (also of a :silent call) and a reply sequence repeating its last reply."
+      "claim": "ELZ-515: caller_death_stops_request and request_leaves_no_message exercise a blocked credential Need, successful put, message-held deadline, killed request process and raised Need from a trapping caller. Loopback stub rows (unverified 200, 5xx, unexpected status, integrity mismatch, connection refused, silent server deadline, HEAD 404 disambiguation, no connection for local refusals) and the delivery mapping of every row; the :gcs dialect rows (G1-G16), each reading the request the stub received: Config dialect values and OS.new equality without and with dialect: :s3; put committed only when x-goog-hash carries the sent MD5 (two header values crc32c first, or one comma-separated value) with Content-MD5, x-amz-meta-elzoo-sha256 and x-amz-content-sha256 and no x-amz-checksum-sha256, an empty-body put, unverified without the sent MD5, BadDigest refusal; local refusals of a streamed put, if_absent: true and a presigned PUT with no connection, decided after every existing local check of put/4; a Binding put body function returning a stream refused invalid_request, a no-send tag; get and head reading the metadata SHA-256, never x-amz-checksum-sha256; a missing-key head through the bucket HEAD with the observed reply shapes; delete 204, 404 NoSuchKey committed and 404 NoSuchBucket refused, with no <Details> text in any result or delivery map; reconcile_put match, mismatch and absent; the :s3 calls sending exactly the header names and values recorded on the base commit; :s3 delete 404 NoSuchKey unknown{unexpected}; no result carrying the dialect; secret and access-key ID absence from each :gcs result, delivery map, the Config and a presign value; the stub reporting each request head (also of a :silent call) and a reply sequence repeating its last reply."
     },
     {
       "kind": "test",
@@ -86,13 +88,17 @@
       "kind": "upstream",
       "provider": "elixir",
       "reference": "https://hexdocs.pm/elixir/1.20.4/",
-      "claim": "Relies on spawn_monitor, Process.exit(:kill), monitor message ordering and the 4_294_967_295 ms receive-timeout bound for the deadline."
+      "claim": "Relies on the 4_294_967_295 ms receive-timeout bound."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on crypto SHA-256 and HMAC; xmerl (started by req_s3) parses list responses."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Dependency claim: the ready runtime/bounded-call Contract (ELZ-507), plain form P1-P6 and its Limits, carries the request process lifecycle, deadline and trace-free return; this Adapter maps its results."
     },
     {
       "kind": "assumption",
@@ -114,7 +120,7 @@
     },
     "control": {
       "status": "not_applicable",
-      "contract": "A call-scoped Adapter with no running lifecycle to pause or drain; the per-call deadline is the only cancellation, and cancelling cannot erase a dispatched write (reported unknown)."
+      "contract": "A call-scoped Adapter with no running lifecycle to pause or drain; the per-call deadline and caller death stop its request process, and cancelling cannot erase a dispatched write (reported unknown)."
     }
   }
 }

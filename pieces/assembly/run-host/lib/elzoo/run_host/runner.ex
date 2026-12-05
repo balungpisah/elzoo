@@ -794,25 +794,24 @@ defmodule Elzoo.RunHost.Runner do
 
   def handle_call({:input, id, input, context}, _, s) do
     {reply, s} =
-      forward(s, fn -> pass(s, fn -> RunEngine.input(s.engine, id, input, context) end) end, true)
+      forward(s, fn -> pass(s, fn -> RunEngine.input(s.engine, id, input, context) end) end)
 
     {:reply, reply, refresh(s)}
   end
 
   # A control can move the current Attempt: until a read confirms it again, no input
-  # is forwarded (forward/3). A terminal observation stays confirmed.
+  # is forwarded (forwarding_ready/2). A terminal observation stays confirmed.
   def handle_call({:control, id, command, context}, _, s) do
     {reply, s} =
       forward(
         s,
-        fn -> pass(s, fn -> RunEngine.control(s.engine, id, command, context) end) end,
-        true
+        fn -> pass(s, fn -> RunEngine.control(s.engine, id, command, context) end) end
       )
 
     {:reply, reply, refresh(if s.terminal, do: s, else: %{s | confirmed: false})}
   end
 
-  # Every engine input and control of the Run goes through here. The gate and facts/1
+  # Every engine input and control checks forwarding readiness. The gate and facts/1
   # derive the key of each action that the engine admits from the current Attempt that
   # the worker last read; after a control that read must succeed again before anything
   # is forwarded, so no action is admitted under an Attempt that the worker has not
@@ -823,13 +822,20 @@ defmodule Elzoo.RunHost.Runner do
   # nothing in the engine. While a read that is needed fails, nothing is forwarded:
   # {:error, :unavailable}. The host's own inputs (a late sink outcome, a wake) need only
   # the confirmed Attempt, so a failed read after an input does not hold them.
-  defp forward(s, fun, public?) do
+  defp forward(s, fun) do
+    case forwarding_ready(s, true) do
+      {:ok, s} -> {dispatching(s, fun), unobserved(s)}
+      {:error, reason, s} -> {{:error, reason}, s}
+    end
+  end
+
+  defp forwarding_ready(s, public?) do
     s = if ready?(s, public?), do: s, else: refresh(s)
 
     cond do
-      public? and s.terminal -> {{:error, :terminal}, s}
-      ready?(s, public?) -> {dispatching(s, fun), unobserved(s)}
-      true -> {{:error, :unavailable}, s}
+      public? and s.terminal -> {:error, :terminal, s}
+      ready?(s, public?) -> {:ok, s}
+      true -> {:error, :unavailable, s}
     end
   end
 
@@ -1043,7 +1049,7 @@ defmodule Elzoo.RunHost.Runner do
           dispatch: dispatch
         }
 
-        entry(s, frame, if(actual, do: Map.put(base, :actual, actual), else: base))
+        entry(frame, if(actual, do: Map.put(base, :actual, actual), else: base))
 
       :none ->
         {:error, "an outcome that is no ai-text outcome"}
@@ -1065,16 +1071,9 @@ defmodule Elzoo.RunHost.Runner do
 
   defp bounded(_s, class, dispatch, actual, payload), do: {class, dispatch, actual, payload}
 
-  # Under budget_rule :pause the engine refuses an input without a future pause
-  # deadline: it comes from the spec's trusted context, sampled once per entry, and
-  # sampled again only at the next submission after the engine refused the entry for a
-  # passed one (`resample`, submit/3).
-  defp entry(s, frame, base) do
-    case pause(s) do
-      {:ok, operand} -> %{frame: frame, base: base, context: Map.merge(base, operand)}
-      :error -> {:error, "no future pause deadline for an input"}
-    end
-  end
+  # The frame and correlation can be prepared before the worker confirms readiness.
+  # The context is fixed only for a submission.
+  defp entry(frame, base), do: %{frame: frame, base: base, context: nil}
 
   defp pause(%{spec: %{budget_rule: :finish}}), do: {:ok, %{}}
 
@@ -1092,41 +1091,71 @@ defmodule Elzoo.RunHost.Runner do
     _, _ -> :error
   end
 
-  # An entry that the engine refused for its passed pause operand
-  # (`:pause_deadline_required`, refused before anything was appended) takes a fresh one
-  # right before it is submitted again, however late that is (a wake's timer, an outcome's
-  # retry); while no future one can be sampled it is not submitted. Any other entry keeps
-  # its frame and context exactly as first submitted.
-  defp submit(s, id, %{resample: true} = entry) do
-    case pause(s) do
-      {:ok, operand} ->
-        entry = Map.delete(entry, :resample)
-        submit(s, id, %{entry | context: Map.merge(entry.base, operand)})
+  defp submit(s, id, entry) do
+    s = put_in(s.inputs[id], entry)
 
-      :error ->
-        s = report(put_in(s.inputs[id], entry), "no future pause deadline for an input", id)
+    case forwarding_ready(s, false) do
+      {:ok, s} ->
+        case submission_entry(s, entry) do
+          {:ok, entry} ->
+            s = put_in(s.inputs[id], entry)
+
+            reply =
+              dispatching(s, fn ->
+                call(fn -> RunEngine.input(s.engine, id, entry.frame, entry.context) end)
+              end)
+
+            submitted(unobserved(s), id, entry, reply)
+
+          :error ->
+            missing_pause_operand(s, id, entry)
+        end
+
+      {:error, :unavailable, s} ->
         again(s, id)
     end
   end
 
-  defp submit(s, id, entry) do
-    s = put_in(s.inputs[id], entry)
+  # A definite pre-append refusal is the only sent entry that takes a fresh
+  # operand. Readiness failures and uncertain calls keep the entry as it was.
+  defp submission_entry(s, entry) do
+    if is_nil(entry.context) or entry[:resample] == true do
+      case pause(s) do
+        {:ok, operand} ->
+          {:ok, entry |> Map.put(:context, Map.merge(entry.base, operand)) |> Map.delete(:resample)}
 
-    {reply, s} =
-      forward(
-        s,
-        fn -> call(fn -> RunEngine.input(s.engine, id, entry.frame, entry.context) end) end,
-        false
-      )
+        :error ->
+          :error
+      end
+    else
+      {:ok, entry}
+    end
+  end
 
+  defp missing_pause_operand(s, id, %{resample: true}),
+    do: s |> report("no future pause deadline for an input", id) |> again(id)
+
+  defp missing_pause_operand(s, "wake:" <> _ = id, _entry) do
+    s
+    |> clear_input(id)
+    |> report("no future pause deadline for an input", id)
+    |> schedule(s.fired, 1_000)
+  end
+
+  defp missing_pause_operand(s, id, entry),
+    do:
+      s
+      |> clear_input(id)
+      |> report("no future pause deadline for an input", entry.frame["action_id"])
+
+  defp clear_input(s, id),
+    do: %{s | inputs: Map.delete(s.inputs, id), retries: Map.delete(s.retries, id)}
+
+  defp submitted(s, id, entry, reply) do
     case reply do
       {:ok, _} ->
-        refresh(%{
-          s
-          | inputs: Map.delete(s.inputs, id),
-            retries: Map.delete(s.retries, id),
-            done: MapSet.put(s.done, id)
-        })
+        s = clear_input(s, id)
+        refresh(%{s | done: MapSet.put(s.done, id)})
 
       # Refused before the engine appended anything: a fresh pause operand is taken at the
       # next submission.
@@ -1278,15 +1307,10 @@ defmodule Elzoo.RunHost.Runner do
       true ->
         frame = %{"type" => "input", "version" => 1, "kind" => "wake"}
 
-        case entry(s, frame, %{run_id: spec.run_id, attempt_id: s.attempt}) do
-          {:error, reason} ->
-            s |> report(reason, id) |> schedule(target, 1_000)
-
-          # A kept wake of another Attempt or deadline is obsolete: never sent again.
-          entry ->
-            stale = for {"wake:" <> _ = other, _} <- s.inputs, other != id, do: other
-            submit(%{s | inputs: Map.drop(s.inputs, stale)}, id, entry)
-        end
+        # A kept wake of another Attempt or deadline is obsolete: never sent again.
+        stale = for {"wake:" <> _ = other, _} <- s.inputs, other != id, do: other
+        entry = entry(frame, %{run_id: spec.run_id, attempt_id: s.attempt})
+        submit(%{s | inputs: Map.drop(s.inputs, stale)}, id, entry)
     end
   end
 

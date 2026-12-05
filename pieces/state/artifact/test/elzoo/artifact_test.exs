@@ -1292,7 +1292,7 @@ defmodule Elzoo.ArtifactTest do
     end
   end
 
-  test "L35 a list page reads the tenant index and each listed artifact's whole stream, as head/4 does" do
+  test "L35 a list page counts index and artifact reads with and without seeds" do
     {m, _fake} = fake_memory()
     m = put_in(m.art.checkpoint_rows, :never)
     c = caller("pagecost")
@@ -1362,8 +1362,9 @@ defmodule Elzoo.ArtifactTest do
     refute Map.has_key?(later.rows, Record.stream(c.tenant, "long"))
     assert later.rows[Record.stream(c.tenant, "short-01")] == 2
 
-    # A verified anchor for each stream seeds the same page. The index
-    # reads six chunks per family and the linked membership root.
+    # A verified anchor for each stream seeds the same page. The page ends
+    # exactly at the seeded count, so it reads the membership root as well
+    # as the position chunks. The tail contains no membership key to look up.
     seeded = %{counting | checkpoint_chunk_records: 4}
     for aid <- ids, do: assert({:ok, _} = Artifact.compact(seeded, c, aid))
     assert {:ok, _} = Artifact.compact_index(seeded, c)
@@ -1382,7 +1383,7 @@ defmodule Elzoo.ArtifactTest do
     end
 
     assert calls.calls[{:read_checkpoint, long}] == 1
-    assert calls.calls[{:read_checkpoint, index}] == 13
+    assert calls.calls[{:read_checkpoint, index}] == 7
     for aid <- short, do: assert(calls.calls[{:read_checkpoint, Record.stream(c.tenant, aid)}] == 1)
   end
 
@@ -2798,5 +2799,178 @@ defmodule Elzoo.ArtifactTest do
   test "ELZ-532 the read after a threshold stage seeds from the new root" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveScenarios.threshold_root(m)
+  end
+
+  test "ELZ-533 seeded index pages read their positions and distinct tail membership paths" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.page_cost(m, size)
+    end
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-533 seeded and root-free pages agree across tail deduplication and a threshold write" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.equal_pages(m, size)
+    end
+  end
+
+  test "ELZ-533 an inside page rejects a replaced index witness" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.replaced_witness(m)
+  end
+
+  test "ELZ-533 an index page rejects a mismatched membership count" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.mismatched_membership_count(m)
+  end
+
+  test "ELZ-533 selected position chunk rejects an internal duplicate ID" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :within)
+  end
+
+  test "ELZ-533 selected position chunks reject a duplicate ID across chunks" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :across)
+  end
+
+  test "ELZ-533 selected membership chunks reject duplicate IDs" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_membership(m)
+  end
+
+  test "ELZ-533 a checksum-valid membership omission cannot duplicate a decoded position" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission(m)
+  end
+
+  test "ELZ-533 recovery from a membership omission stops at the position budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission_budget(m)
+  end
+
+  test "ELZ-533 required membership damage rebuilds both trees from a verified retained position" do
+    for damage <- [:root, :node, :chunk] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.repair_membership(m, damage)
+    end
+  end
+
+  test "ELZ-533 recovers from a pruned membership child below a readable root" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_pruned_membership(m)
+  end
+
+  test "ELZ-533 index writes carry unread membership damage until full compaction encounters it" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.carry_membership_damage(m)
+  end
+
+  test "ELZ-533 refuses membership recovery beyond its position verification budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_budget(m)
+  end
+
+  test "ELZ-533 a staged index write reads only its right edge and tail membership paths" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.writer(m)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: reap 50" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 50, :reap)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: delete_all 50" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 50, :delete_all)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: reap 500" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 500, :reap)
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-534 cleanup reads only due, live and pending paths: delete_all 500" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.cost(m, fake, 500, :delete_all)
+  end
+
+  test "ELZ-534 reaps staging and expiry on distinct selected paths" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.distinct_due_paths(m, fake)
+  end
+
+  test "ELZ-534 confirms successful deletes and retries refused and unknown outcomes" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.confirmation(m, fake)
+  end
+
+  test "ELZ-534 a regressed clock leaves deletion pending until its stamp" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.regressed_clock(m)
+  end
+
+  test "ELZ-534 a clock outside the timestamp domain leaves deletion pending" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.invalid_confirmation_clock(m)
+  end
+
+  test "ELZ-534 repeat after the window records absence and only sweep touches a stray key" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.repeat_window(m, fake)
+  end
+
+  test "ELZ-534 committed versions inside the window are settled but pending" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.committed_window(m, fake)
+  end
+
+  test "ELZ-534 legacy never-committed upload is pending until confirmation" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.legacy_window(m, fake)
+  end
+
+  test "ELZ-534 failed, indeterminate and racing confirmations preserve fold validity" do
+    for mode <- [:failed, :landed, :race] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.CleanupScenarios.confirmation_failure(m, mode)
+    end
+  end
+
+  test "ELZ-534 confirmation batches chain revisions and stop on failure" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.batch_interruption(m, fake)
+  end
+
+  test "ELZ-534 a new stage after confirmation retries the head without losing acknowledged cleanup" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.retry_after_confirmation(m, fake)
+  end
+
+  test "ELZ-534 a cleaner confirming between deletion batches avoids duplicate object work" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.concurrent_cleaner_during_erase(m, fake)
+  end
+
+  test "ELZ-534 abort confirmation and delete-all interruption" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.abort_and_interruption(m, fake)
+  end
+
+  test "ELZ-534 pending cleanup considers a deletion in the sampled tail" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.pending_tail(m, fake)
+  end
+
+  test "ELZ-534 a previous tree seeds migration and confirms all pending versions" do
+    {m, fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.migration(m, fake)
   end
 end

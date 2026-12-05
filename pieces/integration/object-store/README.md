@@ -97,8 +97,10 @@ their collection and redaction are your responsibility.
 
 ## Deadline and unknown outcomes
 
-Local checks run in the caller before any connection. The request runs in a monitored process that
-the caller kills at the deadline: a deadline after dispatch is `unknown{deadline}`, never `absent` or
+Local checks run in the caller before any connection. The request runs through [runtime/bounded-call](../../runtime/bounded-call/README.md),
+which starts the stop at the deadline or when it observes caller death. An answer already
+reaching the guard can win; the return is bounded by the deadline plus 5,000 ms, subject to
+that Piece's scheduling and native-call limits. A deadline after dispatch is `unknown{deadline}`, never `absent` or
 `committed`. A dropped connection or a failing body stream is `unknown{transport}`. After an
 `unknown` put, reconcile with `reconcile_put/3` (a `head` comparing the stored SHA-256; under `:gcs`
 the SHA-256 stored as the object metadata `x-amz-meta-elzoo-sha256`, see Evidence and limits):
@@ -143,8 +145,8 @@ task when a consumer needs them). ELZ-052 merged first, but `inherited` means su
 direct provider or Piece dependency (docs/operational-contracts.md) and this Piece has none, so the
 Contract's "inherited from the ELZ-052 family if merged first" condition does not hold (main coordinator
 decision 2026-11-09). Config `supported` (construction-time and
-per-call settings above, no hot update); Control `not_applicable` (call-scoped; the deadline is the
-only cancellation and cannot erase a dispatched write).
+per-call settings above, no hot update); Control `not_applicable` (call-scoped; the deadline and
+caller death start the request-process stop, which cannot erase a dispatched write).
 
 ## Evidence and limits
 
