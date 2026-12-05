@@ -215,9 +215,11 @@ owner then stays read-only.
   `session_replication_role = replica`, and the audit owner (or a member of it, or a superuser)
   can edit or delete existing `transactions` and `changes` rows, or reset their sequences (the
   next capture then fails, so it fails closed). Tests show TRUNCATE and the table-owner trigger
-  disable, but the `session_replication_role` bypass and the application-role boundary run only
-  under a superuser or role-creating test role, which no check of this repository uses (the
-  tests print `NOT EXERCISED`), and audit-owner edits are not shown by a test.
+  disable. The T9 replica-session bypass subcase and the T10 application-role boundary and
+  reader-role reads still depend on the ordinary migration test role having superuser or
+  CREATEROLE privilege respectively; the hosted checks do not exercise those subcases
+  through that role (the tests print `NOT EXERCISED`). The separate ELZ-562 admin ownership
+  fixtures below do not exercise these older subcases. Audit-owner edits are not shown by a test.
 - **Time of check against time of use.** `verify` reads, and with `probe: true` probes, once. A
   superuser, the audit owner or the Store-table owner can change any of the above after it
   returns, and change it back. An event trigger would see each change, but creating one needs a
@@ -261,7 +263,20 @@ owner then stays read-only.
   order, an extra schema, only `pg_catalog`, an upper-case quoted name) under either setting and
   `SECURITY INVOKER` with the right path are `:not_secured` (ELZ-526); the application-role boundary (no audit-schema
   privilege; captured append works; direct audit DML, TRUNCATE, trigger configuration, disable
-  and schema creation refused) where the connected role may create roles.
+  and schema creation refused) and reader-role reads where the ordinary migration test role
+  may create roles (T10; those subcases are not exercised through that role in hosted checks).
+- ELZ-562 in `test/elzoo/audit_log_postgres_test.exs`: six isolated disposable fixtures
+  provisioned through the guarded admin Repo, with application-role verification in both
+  catalog-only (`verify/3`) and probe (`verify/4` with `probe: true`) modes. A dedicated
+  non-superuser audit owner is accepted. An otherwise acceptable baseline is refused after
+  making the coherent audit owner superuser, handing one audit object to a third non-superuser,
+  adding direct audit-owner membership, adding transitive audit-owner membership, or adding
+  membership in the Store-table owner. The membership cases assert MEMBER without USAGE or SET;
+  the Store-table member also has neither TRIGGER nor TRUNCATE. Missing
+  `ELZOO_TEST_ADMIN_DATABASE_URL` locally prints `NOT EXERCISED`; a supplied invalid or mismatched
+  admin endpoint or a non-superuser admin connection fails setup, as does missing admin
+  configuration in GitHub Actions. Hosted PostgreSQL jobs supply the admin URL. These are
+  finite observations at the instant of verification, not protection from later privileged changes.
 - `test/elzoo/audit_log_effect_intent_test.exs`: the real `Elzoo.EffectIntent` owner and
   `StoreHost` over bound Stores — each decision record is exactly one insert change in its own
   audit transaction with the requester's attribution, host markers carry the operator's,
