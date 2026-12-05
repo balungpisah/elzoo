@@ -618,6 +618,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-565](https://github.com/balungpisah/elzoo/issues/1417) | V2 / later | ELZ-504, ELZ-560 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-566](https://github.com/balungpisah/elzoo/issues/1414) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-567](https://github.com/balungpisah/elzoo/issues/1420) | V2 / later | ELZ-566 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-569](https://github.com/balungpisah/elzoo/issues/1454) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7511,6 +7512,16 @@ Publication copy: [tasks/ELZ-567-wave4-native-input-block-reason.md](../../tasks
 ELZ-568 — state/event-log and integration/sql attest an unchanged committed prefix
 
 Publication copy: [tasks/ELZ-568-store-prefix-identity.md](../../tasks/ELZ-568-store-prefix-identity.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-569
+
+ELZ-569 — the exact-head hosted check is the required gate
+
+Publication copy: [tasks/ELZ-569-hosted-required-gate.md](../../tasks/ELZ-569-hosted-required-gate.md).
 
 **Product aims:** P09.
 
