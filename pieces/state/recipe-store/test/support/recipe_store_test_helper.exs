@@ -239,29 +239,35 @@ defmodule Elzoo.RecipeStore.TestHelper do
   outcome.
   """
   def put_500_object_store! do
+    object_store_reply!(fn _head ->
+      "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    end)
+  end
+
+  # An isolated HTTP peer for object-store result rows that MinIO cannot produce
+  # selectively. The caller supplies a response for the received request head.
+  def object_store_reply!(reply) do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
 
     {:ok, port} = :inet.port(listen)
 
-    spawn(fn -> answer_500(listen) end)
+    spawn(fn -> answer_requests(listen, reply) end)
     |> then(&:gen_tcp.controlling_process(listen, &1))
 
     Map.put(object_store!(), :endpoint, "http://127.0.0.1:#{port}")
   end
 
-  defp answer_500(listen) do
+  defp answer_requests(listen, reply) do
     case :gen_tcp.accept(listen, 30_000) do
       {:ok, socket} ->
-        read_request(socket, "")
-
-        :gen_tcp.send(
-          socket,
-          "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-        )
+        case read_request(socket, "") do
+          {:ok, head} -> :gen_tcp.send(socket, reply.(head))
+          _ -> :ok
+        end
 
         :gen_tcp.close(socket)
-        answer_500(listen)
+        answer_requests(listen, reply)
 
       _ ->
         :gen_tcp.close(listen)
@@ -278,8 +284,12 @@ defmodule Elzoo.RecipeStore.TestHelper do
             _ -> 0
           end
 
-        if byte_size(body) < length,
-          do: with({:ok, _} <- :gen_tcp.recv(socket, length - byte_size(body), 10_000), do: :ok)
+        if byte_size(body) < length do
+          with {:ok, _} <- :gen_tcp.recv(socket, length - byte_size(body), 10_000),
+               do: {:ok, head}
+        else
+          {:ok, head}
+        end
 
       [_] ->
         with {:ok, data} <- :gen_tcp.recv(socket, 0, 10_000), do: read_request(socket, acc <> data)

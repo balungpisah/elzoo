@@ -67,16 +67,19 @@ one differs, stop and ask.
    - otherwise the refusals of the read: `{:invalid, :caller}`,
      `{:invalid, :store}` and `{:log, reason}`.
 
-   An identity that has no artifact gives `:deleted` (`{:error,
-   :not_found}` of `delete_all/3` counts as complete, as in `delete/3`).
+   An identity that has no artifact has a complete recorded-version erase
+   (`{:error, :not_found}` of `delete_all/3` counts as complete, as in
+   `delete/3`); its final result still depends on item 6.
 2. **Bounded.** One call does one read of the live generation (as every
    operation does) and at most `limit` `delete_all/3` calls. Each of those
    calls is bounded by `state/artifact`, in batches of `max_batch_size` with
-   its retry budget. One call does nothing else.
+   its retry budget. After a complete recorded-version erase it also walks
+   the object prefix as in item 6; the number of pages is not bounded by
+   `limit`, which bounds identities, not keys.
 3. **Safe beside `put/3` and `delete/3`.** `sweep_deleted/3` appends nothing
    to the tenant stream and writes no new record kind. Its only writes are
-   those of `delete_all/3`, on identities that already carry the mark, and
-   a mark is never removed. Concretely:
+   those of `delete_all/3` and `sweep_unrecorded/4` on identities that
+   already carry the mark, and a mark is never removed. Concretely:
    - it never touches an identity without a mark;
    - an identity marked after the call read the stream is left to the
      `delete/3` that marked it, and to the next cycle;
@@ -97,13 +100,15 @@ one differs, stop and ask.
    - after any `put/3` or `delete/3` that gave no answer (a crash, a
      timeout, a node restart), at least `staging_ttl_ms` of the artifact
      handle after it;
-   - otherwise at an interval that the host chooses and states. That
-     interval is the longest time that bytes of a deleted identity can
-     stay while the object store accepts the deletes.
+   - otherwise at an interval that the host chooses and states. Eligible
+     bytes may stay until the next successful cycle reaches their identity;
+     the interval schedules cycles, rather than bounding cycle duration,
+     unsettled uploads or the time to recover from a failed erase.
 
    One cycle reads the live generation once per call, so its cost grows
-   with the marked identities of the tenant (at most 5,000 live ones, the
-   carry bound).
+   with the marked identities of the tenant (at most 5,000 marks, since
+   each needs a stored and a deleted record in the generation of at most
+   10,000 records).
 6. **Keys that no record names.** For each identity whose erase is
    complete in this call, `sweep_deleted/3` then calls
    `Artifact.sweep_unrecorded/4` on its artifact, pages of 100, until
@@ -112,8 +117,12 @@ one differs, stop and ask.
    otherwise it is `{:delete_incomplete, {:unrecorded_pending, count}}`,
    and a refused or unknown list gives `{:delete_incomplete,
    {:object_store_refused, reason}}` or `{:delete_incomplete,
-   {:object_store_unknown, reason}}`. This adds the host Need that the
-   object-store binding allows `list`.
+   {:object_store_unknown, reason}}`. Any other error of
+   `Artifact.sweep_unrecorded/4` gives `{:delete_incomplete, reason}` with
+   its reason unchanged. Its own legacy-key exception applies: a legacy
+   key whose version is greater than the highest recorded version is kept,
+   because an earlier copy could still claim it. This adds the host Need
+   that the object-store binding allows `list`.
 7. **Documents.** The moduledoc and the `sweep_deleted/3` doc; README `##
    Use` and `## Interface and results` (the operation, its options and its
    results), `## Boundary and limits` (the Needs of items 5 and 6, and what stays until
