@@ -1451,6 +1451,28 @@ defmodule Elzoo.RecipeStoreTest do
       end
     end
 
+    dual "unrecorded sweep respects a configured object-store page cap below 100",
+         %{store: store, c: c} = ctx do
+      object_store = %{H.object_store!() | max_page_size: 2, default_page_size: 1}
+      %{rs: rs, art: art} = sweep_handles(store, ctx, object_store: object_store)
+      id = mark!(rs, c, H.package(), ctx)
+      prefix = "artifacts/#{c.tenant}/#{H.artifact_id(id)}/"
+      keys = for n <- 1..5, do: prefix <> "orphan-#{n}"
+
+      for key <- keys,
+          do: assert(%{status: :committed} = Elzoo.ObjectStore.put(art.object_store, key, "v"))
+
+      # A real listing confirms that the bound admits only two keys per page.
+      assert %{status: :listed, keys: [_, _], truncated: true} =
+               Elzoo.ObjectStore.list(art.object_store, prefix, page_size: 2)
+
+      advance(ctx)
+      assert {:ok, %{results: %{^id => :deleted}, next: nil}} = RecipeStore.sweep_deleted(rs, c, [])
+
+      for key <- keys,
+          do: assert(%{status: :absent} = Elzoo.ObjectStore.head(art.object_store, key))
+    end
+
     defp sweep_response(status, body \\ "") do
       "HTTP/1.1 #{status}\r\ncontent-type: application/xml\r\ncontent-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n#{body}"
     end

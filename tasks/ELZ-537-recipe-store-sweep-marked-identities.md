@@ -111,7 +111,8 @@ one differs, stop and ask.
    10,000 records).
 6. **Keys that no record names.** For each identity whose erase is
    complete in this call, `sweep_deleted/3` then calls
-   `Artifact.sweep_unrecorded/4` on its artifact, pages of 100, until
+   `Artifact.sweep_unrecorded/4` on its artifact, with page size the smaller
+   of 100 and the configured object-store `max_page_size`, until
    `continuation` is `nil`. The identity's result stays `:deleted` only
    when every listed unrecorded key's delete is `:deleted` or `:absent`;
    otherwise it is `{:delete_incomplete, {:unrecorded_pending, count}}`,

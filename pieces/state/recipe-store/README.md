@@ -91,7 +91,8 @@ and `{:log, reason}`. The sweep appends nothing to the tenant stream and
 never erases an unmarked identity.
 
 For each complete recorded-version erase (including no artifact), it walks
-`Artifact.sweep_unrecorded/4` in pages of 100 until the continuation is nil.
+`Artifact.sweep_unrecorded/4` with page size the smaller of 100 and the
+configured object-store `max_page_size`, until the continuation is nil.
 A refused or unknown unrecorded-key delete is counted across pages in
 `{:delete_incomplete, {:unrecorded_pending, count}}`; refused or unknown
 listing gives `{:delete_incomplete, {:object_store_refused, reason}}` or

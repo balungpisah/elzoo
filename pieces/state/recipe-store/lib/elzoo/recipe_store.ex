@@ -307,7 +307,8 @@ defmodule Elzoo.RecipeStore do
   identity when more follow, otherwise nil. No tenant record is appended.
 
   After each complete `Artifact.delete_all/3` erase, walks the unrecorded
-  object keys in pages of 100 through `Artifact.sweep_unrecorded/4`. Any
+  object keys through `Artifact.sweep_unrecorded/4` in pages of at most 100
+  (capped by the object-store configuration). Any
   refused/unknown key delete counts toward {:unrecorded_pending, count};
   dependency errors (including list failures) are returned as incomplete.
   The dependency's legacy-key exception applies. The identity limit does
@@ -358,7 +359,12 @@ defmodule Elzoo.RecipeStore do
   end
 
   defp sweep_unrecorded(art, caller, id, continuation, pending) do
-    case Artifact.sweep_unrecorded(art, caller, id, page_size: 100, continuation: continuation) do
+    page_size = min(100, art.object_store.max_page_size)
+
+    case Artifact.sweep_unrecorded(art, caller, id,
+           page_size: page_size,
+           continuation: continuation
+         ) do
       {:ok, %{deleted: deleted, continuation: next}} ->
         pending =
           pending + Enum.count(deleted, fn {_, outcome} -> outcome not in [:deleted, :absent] end)
