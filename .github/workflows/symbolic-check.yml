@@ -82,6 +82,7 @@ jobs:
       - run: python3 scripts/test-merge-queue.py
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
+      - run: python3 scripts/check-roadmap.py --self-test
       - run: python3 scripts/test-task-amendment.py
       - run: python3 scripts/test-aggregate-shards.py
       - run: python3 scripts/test-worker-services.py

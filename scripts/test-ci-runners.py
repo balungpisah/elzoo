@@ -1495,6 +1495,21 @@ class RunnerPolicyTest(unittest.TestCase):
         self.change("symbolic-check.yml", step, "")
         self.assertIn("test-ci-change-class.py", self.check(1).stderr)
 
+    def test_the_roadmap_self_test_is_required_in_the_plan_job(self):
+        step = "      - run: python3 scripts/check-roadmap.py --self-test\n"
+        for replacement, expected in (
+            ("", "check-roadmap.py --self-test"),
+            (step.rstrip("\n") + " || true\n", "check-roadmap.py --self-test"),
+            (step + "        continue-on-error: true\n", "continue-on-error"),
+            (step + "        if: ${{ false }}\n", "step-level conditions"),
+            (step.replace(" --self-test", ""), "check-roadmap.py --self-test"),
+        ):
+            with self.subTest(replacement=replacement):
+                self.change_in_job("symbolic-check.yml", "check-plan", step, replacement)
+                self.assertIn(expected, self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
     def test_the_docs_only_step_is_present_and_pinned(self):
         self.assertEqual(1, self.source().count(self.DOCS_ONLY_STEP))
         d = self.DOCS_ONLY_STEP

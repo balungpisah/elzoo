@@ -275,6 +275,7 @@ CLASS_STEP = """      - name: Classify the change
         id: class
         run: python3 scripts/ci-change-class.py github"""
 CLASS_TEST_STEP = "      - run: python3 scripts/test-ci-change-class.py"
+ROADMAP_SELF_TEST_STEP = "      - run: python3 scripts/check-roadmap.py --self-test"
 # Small gate: the Piece-only classification (same file, own command and output), right after the first one.
 PIECE_CLASS_STEP = """      - name: Classify a Piece change
         id: piece
@@ -427,7 +428,7 @@ OWN_CONSUMERS_STEP = '''      - name: Run changed Piece own consumers
         env:
           COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
         run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"'''
-PLAN_PINNED = ["      - run: python3 scripts/test-ci-pr-range.py", PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
+PLAN_PINNED = ["      - run: python3 scripts/test-ci-pr-range.py", PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, ROADMAP_SELF_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
                AGGREGATE_TEST_STEP, SHARD_PLAN_STEP + "\n" + PLAN_STEP]
 PLAN_STEP_IFS = [
     ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
