@@ -350,4 +350,11 @@ defmodule Elzoo.ArtifactPostgresTest do
       Elzoo.Artifact.SelectiveScenarios.read_cost(pg, versions, depth)
     end
   end
+
+  @tag timeout: 180_000
+  test "ELZ-534 PostgreSQL and MinIO selective cleanup count", %{pg: pg} do
+    for count <- [50, 500], operation <- [:reap, :delete_all] do
+      Elzoo.Artifact.CleanupScenarios.cost(pg, nil, count, operation)
+    end
+  end
 end

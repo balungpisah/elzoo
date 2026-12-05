@@ -54,7 +54,7 @@ caller = %{tenant: "acme", principal: "alice", scopes: ["read", "write"]}
 {:ok, %{record: _, object: outcome}} = Elzoo.Artifact.delete(art, caller, "report-42", 1)
 {:ok, %{reaped: vs, object: results}} = Elzoo.Artifact.reap(art, caller, "report-42")
 # every version, staging ones included, and its bytes; complete: false means call again
-{:ok, %{deleted: vs, object: o, cleanup: cl, refused: rf, complete: done?}} =
+{:ok, %{deleted: vs, object: o, cleanup: cl, confirmed: cf, refused: rf, complete: done?}} =
   Elzoo.Artifact.delete_all(art, caller, "report-42")
 # page by page for each ID: objects that earlier revisions left with no record (safe while they run)
 {:ok, %{deleted: removed, kept: n, continuation: next}} =
@@ -218,13 +218,16 @@ new artifact). `delete` applies to committed versions, `abort` to staging
 — a wrong state is `{:error, {:invalid, :state}}`. `reap` is caller-driven
 only: records past `access_expires_at_unix_ms` or `retain_until_unix_ms`, and staging past
 `staging_ttl_ms`, move to `:deleted` and their bytes are deleted
-best-effort and reported. Every already-`:deleted` version's bytes are
-then deletion-attempted again under `cleanup` in the result — the durable
-`:deleted` state is the tracked obligation, so a `:refused`/`:unknown`
-object delete on `abort`/`delete`/`reap` is retried by the next `reap`
-(`:absent`/`:deleted` confirms cleanup, `:refused`/`:unknown` stays
-honestly pending); there is no background process. `media_type` is a
-bounded opaque tag (UTF-8, no NUL, ≤ 256 bytes, default
+best-effort and reported. A deleted version remains pending until a
+successful object delete observed in this call is recorded after the late-upload
+window and deletion stamp (see below). Only pending versions are deletion-attempted
+again under `cleanup`; `confirmed` lists the versions whose confirmation appends
+were acknowledged in this call. A stopped confirmation append adds
+`confirm_interrupted: reason`, and a lost acknowledgement may still have
+landed. `abort` and `delete` also attempt eligible confirmation
+without changing their public results if the append fails. `:refused` or
+`:unknown` leaves cleanup pending. There is no background process.
+`media_type` is a bounded opaque tag (UTF-8, no NUL, ≤ 256 bytes, default
 `application/octet-stream`).
 
 ## Operations and limits
@@ -233,8 +236,11 @@ bounded opaque tag (UTF-8, no NUL, ≤ 256 bytes, default
   staged | committed | deleted | integrity_failure | checkpoint]`.
   Checkpoint attempts report `sequence`, `rows_since`, `chunks_written`,
   `nodes_written` and `depth`, with tenant, artifact ID (nil for the index),
-  stream, trigger and outcome. Events carry no bytes, keys, credentials or
-  hashes. See `Elzoo.Artifact.Telemetry`.
+  stream, trigger and outcome. Deleted events include `confirmed` (boolean),
+  whether the delete pass acknowledged a confirmation for that transition. A
+  retry which sees that a concurrent cleaner confirmed a moved version skips
+  its object call and has no observed outcome event for it. Events
+  carry no bytes, keys, credentials or hashes. See `Elzoo.Artifact.Telemetry`.
 - config: **supported** — construction-time bindings and bounds
   (`max_bytes`, `max_metadata_bytes`, `staging_ttl_ms`, `hash_format`,
   `object_opts`, `checkpoint_rows`, `checkpoint_chunk_records`,
@@ -278,7 +284,8 @@ call after it. Committed versions are never affected.
 This is the stated time bound, not a regression.
 
 `sweep_unrecorded(art, caller, artifact_id, opts \\ [])` removes objects that
-earlier revisions uploaded before a record append that never landed. It takes
+earlier revisions uploaded before a record append that never landed, and
+confirmed recorded keys that reappeared. It takes
 only `page_size` and `continuation` (any other option is `{:error,
 :invalid}`) and the caller's tenant rule of `reap/3` (the caller's own tenant;
 recorded principals and scopes are not consulted). It first loads the
@@ -288,10 +295,12 @@ lists one bounded page under `artifacts/<tenant>/<artifact_id>/`. A page
 holding a key outside that prefix or an invalid object key returns
 `{:error, {:object_store_unknown, :unexpected}}` before any delete. After a
 fresh load of the maximum and listed-key paths, it attempts to delete each
-key no record names (the keys of
-staging, committed and deleted versions are all kept; reap's cleanup owns a
-deleted version's key) and that no stage can still claim: `{:ok, %{deleted:
-%{key => outcome}, kept, continuation}}`. A key of the current layout
+key no record names and that no stage can still claim, and each exact
+recorded key whose version is confirmed absent. Keys of staging, committed
+and pending deleted versions are kept. The result is
+`{:ok, %{deleted: %{key => outcome}, stray: %{key => outcome}, kept, continuation}}`;
+`stray` reports confirmed keys that reappeared (without changing their
+confirmation). A key of the current layout
 (`v<version>/<stage>/<sha256>`) is written only by its own stage, after that
 stage's record, so an unrecorded one is deleted. A key of the earlier layout
 (`v<version>/<sha256>`) whose version is above the fresh load's `max_version`
@@ -403,9 +412,17 @@ anchor fallback or replays an unpruned index from sequence 1.
 `versions/3` and `compact/3` read the full selected artifact tree.
 `compact_index/2` reads the full index and verifies both full anchors
 before retention.
-Until ELZ-534, `reap/3` and `delete_all/3` also read the full view and
-retry deletes for every deleted record. This revision does not write
-`artifact_absent` confirmations.
+`reap/3` and `delete_all/3` load selectively. For a usable seed, they read
+the root, sampled tail and witness if retained, chunks touched by the tail
+and paths and chunks containing due or pending versions (plus all live
+versions for `delete_all`). Untouched branches use their checked aggregates;
+tail-touched leaves are evaluated after folding the tail. Each visited path
+costs at most depth minus one child nodes plus its chunk; shared
+checkpoints are reused. Each pass attempts one object delete per acted
+version, and at most `ceil(acted versions / max_batch_size)` confirmation
+appends. Confirmed versions need no delete; without live or pending versions,
+`delete_all` performs no object call and visits only tail-touched paths.
+The unpruned replay and retained-anchor fallback rules still apply.
 
 Depth counts node levels, including the root. With packed 64-entry nodes
 and 64 records per chunk, depths one, two and three cover 4,096, 262,144
@@ -451,47 +468,52 @@ artifact: it aborts staging versions, reaps due committed versions and
 deletes the others under their own recorded terms (a version they deny is
 reported under `refused` and left), in CAS batches of `max_batch_size` with
 at most two reloads after a conflict (then `interrupted`), and retries the
-bytes of every already-deleted version under `cleanup`. After the object
-deletes it reads the stream head again; a head that moved (a version staged
-meanwhile) reloads and runs another pass within the same retry budget, then
-reports `interrupted: {:commit_failed, %{expected, observed}}`. A version that
-was never committed, whose record says `upload: :uncertain` and that is younger
-than `staging_ttl_ms`, is listed under `unsettled`: a PUT whose outcome was
-unknown may still be installed by the store after the delete, so the call is
-not complete until `staging_ttl_ms` has passed and a repeat's cleanup delete
-has run. `complete: true` means no version is refused, unsettled or left that
-is not `:deleted`, nothing interrupted, and no recorded object key is left in
-the object store at the final head check; a version staged after that check
-is a new write. Since ELZ-491 `stage` appends its record before any byte is
-put, and its key carries a segment of its own, so a version whose record lands
-after the check also writes its bytes after it, a stage whose record append
-never lands writes no byte, and no stage puts bytes under another stage's
-key. Under record-first every new record says
-`upload: :uncertain`, so a version that was never committed stays `unsettled`
-until its `staging_ttl_ms` has passed (see Record before upload).
+bytes of pending deleted versions under `cleanup`. Both object maps contain
+actual delete outcomes of this call; a reload that sees a concurrent
+confirmation can skip the object delete of a version it moved earlier. It
+reports the versions whose confirmation append was acknowledged under `confirmed`, and stops
+on an unsuccessful confirmation append with the bare reason under
+`interrupted`. After object deletes it checks the stream head, and checks again if it
+acknowledges confirmations; a head that moved reloads and runs another
+pass within the same retry budget, then reports
+`interrupted: {:commit_failed, %{expected, observed}}`.
 
-**Need of the host (late uploads).** `delete_all` decides "settled" from one
-clock reading per pass, taken before that pass's object deletes, and in its
-final pass it deletes again the object of every version it or an earlier pass
-moved, so every delete its result relies on comes after that reading. A version
-that was never committed and whose record says `upload: :uncertain` is settled
-only when that reading is at or past `created_at_unix_ms + staging_ttl_ms`,
-both on this Piece's clock (`created_at_unix_ms` is read when `stage` starts,
-before the load, the hashing, the staging record append, the tenant index
-write and the object PUT). The Need: `staging_ttl_ms` exceeds the longest time
-from that `created_at_unix_ms` reading to the last moment the object store can
-still install the upload: the load and hashing of `stage`, the Store's staging
-record append and best-effort index write (head and append) that come before
-the PUT, the object-store request deadline (`deadline_ms` in `object_opts` or
-the binding's default), and the time the store or a proxy may still apply a
-request it has accepted, which is the host's own estimate, not a bound the
-store states. This Piece uses no presigned uploads. If the Need does not hold,
-`delete_all` can report `complete: true` while a PUT is still installed
-afterwards; it then promises only that every recorded version was `:deleted`
-and every recorded key absent at its final check. An S3 store answers a DELETE of an absent key
-with 204, and the object-store binding classifies `:absent` only for reads, so the outcome of
-a delete is `:deleted` whether or not the key was there; `complete` counts `:deleted` and
-`:absent` as removed. `list` propagates any storage or
+A version never committed with `upload: :uncertain` inside its window is
+listed under `unsettled`. Every version, including those ever committed,
+needs an acknowledged confirmation after its window before later calls
+skip its key. `complete: true` requires no refusal, interruption or
+unsettled version, and every version deleted with either a recorded
+confirmation or (for a version ever committed still inside its window)
+a successful object delete observed in this call. A legacy never-committed
+version marked `upload: :committed` is not `unsettled` but still needs
+confirmation for completion. A clock behind the deletion stamp prevents
+confirmation; a post-window success then remains pending and incomplete.
+An earlier completion or elapsed time alone does not skip a pending key.
+
+**Need of the host (late uploads).** Before its object deletes, each pass
+takes a clock reading. A confirmation records that reading only if it is
+a valid timestamp at or after both `created_at_unix_ms + staging_ttl_ms`
+and the deletion's `state_at`, and the exact recorded key's delete returned
+`:deleted` or `:absent`. An S3 DELETE of an absent key returns 204; the
+binding reports `:deleted`, not evidence of prior presence. Confirmation
+is appended afterwards in CAS batches; a lost acknowledgement may have
+landed. A crash before the delete writes no confirmation; a crash after
+it but before the append leaves cleanup pending. An eligible repeat may
+confirm a key already absent.
+
+The Need: `staging_ttl_ms` exceeds the longest time from that creation
+reading to the last moment the store can install the upload, including
+all outstanding PUTs from earlier revisions. For a record-first stage
+this includes the load, hashing, staging record append and best-effort
+index write before the PUT, the request deadline (`deadline_ms` in
+`object_opts` or the binding's default), and the time the store or proxy
+may still apply an accepted request (the host's estimate). This Piece
+uses no presigned uploads. Under this Need a confirmed key stays absent;
+a later reappearance from a broken Need is detectable on a listed page
+by `sweep_unrecorded` under `stray`. A committed version's completion
+inside the window means the delete succeeded in this call, not that no
+late PUT can arrive. A version staged after the final head check is a new
+write. `list` propagates any storage or
 damage failure as an error — a storage failure never looks like a valid
 filtered page; Memory is volatile test evidence only; PostgreSQL
 durability/fsync is the provider's contract. Access terms and the artifact
@@ -545,7 +567,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   record (`upload: :committed`) still commits, reads and deletes, and
   a never-committed version is unsettled until its `created_at_unix_ms +
   staging_ttl_ms`, `sweep_unrecorded/4` removes objects with no record, keeps
-  recorded ones of every state, pages, leaves a longer ID and another tenant,
+  live and pending recorded keys, pages, leaves a longer ID and another tenant,
   keeps the objects of stages forced before and after its list, refuses other
   options, and is refused without a listing binding, and it fails closed
   before deleting anything: an unavailable or retained stream fails before the
@@ -569,11 +591,28 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   on Memory and PostgreSQL. Memory cases also exercise pagination across
   the write threshold, the stage writer, witness and membership damage,
   and the position verification budget.
+- ELZ-534 tests: counted cleanup paths and object deletes at 50 and 500
+  confirmed records, with Memory/FakeS3 and PostgreSQL/MinIO. Memory
+  scenarios also exercise clock regression, refused/unknown outcomes,
+  late-upload replay, failed and racing confirmation batches, tail-touched
+  pending versions, migration of an existing tree and stray exact keys.
 - Upstream: `Elzoo.ObjectStore` finite results and checksum contract;
   `:crypto` SHA-256; the ready Store's CAS and transaction boundary;
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- ELZ-534 (#1262), **breaking**. Cleanup maps contain only pending versions,
+  not all deleted versions. Read the new `confirmed` lists in `reap` and
+  `delete_all`, and handle `confirm_interrupted` in `reap` (existing
+  `interrupted` in `delete_all`). Completion now requires recorded
+  confirmation except for ever-committed versions with a successful
+  delete inside their window. Read `stray` from `sweep_unrecorded` for
+  reappeared confirmed keys. Existing roots and deleted records need no
+  format migration: eligible cleanup records confirmations when their
+  object deletes and confirmation appends succeed. Ensure the host's
+  late-upload Need covers outstanding legacy uploads too; retain
+  `artifact_absent` in the Store fold.
 
 - ELZ-533 (#1270), **breaking**. Index pages check the roots, nodes,
   chunks and rows the page reads. Seeded pages read their positions and

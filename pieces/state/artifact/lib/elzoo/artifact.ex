@@ -391,7 +391,7 @@ defmodule Elzoo.Artifact do
 
   defp commit_record(art, view, rec, now) do
     case transition(art, view, rec, :commit, now) do
-      {:ok, committed} ->
+      {:ok, committed, _view} ->
         Telemetry.committed(committed)
         {:ok, committed}
 
@@ -744,76 +744,77 @@ defmodule Elzoo.Artifact do
   end
 
   @doc """
-  `reap/2` of the Contract: `reap(art, caller, artifact_id)`. Records past
+  `reap/3`: `reap(art, caller, artifact_id)`. Records past
   `access_expires_at_unix_ms` or `retain_until_unix_ms`, and staging records past
-  `staging_ttl_ms`, move to `:deleted` (one CAS batch) and their bytes are
-  deleted best-effort and reported. Every already-`:deleted` version's
-  bytes are then deletion-attempted again (`cleanup`): a `:refused` or
-  `:unknown` outcome on an earlier `abort`/`delete`/`reap` leaves a
-  retryable obligation that only this sweep revisits — `:absent`/`:deleted`
-  confirms cleanup, `:refused`/`:unknown` stays honestly pending for the
-  next `reap`. Caller-driven only — no background process.
+  `staging_ttl_ms`, move to `:deleted` in bounded CAS batches and their bytes are
+  deleted best-effort and reported. Pending deleted versions are retried
+  under `cleanup`. Confirmations are appended only after a successful
+  delete observed at or beyond the late-upload window and deletion stamp.
+  `confirmed` lists acknowledged confirmations; a stopped confirmation
+  append adds `confirm_interrupted: reason`. Caller-driven only.
   `caller.tenant` must equal the artifact's tenant.
   """
   def reap(art, caller, artifact_id) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         {:ok, view} <- load(art, caller.tenant, artifact_id) do
-      now = art.clock.()
-
+         now = art.clock.(),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [{:reap, now, art.staging_ttl_ms}]) do
       due =
         view.folded.versions
         |> Map.values()
         |> Enum.filter(&due?(&1, now, art.staging_ttl_ms))
         |> Enum.sort_by(& &1.version)
+        |> Enum.map(&%{&1 | state: :deleted, state_at: now})
 
-      # One CAS batch per max_batch_size chunk, chaining the expected
-      # revision through our own commits; a conflict stops the sweep and
-      # is reported honestly with what was already reaped.
-      {reaped, interruption} =
+      {reaped, next, interruption} =
         due
         |> Enum.chunk_every(art.limits.max_batch_size)
         |> Enum.reduce_while({[], view, nil}, fn batch, {acc, append_view, _} ->
-          specs =
-            Enum.map(batch, fn rec ->
-              deleted = %{rec | state: :deleted, state_at: now}
-              {Record.deleted(), Record.version(), Record.payload(deleted)}
-            end)
+          specs = Enum.map(batch, &{Record.deleted(), Record.version(), Record.payload(&1)})
 
           case append(art, append_view, specs) do
-            {:committed, next} -> {:cont, {acc ++ batch, next, nil}}
+            {:committed, updated} -> {:cont, {acc ++ batch, updated, nil}}
             {:error, _} = failure -> {:halt, {acc, append_view, failure}}
           end
         end)
-        |> then(fn {committed_recs, _expected, failure} -> {committed_recs, failure} end)
 
-      reaped_versions = MapSet.new(reaped, & &1.version)
+      object_results = delete_records(art, reaped)
+      cleanup_results = delete_records(art, pending_cleanup(view.folded))
 
-      object_results =
-        Map.new(reaped, fn rec ->
-          outcome = delete_object(art, rec.object_key)
-          Telemetry.deleted(rec, :reap, outcome)
-          {rec.version, outcome}
-        end)
+      {_next, confirmed, confirm_interruption} =
+        if interruption,
+          do: {next, [], nil},
+          else: confirm_absences(art, next, Map.merge(object_results, cleanup_results), now)
 
-      cleanup_results =
-        view.folded.versions
-        |> Map.values()
-        |> Enum.reject(&(&1.state != :deleted or MapSet.member?(reaped_versions, &1.version)))
-        |> Map.new(fn rec ->
-          {rec.version, delete_object(art, rec.object_key)}
-        end)
+      for record <- reaped do
+        Telemetry.deleted(
+          record,
+          :reap,
+          object_results[record.version],
+          record.version in confirmed
+        )
+      end
 
       result = %{
         reaped: Enum.map(reaped, & &1.version),
         object: object_results,
-        cleanup: cleanup_results
+        cleanup: cleanup_results,
+        confirmed: confirmed
       }
 
       result = if interruption, do: Map.put(result, :interrupted, interruption), else: result
 
+      result =
+        if confirm_interruption,
+          do: Map.put(result, :confirm_interrupted, confirm_interruption),
+          else: result
+
       {:ok, result}
     end
+  end
+
+  defp delete_records(art, records) do
+    Map.new(records, &{&1.version, delete_object(art, &1.object_key)})
   end
 
   defp due?(%{state: :staging} = rec, now, ttl),
@@ -841,97 +842,112 @@ defmodule Elzoo.Artifact do
   in CAS batches of `max_batch_size`; a CAS conflict reloads and retries the
   remaining versions at most #{@put_retries} more times, then the call stops
   with `interrupted: reason` (the bare reason of the failing append), as any
-  other append failure does at once. Every already-`:deleted` version's bytes
-  are deletion-attempted again under `cleanup`. After the object deletes it
-  reads the stream head again: a head that moved since its last append (a
-  version staged meanwhile) reloads and runs another pass within the same
-  retry budget, then stops with `interrupted: {:commit_failed, %{expected,
-  observed}}`. A version never committed whose record says `upload:
-  :uncertain` and that is younger than `staging_ttl_ms` is listed under
-  `unsettled`: its bytes may still arrive after the delete.
+  other append failure does at once. Pending deleted versions are retried
+  under `cleanup`. Confirmations follow successful eligible deletes and
+  are reported under `confirmed`; their append failures use `interrupted`.
+  After object deletes and confirmations, a moved head reloads and runs
+  another pass within the same retry budget.
 
-  `{:ok, %{deleted, object, cleanup, refused, unsettled, complete}}` (plus
-  `interrupted`): `complete` is true exactly when no version is refused,
-  nothing interrupted, `unsettled` is empty and every `object` and `cleanup`
-  outcome is `:deleted` or `:absent`.
+  `{:ok, %{deleted, object, cleanup, confirmed, refused, unsettled, complete}}`
+  (plus `interrupted`). A never-committed version with an uncertain upload
+  inside its window is `unsettled`. Completion requires no refusal,
+  interruption or unsettled version and every version deleted with an
+  acknowledged confirmation or, for an ever-committed version inside its
+  window, successful deletion observed in this call. Confirmed versions
+  are skipped; pending versions are retried even after earlier completion.
+  If a retry sees a concurrent confirmation, a version this call moved
+  may need no object delete and so may be absent from its object map.
   `{:error, :not_found}` when the artifact has no recorded version.
   """
   def delete_all(art, caller, artifact_id) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         {:ok, view} <- load(art, caller.tenant, artifact_id) do
-      if map_size(view.folded.versions) == 0,
-        do: {:error, :not_found},
-        else: {:ok, sweep(art, caller, artifact_id, view, @put_retries, %{moved: [], object: %{}})}
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [:cleanup_all]) do
+      if view.folded.max_version == 0 do
+        {:error, :not_found}
+      else
+        acc = %{moved: [], object: %{}, cleanup: %{}, confirmed: []}
+        {:ok, sweep(art, caller, artifact_id, view, @put_retries, acc)}
+      end
     end
   end
 
-  # One pass: move the versions of `view`, delete the moved versions' bytes, retry the bytes of
-  # the versions deleted before, then read the stream head again. A head that moved since this
-  # pass's last append (a version staged or changed meanwhile) reloads and runs another pass,
-  # within the one retry budget that conflicts also use; so complete never stands for a view
-  # that a write overtook before the end of the cleanup.
+  # Each pass uses its own pre-delete reading and retries every still-pending
+  # version, including those moved by earlier passes. The head recheck is
+  # against our own last acknowledged append, including confirmations.
   defp sweep(art, caller, artifact_id, view, tries, acc) do
-    {view, moved, refused, interruption, revision, tries} =
+    {view, moved, refused, interruption, tries} =
       erase(art, caller, artifact_id, view, tries, [])
 
-    # The invariant of the result: one clock reading per pass, and every object delete that the
-    # pass's result relies on comes after it. So the pass deletes the objects of the versions it
-    # moved, again those of the versions earlier passes moved (deletes are idempotent), and those
-    # of the versions deleted before the call; a TTL point that falls during or between the
-    # deletes or the passes cannot settle a version whose unknown PUT lands after its delete.
     now = art.clock.()
+    all_moved = acc.moved ++ moved
+    moved_versions = MapSet.new(all_moved, fn {rec, _cause} -> rec.version end)
 
-    object =
-      Map.new(moved, fn {rec, cause} ->
-        outcome = delete_object(art, rec.object_key)
-        Telemetry.deleted(rec, cause, outcome)
-        {rec.version, outcome}
-      end)
+    {owned, prior} =
+      view.folded
+      |> pending_cleanup()
+      |> Enum.split_with(&MapSet.member?(moved_versions, &1.version))
 
-    again = Map.new(acc.moved, fn {rec, _} -> {rec.version, delete_object(art, rec.object_key)} end)
-    acc = %{moved: acc.moved ++ moved, object: again |> Map.merge(object)}
-    moved_versions = MapSet.new(acc.moved, fn {rec, _cause} -> rec.version end)
+    object = delete_records(art, owned)
+    cleanup = delete_records(art, prior)
 
-    cleanup =
-      view.folded.versions
-      |> Map.values()
-      |> Enum.filter(&(&1.state == :deleted and not MapSet.member?(moved_versions, &1.version)))
-      |> Map.new(&{&1.version, delete_object(art, &1.object_key)})
+    # Preserve the sweep's bounded head-movement retry before starting
+    # confirmations. A conflict in an actual confirmation append stops
+    # the call instead; it is not part of the lifecycle retry budget.
+    interruption = interruption || changed_head(art, view)
+
+    {next, confirmed, confirm_interruption} =
+      if interruption,
+        do: {view, [], nil},
+        else: confirm_absences(art, view, Map.merge(object, cleanup), now)
+
+    for {record, cause} <- moved, Map.has_key?(object, record.version) do
+      Telemetry.deleted(record, cause, object[record.version], record.version in confirmed)
+    end
+
+    acc = %{
+      moved: all_moved,
+      object: Map.merge(acc.object, object),
+      cleanup: Map.merge(acc.cleanup, cleanup),
+      confirmed: acc.confirmed ++ confirmed
+    }
+
+    revision = next.head.revision
 
     interruption =
-      interruption ||
-        case store_head(art, view.stream) do
-          {:ok, %{revision: ^revision}} -> nil
-          {:ok, %{revision: observed}} -> {:moved, observed}
-          {:error, reason} -> reason
-        end
+      interruption || confirm_interruption ||
+        if(confirmed != [], do: changed_head(art, next))
 
     case interruption do
       {:moved, _} when tries > 0 ->
-        case load(art, caller.tenant, artifact_id) do
+        case load(art, caller.tenant, artifact_id, [:cleanup_all]) do
           {:ok, fresh} -> sweep(art, caller, artifact_id, fresh, tries - 1, acc)
-          {:error, reason} -> result(art, view, acc, cleanup, refused, reason, now)
+          {:error, reason} -> result(art, next, acc, refused, reason, now)
         end
 
       {:moved, observed} ->
         reason = {:commit_failed, %{expected: revision, observed: observed}}
-        result(art, view, acc, cleanup, refused, reason, now)
+        result(art, next, acc, refused, reason, now)
 
       reason ->
-        result(art, view, acc, cleanup, refused, reason, now)
+        result(art, next, acc, refused, reason, now)
     end
   end
 
-  # The result of delete_all/3. A version that was never committed, whose record says its upload
-  # outcome is uncertain, and that is younger than staging_ttl_ms may still have its bytes
-  # arrive after the object delete (a PUT that the store installs late): it is reported under
-  # unsettled and keeps complete false until staging_ttl_ms has passed, after which a repeat's
-  # cleanup delete is final.
-  defp result(art, view, acc, cleanup, refused, interruption, now) do
+  defp changed_head(art, view) do
+    revision = view.head.revision
+
+    case store_head(art, view.stream) do
+      {:ok, %{revision: ^revision}} -> nil
+      {:ok, %{revision: observed}} -> {:moved, observed}
+      {:error, reason} -> reason
+    end
+  end
+
+  defp result(art, view, acc, refused, interruption, now) do
     unsettled =
-      view.folded.versions
-      |> Map.values()
+      view.folded
+      |> pending_cleanup()
       |> Enum.filter(
         &(&1.upload == :uncertain and not MapSet.member?(view.folded.committed, &1.version) and
             &1.created_at_unix_ms + art.staging_ttl_ms > now)
@@ -939,14 +955,23 @@ defmodule Elzoo.Artifact do
       |> Enum.map(& &1.version)
       |> Enum.sort()
 
+    outcomes = Map.merge(acc.object, acc.cleanup)
+
     complete =
       refused == %{} and is_nil(interruption) and unsettled == [] and
-        Enum.all?(Map.values(acc.object) ++ Map.values(cleanup), &(&1 in [:deleted, :absent]))
+        Enum.all?(Map.values(view.folded.versions), fn rec ->
+          rec.state == :deleted and
+            (Map.has_key?(view.folded.absent_at, rec.version) or
+               (MapSet.member?(view.folded.committed, rec.version) and
+                  rec.created_at_unix_ms + art.staging_ttl_ms > now and
+                  Map.get(outcomes, rec.version) in [:deleted, :absent]))
+        end)
 
     result = %{
       deleted: acc.moved |> Enum.map(fn {rec, _} -> rec.version end) |> Enum.sort(),
       object: acc.object,
-      cleanup: cleanup,
+      cleanup: acc.cleanup,
+      confirmed: Enum.sort(acc.confirmed),
       refused: refused,
       unsettled: unsettled,
       complete: complete
@@ -995,34 +1020,42 @@ defmodule Elzoo.Artifact do
           end)
 
         case append(art, append_view, specs) do
-          {:committed, next} -> {:cont, {:ok, next, acc ++ batch}}
-          {:error, reason} -> {:halt, {:error, reason, acc}}
+          {:committed, next} ->
+            moved =
+              Enum.map(batch, fn {rec, cause} ->
+                {%{rec | state: :deleted, state_at: now}, cause}
+              end)
+
+            {:cont, {:ok, next, acc ++ moved}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason, append_view, acc}}
         end
       end)
 
     case result do
       {:ok, append_view, moved} ->
-        {view, moved, refused, nil, append_view.head.revision, tries}
+        {append_view, moved, refused, nil, tries}
 
-      {:error, {:commit_failed, %{expected: _, observed: _}} = reason, moved} ->
+      {:error, {:commit_failed, %{expected: _, observed: _}} = reason, append_view, moved} ->
         if tries > 0 do
-          case load(art, caller.tenant, artifact_id) do
+          case load(art, caller.tenant, artifact_id, [:cleanup_all]) do
             {:ok, fresh} -> erase(art, caller, artifact_id, fresh, tries - 1, moved)
-            {:error, _} -> {view, moved, refused, reason, nil, tries}
+            {:error, _} -> {append_view, moved, refused, reason, tries}
           end
         else
-          {view, moved, refused, reason, nil, tries}
+          {append_view, moved, refused, reason, tries}
         end
 
-      {:error, reason, moved} ->
-        {view, moved, refused, reason, nil, tries}
+      {:error, reason, append_view, moved} ->
+        {append_view, moved, refused, reason, tries}
     end
   end
 
   @doc """
   `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
   Removes objects that earlier revisions uploaded before their staging record
-  and left with no record (ELZ-491). Caller, segment and `opts` (only
+  and left with no record (ELZ-491), and reappeared confirmed keys. Caller, segment and `opts` (only
   `page_size` and `continuation`) are checked first, then the stream's maximum
   version is loaded. A load failure returns before the object listing.
   The listing reads one bounded page under `artifacts/<tenant>/<artifact_id>/`.
@@ -1037,13 +1070,15 @@ defmodule Elzoo.Artifact do
   revision still writes before its record) whose version is above the fresh
   load's `max_version` is kept, because that copy may still record it; once
   the stream has passed that version, a later sweep deletes it. `kept` counts
-  the recorded keys and those claimable ones.
+  the live, pending and claimable keys. An exact recorded key of a confirmed
+  version is deleted separately under `stray`, without changing the record.
   The list comes before the fresh load: under this revision a key exists only
   after its record, so a key present at list time is named by that load.
   Tenant rule as `reap/3` (the caller's tenant only; recorded principals and
   scopes are not consulted). Needs the object-store binding to allow `list`.
 
-  `{:ok, %{deleted: %{key => outcome}, kept: count, continuation: token | nil}}`;
+  `{:ok, %{deleted: %{key => outcome}, stray: %{key => outcome}, kept: count,
+  continuation: token | nil}}`;
   an outcome other than `:deleted` or `:absent` leaves that key, so a walk
   that reports one runs again from `continuation: nil` once the store is
   healed. A list that is refused or unknown is
@@ -1060,11 +1095,13 @@ defmodule Elzoo.Artifact do
          keys = Enum.map(page.keys, &{&1, sweep_key_version(&1, prefix)}),
          needs = for({_key, {version, _layout}} <- keys, do: {:version, version}),
          {:ok, view} <- load(art, caller.tenant, artifact_id, needs) do
-      {kept, unrecorded} = Enum.split_with(keys, &keep_sweep_key?(&1, view.folded))
+      {stray, rest} = Enum.split_with(keys, &confirmed_sweep_key?(&1, view.folded))
+      {kept, unrecorded} = Enum.split_with(rest, &keep_sweep_key?(&1, view.folded))
 
       {:ok,
        %{
          deleted: Map.new(unrecorded, fn {key, _} -> {key, delete_object(art, key)} end),
+         stray: Map.new(stray, fn {key, _} -> {key, delete_object(art, key)} end),
          kept: length(kept),
          continuation: if(page.truncated, do: page.continuation, else: nil)
        }}
@@ -1094,6 +1131,13 @@ defmodule Elzoo.Artifact do
     do: match?(%{object_key: ^key}, Map.get(versions, version))
 
   defp keep_sweep_key?({_key, nil}, _folded), do: false
+
+  defp confirmed_sweep_key?({key, {version, _layout}}, folded) do
+    Map.has_key?(folded.absent_at, version) and
+      match?(%{object_key: ^key}, Map.get(folded.versions, version))
+  end
+
+  defp confirmed_sweep_key?({_key, nil}, _folded), do: false
 
   defp check_sweep_opts(opts) do
     if is_list(opts) and Keyword.keyword?(opts) and
@@ -1188,9 +1232,13 @@ defmodule Elzoo.Artifact do
     case apply(@cure, :step, [state_tag(rec.state), event]) do
       {:GoTo, :VDeleted} ->
         case transition(art, view, rec, cause, now) do
-          {:ok, deleted} ->
+          {:ok, deleted, next} ->
             outcome = delete_object(art, rec.object_key)
-            Telemetry.deleted(rec, cause, outcome)
+
+            {_view, confirmed, _interruption} =
+              confirm_absences(art, next, %{deleted.version => outcome}, now)
+
+            Telemetry.deleted(rec, cause, outcome, deleted.version in confirmed)
             {:ok, %{record: deleted, object: outcome}}
 
           {:error, _} = failure ->
@@ -1221,8 +1269,8 @@ defmodule Elzoo.Artifact do
         case append(art, view, [
                {kind, Record.version(), Record.payload(transitioned)}
              ]) do
-          {:committed, _} ->
-            {:ok, transitioned}
+          {:committed, next} ->
+            {:ok, transitioned, next}
 
           {:error, _} = failure ->
             failure
@@ -1344,6 +1392,44 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  defp pending_cleanup?(record, folded),
+    do: record.state == :deleted and not Map.has_key?(folded.absent_at, record.version)
+
+  defp pending_cleanup(folded) do
+    folded.versions
+    |> Map.values()
+    |> Enum.filter(&pending_cleanup?(&1, folded))
+  end
+
+  defp confirm_absences(art, view, outcomes, now) do
+    specs =
+      view.folded
+      |> pending_cleanup()
+      |> Enum.sort_by(& &1.version)
+      |> Enum.flat_map(fn rec ->
+        outcome = Map.get(outcomes, rec.version)
+
+        if outcome in [:deleted, :absent] and Record.stamp?(now) and
+             now >= rec.created_at_unix_ms + art.staging_ttl_ms and now >= rec.state_at do
+          [
+            {rec.version,
+             {Record.absent(), Record.version(), Record.absent_payload(rec, outcome, now)}}
+          ]
+        else
+          []
+        end
+      end)
+
+    specs
+    |> Enum.chunk_every(art.limits.max_batch_size)
+    |> Enum.reduce_while({view, [], nil}, fn batch, {current, confirmed, nil} ->
+      case append(art, current, Enum.map(batch, &elem(&1, 1))) do
+        {:committed, next} -> {:cont, {next, confirmed ++ Enum.map(batch, &elem(&1, 0)), nil}}
+        {:error, reason} -> {:halt, {current, confirmed, reason}}
+      end
+    end)
+  end
+
   defp append(art, view, specs) do
     %{stream: stream, head: %{revision: expected}} = view
 
@@ -1355,17 +1441,13 @@ defmodule Elzoo.Artifact do
           {:committed, revision} ->
             next = %{view | head: %{view.head | revision: revision}, digest: List.last(rows).digest}
 
-            next =
-              if art.checkpoint_rows == :never do
-                next
-              else
-                folded = Record.fold(rows, fold_with_limits(art), view.folded)
-                folded = %{folded | max_version: max(folded.max_version, view.folded.max_version)}
+            folded = Record.fold(rows, fold_with_limits(art), view.folded)
+            folded = %{folded | max_version: max(folded.max_version, view.folded.max_version)}
 
-                art
-                |> maybe_checkpoint(%{next | folded: folded}, :artifact)
-                |> Map.delete(:checkpoint_edge_failed?)
-              end
+            next =
+              art
+              |> maybe_checkpoint(%{next | folded: folded}, :artifact)
+              |> Map.delete(:checkpoint_edge_failed?)
 
             {:committed, next}
 
@@ -1468,6 +1550,7 @@ defmodule Elzoo.Artifact do
     versions = requested ++ tail_versions(view.rows)
 
     with {:ok, tree} <- CheckpointTree.select(view.tree, versions),
+         {:ok, tree} <- select_cleanup(tree, needs),
          folded = Record.fold(view.rows, fold_with_limits(art), artifact_seed(tree.values)),
          :ok <- check_selective_fold(folded, tree.node.count),
          {:ok, tree, folded} <- select_head(tree, folded, :head in needs) do
@@ -1475,6 +1558,18 @@ defmodule Elzoo.Artifact do
       {:ok, view |> Map.put(:folded, folded) |> Map.merge(%{tree: tree, partial?: true})}
     end
   end
+
+  defp select_cleanup(tree, [{:reap, now, ttl}]) do
+    CheckpointTree.select_matching(tree, fn entry ->
+      entry.pending_cleanup > 0 or entry.min_expiry <= now or entry.min_staging_at + ttl <= now
+    end)
+  end
+
+  defp select_cleanup(tree, [:cleanup_all]) do
+    CheckpointTree.select_matching(tree, &(&1.live_count > 0 or &1.pending_cleanup > 0))
+  end
+
+  defp select_cleanup(tree, _needs), do: {:ok, tree}
 
   defp tail_versions(rows) do
     kinds = Record.kind_names()

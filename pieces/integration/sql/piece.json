@@ -19,7 +19,7 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, record lookup keys with a unique per-stream index, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helpers only; no shipped Repo/config/Application.",
+  "contract": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, record lookup keys with a unique per-stream index, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helpers only; no shipped Repo/config/Application. An optional migration supports same-snapshot pages with a committed prefix identity.",
   "limits": [
     "Subset only: no general SQL API, CDC, SQLite, migration framework, database-per-service, replication or disk/fsync guarantee.",
     "Atomic append capability; torn-tail repair always rejected: torn_repair_unsupported, or caller_transaction inside the caller's open Ecto transaction.",
@@ -39,6 +39,8 @@
     "Lookup keys (ELZ-454, same ID): the optional Store lookup/3 and keyed appends need Elzoo.DurableLog.Postgres.LookupMigration, run from a consumer Ecto migration after Migration: a nullable lookup_key text column on elzoo_log_records with a CHECK of 1..512 octets, and the unique index elzoo_log_records_lookup_key on (stream, lookup_key) for rows with a key. Existing rows keep NULL. lookup/3 is one statement that joins the head, so the head and the row come from one snapshot; it returns the row only above low_water and at or below the head revision, and answers an invalid stream or key with {:ok, :absent} without a statement, as Memory does. A keyed append checks, after its head CAS (the head row is locked), that no committed, unpruned record of the stream holds one of its keys (a row above low_water and at or below the revision before the CAS, as Memory's key index), and otherwise returns {:rejected, :duplicate_lookup_key} with nothing written. A row outside that window cannot come from the Store's own appends and retentions; one written past the Store with the same key is refused by the unique index as a physical collision ({:conflict, %{observed: :unknown}}, nothing written), where Memory, which has no physical constraint, could only reach that state through its test hook. While such a row, invisible to lookup/3, remains, an otherwise valid append of its key on the same stream whose compare-and-set succeeds gets {:conflict, %{expected: expected, observed: :unknown}} and rolls back (a stale or refused append exits earlier); only a write past the Store causes it, and a later retention pass deletes the row if it lies at or below its through point, or the operator removes it. Without the migration, lookup/3 returns {:error, :lookup_unsupported} and a keyed append {:rejected, :lookup_unsupported}, both from the statement's undefined_column error with nothing written; every other operation, and reads, never touch the column and work unchanged. Rows read by read/read_at carry no lookup_key; only lookup/3 returns it. LookupMigration takes an ACCESS EXCLUSIVE lock on elzoo_log_records of its prefix, which blocks reads and writes of every stream on that prefix for a time proportional to the table's rows (the CHECK validation and the unique index build each scan them); run it with writers stopped. A failed run rolls back whole and can simply be run again, provided the consumer's migration keeps Ecto's DDL transaction enabled (no @disable_ddl_transaction), which the all-or-nothing rollback needs. Until state/lease accepts the lookup columns, a prefix where LookupMigration has run cannot also hold the Lease view: Elzoo.Lease.Postgres.new/2 returns {:error, {:schema, ...}} there, so a consumer keeps lookup keys and state/lease on separate prefixes."
   ],
   "files": [
+    "lib/elzoo/durable_log/postgres/prefix_identity_migration.ex",
+    "test/elzoo/durable_log_postgres_prefix_identity_test.exs",
     "lib/elzoo/durable_log/postgres.ex",
     "lib/elzoo/durable_log/postgres/migration.ex",
     "lib/elzoo/durable_log/postgres/lookup_migration.ex",
@@ -46,6 +48,7 @@
     "test/support/durable_log_postgres_test_helper.exs"
   ],
   "grounding": [
+    {"kind": "test", "file": "test/elzoo/durable_log_postgres_prefix_identity_test.exs", "claim": "ELZ-568 exercises the optional migration, runtime privileges, identity stability across append and rollback, invalidation after committed mutation and retention, marker failure, concurrent snapshots, and indexed above-head reads."},
     {
       "kind": "test",
       "file": "test/elzoo/durable_log_postgres_test.exs",

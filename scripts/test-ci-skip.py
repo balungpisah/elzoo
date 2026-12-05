@@ -104,34 +104,55 @@ def shard_marker(i, ids=None):
     import hashlib
     return f"ELZOO AGGREGATE SHARD PASSED {i}/3 ids={hashlib.sha256(chr(10).join(ids or SHARDS[i - 1]).encode()).hexdigest()}"
 
+ROOT_CONSTANTS = json.loads(SHARD_FILES["test/support/aggregate_shards.json"]) | {"root_shard_size": 2, "root_heavy": ["c/c"]}
+ROOT_FILES = SHARD_FILES | {"test/support/aggregate_shards.json": json.dumps(ROOT_CONSTANTS)}
+ROOT_PATHS = [f"pieces/{piece}/test/spec_test.exs" for shard in SHARDS for piece in shard]
+ROOT_PATHS += ["pieces/assembly/run-engine/test/elzoo/run_engine_test.exs",
+               "pieces/examples-only/piece/examples/spec_test.exs"]
+ROOT_NAMES = tuple(f"check-root ({i}/3)" for i in range(1, 4))
+
+
+def root_marker(i, dirs=None):
+    import hashlib
+    dirs = [f"pieces/{piece}" for piece in SHARDS[i - 1]] if dirs is None else dirs
+    return f"ELZOO ROOT A SHARD PASSED {i}/3 dirs={hashlib.sha256(chr(10).join(dirs).encode()).hexdigest()}"
+
 
 RULE = (ROOT / "scripts/aggregate-shards.py").read_text().strip()
 
 
-def git_with_shards(repo, files=None, first_rule=RULE, main_rule=RULE, listed=None):
-    """Real Git in the scenario's repository, except the reads of the partition script and the head's shard files.
-
-    `first_rule` is the script in the merge's first parent (None: it has none), `main_rule` the one at `origin/main`
-    (which the decision must not read), and `listed` the answer of `git ls-tree` for the second parent's constants
-    (None: real Git, where the scenario's repository has none)."""
-    files = SHARD_FILES if files is None else files
+def git_with_shards(repo, files=None, first_rule=RULE, main_rule=RULE, base_files=None,
+                    root_paths=(), fixed_inputs=None):
+    """Use real Git except for the synthetic partition and its tracked inputs."""
+    files = {} if files is None else files
+    base_files = {} if base_files is None else base_files
+    fixed_inputs = {} if fixed_inputs is None else fixed_inputs
     try:
         first = sh(repo, "rev-parse", "HEAD^1")
+        second = sh(repo, "rev-parse", "HEAD^2")
     except subprocess.CalledProcessError:
-        first = None                       # a root commit: the decision refuses it before any read of the rule
+        first = second = None
 
     def run(*argv):
         if argv[:1] == ("show",):
             ref, path = argv[1].split(":", 1)
             if path == "scripts/aggregate-shards.py":
-                rule = first_rule if ref == first else main_rule if ref == "origin/main" else None
+                rule = first_rule if ref == first else main_rule if ref == "origin/main" else files.get(path)
                 if rule is None:
                     raise skip.Full(f"git show {argv[1]} failed")
                 return rule
-            if path in files:
-                return files[path]
-        if argv[:1] == ("ls-tree",) and listed is not None:
-            return listed
+            inputs = base_files if ref == first else files
+            if path in inputs:
+                return inputs[path]
+        if argv[:2] == ("ls-tree", "--name-only"):
+            inputs = base_files if argv[2] == first else files
+            return argv[-1] if argv[-1] in inputs else ""
+        if argv[:4] == ("ls-tree", "-r", "-z", "--name-only"):
+            assert argv[4] == second
+            return "\0".join(root_paths)
+        if argv[:2] == ("ls-tree", "-r"):
+            entries = ((path, fixed_inputs.get((argv[2], path), "f" * 40)) for path in argv[4:])
+            return "\n".join(f"100644 blob {oid}\t{path}" for path, oid in entries if oid)
         return sh(repo, *argv)
     return run
 
@@ -157,6 +178,7 @@ class FakeApi:
                           "check-hosted") + SHARD_NAMES
             self.ALL = self.NAMES + ("check-piece", skip.AGGREGATE_SKIPPED_NAME)
         self.shard_count_line = 3
+        self.root_count_line = None
         self.expanded_when_skipped = False  # a skipped shape that lists the expanded shard jobs, all skipped
         if spike:
             self.ALL += ("check-spike",)
@@ -196,6 +218,13 @@ class FakeApi:
         self.pulls_error = False           # the listing read fails (status 500)
         self.timeline_error = False
 
+    def activate_root_matrix(self):
+        self.NAMES = tuple(name for name in self.NAMES if name != "check-root") + ROOT_NAMES
+        self.ALL = tuple(name for name in self.ALL if name != "check-root") + ROOT_NAMES + (skip.ROOT_SKIPPED_NAME,)
+        del self.WORK["check-root"]
+        self.WORK.update({name: root_marker(i) for i, name in enumerate(ROOT_NAMES, 1)})
+        self.root_count_line = 3
+
     def build_jobs(self):
         gate = {"name": "Verify the GitHub-hosted runner", "conclusion": "success"}
         plan = self.plan_steps if self.plan_steps is not None else (
@@ -207,13 +236,13 @@ class FakeApi:
                 continue
             # ELZ-542: the matrix is expanded only when the work jobs run; otherwise one unexpanded job is skipped.
             skipped_shape = self.docs or self.piece
-            if name in SHARD_NAMES and skipped_shape and not self.expanded_when_skipped:
+            if name in SHARD_NAMES + ROOT_NAMES and skipped_shape and not self.expanded_when_skipped:
                 continue
-            if name == skip.AGGREGATE_SKIPPED_NAME and (not skipped_shape or self.expanded_when_skipped):
+            if name in (skip.AGGREGATE_SKIPPED_NAME, skip.ROOT_SKIPPED_NAME) and (not skipped_shape or self.expanded_when_skipped):
                 continue
             skipped = (((self.docs or self.piece) and name in self.WORK) or (skipped_shape and name in SHARD_NAMES)
                        or (name == "check-piece" and not self.piece)
-                       or name in ("check-spike", skip.AGGREGATE_SKIPPED_NAME))
+                       or name in ("check-spike", skip.AGGREGATE_SKIPPED_NAME, skip.ROOT_SKIPPED_NAME))
             steps = ([] if skipped else
                      [gate] + (plan if name == "check-plan" else
                                [{"name": "Require every job", "conclusion": "success"}] if name == "check-hosted" else
@@ -262,7 +291,12 @@ class FakeApi:
             return body
         if "/attempts/" in path:
             jobs = self.jobs if self.jobs is not None else self.build_jobs()
-            return dict(total_count=len(jobs) if self.jobs_total is None else self.jobs_total, jobs=jobs)
+            args = urllib.parse.parse_qs(path.split("?", 1)[1])
+            page = int(args.get("page", ["1"])[0])
+            size = int(args.get("per_page", ["100"])[0])
+            start = (page - 1) * size
+            return dict(total_count=len(jobs) if self.jobs_total is None else self.jobs_total,
+                        jobs=jobs[start:start + size])
         out = copy.deepcopy(self.run)
         out.update(self.reread)
         return out
@@ -284,6 +318,8 @@ class FakeApi:
             return self.STAMP + "ELZOO PIECE CHECK PASSED (small gate)\n" if self.piece else ""
         if name == "check-plan":
             count = self.STAMP + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""
+            if self.root_count_line is not None:
+                count += self.STAMP + f"ELZOO ROOT A PLAN: shards={self.root_count_line}\n"
             if self.piece:
                 return (self.STAMP + "ELZOO PLAN: run=false skip=false docs_only=false\n" + self.STAMP +
                         "ELZOO PIECE PLAN: piece=true piece_only=true\n" + count)
@@ -302,11 +338,11 @@ class DecisionTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, path, True)
         return path
 
-    def scenario(self, name):
+    def scenario(self, name, split=False):
         repo, head, second = make_repo(self.fresh_dir(), name)
         env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": head,
                "GITHUB_REPOSITORY": "balungpisah/elzoo", "GITHUB_TOKEN": "token"}
-        return env, git_with_shards(repo), second
+        return env, git_with_shards(repo, SHARD_FILES if split else None), second
 
     def decide(self, name, api=None, **env_changes):
         env, run_git, second = self.scenario(name)
@@ -368,7 +404,7 @@ class DecisionTest(unittest.TestCase):
     def test_split_full_and_docs_units_skip_but_piece_never_does(self):
         for mode in ("full", "docs", "piece"):
             with self.subTest(mode=mode):
-                env, run_git, second = self.scenario("docs" if mode == "docs" else "merge")
+                env, run_git, second = self.scenario("docs" if mode == "docs" else "merge", split=True)
                 api = FakeApi(second, split=True)
                 api.docs, api.piece = mode == "docs", mode == "piece"
                 if api.docs:
@@ -384,8 +420,8 @@ class DecisionTest(unittest.TestCase):
                     self.assertEqual(",".join(f"{name}:{901 + api.ALL.index(name)}" for name in names), details["jobs"])
 
     def test_only_complete_legacy_or_split_units_can_skip(self):
-        env, run_git, second = self.scenario("merge")
         for split in (False, True):
+            env, run_git, second = self.scenario("merge", split=split)
             for missing in FakeApi(second, split=split).ALL:
                 if missing == skip.AGGREGATE_SKIPPED_NAME:
                     continue  # a full run has no unexpanded matrix job
@@ -398,13 +434,13 @@ class DecisionTest(unittest.TestCase):
                 with self.subTest(split=split, extra=extra):
                     api = FakeApi(second, split=split)
                     api.extra_jobs = [dict(api.build_jobs()[1], name=extra)]
-                    with self.assertRaisesRegex(skip.Full, "six backend jobs"):
+                    with self.assertRaisesRegex(skip.Full, "six backend jobs|job name appears twice"):
                         skip.decide(env, run_git, api)
 
     def test_skipped_spike_is_neutral_for_full_docs_and_piece_evidence(self):
         for mode in ("full", "full-pr", "docs", "piece"):
             with self.subTest(mode=mode):
-                env, run_git, second = self.scenario("docs" if mode == "docs" else "merge")
+                env, run_git, second = self.scenario("docs" if mode == "docs" else "merge", split=True)
                 api = FakeApi(second, split=True)
                 api.docs, api.piece = mode == "docs", mode == "piece"
                 if api.docs or mode == "full-pr":
@@ -423,7 +459,7 @@ class DecisionTest(unittest.TestCase):
                             skip.decide(env, run_git, api)
 
     def test_spike_must_be_skipped_and_not_hide_an_incomplete_unit(self):
-        env, run_git, second = self.scenario("merge")
+        env, run_git, second = self.scenario("merge", split=True)
         for conclusion in ("success", "failure", "cancelled", None, ""):
             with self.subTest(conclusion=conclusion):
                 api = FakeApi(second, split=True, spike=True)
@@ -436,15 +472,15 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(missing=missing):
                 api = FakeApi(second, split=True, spike=True)
                 api.drop_jobs = {missing}
-                with self.assertRaisesRegex(skip.Full, "six backend jobs"):
+                with self.assertRaisesRegex(skip.Full, "six backend jobs|job name appears twice"):
                     skip.decide(env, run_git, api)
         api = FakeApi(second, split=True, spike=True)
         api.extra_jobs = [dict(api.build_jobs()[-1], id=999)]
-        with self.assertRaisesRegex(skip.Full, "six backend jobs"):
+        with self.assertRaisesRegex(skip.Full, "six backend jobs|job name appears twice"):
             skip.decide(env, run_git, api)
 
     def test_split_work_requires_each_own_step_marker_and_success(self):
-        env, run_git, second = self.scenario("merge")
+        env, run_git, second = self.scenario("merge", split=True)
         gate = {"name": "Verify the GitHub-hosted runner", "conclusion": "success"}
         for name, marker in FakeApi(second, split=True).WORK.items():
             for change in ({"conclusion": "skipped"}, {"conclusion": "failure"}):
@@ -468,6 +504,7 @@ class DecisionTest(unittest.TestCase):
                     api.logs_by_job = {name: log}
                     with self.assertRaisesRegex(skip.Full, "marker"):
                         skip.decide(env, run_git, api)
+        env, run_git, second = self.scenario("merge")
         api = FakeApi(second)
         api.logs_by_job = {"check-root": "ELZOO ROOT A SUITE PASSED\n"}
         with self.assertRaisesRegex(skip.Full, "marker"):
@@ -876,7 +913,7 @@ class AggregateShardDecision(unittest.TestCase):
         self.api = FakeApi(self.second, split=True)
 
     def decide(self, files=None, **rules):
-        return skip.decide(self.env, git_with_shards(self.repo, files, **rules), self.api)
+        return skip.decide(self.env, git_with_shards(self.repo, SHARD_FILES if files is None else files, **rules), self.api)
 
     def docs_shape(self):
         self.setUp("docs")
@@ -932,10 +969,10 @@ class AggregateShardDecision(unittest.TestCase):
     def test_a_legacy_unit_is_no_evidence_for_a_second_parent_with_shard_constants(self):
         self.api = FakeApi(self.second)
         with self.assertRaisesRegex(skip.Full, "only the sharded unit is evidence"):
-            self.decide(listed="test/support/aggregate_shards.json")
+            self.decide()
         self.setUp()
         self.api = FakeApi(self.second)
-        self.assertTrue(self.decide()[0])
+        self.assertTrue(self.decide(files={})[0])
 
     def test_the_complete_unit_skips_and_names_every_shard_job(self):
         verdict, _reason, details = self.decide()
@@ -992,6 +1029,222 @@ class AggregateShardDecision(unittest.TestCase):
         self.api.jobs_changes = {skip.AGGREGATE_SKIPPED_NAME: {"conclusion": "success"}}
         with self.assertRaises(skip.Full):
             self.decide()
+
+
+class RootMatrixDecision(unittest.TestCase):
+    def setUp(self, scenario="merge"):
+        repo, head, self.second = make_repo(tempfile.mkdtemp(prefix="elzoo-skip-root-shards-"), scenario)
+        self.addCleanup(shutil.rmtree, repo, True)
+        self.repo = repo
+        self.env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": head,
+                    "GITHUB_REPOSITORY": "balungpisah/elzoo", "GITHUB_TOKEN": "token"}
+        self.api = FakeApi(self.second, split=True)
+        self.api.activate_root_matrix()
+
+    def decide(self, files=ROOT_FILES, base_files=SHARD_FILES, root_paths=ROOT_PATHS, **rule):
+        run_git = git_with_shards(self.repo, files, base_files=base_files, root_paths=root_paths, **rule)
+        return skip.decide(self.env, run_git, self.api)
+
+    def docs_only(self):
+        self.setUp("docs")
+        self.api.docs = True
+        self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+
+    def test_reports_full_and_docs_only_matrix_jobs(self):
+        for scenario in ("merge", "docs"):
+            with self.subTest(scenario=scenario):
+                self.setUp(scenario)
+                names = ROOT_NAMES
+                if scenario == "docs":
+                    names = (skip.ROOT_SKIPPED_NAME,)
+                    self.api.docs = True
+                    self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+                verdict, _reason, details = self.decide()
+                self.assertTrue(verdict)
+                for name in names:
+                    self.assertIn(f"{name}:{901 + self.api.ALL.index(name)}", details["jobs"])
+                self.assertNotIn("check-root:", details["jobs"])
+
+    def test_root_digest_must_cover_the_trusted_directories(self):
+        self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2, ["pieces/a/a"])
+        with self.assertRaisesRegex(skip.Full, "root-a shard 2 differs from main's partition"):
+            self.decide()
+
+    def test_mixed_fixed_and_root_matrix_jobs_are_refused(self):
+        self.api.ALL += ("check-root",)
+        self.api.WORK["check-root"] = "ELZOO ROOT A SUITE PASSED"
+        with self.assertRaisesRegex(skip.Full, "six backend jobs"):
+            self.decide()
+
+    def test_fixed_jobs_on_matrix_constants_and_matrix_on_fixed_constants_are_refused(self):
+        self.api = FakeApi(self.second, split=True)
+        with self.assertRaisesRegex(skip.Full, "root-a jobs do not match"):
+            self.decide()
+        self.api.activate_root_matrix()
+        with self.assertRaisesRegex(skip.Full, "root-a jobs do not match"):
+            self.decide(files=SHARD_FILES)
+
+    def test_unexpanded_root_matrix_is_refused_on_fixed_constants(self):
+        self.docs_only()
+        with self.assertRaisesRegex(skip.Full, "root-a jobs do not match"):
+            self.decide(files=SHARD_FILES)
+
+    def test_skipped_root_matrix_requires_exactly_one_plan_count(self):
+        for count_lines in ([], ["3", "3"]):
+            with self.subTest(count_lines=count_lines):
+                self.docs_only()
+                plan = self.api.text_of("check-plan")
+                remaining = [line for line in plan.splitlines() if skip.ROOT_PLAN_LINE not in line]
+                self.api.logs_by_job["check-plan"] = "\n".join(
+                    remaining + [skip.ROOT_PLAN_LINE + count for count in count_lines]
+                )
+                with self.assertRaisesRegex(skip.Full, r"count of root-a shards \(3\) exactly once"):
+                    self.decide()
+
+    def test_root_plan_count_outside_plan_job_is_refused(self):
+        self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + skip.ROOT_PLAN_LINE + "3\n"
+        with self.assertRaisesRegex(skip.Full, "Root-a plan line outside the plan job"):
+            self.decide()
+        self.docs_only()
+        self.api.logs_by_job["check-hosted"] = skip.ROOT_PLAN_LINE + "3\n"
+        with self.assertRaisesRegex(skip.Full, "Root-a plan line outside the plan job"):
+            self.decide()
+
+    def test_large_root_matrix_requires_every_page_of_the_exact_attempt(self):
+        import hashlib
+
+        count = 101
+        directories = [f"pieces/core/p{i:03d}" for i in range(1, count + 1)]
+        paths = [f"{directory}/test/spec_test.exs" for directory in directories]
+        names = tuple(f"check-root ({i}/{count})" for i in range(1, count + 1))
+        self.api.ALL = tuple(name for name in self.api.ALL if name not in ROOT_NAMES) + names
+        self.api.root_count_line = count
+        for i, (name, directory) in enumerate(zip(names, directories), 1):
+            digest = hashlib.sha256(directory.encode()).hexdigest()
+            self.api.WORK[name] = f"ELZOO ROOT A SHARD PASSED {i}/{count} dirs={digest}"
+
+        constants = ROOT_CONSTANTS | {"root_shard_size": 1, "root_heavy": []}
+        files = ROOT_FILES | {"test/support/aggregate_shards.json": json.dumps(constants)}
+        verdict, _reason, details = self.decide(files=files, root_paths=paths)
+        self.assertTrue(verdict)
+        self.assertIn(f"{names[-1]}:{901 + self.api.ALL.index(names[-1])}", details["jobs"])
+        self.assertEqual([
+            "actions/runs/900/attempts/1/jobs?per_page=100&page=1",
+            "actions/runs/900/attempts/1/jobs?per_page=100&page=2",
+        ], [path for path in self.api.calls if "/attempts/" in path])
+
+        original = self.api.json
+        for change in ("truncated", "total changed", "duplicate job"):
+            with self.subTest(change=change):
+                def broken(path):
+                    page = original(path)
+                    if path.endswith("per_page=100&page=2"):
+                        if change == "truncated":
+                            page["jobs"].pop()
+                        elif change == "total changed":
+                            page["total_count"] += 1
+                        else:
+                            page["jobs"][-1] = original(path.replace("page=2", "page=1"))["jobs"][0]
+                    return page
+
+                self.api.json = broken
+                with self.assertRaisesRegex(skip.Full, "job listing incomplete|six backend jobs"):
+                    self.decide(files=files, root_paths=paths)
+        self.api.json = original
+
+    def test_bad_numbered_jobs_counts_and_markers_are_refused(self):
+        for kind in ("missing", "extra", "duplicate", "wrong count", "plan count", "missing marker",
+                     "duplicate marker", "wrong part marker", "misplaced marker", "bare extra marker"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == "missing":
+                    self.api.drop_jobs = {ROOT_NAMES[0]}
+                elif kind in ("extra", "duplicate"):
+                    name = "check-root (4/3)" if kind == "extra" else ROOT_NAMES[1]
+                    self.api.extra_jobs = [dict(self.api.build_jobs()[0], name=name, id=999)]
+                elif kind == "wrong count":
+                    self.api.jobs_changes[ROOT_NAMES[1]] = {"name": "check-root (2/4)"}
+                elif kind == "plan count":
+                    self.api.root_count_line = 2
+                elif kind == "missing marker":
+                    self.api.logs_by_job[ROOT_NAMES[1]] = ""
+                elif kind == "duplicate marker":
+                    self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + root_marker(2)
+                elif kind == "wrong part marker":
+                    self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + shard_marker(2)
+                elif kind == "bare extra marker":
+                    self.api.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + skip.ROOT_SHARD_MARKER
+                else:
+                    self.api.logs_by_job["check-plan"] = self.api.text_of("check-plan") + root_marker(2)
+                with self.assertRaisesRegex(skip.Full, "shard|marker|job name appears twice"):
+                    self.decide()
+
+    def test_selected_runs_remain_no_push_evidence(self):
+        self.api.piece = True
+        self.api.run.update(event="pull_request", head_repository={"full_name": "balungpisah/elzoo"})
+        with self.assertRaisesRegex(skip.Full, "small-gate"):
+            self.decide()
+        self.api.piece = False
+        self.api.docs = True
+        self.api.ALL += ("check-spike",)
+        self.api.jobs_changes["check-spike"] = {"conclusion": "success"}
+        with self.assertRaisesRegex(skip.Full, "executed check-spike"):
+            self.decide()
+
+    def test_incomplete_root_constant_pair_is_refused(self):
+        constants = dict(ROOT_CONSTANTS)
+        del constants["root_heavy"]
+        with self.assertRaisesRegex(skip.Full, "both root_shard_size and root_heavy"):
+            self.decide(files=SHARD_FILES | {"test/support/aggregate_shards.json": json.dumps(constants)})
+
+    def test_trusted_first_parent_refuses_fixed_and_legacy_downgrades(self):
+        for base, split in ((ROOT_FILES, True), (ROOT_FILES, False), (SHARD_FILES, False)):
+            with self.subTest(base=base, split=split):
+                self.api = FakeApi(self.second, split=split)
+                with self.assertRaisesRegex(skip.Full, "downgrades"):
+                    self.decide(SHARD_FILES if split else {}, base_files=base)
+
+    def test_fixed_evidence_refuses_altered_or_missing_coverage_inputs(self):
+        self.api = FakeApi(self.second, split=True)
+        for path in ("lib/elzoo/check_selection.ex", "pieces/test_helper.exs",
+                     "test/support/cure_consumer_case_test_helper.exs"):
+            for oid in (None, "1" * 40):
+                with self.subTest(path=path, oid=oid):
+                    with self.assertRaisesRegex(skip.Full, "fixed root coverage inputs are missing or changed: " + path):
+                        self.decide(files=SHARD_FILES, fixed_inputs={(self.second, path): oid})
+
+    def test_old_first_parent_rule_still_checks_fixed_evidence(self):
+        self.api = FakeApi(self.second, split=True)
+        old_api = RULE + """
+def shards_from_bytes(catalogue, constants):
+    return partition(ready_ids(read_json(catalogue)), read_json(constants))
+del constants_shape, fixed_root_changes
+"""
+        verdict, _reason, details = self.decide(files=SHARD_FILES, first_rule=old_api)
+        self.assertTrue(verdict)
+        self.assertIn("check-root:902", details["jobs"])
+        with self.assertRaisesRegex(skip.Full, "fixed root coverage"):
+            self.decide(files=SHARD_FILES, first_rule=old_api,
+                        fixed_inputs={(self.second, "pieces/test_helper.exs"): "1" * 40})
+
+    def test_candidate_rule_and_exclusions_are_not_read(self):
+        extra_exclusion = "pieces/e/e/test/spec_test.exs"
+        rule = RULE + f"\nROOT_B_TESTS.add({extra_exclusion!r})\n"
+        selection = (ROOT / "lib/elzoo/check_selection.ex").read_text()
+        files = ROOT_FILES | {"scripts/aggregate-shards.py": rule,
+                              "lib/elzoo/check_selection.ex":
+                                  selection.replace("@root_b_tests ~w(", f"@root_b_tests ~w({extra_exclusion} ")}
+        self.api.logs_by_job[ROOT_NAMES[2]] = root_marker(3, ["pieces/b/b"])
+        with self.assertRaisesRegex(skip.Full, "root-a shard 3 differs"):
+            self.decide(files)
+        del self.api.logs_by_job[ROOT_NAMES[2]]
+        self.assertTrue(self.decide(files)[0])
+
+    def test_missing_or_invalid_trusted_rule_refuses_sharded_evidence(self):
+        for source in (None, "def invalid("):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(skip.Full, "aggregate-shards.py"):
+                    self.decide(first_rule=source)
 
 
 class HttpTest(unittest.TestCase):
@@ -1328,7 +1581,7 @@ class SmallGateDecision(unittest.TestCase):
             with self.subTest(label=label):
                 api = FakeApi(second)
                 api.jobs = copy.deepcopy(jobs)
-                with self.assertRaisesRegex(skip.Full, "six backend jobs"):
+                with self.assertRaisesRegex(skip.Full, "six backend jobs|job name appears twice"):
                     skip.decide(env, run_git, api)
 
     def test_a_skipped_piece_job_keeps_the_full_run_valid(self):

@@ -447,14 +447,14 @@ AgentLoop's first model call); the binding's result is `elzoo.ai-text.result` ve
 - **Input.** Each received outcome is one engine `action_outcome` input under the ID
   `"ai:"` and the hex SHA-256 of the ETF of `{run_id, attempt_id, occurrence}` (67 bytes
   for any action ID), with the action's own Attempt in its context. Under
-  `budget_rule: :pause` the host samples the spec's trusted `context` for a
-  `pause_deadline` after the clock before it first submits the input. The first
-  submission fixes the frame and the whole context, that pause operand included; a retry
-  (the engine's `{:error, :unavailable}` or an exit, at most 20 times, 200 ms times the
-  attempt) sends them again. Only when the engine refuses the input before appending
-  anything for its passed pause operand (`{:error, :pause_deadline_required}`) is a fresh
-  operand taken, right before the next try is submitted (not when that try is scheduled),
-  and that try's frame and context are then fixed in turn. The worker keeps the IDs that
+  `budget_rule: :pause` the host confirms forwarding readiness before it
+  samples the spec's trusted `context` for a future `pause_deadline`. A failed
+  readiness read leaves the prepared frame and action correlation available for
+  retry. The worker samples the context immediately before the first engine call.
+  On `{:error, :unavailable}` or an unknown call exit it retries the same ID,
+  frame and context, at most 20 times at 200 ms times the attempt. A definite
+  pre-append `{:error, :pause_deadline_required}` allows a fresh operand at the
+  next submission, again after readiness. The worker keeps the IDs that
   the engine acknowledged
   (`{:ok, _}`): a later delivery of the same outcome, and a retry that was already due,
   give no input at all (also after the ID has left the Unit's retention). A context with
@@ -600,11 +600,12 @@ read that fails decides nothing (the timer and the reads are tried again 200 ms 
 and a replaced timer gives no input. At or after the deadline it sends one `wake` input
 under `"wake:"` and the hex SHA-256 of the ETF of `{run_id, attempt_id, deadline}` (the
 current Attempt), with the context `%{run_id, attempt_id}` and, under
-`budget_rule: :pause`, a future `pause_deadline` from the spec's trusted context (with
-none the wake is reported and tried again a second later; when the engine refuses it for
-a pause operand that passed before it took the input, a fresh operand is taken right
-before the wake is submitted again, so its pause window starts at that submission, not a
-second earlier; another refusal takes another). A wake
+`budget_rule: :pause`, a future `pause_deadline` sampled from the spec's trusted
+context after the timer confirms the current Attempt and deadline. With no future
+operand, the wake is reported and retried by the timer a second later. A definite
+pre-append `{:error, :pause_deadline_required}` permits a fresh operand at the next
+submission. An unavailable reply or unknown call exit keeps the sent ID, frame
+and context for the same timer target. A wake
 that the engine did not take (refused, or with no answer) is never sent again by the
 input retry: only its timer sends a wake again, no sooner than a second later and after
 it read the committed deadline and the current Attempt again, so a wake is sent only for
@@ -1292,3 +1293,9 @@ Cure outcome table and the engine's results.
   arity-3 `on_terminal` callback or call `status(host, run_ref, :with_incarnation)` and
   pass the returned reference to `reap(host, run_ref, incarnation)` when reaping from a
   delayed observer instead of falling back to unconditional `reap/2`.
+- ELZ-576 (#1072). AI outcomes and timer wakes under `budget_rule: :pause`
+  sample the trusted pause deadline after forwarding readiness and immediately
+  before submission. The pause window now starts after a confirmation read,
+  which can prevent a first-send refusal or retry. An uncertain submission
+  retains the exact ID, frame and context. A definite pre-append pause deadline
+  refusal permits a fresh operand at the next submission.
