@@ -44,7 +44,7 @@ membership tests demonstrate refusal at the instant of verification; they do not
 a privileged database actor after verification.
 
 Paths: `pieces/state/audit-log/piece.json`, `pieces/state/audit-log/README.md`,
-`docs/plans/release-plan.json` (own row only: manifest digest and unchanged Contract note),
+`docs/plans/release-plan.json` (own row only: manifest digest, `ready-contract` disposition and unchanged Contract note),
 `registry/catalogue.json` (own row if necessary), generated `LEDGER.md`, `docs/plans/views.md` and
 `docs/plans/dependencies.mmd`. No test or production source changes.
 
