@@ -4099,9 +4099,7 @@ defmodule Elzoo.RunEngine do
       ready = state.slots[key]
 
       cond do
-        protocol_version(s) == 2 and match?(%{phase: :ready, kind: "wait_event"}, ready) and
-          dispatch_allowed?(state, ready) and is_integer(at) and at <= @max_time and
-            at >= ready.deadline_ms ->
+        protocol_version(s) == 2 and ready_event_deadline?(state, ready, at) ->
           # An approved wait retains its request key when activation is deferred.
           # At its ready-slot deadline, refuse it before ASK can call release_waiting
           # (which cannot release an expired slot, and would end this drain without progress).
@@ -5330,10 +5328,10 @@ defmodule Elzoo.RunEngine do
               :no_retained_consent,
               :not_released
             ],
-       do: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
+       do: targeted_event_refusal(s, key)
 
   defp targeted_event_release(s, key, {:refused, {:deny_at_release, _}}),
-    do: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
+    do: targeted_event_refusal(s, key)
 
   defp targeted_event_release(s, _, {:ok, _, %{approval: :waiting}}),
     do: {:defer_activation, s}
@@ -5345,6 +5343,22 @@ defmodule Elzoo.RunEngine do
   defp targeted_event_release(s, _, {:error, reason}), do: {:error, reason, s}
   defp targeted_event_release(s, _, {:indeterminate, _}), do: halt(s, :delivery_unknown)
   defp targeted_event_release(s, _, _), do: {:error, :run_unavailable, s}
+
+  # Revalidation is a synchronous owner call. A definitive refusal that
+  # returns at the ready wait's deadline takes the deadline refusal, not
+  # the earlier approval reason. Genuine owner errors still follow their
+  # own clauses above.
+  defp targeted_event_refusal(s, key) do
+    {state, s} = read_state(s)
+    at = s.opts.clock.()
+
+    reason =
+      if ready_event_deadline?(state, state.slots[key], at),
+        do: "run_or_authority",
+        else: "approval_refused"
+
+    internal_outcome(s, key, "refused", reason, %{actual: 0})
+  end
 
   defp dispatch_released(s, key, slot, event_key) do
     with {:ok, s} <- continuation(s, key, :ready, %{}) do
@@ -6335,6 +6349,13 @@ defmodule Elzoo.RunEngine do
     do: 5
 
   defp int_payload_bytes(term), do: bytes(term) - 1
+
+  defp ready_event_deadline?(state, %{phase: :ready, kind: "wait_event"} = slot, at),
+    do:
+      dispatch_allowed?(state, slot) and is_integer(at) and at <= @max_time and
+        at >= slot.deadline_ms
+
+  defp ready_event_deadline?(_, _, _), do: false
 
   defp permitted?(state, slot, at),
     do: dispatch_allowed?(state, slot) and at < slot.deadline_ms

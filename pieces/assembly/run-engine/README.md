@@ -385,9 +385,10 @@ read a waiting ticket after activation commits.
 At the deadline, an eligible ready slot of the current Attempt takes the
 `run_or_authority` refusal, including an approved ready event that still has its
 request key after a failed or size-deferred activation. This also applies when
-a successful source-head read crosses the deadline and the owner and slot are
-still eligible. Before that deadline, a definitive refusal when releasing or
-revalidating its approval settles the selected ready event with
+a successful source-head read or a definitive approval revalidation refusal
+returns at or beyond the deadline and the owner and slot are still eligible.
+Before that deadline, a definitive refusal when releasing or revalidating
+its approval settles the selected ready event with
 `approval_refused`, without activating it. A release that is still waiting
 leaves the event ready for another drain and permits later eligible slots
 to progress. A paused drain leaves a ready slot for the next eligible drain.
@@ -3203,8 +3204,9 @@ fail). Listed finite scenarios, not a proof.
   reserved admission room stays ready and later eligible slots can progress.
   An applied or duplicate input can leave the wait deferred. Check `status/1`
   for the slot phase and `event_waits/3` for a committed waiting ticket. An
-  eligible ready wait is refused at its deadline, including when the
-  successful head read crosses it. A definitive approval refusal before that
+  eligible ready wait is refused at its deadline, including when a successful
+  head read or a definitive approval revalidation refusal returns at or after it.
+  A definitive approval refusal before that
   deadline settles the ready event as `approval_refused`; a release still
   waiting does not block later eligible work. A paused ready slot is
   reconsidered when a drain can select it.

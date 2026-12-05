@@ -308,6 +308,12 @@ defmodule Elzoo.RunEngine.V2SourceReleaseProbe do
           send(parent, {:targeted_release, command.attempt_id, result})
           result
 
+        {:advance_after_release, parent, clock, at} ->
+          result = GenServer.call(owner, message)
+          Agent.update(clock, fn _ -> at end)
+          send(parent, {:targeted_release, command.attempt_id, result})
+          result
+
         other ->
           other || GenServer.call(owner, message)
       end
@@ -1600,6 +1606,30 @@ defmodule Elzoo.RunEngineV2SourceTest do
         if reason == :delivery_unknown,
           do: assert(view(engine).reconciliation == :delivery_unknown)
       end
+    end
+
+    test "an actual approval refusal returned at the wait deadline takes the ready deadline refusal" do
+      mode = agent(nil)
+      {c, engine, calls, key} = approved_ready_event(release_probe: mode)
+      assert %{phase: :ready, request_key: ^key, deadline_ms: 40_000} = unit_state(c).slots[{1, 0}]
+      sampled = Agent.get(calls, & &1.heads)
+      Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
+      Agent.update(c.clock, fn _ -> 39_999 end)
+
+      # The real released consent expired at 20,000. Revalidate it before the
+      # ready wait's deadline, then cross that deadline before returning the
+      # owner's actual definitive refusal to the engine.
+      parent = self()
+      Agent.update(mode, fn _ -> {:advance_after_release, parent, c.clock, 40_000} end)
+      assert {:ok, :applied} = activation_wake(engine, "approval-at-deadline")
+      assert_receive {:targeted_release, "attempt", {:refused, reason}}
+      assert reason in [:expired, :evidence_too_old]
+      assert Agent.get(c.clock, & &1) == 40_000
+      assert_ready_refusal(c)
+      assert %{phase: :waiting, action_id: "later"} = unit_state(c).slots[{2, 0}]
+      assert {:ok, :duplicate} = activation_wake(engine, "approval-at-deadline")
+      assert_ready_refusal(c)
+      assert Agent.get(calls, & &1.heads) == sampled
     end
 
     test "owner rollover during the targeted release read closes the old Attempt before any refusal" do
