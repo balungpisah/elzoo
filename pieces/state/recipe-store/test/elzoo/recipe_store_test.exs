@@ -44,6 +44,31 @@ defmodule Elzoo.RecipeStoreTest do
     %{store: store, tenant: tenant, c: H.caller(tenant), stream: H.stream(tenant)}
   end
 
+  @tag capture_log: true
+  test "guard_names_the_failure" do
+    repo = Elzoo.RecipeStore.QuoteOnRepo
+
+    start_supervised!(
+      {repo,
+       url: H.url!(),
+       pool_size: 1,
+       parameters: [quote_all_identifiers: "on"],
+       types: Elzoo.RecipeStore.QuoteOnTypes,
+       log: false}
+    )
+
+    error = assert_raise RuntimeError, fn -> H.database_guard!(repo) end
+    assert error.message =~ "Postgrex.QueryError"
+    assert error.message =~ "quote_all_identifiers"
+    refute error.message =~ "unreachable"
+
+    :ok = stop_supervised(repo)
+
+    assert_raise RuntimeError, ~r/ELZOO_TEST_DATABASE_URL is unreachable/, fn ->
+      H.database_guard!(repo)
+    end
+  end
+
   defp put!(rs, c, package) do
     {:ok, identity} = RecipeStore.put(rs, c, package)
     identity
