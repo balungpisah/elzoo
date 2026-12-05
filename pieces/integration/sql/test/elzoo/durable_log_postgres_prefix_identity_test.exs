@@ -183,6 +183,8 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
         admin_sql.("DROP ROLE IF EXISTS #{runtime}, #{granted}")
         Supervisor.stop(admin)
       end
+
+      IO.puts("ELZOO SQL ELZ-568 prefix identity administrator scenarios ADMIN READY")
     end
 
     defp database_endpoint(url) do
@@ -195,6 +197,10 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
         migrate(c, RolePrefixIdentityMigration)
       end
     end
+  else
+    IO.puts(
+      "ELZOO SQL ELZ-568 prefix identity NOT EXERCISED: ELZOO_TEST_ADMIN_DATABASE_URL is unset"
+    )
   end
 
   test "runtime role keeps its Store operations and cannot bypass invalidation", c do
