@@ -734,14 +734,31 @@ the check reports an amendment, the queue also requires:
   call. That head counts as the head it started from only when its first parent is that head, its second parent that
   `main` commit, and `git show --remerge-diff --no-ext-diff --format= <head>` is empty (Git 2.36 or later). Any other
   head (a merge of `main` pushed by anyone else, or one with a conflict resolution) needs its own review record: after
-  the last review of an amending pull request, nobody but the queue merges `main` into it. A pull request without an
-  amendment is not held to review records by the queue, as before.
+  the last review of an amending pull request, nobody but the queue merges `main` into it.
 - **the coordinator's comment** when an acceptance line was printed: an `Amended:` item that cites a comment on the
   task's issue (`https://github.com/balungpisah/elzoo/issues/<n>#issuecomment-<id>`) whose author is the queue's login
   (`gh api user`), read through the API. Else "acceptance changed without the coordinator's comment".
 - **the one-PR issue** of a new row: an open issue, not a pull request, whose title is the row's title and whose body
   is already the new task file (the coordinator creates it from the file first). Else "one-PR issue #<n> is not this
   task's issue".
+
+**Review admission for every task pull request (ELZ-552).** The same five-line review record, reviewer identity,
+chain and verdict rules apply even without amendments (without the mark requirement). The queue refuses with
+`no review record covers the head: <reason>` before choosing evidence and again before merging. For an ordinary
+task, a two-parent merge of canonical main is exempt when its first parent is the earlier head, its second parent
+is an ancestor of current main, and its remerge diff is empty or touches only `LEDGER.md`, `docs/plans/views.md`
+and `docs/plans/dependencies.mmd`. A chain can cross those merges, including a pass starting at the merge; the
+amendment rule above is unchanged. This examines the merge's own resolution, not how main changes code meaning.
+
+Before merging, the queue reads every page of statuses for the exact head, not the combined status, and requires
+the newest `Devin Review` status from `devin-ai-integration[bot]` to be successful. Only the queue's own clean
+update merge described above can inherit success from its starting head. A pending status is waited on within
+the PR deadline; failure, error, absence or pending at the deadline requires a comment by the queue login with
+`Automated review replaced: <full head SHA>`. This is an attestation, not an authentication of which actor posted
+it or whether the 10-minute condition in section 6 passed. The queue reads every page of GraphQL review threads
+and refuses any unresolved thread. These checks bind only queue-made merges; without ELZ-495's main protection
+(`enforce_admins: true` and merges restricted to the queue's login), hand merges bypass every queue check.
+With the protection in force, only the queue's identity can merge.
 
 **The queue's start.** It runs from a clean checkout of the current `main`: it compares the checkout's `HEAD` with the
 API's `main` and refuses local changes to tracked files, because `--live` reads that checkout's plan. Run
