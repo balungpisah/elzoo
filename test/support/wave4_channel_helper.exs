@@ -45,6 +45,167 @@ defmodule Elzoo.Wave4ChannelTestHelper do
 
   def start_database!, do: Elzoo.RunEngine.TestHelper.database()
 
+  def command_namespace!(fixture) do
+    prefix = fixture.prefix <> "_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
+    :ok = Ecto.Migrator.up(TestRepo, 1, TestMigration, prefix: prefix, log: false)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      SQL.query!(TestRepo, "DROP SCHEMA #{Postgres.identifier(prefix)} CASCADE", [], log: false)
+    end)
+
+    {_, store} = fixture.command_store
+    PostgresHarness.attach(TestRepo, prefix, store.fold, store.limits, fixture.controller)
+  end
+
+  def cutover_options(fixture, store, profile) do
+    alias Elzoo.Wave4ChannelExample.{CommandBindings, NativeBindings}
+
+    reply? = Map.has_key?(profile, :reply_source_id)
+    builder = if reply?, do: :build_reply, else: :build
+
+    {:ok, handles} =
+      apply(CommandBindings, builder, [store, fixture.gates, fixture.command_options])
+
+    native = %{fixture.native | engine: NativeBindings.build(profile)}
+
+    Keyword.merge(fixture.host_options,
+      profile: profile,
+      bindings: [trigger_binding(profile)],
+      command_store: store,
+      handles: handles,
+      native: native,
+      authority: default_authority(profile, handles, fixture.clock, reply?)
+    )
+  end
+
+  # The pre-ELZ-419 writer stored descriptor-v1 commands with this v1
+  # canonical request and mutation binding, without v2 timing fields.
+  def append_v1_command!(store, profile, command, sequence) do
+    alias Elzoo.{Authorization, CheckedCommand.Codec, CheckedCommand.Values}
+    alias Elzoo.DurableLog.Codec, as: LogCodec
+
+    identity = {profile.tenant, profile.actor, command.operation_id}
+    descriptor = {command.descriptor, 1, :crypto.hash(:sha256, command.descriptor)}
+    resource = profile.conversation_id
+    expected = command.revision
+    {:ok, portable} = Values.json_payload(command.payload)
+
+    {:ok, canonical} =
+      Codec.canonical_request(
+        profile.tenant,
+        profile.actor,
+        command.operation_id,
+        descriptor,
+        resource,
+        expected,
+        portable,
+        command.facts
+      )
+
+    {prepared, binding, decision, outcome, delta} =
+      case command do
+        %{writes: writes, response: response} ->
+          proposal = %{
+            tenant: profile.tenant,
+            resource: resource,
+            action_id: command.operation_id,
+            payload: portable,
+            writes: writes,
+            proposer: profile.actor,
+            effect_class: "conversation.write"
+          }
+
+          authority = %{
+            proposer: profile.actor,
+            effect_class: "conversation.write",
+            own: writes,
+            parent: :none
+          }
+
+          {:ok, decision} = Authorization.decide(policy(), proposal, authority)
+          outcome = {:completed, %{revision: expected + 1, response: response}}
+
+          {{writes, response}, Codec.mutation_binding(canonical, writes, response), decision,
+           outcome, {resource, expected, expected + 1, writes}}
+
+        _ ->
+          {:none, nil, :none, {:denied, {:gate, "maintenance"}}, :none}
+      end
+
+    bytes =
+      :erlang.term_to_binary(
+        {:checked_command_record, 1, identity, descriptor, canonical, LogCodec.hash(canonical),
+         resource, expected, command.payload, portable, command.facts, prepared, binding, decision,
+         outcome, delta, []},
+        [:deterministic]
+      )
+
+    row = command_row(profile.tenant, sequence, "checked_command", 1, bytes)
+
+    items =
+      case Map.get(command, :destination) do
+        nil ->
+          []
+
+        destination ->
+          item = %{
+            stream: row.stream,
+            sequence: sequence,
+            position: 1,
+            destination: destination,
+            payload:
+              Jason.encode!(%{
+                "type" => "checked_command",
+                "version" => 1,
+                "tenant" => profile.tenant,
+                "actor" => profile.actor,
+                "operation_id" => command.operation_id,
+                "resource" => resource,
+                "revision" => expected + 1
+              }),
+            nonce: row.nonce,
+            state: :pending,
+            ack_nonce: nil,
+            ack_digest: nil,
+            idempotency_key: LogCodec.item_key(row.stream, sequence, 1)
+          }
+
+          [Map.put(item, :digest, LogCodec.hash(LogCodec.item_bytes(item)))]
+      end
+
+    {:committed, ^sequence} = append_command_row(store, row, items)
+    {outcome, items}
+  end
+
+  def command_row(tenant, sequence, kind, schema, bytes) do
+    row = %Elzoo.DurableLog.Record{
+      stream: command_stream(tenant),
+      sequence: sequence,
+      kind: kind,
+      schema_version: schema,
+      payload: bytes,
+      nonce: :crypto.strong_rand_bytes(16)
+    }
+
+    %{row | digest: Elzoo.DurableLog.digest(row)}
+  end
+
+  def append_command_row(store, row, items \\ []) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
+    expected = row.sequence - 1
+
+    Store.write(store, :append, [row.stream, expected, [row], items], %{
+      operation: :append,
+      stream: row.stream,
+      expected: expected,
+      target: row.sequence,
+      nonce: row.nonce,
+      digest: Codec.hash([Elzoo.DurableLog.canonical_bytes(row)])
+    })
+  end
+
   def fixture(options \\ []) do
     ensure_registry!(Elzoo.RunEngine.TestRegistry)
     ensure_registry!(Elzoo.RunEngine.UnitRegistry)
@@ -333,7 +494,7 @@ defmodule Elzoo.Wave4ChannelTestHelper do
     webhook = [
       source_id: source_id,
       key: Keyword.get(options, :key, fn -> {:ok, signing_key} end),
-      clock: fn -> System.system_time(:second) end,
+      clock: Keyword.get(options, :webhook_clock, fn -> System.system_time(:second) end),
       principal: webhook_principal,
       admit:
         Keyword.get(options, :admit, fn event, trusted ->
