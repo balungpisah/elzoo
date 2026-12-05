@@ -619,6 +619,12 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-566](https://github.com/balungpisah/elzoo/issues/1414) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-567](https://github.com/balungpisah/elzoo/issues/1420) | V2 / later | ELZ-566 | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-569](https://github.com/balungpisah/elzoo/issues/1454) | V2 / later | none | published 2026-12-04 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-571](https://github.com/balungpisah/elzoo/issues/1465) | V2 / later | ELZ-419, ELZ-567 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-572](https://github.com/balungpisah/elzoo/issues/1466) | V2 / later | ELZ-419, ELZ-567, ELZ-571 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-575](https://github.com/balungpisah/elzoo/issues/1467) | V2 / later | ELZ-430, ELZ-505 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-576](https://github.com/balungpisah/elzoo/issues/1468) | V2 / later | ELZ-421 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-577](https://github.com/balungpisah/elzoo/issues/1469) | V2 / later | ELZ-154 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-578](https://github.com/balungpisah/elzoo/issues/1470) | V2 / later | ELZ-576 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7532,6 +7538,66 @@ Publication copy: [tasks/ELZ-569-hosted-required-gate.md](../../tasks/ELZ-569-ho
 ELZ-570 — CI: prepare the evidence readers for the root-a matrix
 
 Publication copy: [tasks/ELZ-570-root-shard-readers.md](../../tasks/ELZ-570-root-shard-readers.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-571
+
+ELZ-571 — Wave 4 exposes the conversation window in its read view
+
+Publication copy: [tasks/ELZ-571-wave4-conversation-view-window.md](../../tasks/ELZ-571-wave4-conversation-view-window.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-572
+
+ELZ-572 — Wave 4 supports an offline cutover from the old checked-command resource
+
+Publication copy: [tasks/ELZ-572-wave4-checked-command-v1-cutover.md](../../tasks/ELZ-572-wave4-checked-command-v1-cutover.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-575
+
+ELZ-575 — assembly/run-engine lets later slots progress when an event wait cannot activate within the state bound
+
+Publication copy: [tasks/ELZ-575-run-engine-skip-oversize-event-activation.md](../../tasks/ELZ-575-run-engine-skip-oversize-event-activation.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-576
+
+ELZ-576 — assembly/run-host samples the pause deadline after confirming engine readiness
+
+Publication copy: [tasks/ELZ-576-run-host-sample-pause-at-submit.md](../../tasks/ELZ-576-run-host-sample-pause-at-submit.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-577
+
+ELZ-577 — delivery/data-stream keeps admission deadline coverage when a sample misses its time window
+
+Publication copy: [tasks/ELZ-577-data-stream-bound-admission-sweep.md](../../tasks/ELZ-577-data-stream-bound-admission-sweep.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-578
+
+ELZ-578 — assembly/run-host preserves the host exit reason during a child shutdown cascade
+
+Publication copy: [tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md](../../tasks/ELZ-578-run-host-parent-exit-precedes-child-cascade.md).
 
 **Product aims:** P09.
 
