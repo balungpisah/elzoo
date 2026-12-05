@@ -4138,6 +4138,52 @@ defmodule Elzoo.Artifact.CleanupScenarios do
     assert {:ok, [%{state: :deleted}]} = Artifact.versions(art, c, id)
   end
 
+  def invalid_confirmation_clock(%{art: base, clock: clock}) do
+    art = %{base | checkpoint_rows: :never}
+    c = H.caller("invalid-confirmation-clock")
+    id = "version"
+    stream = Record.stream(c.tenant, id)
+    assert {:ok, rec} = Artifact.put(art, c, id, H.input("bytes"))
+    deletion_stamp = H.epoch() + art.staging_ttl_ms
+    deleted = %{rec | state: :deleted, state_at: deletion_stamp}
+
+    CheckpointScenarios.append_specs(art.store, stream, [
+      {Record.deleted(), Record.version(), Record.payload(deleted)}
+    ])
+
+    assert %{status: :found} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+
+    # The reading clears both lower bounds, but is outside the valid
+    # signed-bigint timestamp domain. No confirmation may be attempted.
+    invalid = 0x8000000000000000
+    refute Record.stamp?(invalid)
+    TestClock.set(clock, invalid)
+    parent = self()
+
+    intercept = fn
+      :append, [^stream, _, _, _] ->
+        send(parent, :invalid_clock_append)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
+
+    assert {:ok, result} = Artifact.delete_all(counted, c, id)
+    refute_received :invalid_clock_append
+    assert %{complete: false, cleanup: %{1 => :deleted}, confirmed: []} = result
+    refute Map.has_key?(result, :interrupted)
+    assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, rec.object_key)
+    assert stamped(art.store, stream) == []
+
+    TestClock.set(clock, deletion_stamp)
+    assert {:ok, %{complete: true, confirmed: [1]}} = Artifact.delete_all(art, c, id)
+    assert stamped(art.store, stream) == [{1, "deleted", deletion_stamp}]
+    assert {:ok, [%{state: :deleted}]} = Artifact.versions(art, c, id)
+  end
+
   def repeat_window(%{art: base, clock: clock}, fake) do
     art = %{base | checkpoint_rows: :never}
     c = H.caller("window-repeat")
@@ -4338,7 +4384,7 @@ defmodule Elzoo.Artifact.CleanupScenarios do
     id = "version"
     stream = Record.stream(c.tenant, id)
 
-    for v <- 1..6 do
+    for v <- 1..10 do
       assert {:ok, %{version: ^v}} = Artifact.put(art, c, id, H.input("bytes"))
     end
 
@@ -4349,7 +4395,7 @@ defmodule Elzoo.Artifact.CleanupScenarios do
     intercept = fn
       :append, [^stream, revision, [%{kind: "artifact_absent"} | _] = rows, _] ->
         send(parent, {:confirm_batch, revision, length(rows)})
-        if length(rows) == 2, do: {:reply, {:error, :unavailable}}, else: :pass
+        if revision == 34 and length(rows) == 4, do: {:reply, {:error, :unavailable}}, else: :pass
 
       _, _ ->
         :pass
@@ -4357,19 +4403,25 @@ defmodule Elzoo.Artifact.CleanupScenarios do
 
     counted = %{art | store: CountingStore.wrap(art.store, self(), intercept)}
 
-    assert {:ok, %{confirmed: [1, 2, 3, 4], confirm_interrupted: {:commit_failed, :indeterminate}}} =
-             Artifact.reap(counted, c, id)
+    assert {:ok, result} = Artifact.reap(counted, c, id)
 
-    assert_received {:confirm_batch, 18, 4}
-    assert_received {:confirm_batch, 22, 2}
+    # Batches are 4 + 4 + 2. The second fails; the final two-row
+    # batch would succeed if mistakenly attempted at the same revision.
+    assert_received {:confirm_batch, 30, 4}
+    assert_received {:confirm_batch, 34, 4}
     refute_received {:confirm_batch, _, _}
+
+    assert %{confirmed: [1, 2, 3, 4], confirm_interrupted: {:commit_failed, :indeterminate}} =
+             result
+
     assert Enum.map(stamped(art.store, stream), &elem(&1, 0)) == [1, 2, 3, 4]
     before = delete_count(fake)
 
-    assert {:ok, %{confirmed: [5, 6], cleanup: %{5 => :deleted, 6 => :deleted}}} =
-             Artifact.reap(art, c, id)
-
-    assert delete_count(fake) - before == 2
+    pending = Enum.to_list(5..10)
+    cleanup = Map.new(pending, &{&1, :deleted})
+    assert {:ok, %{confirmed: ^pending, cleanup: ^cleanup}} = Artifact.reap(art, c, id)
+    assert delete_count(fake) - before == 6
+    assert Enum.map(stamped(art.store, stream), &elem(&1, 0)) == Enum.to_list(1..10)
   end
 
   def retry_after_confirmation(%{art: base, clock: clock}, fake) do

@@ -2917,6 +2917,11 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.CleanupScenarios.regressed_clock(m)
   end
 
+  test "ELZ-534 a clock outside the timestamp domain leaves deletion pending" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.CleanupScenarios.invalid_confirmation_clock(m)
+  end
+
   test "ELZ-534 repeat after the window records absence and only sweep touches a stray key" do
     {m, fake} = fake_memory()
     Elzoo.Artifact.CleanupScenarios.repeat_window(m, fake)
