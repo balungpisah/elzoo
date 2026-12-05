@@ -59,6 +59,17 @@ SHARD_NAMES = tuple(f"check-aggregate ({i}/3)" for i in range(1, 4))
 def shard_marker(i, ids=None):
     return f"ELZOO AGGREGATE SHARD PASSED {i}/3 ids={queue.SHARDS.digest(ids or SHARDS[i - 1])}"
 
+ROOT_CONSTANTS = SHARD_CONSTANTS | {"root_shard_size": 2, "root_heavy": ["c/c"]}
+ROOT_PATHS = [f"pieces/{piece}/test/spec_test.exs" for shard in SHARDS for piece in shard]
+ROOT_PATHS += ["pieces/assembly/run-engine/test/elzoo/run_engine_test.exs",
+               "pieces/examples-only/piece/examples/spec_test.exs"]
+ROOT_NAMES = tuple(f"check-root ({i}/3)" for i in range(1, 4))
+
+
+def root_marker(i, dirs=None):
+    dirs = [f"pieces/{piece}" for piece in SHARDS[i - 1]] if dirs is None else dirs
+    return f"ELZOO ROOT A SHARD PASSED {i}/3 dirs={queue.SHARDS.digest(dirs)}"
+
 
 class Fake:
     def __init__(self, split=False):
@@ -76,6 +87,10 @@ class Fake:
         self.shard_files = ({queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE),
                              queue.SHARDS.CONSTANTS: json.dumps(SHARD_CONSTANTS)} if split
                             else {queue.SHARDS.CATALOGUE: json.dumps(SHARD_CATALOGUE)})
+        self.base_shard_constants = {M: json.dumps(SHARD_CONSTANTS)} if split else {}
+        self.fixed_inputs = {}
+        self.root_paths = []
+        self.root_count_line = 3
         self.shard_count_line = 3      # the K of the plan line
         self.expanded_when_skipped = False  # a skipped shape that lists the expanded shard jobs, all skipped
         self.calls = []
@@ -225,6 +240,14 @@ class Fake:
         self.checkout_repo = None      # a real repository that stands for the queue's checkout
         self.issue_objects = {}        # issue number -> the issue as the API returns it (one-PR path)
 
+    def activate_root_matrix(self):
+        self.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(ROOT_CONSTANTS)
+        self.root_paths = ROOT_PATHS
+        self.NAMES = tuple(name for name in self.NAMES if name != "check-root") + ROOT_NAMES
+        self.ALL = tuple(name for name in self.ALL if name != "check-root") + ROOT_NAMES + (queue.ROOT_SKIPPED_NAME,)
+        del self.PART_MARKERS["check-root"]
+        self.PART_MARKERS.update({name: root_marker(i) for i, name in enumerate(ROOT_NAMES, 1)})
+
     def check_run(self, run_id, name, status="completed", conclusion="success", **changes):
         run = dict(id=run_id, name=name, head_sha=self.pr["headRefOid"], status=status,
                    conclusion=conclusion if status == "completed" else None, app={"id": 15368})
@@ -329,11 +352,11 @@ class Fake:
                 continue
             # ELZ-542: GitHub expands the aggregate matrix only when the work jobs run; otherwise it lists the one
             # unexpanded job, skipped.
-            if name in SHARD_NAMES and docs and not self.expanded_when_skipped:
+            if name in SHARD_NAMES + ROOT_NAMES and docs and not self.expanded_when_skipped:
                 continue
-            if name == queue.AGGREGATE_SKIPPED_NAME and (not docs or self.expanded_when_skipped):
+            if name in (queue.AGGREGATE_SKIPPED_NAME, queue.ROOT_SKIPPED_NAME) and (not docs or self.expanded_when_skipped):
                 continue
-            skipped = ((docs and name in self.PART_MARKERS) or name == queue.AGGREGATE_SKIPPED_NAME
+            skipped = ((docs and name in self.PART_MARKERS) or name in (queue.AGGREGATE_SKIPPED_NAME, queue.ROOT_SKIPPED_NAME)
                        or (name == "check-piece" and not piece)
                        or (name == "check-spike" and not spike))
             steps = ([] if skipped else
@@ -378,6 +401,8 @@ class Fake:
         stamp = "2026-11-07T13:00:00.0000000Z "
         # ELZ-542: the plan job of a split run prints the count of aggregate shards in every shape.
         count = stamp + f"ELZOO AGGREGATE PLAN: shards={self.shard_count_line}\n" if self.split else ""
+        if self.root_paths:
+            count += stamp + f"ELZOO ROOT A PLAN: shards={self.root_count_line}\n"
         if base == 600:
             return {"check-plan": step_script_log("Plan the work jobs") + stamp + "ELZOO PLAN: run=false skip=false docs_only=false\n"
                     + stamp + "ELZOO SPIKE PLAN: spike=true spike_only=true\n" + count,
@@ -449,15 +474,27 @@ class Fake:
             out = self.real_git_text(argv[1:])
         elif argv[:3] == ["git", "show", "--remerge-diff"] and self.real_repo is not None:
             out = self.real_git_text(argv[1:])
-        elif argv[:2] == ["git", "ls-tree"]:
-            out = argv[-1] if argv[-1] in self.shard_files and argv[3] == self.pr["headRefOid"] else ""
+        elif argv[:3] == ["git", "ls-tree", "--name-only"]:
+            rev = argv[3]
+            out = argv[-1] if (argv[-1] in self.shard_files if rev == self.pr["headRefOid"]
+                               else rev in self.base_shard_constants) else ""
+        elif argv[:5] == ["git", "ls-tree", "-r", "-z", "--name-only"]:
+            out = "\0".join(self.root_paths)
+        elif argv[:3] == ["git", "ls-tree", "-r"]:
+            entries = ((path, self.fixed_inputs.get((argv[3], path), "f" * 40)) for path in argv[5:])
+            out = "\n".join(f"100644 blob {oid}\t{path}" for path, oid in entries if oid)
         elif argv[:2] == ["git", "show"]:
             head, path = argv[2].split(":", 1)
-            if head != self.pr["headRefOid"] or path not in self.shard_files:
+            if head != self.pr["headRefOid"] and path == queue.AGGREGATE_CONSTANTS:
+                out = self.base_shard_constants[head]
+            elif head == self.pr["headRefOid"] and path in self.shard_files:
+                out = self.shard_files[path]
+            else:
                 raise queue.QueueError(f"git show {argv[2]} failed")
-            out = self.shard_files[path]
         elif argv[:3] == ["git", "rev-list", "--first-parent"]:
             out = "\n".join(self.first_parent_chain or [self.canonical_main])
+        elif argv == ["git", "rev-parse", "HEAD"]:
+            out = self.checkout_head or self.canonical_main
         elif argv[:2] == ["git", "rev-parse"]:
             out = M if argv[-1].endswith("/main") else self.pr["headRefOid"]
         elif argv[:2] == ["git", "merge-base"]:
@@ -3251,7 +3288,7 @@ class AggregateShards(unittest.TestCase):
     def test_the_complete_unit_merges_and_names_every_shard_job(self):
         self.q.process(79)
         self.assertTrue(self.fake.merged)
-        for name in SHARD_NAMES:
+        for name in ("check-root",) + SHARD_NAMES:
             self.assertIn(f"{name}:{self.fake.job_id(201, name)}", self.fake.messages[-1])
         shows = [c for c in self.fake.calls if c[:2] == ["git", "show"]]
         self.assertIn(["git", "show", f"{A}:registry/catalogue.json"], shows)
@@ -3370,6 +3407,7 @@ class AggregateShards(unittest.TestCase):
                     self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
                 self.fake.expanded_when_skipped = True
                 with self.assertRaisesRegex(queue.QueueError, "needs the one unexpanded aggregate matrix job"):
+                    self.q.fetch(self.fake.pr)
                     self.q.evidence(700, self.fake.pr, 10)
 
     def test_the_plan_count_is_one_well_formed_k_in_every_shape(self):
@@ -3391,6 +3429,7 @@ class AggregateShards(unittest.TestCase):
                     self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
                 self.fake.shard_count_line = 2
                 with self.assertRaisesRegex(queue.QueueError, "count of aggregate shards"):
+                    self.q.fetch(self.fake.pr)
                     self.q.evidence(700, self.fake.pr, 10)
 
     def test_the_retired_aggregate_marker_is_refused_in_a_shard_job(self):
@@ -3434,6 +3473,192 @@ class AggregateShards(unittest.TestCase):
                     {"name": "Verify the GitHub-hosted runner", "conclusion": "success"}]}}
                 with self.assertRaises(queue.QueueError):
                     self.q.process(79)
+
+
+class RootMatrixEvidence(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake(split=True)
+        self.fake.activate_root_matrix()
+        self.q = self.fake.make_queue()
+
+    def refuses(self, pattern):
+        with self.assertRaisesRegex(queue.QueueError, pattern):
+            self.q.process(79)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    def test_reports_full_and_permitted_skipped_matrix_jobs(self):
+        for mode in ("full", "docs-only", "piece", "spike"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                base = 201
+                names = ROOT_NAMES
+                if mode != "full":
+                    self.fake.pr_runs = [self.fake.pr_run(700)]
+                    names = (queue.ROOT_SKIPPED_NAME,)
+                    if mode == "docs-only":
+                        base = 400
+                        self.fake.docs_runs = {700}
+                        self.fake.diff_paths = ["docs/sample.md"]
+                    elif mode == "piece":
+                        base = 500
+                        self.fake.piece_runs = {700}
+                        self.fake.diff_paths = ["pieces/core/port/lib/port.ex"]
+                    else:
+                        base = 600
+                        self.fake.spike_runs = {700}
+                        self.fake.diff_paths = ["spikes/ash_foundation/mix.exs"]
+                self.q.process(79)
+                report = next(line for line in self.fake.messages if line.startswith("ELZOO MERGE EVIDENCE"))
+                for name in names:
+                    self.assertIn(f"{name}:{self.fake.job_id(base, name)}", report)
+                self.assertNotIn("check-root:", report)
+
+    def test_root_digest_must_cover_the_trusted_directories(self):
+        self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2, ["pieces/a/a"])
+        self.refuses("root-a shard 2 differs from the queue's partition")
+
+    def test_a_root_warning_is_reported_and_the_run_is_accepted(self):
+        warning = "ELZOO ROOT A SHARD OVER BUDGET 2/3: 1201 s > 1200 s"
+        self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + warning + "\n"
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertIn(warning, self.fake.messages)
+
+    def test_mixed_fixed_and_root_matrix_jobs_are_refused(self):
+        self.fake.ALL += ("check-root",)
+        self.fake.PART_MARKERS["check-root"] = "ELZOO ROOT A SUITE PASSED"
+        self.refuses("Expected exactly")
+
+    def test_fixed_jobs_on_matrix_constants_and_matrix_on_fixed_constants_are_refused(self):
+        self.fake = Fake(split=True)
+        self.q = self.fake.make_queue()
+        self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(ROOT_CONSTANTS)
+        self.refuses("Root-a jobs do not match")
+        self.setUp()
+        self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(SHARD_CONSTANTS)
+        self.refuses("Root-a jobs do not match")
+
+    def docs_only(self):
+        self.fake.pr_runs = [self.fake.pr_run(700)]
+        self.fake.docs_runs = {700}
+        self.fake.diff_paths = ["docs/sample.md"]
+
+    def test_unexpanded_root_matrix_is_refused_on_fixed_constants(self):
+        self.docs_only()
+        self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(SHARD_CONSTANTS)
+        self.refuses("Root-a jobs do not match")
+
+    def test_skipped_root_matrix_requires_exactly_one_plan_count(self):
+        for count_lines in ([], ["3", "3"]):
+            with self.subTest(count_lines=count_lines):
+                self.setUp()
+                self.docs_only()
+                plan = self.fake.job_log(self.fake.job_id(400, "check-plan"))
+                remaining = [line for line in plan.splitlines() if queue.ROOT_PLAN_LINE not in line]
+                self.fake.logs_by_job["check-plan"] = "\n".join(
+                    remaining + [queue.ROOT_PLAN_LINE + count for count in count_lines]
+                )
+                self.refuses("count of root-a shards \\(3\\) exactly once")
+
+    def test_root_plan_count_outside_plan_job_is_refused(self):
+        self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + queue.ROOT_PLAN_LINE + "3\n"
+        self.refuses("Root-a plan line outside the plan job")
+
+    def test_bad_numbered_jobs_counts_and_markers_are_refused(self):
+        for kind in ("missing", "extra", "duplicate", "wrong count", "plan count", "missing marker",
+                     "duplicate marker", "wrong part marker", "misplaced marker", "bare extra marker"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == "missing":
+                    self.fake.drop_jobs = {ROOT_NAMES[0]}
+                elif kind in ("extra", "duplicate"):
+                    self.fake.other_job_changes = {"name": "check-root (4/3)" if kind == "extra" else ROOT_NAMES[1]}
+                elif kind == "wrong count":
+                    self.fake.jobs_changes[ROOT_NAMES[1]] = {"name": "check-root (2/4)"}
+                elif kind == "plan count":
+                    self.fake.root_count_line = 2
+                elif kind == "missing marker":
+                    self.fake.logs_by_job[ROOT_NAMES[1]] = ""
+                elif kind == "duplicate marker":
+                    self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + root_marker(2)
+                elif kind == "wrong part marker":
+                    self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + shard_marker(2)
+                elif kind == "bare extra marker":
+                    self.fake.logs_by_job[ROOT_NAMES[1]] = root_marker(2) + "\n" + queue.ROOT_SHARD_MARKER
+                else:
+                    plan = self.fake.job_log(self.fake.job_id(201, "check-plan"))
+                    self.fake.logs_by_job["check-plan"] = plan + root_marker(2)
+                self.refuses("shard|marker|job name appears twice")
+
+    def test_incomplete_root_constant_pair_is_refused(self):
+        del_key = dict(ROOT_CONSTANTS)
+        del del_key["root_heavy"]
+        self.fake.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(del_key)
+        self.refuses("both root_shard_size and root_heavy")
+
+    def test_trusted_base_refuses_fixed_and_legacy_downgrades(self):
+        for base, split in ((ROOT_CONSTANTS, True), (ROOT_CONSTANTS, False), (SHARD_CONSTANTS, False)):
+            with self.subTest(base=base, split=split):
+                self.fake = Fake(split=split)
+                self.fake.base_shard_constants[M] = json.dumps(base)
+                self.q = self.fake.make_queue()
+                self.refuses("downgrades")
+
+    def test_fixed_evidence_refuses_altered_or_missing_coverage_inputs(self):
+        for path in ("lib/elzoo/check_selection.ex", "pieces/test_helper.exs",
+                     "test/support/cure_consumer_case_test_helper.exs"):
+            for oid in (None, "1" * 40):
+                with self.subTest(path=path, oid=oid):
+                    self.fake = Fake(split=True)
+                    self.fake.fixed_inputs[A, path] = oid
+                    self.q = self.fake.make_queue()
+                    self.refuses("Fixed root coverage inputs are missing or changed: " + path)
+
+    def test_second_candidate_uses_matrix_base_in_the_same_queue(self):
+        self.fake.merge_oid = "e" * 40
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        # Same queue and startup checkout; main now includes the activation.
+        first_merge = self.fake.merge_oid
+        self.fake.__init__(split=True)
+        self.fake.pr.update(number=80, headRefOid=B)
+        self.fake.checkout_head = M
+        self.fake.canonical_main = first_merge
+        self.fake.base_shard_constants[first_merge] = json.dumps(ROOT_CONSTANTS)
+        with self.assertRaisesRegex(queue.QueueError, "downgrades"):
+            self.q.process(80)
+        self.assertFalse(self.fake.merged)
+        self.assertFalse(self.fake.commands(["gh", "pr", "merge"]))
+
+    def test_base_change_to_an_ancestor_revalidates_existing_evidence(self):
+        self.fake = Fake(split=True)
+        self.q = self.fake.make_queue()
+        original = self.q.await_required_checks
+
+        def checks(pr):
+            original(pr)
+            self.fake.canonical_main = "e" * 40
+            self.fake.base_shard_constants[self.fake.canonical_main] = json.dumps(ROOT_CONSTANTS)
+
+        self.q.await_required_checks = checks
+        self.refuses("downgrades")
+        self.assertIn("Main moved during check; validating against the new base", self.fake.messages)
+
+    def test_candidate_rule_and_exclusions_are_not_read(self):
+        extra_exclusion = "pieces/e/e/test/spec_test.exs"
+        rule = (ROOT / "scripts/aggregate-shards.py").read_text() + f"\nROOT_B_TESTS.add({extra_exclusion!r})\n"
+        selection = (ROOT / "lib/elzoo/check_selection.ex").read_text()
+        self.fake.shard_files.update({"scripts/aggregate-shards.py": rule,
+                                      "lib/elzoo/check_selection.ex":
+                                          selection.replace("@root_b_tests ~w(", f"@root_b_tests ~w({extra_exclusion} ")})
+        self.fake.logs_by_job[ROOT_NAMES[2]] = root_marker(3, ["pieces/b/b"])
+        self.refuses("root-a shard 3 differs")
+        del self.fake.logs_by_job[ROOT_NAMES[2]]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        shows = self.fake.commands(["git", "show"])
+        self.assertNotIn(["git", "show", f"{A}:scripts/aggregate-shards.py"], shows)
+        self.assertNotIn(["git", "show", f"{A}:lib/elzoo/check_selection.ex"], shows)
 
 
 class SpikeFastPath(unittest.TestCase):

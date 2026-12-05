@@ -75,20 +75,25 @@ AGGREGATE_CONSTANTS = "test/support/aggregate_shards.json"
 # The marker of the single aggregate job before ELZ-542: refused in every job, like the other part markers.
 RETIRED_PART_MARKERS = {"ELZOO AGGREGATE CONSUMER PASSED"}
 # The five jobs that are the evidence of an accepted run.
-EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _marker in WORK_PARTS) + (HOSTED_JOB,)
+ROOT_JOB = "check-root"
+ROOT_SHARD_NAME = re.compile(r"check-root \(([1-9][0-9]*)/([1-9][0-9]*)\)")
+ROOT_SKIPPED_NAME = "check-root (${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }})"
+ROOT_SHARD_MARKER = "ELZOO ROOT A SHARD PASSED"
+ROOT_PLAN_LINE = "ELZOO ROOT A PLAN: shards="
+AGGREGATE_MATRIX = (AGGREGATE_JOB, AGGREGATE_SHARD_NAME, AGGREGATE_SKIPPED_NAME, AGGREGATE_PLAN_LINE,
+                    AGGREGATE_SHARD_MARKER, "ids")
+ROOT_MATRIX = (ROOT_JOB, ROOT_SHARD_NAME, ROOT_SKIPPED_NAME, ROOT_PLAN_LINE, ROOT_SHARD_MARKER, "dirs")
+LEGACY, FIXED_ROOT, MATRIX_ROOT = range(3)
 # Small gate: the sixth job of the unit. It must be skipped in every run that this script accepts.
 PIECE_JOB = "check-piece"
 SPIKE_JOB = "check-spike"
-BACKEND_JOBS = EVIDENCE_JOBS + (PIECE_JOB,)
-SPLIT_EVIDENCE_JOBS = (PLAN_JOB,) + tuple(job for job, _marker in SPLIT_WORK_PARTS) + (HOSTED_JOB,)
-SPLIT_BACKEND_JOBS = SPLIT_EVIDENCE_JOBS + (PIECE_JOB,)
-PART_MARKERS = ({marker for _job, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER}
+PART_MARKERS = ({marker for _job, marker in WORK_PARTS + SPLIT_WORK_PARTS} | {AGGREGATE_SHARD_MARKER, ROOT_SHARD_MARKER}
                 | RETIRED_PART_MARKERS)
 
 
 def marker_pattern(marker):
     """The exact marker line, or for the aggregate shard marker its prefix and the rest of the line."""
-    return re.escape(marker) + (r" .*" if marker == AGGREGATE_SHARD_MARKER else "")
+    return re.escape(marker) + (r"(?: .*)?" if marker in (AGGREGATE_SHARD_MARKER, ROOT_SHARD_MARKER) else "")
 
 
 def load_main_shards(run_git, first):
@@ -103,16 +108,60 @@ def load_main_shards(run_git, first):
     return module
 
 
-def expected_shards(run_git, first, second):
-    """ELZ-542: the shards of the second parent, by the first parent's partition. Raises Full on any refusal."""
-    shards_module = load_main_shards(run_git, first)
-    try:
-        shards = shards_module.shards_from_bytes(run_git("show", f"{second}:{shards_module.CATALOGUE}"),
-                                                 run_git("show", f"{second}:{shards_module.CONSTANTS}"))
-    except shards_module.Invalid as error:
-        raise Full(f"main's partition refuses the second parent's catalogue or constants: {error}") from error
-    need(shards, "main's partition of the second parent has no shard")
-    return shards, shards_module.digest
+def constants_at(run_git, revision):
+    name = run_git("ls-tree", "--name-only", revision, "--", AGGREGATE_CONSTANTS)
+    if not name:
+        return None
+    need(name == AGGREGATE_CONSTANTS, f"unexpected git ls-tree result for {AGGREGATE_CONSTANTS}")
+    return run_git("show", f"{revision}:{AGGREGATE_CONSTANTS}")
+
+
+def constants_shape(rule, constants):
+    if constants is None:
+        return LEGACY
+    if hasattr(rule, "constants_shape"):
+        try:
+            return rule.constants_shape(constants)
+        except rule.Invalid as error:
+            raise Full(f"main's partition refuses the constants: {error}") from error
+    # ELZ-570's first parent predates the two-matrix reader. Its trusted partition can check fixed evidence.
+    fixed = json.loads(constants)
+    need(isinstance(fixed, dict) and fixed.keys() == {"shard_size", "heavy"},
+         "the first parent's partition only supports fixed root-a constants")
+    return FIXED_ROOT
+
+
+def fixed_root_changes(rule, run_git, base, head):
+    if hasattr(rule, "fixed_root_changes"):
+        return rule.fixed_root_changes(run_git, base, head)
+    # At the ELZ-570 merge, read the protected inputs directly so the old rule can still compute the partition.
+    paths = (".github/workflows/symbolic-check.yml", "scripts/run-ci-check.sh", "lib/elzoo/check_selection.ex",
+             "lib/mix/tasks/check.ex", "mix.exs", "pieces/test_helper.exs", "test/test_helper.exs",
+             "test/support/cure_consumer_case_test_helper.exs")
+    before = run_git("ls-tree", "-r", base, "--", *paths).splitlines()
+    after = run_git("ls-tree", "-r", head, "--", *paths).splitlines()
+    need({line.partition("\t")[2] for line in before} == set(paths)
+         and all(line.startswith(("100644 blob ", "100755 blob ")) for line in before),
+         "fixed root coverage inputs are missing")
+    return [] if before == after else ["fixed root coverage inputs differ"]
+
+
+def shard_jobs(by_name, matrix, names, expected, digest):
+    name, numbered, skipped, *_ = matrix
+    count = len(expected)
+    need(count, f"main's partition of the second parent has no shard for {name}")
+    if names == [skipped]:
+        need(by_name[skipped].get("conclusion") == "skipped", f"the unexpanded {name} matrix job ran")
+        need(isinstance(by_name[skipped].get("id"), int), f"invalid job ID ({skipped})")
+        return matrix, count, []
+    parsed = [numbered.fullmatch(job_name) for job_name in names]
+    pairs = sorted((int(match[1]), int(match[2])) for match in parsed if match)
+    part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+    need(all(parsed) and pairs == [(i, count) for i in range(1, count + 1)],
+         f"the {part} shard jobs are not {name} (I/{count}) for I in 1..{count}, once each")
+    return matrix, count, [(by_name[f"{name} ({i}/{k})"], i, digest(expected[i - 1])) for i, k in pairs]
+
+
 LOG_STAMP = r"(?m)^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?"
 HOSTED_GROUP = "GitHub Actions"
 HOSTED_LABELS = ["ubuntu-24.04"]
@@ -309,6 +358,24 @@ def pull_request_of_run(api, run, second, repo):
     raise Full("the pull request timeline has more than 10 pages")
 
 
+def attempt_jobs(api, run_id, attempt):
+    """Read every jobs page of the same run attempt and refuse a changing or incomplete listing."""
+    path = f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    listing = api.json(f"{path}&page=1")
+    total = listing.get("total_count") if isinstance(listing, dict) else None
+    need(type(total) is int and total >= 0, "job listing incomplete or malformed")
+
+    jobs = []
+    for start in range(0, max(1, total), 100):
+        if start:
+            listing = api.json(f"{path}&page={start // 100 + 1}")
+        page = listing.get("jobs") if isinstance(listing, dict) else None
+        need(isinstance(page, list) and listing.get("total_count") == total
+             and len(page) == min(100, total - start), "job listing incomplete or changed between pages")
+        jobs.extend(page)
+    return jobs
+
+
 def decide(env, run_git=git, api=None):
     """Return (skip, reason, details). Raises Full for every reason to run the full check."""
     need(env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_REF") == "refs/heads/main",
@@ -350,38 +417,48 @@ def decide(env, run_git=git, api=None):
          and isinstance(attempt, int) and attempt > 0,
          f"latest run {run_id} is not a completed success")
 
-    jobs_page = api.json(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-    jobs = jobs_page.get("jobs")
-    need(isinstance(jobs, list) and jobs_page.get("total_count") == len(jobs), "job listing incomplete")
+    jobs = attempt_jobs(api, run_id, attempt)
     need(all(isinstance(job, dict) for job in jobs), "job listing malformed")
-    names = sorted(str(job.get("name")) for job in jobs)
-    shard_names = [n for n in names if AGGREGATE_SHARD_NAME.fullmatch(n) or n in (AGGREGATE_JOB, AGGREGATE_SKIPPED_NAME)]
-    fixed = [n for n in names if n not in shard_names]
-    split = bool(shard_names) and fixed in (sorted(SPLIT_BACKEND_JOBS), sorted(SPLIT_BACKEND_JOBS + (SPIKE_JOB,)))
-    need(split or (names == sorted(BACKEND_JOBS) and not shard_names),
+    names = [job.get("name") for job in jobs]
+    need(all(isinstance(name, str) for name in names), "invalid job name")
+    names.sort()
+    by_name = {job["name"]: job for job in jobs}
+    root_names = [name for name in names if ROOT_SHARD_NAME.fullmatch(name) or name == ROOT_SKIPPED_NAME]
+    aggregate_names = [name for name in names if
+                       AGGREGATE_SHARD_NAME.fullmatch(name) or name in (AGGREGATE_JOB, AGGREGATE_SKIPPED_NAME)]
+    fixed = [name for name in names if name not in root_names and name not in aggregate_names]
+    work_parts = SPLIT_WORK_PARTS if aggregate_names else WORK_PARTS
+    if root_names:
+        work_parts = tuple(part for part in work_parts if part[0] != ROOT_JOB)
+    required = {PLAN_JOB, HOSTED_JOB, PIECE_JOB, *(part[0] for part in work_parts)}
+    need(fixed == sorted(required) or (aggregate_names and fixed == sorted(required | {SPIKE_JOB})),
          "the jobs are not the six backend jobs (five and check-piece), or the split unit with its aggregate shard "
          "jobs, once each")
     need(len(set(names)) == len(names), "a job name appears twice")
-    if not split:
-        # A head with the shard constants is evidence only in the sharded unit, never in the legacy one.
-        need(run_git("ls-tree", "--name-only", second, "--", AGGREGATE_CONSTANTS) != AGGREGATE_CONSTANTS,
-             f"the second parent carries {AGGREGATE_CONSTANTS}: only the sharded unit is evidence for it")
-    work_parts = SPLIT_WORK_PARTS if split else WORK_PARTS
-    by_name = {job["name"]: job for job in jobs}
-    shards = []
-    unexpanded = shard_names == [AGGREGATE_SKIPPED_NAME]
-    count = 0
-    if split:
-        expected, digest = expected_shards(run_git, parents[1], second)
-        count = len(expected)
-    if split and not unexpanded:
-        parsed = [AGGREGATE_SHARD_NAME.fullmatch(n) for n in shard_names]
-        pairs = sorted((int(m.group(1)), int(m.group(2))) for m in parsed if m)
-        need(all(parsed) and pairs == [(i, count) for i in range(1, count + 1)],
-             f"the aggregate shard jobs are not check-aggregate (I/{count}) for I in 1..{count}, once each")
-        shards = [(by_name[f"{AGGREGATE_JOB} ({i}/{k})"], i, k, digest(expected[i - 1])) for i, k in pairs]
-    elif split:
-        need(by_name[AGGREGATE_SKIPPED_NAME].get("conclusion") == "skipped", "the unexpanded aggregate matrix job ran")
+
+    first = parents[1]
+    base_constants = constants_at(run_git, first)
+    candidate_constants = constants_at(run_git, second)
+    rule = load_main_shards(run_git, first) if base_constants is not None or candidate_constants is not None else None
+    base_shape = constants_shape(rule, base_constants)
+    head_shape = constants_shape(rule, candidate_constants)
+    need(head_shape >= base_shape, "the second parent downgrades the first parent's evidence shape")
+    need(bool(root_names) == (head_shape == MATRIX_ROOT), "root-a jobs do not match the candidate's shard constants")
+    need(bool(aggregate_names) == (head_shape != LEGACY),
+         f"the second parent and {AGGREGATE_CONSTANTS} disagree with the jobs: "
+         "only the sharded unit is evidence for a head with the constants")
+    matrices = []
+    if aggregate_names:
+        try:
+            catalogue = run_git("show", f"{second}:{rule.CATALOGUE}")
+            expected = rule.shards_from_bytes(catalogue, candidate_constants)
+            matrices.append(shard_jobs(by_name, AGGREGATE_MATRIX, aggregate_names, expected, rule.digest))
+            if root_names:
+                paths = run_git("ls-tree", "-r", "-z", "--name-only", second, "--", "pieces").split("\0")
+                expected = rule.root_shards_from_paths(paths, candidate_constants)
+                matrices.append(shard_jobs(by_name, ROOT_MATRIX, root_names, expected, rule.digest))
+        except rule.Invalid as error:
+            raise Full(f"main's partition refuses the second parent's catalogue or constants: {error}") from error
     need(SPIKE_JOB not in by_name or by_name[SPIKE_JOB].get("conclusion") == "skipped",
          "the second parent's run executed check-spike: a selected check is never the evidence of a push run")
     began = parse_time(run.get("run_started_at"), "run start")
@@ -404,14 +481,19 @@ def decide(env, run_git=git, api=None):
     # Small gate: never the evidence of a push run, also when the classification of the merge agrees.
     need(by_name[PIECE_JOB].get("conclusion") == "skipped",
          "the second parent's run is a small-gate (piece) run: a selected check is never the evidence of a push run")
-    work = [by_name[job] for job, _marker in work_parts] + [job for job, _i, _k, _d in shards]
+    work = [by_name[job] for job, _marker in work_parts]
+    work.extend(job for _matrix, _count, jobs_in_matrix in matrices for job, _i, _digest in jobs_in_matrix)
     ran = [job for job in work if job.get("conclusion") != "skipped"]
     mode = "full" if len(ran) == len(work) else "docs-only"
     need(mode == "full" or not ran, "the work jobs are partly skipped: not a full run")
-    if split:
-        # A full run needs every shard job, run; a skipped shape needs the single unexpanded matrix job, skipped.
-        need(bool(shards) != unexpanded and (mode == "full") == bool(shards),
-             "a full run needs every aggregate shard job, run; a docs-only run needs the one unexpanded, skipped job")
+    for matrix, _count, jobs_in_matrix in matrices:
+        name = matrix[0]
+        part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+        need((mode == "full") == bool(jobs_in_matrix),
+             f"a full run needs every {part} shard job, run; a docs-only run needs the one unexpanded, skipped job")
+    if mode == "full" and head_shape == FIXED_ROOT:
+        changes = fixed_root_changes(rule, run_git, first, second)
+        need(not changes, f"fixed root coverage inputs are missing or changed: {', '.join(changes)}")
     logs = {}
 
     def log(job):
@@ -425,9 +507,16 @@ def decide(env, run_git=git, api=None):
     def has_line(job, text):
         return re.search(LOG_STAMP + text + r"\s*$", log(job)) is not None
 
-    if split:
-        counts = re.findall(LOG_STAMP + re.escape(AGGREGATE_PLAN_LINE) + r"(.*?)\s*$", log(plan))
-        need(counts == [str(count)], f"the plan line does not give main's count of aggregate shards ({count}) exactly once")
+    for matrix, count, _jobs_in_matrix in matrices:
+        name, _numbered, _skipped, plan_line, *_ = matrix
+        part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+        counts = re.findall(LOG_STAMP + re.escape(plan_line) + r"(.*?)\s*$", log(plan))
+        need(counts == [str(count)],
+             f"the plan line does not give main's count of {part} shards ({count}) exactly once")
+    if head_shape == MATRIX_ROOT:
+        need(not any(has_line(job, re.escape(ROOT_PLAN_LINE) + r".*")
+                        for job in jobs if job is not plan and job.get("conclusion") != "skipped"),
+                "Root-a plan line outside the plan job")
     # Older heads did not emit a comparison range. Range-aware heads must
     # prove that their own run checked exactly the merge's two parents.
     range_path = "scripts/ci-pr-range.py"
@@ -452,14 +541,16 @@ def decide(env, run_git=git, api=None):
                  f"part marker missing or affected-mode marker present ({name})")
             need(not any(has_line(by_name[name], marker_pattern(other)) for other in PART_MARKERS - {marker}),
                  f"unexpected part marker ({name})")
-        if shards:
-            for job, i, k, digest in shards:
-                lines = re.findall(LOG_STAMP + re.escape(AGGREGATE_SHARD_MARKER) + r" (.*?)\s*$", log(job))
-                need(lines == [f"{i}/{k} ids={digest}"],
-                     f"aggregate shard {i} differs from main's partition: its marker lines are {lines}")
-                need(not any(has_line(job, marker_pattern(other)) for other in PART_MARKERS - {AGGREGATE_SHARD_MARKER})
+        for matrix, count, jobs_in_matrix in matrices:
+            name, _numbered, _skipped, _plan_line, marker, key = matrix
+            part = "aggregate" if name == AGGREGATE_JOB else "root-a"
+            for job, i, digest in jobs_in_matrix:
+                lines = re.findall(LOG_STAMP + re.escape(marker) + r"(?: (.*?))?[ \t\r]*$", log(job))
+                need(lines == [f"{i}/{count} {key}={digest}"],
+                     f"{part} shard {i} differs from main's partition: its marker lines are {lines}")
+                need(not any(has_line(job, marker_pattern(other)) for other in PART_MARKERS - {marker})
                      and "ELZOO AFFECTED CHECK PASSED" not in log(job),
-                     f"unexpected part marker or affected-mode marker in aggregate shard {i}")
+                     f"unexpected part marker or affected-mode marker in {part} shard {i}")
         need(not any(has_line(job, marker_pattern(marker)) for job in (plan, aggregate) for marker in PART_MARKERS),
              "part marker present in the plan or the aggregating job")
         need(has_line(aggregate, "ELZOO CHECK PASSED") and "ELZOO AFFECTED CHECK PASSED" not in log(aggregate),
@@ -486,10 +577,14 @@ def decide(env, run_git=git, api=None):
     need(latest.get("id") == run_id and latest.get("status") == "completed"
          and latest.get("conclusion") == "success" and latest.get("run_attempt") == attempt,
          "run changed while reading it")
+    names = (PLAN_JOB,) + tuple(name for name, _marker in work_parts) + (HOSTED_JOB,)
+    for matrix, _count, jobs_in_matrix in matrices:
+        if jobs_in_matrix:
+            names += tuple(job["name"] for job, _i, _digest in jobs_in_matrix)
+        elif matrix[0] == ROOT_JOB:
+            names += (ROOT_SKIPPED_NAME,)
     details = dict(second_parent=second, tree=tree, run=run_id, mode=mode,
-                   jobs=",".join(name + ":" + str(by_name[name]["id"])
-                                 for name in (SPLIT_EVIDENCE_JOBS if split else EVIDENCE_JOBS)
-                                 + tuple(job["name"] for job, _i, _k, _d in shards)))
+                   jobs=",".join(name + ":" + str(by_name[name]["id"]) for name in names))
     if mode == "docs-only":
         return True, "identical tree, documentation-only change and a passed exact-head docs-only check", details
     return True, "identical tree and a passed exact-head full run", details

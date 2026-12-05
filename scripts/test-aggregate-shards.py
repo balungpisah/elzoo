@@ -78,6 +78,46 @@ class Rule(unittest.TestCase):
             with self.assertRaises(shards.Invalid):
                 shards.ready_ids(bad)
 
+    def test_root_partition_matches_mix_and_the_fixed_root_b_exclusions(self):
+        source = (ROOT / "lib/elzoo/check_selection.ex").read_text()
+        configured = source.split("@root_b_tests ~w(", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(set(configured), shards.ROOT_B_TESTS)
+        paths = [
+            "pieces/a/a/test/one_test.exs", "pieces/a/a/test/two_test.exs",
+            "pieces/b/b/other_test.exs", "pieces/c/c/test/real_test.exs",
+            "pieces/d/d/test/deep/d_test.exs", "pieces/e/e/test/e_test.exs",
+            "pieces/a/a/examples/e_test.exs", "pieces/ignored/example/examples/nested/e_test.exs",
+            "pieces/ignored/helper/test_helper.exs", "pieces/ignored/source/case.ex",
+            "pieces/assembly/run-engine/test/elzoo/run_engine_test.exs", "test/outside_test.exs",
+        ]
+        constants = json.dumps({"shard_size": 2, "heavy": [], "root_shard_size": 2, "root_heavy": ["c/c"]})
+        result = shards.root_shards_from_paths(paths, constants)
+        self.assertEqual([["pieces/c/c"], ["pieces/a/a", "pieces/d/d"], ["pieces/b/b", "pieces/e/e"]], result)
+        self.assertEqual(hashlib.sha256(b"pieces/a/a\npieces/d/d").hexdigest(), shards.digest(result[1]))
+
+    def test_dot_prefixed_paths_do_not_contribute_to_root_a(self):
+        constants = json.dumps({"shard_size": 2, "heavy": [], "root_shard_size": 1, "root_heavy": []})
+        files = [
+            "pieces/core/visible/test/spec_test.exs",
+            "pieces/core/hidden-directory/.scratch/spec_test.exs",
+            "pieces/core/hidden-file/test/.spec_test.exs",
+            "pieces/.hidden-family/any/test/spec_test.exs",
+            "pieces/core/.hidden-piece/test/spec_test.exs",
+        ]
+        self.assertEqual([["pieces/core/visible"]], shards.root_shards_from_paths(files, constants))
+
+    def test_root_constants_refuse_partial_and_invalid_pairs(self):
+        aggregate = {"shard_size": 2, "heavy": []}
+        self.assertEqual(shards.LEGACY, shards.constants_shape(None))
+        self.assertEqual(shards.FIXED_ROOT, shards.constants_shape(json.dumps(aggregate)))
+        for root in ({"root_shard_size": 1}, {"root_heavy": []}):
+            with self.assertRaises(shards.Invalid):
+                shards.constants_shape(json.dumps(aggregate | root))
+        for size, heavy in ((0, []), (1, ["a/a", "a/a"]), (1, ["missing/id"])):
+            with self.assertRaises(shards.Invalid):
+                shards.root_shards_from_paths(["pieces/a/a/test/a_test.exs"],
+                                              json.dumps(aggregate | {"root_shard_size": size, "root_heavy": heavy}))
+
     def test_digest(self):
         self.assertEqual(shards.digest(["a/a", "b/b"]), hashlib.sha256(b"a/a\nb/b").hexdigest())
 
