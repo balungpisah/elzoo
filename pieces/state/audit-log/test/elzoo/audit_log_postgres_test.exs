@@ -868,10 +868,26 @@ defmodule Elzoo.AuditLog.PostgresTest do
                           WHERE n.nspname IN ($1,$2) AND pg_has_role(current_user, t.relowner, 'MEMBER'))
                         OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                           WHERE n.nspname IN ($1,$2) AND pg_has_role(current_user, p.proowner, 'MEMBER'))
+                        OR EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+                          WHERE n.nspname IN ($1,$2) AND pg_has_role(current_user, t.typowner, 'MEMBER'))
                FROM pg_roles r WHERE r.rolname = current_user
                """,
                [c.prefix, c.carbonite]
              ).rows
+
+    # The isolated roles are not granted membership in any other role, including
+    # predefined privileged roles. MEMBER also catches grants with INHERIT/SET disabled.
+    memberships =
+      query!(
+        AdminRepo,
+        """
+        SELECT rolname FROM pg_roles
+        WHERE rolname <> current_user AND pg_has_role(current_user, oid, 'MEMBER')
+        ORDER BY rolname
+        """
+      ).rows
+
+    assert memberships == [], "restricted role has memberships"
 
     table_grants =
       query!(
@@ -886,9 +902,10 @@ defmodule Elzoo.AuditLog.PostgresTest do
                has_table_privilege(current_user,t.oid,'DELETE'),
                has_table_privilege(current_user,t.oid,'TRUNCATE'),
                has_any_column_privilege(current_user,t.oid,'REFERENCES'),
-               has_table_privilege(current_user,t.oid,'TRIGGER')
+               has_table_privilege(current_user,t.oid,'TRIGGER'),
+               has_table_privilege(current_user,t.oid,'MAINTAIN')
         FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
-        WHERE n.nspname IN ($1,$2) AND t.relkind IN ('r','p')
+        WHERE n.nspname IN ($1,$2) AND t.relkind IN ('r','p','v','m','f')
         """,
         [c.prefix, c.carbonite]
       ).rows
@@ -905,17 +922,36 @@ defmodule Elzoo.AuditLog.PostgresTest do
       expected =
         cond do
           app? and schema == c.prefix ->
-            [true, true, true, true, false, false, false]
+            [true, true, true, true, false, false, false, false]
 
           not app? and schema == c.carbonite and name in ["transactions", "changes"] ->
-            [true, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false]
 
           true ->
-            List.duplicate(false, 7)
+            List.duplicate(false, 8)
         end
 
       assert [select, insert, update] == Enum.take(expected, 3), "#{schema}.#{name} table grants"
       assert grants == expected, "#{schema}.#{name} effective grants"
+    end)
+
+    sequence_grants =
+      query!(
+        AdminRepo,
+        """
+        SELECT n.nspname, t.relname, has_sequence_privilege(current_user,t.oid,'USAGE'),
+               has_sequence_privilege(current_user,t.oid,'SELECT'),
+               has_sequence_privilege(current_user,t.oid,'UPDATE')
+        FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+        WHERE n.nspname IN ($1,$2) AND t.relkind = 'S'
+        """,
+        [c.prefix, c.carbonite]
+      ).rows
+
+    assert Enum.any?(sequence_grants, fn [schema | _] -> schema == c.carbonite end)
+
+    Enum.each(sequence_grants, fn [schema, name | grants] ->
+      assert grants == [false, false, false], "#{schema}.#{name} sequence grants"
     end)
 
     executable =

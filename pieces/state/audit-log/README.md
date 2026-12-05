@@ -282,8 +282,9 @@ owner then stays read-only.
   append advances the Store record and head without changing audit transactions or changes.
   The original settings are restored on that backend and normal bound capture resumes.
   T10 creates unique restricted app and reader roles, asserts their effective identity and
-  attributes, schema/owner membership and exact table/column and executable-function grants,
-  and verifies in both modes as the app. The captured bound append carries the expected
+  attributes, schema and ownership, absence of any other role membership (also without
+  INHERIT or SET), exact table/column grants including no MAINTAIN, no sequence grants,
+  and executable-function grants, and verifies in both modes as the app. The captured bound append carries the expected
   attribution; the unbound append is refused without record, head or audit side effects.
   App direct audit insert/update/delete/truncate, configuration/trigger-disable, schema
   creation, audit read and retention query are refused with the expected privilege result;

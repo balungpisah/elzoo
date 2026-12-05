@@ -16997,7 +16997,7 @@
       ],
       "issue": 1506,
       "url": "https://github.com/balungpisah/elzoo/issues/1506",
-      "issue_body_sha256": "2e70abb1495511212dc27c49fc974c5a9c41b5d87690aea1bb0f51fcd839f113"
+      "issue_body_sha256": "0305bc880cf77abc2e412f2c0c13184bf692a64246c6d328aba2cb5002772909"
     },
     {
       "id": "ELZ-585",
@@ -18155,7 +18155,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "def24dd7f718172b7e163f17e8b16cdf0ed12de4d7d4ad0b1aa6282928704645"
+      "manifest_sha256": "d6883c7f380c8a7f7d4b7075cc919037f45af268698b58f34b5405ef666970a3"
     },
     {
       "id": "state/checkpoint",
