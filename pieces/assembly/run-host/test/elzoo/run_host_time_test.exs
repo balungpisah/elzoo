@@ -432,6 +432,20 @@ defmodule Elzoo.RunHostTimeTest do
     end
   end
 
+  describe "wake_submission" do
+    for scenario <- [:first, :resample, :ambiguous] do
+      test "ELZ-576 timer #{scenario} keeps the pause operand at submission" do
+        wake_samples_at_submission(unquote(scenario))
+      end
+    end
+
+    for scenario <- [:new_deadline, :new_attempt] do
+      test "ELZ-576 timer confirms #{scenario} before choosing the wake ID" do
+        wake_rechecks_target(unquote(scenario))
+      end
+    end
+  end
+
   describe "call_limit" do
     @tag timeout: 180_000
     test "an engine read that ends by the call limit decides nothing: a due wake waits for a readable deadline, an input for a confirmed Attempt, and a call queued behind a cancel or an ending outcome finds the Run terminal" do
@@ -3910,6 +3924,245 @@ defmodule Elzoo.RunHostTimeTest do
         pause_deadline: clock() + margin
       }
     end
+  end
+
+  defp wake_samples_at_submission(scenario) do
+    env = postgres()
+    clock = pause_probe_clock()
+    {host, _} = host(env, notify() ++ [clock: clock.clock])
+    deadline = clock.now + 30_000
+
+    spec =
+      spec("timer-submit", stub([]),
+        budget_rule: :pause,
+        context: clock.context,
+        run_deadline: deadline
+      )
+
+    assert :ok = RunHost.start_run(host, :timer_submit, spec)
+    %{worker: worker, pids: %{engine: engine}} = run(host, :timer_submit)
+    Agent.update(clock.probe, &%{&1 | worker: worker, now: deadline})
+    {probe, mode} = wake_submission_probe(worker, engine, scenario)
+    id = wake_id(spec, deadline)
+
+    fire_wake(worker)
+    assert_receive {:wake_read_held, ^probe}, 5_000
+    assert Agent.get(clock.probe, & &1.samples) == []
+    Agent.update(clock.probe, &%{&1 | now: deadline + 200})
+    send(probe, :release_wake_read)
+
+    case scenario do
+      :first ->
+        assert_receive {:wake_submitted, ^probe, ^id, _, first, {:ok, :applied}}, 5_000
+        assert first.pause_deadline == deadline + 300
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+
+      :resample ->
+        assert_receive {:wake_input_held, ^probe, ^id}, 5_000
+        Agent.update(clock.probe, &%{&1 | now: deadline + 400})
+        send(probe, :forward_wake_input)
+
+        assert_receive {:wake_submitted, ^probe, ^id, _, first, {:error, :pause_deadline_required}},
+                       5_000
+
+        assert first.pause_deadline == deadline + 300
+        assert %{inputs: %{^id => %{resample: true}}} = release_wake_reply(worker, probe)
+        assert wakes(transcript(host, :timer_submit, spec)) == []
+        Agent.update(mode, &%{&1 | hold_read: true})
+        fire_wake(worker)
+        assert_receive {:wake_read_held, ^probe}, 5_000
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+        Agent.update(clock.probe, &%{&1 | now: deadline + 600})
+        send(probe, :release_wake_read)
+
+        assert_receive {:wake_submitted, ^probe, ^id, _, second, {:ok, :applied}}, 5_000
+        assert second.pause_deadline == deadline + 700
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300, deadline + 700]
+
+      :ambiguous ->
+        assert_receive {:wake_submitted, ^probe, ^id, frame, first, {:error, :unavailable}},
+                       5_000
+
+        assert first.pause_deadline == deadline + 300
+        assert %{inputs: %{^id => %{context: ^first}}} = release_wake_reply(worker, probe)
+
+        Agent.update(clock.probe, &%{&1 | window: 800})
+        fire_wake(worker)
+        assert_receive {:wake_submitted, ^probe, ^id, again, second, {:ok, :applied}}, 5_000
+
+        assert :erlang.term_to_binary({id, again, second}, [:deterministic]) ==
+                 :erlang.term_to_binary({id, frame, first}, [:deterministic])
+
+        assert Agent.get(clock.probe, & &1.samples) == [deadline + 300]
+    end
+
+    assert_receive {:terminal, :timer_submit, :out_of_time}, 5_000
+    assert [%{input_id: ^id}] = wakes(transcript(host, :timer_submit, spec))
+  end
+
+  defp wake_rechecks_target(scenario) do
+    env = postgres()
+    clock = pause_probe_clock()
+    {host, _} = host(env, notify() ++ [clock: clock.clock])
+    original = clock.now + 30_000
+
+    spec =
+      spec("timer-replaced", stub([]),
+        budget_rule: :pause,
+        context: clock.context,
+        run_deadline: original
+      )
+
+    assert :ok = RunHost.start_run(host, :timer_replace, spec)
+    %{worker: worker, pids: %{engine: engine}} = run(host, :timer_replace)
+    %{timer: %{target: ^original} = timer} = :sys.get_state(worker)
+    Agent.update(clock.probe, &%{&1 | worker: worker})
+    {probe, _} = wake_submission_probe(worker, engine, :first)
+    old_id = wake_id(spec, original)
+
+    {current_spec, current_target} =
+      case scenario do
+        :new_deadline ->
+          target = original + 10_000
+
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "pause",
+                     %{kind: :pause, pause_deadline: original + 5_000},
+                     verified(spec)
+                   )
+
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "continue",
+                     %{kind: :continue, person_id: "person", run_deadline: target},
+                     verified(spec, %{verified_person: "person"})
+                   )
+
+          {spec, target}
+
+        :new_attempt ->
+          assert {:ok, :applied} =
+                   RunEngine.control(
+                     engine,
+                     "second",
+                     %{kind: :begin_attempt, attempt_id: "second"},
+                     verified(spec)
+                   )
+
+          {%{spec | attempt_id: "second"}, original}
+      end
+
+    Agent.update(clock.probe, &%{&1 | now: original})
+    Process.cancel_timer(timer.timer)
+    send(worker, {:wake_timer, timer.ref})
+    assert_receive {:wake_read_held, ^probe}, 5_000
+    assert Agent.get(clock.probe, & &1.samples) == []
+    send(probe, :release_wake_read)
+
+    if scenario == :new_deadline do
+      assert %{timer: %{target: ^current_target}} = :sys.get_state(worker)
+      assert Agent.get(clock.probe, & &1.samples) == []
+      assert wakes(transcript(host, :timer_replace, spec)) == []
+      refute_received {:wake_submitted, ^probe, ^old_id, _, _, _}
+      Agent.update(clock.probe, &%{&1 | now: current_target})
+      fire_wake(worker)
+    end
+
+    current_id = wake_id(current_spec, current_target)
+    assert current_id != old_id
+    assert_receive {:wake_submitted, ^probe, ^current_id, _, context, {:ok, :applied}}, 5_000
+    assert context.attempt_id == current_spec.attempt_id
+    assert context.pause_deadline == current_target + 100
+    refute_received {:wake_submitted, ^probe, ^old_id, _, _, _}
+    assert_receive {:terminal, :timer_replace, :out_of_time}, 5_000
+    assert [%{input_id: ^current_id}] = wakes(transcript(host, :timer_replace, spec))
+  end
+
+  defp fire_wake(worker) do
+    %{timer: %{ref: ref, timer: timer}} = :sys.get_state(worker)
+    Process.cancel_timer(timer)
+    send(worker, {:wake_timer, ref})
+  end
+
+  defp release_wake_reply(worker, proxy) do
+    # Queue the cancellation before the reply that rearms the timer.
+    cancel =
+      Task.async(fn ->
+        :sys.replace_state(worker, fn %{timer: %{timer: timer}} = state ->
+          Process.cancel_timer(timer)
+          state
+        end)
+      end)
+
+    eventually(fn ->
+      {:messages, messages} = Process.info(worker, :messages)
+      Enum.any?(messages, &match?({:system, _, {:replace_state, _}}, &1))
+    end)
+
+    send(proxy, :release_wake_reply)
+    Task.await(cancel)
+  end
+
+  defp wake_submission_probe(worker, engine, scenario) do
+    parent = self()
+    {:ok, mode} = Agent.start_link(fn -> %{hold_read: true, first: scenario} end)
+
+    proxy =
+      engine_probe(worker, engine, fn
+        :deadlines, forward ->
+          if Agent.get_and_update(mode, &{&1.hold_read, %{&1 | hold_read: false}}) do
+            send(parent, {:wake_read_held, self()})
+
+            receive do
+              :release_wake_read -> forward.()
+            after
+              8_000 -> raise "timer readiness barrier was not released"
+            end
+          else
+            forward.()
+          end
+
+        {:input, "wake:" <> _ = id, frame, context}, forward ->
+          first = Agent.get_and_update(mode, &{&1.first, %{&1 | first: nil}})
+
+          reply =
+            case first do
+              :resample ->
+                send(parent, {:wake_input_held, self(), id})
+
+                receive do
+                  :forward_wake_input -> forward.()
+                after
+                  8_000 -> raise "wake submission barrier was not released"
+                end
+
+              :ambiguous ->
+                {:error, :unavailable}
+
+              _ ->
+                forward.()
+            end
+
+          send(parent, {:wake_submitted, self(), id, frame, context, reply})
+
+          if first in [:resample, :ambiguous] do
+            receive do
+              :release_wake_reply -> reply
+            after
+              8_000 -> raise "wake retry barrier was not released"
+            end
+          else
+            reply
+          end
+
+        _, forward ->
+          forward.()
+      end)
+
+    {proxy, mode}
   end
 
   defp wakes(entries), do: for(%{type: :input, kind: "wake"} = e <- entries, do: e)

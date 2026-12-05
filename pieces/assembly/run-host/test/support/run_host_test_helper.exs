@@ -954,6 +954,58 @@ defmodule Elzoo.RunHost.TestHelper do
     end
   end
 
+  # The probe forwards the actual call to the started engine unless the test
+  # supplies a failure. The worker retains the links and monitors of its engine.
+  def engine_probe(worker, engine, hook) do
+    pid = spawn(fn -> probe_engine_calls(engine, hook) end)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :shutdown) end)
+    :sys.replace_state(worker, &%{&1 | engine: pid})
+    pid
+  end
+
+  defp probe_engine_calls(engine, hook) do
+    receive do
+      {:"$gen_call", caller, request} ->
+        reply = hook.(request, fn -> GenServer.call(engine, request, 60_000) end)
+        GenServer.reply(caller, reply)
+        probe_engine_calls(engine, hook)
+    end
+  end
+
+  def pause_probe_clock do
+    now = clock()
+
+    {:ok, probe} =
+      Agent.start_link(fn -> %{now: now, window: 100, worker: nil, samples: []} end)
+
+    clock = fn -> Agent.get(probe, & &1.now) end
+
+    context = fn ->
+      caller = self()
+
+      deadline =
+        Agent.get_and_update(probe, fn state ->
+          deadline = state.now + state.window
+
+          state =
+            if state.worker == caller,
+              do: %{state | samples: state.samples ++ [deadline]},
+              else: state
+
+          {deadline, state}
+        end)
+
+      %{
+        policy: policy(),
+        authority: @writes,
+        resource_names: ["document"],
+        pause_deadline: deadline
+      }
+    end
+
+    %{probe: probe, clock: clock, context: context, now: now}
+  end
+
   def ai_input?(id), do: String.starts_with?(id, "ai:")
 
   def hex(n), do: Base.encode16(:crypto.strong_rand_bytes(n), case: :lower)

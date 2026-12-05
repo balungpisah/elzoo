@@ -232,10 +232,20 @@ defmodule Elzoo.RunHostAiTest do
       second = engine_input(&ai_input?/1)
       assert second.id == first.id
       assert second.reply == {:ok, :applied}
-      assert second.frame == first.frame
-      assert second.context == first.context
+
+      assert :erlang.term_to_binary({second.id, second.frame, second.context}, [:deterministic]) ==
+               :erlang.term_to_binary({first.id, first.frame, first.context}, [:deterministic])
+
       assert_receive {:terminal, :kept, :completed}, 5_000
+      assert [{_, _a}, {_, _b}] = ai_inputs(env, spec)
+      assert Enum.count(ai_inputs(env, spec), &(elem(&1, 0) == first.id)) == 1
       assert context.().pause_deadline != first.context.pause_deadline
+    end
+
+    for scenario <- [:first, :failed_readiness, :resample] do
+      test "ELZ-576 outcome #{scenario} samples the pause deadline after readiness" do
+        outcome_samples_after_readiness(unquote(scenario))
+      end
     end
 
     test "acknowledged inputs: no second journal input after Unit dedup eviction, no submission by a retry after success" do
@@ -985,6 +995,167 @@ defmodule Elzoo.RunHostAiTest do
   end
 
   def held_start_step(state, input), do: TestAgent.step(state, input)
+
+  defp outcome_samples_after_readiness(scenario) do
+    env = postgres()
+    clock = pause_probe_clock()
+    {host, _} = host(env, notify() ++ [clock: clock.clock])
+    stub = stub([{:block, answer("sampled at submission")}])
+    spec = spec("pause-at-submit", stub, budget_rule: :pause, context: clock.context)
+    assert :ok = RunHost.start_run(host, :probe, spec)
+
+    assert {:ok, :applied} =
+             RunHost.input(
+               host,
+               :probe,
+               "start",
+               start_input(),
+               verified(spec, %{pause_deadline: clock.now + 20_000})
+             )
+
+    assert_receive {:stub_entered, provider}, 5_000
+    %{worker: worker, pids: %{engine: engine}} = run(host, :probe)
+    :sys.replace_state(worker, &%{&1 | refreshing: true})
+    Agent.update(clock.probe, &%{&1 | worker: worker})
+
+    {probe, mode} = pause_outcome_probe(worker, engine, scenario)
+
+    control = fn ->
+      RunHost.control(
+        host,
+        :probe,
+        "pause",
+        %{kind: :pause, pause_deadline: clock.now + 20_000},
+        verified(spec)
+      )
+    end
+
+    case scenario do
+      :resample ->
+        send(provider, :release)
+        assert_receive {:outcome_input_held, ^probe, id, first}, 5_000
+        assert first.pause_deadline == clock.now + 100
+        Agent.update(clock.probe, &%{&1 | now: clock.now + 200})
+        send(probe, :forward_held_input)
+        assert_receive {:outcome_refused, ^probe, {:error, :pause_deadline_required}}
+        assert ai_inputs(env, spec) == []
+
+        control_call = Task.async(control)
+
+        eventually(fn ->
+          {:messages, messages} = Process.info(worker, :messages)
+          Enum.any?(messages, &match?({:"$gen_call", _, {:control, "pause", _, _}}, &1))
+        end)
+
+        send(probe, :release_refusal)
+        assert {:ok, :applied} = Task.await(control_call)
+        assert_receive {:outcome_read_failed, ^probe}
+        assert %{confirmed: false} = :sys.get_state(worker)
+        Agent.update(mode, &%{&1 | read: :hold})
+        send(worker, {:retry, id})
+
+      :first ->
+        assert {:ok, :applied} = control.()
+        assert_receive {:outcome_read_failed, ^probe}
+        assert %{confirmed: false} = :sys.get_state(worker)
+        Agent.update(mode, &%{&1 | read: :hold})
+        send(provider, :release)
+
+      :failed_readiness ->
+        assert {:ok, :applied} = control.()
+        assert_receive {:outcome_read_failed, ^probe}
+        send(provider, :release)
+        assert_receive {:outcome_read_failed, ^probe}
+        assert %{confirmed: false, inputs: inputs} = :sys.get_state(worker)
+        assert [{id, %{context: nil}}] = Map.to_list(inputs)
+        assert Agent.get(clock.probe, & &1.samples) == []
+        assert ai_inputs(env, spec) == []
+        refute_received {:outcome_submitted, ^probe, _, _, _}
+
+        Agent.update(mode, &%{&1 | read: :hold})
+        send(worker, {:retry, id})
+    end
+
+    assert_receive {:outcome_read_held, ^probe}, 5_000
+    prior_samples = if scenario == :resample, do: [clock.now + 100], else: []
+    assert Agent.get(clock.probe, & &1.samples) == prior_samples
+    refute_received {:outcome_submitted, ^probe, _, _, _}
+
+    later = clock.now + 500
+    Agent.update(clock.probe, &%{&1 | now: later})
+    send(probe, :release_outcome_read)
+
+    assert_receive {:outcome_submitted, ^probe, id, context, {:ok, :applied}}, 5_000
+    assert Agent.get(clock.probe, & &1.samples) == prior_samples ++ [later + 100]
+    assert context.pause_deadline == later + 100
+    assert context.attempt_id == spec.attempt_id
+    assert id == Ai.input_id(spec.run_id, spec.attempt_id, context.occurrence)
+    assert [{^id, %{context: %{pause_deadline: deadline}}}] = ai_inputs(env, spec)
+    assert deadline == later + 100
+  end
+
+  defp pause_outcome_probe(worker, engine, scenario) do
+    parent = self()
+    {:ok, mode} = Agent.start_link(fn -> %{read: :pass, hold_input: scenario == :resample} end)
+
+    probe =
+      engine_probe(worker, engine, fn
+        {:control, "pause", _, _}, forward ->
+          reply = forward.()
+          Agent.update(mode, &%{&1 | read: :fail})
+          reply
+
+        :deadlines, forward ->
+          case Agent.get_and_update(mode, fn state ->
+                 {state.read, if(state.read == :hold, do: %{state | read: :pass}, else: state)}
+               end) do
+            :fail ->
+              send(parent, {:outcome_read_failed, self()})
+              {:error, :unavailable}
+
+            :hold ->
+              send(parent, {:outcome_read_held, self()})
+
+              receive do
+                :release_outcome_read -> forward.()
+              after
+                8_000 -> raise "outcome readiness barrier was not released"
+              end
+
+            :pass ->
+              forward.()
+          end
+
+        {:input, "ai:" <> _ = id, _, context}, forward ->
+          if Agent.get_and_update(mode, &{&1.hold_input, %{&1 | hold_input: false}}) do
+            send(parent, {:outcome_input_held, self(), id, context})
+
+            receive do
+              :forward_held_input -> :ok
+            after
+              8_000 -> raise "outcome submission barrier was not released"
+            end
+
+            result = forward.()
+            send(parent, {:outcome_refused, self(), result})
+
+            receive do
+              :release_refusal -> result
+            after
+              8_000 -> raise "outcome refusal barrier was not released"
+            end
+          else
+            result = forward.()
+            send(parent, {:outcome_submitted, self(), id, context, result})
+            result
+          end
+
+        _, forward ->
+          forward.()
+      end)
+
+    {probe, mode}
+  end
 
   defp hold_second_intent(env, spec, stub) do
     {:ok, binding} = AiText.Binding.load(descriptor(stub).ai_text[:binding])
