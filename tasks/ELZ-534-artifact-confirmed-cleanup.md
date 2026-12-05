@@ -31,12 +31,14 @@ one differs, stop and ask.
   from a version's `created_at_unix_ms` reading to the last moment the store
   can still install its upload. `delete_all/3`'s `unsettled` and `complete`
   rely on it.
-- **ELZ-491.** A stage records its version (with `upload: :uncertain`)
-  before it uploads, and uploads only after that record commits. So the only
-  writer of a version's key is that version's own stage. Versions are
-  allocated as `max_version + 1`, and `:deleted` is terminal, so a deleted
-  version's key is never staged again. `sweep_unrecorded/4` deletes listed
-  keys that no record names.
+- **ELZ-491.** A current stage records its version (with
+  `upload: :uncertain`) before uploading and uploads only after that
+  record commits. Its current-layout key belongs to its own stage.
+  Versions are allocated as `max_version + 1` and `:deleted` is terminal.
+  Earlier-layout record keys are still readable. The sweep compares
+  listed keys with the actual stored keys in both layouts and also
+  keeps an earlier-layout orphan above the recorded maximum that an
+  older copy may still claim.
 - **ELZ-531's tree** gives each version in a chunk the field `x`
   (`absent_at`, null so far). Each entry carries `pending_cleanup`,
   `live_count`, `min_staging_at` and `min_expiry` over its subtree, and the
@@ -53,7 +55,11 @@ one differs, stop and ask.
    1. **An observed outcome.** In this call, `Elzoo.ObjectStore.delete/3`
       on exactly the record's `object_key` returned `%{status: :committed}`
       (`observed: "deleted"`) or `%{status: :absent}`
-      (`observed: "absent"`).
+      (`observed: "absent"`). The current S3 binding acknowledges
+      DELETE with 204 even when the object was already absent. Those
+      deletes return `%{status: :committed}` and record "deleted".
+      A successful DELETE acknowledgement is interpreted under the
+      late-upload Need.
    2. **After the late-upload window and the deletion stamp.** The actual
       clock reading taken before that delete (the same reading
       `delete_all/3`'s `unsettled` uses for that pass) must pass
@@ -62,11 +68,16 @@ one differs, stop and ask.
       `state_at`. Record that reading as the row's `at`. If the clock
       regresses below `state_at`, preserve the observed delete outcome
       and leave the version pending without a confirmation append.
-      - This holds for every version, committed or not. After ELZ-491 every
-        record carries `upload: :uncertain`, and a delivered-late PUT is
-        bounded only by this Need.
-      - A version deleted earlier than that stays pending. In
-        `delete_all/3`, it is the existing `unsettled`.
+      - This holds for every version, committed or not. Current
+        records carry `upload: :uncertain`; earlier records carrying
+        `upload: :committed` also decode. The late-upload Need bounds
+        a delivered-late PUT.
+      - A version deleted before its window ends stays pending. The
+        existing `unsettled` includes the never-committed versions
+        with `upload: :uncertain` inside their windows. Under item 5,
+        a never-committed earlier record carrying `upload: :committed`
+        also cannot count as complete while its absence is pending,
+        even though it was not unsettled under the base.
       - A version that was ever committed (`c` true; the fold's `committed`
         set) and is deleted inside its window is not `unsettled`, as on the
         base (ELZ-487 `result/7`): `delete_all/3` counts it as settled for
@@ -83,8 +94,11 @@ one differs, stop and ask.
       CAS batches of `max_batch_size`, chained from the operation's own last
       revision. The rules:
       - a conflict or a Store failure stops the remaining appends;
-      - an indeterminate append counts as not recorded;
-      - in each case, the versions not recorded stay pending.
+      - an indeterminate append gives no acknowledged confirmation
+        in this result. Its rows may have committed;
+      - versions whose rows did not commit stay pending. The next
+        call reads the committed state before deciding which
+        confirmations remain necessary.
 
    Which operations record:
    - `reap/3` and `delete_all/3`, for every version they delete or clean up
@@ -94,18 +108,26 @@ one differs, stop and ask.
      the version pending for the next `reap`.
 3. **How it stays correct with the erasure rules.**
    - **A crash between the delete and the record** leaves the version
-     pending. The next `reap` or `delete_all` deletes again. Deleting an
-     absent key returns `:absent`, so it then records the version.
-   - **A crash before the delete** writes nothing, by rule 2.4.
-   - **A re-put of the same key after confirmation.** The only writer of the
-     key is the version's own stage (ELZ-491). Under the late-upload Need it
-     cannot install the upload after `created_at + staging_ttl_ms`, which
-     rule 2.2 waits for. Deleted versions are never staged again.
-   - **Defence in depth.** If the Need is broken and the key reappears,
-     `sweep_unrecorded/4` finds a listed key whose version is confirmed
-     absent. It deletes that key and reports it under a new `stray` map,
-     `%{key => outcome}`. It never records the key, and the version stays
-     confirmed.
+     pending. The next `reap` or `delete_all` deletes again. An
+     acknowledged DELETE can confirm absence even when the key was
+     already absent. Record the actual outcome when the remaining
+     confirmation conditions hold.
+   - **A crash before the object delete** writes no confirmation row,
+     by rule 2.4. A preceding lifecycle deletion record can remain
+     pending.
+   - **A re-put of the same key after confirmation.** A current-layout
+     key belongs to the version's own stage. The late-upload Need
+     covers the last moment that any pending PUT of the recorded key
+     can land, including PUTs from copies using a recorded earlier-layout
+     key, relative to that recorded version's creation time. Under
+     that Need it cannot land after the window rule 2.2 waits for.
+     Deleted versions are never allocated again.
+   - **Defence in depth.** If the Need is broken and the recorded key
+     reappears, `sweep_unrecorded/4` matches the listed key with the
+     stored `object_key` of a version confirmed absent. It deletes that
+     key and reports it under a new `stray` map, `%{key => outcome}`.
+     The version stays confirmed. The ordinary exact-key and prefix
+     checks and the claimable earlier-layout orphan rule remain.
    - **`delete_all/3`'s `complete`:** confirmed absence means the key was
      observed absent after the late-upload window and stays absent under
      the Need. A committed version deleted inside its window can count as
@@ -123,20 +145,24 @@ one differs, stop and ask.
    - **`delete_all/3`** descends into entries with `live_count > 0` or
      `pending_cleanup > 0`. Its `unsettled` is computed over the pending
      versions it reads: a version can be unsettled only while pending.
-   - **Tail-touched subtrees.** An entry whose subtree holds a chunk that
-     the tail touched was read on the way to it. Its aggregates are
-     recomputed from its children after the fold, as ELZ-532 does for
-     `highest_committed`. An untouched subtree's stored aggregates are
-     exact.
+   - **Tail-touched subtrees.** Before cleanup selection, load the paths
+     the sampled tail names. A loaded node uses its loaded children
+     instead of skipping itself on its old stored aggregate; a loaded
+     leaf's records are evaluated after folding the tail. Untouched
+     branches use their stored aggregates. This has the effect of
+     selecting with the folded summaries without reading extra paths.
    - **The writer.** The path-copy writer updates `x` and the aggregates of
      every chunk an `artifact_absent` row names, like any other row.
-   - **The cost** of `reap/3` and `delete_all/3` is then: the root, depth −
-     1 nodes per path, the chunks that hold due, live (for `delete_all`) or
-     pending versions and the chunks the tail touches, the tail, one object
-     delete per due, live or pending version, and at most
-     `ceil(acted versions / max_batch_size)` confirmation appends. It
-     depends on the versions they act on, not on the versions already
-     confirmed.
+   - **The cost per pass on a usable seed** is then: the root, at most
+     depth minus one child nodes per path, the chunks holding due,
+     live (for `delete_all`) or pending versions and the chunks the
+     tail touches, the actual sampled tail and retained witness,
+     one object delete per acted version (due, pending or deletable
+     live), and at most `ceil(acted versions / max_batch_size)`
+     confirmation appends. Shared paths are visited once per load.
+     Already confirmed versions need no object delete. Head movement
+     may require another pass within the existing retry budget.
+     Unusable seeds follow the existing fallback.
 5. **Results: an open Contract change.**
    - **`reap/3`:**
      - `cleanup` covers only pending versions, not every deleted version;
@@ -145,7 +171,11 @@ one differs, stop and ask.
      - a stopped confirmation append adds `confirm_interrupted: reason`.
    - **`delete_all/3`:**
      - `cleanup` covers only pending versions, and `confirmed` is added as
-       in `reap`;
+       in `reap`. On a retry, skip object deletion if a fresh load shows
+       that another cleaner confirmed the version this call already
+       moved. Such a version remains in `deleted`, but only the actual
+       observed deletes of this call appear in its object maps and
+       deleted outcome events;
      - a stopped confirmation append is reported under the existing
        `interrupted` key (`interrupted: reason`, the bare reason, as for its
        other appends), not under a new key. So a dependent that maps
@@ -174,9 +204,11 @@ one differs, stop and ask.
        key (a replay inside the window may have installed it again).
        The fast path applies after an eligible call successfully records
        confirmation and no live or pending versions remain. Inside the
-       window, a repeat deletes again every version still pending: the
-       committed versions, and the versions never committed, which keep
-       `complete` false under `unsettled` until their window has passed.
+       window, a repeat deletes again every version still pending:
+       committed versions and never-committed versions. The latter keep
+       `complete` false until confirmation; the ones with
+       `upload: :uncertain` are additionally counted under `unsettled`
+       while inside their window.
    - **`sweep_unrecorded/4`:** the new `stray` map (item 3).
    - **`abort/3` and `delete/4`:** results unchanged.
    - **Telemetry:** the `[:elzoo, :artifact, :deleted]` event gains the
@@ -253,8 +285,11 @@ pass".
      deletes for B.
    - Marked (PostgreSQL) with MinIO.
 2. **Confirmation rule.**
-   - `:deleted` and `:absent` outcomes are recorded when the reading
-     satisfies both bounds and the confirmation append succeeds.
+   - A `:deleted` outcome is recorded when the reading satisfies
+     both bounds and the confirmation append succeeds, including a
+     204 acknowledging DELETE of a key already absent. The fold
+     also supports recording `:absent` when the delete returns such
+     an outcome.
    - Seed a previously deleted version whose deletion happened after the
      upload window. Set the clock past the TTL point but below its
      deletion stamp and call `delete_all/3`. Assert the observed success,
@@ -275,14 +310,14 @@ pass".
    - Replay inside the window: after that delete, FakeS3 installs the key
      again (a replayed PUT). A `reap` inside the window deletes it again
      (one delete request in `H.fake_requests/1`). A `reap` past the window
-     observes `:absent`, records the version, and a further `reap` makes no
-     object-store call.
+     gets a successful DELETE acknowledgement for the absent key,
+     records that outcome, and a further `reap` makes no object-store call.
    - A confirmation append that fails inside `delete_all/3` gives
      `complete: false` with `interrupted: reason`.
 3. **Crash between delete and record.** A Store wrapper fails the
-   confirmation append of a `reap` after the deletes. The versions stay pending, and
-   the result carries `confirm_interrupted`. The next `reap` gets `:absent`
-   and records them.
+   confirmation append of a `reap` after the deletes. The versions stay
+   pending, and the result carries `confirm_interrupted`. The next
+   `reap` acknowledges DELETE for those absent keys and records them.
    - **Two cleaners.** Two `reap` calls on the same pending versions, the
      second forced to append after the first (a Store wrapper): every
      version has exactly one `artifact_absent` row, the second call reports
@@ -317,9 +352,9 @@ pass".
 7. **Migration.** A stream written without this task has 30 deleted
    versions and no absent rows, and a task-1 tree.
    - Set the clock at or above both the TTL point and deletion stamp
-     of each version. The first `reap` observes 30 `:absent` outcomes
-     and records all 30 with successful appends, rewriting only the
-     paths of those chunks.
+     of each version. The first `reap` gets 30 successful DELETE
+     acknowledgements on absent keys and records all actual outcomes
+     with successful appends, rewriting only those chunk paths.
    - A second `reap` makes no object-store call.
    - The tree before the first `reap` seeds unchanged.
 8. **Negative controls.** Each is a temporary edit that is reverted and
