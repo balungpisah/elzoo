@@ -4887,6 +4887,21 @@ class TaskAmendment(unittest.TestCase):
     def test_unamended_generated_and_code_resolution_refused(self):
         self.assert_ordinary_merge(("LEDGER.md", "lib/other.ex"), accepted=False)
 
+    def test_unamended_rename_from_code_to_generated_file_refused(self):
+        self.ordinary_merge()
+        self.git("config", "diff.renames", "true")
+        self.git("mv", "lib/code.ex", "LEDGER.md")
+        self.git("commit", "-q", "--amend", "--no-edit")
+        made = self.git("rev-parse", "HEAD")
+        self.fake.sha_map.update({B: made, HEAD_MERGE: made})
+        args = ("show", "--remerge-diff", "--no-ext-diff", "--format=", "--name-only", "-z")
+        # Git's rename-detecting name-only form hides the source; the all-path form must not.
+        self.assertEqual("LEDGER.md\0", self.git(*args, made))
+        self.assertEqual({"LEDGER.md", "lib/code.ex"},
+                         set(self.git(*args, "--no-renames", made).rstrip("\0").split("\0")))
+        self.review(A, suffix="")
+        self.refuses("no review record covers the head: .*unbroken chain")
+
     def test_unamended_first_parent_not_reviewed_refused(self):
         self.assert_ordinary_merge(other_first=True, accepted=False)
 
@@ -4949,6 +4964,17 @@ class TaskAmendment(unittest.TestCase):
         self.q.process(79)
         self.assertTrue(self.fake.merged)
         self.assertGreaterEqual(self.fake.now, self.q.deadline)
+
+    def test_automated_pending_clock_crosses_deadline_at_pause(self):
+        self.head()
+        self.fake.status_pages[A] = [[self.fake.status("pending")]]
+        self.q.deadline = 30
+        self.replacement()
+        # The first clock read is before the deadline; the next read is on it.
+        readings = iter([29, 30])
+        self.q.clock = lambda: next(readings, 30)
+        self.assertTrue(self.q.automated_review(self.fake.pr))
+        self.assertEqual([A, A], self.fake.status_reads)
 
     def test_automated_pending_waits_for_success(self):
         self.head()

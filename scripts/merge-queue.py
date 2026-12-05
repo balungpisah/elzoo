@@ -476,11 +476,14 @@ class Queue:
     def api(self, path):
         return self.data("gh", "api", f"repos/{REPO}/{path}")
 
-    def pause(self, reason, deadline=None):
+    def pause(self, reason, deadline=None, expired_ok=False):
         remaining = min(self.deadline, deadline or self.deadline) - self.clock()
+        if remaining <= 0 and expired_ok:
+            return False
         require(remaining > 0, f"Timed out: {reason}")
         self.emit(f"Waiting: {reason}", flush=True)
         self.sleep(min(self.poll, remaining))
+        return True
 
     def pr(self, number, ready=True):
         end = self.clock() + 60
@@ -1404,7 +1407,7 @@ class Queue:
                 return None
             args = ["show", "--remerge-diff", "--no-ext-diff", "--no-color", "--format="]
             if self.git(args + [head]).strip():
-                paths = set(self.git(args + ["--name-only", "-z", head]).split(b"\0")) - {b""}
+                paths = set(self.git(args + ["--name-only", "-z", "--no-renames", head]).split(b"\0")) - {b""}
                 if not paths or not paths <= generated:
                     return None
             return first
@@ -1431,8 +1434,7 @@ class Queue:
             prior = self.queue_made(head)
             if prior and self.automated_status(prior) == "success":
                 return False
-            if status == "pending" and self.clock() < self.deadline:
-                self.pause("automated review on " + head)
+            if status == "pending" and self.pause("automated review on " + head, expired_ok=True):
                 continue
             break
         pages = self.data("gh", "api", "--paginate", "--slurp",
