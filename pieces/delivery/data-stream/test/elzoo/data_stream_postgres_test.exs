@@ -46,11 +46,12 @@ defmodule Elzoo.DataStream.PostgresTest do
     prefix = "stream_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     SQL.query!(SqlRepo, "CREATE SCHEMA #{Postgres.identifier(prefix)}", [], log: false)
     :ok = Ecto.Migrator.up(SqlRepo, 1, SqlMigration, prefix: prefix, log: false)
-    {:ok, mode} = Agent.start_link(fn -> :normal end)
+    mode = :ets.new(:data_stream_sql_mode, [:public])
+    :ets.insert(mode, {:mode, :normal})
     parent = self()
 
     dispatch = fn op, req, run ->
-      m = Agent.get(mode, & &1)
+      m = :ets.lookup_element(mode, :mode, 2)
       result = run.()
 
       cond do
@@ -139,7 +140,7 @@ defmodule Elzoo.DataStream.PostgresTest do
 
   test "lost dispatched checkpoint acknowledgement never launches HTTP; recovery cannot resend",
        c do
-    Agent.update(c.mode, fn _ -> :lost_dispatch_checkpoint end)
+    :ets.insert(c.mode, {:mode, :lost_dispatch_checkpoint})
     peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
     {:ok, owner} = Stream.__start_loopback__(c.settings, peer.origin)
     effect = Fixture.effect()
@@ -151,7 +152,7 @@ defmodule Elzoo.DataStream.PostgresTest do
     stream = Elzoo.EffectIntent.Model.stream(t.correlation.intent_key)
     assert {:ok, %{sequence: 2}} = Store.read(c.store, :latest_checkpoint, [stream, 1])
     assert {:ok, :closed} = Stream.close(owner, h)
-    Agent.update(c.mode, fn _ -> :normal end)
+    :ets.insert(c.mode, {:mode, :normal})
     {:ok, h2} = Stream.start(owner, effect, sink)
     assert Fixture.terminal(h2).reason == :intent_unavailable
     refute_receive {:stream_request, _, _, _, _}, 20
@@ -159,7 +160,7 @@ defmodule Elzoo.DataStream.PostgresTest do
   end
 
   test "local complete survives indeterminate settlement with provider usage unaltered", c do
-    Agent.update(c.mode, fn _ -> :lost_settlement end)
+    :ets.insert(c.mode, {:mode, :lost_settlement})
     peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
     {:ok, owner} = Stream.__start_loopback__(c.settings, peer.origin)
     {:ok, h} = Stream.start(owner, Fixture.effect(), &Fixture.ack/1)
@@ -171,7 +172,7 @@ defmodule Elzoo.DataStream.PostgresTest do
   end
 
   test "session death after the winning finish ack preserves the committed delivery fact", c do
-    Agent.update(c.mode, fn _ -> :lost_settlement end)
+    :ets.insert(c.mode, {:mode, :lost_settlement})
     peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
     {:ok, owner} = Stream.__start_loopback__(c.settings, peer.origin)
     {:ok, h} = Stream.start(owner, Fixture.effect(), &Fixture.ack/1)
@@ -206,7 +207,7 @@ defmodule Elzoo.DataStream.PostgresTest do
   end
 
   test "blocked acknowledged-write path spends D, cleanup keeps accepted SQL writes unknown", c do
-    Agent.update(c.mode, fn _ -> :block_dispatch_checkpoint end)
+    :ets.insert(c.mode, {:mode, :block_dispatch_checkpoint})
     peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
 
     settings =
@@ -360,89 +361,243 @@ defmodule Elzoo.DataStream.PostgresTest do
 
   defp sweep_sample(settings, mode, step, attempt, cutoff) do
     with_admission_sample(settings, mode, "sweep-#{step}-#{attempt}", cutoff, fn sample ->
-      deadline = sample_deadline(sample.entry.session, sample.cleanup_cutoff)
-      stream_cutoff = min(cutoff, deadline || now_ms())
-      target = if deadline, do: deadline * 1_000 + step
-
-      case await_checkpoint(sample, remaining_ms(stream_cutoff)) do
-        {:held, worker, _held_at} when is_integer(target) ->
-          send(worker, {:admission_release, sample.key, target})
-
-        _ ->
-          :ok
-      end
-
-      terminal = Fixture.terminal(sample.handle, remaining_ms(sample.cleanup_cutoff))
-      timing = checkpoint_timing(sample, deadline)
-      refute Process.alive?(sample.entry.sup)
-
-      if step >= 0 do
-        peer = sample.peer.id
-        refute_receive {:stream_request, ^peer, _, _, _}, 20
-      end
-
-      assert_sample_terminal(sample, terminal)
-      {terminal.reason, timing}
+      observe_sweep_sample(sample, step, cutoff, :release)
     end)
   end
 
+  defp observe_sweep_sample(sample, step, cutoff, action) do
+    deadline = sample_deadline(sample.entry.session, sample.observe_until)
+    stream_cutoff = min(cutoff, deadline || now_ms())
+
+    case await_checkpoint(sample, remaining_ms(stream_cutoff)) do
+      {:held, worker, _held_at} when is_integer(deadline) ->
+        case action do
+          :release ->
+            send(worker, {:admission_release, sample.key, deadline * 1_000 + step, :return})
+
+          :park ->
+            send(worker, {:admission_release, sample.key, now_us(), :park})
+
+          :stall_session ->
+            :ok = :sys.suspend(sample.entry.session, remaining_ms(sample.observe_until))
+        end
+
+      _ ->
+        :ok
+    end
+
+    case await_sample_terminal(sample) do
+      {:ok, terminal} ->
+        timing = checkpoint_timing(sample, deadline)
+        refute Process.alive?(sample.entry.sup)
+
+        if step >= 0 do
+          peer = sample.peer.id
+
+          refute_receive {:stream_request, ^peer, _, _, _},
+                         min(20, remaining_ms(sample.observe_until))
+        end
+
+        assert_sample_terminal(sample, terminal)
+        {terminal.reason, timing}
+
+      :missing ->
+        {:inconclusive, {:terminal_cutoff, checkpoint_state(sample)}}
+    end
+  end
+
   defp checkpoint_timing(sample, deadline) do
-    case :ets.lookup(sample.checkpoint, sample.key) do
-      [{_key, phase, worker, held_at, released_at}] ->
-        # The worker's own trace timestamps its exit. Its checkpoint state
-        # persists across cleanup, so a killed waiter and a late release
-        # produce different observations.
-        exit_trace = checkpoint_exit(worker, sample.cleanup_cutoff)
-        refute Process.alive?(worker)
+    case checkpoint_state(sample) do
+      :missing_checkpoint ->
+        :missing_checkpoint
+
+      %{worker: worker, bootstrap: bootstrap} = held ->
+        events = sample_trace_events(sample)
+        supervisor = sample.entry.sup
+        session = sample.entry.session
+
+        release =
+          Enum.find_value(events, fn
+            {:trace_ts, ^worker, :return_from, {Postgres, :put_checkpoint, 2}, {:committed, 1}, at} ->
+              at
+
+            _ ->
+              nil
+          end)
+
+        left_hold =
+          Enum.any?(events, fn
+            {:trace_ts, ^worker, :return_from, {__MODULE__, :hold_admission_checkpoint, 5}, _, _} ->
+              true
+
+            _ ->
+              false
+          end)
+
+        cleanup =
+          Enum.find_value(events, fn
+            {:trace_ts, source, :call, {:erlang, :exit, [^bootstrap, :kill]}, at}
+            when source in [supervisor, session] ->
+              at
+
+            _ ->
+              nil
+          end)
+
+        self_abort =
+          Enum.any?(events, fn
+            {:trace_ts, ^worker, :call, {:erlang, :exit, [^worker, :kill]}, _} -> true
+            _ -> false
+          end)
+
+        worker_exit = traced_exit(events, worker)
+        bootstrap_exit = traced_exit(events, bootstrap)
+
+        stopped_while_held =
+          with false <- left_hold or self_abort,
+               nil <- release,
+               cleanup when is_integer(cleanup) and is_integer(deadline) <- cleanup,
+               true <- to_microsecond(cleanup) >= deadline * 1_000,
+               {:killed, bootstrap_at} when bootstrap_at >= cleanup <- bootstrap_exit,
+               {:killed, worker_at} when worker_at >= bootstrap_at <- worker_exit do
+            {:killed, to_microsecond(worker_at)}
+          else
+            _ -> nil
+          end
 
         %{
           deadline: if(deadline, do: deadline * 1_000),
-          held: held_at,
-          release: released_at,
-          stopped_while_held: if(phase == :held, do: exit_trace),
-          worker_exit: exit_trace
+          held: held.at,
+          attempted_release: held.attempted_release,
+          release: if(release, do: to_microsecond(release)),
+          stopped_while_held: stopped_while_held,
+          worker_exit: worker_exit,
+          cleanup_signal: cleanup
         }
+    end
+  end
+
+  defp checkpoint_state(sample) do
+    case :ets.lookup(sample.checkpoint, sample.key) do
+      [{_key, worker, bootstrap, held_at, attempted_release}] ->
+        %{worker: worker, bootstrap: bootstrap, at: held_at, attempted_release: attempted_release}
 
       [] ->
         :missing_checkpoint
     end
   end
 
+  defp traced_exit(events, pid) do
+    Enum.find_value(events, fn
+      {:trace_ts, ^pid, :exit, reason, at} -> {reason, at}
+      _ -> nil
+    end)
+  end
+
+  defp to_microsecond(value), do: System.convert_time_unit(value, :native, :microsecond)
+
   @tag :admission_sweep
   test "admission failure prioritizes an expired lifetime before the real deadline message", c do
     for {phase, expected} <- [running: :intent_unavailable, expired: :timeout] do
       settings = Keyword.put(c.settings, :total_timeout_ms, 8_000)
 
-      with_admission_sample(settings, c.mode, "failure-#{phase}", now_ms() + 8_000, fn sample ->
-        assert {:held, worker, _held_at} = await_checkpoint(sample, 5_000)
-        session = sample.entry.session
-        original = :sys.get_state(session)
-        assert original.prepared.deadline > now_ms()
-        assert original.phase != :stopping
-        assert is_pid(original.bootstrap)
+      assert {^expected, :observed} =
+               with_admission_sample(
+                 settings,
+                 c.mode,
+                 "failure-#{phase}",
+                 now_ms() + 8_000,
+                 fn sample ->
+                   assert {:held, worker, held_at} = await_checkpoint(sample, 5_000)
+                   session = sample.entry.session
+                   original = :sys.get_state(session)
+                   assert original.prepared.deadline > now_ms()
+                   assert original.phase != :stopping
+                   assert is_pid(original.bootstrap)
 
-        if phase == :expired do
-          :sys.replace_state(session, &put_in(&1.prepared.deadline, now_ms() - 1))
-        end
+                   expired_deadline =
+                     if phase == :expired do
+                       hold(held_at + 2_000)
+                       deadline = now_ms() - 1
+                       assert held_at < deadline * 1_000
+                       :sys.replace_state(session, &put_in(&1.prepared.deadline, deadline))
+                       deadline
+                     end
 
-        assert 1 == :erlang.trace(session, true, [:receive, {:tracer, self()}])
-        send(worker, {:admission_abort, sample.key})
+                   assert 1 == :erlang.trace(session, true, [:receive, {:tracer, self()}])
+                   send(worker, {:admission_abort, sample.key})
 
-        terminal = Fixture.terminal(sample.handle, 5_000)
-        assert now_ms() < original.prepared.deadline
-        token = original.token
-        bootstrap = original.bootstrap
+                   terminal = Fixture.terminal(sample.handle, 5_000)
+                   assert now_ms() < original.prepared.deadline
+                   token = original.token
+                   bootstrap = original.bootstrap
 
-        assert_receive {:trace, ^session, :receive, {:DOWN, _, :process, ^bootstrap, :killed}}
-        refute_receive {:trace, ^session, :receive, {:deadline, ^token}}, 0
-        assert_sample_terminal(sample, terminal)
-        assert terminal.reason == expected
-        peer = sample.peer.id
-        refute_receive {:stream_request, ^peer, _, _, _}, 20
-        refute Process.alive?(worker)
-        refute Process.alive?(sample.entry.sup)
-      end)
+                   assert_receive {:trace, ^session, :receive,
+                                   {:DOWN, _, :process, ^bootstrap, :killed}}
+
+                   refute_receive {:trace, ^session, :receive, {:deadline, ^token}}, 0
+                   assert_sample_terminal(sample, terminal)
+                   assert terminal.reason == expected
+
+                   if phase == :expired do
+                     timing = checkpoint_timing(sample, expired_deadline)
+                     assert {:killed, _} = timing.worker_exit
+                     refute timing.stopped_while_held
+                     refute AdmissionSweep.covered?(0, timing)
+                   end
+
+                   peer = sample.peer.id
+                   refute_receive {:stream_request, ^peer, _, _, _}, 20
+                   refute Process.alive?(worker)
+                   refute Process.alive?(sample.entry.sup)
+                   {terminal.reason, :observed}
+                 end
+               )
     end
+  end
+
+  @tag :admission_sweep
+  test "a parked checkpoint reply earns no release credit", c do
+    settings = Keyword.put(c.settings, :total_timeout_ms, 1_000)
+    cutoff = now_ms() + 1_000
+
+    assert {:timeout, timing} =
+             with_admission_sample(settings, c.mode, "parked-reply", cutoff, fn sample ->
+               observe_sweep_sample(sample, -300, cutoff, :park)
+             end)
+
+    assert is_integer(timing.attempted_release)
+    assert timing.attempted_release < timing.deadline
+    assert timing.release == nil
+    refute AdmissionSweep.covered?(timing.attempted_release - timing.deadline, timing)
+    assert {:killed, stopped_at} = timing.stopped_while_held
+    assert stopped_at >= timing.deadline
+    assert AdmissionSweep.covered?(0, timing)
+  end
+
+  @tag :admission_sweep
+  test "a stalled sample at the cutoff reports every pending step and reaps its custody", c do
+    settings = Keyword.put(c.settings, :total_timeout_ms, 1_000)
+
+    assert {:exhausted,
+            [
+              {0, %{attempts: 1, timing: {:terminal_cutoff, %{worker: worker}}}},
+              {100, %{attempts: 0, timing: :not_attempted}},
+              {200, %{attempts: 0, timing: :not_attempted}}
+            ]} =
+             AdmissionSweep.run([0, 100, 200], 1_000, &now_ms/0, fn step, 1, cutoff ->
+               with_admission_sample(settings, c.mode, "stalled-session", cutoff, fn sample ->
+                 send(
+                   self(),
+                   {:stalled_custody, sample.handle.owner, sample.peer.pid, sample.entry}
+                 )
+
+                 observe_sweep_sample(sample, step, cutoff, :stall_session)
+               end)
+             end)
+
+    assert_receive {:stalled_custody, owner, peer, %{session: session, sup: supervisor}}
+    refute Enum.any?([owner, peer, session, supervisor, worker], &Process.alive?/1)
   end
 
   defp assert_sample_terminal(sample, terminal) do
@@ -459,72 +614,133 @@ defmodule Elzoo.DataStream.PostgresTest do
     intent_key = Elzoo.EffectIntent.Model.key(identity)
     stream = Elzoo.EffectIntent.Model.stream(intent_key)
     checkpoint = :ets.new(:admission_checkpoint, [:public])
-    Agent.update(mode, fn _ -> {:hold_admission, stream, key, checkpoint} end)
+    cleanup_until = min(cutoff, now_ms() + settings[:total_timeout_ms]) + @cleanup_allowance_ms
+    # Keep the final 200 ms for test-owned process reaping if terminal or
+    # trace observation exhausts the sample's allowance.
+    observe_until = cleanup_until - 200
+    :ets.insert(mode, {:mode, {:hold_admission, stream, key, checkpoint}})
     peer = Peer.start(self(), fn mod, socket -> Peer.response(mod, socket, Fixture.complete()) end)
-    owner_start = now_ms()
-    cleanup_cutoff = min(cutoff, owner_start + settings[:total_timeout_ms]) + @cleanup_allowance_ms
 
     try do
       {:ok, owner} = Stream.__start_loopback__(settings, peer.origin)
+      trace = start_sample_trace(owner)
 
-      try do
-        {:ok, handle} =
-          Stream.start(owner, Fixture.effect(%{"idempotency_key" => key}), &Fixture.ack/1)
+      sample = %{
+        key: key,
+        intent_key: intent_key,
+        stream: stream,
+        peer: peer,
+        checkpoint: checkpoint,
+        observe_until: observe_until,
+        trace: trace
+      }
 
-        entry = :sys.get_state(owner, remaining_ms(cleanup_cutoff)).entries[handle.ref]
-
+      result =
         try do
-          run.(%{
-            key: key,
-            intent_key: intent_key,
-            stream: stream,
-            handle: handle,
-            entry: entry,
-            peer: peer,
-            checkpoint: checkpoint,
-            cleanup_cutoff: cleanup_cutoff
-          })
+          sample_result(owner, sample, cutoff, cleanup_until, run)
         after
-          stop_sample_owner(owner, cleanup_cutoff)
-          await_sample_shutdown(entry.session, cleanup_cutoff)
-          await_sample_shutdown(entry.sup, cleanup_cutoff)
-
-          for {^key, _, worker, _, _} <- :ets.lookup(checkpoint, key) do
-            await_sample_shutdown(worker, cleanup_cutoff)
-          end
+          reap_if_live(owner)
+          :trace.session_destroy(trace)
         end
-      after
-        stop_sample_owner(owner, cleanup_cutoff)
+
+      case Peer.stop(peer, remaining_ms(cleanup_until)) do
+        :ok -> result
+        {:error, reason} -> {:inconclusive, {:cleanup_cutoff, reason, result}}
       end
     after
-      Peer.stop(peer, remaining_ms(cleanup_cutoff))
-      Agent.update(mode, fn _ -> :normal end)
+      :ets.insert(mode, {:mode, :normal})
       :ets.delete(checkpoint)
+      Peer.stop(peer, 0)
     end
   end
 
-  defp stop_sample_owner(owner, cutoff) do
-    if Process.alive?(owner) do
+  defp sample_result(owner, sample, cutoff, cleanup_until, run) do
+    if now_ms() >= cutoff do
+      {:inconclusive, :admission_cutoff}
+    else
+      effect = Fixture.effect(%{"idempotency_key" => sample.key})
+
+      with {:ok, handle} <- Stream.start(owner, effect, &Fixture.ack/1),
+           %{entries: entries} <- sample_state(owner, sample.observe_until),
+           {:ok, entry} <- Map.fetch(entries, handle.ref) do
+        sample = Map.merge(sample, %{handle: handle, entry: entry})
+
+        try do
+          outcome = run.(sample)
+
+          case close_sample(owner, sample, cleanup_until, outcome) do
+            :ok -> outcome
+            {:error, roles} -> {:inconclusive, {:cleanup_cutoff, roles, outcome}}
+          end
+        after
+          for {_role, pid} <- sample_processes(owner, sample), do: reap_if_live(pid)
+        end
+      else
+        result -> {:inconclusive, {:admission_unobserved, result}}
+      end
+    end
+  end
+
+  defp close_sample(owner, sample, cutoff, {reason, _timing}) do
+    processes = sample_processes(owner, sample)
+
+    # After a terminal report, only the owner normally remains. A missed
+    # terminal observation cannot advance the sweep and reaps the sample.
+    live_children =
+      Enum.filter(tl(processes), fn {_role, pid} -> is_pid(pid) and Process.alive?(pid) end)
+
+    if live_children != [] do
+      Enum.each(processes, fn {_role, pid} -> reap_if_live(pid) end)
+    else
       try do
         GenServer.stop(owner, :normal, remaining_ms(cutoff))
       catch
-        :exit, _ ->
-          Process.unlink(owner)
-          Process.exit(owner, :kill)
-          await_sample_shutdown(owner, cutoff)
+        :exit, _ -> reap_if_live(owner)
       end
+    end
+
+    case Enum.reject(processes, fn {_role, pid} -> stopped?(pid, cutoff) end) do
+      [] when reason != :inconclusive and live_children != [] ->
+        {:error, Enum.map(live_children, &elem(&1, 0))}
+
+      [] ->
+        :ok
+
+      live ->
+        {:error, Enum.map(live, &elem(&1, 0))}
     end
   end
 
-  defp await_sample_shutdown(pid, cutoff) do
+  defp sample_processes(owner, sample) do
+    custody = [owner: owner, session: sample.entry.session, supervisor: sample.entry.sup]
+
+    case checkpoint_state(sample) do
+      %{worker: worker, bootstrap: bootstrap} ->
+        custody ++ [bootstrap: bootstrap, checkpoint: worker]
+
+      :missing_checkpoint ->
+        custody
+    end
+  end
+
+  defp reap_if_live(pid) do
+    if is_pid(pid) and Process.alive?(pid) do
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+  end
+
+  defp stopped?(nil, _cutoff), do: true
+
+  defp stopped?(pid, cutoff) do
     ref = Process.monitor(pid)
 
     receive do
-      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      {:DOWN, ^ref, :process, ^pid, _} -> true
     after
       remaining_ms(cutoff) ->
         Process.demonitor(ref, [:flush])
-        flunk("admission sample cleanup exceeded its allowance")
+        false
     end
   end
 
@@ -538,31 +754,57 @@ defmodule Elzoo.DataStream.PostgresTest do
     end
   end
 
-  defp checkpoint_exit(nil, _cutoff), do: nil
-
-  defp checkpoint_exit(worker, cutoff) do
+  defp await_sample_terminal(sample) do
     receive do
-      {:trace_ts, ^worker, :exit, reason, timestamp} ->
-        {reason, System.convert_time_unit(timestamp, :native, :microsecond)}
+      {:data_stream_terminal, ref, terminal} when ref == sample.handle.ref -> {:ok, terminal}
     after
-      remaining_ms(cutoff) -> nil
+      remaining_ms(sample.observe_until) -> :missing
+    end
+  end
+
+  defp start_sample_trace(owner) do
+    trace = :trace.session_create(:admission_sample, self(), [])
+    returns = [{:_, [], [{:return_trace}]}]
+    :trace.function(trace, {Postgres, :put_checkpoint, 2}, returns, [:local])
+    :trace.function(trace, {__MODULE__, :hold_admission_checkpoint, 5}, returns, [:local])
+    :trace.function(trace, {:erlang, :exit, 2}, [{[:_, :kill], [], []}], [:local])
+    :trace.process(trace, owner, true, [:set_on_spawn, :call, :procs, :monotonic_timestamp])
+    trace
+  end
+
+  defp sample_trace_events(sample) do
+    delivered = :trace.delivered(sample.trace, :all)
+    collect_sample_trace(delivered, sample.observe_until, [])
+  end
+
+  defp collect_sample_trace(delivered, cutoff, events) do
+    receive do
+      {:trace_delivered, :all, ^delivered} ->
+        Enum.reverse(events)
+
+      event when elem(event, 0) == :trace_ts ->
+        collect_sample_trace(delivered, cutoff, [event | events])
+    after
+      remaining_ms(cutoff) -> []
     end
   end
 
   defp hold_admission_checkpoint(parent, key, stream, checkpoint, result) do
-    1 = :erlang.trace(self(), true, [:procs, :monotonic_timestamp, {:tracer, parent}])
-    held_at = System.monotonic_time(:microsecond)
-    :ets.insert(checkpoint, {key, :held, self(), held_at, nil})
+    [bootstrap | _] = Process.get(:"$ancestors")
+    held_at = now_us()
+    :ets.insert(checkpoint, {key, self(), bootstrap, held_at, nil})
     send(parent, {:admission_held, key, stream, self(), held_at})
 
     receive do
-      {:admission_release, ^key, moment} ->
+      {:admission_release, ^key, moment, action} ->
         hold(moment)
+        :ets.update_element(checkpoint, key, {5, now_us()})
 
-        :ets.insert(
-          checkpoint,
-          {key, :released, self(), held_at, System.monotonic_time(:microsecond)}
-        )
+        if action == :park do
+          receive do
+            {:continue_checkpoint_reply, ^key} -> :ok
+          end
+        end
 
         result
 
@@ -571,15 +813,22 @@ defmodule Elzoo.DataStream.PostgresTest do
     end
   end
 
-  defp sample_deadline(session, cutoff) do
-    :sys.get_state(session, remaining_ms(cutoff)).prepared.deadline
+  defp sample_state(pid, cutoff) do
+    :sys.get_state(pid, remaining_ms(cutoff))
   catch
-    :exit, {:noproc, _} -> nil
-    :exit, {:normal, _} -> nil
+    :exit, _ -> :unavailable
+  end
+
+  defp sample_deadline(session, cutoff) do
+    case sample_state(session, cutoff) do
+      %{prepared: %{deadline: deadline}} -> deadline
+      :unavailable -> nil
+    end
   end
 
   defp remaining_ms(cutoff), do: max(0, cutoff - now_ms())
   defp now_ms, do: System.monotonic_time(:millisecond)
+  defp now_us, do: System.monotonic_time(:microsecond)
 
   # A timer is up to a millisecond late, so the last part of the wait spins.
   defp hold(moment) do

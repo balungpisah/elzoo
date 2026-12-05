@@ -165,7 +165,7 @@ defmodule Elzoo.DataStream.Peer do
 
     origin = if mod == :ssl, do: "https://localhost:#{port}", else: "http://127.0.0.1:#{port}"
     peer = %{pid: pid, id: id, origin: origin, listener: listener, socket_module: mod}
-    ExUnit.Callbacks.on_exit(fn -> stop(peer) end)
+    ExUnit.Callbacks.on_exit(fn -> :ok = stop(peer) end)
     peer
   end
 
@@ -180,7 +180,7 @@ defmodule Elzoo.DataStream.Peer do
     after
       timeout ->
         Process.demonitor(ref, [:flush])
-        raise "test peer did not stop"
+        {:error, :peer_exit_timeout}
     end
   end
 
@@ -270,27 +270,31 @@ defmodule Elzoo.DataStream.AdmissionSweep do
       attempt = last.attempts + 1
       {reason, timing} = sample.(step, attempt, cutoff)
 
-      if reason == :timeout do
-        observed_at = clock.()
-        observation = %{attempts: attempt, timing: timing}
+      observation = %{attempts: attempt, timing: timing}
 
-        covered = covered?(step, timing)
+      case reason do
+        :timeout ->
+          covered = covered?(step, timing)
 
-        missing =
-          cond do
-            covered and observed_at >= cutoff ->
-              [{step, %{observation | timing: {:sample_cutoff, timing}}} | missing]
+          missing =
+            cond do
+              covered and clock.() >= cutoff ->
+                [{step, %{observation | timing: {:sample_cutoff, timing}}} | missing]
 
-            covered ->
-              missing
+              covered ->
+                missing
 
-            true ->
-              [{step, observation} | missing]
-          end
+              true ->
+                [{step, observation} | missing]
+            end
 
-        visit(rest, missing, cutoff, clock, sample)
-      else
-        {:unexpected_terminal, step, attempt, reason, timing}
+          visit(rest, missing, cutoff, clock, sample)
+
+        :inconclusive ->
+          {:exhausted, Enum.reverse(missing, [{step, observation} | rest])}
+
+        unexpected ->
+          {:unexpected_terminal, step, attempt, unexpected, timing}
       end
     end
   end
