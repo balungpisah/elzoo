@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -228,6 +229,11 @@ class Fake:
         self.real_repo = None          # a scratch repository whose Git answers the amendment check
         self.sha_map = {}              # fake SHA -> SHA of the scratch repository
         self.git_calls = []
+        self.auto_review = True
+        self.comment_reads = 0
+        self.status_pages = {}
+        self.status_reads = []
+        self.thread_pages = [self.thread_page([])]
         self.pr_comments = []          # comments of the pull request (review records)
         self.issue_comments = {}       # comment ID -> comment
         self.issue_bodies = {}         # issue number -> body
@@ -239,6 +245,23 @@ class Fake:
         self.checkout_dirty = ""       # the porcelain status of the queue's checkout
         self.checkout_repo = None      # a real repository that stands for the queue's checkout
         self.issue_objects = {}        # issue number -> the issue as the API returns it (one-PR path)
+
+    @staticmethod
+    def status(state="success", login="devin-ai-integration[bot]"):
+        return {"state": state, "context": "Devin Review", "creator": {"login": login}}
+
+    @staticmethod
+    def thread_page(nodes, more=False):
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": "next" if more else None}
+        }}}}}
+
+    def review_comments(self):
+        if self.auto_review and not self.pr_comments:
+            return [{"user": {"login": "reviewer"}, "author_association": "MEMBER",
+                     "body": "Reviewer: role; model\nReviewed: " + self.pr["headRefOid"] +
+                     "\nFindings: none\nTests: exit 0\nVerdict: no blocker open"}]
+        return self.pr_comments
 
     def activate_root_matrix(self):
         self.shard_files[queue.AGGREGATE_CONSTANTS] = json.dumps(ROOT_CONSTANTS)
@@ -524,8 +547,15 @@ class Fake:
                 out = self.issue_pages
             elif "/issues/comments/" in path:
                 out = self.issue_comments.get(int(path.rsplit("/", 1)[1]), {})
-            elif "/issues/79/comments" in path:
-                out = [self.pr_comments]
+            elif re.search(r"/issues/(?!98/)[0-9]+/comments\?per_page=", path):
+                self.comment_reads += 1
+                out = [self.review_comments()]
+            elif "/statuses?per_page=" in path:
+                head = path.split("/")[-2]
+                self.status_reads.append(head)
+                out = self.status_pages.get(head, [[self.status()]])
+            elif argv[2] == "graphql":
+                out = self.thread_pages if "--paginate" in argv else self.thread_pages[:1]
             elif path.split("/")[-2:-1] == ["issues"] and path.rsplit("/", 1)[1].isdigit() and \
                     int(path.rsplit("/", 1)[1]) in self.issue_objects:
                 out = self.issue_objects[int(path.rsplit("/", 1)[1])]
@@ -1823,7 +1853,7 @@ class PullRequestEvidence(unittest.TestCase):
                 self.fake.stale = stale
                 self.fake.pr_runs = [self.fake.pr_run(700, head_sha=B if stale else A)]
                 self.q.process(79)
-                writes = [c for c in self.fake.calls if c[:2] == ["gh", "api"] and any(queue.WRITE_FLAG.match(a) for a in c[2:])]
+                writes = [c for c in self.fake.calls if c[:2] == ["gh", "api"] and not queue.is_read_only(c)]
                 self.assertEqual([], writes)
                 self.assertFalse(hasattr(self.q, "cancel_duplicate_pr_run"))
 
@@ -3777,6 +3807,655 @@ def digest(text):
     return __import__("hashlib").sha256(text.encode()).hexdigest()
 
 
+# Public review comments as returned by the issues API (ELZ-552).
+REAL_REVIEW_RECORDS = {1281: ('9fe4898a894a445084df185efb0c6e25f9b27190',
+        [{'body': 'Reviewer: independent reviewer; Claude Opus 5.5, same model, different session (no other '
+                  'model family available: the Codex account on this host is not signed in)\n'
+                  'Reviewed: 4379ae13d524b52679a6f26a0c36cfedfefb60d1\n'
+                  'Findings: NOTE pieces/state/audit-log/lib/elzoo/audit_log.ex:161-196: verify/3 does not '
+                  'check that the functions are owned by the audit owner. A function owned by another role '
+                  'with the right path still verifies `:ok`. This was already so on main, and neither task '
+                  'lines 67-68 nor README 122 make owner part of verify/3, so it is out of scope and not '
+                  'caused by this change (AGENTS.md §4 l.176 limits work to acceptance); a follow-up task '
+                  'could add it. NOTE '
+                  'pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs:1342-1347: no test case '
+                  "adds an extra schema (e.g. `pg_catalog, pg_temp, public`). The task's list (task "
+                  'l.100-103) does not ask for one, and my PG19 probe shows it is stored as a different '
+                  'text, which the exact `in` check refuses. No BLOCKER. Rules checked: task l.67-69: '
+                  '`@search_paths` with its reason comment, and `secured?/1` at audit_log.ex:210-217 accepts '
+                  'exactly the two texts. Task l.91-96, 97-99 and 100-103: tests at test.exs:1315, 1326 and '
+                  '1339 assert the quoted proconfig and `{:ok, :ok}` under reading sessions with the setting '
+                  'off and on; every listed near miss is refused under both writing settings, and so is '
+                  'SECURITY INVOKER. Task l.104-105: all 34 tests pass. Task l.107-109: negative control '
+                  'reproduced. Task l.70-82: README at 72-76 and 122-123, the piece.json claim and no `## '
+                  'Changes` entry (AGENTS.md §4 l.186: nothing accepted is now refused). AGENTS.md §3 '
+                  'l.104-121: release-plan `manifest_sha256` = sha256(piece.json) = 9b9bc883…, `note` == '
+                  '`contract`, and the diff touches only paths listed at task l.83. verify/3 only reads '
+                  "`proconfig` text and sets no session state, so it does not depend on the caller's "
+                  '`quote_all_identifiers` and leaves it unchanged. PG19 probes (psql as superuser on a '
+                  'disposable DB): creating the function with the setting on stores '
+                  '`search_path="pg_catalog", "pg_temp"` whether the setting comes from the session, the '
+                  'role (`ALTER ROLE … SET`) or the database (`ALTER DATABASE … SET`). With the setting off, '
+                  '`"pg_catalog","pg_temp"`, `PG_CATALOG, PG_TEMP` and `\'pg_catalog\',\'pg_temp\'` all '
+                  "store the accepted unquoted form, the same schemas. `'pg_catalog, pg_temp'` (one "
+                  'literal), FROM CURRENT `pg_catalog,pg_temp`, `pg_catalog, "PG_TEMP"`, a trailing '
+                  '`"$user"`, and a role-level search_path with no function SET (proconfig `{}`) all store '
+                  'other texts and are refused. An added `work_mem` entry is still accepted, the same as on '
+                  'main and harmless.\n'
+                  'Tests: in my own detached worktree at 4379ae13, against a disposable PostgreSQL 19 from '
+                  'scripts/worker-services.py with Elixir 1.20.5: `MIX_ENV=test mix test '
+                  'pieces/state/audit-log/test`: exit 0, 34 passed (T9/T10 printed NOT EXERCISED: the role '
+                  'is not superuser and cannot create roles). Negative control 1: audit_log.ex temporarily '
+                  "reset to main's 6748d635 (accepts only the unquoted text). `mix test "
+                  '…/audit_log_postgres_test.exs` with ELZ-526 tag filters: exit 2, 25/28 passed; '
+                  'secured_under_quoted_identifiers, install_under_quoted_identifiers and '
+                  'other_search_paths_refused each failed with `{{:error, :not_secured}, {:error, '
+                  ':not_secured}}` vs `{:ok, :ok}`. Negative control 2: `secured?/1` temporarily made to '
+                  'accept any search_path. `mix test …/audit_log_postgres_test.exs:1339`: exit 2, failed at '
+                  '"search_path public, pg_temp written with quote_all_identifiers off". Both edits were '
+                  'reverted and never committed. `git diff --check 6748d635 HEAD`: exit 0.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1281#issuecomment-7365683774'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5, same model, different session (no other '
+                  'model family available: the Codex account on this host is not signed in)\n'
+                  'Reviewed: second pass '
+                  '4379ae13d524b52679a6f26a0c36cfedfefb60d1..f6ff437c48c99d604f7a506735442a088e661363\n'
+                  'Findings: none. The first pass had no BLOCKER (AGENTS.md §6 l.374-376: this pass reads '
+                  'only a669ff75 and f6ff437c). NOTE 2 is corrected: '
+                  'pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs:1344-1364 adds `pg_catalog, '
+                  'pg_temp, public` to the near misses of task l.100-103. Every near miss is still written '
+                  'under both settings, and one assertion (l.1364) lists every path that is not refused. The '
+                  'stored-text refute, the right-path control and the SECURITY INVOKER case (l.1366-1375) '
+                  'are kept. lib/ is not changed in the range, so `secured?/1` (audit_log.ex:210-217) still '
+                  'accepts exactly the two texts of task l.55-56. README:169 and the piece.json test claim '
+                  'name the extra schema and the new negative controls, and still no `## Changes` entry is '
+                  "needed: nothing accepted is now refused (AGENTS.md §4). The release-plan.json row's "
+                  '`manifest_sha256` 7284b46b… equals sha256(piece.json) at f6ff437c (AGENTS.md §3 l.121), '
+                  'and `python3 scripts/check-roadmap.py` exits 0. The range touches only paths the task '
+                  "lists. NOTE 1 of the first pass (verify/3 does not bind the functions' owner and body) is "
+                  "left as it is on purpose and tracked as issue 1301. It is out of this task's scope and "
+                  'not reopened here.\n'
+                  'Tests: in my own detached worktree at f6ff437c (seeded deps/_build, Elixir 1.20.5), '
+                  'against a disposable PostgreSQL 19 from scripts/worker-services.py: `MIX_ENV=test mix '
+                  'test pieces/state/audit-log/test`: exit 0, 34 passed (T9/T10 printed NOT EXERCISED: the '
+                  'role cannot create roles). Negative control A, prefix match (`secured?/1` temporarily '
+                  'accepts any config that starts with an accepted text): `mix test '
+                  '…/audit_log_postgres_test.exs:1339`: exit 2, `accepted` = `pg_catalog, pg_temp, public` '
+                  'under off and on. Negative control B, order-free set match: same command, exit 2, '
+                  '`accepted` = `pg_temp, pg_catalog` under off and on. Both results match the PR body. Both '
+                  'edits were reverted with `git checkout HEAD -- pieces/state/audit-log/lib` and never '
+                  'committed. `git diff --check 4379ae13 f6ff437c`: exit 0.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1281#issuecomment-7369639423'},
+         {'body': 'Reviewer: independent reviewer; Gemini 4 Carbon (High)\n'
+                  'Reviewed: f6ff437c48c99d604f7a506735442a088e661363\n'
+                  'Findings: NOTE pieces/state/audit-log/lib/elzoo/audit_log.ex:168-204: pre-existing on '
+                  'main and out of scope of ELZ-526 '
+                  '(tasks/ELZ-526-audit-log-verify-search-path-forms.md:40-41, 67-68, 76-78; AGENTS.md §4 '
+                  "l.157, 165-166), recorded for the #1301 task because #1301's proposed 2-function "
+                  'owner/md5(prosrc)/tgfoid check would still return :ok in three non-superuser states '
+                  "reproduced on PostgreSQL 19: (1) `<carbonite>.triggers` `mode = 'ignore'` or altered "
+                  '`primary_key_columns` (Carbonite V12 l.25-49 skips inserting into `changes` while '
+                  'functions, bodies, owners and triggers stay intact), (2) '
+                  '`<carbonite>.jsonb_redact_keys(jsonb, varchar[])` (Carbonite V12 l.113, `SECURITY '
+                  "INVOKER` called inside `capture_changes()`'s `SECURITY DEFINER`, so handing it to the "
+                  "application role executes as the audit owner while both trigger functions' owners and "
+                  'bodies match), and (3) `pg_trigger` recreated pointing `tgfoid` at the genuine functions '
+                  'with `WHEN (false)` (`tgqual IS NOT NULL`) or missing `INSERT|UPDATE|DELETE` / `ROW` bits '
+                  'in `tgtype` (`proconfig` can also be tightened from `&1 in config` to `[path]` in #1301, '
+                  'though PostgreSQL 19 already refuses non-superuser `ALTER FUNCTION … SET` on custom '
+                  'parameters such as `override_mode` and `elzoo_audit.attribution` with SQLSTATE 42501). No '
+                  'BLOCKER: every rule of tasks/ELZ-526-audit-log-verify-search-path-forms.md:13-14, 40-41, '
+                  '67-84, 88-112 holds (`@search_paths` and `secured?/1` at audit_log.ex:210-217; '
+                  'README.md:72-76, 121-123, 166-170 and no `## Changes` entry at 201; piece.json:21, 50; '
+                  'release-plan.json `manifest_sha256` = 7284b46bc2ee…, `note == contract`, only listed '
+                  'paths changed per AGENTS.md §3 l.98-128, §4 l.171-192, §5 l.200-220, 280-282, §6 '
+                  'l.286-313); live PG19 probes confirmed `:not_secured` for reversed order, `pg_catalog` '
+                  'alone, `"PG_CATALOG"`/`"PG_TEMP"`, extra schemas, `"$user"`, comma/escaped-quote schema '
+                  'names (`\'pg_catalog, pg_temp\'`, `\'pg_catalog", "pg_temp\'`), `FROM CURRENT` '
+                  'whitespace/mixed quoting, asymmetric 2-function states, and `ALTER ROLE`/`ALTER DATABASE` '
+                  '`search_path` without function `proconfig`.\n'
+                  'Tests: in a detached worktree at f6ff437c48c99d604f7a506735442a088e661363 with Elixir '
+                  '1.20.5 and disposable PostgreSQL 19 from `scripts/worker-services.py`: `MIX_ENV=test mix '
+                  'compile --warnings-as-errors`: exit 0; `MIX_ENV=test mix test '
+                  'pieces/state/audit-log/test`: exit 0 (34 passed; T9/T10 printed NOT EXERCISED for '
+                  'non-superuser/non-createrole test role); `python3 scripts/ci-change-class.py piece-paths '
+                  '…`: exit 0 (`piece_only: true`); `python3 scripts/check-roadmap.py`: exit 0; `git diff '
+                  "--check 6748d635..f6ff437c`: exit 0; negative control 1 (`audit_log.ex` reset to main's "
+                  '`6748d635`, reverted): `MIX_ENV=test mix test '
+                  'pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs:1314 …:1325 …:1339`: exit 2 '
+                  '(0/3 passed, each failing with `{{:error, :not_secured}, {:error, :not_secured}}` vs '
+                  '`{:ok, :ok}`); negative control 2 (`secured?/1` loosened to prefix match, reverted): '
+                  '`MIX_ENV=test mix test '
+                  'pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs:1339`: exit 2 (0/1 passed, '
+                  'naming `pg_catalog, pg_temp, public` under `off` and `on`); temporary adversarial & '
+                  '#1301-gap probe test (reverted): `MIX_ENV=test mix test '
+                  'pieces/state/audit-log/test/elzoo/audit_log_postgres_test.exs:1378`: exit 0 (1 passed).\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1281#issuecomment-7370876841'}]),
+ 1206: ('d05491338b53a4f97a94ee961a569c4772c9a1fc',
+        [{'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: 6952009dd9cb32926a56fe500a72c21e5d8e5517\n'
+                  'Findings: BLOCKER pieces/state/event-log/lib/elzoo/durable_log/store.ex:48 and :123: two '
+                  'Contract rules have no test. `Store.classify_write/2` accepting `:lookup_unsupported` and '
+                  '`Store.read/3` accepting the `:lookup` reply `{:error, :lookup_unsupported}` are not '
+                  'exercised (the `NoLookup` case in durable_log_memory_test.exs:514 stops at the '
+                  '`function_exported?` branch in durable_log.ex:59 and never reaches Store.read). Probe: '
+                  'removing `lookup_unsupported` from `@rejections` and deleting store.ex:123 left the suite '
+                  'at 78/78 passed. Fix: add a stub Store that exports `lookup/3`, have it return `{:error, '
+                  ':lookup_unsupported}` and an append `{:rejected, :lookup_unsupported}`, and assert that '
+                  '`Log.lookup/5` and `Store.write/4` pass those through (task file lines 48-54; AGENTS.md '
+                  '§4 lines 212-213, §6 lines 372-373) — BLOCKER '
+                  'pieces/state/event-log/lib/elzoo/durable_log/memory.ex:420-429 (read/read_at): Contract '
+                  'item 4, "`read` and `read_at` return the stored record with its `lookup_key`", has no '
+                  'test. No test reads a keyed record back through `Memory.read`/`read_at`/`Log.read`, so a '
+                  'Store that drops the map entry would pass. The code is correct today because it stores '
+                  'the row unchanged (task file lines 60-63; AGENTS.md §4 lines 212-213) — NOTE '
+                  'pieces/state/event-log/lib/elzoo/durable_log.ex:62-63: `DurableLog.lookup/5` returns '
+                  '`{:error, :invalid_lookup_key}` for an invalid key and also for an invalid stream. That '
+                  "return is not in the Contract's list of returns (task file lines 57-59), nor in the "
+                  'README/piece.json description (README.md:24). Document it, or name the stream case '
+                  '`:invalid_stream` — NOTE '
+                  'pieces/state/event-log/test/elzoo/durable_log_writer_test.exs:491-495 and :503-504: the '
+                  'counting test asserts at least one `:head` call, not exactly one. It refutes only further '
+                  '`:read` calls, not `:read_at`, and it does not assert the head re-read after the '
+                  'conflict. A head-start Writer that read records 1..5,000 via `read_at`, or issued extra '
+                  'head reads, would pass (task file lines 112-114). Add `refute_received {:store_call, '
+                  ':head, _}` / `{:store_call, :read_at, _}` — NOTE lib/elzoo/durable_log/conformance.ex '
+                  '`lookup_conflict_before_duplicate`: the eight concurrent same-key appends all use '
+                  '`expected` 2, so CAS alone makes exactly one commit and the key check is not what the '
+                  'case exercises. This is acceptable for the Contract wording (task file line 79) but it is '
+                  'weak evidence for a Store whose key uniqueness is a separate constraint. Checked with no '
+                  'finding: digest stability (codec.ex unchanged canonical_bytes; test memory_test:473-479), '
+                  'Record struct unchanged (durable_log.ex:34), preflight invalid and in-batch duplicate key '
+                  '(durable_log.ex:122-139, conformance L2), CAS before duplicate (memory.ex cond order, '
+                  'L3), duplicate refusal across batches (negative control: removing memory.ex duplicate '
+                  'clause fails L2 and the writer head-start test), staged/rolled-back invisibility (L4), '
+                  'retention frees keys (memory.ex:612-621, L5), key index O(1) (reduction test), head-start '
+                  'init/conflict/torn-tail repair/`:invalid_start` (writer.ex:228-312, 353-355), README `## '
+                  'Changes` entry and piece.json `contract`/`limits`/`grounding` match the code, the '
+                  "release-plan `note` equals `contract`, and every changed path is within the task's Paths "
+                  '(task file line 96; AGENTS.md §3).\n'
+                  'Tests: in a scratch worktree at 6952009d with a temporary uncommitted mix.exs pin edit '
+                  '(1.20.5 -> 1.20.4, host has no 1.20.5): `MIX_ENV=test mix test '
+                  'pieces/state/event-log/test --warnings-as-errors`: exit 0 (78 passed); probe without the '
+                  '`lookup_unsupported` acceptance in store.ex:48,123: exit 0 (78 passed, the rule is '
+                  'untested); negative control without the Memory duplicate-key clause: exit 2 (L2 and the '
+                  'head-start writer test fail); all edits reverted. I did not run `mix check --piece`.\n'
+                  'Verdict: blockers open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1206#issuecomment-7351285061'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  '6952009dd9cb32926a56fe500a72c21e5d8e5517..7c30703ffc960a9f0aae02d7e35319d17f67d3e2\n'
+                  'Findings: NOTE tasks/ELZ-453-event-log-lookup-key.md lines 57-59: the task text lists '
+                  "lookup/5's returns without `{:error, :invalid_lookup_key}`. The code "
+                  '(pieces/state/event-log/lib/elzoo/durable_log.ex:52-54, 62-63), README.md:24 and '
+                  'piece.json now document that return for an invalid key or stream, and '
+                  'durable_log_memory_test.exs:513-514 tests it. The task line is being amended, so this is '
+                  'not a blocker. Prior BLOCKER 1 is corrected: the `KeylessStore` test '
+                  '(durable_log_memory_test.exs:562-589) covers `Store.read/3`, `lookup/5` and '
+                  '`Store.write/4` passing `:lookup_unsupported` through. Removing it from `@rejections` '
+                  '(store.ex:48) or deleting store.ex:123 now fails that test. Prior BLOCKER 2 is corrected: '
+                  'durable_log_memory_test.exs:591-602 checks read, read_at and DurableLog.read of a keyed '
+                  'record. Stripping `:lookup_key` from the Memory read_at reply fails it. Prior NOTE on the '
+                  'head-start Store calls is corrected: durable_log_writer_test.exs:500-520 asserts the '
+                  'exact call lists ([head, capabilities, read 5_001] at start; [append, head, capabilities, '
+                  'read 5_003] after the conflict). An injected `read_at` of record 1 in from_head fails it. '
+                  'Prior NOTE on the race is corrected: conformance.ex:579-605 has eight racers that re-read '
+                  'the head, and the key check refuses seven of them. Removing the Memory key check now '
+                  'fails L2, L3 and the writer head-start test. The new commit adds nothing outside the task '
+                  'paths, the release-plan `manifest_sha256` equals the SHA-256 of piece.json at the head, '
+                  'and `note` equals `contract` (task file line 96; AGENTS.md §3 index rule, §4 lines '
+                  '212-213, §6 lines 372-376).\n'
+                  'Tests: in a scratch worktree at 7c30703f with a temporary uncommitted mix.exs pin edit '
+                  '(1.20.5 -> 1.20.4): `MIX_ENV=test mix test pieces/state/event-log/test '
+                  '--warnings-as-errors`: exit 0 (80 passed); `mix test pieces/state/event-log/test` with '
+                  'each mutation, each one reverted: without the `lookup_unsupported` rejection: exit 2 '
+                  '(79/80); without the store.ex:123 read reply: exit 2 (79/80); without the Memory '
+                  'duplicate-key clause: exit 2 (77/80); with a `read_at` added to from_head: exit 2 '
+                  '(79/80); with lookup_key stripped from the Memory read_at reply: exit 2 (79/80). I did '
+                  'not run `mix check --piece`.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1206#issuecomment-7352317702'},
+         {'body': 'Reviewer: independent reviewer; Gemini 4 Carbon\n'
+                  'Reviewed: cdba31cbd7ace9ee014da8ded1c1f11a933e1845\n'
+                  'Findings: BLOCKER pieces/state/event-log/lib/elzoo/durable_log/writer.ex:310-312 and '
+                  'pieces/state/event-log/test/elzoo/durable_log_writer_test.exs:642-663: the named Contract '
+                  'boundary in pieces/state/event-log/README.md:25, pieces/state/event-log/piece.json:28 and '
+                  'proposed Amendment 9 Passage 2 ("until the two agree (at most 16 times, then {:storage, '
+                  ':unavailable})") has no test, and tries \\\\ 16 is off by one from that prose '
+                  '(from_head/3 consumes the first try on the initial Log.read above head, so it issues 16 '
+                  'reads above the head in total — 15 re-reads — whereas the prose says it "reads above that '
+                  'again ... at most 16 times", which is tries \\\\ 17 or prose naming 16 total tail reads / '
+                  '15 re-reads); Interleaving (durable_log_writer_test.exs:92) fires once (tries goes 16 -> '
+                  '15), and mutating writer.ex:310-312 to tries \\\\ 2 and {:error, :malformed} left the '
+                  'suite at 83/83 passed; align tries and the prose/Amendment 9 count and add a '
+                  'deterministic interleaving test where the last allowed re-read succeeds and one more '
+                  'mismatch stops with {:error, {:storage, :unavailable}} at init and {:shutdown, {:storage, '
+                  ':unavailable}} after {:conflict, observed} on conflict '
+                  '(tasks/ELZ-453-event-log-lookup-key.md lines 66-76 + Amendment 9 Passage 2; README.md:25; '
+                  'piece.json:28; AGENTS.md §4 lines 212-216, §6 lines 357-358, 372-373, 413-417) — NOTE '
+                  'pieces/state/event-log/lib/elzoo/durable_log/writer.ex:315: if another writer commits and '
+                  'retains past head.revision between Store.read(:head) (writer.ex:238) and Log.read(..., '
+                  'head.revision + 1, 2) (writer.ex:315), from <= low_water holds and Log.read returns '
+                  '{:error, {:pruned, low}} (memory.ex:402-403), stopping a head-start Writer with '
+                  '{:storage, {:pruned, low}} even though it needs no pruned records; matching {:error, '
+                  '{:pruned, low}} when low > head.revision -> from_head(state, %{revision: low, low_water: '
+                  'low}, tries - 1) closes that window within the same retry budget '
+                  '(tasks/ELZ-453-event-log-lookup-key.md lines 66-74 + Amendment 9 Passage 2; README.md:25; '
+                  'AGENTS.md §6 lines 372, 379-380) — NOTE '
+                  'pieces/state/event-log/lib/elzoo/durable_log/store.ex:57-59 and '
+                  'pieces/state/event-log/README.md:24,54-56: Writer.append/4 (writer.ex:75-77) refuses '
+                  'keyed batches on a Store module without lookup/3, matching Amendment 9 Passages 1 and 3, '
+                  'while direct Store.write(store, :append, ...) (store.ex:57) dispatches without that '
+                  'check, so a non-Writer caller passing %{lookup_key: key} to a keyless Store (e.g. '
+                  'integration/sql before ELZ-454) would still commit and drop the key; either guard :append '
+                  'in Store.write/4 when a record carries :lookup_key and the module lacks lookup/3, or '
+                  'qualify "so no Store can commit a keyed record and drop its key" in README.md:24,55-56, '
+                  'piece.json:27 and Amendment 9 Passage 1 as holding through Writer.append/4 '
+                  '(tasks/ELZ-453-event-log-lookup-key.md lines 30-39, 48-51 + Amendment 9 Passage 1; '
+                  'AGENTS.md §6 lines 372, 379-380). Checked with no other finding: code and proposed '
+                  'Amendment 9 Passages 1–3 agree aside from the retry-count wording and Writer-scope '
+                  'qualification above; (1) Code.ensure_loaded?/1 + function_exported?(module, :lookup, 3) '
+                  '(writer.ex:375-376, durable_log.ex:60) is the right zero-I/O capability check, conforming '
+                  'lookup/3 Stores either persist/index keys (Memory, L1–L5) or reject keyed writes with '
+                  '{:rejected, :lookup_unsupported} when unmigrated (KeylessStore, store.ex:48,73-74,123), '
+                  'no in-repo wrapper Store exports lookup/3 over a keyless inner Store, Writer.append/4 '
+                  'refuses the whole batch atomically after preflight/3 without calling the Store, and '
+                  'unkeyed 3-tuple callers are unchanged; (2) from_head/3 calls Log.replay/3 only when '
+                  'read_head.revision == head.revision on from = head.revision + 1 (limit 2), so no '
+                  'committed row is ever replayed once or twice, CAS prevents skipping or duplicating '
+                  'sequences on conflicts, a single staged row at head.revision + 1 yields tail: :torn '
+                  '(repaired on init, {:storage, :unfenced} on conflict) while >=2 rows mark :beyond_head '
+                  'corruption, and exhausting the cap requires consecutive per-read commits on the same '
+                  'stream and cleanly returns {:storage, :unavailable}; (3) Memory keys index %{{stream, '
+                  'key} => seq} (memory.ex:236,436-438,476,487-491,612-621) makes lookup and duplicate '
+                  'checks O(1) map lookups with no cross-process map copy '
+                  '(durable_log_memory_test.exs:531-560), start: :head keeps seen == %{} (writer.ex:161), '
+                  'and replay/3 + paged recovery stay O(n) (durable_log.ex:197, writer.ex:348, '
+                  'durable_log_test.exs:273-290); Record struct (durable_log.ex:33), digest invariance '
+                  '(codec.ex:33-39), Conformance.lookup_checks/0 L1–L5, README/piece.json/release-plan.json '
+                  '(manifest_sha256 and note) and changed paths all match the Contract '
+                  '(tasks/ELZ-453-event-log-lookup-key.md lines 15-102; AGENTS.md §3 lines 104-141, §4 lines '
+                  '168-216, §5 lines 242-243).\n'
+                  'Tests: in a detached scratch worktree at cdba31cb on pinned Elixir 1.20.5 via cpu.sh: '
+                  'MIX_ENV=test mix deps.get: exit 0; MIX_ENV=test mix test pieces/state/event-log/test '
+                  '--warnings-as-errors: exit 0 (83 passed); negative-control probe mutating '
+                  'writer.ex:310-312 to tries \\\\ 2 and {:error, :malformed} (reverted): MIX_ENV=test mix '
+                  'test pieces/state/event-log/test: exit 0 (83 passed, proving the 16-try/:unavailable '
+                  'boundary is untested); regression and negative-control check with writer.ex at d1a5eab2 '
+                  '(reverted): MIX_ENV=test mix test '
+                  'pieces/state/event-log/test/elzoo/durable_log_writer_test.exs: exit 2 (23/26 passed, 3 '
+                  'failed: Keyless refusal and 1-record and 3-record Interleaving cases); python3 '
+                  'scripts/ci-change-class.py piece-paths <changed paths>: exit 0 (piece_only: true); '
+                  'python3 scripts/check-roadmap.py: exit 0; git diff --check <merge-base>..HEAD: exit 0. '
+                  'Did not run mix check --piece.\n'
+                  'Verdict: blockers open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1206#issuecomment-7365183998'},
+         {'body': 'Reviewer: independent reviewer; Gemini 4 Carbon\n'
+                  'Reviewed: second pass '
+                  'cdba31cbd7ace9ee014da8ded1c1f11a933e1845..ef5796b47f145c683ed71d089cc993931d6ef514\n'
+                  'Findings: none (prior BLOCKER corrected in '
+                  'pieces/state/event-log/lib/elzoo/durable_log/writer.ex:313-342 and '
+                  'pieces/state/event-log/test/elzoo/durable_log_writer_test.exs:681-707: @head_rereads 16 '
+                  'with reread/3 allows at most 16 re-reads after the first read above head, matching '
+                  'tasks/ELZ-453-event-log-lookup-key.md lines 80-82, README.md:25 and piece.json:28, and '
+                  'deterministic tests cover 16 moving re-reads succeeding and 17 stopping start with '
+                  '{:error, {:storage, :unavailable}} and stopping after a conflict with {:shutdown, '
+                  '{:storage, :unavailable}} after replying {:conflict, 3}; prior pruned-read NOTE corrected '
+                  'in writer.ex:332-333 and durable_log_writer_test.exs:709-714: {:error, {:pruned, low}} '
+                  'with low > head.revision re-reads :head within the same 16-re-read budget without looping '
+                  'on low <= head.revision or failed :head reads; prior Store.write/4 NOTE soundly answered '
+                  'in writer.ex:73-75, README.md:24,55-57 and piece.json:27: because a caller bypassing '
+                  "Writer can invoke either Store.write/4 or a provider's append/5 directly and "
+                  'Store.write/4 lacks fold/limits for preflight, scoping the refusal guarantee to '
+                  'Writer.append/4, stating that a lookup/3 Store unable to store keys refuses the append '
+                  'itself, and stating that direct Store.write/4 or append/5 callers must not pass keyed '
+                  'records to a Store without lookup/3 is true, sufficient, and matches '
+                  'tasks/ELZ-453-event-log-lookup-key.md lines 32-37 and 45-56 on origin/main; '
+                  'release-plan.json manifest_sha256 matches piece.json at ef5796b4, note equals contract, '
+                  'and only listed task paths changed; tasks/ELZ-453-event-log-lookup-key.md lines 30-56, '
+                  '71-87, 97-113, 132-140; AGENTS.md §3 lines 104-141, §4 lines 212-216, §6 lines 372-388, '
+                  '413-417)\n'
+                  'Tests: in a detached scratch worktree at ef5796b4 on pinned Elixir 1.20.5 via cpu.sh: '
+                  'MIX_ENV=test mix deps.get: exit 0; MIX_ENV=test mix test pieces/state/event-log/test '
+                  '--warnings-as-errors: exit 0 (87 passed); negative controls in '
+                  'durable_log_writer_test.exs, each reverted: @head_rereads 15: exit 2 (29/30 passed, 1 '
+                  'failed); reread/3 returning {:error, :malformed} at 0: exit 2 (28/30 passed, 2 failed); '
+                  'without the {:error, {:pruned, low}} clause: exit 2 (29/30 passed, 1 failed); python3 '
+                  'scripts/ci-change-class.py piece-paths <changed paths>: exit 0 (piece_only: true); '
+                  'python3 scripts/check-roadmap.py: exit 0; git diff --check <merge-base>..HEAD: exit 0. '
+                  'Did not run mix check --piece.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1206#issuecomment-7367820869'}]),
+ 1193: ('c299748d71ddbc4b54b903278e0d116f5eb43e3e',
+        [{'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: 0b4399c80fa901a2bda55fe5414e90d2414b9144\n'
+                  'Findings: BLOCKER pieces/state/artifact/lib/elzoo/artifact.ex:418-422: no test covers the '
+                  'abort that put/5 does after `{:commit_failed, %{evidence: :size_mismatch}}`, '
+                  '`:staging_expired`, `:access_denied` or `:expired`. These are rule 1 of the Contract '
+                  '(task file lines 24-30), and README.md:223 and the piece.json contract claim them. '
+                  'Negative control at the head: I removed `:size_mismatch` from line 419 and changed line '
+                  '422 to `reason in []`, so put kept the staged version in all four cases; `mix test '
+                  'pieces/state/artifact/test` still passed all 60 tests (exit 0), and I reverted the edit. '
+                  '`:access_denied` and `:expired` are reachable through put/5 (a caller that the committed '
+                  'head denies, or a head whose access has expired; compare L20/L21) and need a scenario '
+                  'that fails without the abort (AGENTS.md section 4 line 212; section 6 line 372: a claim '
+                  'with no evidence). | NOTE pieces/state/artifact/lib/elzoo/artifact.ex:392-393: the result '
+                  'of abort/3 is discarded. If that abort loses its own CAS to a third writer, the version '
+                  "stays `:staging` and nothing retries it. Task lines 30-33 allow this (the abort's outcome "
+                  "does not change put's result), and delete_all/3 and reap/3 remove the version, so this "
+                  'note is only for the record. | NOTE '
+                  'pieces/state/artifact/test/elzoo/artifact_postgres_test.exs:148 and '
+                  'artifact_test.exs:1153,1164: E4/E7 and PE4/PE7 run over FakeS3, not the disposable S3 '
+                  'server that task lines 144-145 name. The faults are injected (task lines 124-126, 135), '
+                  'and the PR body says so. Accepted. | NOTE '
+                  'pieces/state/artifact/test/support/artifact_test_helper.exs:880: task line 131 says that '
+                  'a repeat gives cleanup outcomes `:absent`. The test accepts `:deleted` or `:absent` '
+                  "because MinIO answers 204 for an absent key. The PR body's Assumptions line says so, and "
+                  '`complete` treats the two values the same. Accepted. Everything else checked: rules 1-4 '
+                  'and each acceptance scenario map to code and tests (E1-E10, PE1-PE9). The E1/E2/E3/E5 '
+                  "regression tests fail on main's code (states stay `:staging`, and main has no "
+                  'delete_all/3). The Cure laws E1-E3 are in the L18 law list. `manifest_sha256` matches '
+                  'piece.json and `note` equals `contract`. README has the `## Changes` entry and marks the '
+                  "change breaking. Changed paths stay within the task's listed paths (AGENTS.md section "
+                  '3).\n'
+                  'Tests: on a detached checkout of the head, with Elixir 1.20.5/OTP 29, a disposable '
+                  'PostgreSQL 19 and the pinned MinIO (loopback): `mix test pieces/state/artifact/test`: '
+                  'exit 0 (60 tests, 0 failures); the negative control above, `mix test '
+                  'pieces/state/artifact/test`: exit 0 (60 passed, which shows the gap), then reverted\n'
+                  'Verdict: blockers open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7346440420'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  '0b4399c80fa901a2bda55fe5414e90d2414b9144..0f3dcb265394458b0f04f36d715e657b70d1a090\n'
+                  'Findings: none open. The BLOCKER (artifact.ex:431-435, the put/5 abort reasons) is '
+                  'corrected. E11/PE11 cover `:size_mismatch` (FakeS3 answers HEAD with another '
+                  'content-length). E12/PE12 cover `:staging_expired`, `:access_denied` and `:expired`, each '
+                  'with its own `:deleted` state assertion and abort event '
+                  '(artifact_test_helper.exs:836-875). With my first-pass negative control applied again, '
+                  'the suite fails E11, E12, PE11 and PE12. E12 stops at its first failing assertion (line '
+                  '850, staging_expired). On reading, the access_denied and expired parts each have their '
+                  'own `:deleted` assertion, so dropping either reason alone would also fail (task lines '
+                  '24-30; AGENTS.md section 4 line 212). NOTE 1 is addressed: `abandon/5` '
+                  '(artifact.ex:412-423) retries an abort that lost its own CAS, at most `@put_retries` more '
+                  "times. After that the version stays staging with no event, and put/5's result is "
+                  'unchanged, which task lines 30-33 allow. E13/PE13 cover the retry: changing the guard to '
+                  '`tries > 99` (no retry) fails E13 and PE13. NOTE 2 was declined, and the reason holds: '
+                  'the HEAD size, refused and unknown answers are injected faults (task lines 124-126, 135) '
+                  'that MinIO cannot produce on demand. NOTE 3 is addressed: the test now asserts `cleanup '
+                  '== %{4 => :deleted}` and `%{1..4 => :deleted}` exactly (artifact_test_helper.exs:972, '
+                  '985-987). That passed on the pinned MinIO, and README.md:243-245 says that S3 answers '
+                  "204, so the outcome is `:deleted`. The new commits add no blocker: README's `E1–E13` text "
+                  'and the piece.json claims match the tests; `manifest_sha256` equals the SHA-256 of '
+                  'piece.json (b22d9885…) and `note` equals `contract`; no merge commit is in the range; no '
+                  "path outside the task's list changed (AGENTS.md section 3, section 6 line 372).\n"
+                  'Tests: on a detached scratch worktree of 0f3dcb26, with Elixir 1.20.5/OTP 29, a '
+                  'disposable PostgreSQL 19 and the pinned MinIO (loopback): `mix test '
+                  'pieces/state/artifact/test`: exit 0 (66 passed). Negative control 1 (drop '
+                  '`:size_mismatch` and change line 435 to `reason in []`), `mix test '
+                  'pieces/state/artifact/test`: exit 2 (62/66; E11, E12, PE11 and PE12 fail), reverted. '
+                  'Negative control 2 (abort retry guard `tries > 99`), `mix test '
+                  'pieces/state/artifact/test`: exit 2 (64/66; E13 and PE13 fail), reverted.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7347253307'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  'c5f7fb92806d0834bfe4207253b915f2e726be36..6a4b283bd2c030177acb6293ef18c964bcae770f\n'
+                  'Findings: BLOCKER pieces/state/artifact/lib/elzoo/artifact.ex:876-884: `result/6` reads '
+                  "the clock after the pass's object deletes (833) and cleanup deletes (845), and decides "
+                  '`unsettled` with `created_at_unix_ms + staging_ttl_ms > now`. If the TTL point falls '
+                  'between the DELETE and that clock read, the version counts as settled although its only '
+                  "DELETE ran while the unknown PUT could still be installed, by the PR's own bound "
+                  '(README.md:245-249). The result is `complete: true` with bytes left. Reviewer probe (a '
+                  'temporary test, not committed): stage with PUT 500 (`upload: :uncertain`); a clock that '
+                  'reads created+59_999 in `erase` and created+60_000 in `result` (staging_ttl_ms 60_000); '
+                  '`delete_all/3` returns `%{deleted: [1], object: %{1 => :deleted}, unsettled: [], '
+                  'complete: true}`; a PUT of the key then (the late install) leaves `ObjectStore.head` '
+                  '`:found`. Fix: read `now` once before the first object delete of the final pass, compare '
+                  'against that, and add the probe as a test (AGENTS.md section 4 line 212; section 6 line '
+                  '372; ELZ-487 task lines 75-77 "then … no recorded object key is left"). | NOTE '
+                  'artifact.ex:141 and README.md:245-249: `staging_ttl_ms` is a policy assumption, not a '
+                  'bound that S3 gives. A store can install a PUT whose client saw an unknown outcome at any '
+                  'later time. `new/1` accepts any `staging_ttl_ms >= 1` with no relation to `object_opts` '
+                  '`deadline_ms`. State in README limits and piece.json `limits` that completeness assumes '
+                  'the store installs or drops an unknown PUT within `staging_ttl_ms` of the stage, and that '
+                  '`staging_ttl_ms` must be far above the object-store deadline. With the default of 1 h, I '
+                  'accept the assumption once it is stated. | NOTE README.md:252-255: the remaining window '
+                  'is not stated exactly. It names a stage whose PUT lands before the final head check and '
+                  'whose record lands after it. It omits a stage whose record append never commits: a lost '
+                  "CAS (delete_all/3's own deletion appends cause exactly this for a concurrent stage, and "
+                  'put/5 then retries under a new version), a rejection, or a crash. No record ever names '
+                  'those bytes. The PR\'s Limits line says this ("a stage that lost its record append"); '
+                  'README should say it too. With that stated, main is sound with ELZ-487 alone. `complete` '
+                  'is scoped to recorded keys. Both windows are the existing stage-before-record defect '
+                  '(#1133), which ELZ-491 closes with record-first plus `sweep_unrecorded`. Closing it here '
+                  'would duplicate ELZ-491, so I do not require it here. | NOTE ELZ-487 task line 65: '
+                  '`interrupted` is "the bare reason of the failing append". It can now also be a '
+                  '`{:commit_failed, %{expected: revision, observed: observed}}` that the head recheck '
+                  'builds with no failing append (artifact.ex:860-862), a `load/3` error, or a '
+                  '`store_head/2` error (artifact.ex:851). Task lines 74-77 (result shape and `complete`) '
+                  'lack `unsettled` and the "at the final head check" scope; I understand they are being '
+                  'amended. Line 131 (`:absent`) was already noted. | NOTE ELZ-488 task line 28: the ordered '
+                  '`:delete_incomplete` reasons have no slot for an `{:ok, %{complete: false}}` that has '
+                  'only a non-empty `unsettled` (no error, no `interrupted`, no `refused`, no pending object '
+                  'outcome), so recipe-store would have no reason to report; it needs one, for example '
+                  '`{:unsettled, versions}`. Its #1120 regression (line 65, `{:ok, :deleted}`) now holds '
+                  "only when the staging version's upload was acknowledged. | NOTE ELZ-491 task lines 57-59: "
+                  'after ELZ-491 every newly staged record carries `upload: :uncertain`. Every '
+                  'never-committed version (any staging or aborted one) is then `unsettled` for '
+                  "`staging_ttl_ms` (1 h by default) after its stage, so delete_all/3 and ELZ-488's delete/3 "
+                  "stay incomplete for up to an hour after any concurrent stage, and ELZ-488's line-65 "
+                  'regression with a fresh staging version would fail. That is conservatively correct under '
+                  "record-first (a PUT may be in flight), but ELZ-491's and ELZ-488's text should say it. "
+                  'Everything else checked: the head recheck (848-865) shares one retry budget with conflict '
+                  'retries and stops with `complete: false`. A version staged before the recheck is swept by '
+                  'another pass (E15/PE15). `Record.fold` `committed` excludes versions whose object a '
+                  'commit verified. E14/PE14 cover unsettled and settled. `manifest_sha256` (80e4a874…) '
+                  'equals piece.json and `note` equals `contract`. The range has no merge, and no path '
+                  "outside the task's list changed.\n"
+                  'Tests: on a detached scratch worktree of 6a4b283b, with Elixir 1.20.5/OTP 29, a '
+                  'disposable PostgreSQL 19 and the pinned MinIO (loopback): `mix test '
+                  'pieces/state/artifact/test`: exit 0 (70 passed). Negative control with the head recheck '
+                  'dropped (a moved head treated as unchanged): exit 2 (68/70; E15 and PE15 fail), reverted. '
+                  'Negative control with `unsettled` dropped from `complete`: exit 2 (68/70; E14 and PE14 '
+                  'fail), reverted. Reviewer probe `mix test '
+                  'pieces/state/artifact/test/elzoo/zz_probe_test.exs`: exit 2 (complete true, head '
+                  '`:found`), file removed.\n'
+                  'Verdict: blockers open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7349183251'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  '6a4b283bd2c030177acb6293ef18c964bcae770f..6d8d0849ffbf3be9cbd6f433036e8dc919f71529\n'
+                  'Findings: The previous BLOCKER is corrected for a single pass. Each pass reads the clock '
+                  'once, before its first object delete (artifact.ex:834). My probe in that form (pass '
+                  'reading at created+59_999, the TTL point during the delete) now gives `unsettled: [1], '
+                  'complete: false`. The new E14 case fails with a second clock reading at the result: E14 '
+                  'and PE14 fail. | BLOCKER pieces/state/artifact/lib/elzoo/artifact.ex:843-849 with 834: '
+                  'the same false completion remains across passes. A version moved in pass 1 is deleted '
+                  'only in pass 1: `cleanup` excludes every version in `acc.moved`. But `unsettled` uses the '
+                  'reading of the final pass. When a concurrent stage moves the head (the E15 path) and the '
+                  "TTL point falls between pass 1's reading and pass 2's reading, an uncertain version whose "
+                  'only DELETE ran before its TTL point counts as settled. Reviewer probe B (a temporary '
+                  "test, not committed): stage v1 with PUT 500; a hook stages v2 after pass 1's deletion "
+                  'append; clock readings are created+1 and created+1 for pass 1 and created+600_000 after '
+                  'that; staging_ttl_ms is 60_000. `delete_all/3` returns `%{deleted: [1, 2], unsettled: [], '
+                  "complete: true}`. A PUT of v1's key then (installed within staging_ttl_ms of the stage, "
+                  'so the Need holds) leaves `ObjectStore.head` `:found`. Fix, either: decide `unsettled` '
+                  "with the first pass's reading, which comes before every delete of the call; or stop "
+                  "excluding earlier-moved versions from each later pass's `cleanup`, so that every "
+                  "version's last DELETE follows the final reading. Add probe B as a test (AGENTS.md section "
+                  '4 line 212; section 6 line 372; ELZ-487 task lines 75-77). | BLOCKER '
+                  'pieces/state/artifact/README.md:259-262 and the piece.json `limits` entry: the Need is '
+                  'anchored at the wrong point. It says "the store installs no upload later than '
+                  '`staging_ttl_ms` after it was sent", but the code settles at `created_at_unix_ms + '
+                  'staging_ttl_ms` (artifact.ex:884). `created_at_unix_ms` is read by `do_stage` '
+                  '(artifact.ex:209) before the stream load, the hashing and the PUT dispatch. An install at '
+                  'sent + staging_ttl_ms - ε satisfies the stated Need, yet comes after the version was '
+                  'settled and its last DELETE ran, so `complete: true` can be false under the stated Need. '
+                  'Word the Need as: no upload is installed later than `created_at_unix_ms + '
+                  "staging_ttl_ms`, measured on the Piece's `clock`, which must be real time. The host then "
+                  "sets `staging_ttl_ms` above the stage's time from its clock reading to the end of the PUT "
+                  '(stream load, hashing, the request deadline) plus any time the store or a proxy may still '
+                  'apply an accepted request. A host can satisfy that wording by choosing a large margin, as '
+                  'the 1 h default does. | NOTE README.md:262-266: no S3 provider or MinIO publishes a bound '
+                  'on "any time the store or a proxy may still apply a request it has accepted". The host\'s '
+                  'value is an estimate, so the README could say so and recommend keeping the 1 h default '
+                  'far above `deadline_ms`. | NOTE: no task-text line differs beyond those I listed in the '
+                  'last pass (ELZ-487 lines 65, 74-77 and 131; ELZ-488 lines 28 and 65; ELZ-491 lines '
+                  '57-59). The amendment should also name the host Need and its anchor. Also checked: the '
+                  'README now states the bytes of a stage whose record append never lands and that ELZ-491 '
+                  'closes it (README.md:254-257), which addresses my former NOTE. Under the corrected Need, '
+                  "I found no other interleaving: cleanup deletes and the head recheck run after each pass's "
+                  'reading, and stages after the final head check are new writes, as stated. '
+                  '`manifest_sha256` (aed77e9e…) equals piece.json and `note` equals `contract`. The range '
+                  "has no merge, and no path outside the task's list changed.\n"
+                  'Tests: on a detached scratch worktree of 6d8d0849, with Elixir 1.20.5/OTP 29, a '
+                  'disposable PostgreSQL 19 and the pinned MinIO (loopback): `mix test '
+                  'pieces/state/artifact/test`: exit 0 (70 passed). Negative control with a second clock '
+                  'reading at `result`: exit 2 (68/70; E14 and PE14 fail), reverted. Reviewer probes `mix '
+                  'test pieces/state/artifact/test/elzoo/zz_probe2_test.exs`: exit 2 (probe A passes with '
+                  "`complete: false`; probe B fails with `complete: true` and v1's key `:found`), file "
+                  'removed.\n'
+                  'Verdict: blockers open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7349926364'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  '6d8d0849ffbf3be9cbd6f433036e8dc919f71529..856759a6dc82f167249d1c0901ece8972262e01e\n'
+                  'Findings: Both BLOCKERs are corrected. (1) Each pass deletes again the objects of every '
+                  'version that an earlier pass moved (artifact.ex:845), after its single reading (834), and '
+                  'again cleans up the versions deleted before the call. So every delete that the result '
+                  'relies on follows the final reading. E16/PE16 is probe B in its correct form, with the '
+                  'late PUT between the passes, and both fail without the re-delete. (My own first version '
+                  'of probe B put the key after the call, logically past the TTL point; that is outside the '
+                  'Need, so it is not a counterexample.) (2) README.md:259-275 and the piece.json `limits` '
+                  "anchor the Need at `created_at_unix_ms` on the Piece's clock. They count the stage's "
+                  "load, hashing and request deadline, and call the store or proxy apply time the host's "
+                  'estimate. A host can satisfy that wording. | NOTE README.md:254-257 and 272-275: one case '
+                  'is still stated inexactly, and it answers the question whether `complete: true` can come '
+                  'back while a recorded key can still arrive under the Need. It can, but only through the '
+                  'ELZ-491 window, which this code cannot close. Two concurrent stages of the same version '
+                  'with equal bytes compute the same key (artifact.ex:219, the key holds the version and the '
+                  "SHA-256). The loser's record append fails, but its PUT (unknown or slow) can still be "
+                  "installed. The winner's version counts as settled at once: its upload was acknowledged or "
+                  "it was committed. So delete_all/3 can return `complete: true` before the loser's "
+                  "created_at + staging_ttl_ms, and the loser's PUT then puts back bytes under a key that a "
+                  'record names. README line 256 says such a stage "leaves bytes that no record names", and '
+                  'line 272 implies that with the Need held no PUT installs afterwards. Both should name '
+                  'this case: equal-bytes stages of the same version, for example a client retrying put/5 '
+                  'concurrently with the same input. ELZ-491 task text already describes this case. A '
+                  'one-line README and piece.json change fixes it, and it does not block once stated. | '
+                  'NOTE: E17 does not generate three passes, a version committed between passes, a retry of '
+                  'a failed object delete, or a repeat call. My probe C covers the first two: three passes, '
+                  "v2 staged and committed after pass 1's append, v3 staged after pass 2's, and v1's late "
+                  "PUT during pass 3's erase. With the TTL point at pass 3's reading it gives `complete: "
+                  'true` and every recorded key absent; with no crossing it gives `complete: false, '
+                  'unsettled: [1]`. (A third variant failed only because my expectation was wrong: jump 5 '
+                  "also puts pass 3's reading past the TTL point, so complete true is right.) A retried "
+                  'failed delete and a repeat call follow from the same invariant: each call and each final '
+                  'pass deletes again after its own reading, and a non-`:deleted`/`:absent` outcome keeps '
+                  'complete false. Adding probe C to E17 would be cheap. The binding never retries a PUT '
+                  '(object-store `request.ex:44`, `retry: false`), so an acknowledged upload has no second '
+                  'attempt that could land later. `manifest_sha256` (5af80eae…) equals piece.json and `note` '
+                  "equals `contract`. The range has no merge, and no path outside the task's list changed "
+                  '(AGENTS.md section 3; section 6 line 372).\n'
+                  'Tests: on a detached scratch worktree of 856759a6, with Elixir 1.20.5/OTP 29, a '
+                  'disposable PostgreSQL 19 and the pinned MinIO (loopback): `mix test '
+                  'pieces/state/artifact/test`: exit 0 (74 passed). Negative control with the re-delete of '
+                  'earlier-moved versions dropped (`again = acc.object`): exit 2 (70/74; E16, E17, PE16 and '
+                  'PE17 fail), reverted. Reviewer probes `mix test '
+                  'pieces/state/artifact/test/elzoo/zz_probe3_test.exs`: exit 2. Probe A passes (`unsettled: '
+                  '[1], complete: false`). Probe C passes at jump 6 and 7 as expected. Two failures are '
+                  "probe errors explained above (probe B's PUT after the call; probe C jump 5's wrong "
+                  'expectation). File removed.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7350706948'},
+         {'body': 'Reviewer: independent reviewer; Claude Opus 5.5 (claude-opus-5-5), same model, different '
+                  'session (no other model family available: the Codex account on this host is not signed '
+                  'in)\n'
+                  'Reviewed: second pass '
+                  '856759a6dc82f167249d1c0901ece8972262e01e..76741f2418c48a5eba91b848b469db6e7984901a\n'
+                  'Findings: none. No library or Cure code changed in the range (`git diff` of `lib/` and '
+                  '`cure/` is empty). Both NOTEs are addressed. (1) README.md:257-261 and 279-280, and the '
+                  'piece.json limit, now name the window of two concurrent equal-bytes stages of one version '
+                  "that share a key. They say the loser's PUT can put bytes back under a recorded key after "
+                  '`complete: true` even when the Need holds, and that ELZ-491 closes it. (2) Probe C is in '
+                  'E17/PE17 (artifact_test_helper.exs:1177-1234) and matches what I ran: three passes, v2 '
+                  "written and committed after pass 1's deletion append (here through `put/5` instead of "
+                  "stage plus commit, which has the same effect), v3 staged after pass 2's, v1's late PUT "
+                  "during pass 3's erase, and readings at 2, 4 and 6. Jump 6 expects `complete: true` with "
+                  'every recorded key absent; jump 7 expects `complete: false, unsettled: [1]`. '
+                  "`manifest_sha256` (equal to piece.json's SHA-256) matches and `note` equals `contract`. "
+                  "The range has no merge, and no path outside the task's list changed (AGENTS.md section 3; "
+                  'section 6 line 372).\n'
+                  'Tests: on a detached scratch worktree of 76741f24, with Elixir 1.20.5/OTP 29, a '
+                  'disposable PostgreSQL 19 and the pinned MinIO (loopback): `mix test '
+                  'pieces/state/artifact/test`: exit 0 (74 passed). Negative control with the re-delete of '
+                  'earlier-moved versions dropped: exit 2 (70/74; E16, E17, PE16 and PE17 fail), reverted. '
+                  'Negative control that isolates probe C, re-deleting only the latest earlier-moved version '
+                  '(`Enum.take(acc.moved, -1)`), which leaves every two-pass case intact: exit 2 (72/74; '
+                  'only E17 and PE17 fail, through probe C), reverted.\n'
+                  'Verdict: no blocker open\n',
+          'user': {'login': 'sabrang-mdp'},
+          'author_association': 'MEMBER',
+          'html_url': 'https://github.com/balungpisah/elzoo/pull/1193#issuecomment-7351697857'}])}
+
+
+class HistoricalReviewRecords(unittest.TestCase):
+    def test_merged_campaign_records_and_changed_verdict(self):
+        q = queue.Queue()
+        main = subprocess.check_output(["git", "rev-parse", "origin/main"], cwd=ROOT, text=True).strip()
+        for number, (head, records) in REAL_REVIEW_RECORDS.items():
+            with self.subTest(pr=number):
+                accepted, reason = queue.judge_reviews(records, head, lambda *_: False,
+                    lambda sha: q.main_merge_parent(sha, main), ordinary=True)
+                self.assertTrue(accepted, reason)
+                changed = copy.deepcopy(records)
+                changed[-1]["body"] = changed[-1]["body"].replace("Verdict: no blocker open", "Verdict: blockers open")
+                accepted, reason = queue.judge_reviews(changed, head, lambda *_: False,
+                    lambda sha: q.main_merge_parent(sha, main), ordinary=True)
+                self.assertFalse(accepted)
+                self.assertIn("blockers open", reason)
+
+
 class TaskAmendment(unittest.TestCase):
     """ELZ-544: the queue's amendment check (its own copy, over a real scratch repository behind the fake's Git), the
     pull request's own requirements of an amendment, the start-up live check and the issue body update after the
@@ -3800,6 +4479,7 @@ class TaskAmendment(unittest.TestCase):
         self.fake.pr["headRefName"] = "task/ELZ-100"
         self.fake.pr["body"] = "ELZ-100: close the gap\nAmended: section The change, reason: a finding of the review\n"
         self.fake.real_repo = self.root
+        self.fake.auto_review = False
         self.fake.merge_oid = HEAD_MERGE
         self.q = self.fake.make_queue()
 
@@ -3910,6 +4590,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_no_patch_without_an_amendment_or_before_the_merge_is_confirmed(self):
         self.head()
+        self.review()
         self.q.process(79)
         self.assertTrue(self.fake.merged)
         self.assertEqual([], self.patch_calls())
@@ -3933,6 +4614,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_a_queue_started_while_a_merged_row_is_stale_refuses_to_start_and_names_it(self):
         self.head()
+        self.review()
         self.fake.live_code = 1
         plan = self.root / "plan-of-the-queue.json"
         plan.write_text(json.dumps({"jobs": self.rows}))
@@ -3945,6 +4627,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_the_start_up_check_runs_once_before_any_pull_request(self):
         self.head()
+        self.review()
         self.q.process(79)
         live = [i for i, c in enumerate(self.fake.calls) if c[:2] == ["python3", str(queue.ROADMAP)]]
         self.assertEqual(1, len(live))
@@ -4116,15 +4799,237 @@ class TaskAmendment(unittest.TestCase):
         self.assertTrue(self.fake.merged)
         self.assertEqual([(900, rewrite)], self.fake.patches)
 
-    def test_an_unamended_pull_request_is_not_held_to_review_records(self):
-        # Coordinator's decision (4): the queue is no stricter than before for a pull request without an amendment.
-        # Its head here is a merge of main pushed by someone other than the queue (not made by this run), with no
-        # review record at all; today's queue reads no review record for it, and neither does this one.
+    def test_unamended_without_record_refused(self):
         self.head()
+        self.refuses("no review record covers the head")
+
+    def test_unamended_only_blockers_refused(self):
+        self.head()
+        self.review()
+        self.fake.pr_comments[-1]["body"] = self.fake.pr_comments[-1]["body"].replace("no blocker open", "blockers open")
+        self.refuses("no review record covers the head: .*blockers open")
+
+    def test_unamended_malformed_record_named(self):
+        self.head()
+        self.review()
+        self.fake.pr_comments[-1]["body"] = "Reviewer: incomplete"
+        self.refuses("no review record covers the head: .*does not parse: .*issuecomment-1")
+
+    def ordinary_two_commits(self):
+        first = self.head()
+        self.write("lib/code.ex", "another change\n")
+        second = self.commit("another commit")
+        self.fake.sha_map = {M: self.base, "1" * 40: first, A: second, B: second, HEAD_MERGE: second}
+        return "1" * 40
+
+    def test_unamended_gap_refused(self):
+        first = self.ordinary_two_commits()
+        self.review(first)
+        self.review_pass("3" * 40, A)
+        self.refuses("no review record covers the head: .*unbroken chain")
+
+    def test_unamended_unreviewed_commit_refused(self):
+        first = self.ordinary_two_commits()
+        self.review(first)
+        self.refuses("no review record covers the head: .*unbroken chain")
+
+    def ordinary_merge(self, paths=(), other_first=False, off_main=False):
+        # Real scratch merge, with optional changes made in the merge commit itself.
+        for path in paths:
+            self.write(path, "base\n")
+        if paths:
+            self.base = self.commit("base paths")
+        head = self.head()
+        self.git("checkout", "-q", "-b", "moved", self.base)
+        for path in paths:
+            self.write(path, "main\n")
+        self.write("README.md", "moved\n")
+        moved = self.commit("main moved")
+        self.git("checkout", "-q", "-b", "feature", head)
+        if other_first:
+            self.write("extra", "unreviewed\n")
+            self.commit("unreviewed")
+        for path in paths:
+            self.write(path, "feature resolution\n")
+        if paths:
+            # Amend the unpublished scratch head to arrange real conflicts.
+            self.git("add", "-A")
+            self.git("commit", "-q", "--amend", "--no-edit")
+            head = self.git("rev-parse", "HEAD")
+        result = subprocess.run(["git", "merge", "--no-ff", "--no-commit", moved], cwd=self.root,
+                                capture_output=True)
+        self.assertEqual(bool(paths), result.returncode != 0)
+        for path in paths:
+            self.write(path, "resolved\n")
+        made = self.commit("merge main")
+        self.fake.sha_map = {A: head, B: made, M: self.base if off_main else moved, HEAD_MERGE: made}
         self.fake.pr["headRefOid"] = B
+        return head, made
+
+    def assert_ordinary_merge(self, paths=(), other_first=False, off_main=False, accepted=True):
+        self.ordinary_merge(paths, other_first, off_main)
+        self.review(A, suffix="")
+        if accepted:
+            self.q.process(79)
+            self.assertTrue(self.fake.merged)
+        else:
+            self.refuses("no review record covers the head: .*unbroken chain")
+
+    def test_unamended_clean_merge_accepted(self):
+        self.assert_ordinary_merge()
+
+    def test_unamended_generated_resolution_accepted(self):
+        self.assert_ordinary_merge(("LEDGER.md", "docs/plans/views.md"))
+
+    def test_unamended_code_resolution_refused(self):
+        self.assert_ordinary_merge(("lib/other.ex",), accepted=False)
+
+    def test_unamended_generated_and_code_resolution_refused(self):
+        self.assert_ordinary_merge(("LEDGER.md", "lib/other.ex"), accepted=False)
+
+    def test_unamended_first_parent_not_reviewed_refused(self):
+        self.assert_ordinary_merge(other_first=True, accepted=False)
+
+    def test_unamended_second_parent_off_main_refused(self):
+        self.assert_ordinary_merge(off_main=True, accepted=False)
+
+    def test_unamended_chain_pass_starts_at_reviewed_or_merge(self):
+        for start in (A, B):
+            with self.subTest(start=start):
+                self.setUp()
+                self.ordinary_merge()
+                self.review(A, suffix="")
+                self.review_pass(start, B)
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+
+    def test_unamended_chain_pass_starting_at_conflict_refused(self):
+        self.ordinary_merge(("lib/other.ex",))
+        self.review(A, suffix="")
+        self.review_pass(B, B)
+        self.refuses("no review record covers the head: .*unbroken chain")
+
+    def test_review_rechecked_after_evidence(self):
+        self.head()
+        self.review()
+        prior = self.q.await_required_checks
+
+        def changed(pr):
+            prior(pr)
+            self.review_pass(A, A, verdict="blockers open")
+
+        self.q.await_required_checks = changed
+        self.refuses("no review record covers the head: .*blockers open")
+
+    def test_automated_success_on_head(self):
+        self.head()
+        self.review()
         self.q.process(79)
         self.assertTrue(self.fake.merged)
-        self.assertFalse(any("/issues/79/comments" in c[-1] for c in self.fake.commands(["gh", "api"])))
+        self.assertEqual([A], self.fake.status_reads)
+
+    def test_automated_other_setter_refused(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[self.fake.status(login="other")]]
+        self.refuses("the automated reviewer's pass on the head is not finished")
+
+    def test_automated_pending_deadline_refused(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[self.fake.status("pending")]]
+        self.refuses("the automated reviewer's pass on the head is not finished")
+        self.assertGreaterEqual(self.fake.now, self.q.deadline)
+
+    def test_automated_pending_replacement_only_at_deadline(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[self.fake.status("pending")]]
+        self.replacement()
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertGreaterEqual(self.fake.now, self.q.deadline)
+
+    def test_automated_pending_waits_for_success(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[self.fake.status("pending"), self.fake.status()]]
+
+        def sleep(seconds):
+            self.fake.sleep(seconds)
+            self.fake.status_pages[A] = [[self.fake.status()]]
+
+        self.q.sleep = sleep
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+        self.assertGreaterEqual(len(self.fake.status_reads), 2)
+
+    def replacement(self, head=A, login="queue-user"):
+        self.fake.pr_comments.append({"body": f"Automated review replaced: {head}", "user": {"login": login}})
+
+    def test_automated_failure_error_absent_need_replacement(self):
+        for state in ("failure", "error", None):
+            with self.subTest(state=state):
+                self.setUp()
+                self.head()
+                self.review()
+                self.fake.status_pages[A] = [[self.fake.status(state)]] if state else [[]]
+                self.refuses("the automated reviewer's pass on the head is not finished")
+                self.replacement()
+                self.q.process(79)
+                self.assertTrue(self.fake.merged)
+
+    def test_automated_replacement_wrong_login_refused(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[]]
+        self.replacement(login="other")
+        self.refuses("the automated reviewer's pass on the head is not finished")
+
+    def test_automated_replacement_wrong_head_refused(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[]]
+        self.replacement(head=B)
+        self.refuses("the automated reviewer's pass on the head is not finished")
+
+    def test_automated_newer_other_setter_ignored_even_on_later_page(self):
+        self.head()
+        self.review()
+        self.fake.status_pages[A] = [[self.fake.status("failure", login="other")], [self.fake.status()]]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+
+    def test_automated_queue_update_can_inherit_success(self):
+        head, moved, made = self.merges(None)
+        self.use_merge(head, moved, made["clean"])
+        self.review(A)
+        self.fake.stale = True
+        self.fake.status_pages[B] = [[]]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
+
+    def test_automated_worker_merge_needs_own_pass(self):
+        self.ordinary_merge()
+        self.review(A)
+        self.fake.status_pages[B] = [[]]
+        self.refuses("the automated reviewer's pass on the head is not finished")
+
+    def test_later_unresolved_review_thread_refused(self):
+        self.head()
+        self.review()
+        node = {"isResolved": False, "comments": {"nodes": [{"url": "https://example.invalid/thread"}]}}
+        # A first-page-only response genuinely appears complete to the caller unless it checks pageInfo.
+        self.fake.thread_pages = [self.fake.thread_page([], more=True), self.fake.thread_page([node])]
+        self.refuses("an unresolved review thread: https://example.invalid/thread")
+
+    def test_all_review_threads_resolved(self):
+        self.head()
+        self.review()
+        node = {"isResolved": True, "comments": {"nodes": []}}
+        self.fake.thread_pages = [self.fake.thread_page([node], more=True), self.fake.thread_page([node])]
+        self.q.process(79)
+        self.assertTrue(self.fake.merged)
 
     # Pre-review (Carbon B8): queue-made heads, read from real merge commits.
 
@@ -4248,9 +5153,13 @@ class TaskAmendment(unittest.TestCase):
         self.head(other=OTHER_TEXT.replace("Its line.", "Its weaker line."), code=False)
         self.fake.pr["headRefName"] = "coordinator/publish-1"
         self.refuses("PR must use exact task/ELZ-### branch")
+        self.assertEqual(0, self.fake.comment_reads)
+        self.assertEqual([], self.fake.status_reads)
+        self.assertFalse(self.fake.commands(["gh", "api", "graphql"]))
 
     def test_a_missing_amendment_check_refuses_every_pull_request(self):
         self.head()
+        self.review()
         saved = queue.AMENDMENT
         try:
             queue.AMENDMENT = None
@@ -4334,6 +5243,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_a_failed_start_up_check_stops_the_cli_also_with_continue_on_failure(self):
         self.head()
+        self.review()
         self.fake.live_code = 1
         processed = []
         real = self.q
@@ -4356,6 +5266,7 @@ class TaskAmendment(unittest.TestCase):
     def test_a_malformed_start_up_response_stops_the_cli_also_with_continue_on_failure(self):
         # Sol review, second pass: an incomplete first main-ref response, then a valid one.
         self.head()
+        self.review()
         processed = []
         real = self.q
         original = real.api
@@ -4408,6 +5319,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_an_unconfirmed_merge_without_an_amendment_stays_an_ordinary_refusal(self):
         self.head()
+        self.review()
         self.fake.unconfirmed_merge = True
         with self.assertRaisesRegex(queue.QueueError, "Merge not confirmed") as caught:
             self.q.process(79)
@@ -4436,10 +5348,12 @@ class TaskAmendment(unittest.TestCase):
 
     def test_the_queue_refuses_to_start_from_a_checkout_that_is_not_the_current_main(self):
         self.head()
+        self.review()
         self.fake.checkout_head = "d" * 40
         self.refuses("Queue not started: this checkout is at d{7}, not the current main")
         self.setUp()
         self.head()
+        self.review()
         self.fake.checkout_dirty = " M scripts/check-roadmap.py\n"
         self.refuses("Queue not started: this checkout has local changes")
 
@@ -4518,6 +5432,7 @@ class TaskAmendment(unittest.TestCase):
 
     def test_the_queue_takes_task_branches_of_three_or_more_digits(self):
         self.head()
+        self.review()
         self.fake.pr["headRefName"] = "task/ELZ-1000"
         self.q.process(79)
         self.assertTrue(self.fake.merged)

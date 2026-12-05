@@ -43,7 +43,11 @@ that reach the exact head (`judge_reviews`), and, when it removes or changes an 
 cited comment on the task's issue by this login; a new row of the one-PR path needs its open issue with the new file as
 its body. After the merge it sets the issue body to the merged task file (a one-PR issue is only verified), reads it
 back and compares its SHA-256 with the merged row's `issue_body_sha256`; a failure stops the run before the next pull
-request. A pull request without an amendment is not held to review records.
+request.
+ELZ-552: every task pull request needs a covering review record before evidence and again before merging. Ordinary
+records can span exempt merges of canonical main. Before merging the queue checks the automated reviewer status and
+every review thread. The queue binds only merges it makes; without ELZ-495's enforce_admins and restrictions to the
+queue login, a hand merge bypasses all queue checks. With those settings, only the queue's identity can merge.
 """
 import argparse
 from datetime import datetime
@@ -206,7 +210,7 @@ def normal_text(text):
     return "\n".join(text.splitlines())
 
 
-def parse_record(comment):
+def parse_record(comment, ordinary=False):
     """A review record of one comment, or None when the comment is not one: a comment by an owner, member or
     collaborator with a line beginning `Reviewer:`, `Reviewed:` or `Verdict:` anywhere is a record. Raises QueueError,
     naming the comment, when it does not parse completely: the five lines once each, a non-empty Reviewer, a Reviewed
@@ -230,28 +234,32 @@ def parse_record(comment):
     require(isinstance(login, str) and login and all(len(fields.get(label, [])) == 1 for label in RECORD_LABELS)
             and all(fields[label][0] for label in ("Reviewer", "Findings", "Tests")) and (full or second)
             and fields["Verdict"][0] in VERDICTS,
-            f"amended task text without a review of it: a review record does not parse: {where}")
+            f"{'no review record covers the head' if ordinary else 'amended task text without a review of it'}: "
+            f"a review record does not parse: {where}")
     record = (dict(start=None, end=full.group(1), mark=bool(full.group(2))) if full else
               dict(start=second.group(2), end=second.group(3), mark=bool(second.group(4))))
     record.update(identity=(login, fields["Reviewer"][0]), good=fields["Verdict"][0] == "no blocker open", where=where)
     return record
 
 
-def judge_reviews(comments, head, changed, made_from):
-    """Pre-review pass 3, rule A: (accepted, reason) for the review records of an amending pull request, from its
+def judge_reviews(comments, head, changed, made_from, ordinary=False):
+    """Pre-review pass 3, rule A: (accepted, reason) for the review records of a task pull request, from its
     comments in posting order. `changed(start, end)` says whether the task file differs between two commits (start None:
-    the merge base of `end` with main); `made_from(sha)` is the head that the queue's own update made `sha` from, or None.
+    the merge base of `end` with main); `made_from(sha)` is the eligible previous head, or None. For an ordinary
+    task it follows exempt first-parent main merges, including across chain gaps; for amendments it follows only
+    queue-made updates for head coverage.
 
     1. A record is a comment by an owner, member or collaborator with a line beginning `Reviewer:`, `Reviewed:` or
        `Verdict:`; one that does not parse completely refuses (`parse_record`).
     2. A reviewer identity is the author login together with the Reviewer line.
     3. Each identity's records form a chain in time order: a full record, then passes `<n> pass A..B` where A is the
-       end of that identity's previous record (after the queue's own merge, still the previous record's end, not the
-       merge). A later full record starts a new chain, and the identity's earlier
+       end of that identity's previous record (for amendments, still the previous record's end after a queue merge;
+       for ordinary tasks, also an exempt merge reached from that end). A later full record starts a new chain, and the
+       identity's earlier
        records no longer count. A pass that does not continue the chain breaks it until the next full record.
        Records with the verdict `blockers open` are part of the chain.
     4. An identity covers the head when its chain is unbroken, its newest record says `no blocker open`, and that
-       record ends at the head or at a head from which the queue's own update made the head.
+       record ends at the head or at an eligible earlier head reached by `made_from`.
     5. The merge needs at least one identity that covers the head, and no identity whose newest record says
        `blockers open`. An identity whose newest record says `no blocker open` on an older head neither helps nor
        blocks.
@@ -259,16 +267,27 @@ def judge_reviews(comments, head, changed, made_from):
        amendment only with the mark `(code and amended task text)`. A covering identity needs the mark on every such
        record of its chain, and an unmarked pass over a range that changes the task file, in any identity's current
        chain, broken or not, refuses the merge."""
+    def covers(earlier, later):
+        seen = set()
+        while later is not None and later not in seen:
+            if later == earlier:
+                return True
+            seen.add(later)
+            later = made_from(later)
+        return False
+
     chains, broken = {}, set()
     for comment in comments:
-        record = parse_record(comment)
+        record = parse_record(comment, ordinary)
         if record is None:
             continue
         identity = record["identity"]
         if record["start"] is None:
             chains[identity] = [record]
             broken.discard(identity)
-        elif identity in chains and identity not in broken and chains[identity][-1]["end"] == record["start"]:
+        elif identity in chains and identity not in broken and (
+                chains[identity][-1]["end"] == record["start"] or
+                (ordinary and covers(chains[identity][-1]["end"], record["start"]))):
             chains[identity].append(record)
         else:
             chains.setdefault(identity, []).append(record)
@@ -282,16 +301,13 @@ def judge_reviews(comments, head, changed, made_from):
         for record in chain:
             if record["start"] is not None and not record["mark"] and changed(record["start"], record["end"]):
                 return False, f"an unmarked pass changes the task file: {record['where']}"
-    heads, sha = [], head
-    while sha is not None and sha not in heads:
-        heads.append(sha)
-        sha = made_from(sha)
     for identity, chain in chains.items():
-        if identity in broken or chain[-1]["end"] not in heads:
+        if identity in broken or not covers(chain[-1]["end"], head):
             continue
         if all(record["mark"] or not changed(record["start"], record["end"]) for record in chain):
             return True, f"covered by {identity[0]} ({identity[1]})"
-    return False, "no reviewer's unbroken chain of records reaches the head with the amended text marked"
+    return False, ("no reviewer's unbroken chain of records reaches the head" +
+                   ("" if ordinary else " with the amended text marked"))
 
 
 def amended_items(body):
@@ -366,8 +382,23 @@ RETRY_WAITS = (10, 20, 40, 50)  # five attempts over two minutes of waiting
 WRITE_FLAG = re.compile(r"^(?:-X|--method|-f|-F|--field|--raw-field|--input)")
 
 
+REVIEW_THREADS_QUERY = """query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
+          repository(owner:$owner,name:$name) { pullRequest(number:$number) {
+            reviewThreads(first:100,after:$endCursor) {
+              nodes { isResolved comments(first:1) { nodes { url } } }
+              pageInfo { hasNextPage endCursor }
+            }
+          } }
+        }"""
+
+
 def is_read_only(argv):
     if argv[:2] == ["gh", "api"]:
+        if argv[:7] == ["gh", "api", "graphql", "--paginate", "--slurp", "-f",
+                         "query=" + REVIEW_THREADS_QUERY] and len(argv) == 13:
+            return (argv[7:9] == ["-f", "owner=" + REPO.split("/")[0]] and
+                    argv[9:11] == ["-f", "name=" + REPO.split("/")[1]] and
+                    argv[11] == "-F" and re.fullmatch(r"number=[0-9]+", argv[12]) is not None)
         return not any(WRITE_FLAG.match(arg) for arg in argv[2:])
     return argv[:3] == ["gh", "pr", "view"] or argv[:2] == ["git", "fetch"]
 
@@ -1318,6 +1349,7 @@ class Queue:
             self.emit(line, flush=True)
         require(result.kind != "refused", "Task amendment refused: " + "; ".join(result.faults))
         if result.kind != "amendment":
+            self.reviewed(pr, result)
             return result
         items = amended_items(pr.get("body"))
         require(items, "amended task text without an Amended: line")
@@ -1337,10 +1369,14 @@ class Queue:
         main = self.api("git/ref/heads/main")["object"]["sha"]
         require(valid_sha(main), "Invalid canonical main SHA")
 
+        ordinary = result.kind != "amendment"
+
         def task_file(sha):
             return AMENDMENT.blob(self.git, sha, result.path)
 
         def changed(start, end):
+            if ordinary:
+                return False
             # Any failure to read a commit (not fetched, no file) counts as a change: the mark is then needed.
             try:
                 if start is None:
@@ -1350,9 +1386,82 @@ class Queue:
                 return True
 
         accepted, reason = judge_reviews([c for page in pages for c in page], pr["headRefOid"], changed,
-                                         self.queue_made)
-        require(accepted, f"amended task text without a review of it: {reason}")
+                                         (lambda sha: self.main_merge_parent(sha, main)) if ordinary else self.queue_made,
+                                         ordinary=ordinary)
+        prefix = "no review record covers the head" if ordinary else "amended task text without a review of it"
+        require(accepted, f"{prefix}: {reason}")
         return True
+
+    def main_merge_parent(self, head, main):
+        """For ordinary review coverage only, walk first parents of exempt merges of canonical main."""
+        generated = {b"LEDGER.md", b"docs/plans/views.md", b"docs/plans/dependencies.mmd"}
+        try:
+            parents = self.git(["rev-list", "--parents", "-n1", head]).decode().split()
+            if len(parents) != 3 or parents[0] != head:
+                return None
+            first, second = parents[1:]
+            if self.git(["merge-base", main, second]).decode().strip() != second:
+                return None
+            args = ["show", "--remerge-diff", "--no-ext-diff", "--no-color", "--format="]
+            if self.git(args + [head]).strip():
+                paths = set(self.git(args + ["--name-only", "-z", head]).split(b"\0")) - {b""}
+                if not paths or not paths <= generated:
+                    return None
+            return first
+        except (AMENDMENT.Refused, OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+
+    def automated_status(self, head):
+        pages = self.data("gh", "api", "--paginate", "--slurp",
+                          f"repos/{REPO}/commits/{head}/statuses?per_page=100")
+        require(isinstance(pages, list) and all(isinstance(page, list) for page in pages),
+                "Invalid automated review status pages")
+        # The commit statuses API lists newest first, across pages.
+        return next((status.get("state") for page in pages for status in page
+                     if status.get("context") == "Devin Review" and
+                     (status.get("creator") or {}).get("login") == "devin-ai-integration[bot]"), None)
+
+    def automated_review(self, pr):
+        """Require an exact-head pass, a qualifying queue update's prior success, or a replacement attestation."""
+        head = pr["headRefOid"]
+        while True:
+            status = self.automated_status(head)
+            if status == "success":
+                return False
+            prior = self.queue_made(head)
+            if prior and self.automated_status(prior) == "success":
+                return False
+            if status == "pending" and self.clock() < self.deadline:
+                self.pause("automated review on " + head)
+                continue
+            break
+        pages = self.data("gh", "api", "--paginate", "--slurp",
+                          f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
+        require(isinstance(pages, list) and all(isinstance(page, list) for page in pages), "Invalid comment pages")
+        login = self.login()
+        replaced = any((c.get("user") or {}).get("login") == login and
+                       f"Automated review replaced: {head}" in (c.get("body") or "").splitlines()
+                       for page in pages for c in page)
+        require(replaced and (status != "pending" or self.clock() >= self.deadline),
+                "the automated reviewer's pass on the head is not finished")
+        return status == "pending"
+
+    def resolved_threads(self, pr):
+        owner, name = REPO.split("/")
+        pages = self.data("gh", "api", "graphql", "--paginate", "--slurp", "-f", "query=" + REVIEW_THREADS_QUERY,
+                          "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + str(pr["number"]))
+        require(isinstance(pages, list) and pages, "Invalid review thread pages")
+        more = True
+        for page in pages:
+            require(more and not page.get("errors"), "Invalid review thread pages")
+            threads = page["data"]["repository"]["pullRequest"]["reviewThreads"]
+            for thread in threads["nodes"]:
+                if thread.get("isResolved") is not True:
+                    comments = thread["comments"]["nodes"]
+                    raise QueueError("an unresolved review thread: " +
+                                     (comments[0]["url"] if comments else f"https://github.com/{REPO}/pull/{pr['number']}"))
+            more = threads["pageInfo"]["hasNextPage"]
+        require(more is False, "Incomplete review thread pages")
 
     def one_pr_issue(self, result):
         """The one-PR path: the new row's issue must be an open issue (not a pull request) whose title is the row's
@@ -1531,6 +1640,7 @@ class Queue:
             if not required:
                 self.emit(f"Gleam run not required for PR #{number}: {why}", flush=True)
             self.await_required_checks(pr)
+            review_wait_expired = self.automated_review(pr)
             fresh = self.unchanged_pr(pr)
             if not self.fetch(fresh):
                 self.emit("Main moved during check; updating and validating a new head", flush=True)
@@ -1538,7 +1648,7 @@ class Queue:
             if self.fetched_main != checked_base:
                 self.emit("Main moved during check; validating against the new base", flush=True)
                 continue
-            require(self.clock() < self.deadline, "PR deadline exceeded before merge")
+            require(self.clock() < self.deadline or review_wait_expired, "PR deadline exceeded before merge")
             if mode == "docs-only":
                 # Main and the head are unchanged since the first classification (fetch above); classify once more
                 # on the fresh refs right before the merge, so that the merge never rests on an older answer.
@@ -1566,6 +1676,7 @@ class Queue:
             # ELZ-544: the amendment check and its requirements once more, on the fresh head and body (read after the
             # evidence) and the comments as they are now.
             amendment = self.amendment(fresh)
+            self.resolved_threads(fresh)
             self.check_settings()
             try:
                 self.text("gh", "pr", "merge", str(number), "-R", REPO,

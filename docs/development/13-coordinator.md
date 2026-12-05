@@ -53,8 +53,18 @@
 - **After the last review of an amending pull request**, nobody but the queue
   merges `main` into it: the queue counts only its own update merge as the
   reviewed head, and any other merge of `main` (by the worker or by you)
-  needs a new review record of the new head. A pull request without an
-  amendment keeps the old behaviour.
+  needs a new review record of the new head. An ordinary task may cross the
+  exempt merges of main described in AGENTS.md section 6.
+- **Queue review admission (ELZ-552).** The queue checks the record before evidence
+  and again right before the merge; it also checks the automated reviewer's
+  status and all review threads. If a record is missing or does not cover the
+  head, obtain and post a new record of the current head; do not rewrite old
+  records. When the authorized extra review replaces the automated pass, post
+  `Automated review replaced: <full head SHA>` in the skip record from the queue
+  login. If the queue refuses a thread, answer it and resolve it before retrying.
+  The queue binds only merges it makes: without ELZ-495's main protection
+  (`enforce_admins: true` and merges restricted to the queue's login), a hand merge
+  bypasses every queue check; with that protection only the queue's identity can merge.
 - Publish the tasks that are ready to publish as one pull request, in this
   order. Only one publication is open at one time: two of them conflict in
   `docs/plans/release-plan.json` and in the generated views. Prefer opening

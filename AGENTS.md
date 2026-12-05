@@ -380,6 +380,12 @@ main chasing; base and exact-head requirements and hosted checks on a new head r
 - Correct all blockers in one batch. The second pass reads only the commits
   made after the first pass: the range `<first reviewed SHA>..<head>`, which
   its comment names. Re-review only when the reviewed code changed; do not start another loop for an unchanged open blocker.
+  For a pull request without a task-text amendment, a two-parent merge of canonical main needs no new review record
+  when its first parent is the earlier head, its second parent is an ancestor of current main, and
+  `git show --remerge-diff --no-ext-diff --format= <merge>` is empty or touches only `LEDGER.md`,
+  `docs/plans/views.md` and `docs/plans/dependencies.mmd`; a chain can cross a sequence of such merges,
+  including when the next pass starts at the merge rather than at the prior reviewed SHA.
+  This exemption does not change the automated reviewer's rule.
 - A reviewer that cannot run the tests says so. Then you run the tests that it
   names, and you record each command and its exit code in the review comment.
 - For a `NOTE`: correct it if that is quick. If not, open a follow-up issue or
@@ -413,6 +419,10 @@ main chasing; base and exact-head requirements and hosted checks on a new head r
   hosted checks run on the head that carries the amendment, because the
   amendment is committed before the ready mark.
 - The record is one pull request comment for each pass. Write no review file.
+  Every task pull request needs a covering record under the chain and verdict rules above (the mark is needed only
+  for an amendment); the queue checks the records before evidence and again right before merging.
+  A reviewer's later pass repeats its `Reviewer:` line exactly: a different line starts a new identity, and the
+  old identity's newest verdict still counts.
   Use these five lines:
 
       Reviewer: <role>; <model>[, same model, different session (no other model family available)]
@@ -449,7 +459,8 @@ main chasing; base and exact-head requirements and hosted checks on a new head r
   numbers, and the task-file or Contract lines that each finding, or its
   "none", rests on, written after each finding or after "none" in the
   Findings line. The coordinator records on the pull request that the
-  automated reviewer was skipped and why, and adds the pull request and the
+  automated reviewer was skipped and why, including the exact line
+  `Automated review replaced: <full head SHA>`, and adds the pull request and the
   skipped range to "Skipped automated reviews" in the
   [coordinator guide](docs/development/13-coordinator.md). The coordinator
   may start the extra review of the exact head at once, at the ready mark or
@@ -498,7 +509,11 @@ back. You can claim the next task.
 
 ## 7. Merge and cleanup
 
-The coordinator merges, one queue run at a time. A worker does not merge. A
+The coordinator merges, one queue run at a time. The queue checks the covering review record, the automated
+reviewer's exact-head status (or its authorized replacement or qualifying queue-made update), and that all review
+threads are resolved. The queue binds only merges it makes: without ELZ-495's branch protection
+(`enforce_admins: true` and merges restricted to the queue's login), merging by hand bypasses every queue check;
+with those settings in force, only the queue's identity can merge. A worker does not merge. A
 worker with no coordinator takes the coordinator role for its own pull request.
 
 - Mark a pull request ready before merging it; a draft is not eligible to merge.
