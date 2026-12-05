@@ -2841,6 +2841,16 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.SelectiveIndexScenarios.duplicate_membership(m)
   end
 
+  test "ELZ-533 a checksum-valid membership omission cannot duplicate a decoded position" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission(m)
+  end
+
+  test "ELZ-533 recovery from a membership omission stops at the position budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission_budget(m)
+  end
+
   test "ELZ-533 required membership damage rebuilds both trees from a verified retained position" do
     for damage <- [:root, :node, :chunk] do
       {m, _fake} = fake_memory()

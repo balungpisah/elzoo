@@ -389,7 +389,8 @@ targets a short tail without a hard bound.
 
 An index page validates the roots, nodes, chunks and rows it reads.
 Path-copy writes can carry damage in unread children until a full load
-encounters it. If a required membership read fails, recovery verifies the
+encounters it. If a required membership read fails, or the decoded
+position records contradict a membership miss, recovery verifies the
 complete position tree and deduplicates the sampled tail using its IDs.
 This traversal reads at most 2,048 position child checkpoints. A needed
 2,049th child makes `list` return `{:error, :index_repair_limit}` without

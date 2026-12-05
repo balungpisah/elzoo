@@ -1939,16 +1939,22 @@ defmodule Elzoo.Artifact do
     positions = index_positions(view.tree.node.count, mode, write? and new_ids != [])
 
     with {:ok, tree} <- CheckpointTree.select(view.tree, positions) do
-      {:ok,
-       %{view | tree: tree, membership: members}
-       |> Map.delete(:rows)
-       |> Map.merge(%{
-         partial?: true,
-         page_ids: seeded_index_page(tree, new_ids, mode),
-         new_ids: new_ids,
-         index_count: tree.node.count + length(new_ids),
-         index_write?: write?
-       })}
+      # A decoded position disproves a membership miss. Do not use the
+      # damaged membership tree to answer the page or seed a write.
+      if MapSet.disjoint?(MapSet.new(new_ids), MapSet.new(tree.values)) do
+        {:ok,
+         %{view | tree: tree, membership: members}
+         |> Map.delete(:rows)
+         |> Map.merge(%{
+           partial?: true,
+           page_ids: seeded_index_page(tree, new_ids, mode),
+           new_ids: new_ids,
+           index_count: tree.node.count + length(new_ids),
+           index_write?: write?
+         })}
+      else
+        recover_index(view)
+      end
     end
   end
 

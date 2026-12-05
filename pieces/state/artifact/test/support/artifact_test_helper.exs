@@ -3360,23 +3360,130 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     refute_received {:checkpoint_write, %{stream: ^stream}}
   end
 
-  # Re-hash both the altered leaf and its parent reference. Otherwise a
-  # digest mismatch would reject the fixture before checking uniqueness.
-  defp replace_index_leaf(store, stream, tree, leaf, ids) do
+  def membership_omission(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    membership = load_full(art, caller, stream, head, :membership)
+    position = load_full(art, caller, stream, head, :position)
+    id = "id-16"
+    omit_member(art, caller, stream, head, membership, id)
+
+    append_ids(art.store, stream, List.duplicate(id, 16))
+    counted = observe_index_checkpoints(art, stream)
+
+    # The boundary page already holds the last seeded position. The
+    # membership miss must not create a duplicate, even at the threshold.
+    assert {:ok, %{entries: [%{artifact_id: ^id}], cursor: nil}} =
+             Artifact.list(counted, caller, 2, 15)
+
+    root = {membership.sequence, membership.checkpoint.fold_version}
+
+    assert_checkpoint_reads(
+      stream,
+      [root] ++
+        selected_checkpoints(membership, [member_key(id)]) ++
+        selected_checkpoints(position, [16]) ++ selected_checkpoints(position, Enum.to_list(1..16))
+    )
+
+    assert_received {:store, :read, ^stream, 16}
+    refute_received {:store, :read, ^stream, _}
+    written = index_writes(stream)
+    roots = for kind <- [:membership, :position], do: CheckpointTree.root_version(kind, :anchor)
+    assert Enum.filter(Enum.map(written, & &1.fold_version), &(&1 in roots)) == roots
+    assert Enum.all?(written, &(&1.sequence == 32))
+    assert {:ok, %{revision: 32} = fresh} = Store.read(art.store, :head, [stream])
+    restored = load_full(art, caller, stream, fresh, :position)
+    repaired = load_full(art, caller, stream, fresh, :membership)
+    assert restored.values == position.values
+    assert MapSet.new(repaired.values) == MapSet.new(position.values)
+  end
+
+  def membership_omission_budget(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 2, checkpoint_fanout: 2}
+    caller = H.caller("index-omission-budget")
+    stream = Record.index_stream(caller.tenant)
+    size = 2_052
+    id = "id-#{size}"
+    append_ids(art.store, stream, Enum.map(1..size, &"id-#{&1}"))
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    membership = load_full(art, caller, stream, head, :membership)
+    assert child_reads(position) > 2_048
+    omit_member(art, caller, stream, head, membership, id)
+    append_ids(art.store, stream, List.duplicate(id, 16))
+    counted = observe_index_checkpoints(art, stream)
+
+    assert {:error, :index_repair_limit} = Artifact.list(counted, caller, 2, size - 1)
+    root = {membership.sequence, membership.checkpoint.fold_version}
+    recovery = selected_checkpoints(position, Enum.to_list(1..size))
+
+    assert_checkpoint_reads(
+      stream,
+      [root] ++
+        selected_checkpoints(membership, [member_key(id)]) ++
+        selected_checkpoints(position, [size]) ++ Enum.take(recovery, 2_048)
+    )
+
+    assert_received {:store, :read, ^stream, 17}
+    refute_received {:store, :read, ^stream, _}
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+  end
+
+  defp omit_member(art, caller, stream, head, membership, id) do
+    path = member_path(membership.children, member_key(id))
+    leaf = List.last(path)
+    assert id in leaf.values and length(leaf.values) > 1
+    replace_index_path(art.store, stream, membership, path, List.delete(leaf.values, id))
+    # The omission is checksum-valid and the selected membership leaf
+    # itself is still well formed. Only the decoded position contradicts it.
+    key = membership.checkpoint.fold_version
+    assert {:ok, root} = Store.read(art.store, :latest_checkpoint, [stream, key])
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    assert {:ok, tree} = CheckpointTree.open(art.store, stream, scope, :membership, root, head)
+    assert {:ok, selected} = CheckpointTree.select_members(tree, [id])
+    refute CheckpointTree.member?(selected, id)
+  end
+
+  # Re-hash every changed checkpoint and its parent reference. Otherwise
+  # a digest mismatch would reject the fixture before the semantic checks.
+  defp replace_index_leaf(store, stream, tree, leaf, ids),
+    do: replace_index_path(store, stream, tree, [leaf], ids)
+
+  defp replace_index_path(store, stream, tree, path, ids) do
+    [leaf | parents] = Enum.reverse(path)
     entry = leaf.entry
-    version = CheckpointTree.child_version(tree.node.kind, entry.index)
+    kind = tree.node.kind
+    version = CheckpointTree.child_version(kind, entry.index)
     assert {:ok, chunk} = Store.read(store, :read_checkpoint, [stream, entry.sequence, version])
     model = chunk.model |> Jason.decode!() |> Map.put("ids", ids) |> Jason.encode!()
     replace_checkpoint_model(store, stream, chunk, model)
+    initial = {entry, Elzoo.DurableLog.Codec.hash(model)}
 
-    number = Enum.find_index(tree.children, &(&1.entry.index == entry.index))
-    offset = 33 + 100 * number + 36
+    Enum.reduce(parents ++ [tree], initial, fn parent, {child, digest} ->
+      checkpoint =
+        case parent do
+          %{checkpoint: checkpoint} ->
+            checkpoint
 
-    <<prefix::binary-size(^offset), _digest::binary-size(32), suffix::binary>> =
-      tree.checkpoint.model
+          %{entry: entry} ->
+            version = CheckpointTree.child_version(kind, entry.index)
 
-    digest = Elzoo.DurableLog.Codec.hash(model)
-    replace_checkpoint_model(store, stream, tree.checkpoint, prefix <> digest <> suffix)
+            assert {:ok, checkpoint} =
+                     Store.read(store, :read_checkpoint, [stream, entry.sequence, version])
+
+            checkpoint
+        end
+
+      number = Enum.find_index(parent.children, &(&1.entry.index == child.index))
+      offset = 33 + 100 * number + 36
+      <<prefix::binary-size(^offset), _digest::binary-size(32), suffix::binary>> = checkpoint.model
+      model = prefix <> digest <> suffix
+      replace_checkpoint_model(store, stream, checkpoint, model)
+      {Map.get(parent, :entry), Elzoo.DurableLog.Codec.hash(model)}
+    end)
   end
 
   defp replace_checkpoint_model(store, stream, checkpoint, model) do
