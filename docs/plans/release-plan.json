@@ -18155,7 +18155,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "75d2e7053ae7181fe79ffa520a2ae147a53b938c3ae92ad33fa65cdce81aea77"
+      "manifest_sha256": "def24dd7f718172b7e163f17e8b16cdf0ed12de4d7d4ad0b1aa6282928704645"
     },
     {
       "id": "state/checkpoint",
