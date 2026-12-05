@@ -44,6 +44,12 @@ cited comment on the task's issue by this login; a new row of the one-PR path ne
 its body. After the merge it sets the issue body to the merged task file (a one-PR issue is only verified), reads it
 back and compares its SHA-256 with the merged row's `issue_body_sha256`; a failure stops the run before the next pull
 request.
+ELZ-580: a validated new row is a one-PR publication, not a change of previously published task text. It needs
+ordinary review, a matching live issue and the coordinator's fresh-publication attestation, checked before evidence
+and again before the merge. Its issue creator, unedited attestation, chronology, literal current labels and complete
+issue event history are checked. Only a previously published text change needs the Amended item and marked review;
+the queue never sets a new row's issue body. The coordinator decides historical freshness before the API claim;
+the API checks establish the attestation by PR creation, not when the branch was claimed.
 ELZ-552: every task pull request needs a covering review record before evidence and again before merging. Ordinary
 records can span exempt merges of canonical main. Before merging the queue checks the automated reviewer status and
 every review thread. The queue binds only merges it makes; without ELZ-495's enforce_admins and restrictions to the
@@ -143,7 +149,7 @@ HOSTED_GATE_STEP = "Verify the GitHub-hosted runner"
 SHA = re.compile(r"[0-9a-f]{40}")
 BASE_CHANGES = ("base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed")
 PR_FIELDS = ("number,state,isDraft,isCrossRepository,baseRefName,headRefName,"
-             "headRefOid,headRepository,mergeable,mergeCommit,body")
+             "headRefOid,headRepository,mergeable,mergeCommit,body,createdAt")
 # ELZ-544: the pull request body line that names an amendment of the task text, and the review record of it.
 # Pre-review pass 2 (coordinator's decision): the Amended: line has a strict ASCII form, `Amended: <item>` at the start
 # of a line, read over every line break that str.splitlines knows; anything else is not an Amended: line.
@@ -1354,11 +1360,13 @@ class Queue:
         if result.kind != "amendment":
             self.reviewed(pr, result)
             return result
+        if result.new_row:
+            self.reviewed(pr, result)
+            self.one_pr_issue(result, pr)
+            return result
         items = amended_items(pr.get("body"))
         require(items, "amended task text without an Amended: line")
         self.reviewed(pr, result)
-        if result.new_row:
-            self.one_pr_issue(result)
         if result.acceptance:
             require(isinstance(result.issue, int) and self.coordinator_comment(items, result.issue),
                     "acceptance changed without the coordinator's comment")
@@ -1372,7 +1380,7 @@ class Queue:
         main = self.api("git/ref/heads/main")["object"]["sha"]
         require(valid_sha(main), "Invalid canonical main SHA")
 
-        ordinary = result.kind != "amendment"
+        ordinary = result.kind != "amendment" or result.new_row
 
         def task_file(sha):
             return AMENDMENT.blob(self.git, sha, result.path)
@@ -1465,21 +1473,76 @@ class Queue:
             more = threads["pageInfo"]["hasNextPage"]
         require(more is False, "Incomplete review thread pages")
 
-    def one_pr_issue(self, result):
-        """The one-PR path: the new row's issue must be an open issue (not a pull request) whose title is the row's
-        title and whose body is already the new task file (the coordinator creates it from the file first). Refused
-        before the merge otherwise; the queue never sets the body of a new row's issue."""
+    def one_pr_issue(self, result, pr):
+        """A validated new row needs current issue agreement and the coordinator's publication attestation.
+        The API chronology proves the record existed by PR creation, not the time of the API branch claim."""
         number = result.issue
         require(type(number) is int and number > 0, "one-PR issue is not this task's issue: no integer issue")
         issue = self.api(f"issues/{number}")
-        require(isinstance(issue, dict), f"one-PR issue #{number} is not this task's issue: unreadable")
+        require(isinstance(issue, dict) and issue.get("number") == number,
+                f"one-PR issue #{number} is not this task's issue: unreadable or wrong issue")
         require("pull_request" not in issue, f"one-PR issue #{number} is not this task's issue: it is a pull request")
         require(issue.get("state") == "open", f"one-PR issue #{number} is not this task's issue: it is not open")
         require(issue.get("title") == result.title,
                 f"one-PR issue #{number} is not this task's issue: its title is not the row's title")
-        body = issue.get("body") or ""
-        require(hashlib.sha256(body.encode()).hexdigest() == result.digest,
+        body = issue.get("body")
+        require(isinstance(body, str) and hashlib.sha256(body.encode()).hexdigest() == result.digest,
                 f"one-PR issue #{number} is not this task's issue: its body is not the new task file")
+        self.one_pr_provenance(issue, result, pr)
+
+    def one_pr_provenance(self, issue, result, pr):
+        number = result.issue
+        reason = f"one-PR issue #{number} lacks valid fresh-publication provenance"
+        login = self.login()
+        require(isinstance(issue.get("user"), dict) and issue["user"].get("login") == login,
+                f"{reason}: issue creator is not the queue login")
+        labels = issue.get("labels")
+        require(isinstance(labels, list) and all(isinstance(label, dict) and
+                isinstance(label.get("name"), str) for label in labels), f"{reason}: unreadable current labels")
+        require(all(label["name"] != "task" for label in labels), f"{reason}: current task label")
+
+        lines = [line for line in (pr.get("body") or "").splitlines() if line.startswith("One-PR:")]
+        require(len(lines) == 1 and lines[0].startswith("One-PR: "), f"{reason}: missing or malformed One-PR line")
+        match = COMMENT_URL.fullmatch(lines[0].removeprefix("One-PR: "))
+        require(match is not None and int(match.group(1)) == number, f"{reason}: wrong or malformed issue comment URL")
+        comment_id = int(match.group(2))
+        comment = self.api(f"issues/comments/{comment_id}")
+        require(isinstance(comment, dict) and comment.get("id") == comment_id and
+                comment.get("issue_url") == f"https://api.github.com/repos/{REPO}/issues/{number}" and
+                isinstance(comment.get("user"), dict) and comment["user"].get("login") == login,
+                f"{reason}: attestation is not by the queue login on this issue")
+        line = f"One-PR publication: {result.job}, freshly created without task label"
+        require(isinstance(comment.get("body"), str) and line in comment["body"].splitlines(),
+                f"{reason}: missing exact attestation line")
+
+        def timestamp(value):
+            require(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
+                                                           value), f"{reason}: invalid timestamp")
+            try:
+                return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            except ValueError as error:
+                raise QueueError(f"{reason}: invalid timestamp") from error
+
+        created = timestamp(issue.get("created_at"))
+        attested = timestamp(comment.get("created_at"))
+        updated = timestamp(comment.get("updated_at"))
+        opened = timestamp(pr.get("createdAt"))
+        require(created <= attested <= opened and updated == attested,
+                f"{reason}: attestation chronology or edit time is invalid")
+
+        pages = self.data("gh", "api", "--paginate", "--slurp", f"repos/{REPO}/issues/{number}/events?per_page=100")
+        require(isinstance(pages, list) and pages and all(isinstance(page, list) for page in pages),
+                f"{reason}: unreadable issue event history")
+        for page in pages:
+            for event in page:
+                require(isinstance(event, dict) and isinstance(event.get("event"), str) and event["event"],
+                        f"{reason}: malformed issue event")
+                require(event["event"] != "renamed", f"{reason}: prior title rename")
+                if event["event"] in ("labeled", "unlabeled"):
+                    label = event.get("label")
+                    require(isinstance(label, dict) and isinstance(label.get("name"), str),
+                            f"{reason}: malformed issue label event")
+                    require(label["name"] != "task", f"{reason}: prior task label")
 
     def queue_made(self, head):
         """The head that this run's own update-branch call started from, when `head` is the head that call made: its

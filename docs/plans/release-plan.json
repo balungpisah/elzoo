@@ -16973,7 +16973,7 @@
       ],
       "issue": 1505,
       "url": "https://github.com/balungpisah/elzoo/issues/1505",
-      "issue_body_sha256": "cecb8629d772592e0e0b51ea9b4741a6cadaf044080e2ffa3cf7c43cf371a45e"
+      "issue_body_sha256": "9ed6c372d170c538205a9339eb8a2597ee105d63be359373d66552bb87440c65"
     },
     {
       "id": "ELZ-584",
@@ -17043,6 +17043,53 @@
       "issue": 1508,
       "url": "https://github.com/balungpisah/elzoo/issues/1508",
       "issue_body_sha256": "2752b33ff63cf660952b7e89d9f217e8ddd70ab213086b483870e86e1d7aadbc"
+    },
+    {
+      "id": "ELZ-587",
+      "title": "ELZ-587 \u2014 harness: measure and bound the catalogue-wide own-consumer timeout guard",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-463",
+        "ELZ-582"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-587-own-consumer-timeout-guard-budget.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1516,
+      "url": "https://github.com/balungpisah/elzoo/issues/1516",
+      "issue_body_sha256": "c59f0a91d2335355e11a6fbd1d9d4e53a0aac1bbc2ca7e2747850d0b743b2472"
+    },
+    {
+      "id": "ELZ-588",
+      "title": "ELZ-588 \u2014 assembly/run-engine: settle Unit shutdown before the fixtures stop it",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-586"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-588-run-engine-stop-settling-fixtures.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1519,
+      "url": "https://github.com/balungpisah/elzoo/issues/1519",
+      "issue_body_sha256": "5a3fd66485293eb570be3d9ceb86fef54453a89e82dca9e598cb3b80eb746cca"
     }
   ],
   "entries": [
@@ -18152,10 +18199,10 @@
       "job": "ELZ-055",
       "note": "Session-attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction; typed refusal of missing attribution at bind, database refusal of uncovered writes once the migration is installed; exclusions; dated retention selection; stream reads through the migration's stream index on changes ((table_pk[2])::text, transaction_id), returning only that stream's changes, with add_stream_index/1 for an earlier install (a no-op only on the index of up/1 when valid, refusing an invalid one or a same-named index with another definition; one identity check shared with verify/3) and verify/3 reporting a missing, invalid or mismatched index as stream_index_missing; the page's changes are read between the cursor and the page's last transaction. verify/3, read-only and always rolled back, also binds the write path and Carbonite's configuration row to this version's triggers and five function bodies and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
       "baseline_status": "deferred",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/audit-log/piece.json",
-      "manifest_sha256": "14719f09ab89677ac85de3b3d80c2e20ff785e95fc413c17f16f752a6288caec"
+      "manifest_sha256": "75d2e7053ae7181fe79ffa520a2ae147a53b938c3ae92ad33fa65cdce81aea77"
     },
     {
       "id": "state/checkpoint",

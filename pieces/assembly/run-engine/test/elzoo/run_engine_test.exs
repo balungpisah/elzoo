@@ -9948,7 +9948,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
       assert kept_ids(c, ids) == kept
@@ -10042,7 +10042,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
@@ -10086,7 +10086,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
       assert byte_size(encoded(unit_state(c).control.callables["root"].state)) == 65_536
@@ -10125,7 +10125,7 @@ defmodule Elzoo.RunEngineTest do
       assert old2 == %{name: "g2", script: [{:grow, 1_024}]}
 
       # The first child grows to 1,025 bytes: its state is not stored.
-      assert {:ok, :applied} = bounded(fn -> cost_known(c, engine, "hold-1") end)
+      assert {:ok, :applied} = cost_known(c, engine, "hold-1")
 
       assert_receive {:pattern_input, "g1", %{"action_id" => "hold-1", "outcome" => "completed"}},
                      5_000
@@ -10142,7 +10142,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       # The second child grows to exactly its bound: the state is stored.
-      assert {:ok, :applied} = bounded(fn -> cost_known(c, engine, "hold-2") end)
+      assert {:ok, :applied} = cost_known(c, engine, "hold-2")
 
       assert_receive {:pattern_input, "g2", %{"action_id" => "hold-2", "outcome" => "completed"}},
                      5_000
@@ -10202,7 +10202,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
     end
   end
 
@@ -10275,11 +10275,12 @@ defmodule Elzoo.RunEngineTest do
     )
   end
 
-  # The case of issue #502. 31 children of the default bound each hold a tool call and
-  # grow to exactly their bound on its outcome. At the start every state is small, so
+  # The case of issue #502. Offer 31 nested starts whose default-bound child scripts
+  # grow to exactly their bound on the tool outcome. At the start every state is small, so
   # without a reserve for the growth more starts are kept than the bound allows once they
   # have grown. `order` sorts the kept children for the order of their outcomes.
-  defp growth_after_start(order) do
+  defp growth_after_start(order, scenario, held? \\ false) do
+    setup_started = System.monotonic_time(:millisecond)
     ids = bound_ids(31)
 
     scripts =
@@ -10302,6 +10303,12 @@ defmodule Elzoo.RunEngineTest do
     holders = Enum.filter(kept, &match?(%{phase: :running}, calls["hold-#{&1}"]))
     refused = Enum.filter(kept, &match?(%{outcome: "refused"}, calls["hold-#{&1}"]))
     holds_running(c, Enum.map(holders, &"hold-#{&1}"))
+
+    facts =
+      "offered=#{length(ids)} kept=#{length(kept)} holders=#{length(holders)} grew_on_refusal=#{length(refused)}"
+
+    growth_phase(scenario, :setup, setup_started, facts)
+    growth_started = System.monotonic_time(:millisecond)
 
     # The growth comes first and the counts after it: with no reserve a step fails here.
     for id <- order.(holders) do
@@ -10354,7 +10361,10 @@ defmodule Elzoo.RunEngineTest do
 
     # The unit is alive and answers the next input; the bound holds.
     bound_holds!(c)
-    assert {:ok, :applied} = bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+    facts = facts <> " headroom=#{control_headroom(state)}"
+    growth_phase(scenario, :growth_and_checks, growth_started, facts)
+    assert {:ok, :applied} = growth_final_wake(engine, scenario, held?, facts)
+    post_started = System.monotonic_time(:millisecond)
     bound_holds!(c)
     assert kept_ids(c, ids) == kept
 
@@ -10364,18 +10374,115 @@ defmodule Elzoo.RunEngineTest do
             byte_size(encoded(unit_state(c).control.callables[callable_of(c, id)].state)) == 65_536
           )
 
+    assert [_] =
+             for(
+               %{kind: "input", payload: payload} <- rows(c),
+               {1, {"next", %{kind: :protocol, input: %{"kind" => "wake"}}}} <-
+                 [:erlang.binary_to_term(payload, [:safe])],
+               do: :next
+             )
+
+    growth_phase(scenario, :post_wake_checks, post_started, facts)
     {c, engine, bindings, holders}
+  end
+
+  defp growth_phase(scenario, phase, started, facts) do
+    elapsed = System.monotonic_time(:millisecond) - started
+    IO.puts("ELZ-586 scenario=#{scenario} phase=#{phase} elapsed_ms=#{elapsed} #{facts}")
+  end
+
+  defp growth_final_wake(engine, scenario, held?, facts) do
+    started = System.monotonic_time(:millisecond)
+    call = fn -> RunEngine.input(engine, "next", wake(), verified()) end
+
+    try do
+      reply = if held?, do: hold_final_wake(engine, call), else: call.()
+      outcome = if reply == {:ok, :applied}, do: :applied, else: :unexpected_reply
+      growth_phase(scenario, :final_wake, started, facts <> " outcome=#{outcome}")
+      reply
+    catch
+      kind, reason ->
+        growth_phase(scenario, :final_wake, started, facts <> " outcome=#{kind}")
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  # The held scenario uses the same public call as the unheld cases. The
+  # independent monitored releaser observes the exact submitted request, not
+  # a delay guessed from the fixture's startup. It always resumes the engine,
+  # even if the old bounded/1 wrapper kills its waiting caller.
+  defp hold_final_wake(engine, call) do
+    parent = self()
+    :ok = :sys.suspend(engine)
+
+    {releaser, monitor} =
+      spawn_monitor(fn ->
+        try do
+          await_final_submission(engine, System.monotonic_time(:millisecond) + 5_000)
+          submitted = System.monotonic_time(:millisecond)
+          Process.sleep(3_500)
+          released = System.monotonic_time(:millisecond)
+          send(parent, {:final_wake_released, self(), submitted, released})
+        after
+          if Process.alive?(engine), do: :sys.resume(engine)
+        end
+      end)
+
+    try do
+      reply = call.()
+      returned = System.monotonic_time(:millisecond)
+      assert_receive {:final_wake_released, ^releaser, submitted, released}, 5_000
+      assert released - submitted >= 3_500
+      assert returned >= released
+
+      IO.puts(
+        "ELZ-586 final_wake hold_ms=#{released - submitted}, returned_after_release_ms=#{returned - released}"
+      )
+
+      reply
+    after
+      receive do
+        {:DOWN, ^monitor, :process, ^releaser, :normal} ->
+          :ok
+
+        {:DOWN, ^monitor, :process, ^releaser, _} ->
+          if Process.alive?(engine), do: :sys.resume(engine)
+          flunk("final wake releaser failed")
+      after
+        10_000 ->
+          Process.exit(releaser, :kill)
+          if Process.alive?(engine), do: :sys.resume(engine)
+          flunk("final wake releaser did not complete")
+      end
+    end
+  end
+
+  defp await_final_submission(engine, deadline) do
+    assert {:messages, messages} = Process.info(engine, :messages)
+
+    if Enum.any?(messages, &match?({:"$gen_call", _, {:input, "next", %{"kind" => "wake"}, _}}, &1)) do
+      :ok
+    else
+      assert System.monotonic_time(:millisecond) < deadline, "final wake was not submitted"
+      Process.sleep(5)
+      await_final_submission(engine, deadline)
+    end
   end
 
   describe "state_grows_after_start" do
     @tag timeout: 240_000
     test "children that grow to their bound after the start: the bound holds at every input, in ascending order" do
-      growth_after_start(& &1)
+      growth_after_start(& &1, :ascending)
     end
 
     @tag timeout: 240_000
     test "children that grow to their bound after the start: the bound holds at every input, in descending order" do
-      growth_after_start(&Enum.reverse/1)
+      growth_after_start(&Enum.reverse/1, :descending)
+    end
+
+    @tag timeout: 240_000
+    test "the same grown state holds its submitted final wake past the old caller wait and applies it once" do
+      growth_after_start(& &1, :held_final_wake, true)
     end
   end
 
@@ -10482,7 +10589,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
@@ -10574,14 +10681,14 @@ defmodule Elzoo.RunEngineTest do
       refute_inputs_to(ids)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
 
       bound_holds!(c)
     end
 
     @tag timeout: 240_000
     test "the unit alone replays an equal state and journal after the growth of the children" do
-      {c, engine, bindings, holders} = growth_after_start(& &1)
+      {c, engine, bindings, holders} = growth_after_start(& &1, :replay)
       ids = bound_ids(31)
       kept = kept_ids(c, ids)
       refused = ids -- kept
@@ -10647,7 +10754,7 @@ defmodule Elzoo.RunEngineTest do
       bound_holds!(c)
 
       assert {:ok, :applied} =
-               bounded(fn -> RunEngine.input(engine, "next", wake(), verified()) end)
+               RunEngine.input(engine, "next", wake(), verified())
     end
   end
 
