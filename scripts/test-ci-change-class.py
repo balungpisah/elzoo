@@ -806,6 +806,8 @@ REVIEWED = {
     ("test/elz010_provider_probe_test.exs", "# aborted it ({:error, :rollback}, no job; recorded in docs/work/ELZ-010.md)."): "comment",
     ("test/elz010_provider_probe_test.exs", "# docs/work/ELZ-010.md, re-run by mix check. Not acceptance evidence for a Piece."): "comment",
     ("test/support/elz010_probe_test_helper.exs", "# Contract proposal in docs/work/ELZ-010.md). Not a Piece and not shipped."): "comment",
+    ("lib/elzoo/check_selection.ex", 'path <- Path.wildcard(Path.join([root, directory, "**/*_test.exs"])),'):
+        "only *_test.exs files under the fixed test and pieces directory choices",
     ("lib/elzoo/registry.ex", 'Path.wildcard(Path.join([root, directory, role, "**", "*"]), match_dot: true)'):
         "files of one piece directory (pieces/<family>/<name>/<role>), not the project root",
     ("test/support/cure_consumer_case_test_helper.exs", 'Path.wildcard(Path.join([@root, "_build", "test", "lib", "*", "ebin"]))'):
