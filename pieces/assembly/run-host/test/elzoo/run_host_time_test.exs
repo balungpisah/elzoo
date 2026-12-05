@@ -14,12 +14,8 @@ defmodule Elzoo.RunHostTimeTest do
   alias Elzoo.EffectIntent.Model
   alias Elzoo.RunHost.{Ai, ManualTime}
 
-  # Margins of the timing assertions, in ms, each against a cutoff that the test measures
-  # itself: the host's deadline can be earlier than a cutoff by the delay between the node
-  # time that the host takes before a reading and the reading's lease clock sample
-  # (@sampling); a timer, the host's handling of it and the on_lost task that reports the
-  # moment take at most @timer.
-  @sampling 250
+  # Margin in the unchanged real-clock assertions, in ms, for a timer, the
+  # host's handling of it and the on_lost task that reports the moment.
   @timer 300
 
   setup_all do
@@ -180,12 +176,15 @@ defmodule Elzoo.RunHostTimeTest do
 
     test "paused with the Run deadline first: the Run ends at the Run deadline" do
       env = postgres()
-      {host, _} = host(env, notify())
-      run_deadline = clock() + 600
-      spec = spec("run-first", stub([]), run_deadline: run_deadline)
-      pause_deadline = clock() + 10_000
-
+      driven = pause_probe_clock()
+      {host, _} = host(env, notify() ++ [clock: hold_initial_arm(driven)])
+      run_deadline = driven.now + 600
+      pause_deadline = driven.now + 10_000
+      spec = spec("run-first", stub([]), run_deadline: run_deadline, context: driven.context)
+      trace([{Process, :send_after, 3}])
       assert :ok = RunHost.start_run(host, :run_first, spec)
+      %{worker: worker} = run(host, :run_first)
+      initial = park_initial_wake(worker, run_deadline, 600)
 
       assert {:ok, :applied} =
                RunHost.control(
@@ -199,10 +198,37 @@ defmodule Elzoo.RunHostTimeTest do
       assert {:ok, %{phase: :paused, run_deadline: ^run_deadline, pause_deadline: ^pause_deadline}} =
                RunHost.deadlines(host, :run_first)
 
+      assert %{timer: %{target: ^run_deadline}} =
+               parked = :sys.replace_state(worker, &park_worker_timer/1)
+
+      assert Agent.get(driven.probe, & &1.now) < run_deadline
+      assert run_deadline < pause_deadline
+      assert initial.timer.ref != parked.timer.ref
+
+      # An obsolete correlation and a current one before the deadline append nothing.
+      fire_wake(worker, initial)
+      _ = :sys.get_state(worker)
+      assert wakes(transcript(host, :run_first, spec)) == []
+      early = parked
+      fire_wake(worker, early)
+
+      assert %{timer: %{target: ^run_deadline}} =
+               parked = :sys.replace_state(worker, &park_worker_timer/1)
+
+      assert_receive {:trace, ^worker, :call,
+                      {Process, :send_after, [^worker, {:wake_timer, _}, 600]}},
+                     5_000
+
+      assert early.timer.ref != parked.timer.ref
+      assert wakes(transcript(host, :run_first, spec)) == []
+
+      Agent.update(driven.probe, &%{&1 | now: run_deadline})
+      fire_wake(worker, parked)
       assert_receive {:terminal, :run_first, :out_of_time}, 5_000
       assert [wake] = wakes(transcript(host, :run_first, spec))
       assert wake.input_id == wake_id(spec, run_deadline)
       assert wake.at_ms >= run_deadline and wake.at_ms < pause_deadline
+      refute_received {:terminal, :run_first, _}
     end
 
     test "paused with the pause deadline first (a Budget exhaustion under :pause): the Run ends at the pause deadline" do
@@ -749,38 +775,14 @@ defmodule Elzoo.RunHostTimeTest do
   end
 
   describe "renewal" do
-    test "a Run that lives through several TTLs keeps writing, renewed on the lease clock" do
-      env = postgres()
-      stub = stub([{:block, answer("after the renewals")}])
-      {host, _} = host(env, notify() ++ [lease_ttl_ms: 1_000])
-      spec = spec("renewed", stub)
-      started = now_ms()
+    @tag timeout: 60_000
+    test "a Run through several driven TTLs keeps writing with committed and confirmed Memory renewals" do
+      several_renewals(memory(), 1_000, 6)
+    end
 
-      assert :ok = RunHost.start_run(host, :renewed, spec)
-      # The exits of the Run's processes and the generations that the host confirmed (the
-      # claim's, then one per confirmed renewal), kept to explain a failure.
-      roles = Map.new(run(host, :renewed).pids, fn {role, pid} -> {Process.monitor(pid), role} end)
-      sampler = spawn_link(fn -> generations(host, :renewed, MapSet.new()) end)
-
-      progress =
-        &progress!(&1, &2, %{host: host, env: env, spec: spec, started: started, roles: roles})
-
-      progress.("start", RunHost.input(host, :renewed, "start", start_input(), verified(spec)))
-      assert_receive {:stub_entered, stub_task}, 10_000
-
-      for n <- 1..6 do
-        Process.sleep(500)
-        reply = RunHost.input(host, :renewed, "message-#{n}", message("more #{n}"), verified(spec))
-        progress.("message-#{n}", reply)
-      end
-
-      send(sampler, {:generations, self()})
-      assert_receive {:generations, generations}, 1_000
-      assert renewals(env, spec) >= 4
-      assert MapSet.size(generations) - 1 >= 4
-      send(stub_task, :release)
-      assert_receive {:terminal, :renewed, :completed}, 5_000
-      refute_received {:lost, :renewed, _}
+    @tag timeout: 60_000
+    test "a Run keeps writing after real PostgreSQL renewals confirmed on the driven node clock" do
+      several_renewals(postgres(), 120_000, 3)
     end
 
     test "a renewal is due half the TTL before the deadline and at least 1 ms before it, never before the floor of a retry" do
@@ -829,44 +831,53 @@ defmodule Elzoo.RunHostTimeTest do
       assert {:error, :not_running} = RunHost.status(host, :seized)
     end
 
-    test "a renewal that commits but would reply only after the last confirmed until: the Run is lost (:expired) at the claim's until, before that reply" do
+    @tag timeout: 60_000
+    test "a renewal that commits but would reply after the old confirmed node deadline is fenced before its reply" do
       test = self()
 
-      # Armed from the start, by event: the first commit of the key is the claim, the
-      # second the first renewal. That renewal waits before it locks anything until the
-      # test has read the claim's until; it then commits, and its reply waits until the test
-      # releases it, which it does only after the loss.
       hook =
         first_renewal_hook("run/late", test, fn ->
           send(test, {:renewal_committed, self()})
-          receive do: (:release -> :ok)
+
+          receive do
+            :release -> :ok
+          after
+            5_000 -> :ok
+          end
         end)
 
       env = postgres(lease: [test_hook: hook])
-      {host, _} = host(env, timed() ++ [lease_ttl_ms: 2_000])
+      host = manual_renewal_host(env, 120_000)
       spec = spec("late", stub([]))
       assert :ok = RunHost.start_run(host, :late, spec)
-      # When the claim's until passes on the store clock, by a reading of the test's own,
-      # taken while the first renewal waits before its lock.
-      assert_receive {:renewal_before_lock, renewal}, 5_000
-      cutoff = passes(env.lease, "run/late")
-      send(renewal, :go)
-      assert_receive {:renewal_committed, owner}, 5_000
+      claim = manual_claim(host, :late, env)
+      assert renewals(env, spec) == 0
+      drive_renewal(host, :late, env)
+      assert_receive {:renewal_before_lock, owner}, 5_000
 
-      # No renewal is confirmed by the last confirmed until: the fence at the deadline loses
-      # the Run at that cutoff, no earlier than the host's own sampling margin allows, while
-      # the renewal's reply is still held (so by order, not by a time, the fence decided);
-      # the reply is then released, and the teardown stops the owner.
-      assert_receive {:lost, :late, :expired, lost_at}, 5_000
-      assert lost_at >= cutoff.from - @sampling
-      send(owner, :release)
+      on_exit(fn ->
+        send(owner, :go)
+        send(owner, :release)
+      end)
 
-      assert {:error, :lease_lost} =
-               RunHost.input(host, :late, "late", start_input(), verified(spec))
-
-      eventually(fn -> run(host, :late) == nil end)
-      refute_receive {:lost, :late, _, _}, 300
+      assert_lease_record(env, "run/late", claim.record, claim.until)
+      send(owner, :go)
+      assert_receive {:renewal_committed, ^owner}, 5_000
+      renewal = store_lease(env, "run/late")
+      assert renewal.record > claim.record and renewal.holder.until > claim.until
+      assert held_generation(host, :late, claim)
       assert renewals(env, spec) == 1
+      assert Process.alive?(owner)
+
+      fence_at = drive_manual_fence(host, :late)
+      assert fence_at == claim.deadline
+      assert_receive {:lost, :late, :expired, ^fence_at}, 5_000
+      # The held owner had not replied to the renewal at this fence.
+      trace_barrier(host)
+      refute_received {:trace, ^host, :receive, {_, {:renewed, _, _, _}}}
+      assert_lease_record(env, "run/late", renewal.record, renewal.holder.until)
+      send(owner, :release)
+      assert_manual_loss(host, :late, env, spec)
     end
 
     test "a renewal whose reply comes after the lease clock passed the last confirmed until and whose first reading fails: read again, the Run is lost (:expired) before this node's deadline" do
@@ -941,87 +952,62 @@ defmodule Elzoo.RunHostTimeTest do
       refute_receive {:lost, :reread, _, _}, 300
     end
 
+    @tag timeout: 60_000
     test "a renewal that commits and whose lease is then seized before its reading: that reading shows the other holder, so the Run is lost at once, with no input" do
       test = self()
-
-      # Armed from the start, by event: the key's first commit is the claim, its second the
-      # first renewal, which is held in the Run owner right after its transaction committed.
-      {:ok, commits} = Agent.start_link(fn -> 0 end)
+      commits = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
 
       hook = fn
         :after_commit, %{key: "run/overtaken"} ->
           if Agent.get_and_update(commits, &{&1 + 1, &1 + 1}) == 2 do
             send(test, {:committed, self()})
-            receive do: (:go -> :ok)
+
+            receive do
+              :go -> :ok
+            after
+              5_000 -> :ok
+            end
           end
 
         _, _ ->
           :ok
       end
 
-      # `lost_at` in native units, on the same node clock as the trace below.
-      on_lost = fn ref, reason -> send(test, {:lost, ref, reason, System.monotonic_time()}) end
       env = postgres(lease: [test_hook: hook])
-      {host, _} = host(env, Keyword.put(timed(), :on_lost, on_lost) ++ [lease_ttl_ms: 4_000])
+      host = manual_renewal_host(env, 120_000)
       spec = spec("overtaken", stub([]))
       assert :ok = RunHost.start_run(host, :overtaken, spec)
+      claim = manual_claim(host, :overtaken, env)
+      assert Agent.get(commits, & &1) == 1
+      drive_renewal(host, :overtaken, env)
       assert_receive {:committed, owner}, 5_000
+      on_exit(fn -> send(owner, :go) end)
+      renewal = store_lease(env, "run/overtaken")
+      assert renewal.record > claim.record and renewal.holder.until > claim.until
+      assert held_generation(host, :overtaken, claim)
 
-      # The host's receives are traced from before the other holder's write, which opens
-      # the window below; `seized` is taken just before that write, in native units.
-      :erlang.trace(host, true, [:receive, :monotonic_timestamp, {:tracer, self()}])
-      seized = System.monotonic_time()
+      {:held, %{live: %{revision: seized_record}}} =
+        Lease.seize(env.lease, "run/overtaken", "operator", 120_000, :operator_takeover)
 
-      {:held, _} =
-        Lease.seize(env.lease, "run/overtaken", "operator", 60_000, :operator_takeover)
+      assert seized_record > renewal.record
 
+      assert {:ok, %{status: :active, holder: %{owner: "operator"}}} =
+               Lease.status(env.lease, "run/overtaken")
+
+      assert held_generation(host, :overtaken, claim)
       send(owner, :go)
+      pending = await_pending_renewal(host, :overtaken, claim)
+      assert pending.record == renewal.record and pending.until == renewal.holder.until
+      at = drive_pending_timer(host, :overtaken, pending)
+      assert_receive {:lost, :overtaken, {:lease_lost, %{holder: "operator"}}, ^at}, 5_000
+      read = await_pending_read(host, at, pending)
+      assert %{holder: %{owner: "operator"}, revision: ^seized_record} = read
 
-      # The reading after the seizure is the loss, after the seizure: its reason names the
-      # other holder, while the fence of the claim's until would lose the Run `:expired`
-      # with no reading.
-      assert_receive {:lost, :overtaken, {:lease_lost, %{holder: "operator"}}, lost_at}, 5_000
-      assert lost_at >= seized
-      :erlang.trace(host, false, [:receive])
-      delivered = :erlang.trace_delivered(:all)
-      assert_receive {:trace_delivered, :all, ^delivered}, 1_000
+      assert_no_ordinary_read(host, :overtaken)
 
-      received =
-        for {:trace_ts, ^host, :receive, m, ts} <- drain_traces([]),
-            do: {m, System.convert_time_unit(ts, :nanosecond, :native)}
-
-      # The ordinary expiry check (armed 200 ms before the claim's until) would read the
-      # operator too, with the same reason. The pending renewal's reading decided: the host
-      # received that reading's obligation, and no ordinary expiry-check message of the Run
-      # was received in the window that the other holder's write opens (`seized`) and the
-      # loss closes (`lost_at`), all in native units on this node's monotonic clock. A
-      # receive is stamped when the message is enqueued; the host handles the message that
-      # causes the loss after that, and `on_lost` takes `lost_at` in a task that handling
-      # starts, so the causing receive is stamped before `lost_at`. The same reduction tears
-      # the Run down and cancels its lease timers, so no ordinary check is enqueued after
-      # the loss. The check adds no wall-clock bound of its own: it shares the scenario's one
-      # margin with the reason match (the loss comes before the claim's deadline less
-      # 200 ms; after the deadline itself the fence would lose `:expired`).
-      assert Enum.any?(received, &match?({{:expiry, :overtaken, _, {:pending, _}}, _}, &1))
-
-      refute Enum.any?(
-               received,
-               &match?(
-                 {{:expiry, :overtaken, _, d}, at}
-                 when is_integer(d) and at >= seized and at <= lost_at,
-                 &1
-               )
-             )
-
-      assert {:error, :lease_lost} =
-               RunHost.input(host, :overtaken, "late", start_input(), verified(spec))
-
-      eventually(fn -> run(host, :overtaken) == nil end)
-      refute_receive {:lost, :overtaken, _, _}, 300
-      assert renewals(env, spec) == 1
+      assert_manual_loss(host, :overtaken, env, spec)
     end
 
-    @tag timeout: 60_000
     test "a renewal reply delayed past the caller timeout: admission stops, the owner is fenced before any replacement" do
       {:ok, delay} = Agent.start_link(fn -> false end)
 
@@ -1456,24 +1442,32 @@ defmodule Elzoo.RunHostTimeTest do
       send(renewal_backend, :go)
     end
 
+    @tag timeout: 60_000
     test "a renewal whose lease a same-holder re-claim shortens before its reading: with no input, the Run is lost (:expired) at the shorter cutoff" do
       test = self()
-      {:ok, flags} = Agent.start_link(fn -> %{commits: 0, held: false} end)
+      flags = start_supervised!({Agent, fn -> %{commits: 0, held: false} end}, id: make_ref())
 
-      # Armed from the start, by event: the key's first commit is the claim, its second the
-      # first renewal, which is held in the Run owner right after its transaction
-      # committed; the next renewal waits before it locks anything.
       hook = fn
         :after_commit, %{key: "run/cut"} ->
           if Agent.get_and_update(flags, &{&1.commits + 1, %{&1 | commits: &1.commits + 1}}) == 2 do
             send(test, {:committed, self()})
-            receive do: (:go -> :ok)
+
+            receive do
+              :go -> :ok
+            after
+              5_000 -> :ok
+            end
           end
 
         :before_lock, %{key: "run/cut"} ->
           if Agent.get_and_update(flags, &{&1.held, %{&1 | held: false}}) do
-            send(test, :renewing_again)
-            receive do: (:never -> :ok)
+            send(test, {:renewing_again, self()})
+
+            receive do
+              :release -> :ok
+            after
+              5_000 -> :ok
+            end
           end
 
         _, _ ->
@@ -1481,36 +1475,65 @@ defmodule Elzoo.RunHostTimeTest do
       end
 
       env = postgres(lease: [test_hook: hook])
-      {host, _} = host(env, timed() ++ [lease_ttl_ms: 4_000])
+      host = manual_renewal_host(env, 240_000)
       spec = spec("cut", stub([]))
       assert :ok = RunHost.start_run(host, :cut, spec)
+      claim = manual_claim(host, :cut, env)
+      assert Agent.get(flags, & &1.commits) == 1
+      drive_renewal(host, :cut, env)
       assert_receive {:committed, owner}, 5_000
 
-      # Between the renewal's commit and its reading the same owner re-claims the key for
-      # 1 s: the reading shows this owner's lease live until then, while the renewal itself
-      # returned an until 4 s after its commit. The re-claim's until passes 1 s after its
-      # store clock sample, which comes between the node times taken around it.
-      before = now_ms()
-      {:held, %{live: %{at: at, until: cut}}} = Lease.claim(env.lease, "run/cut", "node-a", 1_000)
-      cutoff = %{from: before + div(cut - at, 1_000), by: now_ms() + div(cut - at, 1_000)}
+      on_exit(fn ->
+        send(owner, :go)
+        send(owner, :release)
+      end)
+
+      renewal = store_lease(env, "run/cut")
+      assert renewal.record > claim.record and renewal.holder.until > claim.until
+      assert held_generation(host, :cut, claim)
+
+      {:held, %{owner: "node-a", live: %{revision: cut_record, until: cut}}} =
+        Lease.claim(env.lease, "run/cut", "node-a", 90_000)
+
+      assert cut_record > renewal.record and cut < claim.until and cut < renewal.holder.until
       Agent.update(flags, &%{&1 | held: true})
       send(owner, :go)
+      pending = await_pending_renewal(host, :cut, claim)
+      assert pending.record == renewal.record and pending.until == renewal.holder.until
+      at = drive_pending_timer(host, :cut, pending)
+      reading = await_pending_read(host, at, pending)
+      assert reading.record == cut_record and reading.holder.until == cut
+      %{token: token, lease: confirmed} = run(host, :cut)
+      assert confirmed.generation != claim.generation and confirmed.pending == nil
+      assert confirmed.record == renewal.record and confirmed.until == renewal.holder.until
+      assert confirmed.seen.record == cut_record and confirmed.seen.until == cut
 
-      # With no further input the Run is lost at the shorter cutoff: no earlier than the
-      # host's sampling margin allows, and with no renewal of the re-claim's lease record
-      # before it (had the host kept the renewal's own later until, it would renew again
-      # before any loss at that until).
-      assert_receive {:lost, :cut, :expired, lost_at}, 3_000
-      refute_received :renewing_again
-      assert lost_at >= cutoff.from - @sampling
+      expected =
+        confirmed.seen.t0 +
+          div(min(confirmed.until, confirmed.seen.until) - confirmed.seen.now, 1_000)
 
-      assert {:error, :lease_lost} =
-               RunHost.input(host, :cut, "late", start_input(), verified(spec))
+      hypothetical = confirmed.seen.t0 + div(confirmed.until - confirmed.seen.now, 1_000)
 
-      eventually(fn -> run(host, :cut) == nil end)
-      refute_receive {:lost, :cut, _, _}, 300
-      refute_received :renewing_again
+      assert confirmed.deadline == expected and expected < claim.deadline and
+               expected < hypothetical
+
+      assert {expected, {:fence, :cut, token, expected}} in ManualTime.pending(host)
+
+      assert_no_ordinary_read(host, :cut)
+
+      drive_renewal(host, :cut, env)
+      state = state(host)
+      refute Enum.any?(state.jobs, fn {_ref, job} -> match?({:renew, :cut, _, _}, job) end)
+      refute state.runs[:cut].lease.renewing
+      refute_received {:renewing_again, _}
+      assert Agent.get(flags, & &1.held)
       assert renewals(env, spec) == 1
+
+      assert drive_manual_fence(host, :cut) == expected
+      assert_receive {:lost, :cut, :expired, ^expected}, 5_000
+      assert_lease_record(env, "run/cut", cut_record, cut)
+      assert_manual_loss(host, :cut, env, spec)
+      refute_received {:renewing_again, _}
     end
 
     test "a renewal's confirmation that reaches the host after a newer reading of a shortened lease keeps the shorter deadline" do
@@ -3750,24 +3773,215 @@ defmodule Elzoo.RunHostTimeTest do
     end
   end
 
-  # The generations that the host confirmed for a Run (the claim's, then one per renewal),
-  # sampled every 20 ms until asked.
-  defp generations(host, ref, seen) do
-    receive do
-      {:generations, to} -> send(to, {:generations, seen})
-    after
-      20 ->
-        seen =
-          case run(host, ref) do
-            %{lease: %{generation: generation}} when generation != nil ->
-              MapSet.put(seen, generation)
+  defp manual_renewal_host(env, ttl) do
+    test = self()
+    start_supervised!({ManualTime, 1_000_000})
 
-            _ ->
-              seen
-          end
+    {host, _} =
+      host(
+        env,
+        Keyword.put(timed(), :on_lost, fn ref, reason ->
+          send(test, {:lost, ref, reason, ManualTime.now()})
+        end) ++ [lease_ttl_ms: ttl, node_time: ManualTime]
+      )
 
-        generations(host, ref, seen)
+    :erlang.trace(host, true, [:receive, {:tracer, test}])
+    on_exit(fn -> if Process.alive?(host), do: :erlang.trace(host, false, [:receive]) end)
+    host
+  end
+
+  defp store_lease(env, key) do
+    {_, {:ok, %{status: :active, record: record, holder: %{owner: "node-a"}} = reading}} =
+      RunHost.lease_reading(env.lease, key, "node-a", nil, ManualTime)
+
+    assert is_integer(record)
+    reading
+  end
+
+  defp assert_lease_record(env, key, record, until) do
+    reading = store_lease(env, key)
+    assert reading.record == record and reading.holder.until == until
+    reading
+  end
+
+  defp manual_claim(host, ref, env) do
+    assert %{phase: :live, token: token, stream: stream, lease: l} = run(host, ref)
+    assert is_reference(l.generation) and l.pending == nil and not l.renewing
+    assert_lease_record(env, stream, l.record, l.until)
+    assert {l.due, {:renew, ref, token, l.generation, l.due}} in ManualTime.pending(host)
+    assert {l.deadline, {:fence, ref, token, l.deadline}} in ManualTime.pending(host)
+    assert l.due > ManualTime.now() and l.deadline > l.due
+    l
+  end
+
+  defp drive_renewal(host, ref, env) do
+    %{token: token, lease: l} = run(host, ref)
+    message = {:renew, ref, token, l.generation, l.due}
+    assert [{at, ^message}] = Enum.filter(ManualTime.pending(host), fn {_, m} -> m == message end)
+    assert at == max(l.due, ManualTime.now())
+    if env.kind == :memory, do: Lease.Clock.advance(env.clock, (at - ManualTime.now()) * 1_000)
+    ManualTime.advance_to(at)
+    assert_receive {:trace, ^host, :receive, ^message}, 5_000
+    at
+  end
+
+  defp held_generation(host, ref, claim) do
+    l = run(host, ref).lease
+    assert l.generation == claim.generation and l.record == claim.record and l.until == claim.until
+    assert l.deadline == claim.deadline and l.renewing and l.pending == nil
+    true
+  end
+
+  defp await_pending_renewal(host, ref, claim) do
+    assert_receive {:trace, ^host, :receive, {job, {:renewed, until, record, replied}}}, 5_000
+    assert is_reference(job)
+    assert record > claim.record and until > claim.until
+
+    assert %{
+             lease: %{
+               generation: generation,
+               record: old_record,
+               until: old_until,
+               pending: %{record: ^record, until: ^until, replied: ^replied} = pending
+             }
+           } = run(host, ref)
+
+    assert generation == claim.generation and old_record == claim.record and
+             old_until == claim.until
+
+    assert_receive {:trace, ^host, :receive, {:DOWN, ^job, :process, _, _}}, 5_000
+    pending
+  end
+
+  defp drive_pending_timer(host, ref, pending) do
+    %{token: token, lease: %{pending: ^pending, chase: {:timer, _}}} = run(host, ref)
+    message = {:expiry, ref, token, {:pending, pending.record}}
+    assert [{at, ^message}] = Enum.filter(ManualTime.pending(host), fn {_, m} -> m == message end)
+    assert at >= ManualTime.now()
+    ManualTime.advance_to(at)
+    assert_receive {:trace, ^host, :receive, ^message}, 5_000
+    at
+  end
+
+  defp await_pending_read(host, at, pending) do
+    assert_receive {:trace, ^host, :receive, {job, {:read, ^at, {:ok, reading}}}}, 5_000
+    assert is_reference(job) and reading.mark > pending.replied and reading.sampled_by == at
+    assert_receive {:trace, ^host, :receive, {:DOWN, ^job, :process, _, _}}, 5_000
+    reading
+  end
+
+  defp trace_barrier(host) do
+    delivered = :erlang.trace_delivered(host)
+    assert_receive {:trace_delivered, ^host, ^delivered}, 5_000
+  end
+
+  defp assert_no_ordinary_read(host, ref) do
+    trace_barrier(host)
+    {:messages, messages} = Process.info(self(), :messages)
+
+    refute Enum.any?(messages, fn
+             {:trace, ^host, :receive, {:expiry, ^ref, _, deadline}} when is_integer(deadline) ->
+               true
+
+             _ ->
+               false
+           end)
+  end
+
+  defp several_renewals(env, ttl, count) do
+    host = manual_renewal_host(env, ttl)
+    stub = stub([{:block, answer("after the renewals")}])
+    spec = spec("renewed", stub)
+    started = now_ms()
+    logical_start = ManualTime.now()
+    assert :ok = RunHost.start_run(host, :renewed, spec)
+    claim = manual_claim(host, :renewed, env)
+    roles = Map.new(run(host, :renewed).pids, fn {role, pid} -> {Process.monitor(pid), role} end)
+
+    progress =
+      &progress!(&1, &2, %{
+        host: host,
+        env: env,
+        spec: spec,
+        started: started,
+        node_started: logical_start,
+        roles: roles
+      })
+
+    progress.("start", RunHost.input(host, :renewed, "start", start_input(), verified(spec)))
+    assert_receive {:stub_entered, stub_task}, 10_000
+    assert ManualTime.now() == logical_start and renewals(env, spec) == 0
+    assert run(host, :renewed).lease.generation == claim.generation
+    assert_lease_record(env, "run/renewed", claim.record, claim.until)
+
+    {_last, generations} =
+      Enum.reduce(1..count, {claim, MapSet.new([claim.generation])}, fn n, {before, seen} ->
+        drive_renewal(host, :renewed, env)
+        pending = await_pending_renewal(host, :renewed, before)
+        assert_lease_record(env, "run/renewed", pending.record, pending.until)
+        at = drive_pending_timer(host, :renewed, pending)
+        reading = await_pending_read(host, at, pending)
+        assert reading.record == pending.record and reading.holder.until == pending.until
+        confirmed = run(host, :renewed).lease
+
+        assert confirmed.generation != before.generation and
+                 not MapSet.member?(seen, confirmed.generation)
+
+        assert confirmed.pending == nil and confirmed.record == pending.record and
+                 confirmed.until == pending.until
+
+        assert confirmed.deadline > ManualTime.now() and confirmed.due > ManualTime.now()
+        assert renewals(env, spec) == n
+
+        progress.(
+          "message-#{n}",
+          RunHost.input(host, :renewed, "message-#{n}", message("more #{n}"), verified(spec))
+        )
+
+        {run(host, :renewed).lease, MapSet.put(seen, confirmed.generation)}
+      end)
+
+    assert MapSet.size(generations) - 1 == count
+
+    if env.kind == :memory do
+      assert ManualTime.now() - logical_start >= 3 * ttl
+      assert renewals(env, spec) >= 4
     end
+
+    send(stub_task, :release)
+    assert_receive {:terminal, :renewed, :completed}, 5_000
+    refute_received {:lost, :renewed, _, _}
+  end
+
+  defp drive_manual_fence(host, ref) do
+    %{token: token, lease: %{deadline: deadline}} = run(host, ref)
+    expiry = {:expiry, ref, token, deadline}
+    fence = {:fence, ref, token, deadline}
+    assert {deadline, fence} in ManualTime.pending(host)
+    refute Enum.any?(state(host).jobs, fn {_ref, job} -> match?({:expiry, ^ref, _, _}, job) end)
+    :sys.suspend(host)
+
+    try do
+      ManualTime.advance_to(deadline - 1)
+      assert {:messages, messages} = Process.info(host, :messages)
+      assert expiry in messages
+      refute fence in messages
+      ManualTime.advance(1)
+      assert {:messages, messages} = Process.info(host, :messages)
+      assert fence in messages
+    after
+      if Process.alive?(host), do: :sys.resume(host)
+    end
+
+    assert_receive {:trace, ^host, :receive, ^fence}, 5_000
+    deadline
+  end
+
+  defp assert_manual_loss(host, ref, env, spec) do
+    assert {:error, :lease_lost} = RunHost.input(host, ref, "late", start_input(), verified(spec))
+    eventually(fn -> run(host, ref) == nil end)
+    refute_received {:lost, ^ref, _, _}
+    assert renewals(env, spec) == 1
   end
 
   # A step of a Run that should still be live: one that is not applied fails the test with
@@ -3785,7 +3999,7 @@ defmodule Elzoo.RunHostTimeTest do
         case message do
           {:DOWN, ref, :process, _, reason} -> {:exit, c.roles[ref], shape(reason, 4)}
           {tag, _, reason} -> {tag, shape(reason, 4)}
-          {tag, _, reason, at} -> {tag, shape(reason, 4), at - c.started}
+          {tag, _, reason, at} -> {tag, shape(reason, 4), at - Map.get(c, :node_started, c.started)}
         end
       end
 
@@ -3828,7 +4042,7 @@ defmodule Elzoo.RunHostTimeTest do
   defp lease_summary(nil), do: nil
 
   defp lease_summary(%{phase: phase, admission: admission, lease: l}) do
-    now = now_ms()
+    now = if l, do: l.node_time.now(), else: now_ms()
 
     %{
       phase: phase,
@@ -3873,7 +4087,12 @@ defmodule Elzoo.RunHostTimeTest do
 
         if hold? do
           send(test, {:renewal_before_lock, self()})
-          receive do: (:go -> :ok)
+
+          receive do
+            :go -> :ok
+          after
+            5_000 -> raise "first renewal lock barrier was not released"
+          end
         end
 
       :after_commit, %{key: ^key} ->
@@ -3883,16 +4102,6 @@ defmodule Elzoo.RunHostTimeTest do
       _, _ ->
         :ok
     end
-  end
-
-  # When the until of a lease's holder passes on a store clock that runs in real time, by a
-  # reading of the test's own: its sample comes between the node times taken around it, so
-  # the cutoff is between `from` and `by`.
-  defp passes(lease, key) do
-    before = now_ms()
-    {:ok, %{now: lease_now, holder: %{until: until}}} = Lease.status(lease, key)
-    left = div(until - lease_now, 1_000)
-    %{from: before + left, by: now_ms() + left}
   end
 
   # on_terminal, and an on_lost that sends the node time of each call.
@@ -4202,7 +4411,7 @@ defmodule Elzoo.RunHostTimeTest do
     end
   end
 
-  defp park_initial_wake(worker, target) do
+  defp park_initial_wake(worker, target, expected_delay \\ 30_000) do
     assert_receive {:initial_wake_arm, ^worker}, 5_000
 
     assert %{timer: %{target: ^target}} =
@@ -4217,7 +4426,7 @@ defmodule Elzoo.RunHostTimeTest do
                     {Process, :send_after, [^worker, {:wake_timer, _}, delay]}},
                    5_000
 
-    assert delay == 30_000
+    assert delay == expected_delay
     state
   end
 
