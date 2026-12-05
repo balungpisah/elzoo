@@ -1177,19 +1177,25 @@ chunks of 10,000 taking roughly 34–49 s). A successful retry took 53.0 s. The 
 runs are censored at the outer timeout; they did not identify a compile or test
 deadlock, or measure a 240 s completion.
 
-The owned consumer diagnostic now starts before export planning. It prints monotonic
-phase start/end events for plan/write, setup, child bootstrap, actual copied Mix
-compile and test execution, and the compiler-free runtime VM (plus runtime
+For named per-ID and own consumers, the diagnostic starts at entry to the real
+CaseTemplate fixture setup, before creating/writing the destination or loading
+the Registry. The other harness entry starts before export planning. It prints
+monotonic phase start/end events for fixture setup, plan/write, post-plan setup,
+child bootstrap, actual copied Mix compile and test execution, and the
+compiler-free runtime VM (plus runtime
 configuration where used). A marker at the copied Mix invocation opens the compile
 phase; the real ExUnit `suite_started` event separates it from test execution. Some
 test-file loading can overlap execution. The ordinary formatter, status, random
 finished token, compiler checks, copied test set and PID-tree ownership remain.
 The independently held bounded record keeps only phase durations, up to 16 safe
-active test names and the slowest completed named test; it survives owner death and
-is printed on exit, without arbitrary child output, environment or temporary paths.
-The elapsed value is at the time of that report, not an inferred duration from the
-outer timeout. Held planning, copied compilation and test execution each exercise
-the retained diagnostic and cleanup.
+active test names and the slowest completed named test. Its holder monitors the
+owner from its own initialization, reports on owner death and stops even if the
+owner dies before installing its cleanup callback; the ordinary on-exit callback
+joins the holder. This prints the retained diagnostic without arbitrary child
+output, environment or temporary paths. The elapsed value is at the time of that
+report, not an inferred duration from the outer timeout. A held actual fixture
+setup checks retained progress and destination cleanup before any port or test body,
+in addition to held planning, copied compilation and test execution.
 
 Measurements (Elixir 1.20.5, pinned local checkout of 83dce24e with the same
 diagnostic, four online schedulers and `max_cases: 4`, one ExUnit repeat launch
@@ -1198,6 +1204,8 @@ means the three concurrent consumer modules and the actual workflow/skill
 differential module, plus the newly serial test for the after series. It is a
 focused sample of the full/affected configuration, not a full gate time.
 Seconds rounded to milliseconds; load is the one-minute host load at start/end.
+These measurements start at export planning, before the review follow-up added
+coverage of the preceding CaseTemplate fixture setup.
 
 | Layout / run | Totals (s) | Copied compile (s) | Copied test (s) | Load start → end |
 | --- | --- | --- | --- | --- |
@@ -1217,10 +1225,16 @@ The placement itself removes the measured in-gate overlap.
 The slowest named test in all 12 repetitions was the runtime/adapter default OTP
 nonreplying-server timeout case (5.000–5.001 s; its explicit 10 s test tag remains).
 The closure's other inner tests keep the default ExUnit 60 s budget. Twice the
-slowest completed post-layout total is 65.992 s; the unchanged 240 s per-ID limit
-covers that margin and the unchanged largest individual inner-test budget, over
-seven times the observed maximum. It stays 240 s, not the default 120 s; no
-other limit changed. This is not a guarantee under arbitrary host contention.
+slowest post-layout total in the before/after comparison is 65.992 s. After the
+review added real fixture-setup coverage, another one-launch serial repeat series
+(with the actual inventory pin) passed all three repetitions: 43.423, 46.022
+and 44.172 s total, including 2.469, 2.430 and 2.525 s fixture setup, respectively
+(load 3.79 → 6.22, four schedulers). Each emitted the fixture-setup start/end,
+plan/write, actual compile/test and runtime phases in one diagnostic. The largest
+setup-inclusive measured total is 46.022 s, twice 92.044 s. The unchanged
+240 s per-ID limit covers that margin and the unchanged largest individual
+inner-test budget, over five times the observed maximum. It stays 240 s, not
+the default 120 s; no other limit changed. This is not a guarantee under arbitrary host contention.
 Separate GitHub-hosted consumer totals on recent successful runs
 47402634424, 47536636036 and 47539223202 were 52.5, 68.6 and 64.6 s
 respectively; the first splits into 0.5 s plan, 51.4 s copied Mix VM and 0.6 s

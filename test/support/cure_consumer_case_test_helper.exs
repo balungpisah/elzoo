@@ -1,4 +1,84 @@
 # SPDX-License-Identifier: Apache-2.0
+defmodule Elzoo.CureConsumerProgress do
+  @moduledoc false
+  use GenServer
+
+  def start(owner, label, phase) do
+    GenServer.start(__MODULE__, {owner, label, phase})
+  end
+
+  def get_and_update(pid, fun), do: GenServer.call(pid, {:get_and_update, fun})
+  def update(pid, fun), do: GenServer.call(pid, {:update, fun})
+  def finish(pid, status, timeout \\ 5_000), do: GenServer.call(pid, {:finish, status}, timeout)
+
+  def init({owner, label, phase}) do
+    # Monitor from init, not from the owner after start: owner death even
+    # before the on_exit callback is installed cannot orphan this holder.
+    ref = Process.monitor(owner)
+    now = System.monotonic_time(:millisecond)
+
+    {:ok,
+     {ref,
+      %{
+        label: label,
+        started: now,
+        phase: phase,
+        since: now,
+        completed: %{},
+        active: %{},
+        slowest: nil
+      }}}
+  end
+
+  def handle_call({:get_and_update, fun}, _, {ref, state}) do
+    {reply, next} = fun.(state)
+    {:reply, reply, {ref, next}}
+  end
+
+  def handle_call({:update, fun}, _, {ref, state}),
+    do: {:reply, :ok, {ref, fun.(state)}}
+
+  def handle_call({:finish, status}, _, {_, state} = held) do
+    report(state, status)
+    {:stop, :normal, :ok, held}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, {ref, state} = held) do
+    report(state, :owner_terminated)
+    {:stop, :normal, held}
+  end
+
+  defp report(s, status) do
+    device = if status == :owner_terminated, do: :stderr, else: :stdio
+    now = System.monotonic_time(:millisecond)
+    elapsed = max(now - s.since, 0)
+
+    completed =
+      s.completed |> Enum.sort() |> Enum.map_join(",", fn {phase, ms} -> "#{phase}:#{ms}" end)
+
+    active =
+      s.active
+      |> Enum.sort()
+      |> Enum.map_join(",", fn {name, at} -> "#{name}:#{max(now - at, 0)}ms" end)
+
+    slowest =
+      case s.slowest do
+        nil -> "none"
+        {name, ms} -> "#{name}:#{ms}ms"
+      end
+
+    IO.puts(
+      device,
+      "ELZOO CONSUMER PHASE #{s.label} phase=#{s.phase} event=end elapsed_ms=#{elapsed} monotonic_ms=#{now}"
+    )
+
+    IO.puts(
+      device,
+      "ELZOO CONSUMER PROGRESS #{s.label} status=#{status} phase=#{s.phase} phase_elapsed_ms=#{elapsed} total_elapsed_ms=#{max(now - s.started, 0)} completed=#{completed} active=#{active} slowest=#{slowest}"
+    )
+  end
+end
+
 defmodule Elzoo.CureConsumerCase do
   @moduledoc """
   Shared harness for the copied-consumer tests (ELZ-049).
@@ -12,6 +92,7 @@ defmodule Elzoo.CureConsumerCase do
   avoid overlap with the async skill differential and consumer groups.
   """
   use ExUnit.CaseTemplate
+  alias Elzoo.CureConsumerProgress, as: Progress
 
   @root File.cwd!()
 
@@ -74,22 +155,43 @@ defmodule Elzoo.CureConsumerCase do
     end
   end
 
-  def create_destination! do
-    destination =
-      Path.join(
-        System.tmp_dir!(),
-        "elzoo-consumer-" <> Base.encode16(:crypto.strong_rand_bytes(16))
-      )
+  defp destination_path do
+    Path.join(
+      System.tmp_dir!(),
+      "elzoo-consumer-" <> Base.encode16(:crypto.strong_rand_bytes(16))
+    )
+  end
 
+  def create_destination! do
+    destination = destination_path()
     File.mkdir!(destination)
     destination
   end
 
-  setup do
-    destination = create_destination!()
-    File.write!(Path.join(destination, "mix.exs"), project([], false))
+  setup context do
+    # Named per-ID tests use the same owner for CaseTemplate setup and the
+    # body. Establish the diagnostic before destination creation or Registry
+    # loading, and register path cleanup before doing the first write.
+    progress =
+      case context[:consumer_id] || context[:new_piece_consumer] do
+        id when is_binary(id) -> start_progress("consumer=" <> id, :fixture_setup)
+        _ -> nil
+      end
+
+    destination = destination_path()
     on_exit(fn -> File.rm_rf!(destination) end)
-    {:ok, destination: destination, registry: Elzoo.Registry.load!(@root)}
+    File.mkdir!(destination)
+    File.write!(Path.join(destination, "mix.exs"), project([], false))
+
+    # The controlled setup timeout holds this actual setup, before the
+    # Registry is loaded and before the test body/any consumer port exists.
+    case context[:consumer_setup_probe] do
+      {module, function} -> apply(module, function, [progress, destination])
+      nil -> :ok
+    end
+
+    {:ok,
+     destination: destination, registry: Elzoo.Registry.load!(@root), consumer_progress: progress}
   end
 
   # Per-test limit for the concurrent database-free groups. Measured basis (PR #90, run
@@ -137,59 +239,68 @@ defmodule Elzoo.CureConsumerCase do
   defp consumer_label(ids),
     do: "consumer=" <> if(length(ids) == 1, do: hd(ids), else: "aggregate(#{length(ids)})")
 
-  # ELZ-582: the bounded diagnostic is owned independently of the test
-  # process, from before planning until the compiler-free VM returns. ExUnit
-  # can kill the owner without running its after clause; the on_exit callback
-  # still has the phase record and stops its holder.
-  @doc false
-  def with_consumer_progress(label, phase, fun) do
-    now = System.monotonic_time(:millisecond)
+  # The holder monitors the owner starting in its init; on_exit also joins
+  # the holder so the diagnostic has been emitted before the external test VM
+  # may exit, even when the ExUnit owner was killed in setup.
+  defp start_progress(label, phase) do
+    {:ok, progress} = Progress.start(self(), label, phase)
 
-    {:ok, progress} =
-      Agent.start(fn ->
-        %{
-          label: label,
-          started: now,
-          phase: phase,
-          since: now,
-          completed: %{},
-          active: %{},
-          slowest: nil
-        }
-      end)
+    ExUnit.Callbacks.on_exit(fn ->
+      ref = Process.monitor(progress)
 
-    cleanup = make_ref()
-
-    ExUnit.Callbacks.on_exit(cleanup, fn ->
       if Process.alive?(progress) do
         try do
-          report_progress(progress, :owner_terminated)
-        after
-          Agent.stop(progress)
+          Progress.finish(progress, :owner_terminated, 500)
+        catch
+          :exit, _ -> :ok
         end
+      end
+
+      receive do
+        {:DOWN, ^ref, :process, ^progress, _} -> :ok
+      after
+        1_000 ->
+          Process.exit(progress, :kill)
+          Process.demonitor(ref, [:flush])
       end
     end)
 
-    IO.puts("ELZOO CONSUMER PHASE #{label} phase=#{phase} event=start monotonic_ms=#{now}")
+    IO.puts(
+      "ELZOO CONSUMER PHASE #{label} phase=#{phase} event=start monotonic_ms=#{System.monotonic_time(:millisecond)}"
+    )
 
+    progress
+  end
+
+  @doc false
+  def with_consumer_progress(label, phase, fun) do
+    progress = start_progress(label, phase)
+    finish_consumer_progress(progress, fn -> fun.(progress) end)
+  end
+
+  defp finish_consumer_progress(progress, fun) do
     try do
-      result = fun.(progress)
-      report_progress(progress, :completed)
-      result
+      fun.()
     catch
       kind, reason ->
-        report_progress(progress, kind)
+        try do
+          Progress.finish(progress, kind)
+        catch
+          :exit, _ -> :ok
+        end
+
         :erlang.raise(kind, reason, __STACKTRACE__)
-    after
-      Agent.stop(progress)
-      ExUnit.Callbacks.on_exit(cleanup, fn -> :ok end)
+    else
+      result ->
+        Progress.finish(progress, :completed)
+        result
     end
   end
 
   defp progress_phase(progress, phase) do
     now = System.monotonic_time(:millisecond)
 
-    case Agent.get_and_update(progress, fn s ->
+    case Progress.get_and_update(progress, fn s ->
            if s.phase == phase do
              {nil, s}
            else
@@ -217,40 +328,21 @@ defmodule Elzoo.CureConsumerCase do
     :error, _ -> :ok
   end
 
-  defp report_progress(progress, status) do
-    s = Agent.get(progress, & &1)
-    now = System.monotonic_time(:millisecond)
-    elapsed = max(now - s.since, 0)
-
-    completed =
-      s.completed |> Enum.sort() |> Enum.map_join(",", fn {phase, ms} -> "#{phase}:#{ms}" end)
-
-    active =
-      s.active
-      |> Enum.sort()
-      |> Enum.map_join(",", fn {name, at} -> "#{name}:#{max(now - at, 0)}ms" end)
-
-    slowest =
-      case s.slowest do
-        nil -> "none"
-        {name, ms} -> "#{name}:#{ms}ms"
-      end
-
-    IO.puts(
-      "ELZOO CONSUMER PHASE #{s.label} phase=#{s.phase} event=end elapsed_ms=#{elapsed} monotonic_ms=#{now}"
-    )
-
-    IO.puts(
-      "ELZOO CONSUMER PROGRESS #{s.label} status=#{status} phase=#{s.phase} phase_elapsed_ms=#{elapsed} total_elapsed_ms=#{max(now - s.started, 0)} completed=#{completed} active=#{active} slowest=#{slowest}"
-    )
-  end
-
   def assert_cure_consumer(ctx, ids, opts \\ []) do
     label = consumer_label(ids)
 
-    with_consumer_progress(label, :plan_write, fn progress ->
+    run = fn progress ->
       timed("#{label} total", fn -> assert_cure_consumer_steps(ctx, ids, opts, label, progress) end)
-    end)
+    end
+
+    case ctx[:consumer_progress] do
+      nil ->
+        with_consumer_progress(label, :plan_write, run)
+
+      progress ->
+        progress_phase(progress, :plan_write)
+        finish_consumer_progress(progress, fn -> run.(progress) end)
+    end
   end
 
   defp assert_cure_consumer_steps(ctx, ids, opts, label, progress) do
@@ -924,7 +1016,7 @@ defmodule Elzoo.CureConsumerCase do
 
   defp copied_progress(progress, ["started", name]) do
     if safe_progress_name?(name) do
-      Agent.update(progress, fn s ->
+      Progress.update(progress, fn s ->
         if map_size(s.active) < 16 and s.phase == :consumer_test,
           do: %{s | active: Map.put(s.active, name, System.monotonic_time(:millisecond))},
           else: s
@@ -937,7 +1029,7 @@ defmodule Elzoo.CureConsumerCase do
   defp copied_progress(progress, ["finished", name, duration]) do
     with true <- safe_progress_name?(name),
          {ms, ""} when ms >= 0 and ms <= 1_800_000 <- Integer.parse(duration) do
-      Agent.update(progress, fn s ->
+      Progress.update(progress, fn s ->
         slowest =
           case s.slowest do
             {_, previous} when previous >= ms -> s.slowest

@@ -316,6 +316,82 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     assert diagnostic =~ "slowest=ControlledTest test controlled:"
   end
 
+  test "a killed real CaseTemplate setup owner reports its phase and removes its destination and holder" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    owner = Path.join(dir, "setup_owner.exs")
+
+    File.write!(owner, """
+    Code.require_file(#{inspect(@helper)})
+    ExUnit.start(autorun: false, seed: 0)
+
+    defmodule SetupOwnerTest do
+      use Elzoo.CureConsumerCase
+
+      def hold_setup(progress, destination) do
+        :persistent_term.put(:held_progress, progress)
+        :persistent_term.put(:held_destination, destination)
+        IO.puts("SETUP_ENTERED_WITH_DESTINATION=" <> to_string(File.regular?(Path.join(destination, "mix.exs"))))
+        Process.sleep(:infinity)
+      end
+
+      @tag timeout: 1_500
+      @tag consumer_id: "held-setup"
+      @tag consumer_setup_probe: {__MODULE__, :hold_setup}
+      test "owner", _context do
+        flunk("setup unexpectedly completed")
+      end
+    end
+
+    ExUnit.run()
+    progress = :persistent_term.get(:held_progress)
+    destination = :persistent_term.get(:held_destination)
+    IO.puts("PROGRESS HOLDER STOPPED=" <> to_string(is_pid(progress) and not Process.alive?(progress)))
+    IO.puts("DESTINATION REMOVED=" <> to_string(not File.exists?(destination)))
+    # Independent cleanup after the observations, even if the ordinary cleanup failed.
+    if is_pid(progress) and Process.alive?(progress), do: Process.exit(progress, :kill)
+    File.rm_rf!(destination)
+    """)
+
+    {output, _} =
+      System.cmd("elixir", ["-pa", Mix.Project.compile_path(), owner],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert output =~ "SETUP_ENTERED_WITH_DESTINATION=true"
+    assert output =~ "test timed out after 1500ms"
+    assert_timeout_progress(output, "consumer=held-setup", :fixture_setup)
+    assert output =~ "PROGRESS HOLDER STOPPED=true"
+    assert output =~ "DESTINATION REMOVED=true"
+    refute output =~ "phase=plan_write event=start"
+    refute output =~ "phase=consumer_compile event=start"
+  end
+
+  test "the progress holder stops when its owner dies before registering any cleanup callback" do
+    test = self()
+
+    owner =
+      spawn(fn ->
+        {:ok, holder} =
+          Elzoo.CureConsumerProgress.start(self(), "consumer=owner_before_cleanup", :fixture_setup)
+
+        send(test, {:holder, holder})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:holder, holder}, 5_000
+    ref = Process.monitor(holder)
+
+    try do
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^holder, :normal}, 5_000
+    after
+      if Process.alive?(owner), do: Process.exit(owner, :kill)
+      if Process.alive?(holder), do: Process.exit(holder, :kill)
+    end
+  end
+
   test "a killed planning owner retains its pre-port phase and stops the progress holder" do
     dir = CureConsumerCase.create_destination!()
     on_exit(fn -> File.rm_rf!(dir) end)
