@@ -15798,7 +15798,7 @@
       ],
       "issue": 1270,
       "url": "https://github.com/balungpisah/elzoo/issues/1270",
-      "issue_body_sha256": "7c8d8272c15197c80a30a9a3f8384eb4b7eedc99c748afddf858a15f2b548df4"
+      "issue_body_sha256": "dec6fce027251e719421ab49088306e200ddaf0c999e50a7151ad73e067342ed"
     },
     {
       "id": "ELZ-534",
@@ -16524,7 +16524,7 @@
       "release": "V2",
       "stage": "later",
       "dependencies": [
-        "ELZ-546"
+        "ELZ-569"
       ],
       "status": "published 2026-12-04",
       "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
@@ -16538,7 +16538,7 @@
       ],
       "issue": 1412,
       "url": "https://github.com/balungpisah/elzoo/issues/1412",
-      "issue_body_sha256": "fbab5b4b528caa6097729f4be1fb8f7f03b5a0108cff3e9187cf19f739b50bcd"
+      "issue_body_sha256": "9936787cf10c6a4199009de2699bec042f2483a27cc9874e471d4daac46fa4c8"
     },
     {
       "id": "ELZ-563",

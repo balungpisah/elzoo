@@ -8074,12 +8074,19 @@ defmodule Elzoo.Wave4ChannelExample do
         {:noreply, state}
 
       child ->
+        preserve_input? =
+          state.poison == {:native_input, :fencing} and not reply_profile?(state.profile)
+
         case fence_native(state) do
           :ok ->
             {:noreply,
              %{
                state
-               | poison: {:native_child_exit, child},
+               | poison:
+                   if(preserve_input?,
+                     do: {:native_input, :fenced},
+                     else: {:native_child_exit, child}
+                   ),
                  engine: nil,
                  engine_ref: nil,
                  async_work: nil,
@@ -8089,7 +8096,10 @@ defmodule Elzoo.Wave4ChannelExample do
              }}
 
           {:error, _} ->
-            {:noreply, %{state | poison: {:native_child_exit, child, :fencing}}}
+            poison =
+              if preserve_input?, do: state.poison, else: {:native_child_exit, child, :fencing}
+
+            {:noreply, %{state | poison: poison}}
         end
     end
   end

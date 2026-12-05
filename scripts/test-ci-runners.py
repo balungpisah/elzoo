@@ -51,6 +51,17 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_reviewed_routing_passes(self):
         self.check(0)
 
+    def test_pr_diff_and_changed_consumers_cannot_be_dropped(self):
+        for job, name in (("check-plan", "Check pull request whitespace"),
+                          ("check-root", "Run changed Piece own consumers")):
+            condition = "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}\n"
+            with self.subTest(job=job):
+                self.change_in_job("symbolic-check.yml", job, condition,
+                                   "        if: ${{ github.event_name == 'pull_request' }}\n")
+                self.assertTrue(self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
     def test_runtime_helper_is_pinned_in_every_install_job(self):
         for filename, jobs, command in (
             ('symbolic-check.yml', ('check-root', 'check-root-b', 'check-aggregate', 'check-consumers-db', 'check-consumers'),
@@ -966,8 +977,8 @@ class RunnerPolicyTest(unittest.TestCase):
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", "      pull-requests: write\n"),
                 ("symbolic-check.yml", "check-plan", "      pull-requests: read\n", ""),
                 ("symbolic-check.yml", "check-plan", "      run: ${{ steps.plan.outputs.run }}\n", "      run: true\n"),
-                ("symbolic-check.yml", "check-plan", "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n",
-                 "    outputs:\n      run: ${{ steps.plan.outputs.run }}\n      other: ${{ steps.plan.outputs.run }}\n"),
+                ("symbolic-check.yml", "check-plan", "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n",
+                 "    outputs:\n      comparison_base: ${{ steps.range.outputs.base }}\n      other: ${{ steps.plan.outputs.run }}\n"),
                 # the aggregating job
                 ("symbolic-check.yml", "check-hosted", "timeout-minutes: 10", "timeout-minutes: 360"),
                 ("symbolic-check.yml", "check-hosted", "      contents: read\n", "      contents: write\n"),

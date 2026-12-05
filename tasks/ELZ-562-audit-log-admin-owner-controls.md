@@ -1,6 +1,6 @@
 # ELZ-562 — state/audit-log exercises isolated ownership refusals with a disposable admin connection
 
-- Dependencies: ELZ-546
+- Dependencies: ELZ-569
 
 Closes #1361.
 
