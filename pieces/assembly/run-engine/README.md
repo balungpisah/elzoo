@@ -373,6 +373,27 @@ source, clock or Operator; changed bytes conflict. Fenced restart preserves a wa
 cursor and deadline. There is no automatic source polling or new Run/Attempt on
 recovery.
 
+When a fresh activation would exceed the hard state bound or spend reserved
+admission room, the engine leaves the slot ready with its reservation and
+deadline. It writes no activation and exposes no waiting ticket. Later
+eligible slots can progress in key order. The engine reconsiders the ready
+slot after a committed change or on the next drain. A size deferral alone
+leaves the triggering call's applied or duplicate reply intact. Use
+`status/1` to see whether the slot is still ready and `event_waits/3` to
+read a waiting ticket after activation commits.
+
+At the deadline, an eligible ready slot of the current Attempt takes the
+`run_or_authority` refusal, including an approved ready event that still has its
+request key after a failed or size-deferred activation. This also applies when
+a successful source-head read or a definitive approval revalidation refusal
+returns at or beyond the deadline and the owner and slot are still eligible.
+Before that deadline, a definitive refusal when releasing or revalidating
+its approval settles the selected ready event with
+`approval_refused`, without activating it. A release that is still waiting
+leaves the event ready for another drain and permits later eligible slots
+to progress. A paused drain leaves a ready slot for the next eligible drain.
+Owner, source, fenced lookup and storage errors keep their error paths.
+
 The v2 source descriptor has exactly `id`, `version`, `head` and `read`:
 `%{id: id, version: positive_integer, head: head_fun, read: read_fun}`. `id`
 is nonempty UTF-8 text without NUL, 1..200 bytes; callbacks have arities one
@@ -3084,7 +3105,8 @@ fail). Listed finite scenarios, not a proof.
   (a long Budget ID, for one) fails the start with `{:error, :record_size}` and no
   write, and a request, an action's admission (counting an ask's later wait and a
   child's later charge to its parent), a nested start or finish, a pattern input, a
-  retained or held input or an event activation is refused `record_size`; an input whose
+  retained or held input was refused `record_size`. ELZ-575 defers a fresh event
+  activation for room as described under native v2 above. An input whose
   actual's growth would cut into the room gives `{:error, :record_size}` (a local work's
   outcome is dropped) with no record of it appended and its slot stays open (a paused
   slot keeps its 4,096-byte reserve, so it takes a smaller actual), and a Budget stop's
@@ -3178,3 +3200,13 @@ fail). Listed finite scenarios, not a proof.
   each Unit step and its startup snapshot. Exceeding the old 5,000 ms limit
   alone no longer halts the Run or fails startup. Existing callers can keep
   their code and continue to retry an uncertain input with the same ID.
+- ELZ-575 (#1068). A fresh v2 event activation that exceeds the hard bound or
+  reserved admission room stays ready and later eligible slots can progress.
+  An applied or duplicate input can leave the wait deferred. Check `status/1`
+  for the slot phase and `event_waits/3` for a committed waiting ticket. An
+  eligible ready wait is refused at its deadline, including when a successful
+  head read or a definitive approval revalidation refusal returns at or after it.
+  A definitive approval refusal before that
+  deadline settles the ready event as `approval_refused`; a release still
+  waiting does not block later eligible work. A paused ready slot is
+  reconsidered when a drain can select it.
