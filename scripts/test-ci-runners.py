@@ -1870,6 +1870,18 @@ class RunnerPolicyTest(unittest.TestCase):
             self.tearDown()
             self.setUp()
 
+    def test_work_jobs_require_the_disposable_admin_database_url(self):
+        for job in ("check-root", "check-root-b", "check-aggregate", "check-consumers-db",
+                    "check-consumers", "check-piece"):
+            with self.subTest(job=job):
+                export = next(line for line in self.job_text(job).splitlines(keepends=True)
+                              if "ELZOO_TEST_ADMIN_DATABASE_URL=" in line)
+                self.change_in_job("symbolic-check.yml", job, export, "")
+                self.assertIn(f'Prepare disposable PostgreSQL database" is missing or changed ({job})',
+                              self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
     def test_the_spike_job_needs_the_postgres_service_and_the_database_step(self):
         # ELZ-431 refusal cases: a check-spike without the PostgreSQL service, and one without the
         # "Prepare disposable PostgreSQL database" step, are both refused.
