@@ -244,7 +244,7 @@ defmodule Elzoo.Artifact do
          {:ok, in_norm} <- input(input, art, caller),
          now = art.clock.(),
          true <- Record.stamp?(now) do
-      case load(art, caller.tenant, artifact_id) do
+      case load(art, caller.tenant, artifact_id, [:max_version]) do
         {:error, reason} ->
           {:error, reason}
 
@@ -342,7 +342,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [:head, {:version, version}]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       now = art.clock.()
 
@@ -510,7 +510,7 @@ defmodule Elzoo.Artifact do
   """
   def new_version(art, caller, artifact_id, input, opts \\ []) do
     with :ok <- check_caller(caller), :ok <- check_segment(:artifact_id, artifact_id) do
-      case load(art, caller.tenant, artifact_id) do
+      case load(art, caller.tenant, artifact_id, [:head, :max_version]) do
         {:error, reason} ->
           {:error, reason}
 
@@ -537,7 +537,7 @@ defmodule Elzoo.Artifact do
   def head(art, caller, artifact_id, _opts \\ []) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         {:ok, view} <- load(art, caller.tenant, artifact_id) do
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [:head]) do
       case view.folded.head do
         nil -> {:error, :not_found}
         rec -> access(rec, caller, art.clock.())
@@ -556,7 +556,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       now = art.clock.()
 
@@ -663,7 +663,7 @@ defmodule Elzoo.Artifact do
   end
 
   defp list_entry(art, caller, artifact_id, now) do
-    case load(art, caller.tenant, artifact_id) do
+    case load(art, caller.tenant, artifact_id, [:head]) do
       {:ok, %{folded: %{head: nil}}} ->
         :skip
 
@@ -735,7 +735,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       cond do
         rec.state == :deleted ->
@@ -1030,14 +1030,13 @@ defmodule Elzoo.Artifact do
   `sweep_unrecorded/4`: `sweep_unrecorded(art, caller, artifact_id, opts \\ [])`.
   Removes objects that earlier revisions uploaded before their staging record
   and left with no record (ELZ-491). Caller, segment and `opts` (only
-  `page_size` and `continuation`) are checked first, then the stream is
-  loaded as `reap/3` loads it, so a caller transaction, an unavailable Store
-  and a damaged or retained stream fail before any object-store request. Then
-  one bounded page of `Elzoo.ObjectStore.list/3` under
-  `artifacts/<tenant>/<artifact_id>/`; a page holding any key that is not a
-  valid key under that prefix is `{:error, {:object_store_unknown,
-  :unexpected}}` and nothing is deleted. Then a fresh load of the stream and
-  a best-effort delete of each listed key that no record of the stream names
+  `page_size` and `continuation`) are checked first, then the stream's maximum
+  version is loaded. A load failure returns before the object listing.
+  The listing reads one bounded page under `artifacts/<tenant>/<artifact_id>/`.
+  A key outside that prefix or an invalid object key returns
+  `{:error, {:object_store_unknown, :unexpected}}` before any delete. A
+  fresh load retrieves the maximum and records of the listed versions.
+  The sweep attempts to delete each listed key that no record names
   and that no stage can still claim. A key in the current layout
   (`v<version>/<stage>/<sha256>`) is written only by its own stage, after that
   stage's record, so an unrecorded one is deleted. A key in the layout of
@@ -1062,43 +1061,46 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_sweep_opts(opts),
-         {:ok, _} <- load(art, caller.tenant, artifact_id),
-         {:ok, page} <- list_objects(art, caller.tenant, artifact_id, opts),
-         {:ok, view} <- load(art, caller.tenant, artifact_id) do
-      recorded = MapSet.new(Map.values(view.folded.versions), & &1.object_key)
-      prefix = "artifacts/#{caller.tenant}/#{artifact_id}/"
-
-      # A key of the earlier layout whose version is above every version the fresh load saw may
-      # still be claimed: a copy of an earlier revision uploads v<N>/<sha> before it appends its
-      # record of version N, and that append succeeds only while no record holds N. Once a load
-      # has seen max_version >= N, a record holds N (the stream only grows), so that copy's
-      # append can no longer land and the key is an orphan. Keys of the current layout carry a
-      # stage segment and exist only after their record, so they are never claimable.
-      {kept, unrecorded} =
-        Enum.split_with(
-          page.keys,
-          &(MapSet.member?(recorded, &1) or claimable?(&1, prefix, view.folded.max_version))
-        )
+         prefix = "artifacts/#{caller.tenant}/#{artifact_id}/",
+         {:ok, _} <- load(art, caller.tenant, artifact_id, [:max_version]),
+         {:ok, page} <- list_objects(art, prefix, opts),
+         keys = Enum.map(page.keys, &{&1, sweep_key_version(&1, prefix)}),
+         needs = for({_key, {version, _layout}} <- keys, do: {:version, version}),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, needs) do
+      {kept, unrecorded} = Enum.split_with(keys, &keep_sweep_key?(&1, view.folded))
 
       {:ok,
        %{
-         deleted: Map.new(unrecorded, &{&1, delete_object(art, &1)}),
+         deleted: Map.new(unrecorded, fn {key, _} -> {key, delete_object(art, key)} end),
          kept: length(kept),
          continuation: if(page.truncated, do: page.continuation, else: nil)
        }}
     end
   end
 
-  # The earlier layout is v<version>/<64 hex>, the version written by Integer.to_string/1: a
-  # positive integer without leading zeros. It is parsed whole (Elixir integers are unbounded),
-  # so a very long version is above max_version and kept. A key of another shape (the current
-  # layout's stage segment, v0, v01, vx, no hash) is never claimed, and the sweep deletes it.
-  defp claimable?(key, prefix, max_version) do
-    case Regex.run(~r/\Av([1-9][0-9]*)\/[0-9a-f]{64}\z/, String.replace_prefix(key, prefix, "")) do
-      [_, n] -> String.to_integer(n) > max_version
-      nil -> false
+  defp sweep_key_version(key, prefix) do
+    suffix = String.replace_prefix(key, prefix, "")
+
+    case Regex.run(~r/\Av([1-9][0-9]*)\/((?:[0-9a-f]{32}\/)?)[0-9a-f]{64}\z/, suffix,
+           capture: :all_but_first
+         ) do
+      [version, stage] ->
+        {String.to_integer(version), if(stage == "", do: :legacy, else: :current)}
+
+      nil ->
+        nil
     end
   end
+
+  # An earlier copy can upload its version's key before the record is
+  # appended. Keep it while that version is still available to claim.
+  defp keep_sweep_key?({_key, {version, :legacy}}, %{max_version: max}) when version > max,
+    do: true
+
+  defp keep_sweep_key?({key, {version, _layout}}, %{versions: versions}),
+    do: match?(%{object_key: ^key}, Map.get(versions, version))
+
+  defp keep_sweep_key?({_key, nil}, _folded), do: false
 
   defp check_sweep_opts(opts) do
     if is_list(opts) and Keyword.keyword?(opts) and
@@ -1107,8 +1109,7 @@ defmodule Elzoo.Artifact do
        else: {:error, :invalid}
   end
 
-  defp list_objects(art, tenant, artifact_id, opts) do
-    prefix = "artifacts/#{tenant}/#{artifact_id}/"
+  defp list_objects(art, prefix, opts) do
     list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
 
     case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do
@@ -1149,7 +1150,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id),
+         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       case access(rec, caller, art.clock.()) do
         {:ok, _} -> {:ok, %{record: rec, object: object_status(art, rec)}}
@@ -1181,7 +1182,7 @@ defmodule Elzoo.Artifact do
   # ── shared internals ─────────────────────────────────────────────────
 
   defp terminate(art, caller, artifact_id, version, cause) do
-    with {:ok, view} <- load(art, caller.tenant, artifact_id),
+    with {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
       terminate(art, caller, artifact_id, version, cause, view, rec)
     end
@@ -1247,6 +1248,9 @@ defmodule Elzoo.Artifact do
   defp state_tag(:deleted), do: :VDeleted
   defp state_name(:VCommitted), do: :committed
   defp state_name(:VDeleted), do: :deleted
+
+  defp version_need(:head), do: :head
+  defp version_need(version), do: {:version, version}
 
   defp fetch(view, _artifact_id, :head),
     do: if(view.folded.head, do: {:ok, view.folded.head}, else: {:error, :not_found})
@@ -1352,6 +1356,8 @@ defmodule Elzoo.Artifact do
 
     case Record.rows(stream, expected, specs, art.fold, art.limits) do
       {:ok, rows, request} ->
+        view = preload_checkpoint_edge(art, view, rows, request.target)
+
         case Store.write(art.store, :append, [stream, expected, rows, []], request) do
           {:committed, revision} ->
             next = %{view | head: %{view.head | revision: revision}, digest: List.last(rows).digest}
@@ -1361,7 +1367,11 @@ defmodule Elzoo.Artifact do
                 next
               else
                 folded = Record.fold(rows, fold_with_limits(art), view.folded)
-                maybe_checkpoint(art, %{next | folded: folded}, :artifact)
+                folded = %{folded | max_version: max(folded.max_version, view.folded.max_version)}
+
+                art
+                |> maybe_checkpoint(%{next | folded: folded}, :artifact)
+                |> Map.delete(:checkpoint_edge_failed?)
               end
 
             {:committed, next}
@@ -1387,25 +1397,143 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp load(art, tenant, artifact_id) do
+  defp preload_checkpoint_edge(%{checkpoint_rows: :never}, view, _rows, _target), do: view
+
+  defp preload_checkpoint_edge(art, %{partial?: true} = view, rows, target) do
+    count = view.tree.node.count
+
+    adds_version? =
+      view.folded.max_version > count or Enum.any?(rows, &(&1.kind == Record.staged()))
+
+    if target - view.tree.sequence >= art.checkpoint_rows and adds_version? do
+      case CheckpointTree.select(view.tree, [count]) do
+        {:ok, tree} ->
+          %{view | tree: tree, folded: merge_seed(view.folded, artifact_seed(tree.values))}
+
+        :pruned_child ->
+          recover_checkpoint_edge(art, view)
+
+        _ ->
+          Map.put(view, :checkpoint_edge_failed?, true)
+      end
+    else
+      view
+    end
+  end
+
+  defp preload_checkpoint_edge(_art, view, _rows, _target), do: view
+
+  defp recover_checkpoint_edge(art, view) do
+    versions = view.folded.versions
+
+    # The append was prepared at this revision using these records.
+    with {:ok, anchor} <- fallback_stream(art, view.stream, view.scope, :artifact, view.head),
+         {:ok, replacement} <- fold_artifact_view(art, anchor),
+         true <- replacement.folded.max_version == view.folded.max_version,
+         true <- Map.take(replacement.folded.versions, Map.keys(versions)) == versions do
+      replacement
+    else
+      _ -> Map.put(view, :checkpoint_edge_failed?, true)
+    end
+  end
+
+  defp load(art, tenant, artifact_id, needs \\ :full) do
     stream = Record.stream(tenant, artifact_id)
     scope = %{tenant: tenant, artifact_id: artifact_id}
 
-    with {:ok, view} <- load_stream(art, stream, scope, :artifact, true) do
-      folds = fold_with_limits(art)
+    case load_stream(art, stream, scope, :artifact, true, needs) do
+      {:ok, %{folded: _folded} = view} ->
+        {:ok, Map.delete(view, :rows)}
 
-      folded =
-        if view.tree do
-          Record.fold(view.rows, folds, artifact_seed(view.tree.values))
-        else
-          Record.fold(view.rows, folds)
-        end
+      {:ok, view} ->
+        fold_artifact_view(art, view)
 
-      case check_fold(folded, view.head.low_water, tree_revision(view.tree)) do
-        :ok -> {:ok, view |> Map.delete(:rows) |> Map.put(:folded, folded)}
-        {:error, _} = error -> error
-      end
+      error ->
+        error
     end
+  end
+
+  defp fold_artifact_view(art, view) do
+    folds = fold_with_limits(art)
+
+    folded =
+      if view.tree do
+        Record.fold(view.rows, folds, artifact_seed(view.tree.values))
+      else
+        Record.fold(view.rows, folds)
+      end
+
+    with :ok <- check_fold(folded, view.head.low_water, tree_revision(view.tree)) do
+      {:ok, view |> Map.delete(:rows) |> Map.put(:folded, folded)}
+    end
+  end
+
+  defp selective_fold(_art, view, :full), do: {:ok, view}
+
+  defp selective_fold(art, view, needs) do
+    requested = for {:version, version} <- needs, do: version
+    versions = requested ++ tail_versions(view.rows)
+
+    with {:ok, tree} <- CheckpointTree.select(view.tree, versions),
+         folded = Record.fold(view.rows, fold_with_limits(art), artifact_seed(tree.values)),
+         :ok <- check_selective_fold(folded, tree.node.count),
+         {:ok, tree, folded} <- select_head(tree, folded, :head in needs) do
+      folded = %{folded | max_version: max(folded.max_version, tree.node.count)}
+      {:ok, view |> Map.put(:folded, folded) |> Map.merge(%{tree: tree, partial?: true})}
+    end
+  end
+
+  defp tail_versions(rows) do
+    kinds = Record.kind_names()
+
+    Enum.flat_map(rows, fn row ->
+      with true <- row.kind in kinds,
+           {:ok, %{"version" => version}} when is_integer(version) and version > 0 <-
+             Jason.decode(row.payload) do
+        [version]
+      else
+        _ -> []
+      end
+    end)
+  end
+
+  defp check_selective_fold(%{damage: []} = folded, seed_max) do
+    added = Enum.count(folded.versions, fn {version, _} -> version > seed_max end)
+
+    if folded.max_version <= seed_max or folded.max_version == seed_max + added,
+      do: :ok,
+      else: incomplete_prefix()
+  end
+
+  defp check_selective_fold(folded, _seed_max), do: check_fold(folded, 0, 0)
+
+  defp select_head(tree, folded, false), do: {:ok, tree, folded}
+
+  defp select_head(tree, folded, true) do
+    loaded = if folded.head, do: folded.head.version, else: 0
+    unseen = CheckpointTree.unread_head(tree)
+
+    if unseen > loaded do
+      with {:ok, tree} <- CheckpointTree.select(tree, [unseen]),
+           seed = artifact_seed(tree.values),
+           %{state: :committed} = record <- Map.get(seed.versions, unseen) do
+        {:ok, tree, %{merge_seed(folded, seed) | head: record}}
+      else
+        :retained -> :retained
+        _ -> :invalid
+      end
+    else
+      {:ok, tree, folded}
+    end
+  end
+
+  defp merge_seed(folded, seed) do
+    %{
+      folded
+      | versions: Map.merge(seed.versions, folded.versions),
+        committed: MapSet.union(seed.committed, folded.committed),
+        absent_at: Map.merge(seed.absent_at, folded.absent_at)
+    }
   end
 
   defp artifact_seed(values) do
@@ -1424,18 +1552,21 @@ defmodule Elzoo.Artifact do
     end)
   end
 
-  defp load_stream(art, stream, scope, kind, restart?) do
+  defp load_stream(art, stream, scope, kind, restart?, needs \\ :full) do
     with {:ok, head} <- store_head(art, stream),
          {:ok, newest} <- latest_root(art, stream, kind) do
       result =
-        case seed_stream(art, stream, scope, kind, head, newest) do
-          :invalid -> fallback_stream(art, stream, scope, kind, head)
-          result -> result
+        case seed_stream(art, stream, scope, kind, head, newest, needs) do
+          reason when reason in [:invalid, :pruned_child] ->
+            fallback_stream(art, stream, scope, kind, head)
+
+          result ->
+            result
         end
 
       case result do
         :retained when restart? ->
-          load_stream(art, stream, scope, kind, false)
+          load_stream(art, stream, scope, kind, false, needs)
 
         :retained ->
           with {:ok, fresh} <- store_head(art, stream) do
@@ -1514,8 +1645,10 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp seed_stream(art, stream, scope, kind, head, checkpoint) do
-    with {:ok, tree} <- CheckpointTree.load(art.store, stream, scope, kind, checkpoint, head),
+  defp seed_stream(art, stream, scope, kind, head, checkpoint, needs \\ :full) do
+    open = if needs == :full, do: &CheckpointTree.load/6, else: &CheckpointTree.open/6
+
+    with {:ok, tree} <- open.(art.store, stream, scope, kind, checkpoint, head),
          {:ok, membership} <- read_membership(art, stream, scope, head, tree) do
       {start, witness} =
         if tree.sequence > head.low_water do
@@ -1527,10 +1660,10 @@ defmodule Elzoo.Artifact do
 
       case store_rows(art, stream, start, head.revision, witness) do
         {:ok, [_witness | rows]} when not is_nil(witness) ->
-          {:ok, stream_view(stream, scope, head, tree, membership, rows)}
+          selective_fold(art, stream_view(stream, scope, head, tree, membership, rows), needs)
 
         {:ok, rows} ->
-          {:ok, stream_view(stream, scope, head, tree, membership, rows)}
+          selective_fold(art, stream_view(stream, scope, head, tree, membership, rows), needs)
 
         result ->
           result
@@ -1590,7 +1723,8 @@ defmodule Elzoo.Artifact do
       membership: membership,
       rows: rows,
       digest: digest,
-      replace_tree?: false
+      replace_tree?: false,
+      partial?: false
     }
   end
 
@@ -1831,14 +1965,18 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  defp checkpoint_artifact(_art, %{checkpoint_edge_failed?: true}, :automatic),
+    do: {:error, :store_unavailable, %{chunks_written: 0, nodes_written: 0, depth: 0}}
+
   defp checkpoint_artifact(art, view, trigger) do
-    items = CheckpointTree.artifact_items(view.folded)
     previous = if trigger == :automatic and not view.replace_tree?, do: view.tree
+    folded = view.folded
+    items = CheckpointTree.artifact_items(folded)
 
     changed =
-      Enum.filter(items, fn {version, _item} -> MapSet.member?(view.folded.changed, version) end)
+      Enum.filter(items, fn {version, _item} -> MapSet.member?(folded.changed, version) end)
 
-    case write_tree(art, view, :artifact, items, previous, changed) do
+    case write_tree(art, view, :artifact, items, previous, changed, folded.max_version) do
       {:ok, status, tree, stats} -> {:ok, status, tree, nil, stats}
       error -> error
     end
@@ -1890,7 +2028,7 @@ defmodule Elzoo.Artifact do
     }
   end
 
-  defp write_tree(art, view, kind, items, previous, updates) do
+  defp write_tree(art, view, kind, items, previous, updates, count \\ nil) do
     CheckpointTree.write(
       art,
       view.stream,
@@ -1900,7 +2038,8 @@ defmodule Elzoo.Artifact do
       view.digest,
       items,
       previous,
-      updates
+      updates,
+      count
     )
   end
 
