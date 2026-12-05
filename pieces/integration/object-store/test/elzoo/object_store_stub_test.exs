@@ -44,11 +44,23 @@ defmodule Elzoo.ObjectStoreStubTest do
       assert %{status: :committed} = OS.put(c, "k", "v")
       assert_no_call_messages()
 
-      {port, _} = H.stub(:silent)
+      parent = self()
 
-      assert %{status: :unknown, reason: :deadline} =
-               OS.put(H.stub_config(port), "k", "v", deadline_ms: 300)
+      c =
+        H.stub_config(H.closed_port(),
+          credentials: fn ->
+            send(parent, {:deadline_request, self()})
+            receive do: (:release -> :error)
+          end
+        )
 
+      assert %{status: :unknown, reason: :deadline} = OS.put(c, "k", "v", deadline_ms: 1_000)
+      assert_received {:deadline_request, request}
+      refute Process.alive?(request)
+      assert_no_call_messages()
+
+      c = H.stub_config(H.closed_port(), credentials: fn -> Process.exit(self(), :kill) end)
+      assert %{status: :unknown, reason: :adapter_error} = OS.put(c, "k", "v")
       assert_no_call_messages()
 
       c = H.stub_config(H.closed_port(), credentials: fn -> raise "credential failure" end)

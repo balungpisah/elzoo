@@ -17788,7 +17788,7 @@
       "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/object-store/piece.json",
-      "manifest_sha256": "ffea927ec1cc2be98d58bdfd35a4f5407d5d74074d27ccdf05ff5137c895dc08"
+      "manifest_sha256": "5813610a83da693be95651aad33457b0c1f2b004f08a26289299a3d9e41e1cbd"
     },
     {
       "id": "integration/observability",

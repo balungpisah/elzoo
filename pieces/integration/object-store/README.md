@@ -145,8 +145,8 @@ task when a consumer needs them). ELZ-052 merged first, but `inherited` means su
 direct provider or Piece dependency (docs/operational-contracts.md) and this Piece has none, so the
 Contract's "inherited from the ELZ-052 family if merged first" condition does not hold (main coordinator
 decision 2026-11-09). Config `supported` (construction-time and
-per-call settings above, no hot update); Control `not_applicable` (call-scoped; the deadline is the
-only cancellation and cannot erase a dispatched write).
+per-call settings above, no hot update); Control `not_applicable` (call-scoped; the deadline and
+caller death start the request-process stop, which cannot erase a dispatched write).
 
 ## Evidence and limits
 
