@@ -286,10 +286,91 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     assert output =~ "Result: 1 passed"
   end
 
-  test "a normally completed consumer is accepted" do
-    output = CureConsumerCase.run_consumer_suite!(consumer!(""), [], [], "", "consumer=completed")
-    assert output =~ "Result: 63 passed"
-    assert output =~ "Result: 1 passed"
+  test "a copied assertion failure cannot be accepted as a completed consumer" do
+    destination = consumer!("assert 1 == 2")
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=assertion_failure")
+      end
+
+    assert error.message =~ "assert 1 == 2"
+    assert error.message =~ "Result: 0/1 passed"
+  end
+
+  test "a normally completed consumer is accepted and distinguishes compile and test execution" do
+    destination = consumer!("")
+
+    diagnostic =
+      ExUnit.CaptureIO.capture_io(fn ->
+        output = CureConsumerCase.run_consumer_suite!(destination, [], [], "", "consumer=completed")
+        assert output =~ "Result: 63 passed"
+        assert output =~ "Result: 1 passed"
+      end)
+
+    assert diagnostic =~ "phase=consumer_compile event=start"
+    assert diagnostic =~ "phase=consumer_compile event=end elapsed_ms="
+    assert diagnostic =~ "phase=consumer_test event=start"
+    assert diagnostic =~ "phase=consumer_test event=end elapsed_ms="
+    assert diagnostic =~ "status=completed"
+    assert diagnostic =~ "slowest=ControlledTest test controlled:"
+  end
+
+  test "a killed planning owner retains its pre-port phase and stops the progress holder" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    owner = Path.join(dir, "planning_owner.exs")
+
+    File.write!(owner, """
+    Code.require_file(#{inspect(@helper)})
+    ExUnit.start(autorun: false, seed: 0)
+
+    defmodule PlanningOwnerTest do
+      use ExUnit.Case
+
+      @tag timeout: 1_500
+      test "owner" do
+        Elzoo.CureConsumerCase.assert_cure_consumer(%{}, ["planning"],
+          before_plan: fn progress ->
+            :persistent_term.put(:held_progress, progress)
+            IO.puts("PLANNING_ENTERED_WITHOUT_PORT")
+            Process.sleep(:infinity)
+          end
+        )
+      end
+    end
+
+    ExUnit.run()
+    IO.puts("PROGRESS HOLDER STOPPED=" <> to_string(not Process.alive?(:persistent_term.get(:held_progress))))
+    """)
+
+    {output, _} =
+      System.cmd("elixir", ["-pa", Mix.Project.compile_path(), owner],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert output =~ "PLANNING_ENTERED_WITHOUT_PORT"
+    assert output =~ "test timed out after 1500ms"
+    assert_timeout_progress(output, "consumer=planning", :plan_write)
+    assert output =~ "PROGRESS HOLDER STOPPED=true"
+    refute output =~ "phase=consumer_compile event=start"
+  end
+
+  test "a killed copied-compilation owner retains compile phase and stops its descendants" do
+    dir = CureConsumerCase.create_destination!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    rows =
+      killed_owner!(
+        dir,
+        ~S|Task.start(fn -> System.cmd("sh", ["-c", "sleep 600 & sleep 600"]) end)|,
+        ~S|Enum.count(rows, &(elem(&1, 2) == "sleep")) == 2|,
+        :consumer_compile
+      )
+
+    assert Enum.count(rows, &(List.last(&1) == "sleep")) == 2
+    assert kill_running(Enum.map(rows, &hd/1), 0) == []
   end
 
   test "a consumer whose owning test is killed on its timeout stops with its descendants" do
@@ -346,8 +427,33 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
   # ({pid, ppid, comm} of its own OS PID and every descendant's, from `ps`), writes that tree to a record in
   # `dir` and keeps writing output (the end of its output pipe would end it before its children). Its owner
   # is an inner ExUnit test that ExUnit kills on its timeout. Returns the recorded rows as [pid, ppid, comm].
-  defp killed_owner!(dir, start, ready) do
+  defp killed_owner!(dir, start, ready, phase \\ :consumer_test) do
     record = Path.join(dir, "descendants")
+
+    # Independent safety cleanup if a diagnostic assertion fails before the
+    # caller checks the recorded tree. The ordinary checks below still
+    # observe the actual harness cleanup before this fallback runs.
+    on_exit(fn ->
+      recorded =
+        case File.read(record) do
+          {:ok, data} ->
+            for line <- String.split(data, "\n", trim: true),
+                [pid | _] <- [String.split(line)],
+                do: pid
+
+          _ ->
+            []
+        end
+
+      forked =
+        case File.read(Path.join(dir, "forked")) do
+          {:ok, data} -> String.split(data)
+          _ -> []
+        end
+
+      pids = Enum.uniq(recorded ++ forked)
+      if pids != [], do: kill_running(pids, 0)
+    end)
 
     tree =
       String.replace(
@@ -373,6 +479,7 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
         end)
 
         File.write!(RECORD, Enum.map_join(rows, "\n", fn {pid, ppid, comm} -> "#{pid} #{ppid} #{comm}" end))
+        IO.puts("UNRETAINED_OUTPUT_SENTINEL")
         Stream.repeatedly(fn -> IO.write("."); Process.sleep(2) end) |> Stream.run()
         """,
         ["READY", "RECORD"],
@@ -382,7 +489,16 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
         end
       )
 
-    destination = consumer!(start <> "\n" <> tree)
+    destination =
+      if phase == :consumer_compile do
+        destination = consumer!("")
+        File.mkdir!(Path.join(destination, "lib"))
+        File.write!(Path.join(destination, "lib/held_compile.ex"), start <> "\n" <> tree)
+        destination
+      else
+        consumer!(start <> "\n" <> tree)
+      end
+
     owner = Path.join(dir, "owner.exs")
 
     File.write!(owner, """
@@ -395,11 +511,15 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
       # The only short limit: this controlled owner is meant to be killed on it.
       @tag timeout: 10_000
       test "owner" do
-        Elzoo.CureConsumerCase.run_consumer_suite!(#{inspect(destination)}, [], [], "", "consumer=owner")
+        Elzoo.CureConsumerCase.with_consumer_progress("consumer=owner", :consumer_bootstrap, fn progress ->
+          :persistent_term.put(:held_progress, progress)
+          Elzoo.CureConsumerCase.run_consumer_suite!(#{inspect(destination)}, [], [], "", "consumer=owner", progress: progress)
+        end)
       end
     end
 
     ExUnit.run()
+    IO.puts("PROGRESS HOLDER STOPPED=" <> to_string(not Process.alive?(:persistent_term.get(:held_progress))))
     """)
 
     {output, _} =
@@ -409,11 +529,36 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
       )
 
     assert output =~ "test timed out after 10000ms", output
+    diagnostic = assert_timeout_progress(output, "consumer=owner", phase)
+    assert output =~ "PROGRESS HOLDER STOPPED=true"
+    refute diagnostic =~ "UNRETAINED_OUTPUT_SENTINEL"
+    refute diagnostic =~ destination
+
+    if phase == :consumer_test do
+      assert diagnostic =~ "active=ControlledTest test controlled:"
+    else
+      refute output =~ "phase=consumer_test event=start"
+    end
 
     assert File.exists?(record),
            "the consumer recorded no descendants before its owner was killed\n" <> output
 
     for line <- File.read!(record) |> String.split("\n"), do: String.split(line)
+  end
+
+  defp assert_timeout_progress(output, label, phase) do
+    assert [diagnostic] =
+             output
+             |> String.split("\n")
+             |> Enum.filter(
+               &String.starts_with?(&1, "ELZOO CONSUMER PROGRESS #{label} status=owner_terminated")
+             )
+
+    assert diagnostic =~ "phase=#{phase} "
+    assert [_, elapsed] = Regex.run(~r/phase_elapsed_ms=(\d+)/, diagnostic)
+    assert String.to_integer(elapsed) > 0
+    assert byte_size(diagnostic) < 4_096
+    diagnostic
   end
 
   # `ps` rows ("pid stat command") of the PIDs of `pids` that still run, killed so none outlives the case. A

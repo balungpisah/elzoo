@@ -8,6 +8,8 @@ defmodule Elzoo.CureConsumerCase do
   up to three consumer VMs run at the same time (two where `max_cases` is 2, see
   test/test_helper.exs). Consumers that need PostgreSQL stay in
   sequence in `Elzoo.ExportTest`: the CI job prepares one disposable database.
+  ELZ-582 places request-route-retry there too, without a database Need, to
+  avoid overlap with the async skill differential and consumer groups.
   """
   use ExUnit.CaseTemplate
 
@@ -34,7 +36,7 @@ defmodule Elzoo.CureConsumerCase do
   # `0a42370` (the first fast runner job 128581094645): about 65 s, 65 s and 60 s in sequence. The
   # group of a consumer changes only its position in the run, never its test.
   @database_free_groups %{
-    a: ~w(assembly/request-route-retry delivery/routing core/selection state/checkpoint
+    a: ~w(delivery/routing core/selection state/checkpoint
          delivery/request-reply delivery/dead-letter runtime/host),
     b: ~w(assembly/ingest-json-unit runtime/adapter core/wiring core/assembly state/event-log
          delivery/transformation core/edge core/operator),
@@ -96,7 +98,8 @@ defmodule Elzoo.CureConsumerCase do
   # (sequential) to 99.1 s in the last completed repeat, and two later repeats went over the 120 s
   # limit by an unknown amount. 240 s is 2x that 120 s lower bound. The two-VM setup that
   # test/test_helper.exs now enforces on that runner (`max_cases`) is to be measured by the PR's
-  # later repeat series. Sequential consumers keep the 120 s default.
+  # later repeat series. Most sequential consumers keep the 120 s default; the
+  # ELZ-582 database-free serial exception retains its own measured limit in ExportTest.
   @concurrent_timeout 240_000
   def concurrent_timeout, do: @concurrent_timeout
 
@@ -134,19 +137,134 @@ defmodule Elzoo.CureConsumerCase do
   defp consumer_label(ids),
     do: "consumer=" <> if(length(ids) == 1, do: hd(ids), else: "aggregate(#{length(ids)})")
 
+  # ELZ-582: the bounded diagnostic is owned independently of the test
+  # process, from before planning until the compiler-free VM returns. ExUnit
+  # can kill the owner without running its after clause; the on_exit callback
+  # still has the phase record and stops its holder.
+  @doc false
+  def with_consumer_progress(label, phase, fun) do
+    now = System.monotonic_time(:millisecond)
+
+    {:ok, progress} =
+      Agent.start(fn ->
+        %{
+          label: label,
+          started: now,
+          phase: phase,
+          since: now,
+          completed: %{},
+          active: %{},
+          slowest: nil
+        }
+      end)
+
+    cleanup = make_ref()
+
+    ExUnit.Callbacks.on_exit(cleanup, fn ->
+      if Process.alive?(progress) do
+        try do
+          report_progress(progress, :owner_terminated)
+        after
+          Agent.stop(progress)
+        end
+      end
+    end)
+
+    IO.puts("ELZOO CONSUMER PHASE #{label} phase=#{phase} event=start monotonic_ms=#{now}")
+
+    try do
+      result = fun.(progress)
+      report_progress(progress, :completed)
+      result
+    catch
+      kind, reason ->
+        report_progress(progress, kind)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    after
+      Agent.stop(progress)
+      ExUnit.Callbacks.on_exit(cleanup, fn -> :ok end)
+    end
+  end
+
+  defp progress_phase(progress, phase) do
+    now = System.monotonic_time(:millisecond)
+
+    case Agent.get_and_update(progress, fn s ->
+           if s.phase == phase do
+             {nil, s}
+           else
+             elapsed = max(now - s.since, 0)
+
+             {{s.label, s.phase, elapsed},
+              %{s | phase: phase, since: now, completed: Map.put(s.completed, s.phase, elapsed)}}
+           end
+         end) do
+      nil ->
+        :ok
+
+      {label, previous, elapsed} ->
+        IO.puts(
+          "ELZOO CONSUMER PHASE #{label} phase=#{previous} event=end elapsed_ms=#{elapsed} monotonic_ms=#{now}"
+        )
+
+        IO.puts("ELZOO CONSUMER PHASE #{label} phase=#{phase} event=start monotonic_ms=#{now}")
+    end
+  catch
+    # Port cleanup still owns the real process tree, even if a progress
+    # holder has already stopped; a diagnostic must never close its output
+    # pipe or abandon that tree.
+    :exit, _ -> :ok
+    :error, _ -> :ok
+  end
+
+  defp report_progress(progress, status) do
+    s = Agent.get(progress, & &1)
+    now = System.monotonic_time(:millisecond)
+    elapsed = max(now - s.since, 0)
+
+    completed =
+      s.completed |> Enum.sort() |> Enum.map_join(",", fn {phase, ms} -> "#{phase}:#{ms}" end)
+
+    active =
+      s.active
+      |> Enum.sort()
+      |> Enum.map_join(",", fn {name, at} -> "#{name}:#{max(now - at, 0)}ms" end)
+
+    slowest =
+      case s.slowest do
+        nil -> "none"
+        {name, ms} -> "#{name}:#{ms}ms"
+      end
+
+    IO.puts(
+      "ELZOO CONSUMER PHASE #{s.label} phase=#{s.phase} event=end elapsed_ms=#{elapsed} monotonic_ms=#{now}"
+    )
+
+    IO.puts(
+      "ELZOO CONSUMER PROGRESS #{s.label} status=#{status} phase=#{s.phase} phase_elapsed_ms=#{elapsed} total_elapsed_ms=#{max(now - s.started, 0)} completed=#{completed} active=#{active} slowest=#{slowest}"
+    )
+  end
+
   def assert_cure_consumer(ctx, ids, opts \\ []) do
     label = consumer_label(ids)
 
-    timed("#{label} total", fn -> assert_cure_consumer_steps(ctx, ids, opts, label) end)
+    with_consumer_progress(label, :plan_write, fn progress ->
+      timed("#{label} total", fn -> assert_cure_consumer_steps(ctx, ids, opts, label, progress) end)
+    end)
   end
 
-  defp assert_cure_consumer_steps(ctx, ids, opts, label) do
+  defp assert_cure_consumer_steps(ctx, ids, opts, label, progress) do
     plan =
       timed("#{label} plan_write", fn ->
+        # The controlled pre-port owner test holds this actual planning
+        # boundary, after the retained diagnostic has been registered.
+        if before_plan = opts[:before_plan], do: before_plan.(progress)
         plan = Elzoo.Export.plan!(ctx.registry, ids, ctx.destination)
         Elzoo.Export.write!(plan)
         plan
       end)
+
+    progress_phase(progress, :setup)
 
     File.write!(
       Path.join(ctx.destination, "mix.exs"),
@@ -215,7 +333,7 @@ defmodule Elzoo.CureConsumerCase do
         inner_tests,
         if(ai_text_only?, do: @no_provider_check, else: ""),
         label,
-        Keyword.take(opts, [:slowest_modules, :compile_only])
+        Keyword.take(opts, [:slowest_modules, :compile_only]) ++ [progress: progress]
       )
 
     # ELZ-542: the whole-catalogue consumer compiles and starts every ready Piece; it runs no inner test.
@@ -231,7 +349,10 @@ defmodule Elzoo.CureConsumerCase do
       assert_no_provider_behaviour!(ctx.destination)
     end
 
-    if settings != [], do: assert_configuration_before_start!(ctx, paths, settings, label, plan)
+    if settings != [] do
+      progress_phase(progress, :runtime_configuration)
+      assert_configuration_before_start!(ctx, paths, settings, label, plan)
+    end
 
     runtime_paths =
       [
@@ -457,6 +578,8 @@ defmodule Elzoo.CureConsumerCase do
     #{if ai_text_only?, do: @no_provider_check, else: ""}
     """
 
+    progress_phase(progress, :runtime_vm)
+
     {output, status} =
       timed("#{label} runtime_vm", fn ->
         owned_cmd(
@@ -562,8 +685,24 @@ defmodule Elzoo.CureConsumerCase do
   this run after `mix test` returns, and only a run with status 0 and that line passes.
   """
   def run_consumer_suite!(destination, paths, inner_tests, prelude, label, opts \\ []) do
+    case Keyword.fetch(opts, :progress) do
+      {:ok, progress} ->
+        progress_phase(progress, :consumer_bootstrap)
+        run_consumer_suite_steps!(destination, paths, inner_tests, prelude, label, opts, progress)
+
+      :error ->
+        with_consumer_progress(label, :consumer_bootstrap, fn progress ->
+          run_consumer_suite_steps!(destination, paths, inner_tests, prelude, label, opts, progress)
+        end)
+    end
+  end
+
+  defp run_consumer_suite_steps!(destination, paths, inner_tests, prelude, label, opts, progress) do
     bootstrap = Path.join(destination, "isolated.exs")
     finished = "ELZOO CONSUMER SUITE FINISHED " <> Base.encode16(:crypto.strong_rand_bytes(8))
+    token = Base.encode16(:crypto.strong_rand_bytes(8))
+    formatters = ["--formatter", "ExUnit.CLIFormatter", "--formatter", "ElzooConsumerProgress"]
+    formatter = if opts[:compile_only], do: "", else: progress_formatter(token)
 
     # ELZ-542: `compile_only: true` compiles the consumer (warnings are errors) instead of running its tests;
     # ELZ-463: both test commands run with `--warnings-as-errors`. `slowest_modules: n` adds
@@ -580,18 +719,20 @@ defmodule Elzoo.CureConsumerCase do
             "--warnings-as-errors",
             "--slowest-modules",
             Integer.to_string(n)
-            | inner_tests
-          ]
+          ] ++ formatters ++ inner_tests
 
         true ->
-          ["test", "--no-deps-check", "--warnings-as-errors" | inner_tests]
+          ["test", "--no-deps-check", "--warnings-as-errors"] ++ formatters ++ inner_tests
       end
 
     File.write!(bootstrap, """
     unless :code.which(Elzoo.Registry) == :non_existing and :code.which(:"Cure.Elzoo.Core") == :non_existing,
       do: raise("Elzoo leaked into the consumer code path")
     #{prelude}
+    #{formatter}
+    IO.puts(#{inspect("ELZOO COPIED PHASE|" <> token <> "|compile")})
     Mix.CLI.main(#{inspect(command, limit: :infinity)})
+    IO.puts("\n" <> #{inspect("ELZOO COPIED PHASE|" <> token <> "|done")})
     IO.puts(#{inspect(finished)})
     """)
 
@@ -601,7 +742,8 @@ defmodule Elzoo.CureConsumerCase do
       timed("#{label} consumer_mix_test", fn ->
         owned_cmd("elixir", args,
           cd: destination,
-          env: [{"MIX_ENV", "test"}, {"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil}]
+          env: [{"MIX_ENV", "test"}, {"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil}],
+          progress: {progress, token}
         )
       end)
 
@@ -614,6 +756,48 @@ defmodule Elzoo.CureConsumerCase do
     if opts[:slowest_modules], do: IO.puts("#{label} inner summary:\n" <> suite_summary(output))
 
     output
+  end
+
+  # ExUnit's suite_started event is the actual test runner boundary after
+  # Mix compiles the copied project, not an inferred fraction of total time.
+  # Test-file loading may overlap ExUnit execution.
+  # Keep the ordinary CLI formatter as well as this small diagnostic.
+  defp progress_formatter(token) do
+    ~S"""
+    defmodule ElzooConsumerProgress do
+      use GenServer
+      @prefix "ELZOO COPIED PHASE|" <> TOKEN <> "|"
+
+      def init(_), do: {:ok, nil}
+
+      def handle_cast({:suite_started, _}, state) do
+        emit("test")
+        {:noreply, state}
+      end
+
+      def handle_cast({:test_started, %ExUnit.Test{} = test}, state) do
+        emit("started|" <> name(test))
+        {:noreply, state}
+      end
+
+      def handle_cast({:test_finished, %ExUnit.Test{time: time} = test}, state)
+          when is_integer(time) and time >= 0 do
+        emit("finished|" <> name(test) <> "|" <> Integer.to_string(div(time, 1000)))
+        {:noreply, state}
+      end
+
+      def handle_cast(_, state), do: {:noreply, state}
+
+      defp name(test) do
+        (inspect(test.module) <> " " <> Atom.to_string(test.name))
+        |> String.replace(~r/[^A-Za-z0-9 _.:-]/, "_")
+        |> String.slice(0, 160)
+      end
+
+      defp emit(line), do: IO.puts("\n" <> @prefix <> line)
+    end
+    """
+    |> String.replace("TOKEN", inspect(token))
   end
 
   @doc """
@@ -634,6 +818,7 @@ defmodule Elzoo.CureConsumerCase do
         lines
         |> Enum.drop(start)
         |> Enum.take_while(&(not String.starts_with?(&1, "ELZOO CONSUMER SUITE FINISHED ")))
+        |> Enum.reject(&String.starts_with?(&1, "ELZOO COPIED PHASE|"))
         |> Enum.join("\n")
         |> String.trim_trailing()
     end
@@ -668,7 +853,7 @@ defmodule Elzoo.CureConsumerCase do
 
         {:os_pid, os_pid} = Port.info(port, :os_pid)
         send(caller, {self(), :os_pid, os_pid})
-        send(caller, {self(), :result, collect_port(port, [])})
+        send(caller, {self(), :result, collect_port(port, [], opts[:progress], "")})
       end)
 
     os_pid =
@@ -705,12 +890,73 @@ defmodule Elzoo.CureConsumerCase do
     result
   end
 
-  defp collect_port(port, acc) do
+  defp collect_port(port, acc, progress, tail) do
     receive do
-      {^port, {:data, data}} -> collect_port(port, [acc | data])
-      {^port, {:exit_status, status}} -> {IO.iodata_to_binary(acc), status}
+      {^port, {:data, data}} ->
+        tail = collect_progress(progress, tail, data)
+        collect_port(port, [acc | data], progress, tail)
+
+      {^port, {:exit_status, status}} ->
+        {IO.iodata_to_binary(acc), status}
     end
   end
+
+  defp collect_progress(nil, _, _), do: ""
+
+  # Parse only a run's exact marker and a bounded safe test label. Port
+  # chunks may end mid-line; retain at most one marker's worth of tail,
+  # independently of the existing full output/status/finished-token checks.
+  defp collect_progress({progress, token}, tail, data) do
+    {tail, lines} = List.pop_at(:binary.split(tail <> data, "\n", [:global]), -1)
+    prefix = "ELZOO COPIED PHASE|" <> token <> "|"
+    size = byte_size(prefix)
+
+    for <<^prefix::binary-size(^size), body::binary>> <- lines, byte_size(body) <= 200 do
+      copied_progress(progress, :binary.split(body, "|", [:global]))
+    end
+
+    if byte_size(tail) > 512, do: binary_part(tail, byte_size(tail) - 512, 512), else: tail
+  end
+
+  defp copied_progress(progress, ["compile"]), do: progress_phase(progress, :consumer_compile)
+  defp copied_progress(progress, ["test"]), do: progress_phase(progress, :consumer_test)
+  defp copied_progress(progress, ["done"]), do: progress_phase(progress, :consumer_done)
+
+  defp copied_progress(progress, ["started", name]) do
+    if safe_progress_name?(name) do
+      Agent.update(progress, fn s ->
+        if map_size(s.active) < 16 and s.phase == :consumer_test,
+          do: %{s | active: Map.put(s.active, name, System.monotonic_time(:millisecond))},
+          else: s
+      end)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp copied_progress(progress, ["finished", name, duration]) do
+    with true <- safe_progress_name?(name),
+         {ms, ""} when ms >= 0 and ms <= 1_800_000 <- Integer.parse(duration) do
+      Agent.update(progress, fn s ->
+        slowest =
+          case s.slowest do
+            {_, previous} when previous >= ms -> s.slowest
+            _ -> {name, ms}
+          end
+
+        %{s | active: Map.delete(s.active, name), slowest: slowest}
+      end)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp copied_progress(_, _), do: :ok
+
+  defp safe_progress_name?(name),
+    do:
+      byte_size(name) in 1..160 and String.valid?(name) and
+        String.match?(name, ~r/^[A-Za-z0-9 _.:\-]+$/)
 
   # Stop the tree from the root down until no new child appears (a stopped process does not fork, and its
   # children keep it as parent), then kill every stopped process. ELZ-291: `kill -STOP` returns before its

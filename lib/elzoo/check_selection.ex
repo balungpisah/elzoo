@@ -11,6 +11,9 @@ defmodule Elzoo.CheckSelection do
   # Elzoo.CureConsumerCase.postgres_consumer_ids/0. ELZ-091 added integration/ai-text: its closure
   # reaches integration/sql through delivery/effect-intent.
   @postgres_consumer_ids ~w(integration/sql integration/jobs assembly/durable-job integration/ai-text state/scheduler)
+  # ELZ-582: this database-free per-ID consumer runs in the serial ExportTest
+  # lane, after the async suites; it remains in the consumers part.
+  @serial_database_free_consumer_ids ~w(assembly/request-route-retry)
   @parts ~w(root-a root-b aggregate consumers-db consumers)
 
   # ELZ-542: the constants of the aggregate shards; scripts/aggregate-shards.py reads the same file and the same rule.
@@ -140,6 +143,7 @@ defmodule Elzoo.CheckSelection do
 
   def aggregate_tags, do: @aggregate_tags
   def postgres_consumer_ids, do: @postgres_consumer_ids
+  def serial_database_free_consumer_ids, do: @serial_database_free_consumer_ids
   def parts, do: @parts
   def piece_root_tests, do: @piece_root_tests
 
