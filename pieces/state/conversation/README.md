@@ -315,6 +315,43 @@ The offline step, in this order:
    `{:ok, _}` (its verification passed).
 5. Only then route writes to the new owner.
 
+## Wave 4 cutover from the version 1 channel
+
+1. Stop ingress to the channel being moved. Let the old deployment finish
+   its in-flight writes, Runs and reply waits, resolve or explicitly abandon
+   pending ASKs, and settle its outbox custody. Then freeze all writes and
+   acknowledgements for this channel before taking its final snapshot,
+   including any other process acting on its resource, operations or outbox.
+   Keep the settled native history available under the same tenant, actor
+   and profile. If the command namespace is dedicated, leave it frozen as a
+   read-only archive. If other users must keep writing, take a consistent
+   read-only snapshot for scoped access to the old resource, outcomes and
+   outbox, including their stream and checkpoint data.
+2. Read the frozen old resource under its trusted scope. Pass a snapshot
+   with only the `"conversation"` field to `Conversation.import_v1/3`.
+   Use a new segment-valid conversation reference, retaining message IDs
+   and Run IDs. Let the new deployment establish its own reply custody.
+   Keep the destination exclusive until the import returns
+   `{:ok, _}`. After an interruption use the same frozen snapshot and
+   target. A legacy tenant outside the segment rules can export to a valid
+   reference. To resume that tenant's live channel also requires moving
+   its native history and authority to a valid tenant.
+3. Provision an independently empty command Store namespace, such as a
+   newly migrated PostgreSQL schema. Build every current command handle,
+   the host command Store and its outbox view against that same namespace.
+   Use the imported Conversation Store for its owner and reads. Bind a
+   new authorized source ID (and a new reply source ID in the reply
+   profile) to the new resource and keep the existing native target. A
+   new resource ID alone shares the old tenant command stream.
+4. Start the channel and switch signed ingress only after validation and
+   import succeed. Producers start at CheckedCommand resource revision 0
+   and then use its live revision. Operators read archived outcomes with
+   `CheckedCommand.result/3` using the old tenant, actor and operation ID.
+   Read the old resource with `CheckedCommand.resource/3` using the old
+   resource grant. Keep ingress stopped on a failed preflight. If the new
+   deployment has accepted a write, reconcile both histories offline before
+   reopening the old deployment.
+
 ## Evidence
 
 - `cure/elzoo/conversation.cure`: the pinned Cure checks the types and the
@@ -398,3 +435,26 @@ consumer's.
   (to move, give every node that writes or reads a stream the new copy before
   any node writes a longer text). A host may keep a stricter bound of its own
   (the wave 4 channel keeps its 4,096-byte check).
+
+- ELZ-572: the Wave 4 example adds an offline cutover from its version 1
+  CheckedCommand resource. Follow the procedure above. The new resource
+  starts at revision 0. Its Conversation history and native Run summaries
+  remain available. Sign new operations under the new binding and use
+  scoped archive reads for old outcomes. Exact retries must match the
+  current descriptor and signed request.
+
+  Before starting the Conversation owner, `start_link/1` checks that all
+  active handles use the configured atomic command Store, including when
+  empty. It checks the whole selected tenant's command stream in pages
+  of at most 64 rows, with at most 4,096 rows, 1,048,576 payload bytes per
+  row and 4,294,967,296 payload bytes in one scan. Every page and the
+  final read must agree with the sampled head. Head movement restarts at
+  sequence 1 up to five total attempts. A valid empty or current stream
+  passes. A stable valid stream carrying a version 1 Wave 4 input, reply,
+  association, reply-association or answer descriptor returns
+  `{:error, :legacy_command_store}`. A Store mismatch, non-atomic Store,
+  invalid head or row, failed read, pruned or over-bound stream or
+  exhausted restart budget returns `{:error, :invalid_options}`. These
+  failures perform no startup append or acknowledgement. The scan
+  validates individual command and maintenance rows. CheckedCommand
+  still validates cross-row semantics when loading its projection.

@@ -149,6 +149,8 @@ defmodule Elzoo.Wave4ChannelExample do
   @cursor_max_records 4_096
   @cursor_max_record_bytes 1_048_576
   @cursor_max_bytes @cursor_max_records * @cursor_max_record_bytes
+  @command_scan_page_size 64
+  @legacy_descriptor_ids ~w(wave4/input wave4/reply wave4/association wave4/reply-association wave4/answer)
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -180,18 +182,20 @@ defmodule Elzoo.Wave4ChannelExample do
     with {:ok, profile} <- profile(Keyword.fetch!(opts, :profile)),
          {:ok, target} <- select_target(profile, Keyword.fetch!(opts, :bindings)),
          handles when is_map(handles) <- Keyword.fetch!(opts, :handles),
-         true <- handles?(handles, profile),
+         command_store <- Keyword.fetch!(opts, :command_store),
+         true <- handles?(handles, profile, command_store),
          {:ok, native} <- native(Keyword.fetch!(opts, :native), profile, target),
          authority when is_function(authority, 4) <- Keyword.fetch!(opts, :authority),
          policy when is_function(policy, 3) <- Keyword.fetch!(opts, :policy),
          clock when is_function(clock, 0) <- Keyword.fetch!(opts, :clock),
          true <- Process.alive?(native.run_owner),
+         :ok <- validate_command_store(command_store, profile.tenant),
          {:ok, conversation} <- conversation(Keyword.fetch!(opts, :conversation_store), profile) do
       {:ok,
        %{
          profile: profile,
          target: target,
-         command_store: Keyword.fetch!(opts, :command_store),
+         command_store: command_store,
          conversation: conversation,
          delivered: %{},
          held: %{},
@@ -220,6 +224,7 @@ defmodule Elzoo.Wave4ChannelExample do
          completed: %{}
        }}
     else
+      {:error, :legacy_command_store} -> {:stop, :legacy_command_store}
       {:error, {:conversation, reason}} -> {:stop, {:conversation, reason}}
       _ -> {:stop, :invalid_options}
     end
@@ -7861,14 +7866,112 @@ defmodule Elzoo.Wave4ChannelExample do
     _ -> {:error, :binding}
   end
 
-  defp handles?(handles, profile) do
+  defp handles?(handles, profile, store) do
     required =
       if reply_profile?(profile),
         do: [:input, :reply_input, :association, :reply_association, :answer, :reply_custody],
         else: [:input, :association, :answer]
 
-    Enum.all?(required, &match?(%CheckedCommand.Handle{}, handles[&1]))
+    Enum.all?(required, &match?(%CheckedCommand.Handle{store: ^store}, handles[&1]))
   end
+
+  defp validate_command_store(store, tenant) do
+    case DurableLog.Store.read(store, :capabilities, []) do
+      %{append_visibility: :atomic} -> scan_command_store(store, tenant, checked_stream(tenant), 5)
+      _ -> {:error, :invalid_options}
+    end
+  end
+
+  defp scan_command_store(_store, _tenant, _stream, 0), do: {:error, :invalid_options}
+
+  defp scan_command_store(store, tenant, stream, attempts) do
+    with {:ok, head} <- command_scan_head(store, stream) do
+      fold = CheckedCommand.fold()
+
+      case scan_command_pages(store, tenant, stream, head, fold, 1, false) do
+        {:ok, false} -> :ok
+        {:ok, true} -> {:error, :legacy_command_store}
+        :moved -> scan_command_store(store, tenant, stream, attempts - 1)
+        {:error, :invalid_options} = error -> error
+      end
+    end
+  end
+
+  defp command_scan_head(store, stream) do
+    case DurableLog.Store.read(store, :head, [stream]) do
+      {:ok, %{low_water: 0} = head} ->
+        if valid_cursor_head?(head, stream), do: {:ok, head}, else: {:error, :invalid_options}
+
+      _ ->
+        {:error, :invalid_options}
+    end
+  end
+
+  defp scan_command_pages(store, tenant, stream, head, fold, from, legacy?) do
+    if from > head.revision do
+      case command_scan_head(store, stream) do
+        {:ok, ^head} -> {:ok, legacy?}
+        {:ok, _moved} -> :moved
+        error -> error
+      end
+    else
+      count = min(@command_scan_page_size, head.revision - from + 1)
+
+      case DurableLog.Store.read(store, :read, [stream, from, count]) do
+        {:ok, rows, ^head} when is_list(rows) and length(rows) == count ->
+          with {:ok, legacy?} <- scan_command_rows(rows, tenant, stream, fold, from, legacy?) do
+            scan_command_pages(store, tenant, stream, head, fold, from + count, legacy?)
+          end
+
+        {:ok, _rows, %{low_water: 0} = moved} when moved != head ->
+          if valid_cursor_head?(moved, stream), do: :moved, else: {:error, :invalid_options}
+
+        _ ->
+          {:error, :invalid_options}
+      end
+    end
+  end
+
+  defp scan_command_rows([], _tenant, _stream, _fold, _sequence, legacy?), do: {:ok, legacy?}
+
+  defp scan_command_rows([row | rest], tenant, stream, fold, sequence, legacy?) do
+    row = if is_struct(row, DurableLog.Record), do: Map.from_struct(row), else: row
+
+    with %{stream: ^stream, sequence: ^sequence} when map_size(row) == 7 <- row,
+         :ok <- DurableLog.validate_row(row, fold, %{max_record_bytes: @cursor_max_record_bytes}),
+         {:ok, legacy_row?} <- legacy_command_row(row, tenant) do
+      scan_command_rows(rest, tenant, stream, fold, sequence + 1, legacy? or legacy_row?)
+    else
+      _ -> {:error, :invalid_options}
+    end
+  end
+
+  defp legacy_command_row(
+         %{kind: "checked_command", schema_version: version, payload: bytes},
+         tenant
+       ) do
+    with {:ok, %{version: ^version, descriptor: {id, descriptor_version, _}} = record} <-
+           CheckedCommand.Codec.decode_record(bytes),
+         :ok <- CheckedCommand.Projection.validate_record(record, tenant) do
+      {:ok, descriptor_version == 1 and id in @legacy_descriptor_ids}
+    else
+      _ -> {:error, :invalid_options}
+    end
+  end
+
+  defp legacy_command_row(
+         %{kind: "checked_command_maintenance", schema_version: 1, payload: bytes},
+         _tenant
+       ) do
+    with {:ok, watermark} <- CheckedCommand.Codec.decode_marker(bytes),
+         true <- DurableLog.Codec.uint?(watermark) do
+      {:ok, false}
+    else
+      _ -> {:error, :invalid_options}
+    end
+  end
+
+  defp legacy_command_row(_row, _tenant), do: {:error, :invalid_options}
 
   defp native(native, profile, target) when is_map(native) do
     required = [
