@@ -808,7 +808,9 @@ defmodule Elzoo.CureConsumerCase do
 
       File.write!(script, """
       [out | files] = System.argv()
-      mark = fn phase -> IO.puts(#{inspect("ELZOO COPIED PHASE|" <> token <> "|")} <> phase) end
+      # A compiler file can write ordinary partial output; each marker must
+      # begin on its own line even if the preceding output did not end one.
+      mark = fn phase -> IO.puts(#{inspect("\nELZOO COPIED PHASE|" <> token <> "|")} <> phase) end
       mark.("timeout_start")
       {:ok, _} = Application.ensure_all_started(:ex_unit)
       Code.require_file(#{inspect(helper)})

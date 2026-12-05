@@ -262,6 +262,23 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
       CureConsumerCase.declared_timeouts([tagged, untagged], File.cwd!(), compile_files: [tagged])
     end
 
+    # A different file without ExUnit tests adds no timeout-map entry.
+    # Replacing the requested untagged file with this one leaves the two
+    # preseeded keys and completed count unchanged, but not file identity.
+    unexpected = Path.join(dir, "unexpected_no_tag.exs")
+
+    File.write!(unexpected, """
+    defmodule Elzoo.TimeoutUnexpectedFixture do
+      def value, do: :ok
+    end
+    """)
+
+    assert_raise RuntimeError, ~r/coverage mismatch: requested 2, completed 2/, fn ->
+      CureConsumerCase.declared_timeouts([tagged, untagged], File.cwd!(),
+        compile_files: [tagged, unexpected]
+      )
+    end
+
     File.write!(untagged, "System.halt(0)")
 
     assert_raise RuntimeError,
@@ -332,10 +349,38 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     dir = CureConsumerCase.create_destination!()
     on_exit(fn -> File.rm_rf!(dir) end)
     pid_file = Path.join(dir, "child.pid")
-    fixture = Path.join(dir, "slow_test.exs")
 
-    File.write!(fixture, """
-    IO.puts("UNRETAINED_TIMEOUT_OUTPUT_SENTINEL")
+    # Give the compiler observations real repository-relative labels, not
+    # merely the redaction used for files outside the repository.
+    relative_dir = Path.basename(dir)
+    fixtures = Path.join(File.cwd!(), relative_dir)
+    on_exit(fn -> File.rm_rf!(fixtures) end)
+    File.mkdir!(fixtures)
+    done = Path.join(fixtures, "done_test.exs")
+    held = Path.join(fixtures, "slow_test.exs")
+
+    # The trailing partial write occurs before the actual each_file callback.
+    # The held source also writes without a newline, so interleaving the two
+    # compiler workers cannot repair the missing marker boundary.
+    ready = Path.join(dir, "source_finished")
+
+    File.write!(
+      done,
+      @timeout_fixture_b <>
+        """
+        IO.write("ORDINARY_PARTIAL_COMPILER_OUTPUT")
+        File.write!(#{inspect(ready)}, "ready")
+        """
+    )
+
+    File.write!(held, """
+    # Wait for the other source's explicit signal, not elapsed time.
+    Stream.repeatedly(fn ->
+      Process.sleep(10)
+      File.exists?(#{inspect(ready)})
+    end) |> Enum.find(& &1)
+
+    IO.write("UNRETAINED_TIMEOUT_OUTPUT_SENTINEL")
     port = Port.open({:spawn_executable, System.find_executable("sleep")}, [:exit_status, args: ["120"]])
     {:os_pid, descendant} = Port.info(port, :os_pid)
     File.write!(#{inspect(pid_file)}, System.pid() <> " " <> Integer.to_string(descendant))
@@ -347,15 +392,20 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     end
     """)
 
-    output = timeout_owner!(dir, fixture, :timeout_require, 20_000)
+    output = timeout_owner!(dir, [done, held], :timeout_require, 20_000)
 
     # Check the actual process tree even if a later diagnostic assertion fails.
     assert File.exists?(pid_file), "the child did not reach the fixture before its owner was killed"
     assert kill_running(String.split(File.read!(pid_file)), 0) == []
     diagnostic = assert_timeout_progress(output, "timeout_guard", :timeout_require)
-    assert diagnostic =~ "missing=1 compiled=0"
+
+    assert diagnostic =~
+             "missing=2 compiled=1 last=#{relative_dir}/done_test.exs remaining_sample=#{relative_dir}/slow_test.exs "
+
+    refute diagnostic =~ "ORDINARY_PARTIAL_COMPILER_OUTPUT"
     refute diagnostic =~ "UNRETAINED_TIMEOUT_OUTPUT_SENTINEL"
     refute diagnostic =~ dir
+    refute diagnostic =~ File.cwd!()
   end
 
   test "the killed pre-child timeout owner retains progress and removes scratch without launching a port" do
@@ -364,14 +414,14 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
     fixture = Path.join(dir, "not_loaded_test.exs")
     File.write!(fixture, @timeout_fixture_no_tag)
 
-    output = timeout_owner!(dir, fixture, :timeout_pre_child, 1_500)
+    output = timeout_owner!(dir, [fixture], :timeout_pre_child, 1_500)
     diagnostic = assert_timeout_progress(output, "timeout_guard", :timeout_pre_child)
     assert diagnostic =~ "missing=1 compiled=0"
     refute output =~ "phase=timeout_launch event=start"
     refute diagnostic =~ dir
   end
 
-  defp timeout_owner!(dir, fixture, phase, limit) do
+  defp timeout_owner!(dir, files, phase, limit) do
     owner = Path.join(dir, "owner.exs")
 
     File.write!(owner, """
@@ -383,7 +433,7 @@ defmodule Elzoo.CureConsumerCaseHelperTest do
 
       @tag timeout: #{limit}
       test "owner" do
-        Elzoo.CureConsumerCase.declared_timeouts([#{inspect(fixture)}], #{inspect(File.cwd!())},
+        Elzoo.CureConsumerCase.declared_timeouts(#{inspect(files)}, #{inspect(File.cwd!())},
           before_child: fn progress, scratch ->
             :persistent_term.put(:held_progress, progress)
             :persistent_term.put(:held_scratch, scratch)
