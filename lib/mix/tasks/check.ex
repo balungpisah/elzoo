@@ -3,7 +3,8 @@ defmodule Mix.Tasks.Check do
   Run the full check. Three opt-in forms exist: `--affected BASE` runs only the consumers that a change
   can affect, and `--part root-a|root-b|aggregate|consumers-db|consumers` runs one of five disjoint parts of
   the full check, so that CI can run them at the same time. The five parts together run exactly the
-  tests of the full check. The aggregate part runs one shard at a time, `--part aggregate --shard I/K`
+  tests of the full check. The root-a part runs one shard at a time (`--part root-a --shard I/K`), with the Ash spike in shard 1.
+  The aggregate part runs one shard at a time, `--part aggregate --shard I/K`
   (ELZ-542): `K` must equal the count of `Elzoo.CheckSelection.aggregate_shards/1` and `I` must be in `1..K`,
   and shard 1 also runs the whole-catalogue test. `--piece BASE` is the small gate of a Piece-only change: format, compile,
   ledger, the Registry, the classifier guard `scripts/test-ci-change-class.py` (ELZ-224), and the tests of the changed Pieces, their dependants, the root tests that read
@@ -16,6 +17,8 @@ defmodule Mix.Tasks.Check do
   use Mix.Task
 
   @shortdoc "Compile Cure, run runtime checks, and print the acceptance marker"
+  # Half the 40-minute root-a job limit.
+  @root_a_budget_ms 1_200_000
 
   @impl Mix.Task
   def run(args) do
@@ -45,6 +48,15 @@ defmodule Mix.Tasks.Check do
             {:error, reason} -> Mix.raise("mix check --part aggregate refuses: #{reason}")
           end
 
+        ["--part", "root-a", "--shard", spec] ->
+          case Elzoo.CheckSelection.root_a_part(spec) do
+            {:ok, shard} -> {nil, shard, nil}
+            {:error, reason} -> Mix.raise("mix check --part root-a refuses: #{reason}")
+          end
+
+        ["--part", "root-a"] ->
+          Mix.raise("mix check --part root-a needs --shard I/K (ELZ-543)")
+
         ["--part", "aggregate"] ->
           Mix.raise(
             "mix check --part aggregate needs --shard I/K (ELZ-542); the aggregate part runs one shard at a time"
@@ -60,8 +72,8 @@ defmodule Mix.Tasks.Check do
 
         _ ->
           Mix.raise(
-            "usage: mix check [--affected BASE | --part root-a|root-b|consumers-db|consumers | " <>
-              "--part aggregate --shard I/K | --piece BASE]; use mix test for a targeted run"
+            "usage: mix check [--affected BASE | --part root-b|consumers-db|consumers | " <>
+              "--part root-a|aggregate --shard I/K | --piece BASE]; use mix test for a targeted run"
           )
       end
 
@@ -87,7 +99,7 @@ defmodule Mix.Tasks.Check do
     stage(started, "ledger", fn -> Mix.Task.run("elzoo.ledger", ["--check"]) end)
     # The Ash spike belongs only to root-a; the other parts run beside it.
     # The small gate does not run it either (see the LIMIT line of its report).
-    if is_nil(piece_changes) and (is_nil(part) or part == "root-a"),
+    if is_nil(piece_changes) and Elzoo.CheckSelection.ash_spike?(part),
       do: stage(started, "ash_spike", fn -> Mix.Task.run("elzoo.ash_spike", []) end)
 
     registry = stage(started, "registry_load", fn -> Elzoo.Registry.load!() end)
@@ -121,10 +133,36 @@ defmodule Mix.Tasks.Check do
     for {name, command, args} <- Elzoo.CheckSelection.guards(selection),
         do: stage(started, name, fn -> run_guard(name, command, args) end)
 
+    suite_started = System.monotonic_time(:millisecond)
+
     stage(started, if(piece_changes, do: "piece_suite", else: "root_suite"), fn ->
       Mix.Task.run("test", Elzoo.CheckSelection.test_args(selection))
     end)
+
+    report_root_a_budget(selection, System.monotonic_time(:millisecond) - suite_started)
   end
+
+  defp report_root_a_budget(%{part: "root-a", shard: shard, count: count, dirs: dirs}, elapsed)
+       when elapsed > @root_a_budget_ms do
+    seconds = :erlang.float_to_binary(elapsed / 1000, decimals: 3)
+    budget = div(@root_a_budget_ms, 1000)
+    line = "ELZOO ROOT A SHARD OVER BUDGET #{shard}/#{count}: #{seconds} s > #{budget} s"
+    Mix.shell().info(line)
+    Mix.shell().info("Piece directories: #{Enum.join(dirs, ", ")}")
+
+    Mix.shell().info(
+      "Use the slowest modules above to lower root_shard_size or add a directory to root_heavy."
+    )
+
+    Mix.shell().info("::warning title=Root-a shard over budget::#{line}")
+
+    if summary = System.get_env("GITHUB_STEP_SUMMARY"),
+      do: File.write(summary, line <> "\n", [:append])
+
+    :ok
+  end
+
+  defp report_root_a_budget(_selection, _elapsed), do: :ok
 
   # ELZ-224: a guard prints its output and fails the check when it exits non-zero or cannot start.
   defp run_guard(name, command, args) do

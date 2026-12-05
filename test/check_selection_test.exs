@@ -296,23 +296,31 @@ defmodule Elzoo.CheckSelectionTest do
         script
       end
 
-    # ELZ-542: the aggregate part runs one matrix shard per job; GitHub substitutes the expressions before the run.
-    shard_arg = "--shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}"
+    # GitHub substitutes the index and the count of each part's matrix.
+    shard_counts = %{"root-a" => "root_count", "aggregate" => "aggregate_count"}
 
-    assert scripts ==
-             for(
-               part <- Selection.parts(),
-               do:
-                 "sh scripts/run-ci-check.sh --part #{part}" <>
-                   if(part == "aggregate", do: " " <> shard_arg, else: "")
-             )
+    expected =
+      Enum.map(Selection.parts(), fn part ->
+        command = "sh scripts/run-ci-check.sh --part #{part}"
+
+        case Map.fetch(shard_counts, part) do
+          {:ok, output} ->
+            command <> " --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.#{output} }}"
+
+          :error ->
+            command
+        end
+      end)
+
+    assert scripts == expected
 
     scripts =
       Enum.map(
         scripts,
         &(&1
           |> String.replace("${{ matrix.shard }}", "2")
-          |> String.replace("${{ needs.check-plan.outputs.aggregate_count }}", "5"))
+          |> String.replace("${{ needs.check-plan.outputs.aggregate_count }}", "5")
+          |> String.replace("${{ needs.check-plan.outputs.root_count }}", "4"))
       )
 
     root = git_fixture()
@@ -333,7 +341,13 @@ defmodule Elzoo.CheckSelectionTest do
           ]
         )
 
-      shard = if part == "aggregate", do: "--shard\n2/5\n", else: ""
+      shard =
+        case part do
+          "aggregate" -> "--shard\n2/5\n"
+          "root-a" -> "--shard\n2/4\n"
+          _ -> ""
+        end
+
       assert output == "scripts/run-ci-check.sh\n--part\n#{part}\n" <> shard
     end
   end
@@ -424,11 +438,10 @@ defmodule Elzoo.CheckSelectionTest do
   test "a part names its markers, filters and report" do
     assert Selection.parts() == ["root-a", "root-b", "aggregate", "consumers-db", "consumers"]
 
-    unsharded = Selection.parts() -- ["aggregate"]
+    unsharded = Selection.parts() -- ["aggregate", "root-a"]
 
     assert Enum.map(unsharded, &Selection.success_marker(Selection.part(&1))) ==
              [
-               "ELZOO ROOT A SUITE PASSED",
                "ELZOO ROOT B SUITE PASSED",
                "ELZOO CONSUMERS DB PASSED",
                "ELZOO CONSUMERS PASSED"
@@ -545,8 +558,16 @@ defmodule Elzoo.CheckSelectionTest do
       end
     end
 
-    assert_raise Mix.Error, ~r/usage: mix check/, fn ->
-      Mix.Tasks.Check.run(["--part", "root-a", "--shard", "1/#{count}"])
+    root_count = length(Selection.root_a_shards())
+
+    assert_raise Mix.Error, ~r/mix check --part root-a needs --shard I\/K/, fn ->
+      Mix.Tasks.Check.run(["--part", "root-a"])
+    end
+
+    message = "root-a shard count mismatch: plan K=#{root_count + 1}, repository K=#{root_count}"
+
+    assert_raise Mix.Error, ~r/#{Regex.escape(message)}/, fn ->
+      Mix.Tasks.Check.run(["--part", "root-a", "--shard", "1/#{root_count + 1}"])
     end
   end
 
@@ -649,6 +670,87 @@ defmodule Elzoo.CheckSelectionTest do
 
       for spec <- ["1", "a/b", "1/#{count}/1", "", "-1/#{count}"],
           do: assert({:error, "malformed --shard" <> _} = Selection.aggregate_part(registry, spec))
+    end
+  end
+
+  describe "root-a shards" do
+    test "the count follows the root constants even at the shard size boundary" do
+      for {count, expected} <- [{0, 0}, {1, 1}, {60, 1}, {61, 2}, {153, 3}] do
+        members = ids(count)
+        shards = Selection.piece_shards(members, 60, [])
+        assert length(shards) == expected
+        assert Enum.sort(List.flatten(shards)) == members
+      end
+
+      assert_raise ArgumentError, ~r/heavy ID/, fn ->
+        Selection.piece_shards(ids(61), 60, ["family/missing"])
+      end
+    end
+
+    test "Python and Elixir produce identical root shards and directory digests" do
+      {output, 0} = System.cmd("python3", ["scripts/aggregate-shards.py", "list"])
+      %{"root_shards" => python, "root_digests" => digests} = Jason.decode!(output)
+      elixir = Selection.root_a_shards()
+      assert python == elixir
+      assert digests == Enum.map(elixir, &Selection.shard_digest/1)
+      members = List.flatten(elixir)
+      assert Enum.uniq(members) == members
+
+      for id <- Selection.aggregate_constants()["root_heavy"] do
+        assert ["pieces/#{id}"] in elixir
+      end
+    end
+
+    test "only Mix-discoverable Piece tests outside root-b supply root IDs" do
+      root = git_fixture()
+
+      files = [
+        "pieces/assembly/run-engine/test/elzoo/run_engine_test.exs",
+        "pieces/examples-only/piece/examples/nested/sample_test.exs",
+        "pieces/visible/piece/examples/sample_test.exs",
+        "pieces/visible/piece/test/live_test.exs",
+        "pieces/hidden-only/piece/.scratch/sample_test.exs",
+        "test/root_test.exs"
+      ]
+
+      for path <- files do
+        full_path = Path.join(root, path)
+        File.mkdir_p!(Path.dirname(full_path))
+        File.write!(full_path, "")
+      end
+
+      for {path, body} <- [
+            {"registry/catalogue.json", %{entries: [%{id: "visible/piece", status: "ready"}]}},
+            {"test/support/aggregate_shards.json",
+             %{shard_size: 2, heavy: [], root_shard_size: 1, root_heavy: []}}
+          ] do
+        full_path = Path.join(root, path)
+        File.mkdir_p!(Path.dirname(full_path))
+        File.write!(full_path, Jason.encode!(body))
+      end
+
+      {output, 0} = System.cmd("python3", ["scripts/aggregate-shards.py", "list", root])
+      %{"root_shards" => python, "root_digests" => digests} = Jason.decode!(output)
+      assert Selection.root_a_shards(root) == [["pieces/visible/piece"]]
+      assert python == [["pieces/visible/piece"]]
+      assert digests == [Selection.shard_digest(["pieces/visible/piece"])]
+    end
+
+    test "the shard selection names the directories and assigns the Ash spike once" do
+      shards = Selection.root_a_shards()
+      count = length(shards)
+
+      for {directories, index} <- Enum.with_index(shards, 1) do
+        assert {:ok, selection} = Selection.root_a_part("#{index}/#{count}")
+        assert selection.dirs == directories
+        assert Selection.ash_spike?(selection) == (index == 1)
+
+        assert Selection.success_marker(selection) ==
+                 "ELZOO ROOT A SHARD PASSED #{index}/#{count} dirs=#{Selection.shard_digest(directories)}"
+      end
+
+      assert {:error, _} = Selection.root_a_part("#{count + 1}/#{count}")
+      assert {:error, _} = Selection.root_a_part("0/#{count}")
     end
   end
 
@@ -953,9 +1055,16 @@ defmodule Elzoo.CheckSelectionTest do
           "1/#{length(Selection.aggregate_shards(Elzoo.Registry.load!()))}"
         )
 
+      {:ok, root_shard} = Selection.root_a_part("1/#{length(Selection.root_a_shards())}")
+
       others =
-        [Selection.full(ctx.registry), select(ctx.registry, ["pieces/core/port/README.md"]), shard] ++
-          Enum.map(Selection.parts() -- ["aggregate"], &Selection.part/1)
+        [
+          Selection.full(ctx.registry),
+          select(ctx.registry, ["pieces/core/port/README.md"]),
+          shard,
+          root_shard
+        ] ++
+          Enum.map(Selection.parts() -- ["aggregate", "root-a"], &Selection.part/1)
 
       for other <- others, do: refute(marker == Selection.success_marker(other))
       refute marker =~ "ELZOO CHECK PASSED"

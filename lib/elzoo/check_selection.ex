@@ -144,7 +144,7 @@ defmodule Elzoo.CheckSelection do
   def piece_root_tests, do: @piece_root_tests
 
   @doc """
-  One of five disjoint parts of the full check: two fixed root groups, the aggregate consumer,
+  One of five disjoint parts of the full check: two root groups, the aggregate consumer,
   PostgreSQL per-ID consumers and database-free per-ID consumers. Together they select exactly
   the tests of the full check; test/export_test.exs checks the partition over the loaded suite.
   """
@@ -155,7 +155,22 @@ defmodule Elzoo.CheckSelection do
   `{:ok, selection}` or `{:error, reason}`: `K` must equal the count of `aggregate_shards/1` and `I` must be in `1..K`.
   """
   def aggregate_part(registry, spec) when is_binary(spec) do
-    shards = aggregate_shards(registry)
+    select_shard(aggregate_shards(registry), spec, "aggregate", "registry", :ids)
+  end
+
+  @doc "Select the root-a shard that runs the given Piece directories in the root project."
+  def root_a_part(spec, root \\ File.cwd!()) when is_binary(spec) do
+    with {:ok, selection} <- select_shard(root_a_shards(root), spec, "root-a", "repository", :dirs) do
+      {:ok, Map.put(selection, :root, root)}
+    end
+  end
+
+  @doc "The Ash spike runs in the full and affected checks and in root-a shard 1."
+  def ash_spike?(nil), do: true
+  def ash_spike?(%{part: "root-a", shard: 1}), do: true
+  def ash_spike?(_part), do: false
+
+  defp select_shard(shards, spec, part, count_source, directory_key) do
     count = length(shards)
 
     case Regex.run(~r/\A([1-9][0-9]*)\/([1-9][0-9]*)\z/, spec) do
@@ -164,22 +179,22 @@ defmodule Elzoo.CheckSelection do
 
         cond do
           k != count ->
-            {:error, "aggregate shard count mismatch: plan K=#{k}, registry K=#{count}"}
+            {:error, "#{part} shard count mismatch: plan K=#{k}, #{count_source} K=#{count}"}
 
           i > count ->
-            {:error, "aggregate shard #{i} is outside 1..#{count}"}
+            {:error, "#{part} shard #{i} is outside 1..#{count}"}
 
           true ->
-            ids = Enum.at(shards, i - 1)
+            members = Enum.at(shards, i - 1)
 
             {:ok,
              %{
+               directory_key => members,
                mode: :part,
-               part: "aggregate",
+               part: part,
                shard: i,
                count: count,
-               ids: ids,
-               digest: shard_digest(ids)
+               digest: shard_digest(members)
              }}
         end
 
@@ -196,15 +211,69 @@ defmodule Elzoo.CheckSelection do
   scripts/aggregate-shards.py applies the same rule; test/check_selection_test.exs compares the two.
   """
   def aggregate_shards(registry, constants \\ aggregate_constants()) do
-    shard_partition(ready_ids(registry), constants)
+    aggregate =
+      case constants do
+        %{"root_shard_size" => _, "root_heavy" => _} when map_size(constants) == 4 ->
+          Map.drop(constants, ["root_shard_size", "root_heavy"])
+
+        _ ->
+          constants
+      end
+
+    shard_partition(ready_ids(registry), aggregate)
   end
 
   def aggregate_constants(root \\ File.cwd!()) do
     root |> Path.join(@aggregate_shards_file) |> File.read!() |> Jason.decode!()
   end
 
+  @doc "Root-a Piece directories, partitioned with the same rule as the aggregate IDs."
+  def root_a_shards(root \\ File.cwd!()) do
+    %{"root_shard_size" => size, "root_heavy" => heavy} = aggregate_constants(root)
+
+    ids =
+      root
+      |> root_a_files()
+      |> Enum.map(&piece_id_from_test/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    for shard <- piece_shards(ids, size, heavy) do
+      Enum.map(shard, &"pieces/#{&1}")
+    end
+  end
+
+  defp root_a_files(root) do
+    for directory <- ["test", "pieces"],
+        path <- Path.wildcard(Path.join([root, directory, "**/*_test.exs"])),
+        File.regular?(path),
+        relative = Path.relative_to(path, root),
+        relative not in @root_b_tests,
+        "examples" not in Path.split(relative),
+        not String.ends_with?(relative, "test_helper.exs"),
+        do: relative
+  end
+
+  defp piece_id_from_test(path) do
+    case Path.split(path) do
+      ["pieces", family, piece, _ | _] -> family <> "/" <> piece
+      _ -> nil
+    end
+  end
+
   def shard_partition(ready, %{"shard_size" => size, "heavy" => heavy} = constants)
-      when map_size(constants) == 2 do
+      when map_size(constants) == 2,
+      do: piece_shards(ready, size, heavy)
+
+  def shard_partition(_ready, constants),
+    do:
+      raise(
+        ArgumentError,
+        "the constants must hold exactly shard_size and heavy: #{inspect(constants)}"
+      )
+
+  @doc "Deal sorted IDs over the requested shards, with each heavy ID alone in list order."
+  def piece_shards(ready, size, heavy) do
     unless is_integer(size) and size > 0,
       do: raise(ArgumentError, "shard_size must be a positive integer, not #{inspect(size)}")
 
@@ -240,13 +309,6 @@ defmodule Elzoo.CheckSelection do
 
     Enum.map(heavy, &[&1]) ++ dealt
   end
-
-  def shard_partition(_ready, constants),
-    do:
-      raise(
-        ArgumentError,
-        "the constants must hold exactly shard_size and heavy: #{inspect(constants)}"
-      )
 
   @doc "ELZ-542: the SHA-256 (lower-case hex) of the sorted IDs joined by newlines, as in the shard's marker."
   def shard_digest(ids) do
@@ -548,6 +610,23 @@ defmodule Elzoo.CheckSelection do
     ["--warnings-as-errors"] ++ Enum.flat_map(include, &["--only", &1])
   end
 
+  def test_args(%{mode: :part, part: "root-a", shard: shard, dirs: dirs, root: root}) do
+    outside_shard =
+      Enum.reject(root_a_files(root), fn path ->
+        case piece_id_from_test(path) do
+          nil -> shard == 1
+          id -> "pieces/#{id}" in dirs
+        end
+      end)
+
+    exclusions =
+      ["consumer_id" | @aggregate_tags] ++
+        Enum.map(@root_b_tests ++ outside_shard, &"file:#{Path.expand(&1, root)}")
+
+    ["--warnings-as-errors", "--slowest-modules", "20"] ++
+      Enum.flat_map(exclusions, &["--exclude", &1])
+  end
+
   def test_args(%{mode: :part, part: part}) do
     %{include: include, exclude: exclude} = part_filters(part)
 
@@ -603,6 +682,12 @@ defmodule Elzoo.CheckSelection do
       include: ["aggregate_shard:#{shard}"] ++ if(shard == 1, do: ["aggregate_whole"], else: []),
       exclude: []
     }
+
+  def report(%{mode: :part, part: "root-a", shard: shard, count: count, dirs: dirs}) do
+    "ELZOO CHECK SELECTION: part root-a, shard #{shard}/#{count}\n" <>
+      "Piece directories (#{length(dirs)}): #{inspect(dirs, limit: :infinity)}\n" <>
+      "LIMIT: only this shard's file tests run together in the root project."
+  end
 
   def report(%{mode: :part, part: "aggregate", shard: shard, count: count, ids: ids}) do
     "ELZOO CHECK SELECTION: part aggregate, shard #{shard}/#{count}\n" <>
@@ -674,7 +759,10 @@ defmodule Elzoo.CheckSelection do
   end
 
   def success_marker(%{mode: :full}), do: "ELZOO CHECK PASSED"
-  def success_marker(%{mode: :part, part: "root-a"}), do: "ELZOO ROOT A SUITE PASSED"
+
+  def success_marker(%{mode: :part, part: "root-a", shard: shard, count: count, digest: digest}),
+    do: "ELZOO ROOT A SHARD PASSED #{shard}/#{count} dirs=#{digest}"
+
   def success_marker(%{mode: :part, part: "root-b"}), do: "ELZOO ROOT B SUITE PASSED"
 
   def success_marker(%{mode: :part, part: "aggregate", shard: shard, count: count, digest: digest}),

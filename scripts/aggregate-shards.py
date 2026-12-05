@@ -17,8 +17,8 @@ carries it, and scripts/merge-queue.py and scripts/ci-skip-decision.py recompute
 
 Commands:
   aggregate-shards.py github           for the plan job: writes aggregate_shards=[1, ..., K] and aggregate_count=K to
-                                       $GITHUB_OUTPUT and prints ELZOO AGGREGATE PLAN: shards=<K>
-  aggregate-shards.py list [<root>]    prints {"shards": [[...], ...], "digests": [...]} as JSON
+                                       and root_shards / root_count to $GITHUB_OUTPUT, with one plan line per part
+  aggregate-shards.py list [<root>]    prints aggregate shards and digests and, when configured, root shards and digests
 """
 import hashlib
 import json
@@ -172,25 +172,43 @@ def shards_at(root):
     return shards_from_bytes((root / CATALOGUE).read_bytes(), (root / CONSTANTS).read_bytes())
 
 
+def root_shards_at(root):
+    root = Path(root)
+    paths = (path.relative_to(root).as_posix() for path in (root / "pieces").rglob("*_test.exs") if path.is_file())
+    return root_shards_from_paths(paths, (root / CONSTANTS).read_bytes())
+
+
 def main(argv, env=None, out=print):
     env = os.environ if env is None else env
     try:
-        if argv == ["github"]:
-            shards = shards_at(".")
-            count = len(shards)
+        github = argv == ["github"]
+        if github or (argv[:1] == ["list"] and len(argv) <= 2):
+            root = Path(argv[1]) if len(argv) == 2 else Path(".")
+            shards = shards_at(root)
+            has_root_matrix = constants_shape((root / CONSTANTS).read_bytes()) == MATRIX_ROOT
+            root_shards = root_shards_at(root) if has_root_matrix else []
+            if not github:
+                result = {"shards": shards, "digests": [digest(shard) for shard in shards]}
+                if has_root_matrix:
+                    result.update(root_shards=root_shards, root_digests=[digest(shard) for shard in root_shards])
+                out(json.dumps(result))
+                return 0
+
+            outputs = [("aggregate", shards)]
+            if has_root_matrix:
+                outputs.append(("root", root_shards))
             target = env.get("GITHUB_OUTPUT")
             if target:
                 with open(target, "a", encoding="utf-8") as handle:
-                    handle.write(f"aggregate_shards={json.dumps(list(range(1, count + 1)))}\n")
-                    handle.write(f"aggregate_count={count}\n")
+                    for name, parts in outputs:
+                        handle.write(f"{name}_shards={json.dumps(list(range(1, len(parts) + 1)))}\n")
+                        handle.write(f"{name}_count={len(parts)}\n")
             for index, shard in enumerate(shards, 1):
-                out(f"ELZOO AGGREGATE SHARD {index}/{count}: {len(shard)} IDs ids={digest(shard)}")
-            out(f"ELZOO AGGREGATE PLAN: shards={count}")
-            return 0 if count > 0 else 1
-        if argv[:1] == ["list"] and len(argv) <= 2:
-            shards = shards_at(argv[1] if len(argv) == 2 else ".")
-            out(json.dumps({"shards": shards, "digests": [digest(s) for s in shards]}))
-            return 0
+                out(f"ELZOO AGGREGATE SHARD {index}/{len(shards)}: {len(shard)} IDs ids={digest(shard)}")
+            out(f"ELZOO AGGREGATE PLAN: shards={len(shards)}")
+            if has_root_matrix:
+                out(f"ELZOO ROOT A PLAN: shards={len(root_shards)}")
+            return 0 if all(parts for _name, parts in outputs) else 1
     except (Invalid, OSError) as error:
         print(f"aggregate-shards.py: {error}", file=sys.stderr)
         return 1
