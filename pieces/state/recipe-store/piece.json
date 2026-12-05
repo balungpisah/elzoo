@@ -191,7 +191,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/recipe_store_test.exs",
-      "claim": "Database groups named as such: every scenario of the ten named groups except the 10,000-record scenario and the checked example, and the dual generation groups, runs on the ready PostgreSQL Store (ELZOO_TEST_DATABASE_URL, a schema of its own for each test, fail closed) and over the disposable S3 test server (ELZOO_TEST_S3_*, fail closed); the helper raises when either service is missing. Negative controls are made by temporary edits outside the committed tree."
+      "claim": "ELZ-527 guard_names_the_failure: a separate Repo with its own Postgrex types and quote_all_identifiers on gives the fixed Postgrex.QueryError hint, and a stopped Repo gives unreachable. Database groups named as such: every scenario of the ten named groups except the 10,000-record scenario and the checked example, and the dual generation groups, runs on the ready PostgreSQL Store (ELZOO_TEST_DATABASE_URL, a schema of its own for each test, fail closed) and over the disposable S3 test server (ELZOO_TEST_S3_*, fail closed); the helper raises when either service is missing. Negative controls are made by temporary edits outside the committed tree."
     },
     {
       "kind": "test",
