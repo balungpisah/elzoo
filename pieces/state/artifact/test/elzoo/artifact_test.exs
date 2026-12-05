@@ -1292,7 +1292,7 @@ defmodule Elzoo.ArtifactTest do
     end
   end
 
-  test "L35 a list page reads the tenant index and each listed artifact's whole stream, as head/4 does" do
+  test "L35 a list page counts index and artifact reads with and without seeds" do
     {m, _fake} = fake_memory()
     m = put_in(m.art.checkpoint_rows, :never)
     c = caller("pagecost")
@@ -1362,8 +1362,9 @@ defmodule Elzoo.ArtifactTest do
     refute Map.has_key?(later.rows, Record.stream(c.tenant, "long"))
     assert later.rows[Record.stream(c.tenant, "short-01")] == 2
 
-    # A verified anchor for each stream seeds the same page. The index
-    # reads six chunks per family and the linked membership root.
+    # A verified anchor for each stream seeds the same page. The page ends
+    # exactly at the seeded count, so it reads the membership root as well
+    # as the position chunks. The tail contains no membership key to look up.
     seeded = %{counting | checkpoint_chunk_records: 4}
     for aid <- ids, do: assert({:ok, _} = Artifact.compact(seeded, c, aid))
     assert {:ok, _} = Artifact.compact_index(seeded, c)
@@ -1382,7 +1383,7 @@ defmodule Elzoo.ArtifactTest do
     end
 
     assert calls.calls[{:read_checkpoint, long}] == 1
-    assert calls.calls[{:read_checkpoint, index}] == 13
+    assert calls.calls[{:read_checkpoint, index}] == 7
     for aid <- short, do: assert(calls.calls[{:read_checkpoint, Record.stream(c.tenant, aid)}] == 1)
   end
 
@@ -2798,5 +2799,82 @@ defmodule Elzoo.ArtifactTest do
   test "ELZ-532 the read after a threshold stage seeds from the new root" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveScenarios.threshold_root(m)
+  end
+
+  test "ELZ-533 seeded index pages read their positions and distinct tail membership paths" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.page_cost(m, size)
+    end
+  end
+
+  @tag timeout: 180_000
+  test "ELZ-533 seeded and root-free pages agree across tail deduplication and a threshold write" do
+    for size <- [100, 5_000] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.equal_pages(m, size)
+    end
+  end
+
+  test "ELZ-533 an inside page rejects a replaced index witness" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.replaced_witness(m)
+  end
+
+  test "ELZ-533 an index page rejects a mismatched membership count" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.mismatched_membership_count(m)
+  end
+
+  test "ELZ-533 selected position chunk rejects an internal duplicate ID" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :within)
+  end
+
+  test "ELZ-533 selected position chunks reject a duplicate ID across chunks" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :across)
+  end
+
+  test "ELZ-533 selected membership chunks reject duplicate IDs" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_membership(m)
+  end
+
+  test "ELZ-533 a checksum-valid membership omission cannot duplicate a decoded position" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission(m)
+  end
+
+  test "ELZ-533 recovery from a membership omission stops at the position budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.membership_omission_budget(m)
+  end
+
+  test "ELZ-533 required membership damage rebuilds both trees from a verified retained position" do
+    for damage <- [:root, :node, :chunk] do
+      {m, _fake} = fake_memory()
+      Elzoo.Artifact.SelectiveIndexScenarios.repair_membership(m, damage)
+    end
+  end
+
+  test "ELZ-533 recovers from a pruned membership child below a readable root" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_pruned_membership(m)
+  end
+
+  test "ELZ-533 index writes carry unread membership damage until full compaction encounters it" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.carry_membership_damage(m)
+  end
+
+  test "ELZ-533 refuses membership recovery beyond its position verification budget" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_budget(m)
+  end
+
+  test "ELZ-533 a staged index write reads only its right edge and tail membership paths" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.writer(m)
   end
 end
