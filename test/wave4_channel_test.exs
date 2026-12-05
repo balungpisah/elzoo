@@ -1207,6 +1207,35 @@ defmodule Elzoo.Wave4ChannelTest do
     assert_startup_refused(%{fixture | host_options: options}, store, :legacy_command_store)
   end
 
+  test "startup validates a stable tenant stream across page boundaries", %{fixture: fixture} do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    profile = fixture.profile
+    command = startup_command("unrelated/old")
+
+    for sequence <- 1..65 do
+      row_command = %{command | operation_id: "page-command-#{sequence}"}
+
+      assert {{:denied, {:gate, "maintenance"}}, []} =
+               helper.append_v1_command!(store, profile, row_command, sequence)
+    end
+
+    {observed, probe} = ReadProbe.attach(store)
+    assert {:ok, host} = Wave4ChannelExample.start_link(startup_options(fixture, observed))
+    GenServer.stop(host)
+    assert ReadProbe.read_froms(probe) == [1, 65]
+
+    legacy = %{command | descriptor: "wave4/input", operation_id: "legacy-after-page-one"}
+
+    assert {{:denied, {:gate, "maintenance"}}, []} =
+             helper.append_v1_command!(store, profile, legacy, 66)
+
+    ReadProbe.reset(probe)
+    assert_startup_refused(fixture, observed, :legacy_command_store)
+    assert ReadProbe.read_froms(probe) == [1, 65]
+  end
+
   test "startup refuses a valid schema-2 row with a legacy descriptor", %{fixture: fixture} do
     assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "wave4/input", 1)
     stream = checked_stream(fixture.profile.tenant)
@@ -1251,7 +1280,14 @@ defmodule Elzoo.Wave4ChannelTest do
          %{row | payload: payload}
        end},
       {:row_digest, fn row -> %{row | digest: <<0::256>>} end},
-      {:row_schema, fn row -> %{row | schema_version: 1} end}
+      {:row_schema, fn row -> %{row | schema_version: 1} end},
+      {:extra_field, fn row -> Map.put(row, :extra, :unexpected) end},
+      {:missing_nonce, fn row -> Map.delete(row, :nonce) end},
+      {:foreign_stream, fn row -> %{row | stream: CheckedCommand.Codec.stream("foreign")} end},
+      {:wrong_sequence, fn row -> %{row | sequence: row.sequence + 1} end},
+      {:invalid_nonce, fn row -> %{row | nonce: <<1>>} end},
+      {:nonbinary_payload, fn row -> %{row | payload: :invalid} end},
+      {:oversized_payload, fn row -> %{row | payload: :binary.copy(<<0>>, 1_048_577)} end}
     ]
 
     for {case_name, change} <- mutations do
@@ -1266,7 +1302,9 @@ defmodule Elzoo.Wave4ChannelTest do
             bad = change.(command)
 
             bad =
-              if case_name == :row_digest, do: bad, else: %{bad | digest: DurableLog.digest(bad)}
+              if case_name in [:row_digest, :missing_nonce, :nonbinary_payload],
+                do: bad,
+                else: %{bad | digest: DurableLog.digest(bad)}
 
             [bad, marker]
           end
@@ -1286,8 +1324,11 @@ defmodule Elzoo.Wave4ChannelTest do
 
     helper = Elzoo.Wave4ChannelTestHelper
     empty = helper.command_namespace!(fixture)
-    mismatch = Keyword.put(fixture.host_options, :command_store, empty)
+    {old_store, old_probe} = ReadProbe.attach(fixture.command_store)
+    mismatch = fixture |> startup_options(old_store) |> Keyword.put(:command_store, empty)
     assert_startup_refused(%{fixture | host_options: mismatch}, nil, :invalid_options)
+    refute :append in ReadProbe.calls(old_probe)
+    refute :ack in ReadProbe.calls(old_probe)
 
     {non_atomic, probe} = ReadProbe.attach(empty)
 
@@ -1348,6 +1389,47 @@ defmodule Elzoo.Wave4ChannelTest do
       refute :append in ReadProbe.calls(probe)
       refute :ack in ReadProbe.calls(probe)
     end
+  end
+
+  test "startup rechecks the final head after an agreeing page", %{fixture: fixture} do
+    alias Elzoo.Wave4ChannelTest.ReadProbe
+    helper = Elzoo.Wave4ChannelTestHelper
+    store = fixture.command_store
+    tenant = fixture.profile.tenant
+    assert {:denied, {:gate, _}} = write_startup_v2_command(fixture, "unrelated/current", 2)
+    {wrapped, probe} = ReadProbe.attach(store)
+
+    ReadProbe.transform(probe, :read, fn
+      {:ok, [_row], %{revision: 1, low_water: 0}} = page, 1 ->
+        row =
+          helper.command_row(
+            tenant,
+            2,
+            "checked_command_maintenance",
+            1,
+            CheckedCommand.Codec.encode_marker(0)
+          )
+
+        assert {:committed, 2} = helper.append_command_row(store, row)
+        page
+
+      result, _ ->
+        result
+    end)
+
+    assert {:ok, host} = Wave4ChannelExample.start_link(startup_options(fixture, wrapped))
+    GenServer.stop(host)
+    assert ReadProbe.read_froms(probe) == [1, 1]
+
+    ReadProbe.reset(probe)
+
+    ReadProbe.transform(probe, :head, fn
+      _head, 2 -> {:error, :unavailable}
+      head, _ -> head
+    end)
+
+    assert_startup_refused(fixture, wrapped, :invalid_options)
+    assert ReadProbe.read_froms(probe) == [1]
   end
 
   defp assert_startup_refused(fixture, store, reason) do
@@ -1458,10 +1540,14 @@ defmodule Elzoo.Wave4ChannelTest do
     old_options = helper.cutover_options(fixture, old_store, old_profile)
     archive = %{fixture | command_store: old_store, handles: old_options[:handles]}
     old_operation = helper.input_operation(old_profile, old_event["event_id"])
-    first = seed_v1_round!(archive, old_event, old_entries)
+    historical = helper.historical_archive(reply?)
+    first = restore_historical_round!(archive, historical)
+    assert Map.take(old_view, [:messages, :associations]) == historical.view
 
     assert {:ok, persisted} =
              CheckedCommand.resource(archive.handles.input, old_scope, old_resource)
+
+    assert persisted == historical.snapshot
 
     if reply? do
       assert {:record, values} = persisted.fields["wave4_reply"]
@@ -1725,157 +1811,41 @@ defmodule Elzoo.Wave4ChannelTest do
     refute_receive {:new_source_admit, _}, 0
   end
 
-  defp seed_v1_round!(archive, event, entries) do
+  defp restore_historical_round!(archive, historical) do
+    alias Elzoo.DurableLog.{Codec, Store}
+
     helper = Elzoo.Wave4ChannelTestHelper
-    profile = archive.profile
-    input_id = event["input_id"]
-    event_id = event["event_id"]
-    stream = checked_stream(profile.tenant)
-    primary_key = Elzoo.DurableLog.Codec.item_key(stream, 1, 1)
-    reply_entry = Enum.find(entries, &(&1.kind == :input and &1.message_id != input_id))
-    reply_key = if reply_entry, do: Elzoo.DurableLog.Codec.item_key(stream, reply_entry.sequence, 1)
+    store = archive.command_store
+    stream = checked_stream(archive.profile.tenant)
 
-    {_, _, first} =
-      Enum.reduce(entries, {[], [], nil}, fn entry, {messages, associations, first} ->
-        revision = entry.sequence
-
-        {command, messages, associations, metadata} =
-          case entry do
-            %{kind: :input, message_id: id} ->
-              facts = archive_record(%{"mode" => "append_input", "input_role" => entry.role})
-              primary? = id == input_id
-
-              command = %{
-                descriptor: if(primary?, do: "wave4/input", else: "wave4/reply"),
-                operation_id:
-                  if(primary?,
-                    do: helper.input_operation(profile, event_id),
-                    else: helper.reply_operation(profile, event_id <> "-reply")
-                  ),
-                facts: facts,
-                payload: %{"message_id" => id, "text" => entry.text},
-                response: archive_record(%{"message_id" => id, "revision" => revision}),
-                destination: if(primary?, do: "wave4-channel-input", else: "wave4-channel-reply")
-              }
-
-              {command, messages ++ [archive_message(entry)], associations, nil}
-
-            %{kind: :association, input_message_id: id, run_id: run_id} ->
-              primary? = id == input_id
-              facts = %{"mode" => "associate_run", "run_id" => run_id}
-              facts = if reply_key, do: Map.put(facts, "primary_key", primary_key), else: facts
-
-              facts =
-                if is_binary(reply_key) and not primary?,
-                  do: Map.put(facts, "reply_key", reply_key),
-                  else: facts
-
-              metadata =
-                if reply_key do
-                  fields = %{"primary_key" => primary_key, "run_id" => run_id, "version" => "1"}
-
-                  archive_record(
-                    if primary?, do: fields, else: Map.put(fields, "reply_key", reply_key)
-                  )
-                end
-
-              command = %{
-                descriptor: if(primary?, do: "wave4/association", else: "wave4/reply-association"),
-                operation_id:
-                  if(primary?,
-                    do: helper.association_operation(profile, event_id, input_id),
-                    else:
-                      helper.association_operation_for(
-                        profile,
-                        helper.reply_operation(profile, event_id <> "-reply"),
-                        id
-                      )
-                  ),
-                facts: archive_record(facts),
-                payload: %{"message_id" => id},
-                response:
-                  archive_record(%{"message_id" => id, "revision" => revision, "run_id" => run_id})
-              }
-
-              association = archive_record(Map.take(entry, [:input_message_id, :run_id]))
-              {command, messages, associations ++ [association], metadata}
-
-            %{kind: :answer, message_id: id, input_message_id: input, run_id: run_id} ->
-              command = %{
-                descriptor: "wave4/answer",
-                operation_id: helper.answer_operation(profile, event_id, input_id),
-                facts:
-                  archive_record(%{
-                    "mode" => "append_answer",
-                    "run_id" => run_id,
-                    "input_message_id" => input,
-                    "completed" => true
-                  }),
-                payload: %{"message_id" => id, "text" => entry.text},
-                response:
-                  archive_record(%{
-                    "message_id" => id,
-                    "revision" => revision,
-                    "input_message_id" => input,
-                    "run_id" => run_id
-                  })
-              }
-
-              {command, messages ++ [archive_message(entry)], associations, nil}
-          end
-
-        state =
-          archive_record(%{
-            "version" => 1,
-            "messages" => {:list, messages},
-            "associations" => {:list, associations}
-          })
-
-        writes = [%{target: profile.conversation_id, field: "conversation", value: state}]
-
-        writes =
-          if metadata,
-            do:
-              writes ++ [%{target: profile.conversation_id, field: "wave4_reply", value: metadata}],
-            else: writes
-
-        command = Map.merge(command, %{revision: revision - 1, writes: writes})
-
-        assert {{:completed, %{revision: ^revision}}, items} =
-                 helper.append_v1_command!(archive.command_store, profile, command, revision)
-
-        for item <- items do
-          assert {:committed, _} =
-                   Outbox.ack(archive.command_store, item.idempotency_key, item.nonce)
-
-          assert {:ok, %{state: :acked, ack_nonce: nonce}} =
-                   Elzoo.DurableLog.Store.read(archive.command_store, :read_ack, [
-                     item.idempotency_key
-                   ])
-
-          assert nonce == item.nonce
+    for {row, final_item} <- historical.rows do
+      items =
+        case final_item do
+          :absent -> []
+          %{state: :acked} = item -> [%{item | state: :pending, ack_nonce: nil, ack_digest: nil}]
         end
 
-        {messages, associations, first || command}
-      end)
+      sequence = row.sequence
+      assert {:committed, ^sequence} = helper.append_command_row(store, row, items)
 
-    first
-  end
+      if items != [] do
+        assert {:committed, _} = Outbox.ack(store, final_item.idempotency_key, final_item.ack_nonce)
+      end
+    end
 
-  defp archive_message(entry) do
-    archive_record(
-      Map.take(entry, [:actor, :input_message_id, :message_id, :run_id, :text, :role])
-      |> Map.put_new(:role, "assistant")
-    )
-  end
+    assert {:ok, rows, head} = Store.read(store, :read, [stream, 1, 32])
+    assert head == historical.head
 
-  defp archive_record(fields) do
-    {:record,
-     Enum.sort(
-       for {key, value} <- fields do
-         {to_string(key), if(is_binary(value), do: {:text, value}, else: value)}
-       end
-     )}
+    restored =
+      for row <- rows do
+        assert {:ok, item} = Store.read(store, :read_ack, [Codec.item_key(stream, row.sequence, 1)])
+        {row, item}
+      end
+
+    assert restored == historical.rows
+    [first | _] = rows
+    assert {:ok, record} = CheckedCommand.Codec.decode_record(first.payload)
+    record
   end
 
   defp changed_archive_text({:record, fields}) do
