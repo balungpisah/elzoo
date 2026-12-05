@@ -15,6 +15,72 @@ defmodule Elzoo.ObjectStoreStubTest do
     {H.stub_config(port), ref}
   end
 
+  @tag timeout: 70_000
+  test "caller_death_stops_request" do
+    parent = self()
+
+    c =
+      H.stub_config(H.closed_port(),
+        credentials: fn ->
+          send(parent, {:held_request, self()})
+          receive do: (:release -> :error)
+        end
+      )
+
+    caller = spawn(fn -> OS.put(c, "k", "v", deadline_ms: 120_000) end)
+    on_exit(fn -> Process.exit(caller, :kill) end)
+    assert_receive {:held_request, request}, 30_000
+    on_exit(fn -> Process.exit(request, :kill) end)
+    ref = Process.monitor(request)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^request, _}, 30_000
+  end
+
+  test "request_leaves_no_message" do
+    old = Process.flag(:trap_exit, true)
+
+    try do
+      {c, _} = stub_reply(200, [{"x-amz-checksum-sha256", Base.encode64(H.sha("v"))}])
+      assert %{status: :committed} = OS.put(c, "k", "v")
+      assert_no_call_messages()
+
+      parent = self()
+
+      c =
+        H.stub_config(H.closed_port(),
+          credentials: fn ->
+            send(parent, {:deadline_request, self()})
+            receive do: (:release -> :error)
+          end
+        )
+
+      assert %{status: :unknown, reason: :deadline} = OS.put(c, "k", "v", deadline_ms: 1_000)
+      assert_received {:deadline_request, request}
+      refute Process.alive?(request)
+      assert_no_call_messages()
+
+      c = H.stub_config(H.closed_port(), credentials: fn -> Process.exit(self(), :kill) end)
+      assert %{status: :unknown, reason: :adapter_error} = OS.put(c, "k", "v")
+      assert_no_call_messages()
+
+      c = H.stub_config(H.closed_port(), credentials: fn -> raise "credential failure" end)
+
+      assert %{status: :refused, reason: :credentials_unavailable, origin: :local} =
+               OS.put(c, "k", "v")
+
+      assert_no_call_messages()
+    after
+      Process.flag(:trap_exit, old)
+    end
+  end
+
+  defp assert_no_call_messages do
+    refute_received {:EXIT, _, _}
+    refute_received {:DOWN, _, _, _, _}
+    {:messages, messages} = Process.info(self(), :messages)
+    refute Enum.any?(messages, &match?({ref, _} when is_reference(ref), &1))
+  end
+
   test "S13 a 200 put without the echoed checksum is unknown{unverified}, never committed" do
     {c, _} = stub_reply(200, [{"etag", "\"abc\""}])
     assert %{status: :unknown, reason: :unverified} = OS.put(c, "k", "v")
