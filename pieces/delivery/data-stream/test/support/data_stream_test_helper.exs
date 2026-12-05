@@ -163,14 +163,25 @@ defmodule Elzoo.DataStream.Peer do
     id = make_ref()
     pid = spawn_link(fn -> accept(mod, listener, parent, id, respond) end)
 
-    ExUnit.Callbacks.on_exit(fn ->
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
-      apply(mod, :close, [listener])
-    end)
-
     origin = if mod == :ssl, do: "https://localhost:#{port}", else: "http://127.0.0.1:#{port}"
-    %{pid: pid, id: id, origin: origin}
+    peer = %{pid: pid, id: id, origin: origin, listener: listener, socket_module: mod}
+    ExUnit.Callbacks.on_exit(fn -> :ok = stop(peer) end)
+    peer
+  end
+
+  def stop(%{pid: pid, listener: listener, socket_module: mod}, timeout \\ 1_000) do
+    Process.unlink(pid)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    apply(mod, :close, [listener])
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      timeout ->
+        Process.demonitor(ref, [:flush])
+        {:error, :peer_exit_timeout}
+    end
   end
 
   defp accept(mod, l, parent, id, respond) do
@@ -231,4 +242,79 @@ defmodule Elzoo.DataStream.Peer do
 
   def chunk(mod, s, body),
     do: apply(mod, :send, [s, Integer.to_string(byte_size(body), 16) <> "\r\n" <> body <> "\r\n"])
+end
+
+defmodule Elzoo.DataStream.AdmissionSweep do
+  @moduledoc false
+
+  def run(steps, budget, clock, sample) do
+    pending = Enum.map(steps, &{&1, %{attempts: 0, timing: :not_attempted}})
+    visit_round(pending, clock.() + budget, clock, sample)
+  end
+
+  defp visit_round([], _cutoff, _clock, _sample), do: :ok
+
+  defp visit_round(pending, cutoff, clock, sample) do
+    case visit(pending, [], cutoff, clock, sample) do
+      {:retry, missing} -> visit_round(missing, cutoff, clock, sample)
+      result -> result
+    end
+  end
+
+  defp visit([], missing, _cutoff, _clock, _sample), do: {:retry, Enum.reverse(missing)}
+
+  defp visit([{step, last} | rest] = pending, missing, cutoff, clock, sample) do
+    if clock.() >= cutoff do
+      {:exhausted, Enum.reverse(missing, pending)}
+    else
+      attempt = last.attempts + 1
+      {reason, timing} = sample.(step, attempt, cutoff)
+
+      observation = %{attempts: attempt, timing: timing}
+
+      case reason do
+        :timeout ->
+          covered = covered?(step, timing)
+
+          missing =
+            cond do
+              covered and clock.() >= cutoff ->
+                [{step, %{observation | timing: {:sample_cutoff, timing}}} | missing]
+
+              covered ->
+                missing
+
+              true ->
+                [{step, observation} | missing]
+            end
+
+          visit(rest, missing, cutoff, clock, sample)
+
+        :inconclusive ->
+          {:exhausted, Enum.reverse(missing, [{step, observation} | rest])}
+
+        unexpected ->
+          {:unexpected_terminal, step, attempt, unexpected, timing}
+      end
+    end
+  end
+
+  def covered?(step, %{deadline: deadline, release: release})
+      when is_integer(deadline) and is_integer(release) do
+    target = deadline + step
+    release >= target and release < target + 100
+  end
+
+  def covered?(step, %{
+        deadline: deadline,
+        release: nil,
+        held: held,
+        stopped_while_held: {reason, stopped}
+      })
+      when step >= 0 and is_integer(deadline) and is_integer(held) and held < deadline and
+             stopped >= deadline and
+             reason in [:killed, :shutdown],
+      do: true
+
+  def covered?(_step, _timing), do: false
 end
