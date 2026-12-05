@@ -599,39 +599,13 @@ defmodule Elzoo.RunEngine do
   end
 
   defp transition(state, %{kind: :event_activation} = record) do
-    key = record.occurrence
-    slot = state.slots[key]
+    case project_event_activation(state, record) do
+      {:ok, projected} ->
+        true = fits?(projected)
+        {restore_waiting(projected), :none}
 
-    if valid_activation?(state, record, key, slot) do
-      wait = %{
-        kind: :outside_event,
-        attempt_id: slot.attempt_id,
-        one_shot: true,
-        source_id: record.source_id,
-        correlation_id: record.ticket
-      }
-
-      life = lifecycle(state, elem(key, 0))
-      life = %{life | waits: Map.put(life.waits, slot.action_id, wait)}
-      state = install_lifecycle(state, life, :event_activation)
-
-      slot =
-        Map.merge(slot, %{
-          phase: :waiting,
-          event_source_id: record.source_id,
-          event_source_version: record.source_version,
-          event_cursor: record.cursor,
-          event_ticket: record.ticket,
-          activation_id: record.id,
-          activation_at_ms: record.at_ms,
-          actual: 0
-        })
-
-      state = put_in(state.slots[key], slot)
-      true = fits?(state)
-      {restore_waiting(state), :none}
-    else
-      {classify(state, :incompatible), :none}
+      :invalid ->
+        {classify(state, :incompatible), :none}
     end
   end
 
@@ -688,6 +662,41 @@ defmodule Elzoo.RunEngine do
 
       _ ->
         {deny(state, key, "out_of_budget"), :none}
+    end
+  end
+
+  defp project_event_activation(state, %{kind: :event_activation} = record) do
+    key = record.occurrence
+    slot = state.slots[key]
+
+    if valid_activation?(state, record, key, slot) do
+      wait = %{
+        kind: :outside_event,
+        attempt_id: slot.attempt_id,
+        one_shot: true,
+        source_id: record.source_id,
+        correlation_id: record.ticket
+      }
+
+      life = lifecycle(state, elem(key, 0))
+      life = %{life | waits: Map.put(life.waits, slot.action_id, wait)}
+      state = install_lifecycle(state, life, :event_activation)
+
+      slot =
+        Map.merge(slot, %{
+          phase: :waiting,
+          event_source_id: record.source_id,
+          event_source_version: record.source_version,
+          event_cursor: record.cursor,
+          event_ticket: record.ticket,
+          activation_id: record.id,
+          activation_at_ms: record.at_ms,
+          actual: 0
+        })
+
+      {:ok, put_in(state.slots[key], slot)}
+    else
+      :invalid
     end
   end
 
@@ -3601,7 +3610,7 @@ defmodule Elzoo.RunEngine do
   # Unit, or a dispatch that finds the intent tried). When the retained-input rule refuses
   # it (internal_outcome/6 writes nothing: a paused Run without the room to keep it for
   # continue), the slot stays open and the outcome is kept in `lost`, by slot, so that
-  # drain_round/1 gives it again by the same rule, one loss per round, after a pending stop
+  # drain_round/2 gives it again by the same rule, one loss per round, after a pending stop
   # and after the retained inputs that the drain gives first; the provider is not asked
   # again and no new intent attempt is made. A slot that settles otherwise (its deadline,
   # a change of Attempt, the end of the Run) leaves `lost`.
@@ -3619,18 +3628,18 @@ defmodule Elzoo.RunEngine do
   end
 
   # One kept loss per round, in key order: the first whose step appends ends the round, so
-  # drain_round/1 selects again (a stop or a report that the append set comes first, and a
+  # drain_round/2 selects again (a stop or a report that the append set comes first, and a
   # slot that its expiry pass settled leaves `lost`); one that is refused again is skipped
   # for the rest of this drain (`lost_tried`), so it neither blocks the others nor loops.
-  defp retry_lost(s, []), do: drain_progress(s)
+  defp retry_lost(s, [], skipped), do: drain_progress(s, skipped)
 
-  defp retry_lost(s, [key | rest]) do
+  defp retry_lost(s, [key | rest], skipped) do
     {class, reason, correlation} = s.lost[key]
 
     with {:ok, s} <- lost_outcome(s, key, class, reason, correlation) do
       if s.appended,
         do: continue_drain(s),
-        else: retry_lost(%{s | lost_tried: MapSet.put(s.lost_tried, key)}, rest)
+        else: retry_lost(%{s | lost_tried: MapSet.put(s.lost_tried, key)}, rest, skipped)
     end
   end
 
@@ -3699,13 +3708,15 @@ defmodule Elzoo.RunEngine do
   defp drain(%{halted: reason} = s) when not is_nil(reason),
     do: {:error, reason, %{s | state: nil, decoded: %{}}}
 
-  defp drain(s), do: drain_round(%{s | appended: false, lost_tried: MapSet.new()})
+  defp drain(s) do
+    drain_round(%{s | appended: false, lost_tried: MapSet.new()}, MapSet.new())
+  end
 
   # One round of the drain, in priority order: a pending stop; a retained input or held
   # report that the Run can be given; one outcome that the engine gives itself and that the
-  # retained-input rule refused before (retry_lost/2); then the progress of a finished
-  # child or of a slot (drain_progress/1). After each append the next round selects again.
-  defp drain_round(s) do
+  # retained-input rule refused before (retry_lost/3); then the progress of a finished
+  # child or of a slot (drain_progress/2). After each append the next round selects again.
+  defp drain_round(s, skipped) do
     {state, s} = read_state(s)
     lost = Map.filter(s.lost, fn {key, _} -> state.slots[key][:phase] not in [nil, :settled] end)
     s = %{s | lost: lost}
@@ -3735,14 +3746,14 @@ defmodule Elzoo.RunEngine do
              do: continue_drain(s)
 
       untried != [] ->
-        retry_lost(s, untried)
+        retry_lost(s, untried, skipped)
 
       true ->
-        drain_progress(s)
+        drain_progress(s, skipped)
     end
   end
 
-  defp drain_progress(s) do
+  defp drain_progress(s, skipped) do
     {state, s} = read_state(s)
 
     finished_child =
@@ -3751,10 +3762,11 @@ defmodule Elzoo.RunEngine do
       end)
 
     next =
-      Enum.find(Enum.sort(state.slots), fn {_, slot} ->
-        (slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready] or
-           (slot.phase == :approval and
-              (slot[:request_key] == nil or state.control.lifecycle.phase == :terminal))) and
+      Enum.find(Enum.sort(state.slots), fn {key, slot} ->
+        not MapSet.member?(skipped, key) and
+          (slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready] or
+             (slot.phase == :approval and
+                (slot[:request_key] == nil or state.control.lifecycle.phase == :terminal))) and
           (state.control.lifecycle.phase != :paused or slot.phase in [:checking, :refusing])
       end)
 
@@ -3791,13 +3803,26 @@ defmodule Elzoo.RunEngine do
       true ->
         {key, slot} = next
 
-        with {:ok, s} <- progress(s, key, slot),
-             do: continue_drain(s)
+        case progress(s, key, slot) do
+          {:defer_activation, %{appended: true} = s} ->
+            # The owner view changed before this projection. Keep only the refusal
+            # against the new state and run its priority work before taking another slot.
+            drain_round(%{s | appended: false}, MapSet.new([key]))
+
+          {:defer_activation, s} ->
+            drain_progress(s, MapSet.put(skipped, key))
+
+          {:ok, s} ->
+            continue_drain(s)
+
+          error ->
+            error
+        end
     end
   end
 
-  # A round that appended a record goes on; otherwise the drain ends.
-  defp continue_drain(%{appended: true} = s), do: drain_round(%{s | appended: false})
+  # An append starts a round with fresh activation selection.
+  defp continue_drain(%{appended: true} = s), do: drain_round(%{s | appended: false}, MapSet.new())
   defp continue_drain(s), do: {:ok, %{s | appended: false, decoded: %{}}}
 
   # A closed child whose every slot cost is known or final unknown gives its parent
@@ -4075,7 +4100,9 @@ defmodule Elzoo.RunEngine do
         dispatch(s, key, slot)
       else
         if match?({:ok, %{verdict: :ask}}, decision) and slot[:request_key] do
-          release_waiting(s, "dispatch", %{})
+          # An approved event wait still takes its activation turn in the drain.
+          event_key = if protocol_version(s) == 2 and slot.kind == "wait_event", do: key
+          release_waiting(s, "dispatch", %{}, event_key)
         else
           internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
         end
@@ -4348,33 +4375,37 @@ defmodule Elzoo.RunEngine do
              {:ok, owner} <- Run.status(s.opts.run_owner, s.opts.run_id),
              true <- is_nil(owner.outcome) and owner.current_attempt == state.control.attempt_id,
              {current, s} = read_state(s),
-             %{phase: :ready, attempt_id: attempt, deadline_ms: deadline} <- current.slots[key],
+             %{phase: :ready, kind: "wait_event", attempt_id: attempt, deadline_ms: deadline} =
+               ready <- current.slots[key],
              true <-
                attempt == state.control.attempt_id and deadline == slot.deadline_ms and
-                 at < deadline do
-          record = %{
-            version: 2,
-            kind: :event_activation,
-            id: activation_id,
-            occurrence: key,
-            attempt_id: attempt,
-            source_id: source.id,
-            source_version: source.version,
-            ticket: ticket,
-            cursor: revision,
-            deadline_ms: deadline,
-            at_ms: at
-          }
-
-          {candidate, _} = transition(current, record)
-
-          if admits?(candidate) do
-            case commit(s, activation_id, record) do
-              {:ok, _, s} -> {:ok, s}
-              {:error, reason, s} -> {:error, reason, s}
-            end
+                 dispatch_allowed?(current, ready) do
+          if at >= deadline do
+            internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
           else
-            {:error, :record_size, s}
+            record = %{
+              version: 2,
+              kind: :event_activation,
+              id: activation_id,
+              occurrence: key,
+              attempt_id: attempt,
+              source_id: source.id,
+              source_version: source.version,
+              ticket: ticket,
+              cursor: revision,
+              deadline_ms: deadline,
+              at_ms: at
+            }
+
+            with {:ok, candidate} <- project_event_activation(current, record) do
+              if fits?(candidate) and admits?(restore_waiting(candidate)) do
+                with {:ok, _, s} <- commit(s, activation_id, record), do: {:ok, s}
+              else
+                {:defer_activation, s}
+              end
+            else
+              :invalid -> {:error, :source_unavailable, s}
+            end
           end
         else
           {:error, :gap} -> {:error, :source_gap, s}
@@ -5113,10 +5144,11 @@ defmodule Elzoo.RunEngine do
 
   defp apply_control(s, _, _, _, _), do: {:error, :invalid_control, s}
 
-  defp release_waiting(s, id, context) do
+  defp release_waiting(s, id, context, event_key \\ nil) do
     {state, s} = read_state(s)
+    slots = if is_nil(event_key), do: state.slots, else: Map.take(state.slots, [event_key])
 
-    Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
+    Enum.reduce_while(slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
       # A running slot whose loss recovery holds in `lost` (queued behind a retained input
       # or report, or refused for room) is owned by that loss: its approval is not
       # released again, so its work is not dispatched a second time. Nor is running local
@@ -5160,11 +5192,7 @@ defmodule Elzoo.RunEngine do
                   if slot.phase in [:running, :reconcile] and
                        slot.kind in ["resource_open", "resource_use", "resource_close"],
                      do: dispatch_resource(acc, key, slot),
-                     else:
-                       with(
-                         {:ok, acc} <- continuation(acc, key, :ready, %{}),
-                         do: dispatch(acc, key, %{slot | phase: :ready})
-                       )
+                     else: dispatch_released(acc, key, slot, event_key)
 
                 case result do
                   {:ok, acc} ->
@@ -5248,6 +5276,14 @@ defmodule Elzoo.RunEngine do
         {:cont, {:ok, acc}}
       end
     end)
+  end
+
+  defp dispatch_released(s, key, slot, event_key) do
+    with {:ok, s} <- continuation(s, key, :ready, %{}) do
+      if protocol_version(s) == 2 and slot.kind == "wait_event" and is_nil(event_key),
+        do: {:ok, s},
+        else: dispatch(s, key, %{slot | phase: :ready})
+    end
   end
 
   defp mark_released(%{recovering: recovering} = s, "replacement", %{kind: kind}, key)
@@ -6233,10 +6269,13 @@ defmodule Elzoo.RunEngine do
   defp int_payload_bytes(term), do: bytes(term) - 1
 
   defp permitted?(state, slot, at),
+    do: dispatch_allowed?(state, slot) and at < slot.deadline_ms
+
+  defp dispatch_allowed?(state, slot),
     do:
       state.control.lifecycle.phase not in [:paused, :terminal] and
         state.control.stop_pending == nil and slot.attempt_id == state.control.attempt_id and
-        at < slot.deadline_ms and not state.control.generation_closed
+        not state.control.generation_closed
 
   defp bytes(term), do: byte_size(binary(term))
   defp plain?(x) when is_atom(x) or is_number(x) or is_binary(x), do: true
