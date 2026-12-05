@@ -46,7 +46,56 @@ operator reconciliation paths, selected laws, provider comparisons and limits.
 Proofs, finite tests, local monitored observations, upstream contracts and
 consumer assumptions are distinct; no disk durability or exactly-once claim.
 
+## Optional prefix identity
+
+After the base Store migration, call
+`Elzoo.DurableLog.Postgres.PrefixIdentityMigration.up(runtime_role)` from a
+consumer migration's `up/0` and `PrefixIdentityMigration.down()` from `down/0`.
+Use the Store's prefix and keep Ecto DDL transactions enabled. Both directions
+take an ACCESS EXCLUSIVE lock on the records table through commit. Run the
+migration with a trusted owner during a maintenance window. A failed install
+rolls back its marker, trigger and grants together. Reinstalling creates a fresh
+identity without rewriting existing records. Older schemas support ordinary
+reads and return `{:error, :prefix_identity_unsupported}` for the optional read.
+
+The runtime role gains SELECT on the marker and keeps its ordinary Store
+permissions. The migration checks ownership and privileges of the role and its
+memberships. Keep the runtime role unable to create objects in the schema,
+write the marker, truncate records, change triggers or set
+`session_replication_role`. The migration also refuses `CREATEROLE` on the
+runtime role or its memberships. PostgreSQL 15 allows roles with that attribute
+to grant membership in other nonsuperuser roles.
+The definer trigger updates the qualified marker using a fixed search path.
+Its PUBLIC execution privilege is revoked.
+[PostgreSQL 15 role attributes](https://www.postgresql.org/docs/15/role-attributes.html)
+
+To exercise the migration's inherited and assumable grant cases on a disposable
+test database, set `ELZOO_TEST_ADMIN_DATABASE_URL` to an administrator connection
+to the same database as `ELZOO_TEST_DATABASE_URL`. The test creates and removes
+its own fixture roles.
+
+The attested read locks the records relation in ACCESS SHARE mode before its
+repeatable-read snapshot. Ordinary UPDATE can commit while it reads, and
+TRUNCATE waits through capture. The marker, head and page share the snapshot.
+The ordinary indexed range query can return a stray physical tail row above
+the head. UPDATE, DELETE and TRUNCATE advance the marker transactionally,
+including retention. A mutation of another stream on the prefix may invalidate
+identity. A missing or unusable marker aborts a mutation that needs to advance
+it. Ordinary fresh appends keep identity equal.
+
+Use the same authoritative installation, stream and row visibility. Fence
+readers and discard folds before a restore, rewind, visibility change or
+switch to a different authoritative Store. Trigger bypass by a privileged
+operator and corruption outside PostgreSQL mutation processing are outside
+the capability. The read relies on PostgreSQL's snapshot and lock semantics.
+[PostgreSQL MVCC caveats](https://www.postgresql.org/docs/19/mvcc-caveats.html)
+[PostgreSQL locking](https://www.postgresql.org/docs/19/sql-lock.html)
+
 ## Changes
+
+- ELZ-568 (#1440) adds an optional migration for same-snapshot pages with a
+  committed prefix identity. Existing consumers can keep using ordinary reads.
+  To opt in, use the migration and runtime role described above.
 
 - ELZ-454 (#1125): additive for a consumer that uses no lookup keys; nothing
   to move. New `Elzoo.DurableLog.Postgres.LookupMigration` and the Store

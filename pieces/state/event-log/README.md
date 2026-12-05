@@ -41,7 +41,30 @@ operator reconciliation paths, selected laws, provider comparisons and limits.
 Proofs, finite tests, local monitored observations, upstream contracts and
 consumer assumptions are distinct; no disk durability or exactly-once claim.
 
+## Optional prefix identity
+
+`DurableLog.read_with_prefix_identity(store, stream, from, limit)` returns
+`{:ok, rows, head, identity}` from one committed snapshot. The public head
+carries the same capabilities as `read/4`. Compare the opaque identity for
+byte equality. Reuse a fully verified prefix through revision R only for the
+same authoritative Store installation, stream and effective row visibility,
+with equal identity, a head that covers R and a prefix intact after retention.
+Committed replacement or removal invalidates identity even if the head stays
+the same. A Store may invalidate conservatively. Ordinary appends at fresh
+revisions and rolled-back mutations keep identity equal. Verify suffix rows,
+carry the charges for reused rows, and recheck the head and identity before
+answering.
+
+A Store or wrapper without the callback returns
+`{:error, :prefix_identity_unsupported}`. Any error leaves no reusable
+identity. Ordinary `read/4` works with either provider.
+
 ## Changes
+
+- ELZ-568 (#1440) adds the optional Store operation
+  `read_with_prefix_identity/4`. Existing providers and readers continue to use
+  ordinary `read/4`. Providers that implement attestation can expose it to
+  readers that reuse a verified prefix.
 
 - ELZ-459 (#1125): breaking for a caller of the removed parts. The Writer's
   `snapshot/1` and its `:snapshot` call are removed: read the model with

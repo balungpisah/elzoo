@@ -17838,12 +17838,12 @@
     {
       "id": "integration/sql",
       "job": "ELZ-009",
-      "note": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, record lookup keys with a unique per-stream index, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helpers only; no shipped Repo/config/Application.",
+      "note": "Store-only PostgreSQL translation using a consumer-owned Ecto Repo and optional prefix: atomic append CAS, immutable records/checkpoints, record lookup keys with a unique per-stream index, outbox ack and bounded retention, which also removes the stream's checkpoints below its new low-water. Migration helpers only; no shipped Repo/config/Application. An optional migration supports same-snapshot pages with a committed prefix identity.",
       "baseline_status": "ready",
-      "disposition": "retained-ready-contract",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/sql/piece.json",
-      "manifest_sha256": "9cf1a1cbaf5ef1a86d2e31770253f3c10dedf47ed71dab109b6cd445ab4164b2"
+      "manifest_sha256": "576ded169dbf84f4c30abe25e9bc9b891971004afb9d95d7e931aae0a0001210"
     },
     {
       "id": "integration/text-chunking",
@@ -18004,12 +18004,12 @@
     {
       "id": "state/event-log",
       "job": "ELZ-009",
-      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.",
+      "note": "Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee. Optional same-snapshot Store pages with a committed prefix identity.",
       "baseline_status": "ready",
-      "disposition": "retained-ready-contract",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/state/event-log/piece.json",
-      "manifest_sha256": "027a571d9e0df72dc729c706a2078b5c420c9cfba1956407ac4a6ab56140ebd4"
+      "manifest_sha256": "f32a3911391de57170b10048c36e9485369ea95684294eb934caa18a8ad4dec9"
     },
     {
       "id": "state/lease",
