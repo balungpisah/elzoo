@@ -8,7 +8,7 @@ ExUnit.start(autorun: false)
 defmodule Elzoo.RunEngineColdReader do
   use ExUnit.Case
   import Elzoo.RunEngine.TestHelper
-  alias Elzoo.{DurableLog, DynamicUnits, RunEngine}
+  alias Elzoo.{DurableLog, RunEngine}
 
   test "recover the writer's original PostgreSQL streams" do
     Process.flag(:trap_exit, true)
@@ -71,7 +71,7 @@ defmodule Elzoo.RunEngineColdReader do
       end
 
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, opts[:identity])
+    stop_cold_unit!(c.directory, opts[:identity])
     assert {:ok, ^rows, _} = DurableLog.read(c.store, opts[:identity], 1, 1_000)
     assert {:error, :incompatible_recovery} = RunEngine.start_link(changed)
 

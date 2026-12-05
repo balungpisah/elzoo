@@ -81,7 +81,7 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
           assert Enum.min(counts.attested) == head.revision + 1
 
           GenServer.stop(engine)
-          assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+          stop_settled_unit!(c.directory, c.prefix)
           {reopened, events} = observe_reader(:new, fn -> start(c, result_reader: reader(c)) end)
           replayed = reader_counts(events, reopened, c.prefix)
           assert 1 in replayed.attested

@@ -511,7 +511,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
 
     test "a completion stop whose completion slot is missing gives integrity_failure at the start, with no write and no owner command" do
       c = crashed(:completed, unit_store: memory_unit_store(1))
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       [last | _] = Enum.reverse(rows(c))
       assert last.kind == "result"
       {1, {id, state}} = decode(last)
@@ -1371,7 +1371,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
 
         # The Unit reopens on its journal; the marked stop is delivered in this Run of three
         # Attempts.
-        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        stop_settled_unit!(c.directory, c.prefix)
         engine = start(c)
         assert %{outcome: ^stop} = wait_for(engine, &(&1.outcome != nil))
         assert [{:terminal, "run", ^stop, "engine", nil, _}] = terminal_rows(c)
@@ -1401,7 +1401,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       assert %{stop_pending: :out_of_time, attempt_id: ^long} = committed.control
       refute Map.has_key?(committed.control, :stop_attempt)
 
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       assert_refused(c)
       assert unit_state(c) == committed
     end
@@ -1486,7 +1486,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
         stop_request(c, engine, kind, long)
         assert_receive {:DOWN, ^monitor, :process, ^engine, :killed}, 5_000
         assert unit_state(c).control.stop_attempt == {long, stop}
-        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        stop_settled_unit!(c.directory, c.prefix)
         engine = start(c)
         assert %{outcome: ^stop} = wait_for(engine, &(&1.outcome != nil))
       end
@@ -1530,7 +1530,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       assert %{phase: :waiting} = committed.slots[{1, 0}]
       assert Map.has_key?(committed.control.lifecycle.waits, ask["id"])
       assert control_headroom(committed) >= 0
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       engine = start(c)
       assert %{outcome: :cancelled} = wait_for(engine, &(&1.outcome != nil))
     end
@@ -1583,7 +1583,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
         assert %{stop_pending: ^stop, attempt_id: ^long, run_revision: @max_time} = control
         assert %{run_deadline: ^deadline, pause_deadline: @max_time} = control.lifecycle
         assert control.stop_attempt == {long, stop}, label
-        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        stop_settled_unit!(c.directory, c.prefix)
         engine = start(c, run_owner: forwarder(c, {:revision, real, @max_time, :pass}))
         assert %{outcome: ^stop} = wait_for(engine, &(&1.outcome != nil)), label
       end
@@ -1751,7 +1751,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       GenServer.stop(engine)
 
       # After the refusal the Unit reopens on its journal, the ask still waiting.
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       engine = start(c)
       assert %{phase: :waiting} = unit_state(c).slots[key]
       GenServer.stop(engine)
@@ -1769,7 +1769,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       assert %{phase: :settled, actual: ^big} = committed.slots[key]
 
       # After the accepted settlement the Unit reopens and delivers the marked stop.
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       engine = start(c)
       assert %{outcome: :out_of_budget} = wait_for(engine, &(&1.outcome != nil))
     end
@@ -3147,7 +3147,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       assert unit_state(c).control.stop_attempt == {"attempt", :out_of_budget}
 
       begin_attempt(c, long)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       engine = start(c, run_owner: forwarder(c, :kill))
       monitor = Process.monitor(engine)
       assert %{attempt_id: ^long, stop_pending: nil} = unit_state(c).control
@@ -3157,7 +3157,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       committed = unit_state(c)
       assert %{stop_pending: :out_of_time, attempt_id: ^long} = committed.control
       assert committed.control.stop_attempt == {long, :out_of_time}
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       engine = start(c)
       assert %{outcome: :out_of_time} = wait_for(engine, &(&1.outcome != nil))
     end
@@ -3557,7 +3557,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
       refute Enum.any?(records(c), &match?(%{kind: :nested_actual}, &1))
       assert unit_state(c).control.cursors == changed.control.cursors
       GenServer.stop(engine)
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      stop_settled_unit!(c.directory, c.prefix)
       start(c, opts)
       assert unit_state(c).control.cursors == changed.control.cursors
     end
@@ -4201,7 +4201,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   defp earlier(source, opts) do
     version = Keyword.get(opts, :version, 1)
     c = crashed(source, version: version, unit_store: memory_unit_store(version))
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     rebase_earlier(c)
 
     if Keyword.get(opts, :replaced, false) do
@@ -4270,7 +4270,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   # stopped first, as after a crash; the next start reads the pair. Returns the state
   # before, today's state and the recorded state.
   defp append_legacy(c, id, record, legacy) do
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     before = last_state(c)
     {:Transition, next, :none} = RunEngine.step(before, record)
     recorded = legacy.(before, next)
@@ -4295,7 +4295,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   # Journals `record` under `id` as a committed input with no result, which the Unit
   # finishes at its next open. The Unit is stopped first.
   defp append_input(c, id, record) do
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     append_rows(c, [{"input", 1, binary({1, {id, record}})}])
   end
 
@@ -4787,7 +4787,7 @@ defmodule Elzoo.RunEngineStopAttemptTest do
   # Journals `state` as the Unit's recorded state, after an input of its own (`id`); the
   # Unit is stopped first, and the engine's next start reads it.
   defp journal_state(c, state, id \\ "padded") do
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
 
     append_rows(c, [
       {"input", 1, binary({1, {id, %{version: state.version, kind: :pad}}})},

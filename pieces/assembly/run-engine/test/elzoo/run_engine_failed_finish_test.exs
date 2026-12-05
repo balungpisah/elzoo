@@ -927,7 +927,7 @@ defmodule Elzoo.RunEngineFailedFinishTest do
 
   defp restart(c, engine, overrides) do
     GenServer.stop(engine)
-    assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+    stop_settled_unit!(c.directory, c.prefix)
     start(c, overrides)
   end
 
