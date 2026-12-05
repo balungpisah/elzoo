@@ -7393,7 +7393,7 @@ defmodule Elzoo.RunEngine.ResultReader do
          fold
        ) do
     with :ok <- unit_head(before),
-         true <- valid_exhaustion?(charged, limits, before),
+         true <- valid_exhaustion?(charged, limits, before, stream),
          from = before.revision + 1,
          {:ok, rows, head, ^identity} <- attested_page(store, stream, from),
          :ok <- unit_head(head),
@@ -7410,13 +7410,33 @@ defmodule Elzoo.RunEngine.ResultReader do
 
   defp refresh_exhaustion(_, _, _, _, _, _), do: nil
 
-  defp valid_exhaustion?(%{records: records, bytes: bytes}, limits, head) do
-    is_integer(records) and records > 0 and records <= head.revision and
-      is_integer(bytes) and bytes > 0 and
+  defp valid_exhaustion?(%{records: records, bytes: bytes}, limits, head, stream)
+       when is_integer(records) and records > 0 and is_integer(bytes) and bytes > 0 do
+    # The charge that crossed the budget contains exactly one more valid row
+    # than the preceding, within-budget charge. Use the ordinary canonical
+    # framing and the Unit's two row kinds and payload bound, rather than a
+    # claimed byte total that this many rows could never hold.
+    frame = %{
+      stream: stream,
+      sequence: 1,
+      kind: "input",
+      schema_version: 1,
+      nonce: <<0::128>>,
+      payload: <<>>
+    }
+
+    least = byte_size(DurableLog.canonical_bytes(frame))
+    most = byte_size(DurableLog.canonical_bytes(%{frame | kind: "result"})) + @record_bytes
+    prior_least = (records - 1) * least
+    prior_most = min((records - 1) * most, limits.max_bytes)
+
+    records <= head.revision and records <= limits.max_records + 1 and
+      prior_least <= prior_most and bytes >= prior_least + least and
+      bytes <= prior_most + most and
       (records > limits.max_records or bytes > limits.max_bytes)
   end
 
-  defp valid_exhaustion?(_, _, _), do: false
+  defp valid_exhaustion?(_, _, _, _), do: false
 
   defp exhaustion_page([], head, _, from, _) when from > head.revision, do: :ok
 

@@ -560,6 +560,47 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     end
   end
 
+  test "an impossible over-budget charge on a real unexhausted journal cannot suppress fresh construction" do
+    c = fixture(attested: true)
+    engine = start(c, result_reader: reader(c))
+
+    assert {:ok, [], head, identity} =
+             DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+    rows = all_rows(c)
+    assert length(rows) == head.revision and head.revision < @limits.max_records
+
+    assert Enum.sum(Enum.map(rows, &:erlang.iolist_size(DurableLog.canonical_bytes(&1)))) <
+             @limits.max_bytes
+
+    # Every binding is genuine, but one Unit row cannot hold more than the
+    # entire public byte budget. This is not a possible one-row crossing.
+    forged = %{
+      store: c.store,
+      stream: c.prefix,
+      run_id: "run",
+      head: head,
+      identity: identity,
+      limits: @limits,
+      charged: %{records: 1, bytes: @limits.max_bytes + 1}
+    }
+
+    :sys.replace_state(engine, &%{&1 | verified_prefix: nil, prefix_exhausted: forged})
+    assert {:ok, :applied} = RunEngine.input(engine, "discard-forged", wake(), verified())
+    assert %{verified_prefix: nil, prefix_exhausted: nil} = :sys.get_state(engine)
+
+    {reply, events} =
+      observe_reader(engine, fn -> RunEngine.input(engine, "fresh-build", wake(), verified()) end)
+
+    assert reply == {:ok, :applied}
+    counts = reader_counts(events, engine, c.prefix)
+    assert 1 in counts.attested
+    assert counts.decodes > 0
+    assert %{verified_prefix: prefix, prefix_exhausted: nil} = :sys.get_state(engine)
+    assert prefix.identity == identity
+    assert live_transcript(engine) === cold_transcript(c)
+  end
+
   defp exhausted_run(budget) do
     hook = start_supervised!({Agent, fn -> nil end}, id: make_ref())
     c = fixture(attested: true, unit_store_transform: &PrefixReaderStore.new(&1, hook))
