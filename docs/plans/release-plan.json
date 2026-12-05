@@ -16906,6 +16906,143 @@
       "issue": 1499,
       "url": "https://github.com/balungpisah/elzoo/issues/1499",
       "issue_body_sha256": "7f3e19ff6294dcd3466635b6d4e3abf92299a11cbb22919723452915a1b494f0"
+    },
+    {
+      "id": "ELZ-581",
+      "title": "ELZ-581 \u2014 CI: bind the queue's last merge admission to the checked base, run attempt and branch head",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-552",
+        "ELZ-580"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-581-queue-final-evidence-and-head-guard.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1503,
+      "url": "https://github.com/balungpisah/elzoo/issues/1503",
+      "issue_body_sha256": "1e65c0e94edb23bd663e861e15ecba0dc8e20e2701d9f30f7941bfcd055544fd"
+    },
+    {
+      "id": "ELZ-582",
+      "title": "ELZ-582 \u2014 harness: diagnose and repair the copied request-route-retry consumer's local timeout",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-582-request-route-retry-consumer-budget.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1504,
+      "url": "https://github.com/balungpisah/elzoo/issues/1504",
+      "issue_body_sha256": "c5bf6774a9ceaf6a8ae99ac95d14d5a8945406c0a8e341c8ce9d9db8fed7bf2f"
+    },
+    {
+      "id": "ELZ-583",
+      "title": "ELZ-583 \u2014 state/audit-log: record the six exercised isolated ownership boundaries",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-562"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-583-audit-log-ownership-grounding.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1505,
+      "url": "https://github.com/balungpisah/elzoo/issues/1505",
+      "issue_body_sha256": "cecb8629d772592e0e0b51ea9b4741a6cadaf044080e2ffa3cf7c43cf371a45e"
+    },
+    {
+      "id": "ELZ-584",
+      "title": "ELZ-584 \u2014 state/audit-log: exercise T9 replica-session bypass and T10 role boundaries on hosted PostgreSQL",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-562",
+        "ELZ-583"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-584-audit-log-t9-t10-admin-fixtures.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1506,
+      "url": "https://github.com/balungpisah/elzoo/issues/1506",
+      "issue_body_sha256": "2e70abb1495511212dc27c49fc974c5a9c41b5d87690aea1bb0f51fcd839f113"
+    },
+    {
+      "id": "ELZ-585",
+      "title": "ELZ-585 \u2014 runtime/dynamic-units: DY3 measures supervisor capacity rather than stale registry rows",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-585-dynamic-units-dy3-live-capacity.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1507,
+      "url": "https://github.com/balungpisah/elzoo/issues/1507",
+      "issue_body_sha256": "8ab03cee9ece6a4daa23ffbf3aab6b698fc4505c2a02d50e41ec8468966479f5"
+    },
+    {
+      "id": "ELZ-586",
+      "title": "ELZ-586 \u2014 assembly/run-engine: state-bound scenarios wait for the real input call contract",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-504",
+        "ELZ-575"
+      ],
+      "status": "published 2026-12-05",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-586-run-engine-state-bound-call-budget.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1508,
+      "url": "https://github.com/balungpisah/elzoo/issues/1508",
+      "issue_body_sha256": "2752b33ff63cf660952b7e89d9f217e8ddd70ab213086b483870e86e1d7aadbc"
     }
   ],
   "entries": [
