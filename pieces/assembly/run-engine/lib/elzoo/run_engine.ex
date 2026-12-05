@@ -5214,6 +5214,9 @@ defmodule Elzoo.RunEngine do
                     {:halt, other}
                 end
 
+              reply when not is_nil(event_key) ->
+                {:halt, targeted_event_release(acc, key, reply)}
+
               {:ok, _, %{approval: :waiting}} ->
                 {:cont, {:ok, acc}}
 
@@ -5289,6 +5292,51 @@ defmodule Elzoo.RunEngine do
       end
     end)
   end
+
+  # Only the selected native ready event is affected. A definitive approval
+  # refusal must not stop its drain with an unchanged, still-ready slot. A
+  # conflict, owner failure or unknown write is not an approval refusal.
+  defp targeted_event_release(s, key, {:refused, reason})
+       when reason in [
+              :run_mismatch,
+              :unknown_request,
+              :already_released,
+              :superseded,
+              :stale_revision,
+              :request_mismatch,
+              :verifier_not_allowed,
+              :revoked,
+              :consumed,
+              :evidence_reused,
+              :rejected_by_reviewer,
+              :issued_in_future,
+              :evidence_too_old,
+              :expired,
+              :scope_mismatch,
+              :approver_mismatch,
+              :self_approval,
+              :policy_changed,
+              :payload_changed,
+              :requirement_changed,
+              :approver_not_authorized,
+              :no_retained_consent,
+              :not_released
+            ],
+       do: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
+
+  defp targeted_event_release(s, key, {:refused, {:deny_at_release, _}}),
+    do: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
+
+  defp targeted_event_release(s, _, {:ok, _, %{approval: :waiting}}),
+    do: {:defer_activation, s}
+
+  defp targeted_event_release(s, _, {:unchanged, reason, _}) when reason in [:stale, :terminal],
+    do: sync_run(s)
+
+  defp targeted_event_release(s, _, {:refused, reason}), do: {:error, reason, s}
+  defp targeted_event_release(s, _, {:error, reason}), do: {:error, reason, s}
+  defp targeted_event_release(s, _, {:indeterminate, _}), do: halt(s, :delivery_unknown)
+  defp targeted_event_release(s, _, _), do: {:error, :run_unavailable, s}
 
   defp dispatch_released(s, key, slot, event_key) do
     with {:ok, s} <- continuation(s, key, :ready, %{}) do

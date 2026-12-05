@@ -386,9 +386,12 @@ At the deadline, an eligible ready slot of the current Attempt takes the
 `run_or_authority` refusal, including an approved ready event that still has its
 request key after a failed or size-deferred activation. This also applies when
 a successful source-head read crosses the deadline and the owner and slot are
-still eligible. A
-paused drain leaves a ready slot for the next eligible drain. Source
-failures, fenced lookup failures and storage errors keep their error paths.
+still eligible. Before that deadline, a definitive refusal when releasing or
+revalidating its approval settles the selected ready event with
+`approval_refused`, without activating it. A release that is still waiting
+leaves the event ready for another drain and permits later eligible slots
+to progress. A paused drain leaves a ready slot for the next eligible drain.
+Owner, source, fenced lookup and storage errors keep their error paths.
 
 The v2 source descriptor has exactly `id`, `version`, `head` and `read`:
 `%{id: id, version: positive_integer, head: head_fun, read: read_fun}`. `id`
@@ -3201,5 +3204,7 @@ fail). Listed finite scenarios, not a proof.
   An applied or duplicate input can leave the wait deferred. Check `status/1`
   for the slot phase and `event_waits/3` for a committed waiting ticket. An
   eligible ready wait is refused at its deadline, including when the
-  successful head read crosses it. A paused ready slot is reconsidered when a
-  drain can select it.
+  successful head read crosses it. A definitive approval refusal before that
+  deadline settles the ready event as `approval_refused`; a release still
+  waiting does not block later eligible work. A paused ready slot is
+  reconsidered when a drain can select it.
