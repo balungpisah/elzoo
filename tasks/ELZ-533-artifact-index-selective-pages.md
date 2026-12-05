@@ -5,8 +5,8 @@
 Refers to #1262. This is task 3 of 4 for that issue;
 `ELZ-534` closes it.
 It is a designed change of the ready Piece `state/artifact` under its
-existing ID. It makes a `list` page, and the index checkpoint writers in
-`stage` and `list`, independent of the size of the tenant's index:
+existing ID. With a usable seed, `list` pages and automatic index
+checkpoint writers in `stage` and `list` can use only the paths they need:
 - **pages inside the seeded range** read only the index chunks that cover
   their positions;
 - **pages that reach past it** deduplicate the index rows written since the
@@ -21,9 +21,9 @@ both defined and written by `ELZ-531` (its item
 Facts to confirm on the base you start from (all dependencies merged). If
 one differs, stop and ask.
 
-- The index stream `artifact-index/<tenant>` holds one `artifact_index` row
-  per `stage` call. Its view is the deduplicated id list in first-seen
-  order, by position.
+- After its artifact append commits, `stage` attempts a best-effort
+  `artifact_index` append to `artifact-index/<tenant>`. The index view of
+  committed rows is the deduplicated ID list in first-seen order, by position.
 - After ELZ-531, the index view is stored as a position tree (kind
   `2`): the root at R under `checkpoint_version()` or `anchor_version()`,
   with the id count in its header, chunks of at most
@@ -86,16 +86,36 @@ one differs, stop and ask.
         take the rest from the new tail ids, and set `next_cursor` against
         the total.
    4. Each listed id is then loaded by the selective load of ELZ-532.
-   5. **Fallback.** A position root with no usable membership root at R (a
-      damaged membership root, node or chunk that the page reads) makes the
-      page use ELZ-531's full index load. The next index write that
-      meets the damage writes a membership tree, path-copied from a full
-      load. Other fallbacks and restarts are ELZ-531's.
+   5. **Fallback.** When a required membership root, node or chunk is
+      unusable at R, treat the position tree as the authority. Verify
+      the complete position tree and deduplicate the validated sampled
+      tail against its ID set. Verification reads at most 2,048 position
+      child checkpoints, counting both nodes and chunks, after the
+      position root already read. This budget applies to the recovery
+      traversal. The sampled tail and the membership paths already
+      attempted have their usual costs. A needed 2,049th child makes
+      `list` return `{:error, :index_repair_limit}`. It returns no page
+      and attempts no checkpoint write or replay on that refusal.
+      `stage` skips its checkpoint on the same refusal and still tries
+      its best-effort index append. An eligible write from a fully
+      verified recovery view attempts a full replacement of both
+      families, with the membership root first. Neither old family seeds
+      that write. It may need a newer revision when a damaged checkpoint
+      already occupies the replacement key. If the position seed is
+      unusable within the budget, use ELZ-531's unpruned replay or
+      retained-anchor fallback, with its typed failure when no retained
+      seed is usable. The ELZ-531 retention restart still applies.
+      Explicit compaction keeps its full-pair rule and retains only
+      after both full anchors verify.
 4. **The index writers, made selective.** `stage` (after its index append)
    and `list` attempt the index checkpoint at the constant threshold when
    eligible, as in ELZ-531. They now load selectively:
-   - the position root, the right edge path of the position tree, the tail,
-     and the membership root and lookups for the tail ids.
+   - the position root, the actual tail, and the membership root and
+     paths for its distinct IDs, including the index ID of the writer's
+     own committed append. A stage can plan that lookup against the
+     revision required by its append CAS and skip tail and membership
+     reads while below the threshold. When the write appends new positions,
+     it also reads the right-edge path.
 
    They then write:
    - the position chunk(s) at the right edge for the new ids, and their path;
@@ -131,9 +151,10 @@ one differs, stop and ask.
      > depends on actual tree depth; packed full trees have logarithmic
      > depth and incremental trees follow ELZ-531's level-byte limit.
      > The threshold targets a short tail without imposing a hard bound.
-     > A failed membership read can fall back to a full index load,
-     > including the entire position tree if its root can seed the load.
-     > Without a usable root, an unpruned fallback reads from sequence 1.
+     > A failed membership read can verify the whole position tree with
+     > the 2,048-child budget in item 3.5. Recovery refuses if it needs
+     > another child. If the position seed is unusable within that
+     > budget, an unpruned fallback reads from sequence 1.
    - **ELZ-520's test.** Replace its index counts with the counts of
      acceptance 1. ELZ-531 added the seeded case, and ELZ-532
      replaced the per-entry counts.
@@ -190,17 +211,21 @@ the PR body, write "listed scenarios pass".
        distinct tail id.
      - Page (iii) lists the 10 seeded ids and the 4 new ids in first-seen
        order, with `next_cursor` nil.
-     - Pin the counts for both N. The only difference allowed is the depth
-       term.
+     - Pin the counts for both N. Count each distinct checkpoint visited
+       in the union of the selected position and membership paths once.
+       Depth and the sharing of those paths can change the count.
+     - Also run page (i) with a tail at the write threshold. It still
+       skips the tail and writes nothing.
    - **Controlled sub-threshold tail.** Rerun page (iii) with a tail of
-     `checkpoint_rows − 1`
-     distinct ids for both N. The only difference allowed is again the
-     depth term.
+     `checkpoint_rows − 1` distinct IDs for both N. Pin the counts for the
+     actual union of the selected paths, including the effect of depth and
+     path sharing.
    - Record ELZ-531's counts (the whole index view decoded, so 100
      against 5,000).
    - Marked (PostgreSQL), for pages (i) and (iii).
 2. **Answers unchanged.** Every page of both tenants, walked with
-   `next_cursor` from nil to the end, equals the page of an unseeded copy
+   `next_cursor` from nil to the end, equals the page of a root-free,
+   unpruned copy with automatic writes disabled
    (`checkpoint_rows: :never`). This holds:
    - after tails that repeat seeded ids;
    - after tails that add new ids;
@@ -220,9 +245,14 @@ the PR body, write "listed scenarios pass".
    - **Witness.** A page inside the seeded range whose root's witness row R
      was replaced by a valid foreign row (as in ELZ-531's case 4)
      does not seed from that root. It falls back and gives the base answer.
-   - A damaged membership root, node or chunk that a page reads makes it
-     fall back. Damage in an unread one is carried forward, as declared,
-     until `compact_index/2`.
+   - A damaged membership root, node or chunk needed by a page triggers
+     recovery from the fully verified position tree. At the threshold,
+     verify the replacement pair and its membership-first publication.
+     An index requiring more than 2,048 position child reads refuses
+     recovery after exactly that many child reads and writes nothing,
+     even on an unpruned stream. Check that an inside page still works.
+     Damage in an unread membership branch can be carried forward by a
+     path-copy write until a full load such as `compact_index/2` meets it.
 5. **Negative controls.** Each is a temporary edit that is reverted and
    never committed. Record each output.
    - (a) Read the whole index view on every page: case 1's counts differ
@@ -266,14 +296,14 @@ the PR body, write "listed scenarios pass".
     - So reaching one of n children as of R needs a chain of parents from
       the root of length at least `log_F(n)`. A packed full tree reaches
       `max(1, ceil(log_F(n)))` node levels.
-  - **How a reviewer can test it:** case 1 pins the counts at two depths,
-    and they differ only by the depth term. Four packed levels at
-    effective F = 64 can address 16,777,216 chunks by fanout, subject to
-    ELZ-531's lower Store child-count ceiling.
+  - **How a reviewer can test it:** case 1 pins the counts for the actual
+    paths at two depths, including the effect of shared ancestors. Four
+    packed levels at effective F = 64 can address 16,777,216 chunks by
+    fanout, subject to ELZ-531's lower Store child-count ceiling.
 - **The tail** is the actual rows since the selected checkpoint, plus its
   witness when retained. Failed or skipped writes, direct appends,
   concurrency, rejected roots or disabled writes can leave a longer tail.
-- **Seeded page size.** The caller's `limit` is at most 100. A full
-  index fallback can decode the entire position tree from a usable
-  position root. Without a usable root, an unpruned fallback reads the
-  full index from sequence 1.
+- **Seeded page size.** The caller's `limit` is at most 100. Membership
+  recovery can decode the complete position tree within its
+  2,048-child budget. If the position seed is unusable within the
+  budget, an unpruned fallback can read the full index from sequence 1.

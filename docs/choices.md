@@ -1341,7 +1341,7 @@ Contracts.
   acceptance.
 - **For you.** If it fails, rerun all jobs once; a second
   failure of the same test is a real failure
-  ([AGENTS.md section 5](../AGENTS.md#5-local-gate-then-pull-request)).
+  ([AGENTS.md section 5](../AGENTS.md#5-pull-request-and-hosted-check)).
 - **To change.** A new bound changes ELZ-176's acceptance, so it needs an
   owner decision and its own task. No Piece ID is involved.
 
