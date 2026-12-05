@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
@@ -153,6 +154,9 @@ class FakeDocker:
                 return 1, "", "not running"
             return 0, f"127.0.0.1:{c['port']}\n", ""
         if command == "exec":
+            if argv[-2:] == ["cat", f"{ws.SECRETS_DIR}/postgres-password"]:
+                with tarfile.open(fileobj=io.BytesIO(self.containers[argv[2]]["secrets"])) as archive:
+                    return 0, archive.extractfile("elzoo-secrets/postgres-password").read().decode(), ""
             if "pg_isready" in argv:
                 return 0, "", ""
             if input:
@@ -209,7 +213,8 @@ class ServicesCase(unittest.TestCase):
 
     def secrets_of(self, root):
         values = ws.read_env(root / ws.STATE_DIR / ws.ENV_FILE)
-        return [ws.url_password(values["ELZOO_TEST_DATABASE_URL"]), values["ELZOO_TEST_S3_ACCESS_KEY_ID"],
+        return [ws.url_password(values["ELZOO_TEST_DATABASE_URL"]), urlsplit(values[ws.ADMIN_URL_KEY]).password,
+                values["ELZOO_TEST_S3_ACCESS_KEY_ID"],
                 values["ELZOO_TEST_S3_SECRET_ACCESS_KEY"]]
 
 
@@ -316,6 +321,9 @@ class Up(ServicesCase):
         self.assertEqual(0o600, stat.S_IMODE(env_path.stat().st_mode))
         values = ws.read_env(env_path)
         self.assertRegex(values["ELZOO_TEST_DATABASE_URL"], r"^ecto://elzoo_test:[0-9a-f]{32}@127\.0\.0\.1:\d+/elzoo_test$")
+        port = self.docker.containers[n["pg"]]["port"]
+        superuser = self.secret_files(self.docker.containers[n["pg"]])["elzoo-secrets/postgres-password"]
+        self.assertEqual(f"ecto://postgres:{superuser}@127.0.0.1:{port}/elzoo_test", values[ws.ADMIN_URL_KEY])
         self.assertRegex(values["ELZOO_TEST_S3_URL"], r"^http://127\.0\.0\.1:\d+$")
         self.assertEqual(("elzoo-test", "us-east-1"), (values["ELZOO_TEST_S3_BUCKET"], values["ELZOO_TEST_S3_REGION"]))
         self.assertEqual([(values["ELZOO_TEST_S3_URL"], values["ELZOO_TEST_S3_ACCESS_KEY_ID"],
@@ -327,8 +335,7 @@ class Up(ServicesCase):
         root = self.worktree()
         self.services(root).up()
         n = ws.names(ws.identity(root)[1])
-        superuser = self.secret_files(self.docker.containers[n["pg"]])["elzoo-secrets/postgres-password"]
-        secrets = self.secrets_of(root) + [superuser]
+        secrets = self.secrets_of(root)
         for secret in secrets:
             self.assertGreaterEqual(len(secret), 16)
             for call in self.docker.calls:
@@ -428,6 +435,45 @@ class Up(ServicesCase):
         values = ws.read_env(root / ws.STATE_DIR / ws.ENV_FILE)
         self.assertTrue(values["ELZOO_TEST_DATABASE_URL"].endswith(f":{self.docker.containers[n['pg']]['port']}/elzoo_test"))
         self.assertTrue(any("mode=reused" in line for line in self.lines))
+
+    def test_reuse_recovers_the_admin_url_for_services_created_before_it_was_exported(self):
+        root = self.worktree()
+        self.services(root).up()
+        n = ws.names(ws.identity(root)[1])
+        env_path = root / ws.STATE_DIR / ws.ENV_FILE
+        before = ws.read_env(env_path)
+        ws.write_private(env_path, "\n".join(
+            line for line in env_path.read_text().splitlines()
+            if not line.startswith(f"export {ws.ADMIN_URL_KEY}=")
+        ) + "\n")
+        self.assertEqual(1, self.services(root).status())
+        self.assertTrue(any("pg admin port" in line for line in self.lines))
+        self.docker.containers[n["pg"]]["running"] = False
+        self.docker.calls.clear()
+
+        self.assertEqual(0, self.services(root).up())
+        self.assertEqual([], self.docker.argv_of("docker", "create"))
+        port = self.docker.containers[n["pg"]]["port"]
+        superuser = self.secret_files(self.docker.containers[n["pg"]])["elzoo-secrets/postgres-password"]
+        self.assertEqual(f"ecto://postgres:{superuser}@127.0.0.1:{port}/elzoo_test",
+                         ws.read_env(env_path)[ws.ADMIN_URL_KEY])
+        self.assertNotEqual(before[ws.ADMIN_URL_KEY], ws.read_env(env_path)[ws.ADMIN_URL_KEY])
+        self.assertEqual(0, self.services(root).status())
+
+    def test_admin_credential_read_failure_does_not_expose_command_output(self):
+        root = self.worktree()
+        secret = "audit-admin-secret"
+
+        def runner(argv, **kw):
+            if argv[-2:] == ["cat", f"{ws.SECRETS_DIR}/postgres-password"]:
+                return 1, secret, secret
+            return self.docker(argv, **kw)
+
+        with self.assertRaisesRegex(ws.Stop, "could not read the disposable PostgreSQL admin credential") as error:
+            self.services(root, runner=runner).up()
+
+        self.assertNotIn(secret, str(error.exception))
+        self.assertFalse((root / ws.STATE_DIR / ws.ENV_FILE).exists())
 
     def test_without_the_env_file_up_recreates_only_its_own_services(self):
         a, b = self.worktree("a"), self.worktree("b")
