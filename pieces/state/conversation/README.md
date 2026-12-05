@@ -350,6 +350,17 @@ consumer's.
 
 ## Changes
 
+- ELZ-571: both Wave 4 channel profiles expose a `conversation_window` in
+  `view/2` and JSON GET. Its inclusive sequences cover the newest 32
+  delivered entries across inputs, answers and associations. The empty
+  window has first sequence `nil` (JSON `null`) and last sequence 0.
+  If the first sequence exceeds 1, references in the view may point to
+  omitted inputs. With an authorized Conversation Store scope, use
+  `Conversation.page/5` for those rows. Keep using `view.revision` as the
+  CheckedCommand resource revision, and allow the new field in strict
+  response schemas. The 1 MiB limit applies to the complete encoded response,
+  including the cursor. The extra bytes can make a previously successful
+  response near the limit return unavailable.
 - ELZ-416 (2026-11-26): the encoded-state bound is measured with the default
   external-term encoding of the pinned OTP 29.1.3 (before 29.1.2); the Piece's
   tests pass on it. No code or API change.
