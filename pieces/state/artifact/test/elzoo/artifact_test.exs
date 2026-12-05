@@ -1292,7 +1292,7 @@ defmodule Elzoo.ArtifactTest do
     end
   end
 
-  test "L35 a list page reads the tenant index and each listed artifact's whole stream, as head/4 does" do
+  test "L35 a list page counts index and artifact reads with and without seeds" do
     {m, _fake} = fake_memory()
     m = put_in(m.art.checkpoint_rows, :never)
     c = caller("pagecost")
