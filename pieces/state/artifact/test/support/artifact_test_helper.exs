@@ -3287,6 +3287,112 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     refute_received {:store, :read_checkpoint, ^stream}
   end
 
+  def duplicate_position(%{art: base}, mode) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    assert %{node: %{level: 0}, children: [first, second]} = position
+    [id | _] = first.values
+
+    {damaged, ids, unread_offset, unread_id} =
+      case mode do
+        :within -> {first, List.replace_at(first.values, 1, id), 8, "id-9"}
+        :across -> {second, List.replace_at(second.values, 0, id), 0, "id-1"}
+      end
+
+    replace_index_leaf(art.store, stream, position, damaged, ids)
+    counted = observe_index_checkpoints(art, stream)
+
+    # A page reading only the other chunk must not discover this corruption.
+    assert {:ok, %{entries: [%{artifact_id: ^unread_id}]}} =
+             Artifact.list(counted, caller, 1, unread_offset)
+
+    assert_checkpoint_reads(stream, selected_checkpoints(position, [unread_offset + 1]))
+    drain_index_reads(stream)
+
+    # The retained anchor cannot fall back to replay. The across case reads
+    # both chunks, even though the duplicate in position one is not in the page.
+    {offset, limit} = if mode == :within, do: {0, 2}, else: {6, 4}
+
+    assert {:error, {:store_damaged, :incomplete_prefix}} =
+             Artifact.list(counted, caller, limit, offset)
+
+    assert_received {:index_checkpoint_read, ^stream, _, _}
+  end
+
+  def duplicate_membership(%{art: base}) do
+    {art, caller, stream} = small_index(base)
+    assert {:ok, %{retained_through: 16}} = Artifact.compact_index(art, caller)
+    {:ok, head} = Store.read(art.store, :head, [stream])
+    membership = load_full(art, caller, stream, head, :membership)
+    position = load_full(art, caller, stream, head, :position)
+    assert %{node: %{level: 0}, children: [first, second]} = membership
+    [duplicate | _] = first.values
+    [other | _] = second.values
+    replace_index_leaf(art.store, stream, membership, first, [duplicate | first.values])
+
+    # Tail IDs select a single membership chunk. Damage elsewhere must
+    # not cause a full position recovery.
+    append_ids(art.store, stream, [other])
+    counted = observe_index_checkpoints(art, stream)
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, 16)
+    member_root = {membership.sequence, membership.checkpoint.fold_version}
+
+    assert_checkpoint_reads(stream, [
+      member_root | selected_checkpoints(membership, [member_key(other)])
+    ])
+
+    drain_index_reads(stream)
+
+    # Requiring the duplicate-containing membership chunk triggers full
+    # position verification, not a second candidate ID or a damaged page.
+    append_ids(art.store, stream, [duplicate])
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, 16)
+
+    assert_checkpoint_reads(
+      stream,
+      [member_root] ++
+        selected_checkpoints(membership, [member_key(other), member_key(duplicate)]) ++
+        selected_checkpoints(position, Enum.to_list(1..16))
+    )
+
+    refute_received {:checkpoint_write, %{stream: ^stream}}
+  end
+
+  # Re-hash both the altered leaf and its parent reference. Otherwise a
+  # digest mismatch would reject the fixture before checking uniqueness.
+  defp replace_index_leaf(store, stream, tree, leaf, ids) do
+    entry = leaf.entry
+    version = CheckpointTree.child_version(tree.node.kind, entry.index)
+    assert {:ok, chunk} = Store.read(store, :read_checkpoint, [stream, entry.sequence, version])
+    model = chunk.model |> Jason.decode!() |> Map.put("ids", ids) |> Jason.encode!()
+    replace_checkpoint_model(store, stream, chunk, model)
+
+    number = Enum.find_index(tree.children, &(&1.entry.index == entry.index))
+    offset = 33 + 100 * number + 36
+
+    <<prefix::binary-size(^offset), _digest::binary-size(32), suffix::binary>> =
+      tree.checkpoint.model
+
+    digest = Elzoo.DurableLog.Codec.hash(model)
+    replace_checkpoint_model(store, stream, tree.checkpoint, prefix <> digest <> suffix)
+  end
+
+  defp replace_checkpoint_model(store, stream, checkpoint, model) do
+    codec = Elzoo.DurableLog.Codec
+    updated = %{checkpoint | model: model}
+    digest = codec.hash(codec.checkpoint_bytes(updated))
+
+    assert :ok =
+             Elzoo.DurableLog.Memory.corrupt(
+               store,
+               :checkpoints,
+               {stream, checkpoint.sequence, checkpoint.fold_version},
+               %{model: model, digest: digest}
+             )
+  end
+
   def repair_membership(%{art: base}, damage) do
     {art, caller, stream, head, membership} = damage_fixture(base, :retained)
     [node | _] = path = member_path(membership.children, member_key("id-1"))

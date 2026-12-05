@@ -281,7 +281,11 @@ defmodule Elzoo.Artifact.CheckpointTree do
     keys = keys |> Enum.uniq() |> Enum.sort()
 
     with {:ok, children} <- select_children(tree.children, tree.node.level, tree.context, keys) do
-      {:ok, %{tree | children: children, values: Enum.flat_map(children, &values/1)}}
+      values = Enum.flat_map(children, &values/1)
+
+      if unique_values?(tree.node.kind, values),
+        do: {:ok, %{tree | children: children, values: values}},
+        else: :invalid
     end
   end
 

@@ -2826,6 +2826,21 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.SelectiveIndexScenarios.mismatched_membership_count(m)
   end
 
+  test "ELZ-533 selected position chunk rejects an internal duplicate ID" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :within)
+  end
+
+  test "ELZ-533 selected position chunks reject a duplicate ID across chunks" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_position(m, :across)
+  end
+
+  test "ELZ-533 selected membership chunks reject duplicate IDs" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.duplicate_membership(m)
+  end
+
   test "ELZ-533 required membership damage rebuilds both trees from a verified retained position" do
     for damage <- [:root, :node, :chunk] do
       {m, _fake} = fake_memory()
