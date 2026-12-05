@@ -429,6 +429,164 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     assert_failed_result_prefix(c, engine, {:terminal, :failed})
   end
 
+  for budget <- [:records, :bytes] do
+    test "an attested #{budget} budget exhaustion does not replay the journal on later commits" do
+      {c, engine, _hook, marker} = exhausted_run(unquote(budget))
+
+      for id <- ["later-one", "later-two"] do
+        {reply, events} =
+          observe_reader(engine, fn -> RunEngine.input(engine, id, wake(), verified()) end)
+
+        assert reply == {:ok, :applied}
+        counts = reader_counts(events, engine, c.prefix)
+        assert counts.attested != []
+        refute 1 in counts.attested
+        assert counts.decodes == 0
+        assert %{verified_prefix: nil, prefix_exhausted: current} = :sys.get_state(engine)
+        assert current.identity == marker.identity
+        assert current.head.revision > marker.head.revision
+        assert current.charged == marker.charged
+      end
+
+      # The marker cannot answer a reader. The smaller private construction
+      # budget is exhausted, but the ordinary public budget still permits this
+      # history, and both answers must agree exactly.
+      {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
+      assert {:ok, _} = reply
+      assert reply === cold_transcript(c)
+      assert 1 in reader_counts(events, engine, c.prefix).ordinary
+    end
+  end
+
+  test "an exhaustion marker is discarded on a committed identity change and rebuilt only by replay" do
+    {c, engine, _hook, marker} = exhausted_run(:records)
+    table = Postgres.identifier(c.prefix) <> ".elzoo_log_records"
+
+    assert %{num_rows: 1} =
+             SQL.query!(
+               TestRepo,
+               "UPDATE #{table} SET payload = payload WHERE stream = $1 AND sequence = 1",
+               [c.prefix]
+             )
+
+    assert {:ok, [], head, changed} =
+             DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+    assert head == marker.head
+    refute changed == marker.identity
+
+    {reply, events} =
+      observe_reader(engine, fn -> RunEngine.input(engine, "identity-lost", wake(), verified()) end)
+
+    assert reply == {:ok, :applied}
+    assert reader_counts(events, engine, c.prefix).attested != []
+    assert %{verified_prefix: nil, prefix_exhausted: nil} = :sys.get_state(engine)
+
+    {reply, events} =
+      observe_reader(engine, fn -> RunEngine.input(engine, "rebuild", wake(), verified()) end)
+
+    assert reply == {:ok, :applied}
+    assert 1 in reader_counts(events, engine, c.prefix).attested
+    assert %{verified_prefix: nil, prefix_exhausted: %{identity: ^changed}} = :sys.get_state(engine)
+    assert live_transcript(engine) === cold_transcript(c)
+  end
+
+  test "failed continuity observations and a forged budget charge cannot preserve an exhaustion marker" do
+    {c, engine, hook, _marker} = exhausted_run(:bytes)
+
+    for {fault, id} <- [{:malformed, "bad-token"}, {:head, "bad-head"}] do
+      count = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+      Agent.update(hook, fn _ ->
+        fn operation, stream, _, reply ->
+          if operation == :read_with_prefix_identity and stream == c.prefix and
+               Agent.get_and_update(count, &{&1, &1 + 1}) == if(fault == :head, do: 1, else: 0) do
+            {:ok, rows, head, token} = reply
+            Agent.update(hook, fn _ -> nil end)
+
+            case fault do
+              :malformed -> {:ok, rows, head, :malformed}
+              :head -> {:ok, rows, %{head | revision: head.revision + 1}, token}
+            end
+          else
+            reply
+          end
+        end
+      end)
+
+      assert {:ok, :applied} = RunEngine.input(engine, id, wake(), verified())
+      assert %{verified_prefix: nil, prefix_exhausted: nil} = :sys.get_state(engine)
+
+      {reply, events} =
+        observe_reader(engine, fn ->
+          RunEngine.input(engine, id <> "-rebuild", wake(), verified())
+        end)
+
+      assert reply == {:ok, :applied}
+      assert 1 in reader_counts(events, engine, c.prefix).attested
+      assert %{prefix_exhausted: marker} = :sys.get_state(engine)
+      assert is_map(marker)
+    end
+
+    # Even with the genuine Store identity and head, a marker whose asserted
+    # charge does not exceed the budget is invalid. It must not replace replay.
+    :sys.replace_state(engine, fn state ->
+      %{state | prefix_exhausted: %{state.prefix_exhausted | charged: %{records: 1, bytes: 1}}}
+    end)
+
+    {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
+    assert reply === cold_transcript(c)
+    assert 1 in reader_counts(events, engine, c.prefix).ordinary
+    assert %{verified_prefix: nil, prefix_exhausted: nil} = :sys.get_state(engine)
+  end
+
+  test "an exhaustion marker never supplies a result or its public limit answer" do
+    {c, engine, _, _} = completed(3)
+
+    :sys.replace_state(engine, fn state ->
+      %{state | prefix_limits: %{@limits | max_records: 1}, verified_prefix: nil}
+    end)
+
+    assert {:ok, _} = cold_result(c)
+    assert {:error, :read_limit} = cold_result(c, %{@limits | max_records: 1})
+
+    for limits <- [@limits, %{@limits | max_records: 1}] do
+      expected = cold_result(c, limits)
+      {reply, events} = observe_reader(engine, fn -> live_result(engine, limits) end)
+      assert reply === expected
+      assert 1 in reader_counts(events, engine, c.prefix).ordinary
+      assert %{verified_prefix: nil, prefix_exhausted: marker} = :sys.get_state(engine)
+      assert is_map(marker)
+    end
+  end
+
+  defp exhausted_run(budget) do
+    hook = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    c = fixture(attested: true, unit_store_transform: &PrefixReaderStore.new(&1, hook))
+    engine = start(c, result_reader: reader(c))
+
+    assert {:ok, [], head, identity} =
+             DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+
+    bytes = Enum.sum(Enum.map(all_rows(c), &:erlang.iolist_size(DurableLog.canonical_bytes(&1))))
+
+    # Lower only the engine-private construction budget, not its public reader
+    # limits or the real Store. Cross it using an actual committed Unit input.
+    limits =
+      case budget do
+        :records -> %{@limits | max_records: head.revision + 1}
+        :bytes -> %{@limits | max_bytes: bytes + 1}
+      end
+
+    :sys.replace_state(engine, &%{&1 | prefix_limits: limits})
+    assert {:ok, :applied} = RunEngine.input(engine, "cross-budget", wake(), verified())
+    assert %{verified_prefix: nil, prefix_exhausted: marker} = :sys.get_state(engine)
+    assert %{identity: ^identity, limits: ^limits, charged: charged} = marker
+    assert marker.head.revision > head.revision
+    assert charged.records > limits.max_records or charged.bytes > limits.max_bytes
+    {c, engine, hook, marker}
+  end
+
   defp assert_failed_result_prefix(c, engine, expected) do
     assert {:ok, [], head, _} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
     assert cold_result(c) === expected

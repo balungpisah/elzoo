@@ -638,7 +638,12 @@ unavailable or malformed attestation, a changed identity or inconsistent head;
 the answer then uses the ordinary full replay from sequence 1. A mutation on
 another stream of the installation may conservatively invalidate the identity.
 A fresh attested fold requires a fresh verified replay; ordinary replay never
-assigns a new identity. Owner and evidence verification and their rechecks
+assigns a new identity. When a stable attested build would exceed its maximum record
+or canonical-byte budget, the engine remembers only the exhausted budget and
+its Store identity and head. Later commits check that continuity before skipping
+another optional build. A changed or failed observation discards that marker.
+It cannot answer a read: the public reader still uses the existing ordinary
+replay and its own limits and error ordering. Owner and evidence verification and their rechecks
 are unchanged. Transcript projection and returned output still scale with the
 transcript; no wall-time guarantee is made. Cold `read_result/3` and `read_transcript/3`, and live `event_waits/3`,
 use ordinary full verification.

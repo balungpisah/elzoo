@@ -9,6 +9,7 @@ defmodule Elzoo.RunEngine do
   alias Elzoo.RunEngine.ResultReader
 
   @record_bytes 16_777_216
+  @prefix_limits %{max_records: 65_536, max_bytes: 536_870_912}
   @ingress_bytes 262_144
   @control_bytes 2_097_152
   @request_bytes 4_456_448
@@ -1980,6 +1981,8 @@ defmodule Elzoo.RunEngine do
         appended: false,
         decoded: %{},
         verified_prefix: nil,
+        prefix_exhausted: nil,
+        prefix_limits: @prefix_limits,
         prefix_ready: false,
         prefix_unsupported: false,
         recovering: nil,
@@ -6621,15 +6624,23 @@ defmodule Elzoo.RunEngine do
           opts.bindings,
           reader_config(s),
           {__MODULE__, :step, empty_state(protocol_version(s))},
-          s.verified_prefix
+          s.verified_prefix,
+          s.prefix_exhausted,
+          s.prefix_limits
         )
       else
         :unsupported
       end
 
     case prefix do
-      :unsupported -> %{s | verified_prefix: nil, prefix_unsupported: true}
-      _ -> %{s | verified_prefix: prefix, prefix_unsupported: false}
+      :unsupported ->
+        %{s | verified_prefix: nil, prefix_exhausted: nil, prefix_unsupported: true}
+
+      {:budget_exhausted, marker} ->
+        %{s | verified_prefix: nil, prefix_exhausted: marker, prefix_unsupported: false}
+
+      _ ->
+        %{s | verified_prefix: prefix, prefix_exhausted: nil, prefix_unsupported: false}
     end
   end
 
@@ -7236,7 +7247,6 @@ defmodule Elzoo.RunEngine.ResultReader do
   alias Elzoo.{DurableLog, DurableUnit}
 
   @record_bytes 16_777_216
-  @prefix_limits %{max_records: 65_536, max_bytes: 536_870_912}
   @completion_keys [:action_id, :attempt_id, :operation_id, :run_id]
   @initial_state %{version: 1, control: nil, slots: %{}, requests: %{}}
   # The folds that can have recorded a step (ELZ-430): this one and the fold before it.
@@ -7262,9 +7272,34 @@ defmodule Elzoo.RunEngine.ResultReader do
   ]
 
   # The prefix keeps only verified Unit history and the identity of the Store
-  # that attested it. Ordinary replay is never a source of this state.
-  def advance_prefix(store, stream, run_id, retention, bindings, audit, operator, previous) do
+  # that attested it. Ordinary replay is never a source of this state. A budget
+  # marker is separate: it suppresses repeated optional builds, never a reader.
+  def advance_prefix(
+        store,
+        stream,
+        run_id,
+        retention,
+        bindings,
+        audit,
+        operator,
+        previous,
+        exhausted,
+        limits
+      ) do
     fold = DurableUnit.fold(operator: operator, retention_count: retention)
+
+    if exhausted do
+      refresh_exhaustion(exhausted, store, stream, run_id, limits, fold)
+    else
+      build_prefix(store, stream, run_id, bindings, audit, operator, previous, limits, fold)
+    end
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp build_prefix(store, stream, run_id, bindings, audit, operator, previous, limits, fold) do
     version = elem(operator, 2).version
 
     initial =
@@ -7291,9 +7326,10 @@ defmodule Elzoo.RunEngine.ResultReader do
                _ -> {:error, :prefix_changed}
              end
            end
-         end,
-         {:ok, model, candidates, counters, ^head, transcript} <-
-           read_unit_history(
+         end do
+      snapshot = %{store: store, stream: stream, head: head, identity: identity}
+
+      case read_unit_history(
              store,
              stream,
              sequence,
@@ -7302,35 +7338,92 @@ defmodule Elzoo.RunEngine.ResultReader do
              version,
              bindings,
              audit,
-             @prefix_limits,
+             limits,
              initial.counters,
              initial.model,
              initial.candidates,
              initial.transcript,
-             page
-           ),
-         true <- is_nil(model.pending) and valid_model_version?(model, version),
-         prefix = %{
-           store: store,
-           stream: stream,
-           head: head,
-           identity: identity,
-           model: model,
-           candidates: candidates,
-           counters: counters,
-           transcript: transcript
-         },
-         true <- prefix_stable?(prefix) do
-      prefix
+             page,
+             true
+           ) do
+        {:ok, model, candidates, counters, ^head, transcript} ->
+          if is_nil(model.pending) and valid_model_version?(model, version) and
+               prefix_stable?(snapshot) do
+            Map.merge(snapshot, %{
+              model: model,
+              candidates: candidates,
+              counters: counters,
+              transcript: transcript
+            })
+          end
+
+        {:prefix_budget, charged} ->
+          if prefix_stable?(snapshot) do
+            {:budget_exhausted,
+             Map.merge(snapshot, %{run_id: run_id, limits: limits, charged: charged})}
+          end
+
+        _ ->
+          nil
+      end
     else
       {:error, :prefix_identity_unsupported} -> :unsupported
       _ -> nil
     end
-  rescue
-    _ -> nil
-  catch
-    _, _ -> nil
   end
+
+  # The original budget failure was on a validated row of the stable attested
+  # history. An unchanged identity, zero low-water and a nondecreasing head
+  # preserve that lower bound. Observe the new head and recheck its empty tail;
+  # a failed observation drops the marker, not just the reusable fold.
+  defp refresh_exhaustion(
+         %{
+           store: store,
+           stream: stream,
+           run_id: run_id,
+           limits: limits,
+           charged: charged,
+           head: before,
+           identity: identity
+         } = marker,
+         store,
+         stream,
+         run_id,
+         limits,
+         fold
+       ) do
+    with :ok <- unit_head(before),
+         true <- valid_exhaustion?(charged, limits, before),
+         from = before.revision + 1,
+         {:ok, rows, head, ^identity} <- attested_page(store, stream, from),
+         :ok <- unit_head(head),
+         true <- head.revision >= before.revision and head.capabilities == before.capabilities,
+         :ok <- exhaustion_page(rows, head, stream, from, fold),
+         current = %{marker | head: head},
+         true <- prefix_stable?(current) do
+      {:budget_exhausted, current}
+    else
+      {:error, :prefix_identity_unsupported} -> :unsupported
+      _ -> nil
+    end
+  end
+
+  defp refresh_exhaustion(_, _, _, _, _, _), do: nil
+
+  defp valid_exhaustion?(%{records: records, bytes: bytes}, limits, head) do
+    is_integer(records) and records > 0 and records <= head.revision and
+      is_integer(bytes) and bytes > 0 and
+      (records > limits.max_records or bytes > limits.max_bytes)
+  end
+
+  defp valid_exhaustion?(_, _, _), do: false
+
+  defp exhaustion_page([], head, _, from, _) when from > head.revision, do: :ok
+
+  defp exhaustion_page([row], head, stream, from, fold) when from <= head.revision,
+    do: valid_row(row, stream, from, fold)
+
+  defp exhaustion_page(_, _, _, _, _), do: {:error, :history}
 
   defp reusable_prefix?(nil, _, _, _, _, _), do: true
 
@@ -7811,7 +7904,8 @@ defmodule Elzoo.RunEngine.ResultReader do
          model,
          candidates,
          transcript,
-         page_reader \\ &read_page/3
+         page_reader \\ &read_page/3,
+         mark_budget? \\ false
        ) do
     with {:ok, rows, current_head} <- page_reader.(store, stream, sequence),
          :ok <- unit_head(current_head),
@@ -7850,8 +7944,23 @@ defmodule Elzoo.RunEngine.ResultReader do
               next,
               candidates,
               transcript,
-              page_reader
+              page_reader,
+              mark_budget?
             )
+          else
+            {:error, :read_limit} = error ->
+              if mark_budget? and valid_row(row, stream, sequence, fold) == :ok do
+                {:prefix_budget,
+                 %{
+                   records: counters.records + 1,
+                   bytes: counters.bytes + :erlang.iolist_size(DurableLog.canonical_bytes(row))
+                 }}
+              else
+                error
+              end
+
+            error ->
+              error
           end
       end
     end
