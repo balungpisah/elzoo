@@ -17785,10 +17785,10 @@
       "job": "ELZ-053",
       "note": "One S3-compatible endpoint and bucket under a named backing-store identity, in the dialect :s3 (default) or :gcs (Google Cloud Storage's XML API with an HMAC key): put, get, head, list, delete and a local presign, each answered from a finite table (committed, found, absent, listed, refused{denied | no_such_bucket | precondition_failed | too_large | invalid_key | checksum_mismatch | invalid_request | credentials_unavailable}, unknown{reason}) with the shared delivery-result mapping. Key-addressed operations name bucket, key and store; a list names bucket, store and an explicit prefix. A put is committed only when the provider confirms what was sent: under :s3 when it echoes the SHA-256 checksum that was sent; under :gcs, which sends Content-MD5 and the SHA-256 as object metadata, when x-goog-hash carries the sent MD5 (a 200 without it is unknown{unverified}), and get and head read the SHA-256 from that metadata; a delete is committed on 204 (:gcs: also a 404 whose error code is NoSuchKey; any other 404 keeps its :s3 row), which acknowledges the request, not prior existence or persistent absence. Under :gcs a streamed put, if_absent: true and a presigned PUT are refused{invalid_request} before any connection. A deadline after dispatch is unknown, never absent or committed; a missing or denied bucket is never absent; lists are bounded with an explicit continuation; the Adapter never retries. The credential is an injected Need resolved per call; the secret access key never appears in a result, error, inspect value, Adapter log or event. A consumer-parameterised delivery/effect-intent Binding reconciles unknown writes by head (absent is pending, never no-effect).",
       "baseline_status": "planned",
-      "disposition": "implementation prepared; acceptance requires merged PR",
+      "disposition": "ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/integration/object-store/piece.json",
-      "manifest_sha256": "052b4dcc394ff716a15afae5a31f3e0fc79e1ec3ea7a4d5a9935516d0ddc2f7b"
+      "manifest_sha256": "ffea927ec1cc2be98d58bdfd35a4f5407d5d74074d27ccdf05ff5137c895dc08"
     },
     {
       "id": "integration/observability",
