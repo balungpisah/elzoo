@@ -47,6 +47,7 @@ defmodule Elzoo.Artifact do
   @page 1_000
   @put_retries 2
   @max_list 100
+  @max_index_repair_children 2_048
 
   defstruct [
     :store,
@@ -627,40 +628,32 @@ defmodule Elzoo.Artifact do
   filtered page.
   """
   def list(art, caller, limit, cursor) do
+    offset = cursor || 0
+
     with :ok <- check_caller(caller),
-         :ok <- check_list(limit, cursor) do
-      case index_rows(art, caller.tenant) do
+         :ok <- check_list(limit, cursor),
+         {:ok, view} <- index_rows(art, caller.tenant, {:page, offset, limit}) do
+      if view.index_write?, do: maybe_checkpoint(art, view, :position)
+      now = art.clock.()
+      {ids, count} = index_page(view, offset, limit)
+      results = Enum.map(ids, &list_entry(art, caller, &1, now))
+
+      case Enum.find(results, &match?({:error, _}, &1)) do
+        nil ->
+          entries = for {:ok, entry} <- results, do: entry
+          next = if offset + limit < count, do: offset + limit
+          {:ok, %{entries: entries, cursor: next}}
+
         {:error, reason} ->
           {:error, reason}
-
-        {:ok, %{ids: ids} = view} ->
-          maybe_checkpoint(art, view, :position)
-          now = art.clock.()
-          offset = cursor || 0
-
-          results =
-            ids
-            |> Enum.drop(offset)
-            |> Enum.take(limit)
-            |> Enum.map(&list_entry(art, caller, &1, now))
-
-          case Enum.find(results, &match?({:error, _}, &1)) do
-            nil ->
-              entries =
-                results
-                |> Enum.filter(&match?({:ok, _}, &1))
-                |> Enum.map(fn {:ok, entry} -> entry end)
-
-              next = if offset + limit < length(ids), do: offset + limit, else: nil
-
-              {:ok, %{entries: entries, cursor: next}}
-
-            {:error, reason} ->
-              {:error, reason}
-          end
       end
     end
   end
+
+  defp index_page(%{partial?: true, page_ids: ids, index_count: count}, _offset, _limit),
+    do: {ids, count}
+
+  defp index_page(%{ids: ids}, offset, limit), do: {Enum.slice(ids, offset, limit), length(ids)}
 
   defp list_entry(art, caller, artifact_id, now) do
     case load(art, caller.tenant, artifact_id, [:head]) do
@@ -1552,7 +1545,7 @@ defmodule Elzoo.Artifact do
     end)
   end
 
-  defp load_stream(art, stream, scope, kind, restart?, needs \\ :full) do
+  defp load_stream(art, stream, scope, kind, restart?, needs) do
     with {:ok, head} <- store_head(art, stream),
          {:ok, newest} <- latest_root(art, stream, kind) do
       result =
@@ -1645,54 +1638,61 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp seed_stream(art, stream, scope, kind, head, checkpoint, needs \\ :full) do
+  defp seed_stream(art, stream, scope, kind, head, checkpoint, needs \\ :full)
+
+  defp seed_stream(art, stream, scope, :position, head, checkpoint, {:index, mode}) do
+    with {:ok, tree} <- CheckpointTree.open(art.store, stream, scope, :position, checkpoint, head),
+         do: seed_index(art, stream, scope, head, tree, mode)
+  end
+
+  defp seed_stream(art, stream, scope, kind, head, checkpoint, needs) do
     open = if needs == :full, do: &CheckpointTree.load/6, else: &CheckpointTree.open/6
 
     with {:ok, tree} <- open.(art.store, stream, scope, kind, checkpoint, head),
-         {:ok, membership} <- read_membership(art, stream, scope, head, tree) do
-      {start, witness} =
-        if tree.sequence > head.low_water do
-          validator = &witness_valid?(kind, &1, fold_with_limits(art))
-          {tree.sequence, {tree.witness, validator}}
-        else
-          {tree.sequence + 1, nil}
-        end
-
-      case store_rows(art, stream, start, head.revision, witness) do
-        {:ok, [_witness | rows]} when not is_nil(witness) ->
-          selective_fold(art, stream_view(stream, scope, head, tree, membership, rows), needs)
-
-        {:ok, rows} ->
-          selective_fold(art, stream_view(stream, scope, head, tree, membership, rows), needs)
-
-        result ->
-          result
-      end
+         {:ok, membership} <- read_membership(art, stream, scope, head, tree),
+         {:ok, rows} <- seed_rows(art, stream, kind, head, tree, head.revision) do
+      selective_fold(art, stream_view(stream, scope, head, tree, membership, rows), needs)
     end
   end
 
-  defp read_membership(_art, _stream, _scope, _head, %{node: %{kind: :artifact}}),
+  defp seed_rows(art, stream, kind, head, tree, through) do
+    if tree.sequence > head.low_water do
+      validator = &witness_valid?(kind, &1, fold_with_limits(art))
+
+      case store_rows(art, stream, tree.sequence, through, {tree.witness, validator}) do
+        {:ok, [_witness | rows]} -> {:ok, rows}
+        result -> result
+      end
+    else
+      store_rows(art, stream, tree.sequence + 1, through, nil)
+    end
+  end
+
+  defp read_membership(art, stream, scope, head, tree, mode \\ :full)
+
+  defp read_membership(_art, _stream, _scope, _head, %{node: %{kind: :artifact}}, _mode),
     do: {:ok, nil}
 
-  defp read_membership(art, stream, scope, head, tree) do
+  defp read_membership(art, stream, scope, head, tree, mode) do
     family =
       if tree.checkpoint.fold_version == CheckpointTree.root_version(:position, :anchor),
         do: :anchor,
         else: :incremental
 
     version = CheckpointTree.root_version(:membership, family)
+    open = if mode == :full, do: &CheckpointTree.load/6, else: &CheckpointTree.open/6
 
     with {:ok, %{fold_version: ^version} = checkpoint} <-
            Store.read(art.store, :read_checkpoint, [stream, tree.sequence, version]),
-         {:ok, membership} <-
-           CheckpointTree.load(art.store, stream, scope, :membership, checkpoint, head),
+         {:ok, membership} <- open.(art.store, stream, scope, :membership, checkpoint, head),
          true <-
            membership.sequence == tree.sequence and membership.witness == tree.witness and
-             MapSet.new(membership.values) == MapSet.new(tree.values) do
+             membership.node.count == tree.node.count,
+         true <- mode == :partial or MapSet.new(membership.values) == MapSet.new(tree.values) do
       {:ok, membership}
     else
       {:ok, :absent} ->
-        case Store.read(art.store, :head, [stream]) do
+        case store_head(art, stream) do
           {:ok, %{low_water: low_water}} when low_water > tree.sequence -> :retained
           _ -> :invalid
         end
@@ -1828,7 +1828,7 @@ defmodule Elzoo.Artifact do
 
     snapshot =
       if art.checkpoint_rows != :never do
-        case index_rows(art, tenant) do
+        case index_rows(art, tenant, {:stage, artifact_id}) do
           {:ok, view} -> view
           _ -> nil
         end
@@ -1845,15 +1845,8 @@ defmodule Elzoo.Artifact do
            ),
          {:committed, revision} <-
            Store.write(art.store, :append, [stream, head.revision, rows, []], request),
-         %{} = snapshot <- snapshot do
-      ids = if artifact_id in snapshot.ids, do: snapshot.ids, else: snapshot.ids ++ [artifact_id]
-
-      next = %{
-        snapshot
-        | head: %{head | revision: revision},
-          digest: List.last(rows).digest,
-          ids: ids
-      }
+         %{index_write?: true} = snapshot <- snapshot do
+      next = %{snapshot | head: %{head | revision: revision}, digest: List.last(rows).digest}
 
       maybe_checkpoint(art, next, :position)
     end
@@ -1865,23 +1858,151 @@ defmodule Elzoo.Artifact do
     _, _ -> :ok
   end
 
-  # All visible `artifact_index` rows of the tenant, deduplicated by
-  # artifact_id in stream order. Rows of other kinds are ignored; a corrupt
-  # index row fails the read — `list` must never return a successful page
-  # built on an incomplete id set.
-  defp index_rows(art, tenant) do
+  defp index_rows(art, tenant, mode \\ :full) do
     stream = Record.index_stream(tenant)
     scope = %{tenant: tenant, artifact_id: nil}
+    needs = if mode == :full, do: :full, else: {:index, mode}
 
-    with {:ok, view} <- load_stream(art, stream, scope, :position, true) do
-      seeded = if view.tree, do: view.tree.values, else: []
+    case load_stream(art, stream, scope, :position, true, needs) do
+      {:ok, %{partial?: true} = view} ->
+        {:ok, view}
 
-      case index_tail(view.rows, seeded, fold_with_limits(art)) do
-        {:ok, ids} -> {:ok, view |> Map.delete(:rows) |> Map.put(:ids, seeded ++ ids)}
-        error -> error
+      {:ok, view} ->
+        full_index_view(art, view, mode)
+
+      error ->
+        error
+    end
+  end
+
+  defp full_index_view(art, view, mode) do
+    seeded = if view.tree, do: view.tree.values, else: []
+
+    with {:ok, tail} <- index_tail(view.rows, seeded, fold_with_limits(art)) do
+      ids = include_stage(seeded ++ tail, mode)
+      {:ok, view |> Map.delete(:rows) |> Map.merge(%{ids: ids, index_write?: true})}
+    end
+  end
+
+  defp seed_index(art, stream, scope, head, tree, {:page, offset, limit})
+       when offset + limit < tree.node.count do
+    last = offset + limit
+
+    with {:ok, []} <- seed_rows(art, stream, :position, head, tree, tree.sequence),
+         {:ok, tree} <- CheckpointTree.select(tree, Enum.to_list((offset + 1)..last)) do
+      view = stream_view(stream, scope, head, tree, nil, [])
+
+      {:ok,
+       Map.merge(view, %{
+         partial?: true,
+         page_ids: CheckpointTree.positions(tree, offset + 1, last),
+         index_count: tree.node.count,
+         index_write?: false
+       })}
+    end
+  end
+
+  defp seed_index(art, stream, scope, head, tree, mode) do
+    write? = index_write_due?(art, head, tree, mode)
+
+    if match?({:stage, _}, mode) and not write? do
+      view = stream_view(stream, scope, head, tree, nil, [])
+      {:ok, Map.merge(view, %{partial?: true, index_write?: false})}
+    else
+      with {:ok, rows} <- seed_rows(art, stream, :position, head, tree, head.revision),
+           {:ok, tail} <- index_tail(rows, [], fold_with_limits(art)) do
+        ids = include_stage(tail, mode)
+        view = stream_view(stream, scope, head, tree, nil, rows)
+
+        case index_members(art, view, ids) do
+          {:ok, members} ->
+            select_index_page(view, members, ids, mode, write?)
+
+          reason when reason in [:invalid, :pruned_child] ->
+            recover_index(view)
+
+          :retained ->
+            :retained
+        end
       end
     end
   end
+
+  defp index_members(art, view, ids) do
+    with {:ok, members} <-
+           read_membership(art, view.stream, view.scope, view.head, view.tree, :partial),
+         do: CheckpointTree.select_members(members, ids)
+  end
+
+  defp select_index_page(view, members, ids, mode, write?) do
+    new_ids = Enum.reject(ids, &CheckpointTree.member?(members, &1))
+    positions = index_positions(view.tree.node.count, mode, write? and new_ids != [])
+
+    with {:ok, tree} <- CheckpointTree.select(view.tree, positions) do
+      # A decoded position disproves a membership miss. Do not use the
+      # damaged membership tree to answer the page or seed a write.
+      if MapSet.disjoint?(MapSet.new(new_ids), MapSet.new(tree.values)) do
+        {:ok,
+         %{view | tree: tree, membership: members}
+         |> Map.delete(:rows)
+         |> Map.merge(%{
+           partial?: true,
+           page_ids: seeded_index_page(tree, new_ids, mode),
+           new_ids: new_ids,
+           index_count: tree.node.count + length(new_ids),
+           index_write?: write?
+         })}
+      else
+        recover_index(view)
+      end
+    end
+  end
+
+  defp recover_index(view) do
+    case CheckpointTree.complete(view.tree, @max_index_repair_children) do
+      {:ok, position} ->
+        {:ok, %{view | tree: position, replace_tree?: true}}
+
+      :limit ->
+        {:error, :index_repair_limit}
+
+      error ->
+        error
+    end
+  end
+
+  defp index_write_due?(%{checkpoint_rows: :never}, _head, _tree, _mode), do: false
+
+  defp index_write_due?(art, head, tree, mode) do
+    appended = if match?({:stage, _}, mode), do: 1, else: 0
+    head.revision + appended - tree.sequence >= art.checkpoint_rows
+  end
+
+  defp include_stage(ids, {:stage, id}), do: if(id in ids, do: ids, else: ids ++ [id])
+  defp include_stage(ids, _mode), do: ids
+
+  defp index_positions(count, mode, right_edge?) do
+    page =
+      case mode do
+        {:page, offset, limit} -> Enum.to_list((offset + 1)..min(offset + limit, count)//1)
+        {:stage, _} -> []
+      end
+
+    if right_edge?, do: [count | page], else: page
+  end
+
+  defp seeded_index_page(tree, new_ids, {:page, offset, limit}) do
+    count = tree.node.count
+
+    seeded =
+      if offset < count,
+        do: CheckpointTree.positions(tree, offset + 1, min(offset + limit, count)),
+        else: []
+
+    seeded ++ Enum.slice(new_ids, max(offset - count, 0), limit - length(seeded))
+  end
+
+  defp seeded_index_page(_tree, _new_ids, {:stage, _}), do: []
 
   defp index_tail(rows, seeded, fold) do
     result =
@@ -1982,19 +2103,45 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  defp checkpoint_index(art, %{partial?: true} = view, :automatic) do
+    positions = CheckpointTree.position_items(view.new_ids, view.tree.node.count)
+    members = CheckpointTree.membership_items(view.new_ids)
+
+    write_index_trees(
+      art,
+      view,
+      view.tree,
+      {positions, positions},
+      {members, members},
+      view.index_count
+    )
+  end
+
   defp checkpoint_index(art, view, trigger) do
     previous = if trigger == :automatic and not view.replace_tree?, do: view.tree
-    previous_membership = if previous, do: view.membership
-    position_items = CheckpointTree.position_items(view.ids)
-    membership_items = CheckpointTree.membership_items(view.ids)
-    tail = Enum.drop(position_items, if(previous, do: previous.node.count, else: 0))
+    positions = CheckpointTree.position_items(view.ids)
+    members = CheckpointTree.membership_items(view.ids)
+    tail = Enum.drop(positions, if(previous, do: previous.node.count, else: 0))
     new_members = tail |> Enum.map(&elem(&1, 1)) |> CheckpointTree.membership_items()
 
-    with {:ok, status, members, member_stats} <-
-           write_tree(art, view, :membership, membership_items, previous_membership, new_members),
+    write_index_trees(
+      art,
+      view,
+      previous,
+      {positions, tail},
+      {members, new_members},
+      length(positions)
+    )
+  end
+
+  defp write_index_trees(art, view, previous, {positions, tail}, {members, new_members}, count) do
+    previous_membership = if previous, do: view.membership
+
+    with {:ok, status, tree, member_stats} <-
+           write_tree(art, view, :membership, members, previous_membership, new_members, count),
          {:ok, members} <-
-           verified_membership(art, view, status, members, previous_membership, membership_items) do
-      case write_tree(art, view, :position, position_items, previous, tail) do
+           verified_membership(art, view, status, tree, previous_membership, members) do
+      case write_tree(art, view, :position, positions, previous, tail, count) do
         {:ok, status, tree, stats} ->
           {:ok, status, tree, members, combined_stats(member_stats, stats)}
 
@@ -2009,16 +2156,23 @@ defmodule Elzoo.Artifact do
 
   defp verified_membership(_art, _view, :written, members, _previous, _items), do: {:ok, members}
 
-  defp verified_membership(art, view, :exists, _members, previous, items) do
+  defp verified_membership(art, view, :exists, expected, previous, items) do
     family = if previous, do: :incremental, else: :anchor
+    mode = if view.partial?, do: :partial, else: :full
 
-    with {:ok, members} <- read_checkpoint_tree(art, view, :membership, family),
-         true <- members.witness == view.digest and members.values == Enum.map(items, &elem(&1, 1)) do
+    with {:ok, members} <- read_checkpoint_tree(art, view, :membership, family, mode),
+         true <- members.witness == view.digest,
+         true <- same_membership?(mode, members, expected, items) do
       {:ok, members}
     else
       _ -> {:error, :checkpoint_conflict}
     end
   end
+
+  defp same_membership?(:partial, members, expected, _items), do: members.node == expected.node
+
+  defp same_membership?(:full, members, _expected, items),
+    do: members.values == Enum.map(items, &elem(&1, 1))
 
   defp combined_stats(left, right) do
     %{
@@ -2028,7 +2182,7 @@ defmodule Elzoo.Artifact do
     }
   end
 
-  defp write_tree(art, view, kind, items, previous, updates, count \\ nil) do
+  defp write_tree(art, view, kind, items, previous, updates, count) do
     CheckpointTree.write(
       art,
       view.stream,
@@ -2131,12 +2285,13 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  defp read_checkpoint_tree(art, view, kind, family) do
+  defp read_checkpoint_tree(art, view, kind, family, mode \\ :full) do
     version = CheckpointTree.root_version(kind, family)
+    open = if mode == :full, do: &CheckpointTree.load/6, else: &CheckpointTree.open/6
 
     case Store.read(art.store, :read_checkpoint, [view.stream, view.head.revision, version]) do
       {:ok, %{fold_version: ^version} = checkpoint} ->
-        CheckpointTree.load(art.store, view.stream, view.scope, kind, checkpoint, view.head)
+        open.(art.store, view.stream, view.scope, kind, checkpoint, view.head)
 
       {:ok, :absent} ->
         :absent

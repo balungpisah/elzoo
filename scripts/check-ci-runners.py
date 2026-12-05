@@ -169,6 +169,15 @@ SPIKE_JOB = '''  check-spike:
         run: mix elzoo.ash_spike
       - name: Record the spike check
         run: echo "ELZOO SPIKE CHECK PASSED"'''
+
+SPIKE_DATABASE_STEP = SPIKE_JOB[SPIKE_JOB.index("      - name: Prepare disposable PostgreSQL database"):
+                                SPIKE_JOB.index("      - uses: actions/checkout@")].rstrip("\n")
+ADMIN_DATABASE_EXPORT = '''          echo 'ELZOO_TEST_ADMIN_DATABASE_URL=ecto://postgres:postgres@localhost/elzoo_test' >> "$GITHUB_ENV"'''
+WORK_DATABASE_STEP = SPIKE_DATABASE_STEP.replace(
+    "          echo 'ELZOO_TEST_APP_ROLE=",
+    ADMIN_DATABASE_EXPORT + "\n          echo 'ELZOO_TEST_APP_ROLE=",
+)
+
 expected = {
     "symbolic-check.yml": [
         ("check-plan", [HOSTED_BACKEND_GATE], HOSTED_LABEL, HOSTED_PLAN_HEADER, "plan"),
@@ -819,6 +828,9 @@ for file in files:
                     errors.append(f'{file}: the pinned S3 test server steps are missing or changed ({name})')
                 else:
                     pinned_tokens.append(s3_start + len(MINIO_CACHE_STEPS[0].split('\n')) + 3)
+                database = pin(WORK_DATABASE_STEP)
+                if checkout_ok and database is not None and database + len(WORK_DATABASE_STEP.splitlines()) != checkouts[0]:
+                    errors.append(f'{file}: the disposable database step must immediately precede checkout ({name})')
                 check_at = pin(MIX_CHECK_STEPS[name])
                 if name == "check-root":
                     own_at = pin(OWN_CONSUMERS_STEP)
