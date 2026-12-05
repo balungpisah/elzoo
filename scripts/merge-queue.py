@@ -462,7 +462,7 @@ class Queue:
         self.git = git or (AMENDMENT.subprocess_git if AMENDMENT is not None else None)
         self.started = False
         self.plan_path = ROADMAP.parent.parent / PLAN   # the plan that this queue's check-roadmap.py reads
-        self.updates = {}      # head made by this run's update-branch -> (the head it started from, the main it merged)
+        self.updates = {}      # positively identified queue-made head -> (starting head, merged main); never async
         self.main_run_wait = main_run_wait
         self.sleep, self.clock = sleep, clock
         self.timeout, self.poll, self.emit = timeout, poll, emit
@@ -491,12 +491,13 @@ class Queue:
         self.sleep(min(self.poll, remaining))
         return True
 
-    def pr(self, number, ready=True):
+    def pr(self, number, ready=True, wait=True):
         end = self.clock() + 60
         while True:
             pr = self.data("gh", "pr", "view", str(number), "-R", REPO,
                            "--json", PR_FIELDS)
-            require(pr.get("number") == number, "PR identity mismatch")
+            require(isinstance(pr, dict) and type(pr.get("number")) is int and pr["number"] == number,
+                    "PR identity mismatch")
             require(pr.get("state") == "OPEN", "PR is not open")
             require(pr.get("isDraft") is False, "Draft PR refused")
             require(pr.get("isCrossRepository") is False and
@@ -506,9 +507,11 @@ class Queue:
             require(TASK_BRANCH.fullmatch(pr.get("headRefName", "")),
                     "PR must use exact task/ELZ-### branch")
             require(valid_sha(pr.get("headRefOid")), "Missing or invalid PR head SHA")
+            require(isinstance(pr.get("body"), str), "Missing or invalid PR body")
+            parse_time(pr.get("createdAt"), "PR creation time")
             if not ready or pr.get("mergeable") == "MERGEABLE":
                 return pr
-            require(pr.get("mergeable") == "UNKNOWN", "PR is not mergeable")
+            require(wait and pr.get("mergeable") == "UNKNOWN", "PR is not mergeable")
             self.pause("GitHub calculating mergeability", end)
 
     def fetch(self, pr):
@@ -591,13 +594,14 @@ class Queue:
                 return True
         return False
 
-    def newer_run_of_head(self, run_id, pr):
+    def newer_run_of_head(self, checked, pr):
         """ID of a same-repository pull_request run of the backend workflow on the exact head that is newer than
         the evidence run, or None. The push-run skip decision lets the run with the highest ID on the second parent
         decide, and a pull_request run tests the merge with its base, so a later run of a sibling pull request would
         decide in place of the run that the queue checked. A newer workflow_dispatch run is not counted: it tests
         the head itself, and the skip decision accepts it only as a completed success with the full marker, else
         the full check runs."""
+        run_id = checked["id"]
         query = urlencode({"head_sha": pr["headRefOid"], "per_page": 100})
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?{query}")
@@ -605,6 +609,10 @@ class Queue:
                 all(isinstance(page.get("workflow_runs"), list) for page in pages), "Invalid run pages")
         newest = None
         for run in [run for page in pages for run in page["workflow_runs"]]:
+            if isinstance(run, dict) and run.get("id") == run_id:
+                self.checked_observation(run, checked,
+                    lambda observed: self.run_matches(observed, pr, checked["workflow_id"]),
+                    "Run", "in final listing")
             if not isinstance(run, dict) or run.get("head_sha") != pr["headRefOid"] or \
                     run.get("path") != f".github/workflows/{WORKFLOW}":
                 continue
@@ -613,7 +621,7 @@ class Queue:
                      source.get("full_name") == REPO)
             if not valid:
                 continue
-            require(isinstance(run.get("id"), int), "Invalid run ID")
+            require(type(run.get("id")) is int and run["id"] > 0, "Invalid run ID")
             if run["id"] > run_id:
                 newest = max(newest or 0, run["id"])
         return newest
@@ -669,9 +677,32 @@ class Queue:
                 return run["id"]
             self.pause("new exact-head workflow_dispatch run", end)
 
+    @staticmethod
+    def checked_run(run, label):
+        """The attempt whose complete jobs were checked, not a later observation of the same run ID."""
+        require(isinstance(run, dict) and all(type(run.get(key)) is int and run[key] > 0
+                for key in ("id", "workflow_id")) and all(isinstance(run.get(key), str) and run[key]
+                for key in ("event", "head_branch", "head_sha", "path")) and valid_sha(run["head_sha"]),
+                f"Missing or invalid {label} identity")
+        attempt = run.get("run_attempt")
+        require(type(attempt) is int and attempt > 0, f"Missing or invalid {label} attempt")
+        parse_time(run.get("run_started_at"), f"{label} start")
+        return {key: run[key] for key in ("id", "workflow_id", "event", "head_branch", "head_sha",
+                                          "path", "run_attempt", "run_started_at")}
+
+    def checked_observation(self, observed, checked, matches, label, phase):
+        require(isinstance(observed, dict) and observed.get("status") == "completed" and
+                observed.get("conclusion") == "success" and matches(observed) and
+                self.checked_run(observed, label) == checked, f"{label} changed {phase}")
+
+    def same_checked_run(self, checked, matches, label, phase):
+        latest = self.api(f"actions/runs/{checked['id']}")
+        self.checked_observation(latest, checked, matches, label, phase)
+
     def evidence(self, run_id, pr, workflow_id, allow_docs_only=True, allow_piece=True, allow_spike=True):
-        """The successful run of the exact head, read as one evidence unit (ELZ-073). Returns (jobs, mode), where
-        jobs maps the complete legacy, fixed root-a or root-a matrix unit to API objects. Mode "full": all work
+        """The successful run of the exact head, read as one evidence unit (ELZ-073). Returns (jobs, mode, checked), where
+        checked is the exact run identity, attempt and start whose jobs passed, and jobs maps the complete legacy,
+        fixed root-a or root-a matrix unit to API objects. Mode "full": all work
         jobs ran in this attempt and succeeded, check-piece was skipped, each work job printed its part marker and
         the aggregating job printed the full marker. Mode "docs-only": the plan job passed the short check (marker
         line), all work jobs and check-piece were skipped and the aggregating job succeeded. Mode "piece" (small gate):
@@ -686,9 +717,9 @@ class Queue:
                 break
             self.pause(f"run {run_id} status={run.get('status')}")
         require(run.get("conclusion") == "success", f"Run {run_id}: {run.get('conclusion')}")
-        attempt = run.get("run_attempt")
-        require(isinstance(attempt, int) and attempt > 0, "Missing run attempt")
-        began = parse_time(run.get("run_started_at"), "run start")
+        checked = self.checked_run(run, "Run")
+        attempt = checked["run_attempt"]
+        began = parse_time(checked["run_started_at"], "run start")
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
         jobs = [job for page in pages for job in page["jobs"]]
@@ -898,11 +929,9 @@ class Queue:
                     "Small gate marker present in a docs-only run")
             require(not any(has_line(job, marker_pattern(marker)) for job in [plan, aggregate] for marker in PART_MARKERS),
                     "Part marker present in a docs-only run")
-        latest = self.api(f"actions/runs/{run_id}")
-        require(self.run_matches(latest, pr, workflow_id) and latest.get("status") == "completed" and
-                latest.get("conclusion") == "success" and latest.get("run_attempt") == attempt,
-                "Run changed while collecting evidence")
-        return by_name, mode
+        self.same_checked_run(checked, lambda latest: self.run_matches(latest, pr, workflow_id),
+                              "Run", "while collecting evidence")
+        return by_name, mode, checked
 
     def shard_jobs(self, by_name, matrix, names, expected):
         """Match each numbered job to the shard computed on the trusted checkout, or record one skipped job."""
@@ -1074,25 +1103,42 @@ class Queue:
             return
         raise QueueError("No successful covering main push on the first-parent chain; refusing small gate")
 
-    def gleam_evidence(self, pr):
-        workflow_id = self.api(f"actions/workflows/{GLEAM_WORKFLOW}")["id"]
+    @staticmethod
+    def gleam_matches(run, pr, workflow_id):
+        return (run.get("event") == "pull_request" and
+                run.get("head_branch") == pr["headRefName"] and
+                run.get("head_sha") == pr["headRefOid"] and
+                run.get("workflow_id") == workflow_id and
+                run.get("path") == f".github/workflows/{GLEAM_WORKFLOW}")
+
+    def gleam_runs(self, pr, workflow_id, checked=None):
         query = urlencode({"event": "pull_request", "branch": pr["headRefName"],
                            "head_sha": pr["headRefOid"], "per_page": 100})
+        pages = self.data("gh", "api", "--paginate", "--slurp",
+                          f"repos/{REPO}/actions/workflows/{GLEAM_WORKFLOW}/runs?{query}")
+        require(isinstance(pages, list) and all(isinstance(page, dict) and
+                isinstance(page.get("workflow_runs"), list) for page in pages), "Invalid Gleam run pages")
+        candidates = []
+        for run in [run for page in pages for run in page["workflow_runs"]]:
+            if not isinstance(run, dict):
+                continue
+            if checked is not None and run.get("id") == checked["id"]:
+                self.checked_observation(run, checked, lambda observed: self.gleam_matches(observed, pr, workflow_id),
+                                         "Gleam run", "in final listing")
+            if self.gleam_matches(run, pr, workflow_id):
+                candidates.append(run)
+        require(all(type(run.get("id")) is int and run["id"] > 0 for run in candidates), "Invalid Gleam run ID")
+        return candidates
 
+    def gleam_evidence(self, pr):
+        workflow_id = self.api(f"actions/workflows/{GLEAM_WORKFLOW}")["id"]
         def matches(run):
-            return (run.get("event") == "pull_request" and
-                    run.get("head_branch") == pr["headRefName"] and
-                    run.get("head_sha") == pr["headRefOid"] and
-                    run.get("workflow_id") == workflow_id and
-                    run.get("path") == f".github/workflows/{GLEAM_WORKFLOW}")
+            return self.gleam_matches(run, pr, workflow_id)
 
         end = self.clock() + 300
         while True:
-            pages = self.data("gh", "api", "--paginate", "--slurp",
-                              f"repos/{REPO}/actions/workflows/{GLEAM_WORKFLOW}/runs?{query}")
-            candidates = [run for page in pages for run in page["workflow_runs"] if matches(run)]
+            candidates = self.gleam_runs(pr, workflow_id)
             if candidates:
-                require(all(isinstance(run.get("id"), int) for run in candidates), "Invalid Gleam run ID")
                 # Do not hide a newer failed/cancelled check behind an older success.
                 run_id = max(run["id"] for run in candidates)
                 break
@@ -1104,14 +1150,17 @@ class Queue:
                 break
             self.pause(f"Gleam run {run_id} status={run.get('status')}")
         require(run.get("conclusion") == "success", f"Gleam run {run_id}: {run.get('conclusion')}")
-        attempt = run.get("run_attempt")
-        require(isinstance(attempt, int) and attempt > 0, "Missing Gleam run attempt")
+        checked = self.checked_run(run, "Gleam run")
+        attempt = checked["run_attempt"]
+        began = parse_time(checked["run_started_at"], "Gleam run start")
         pages = self.data("gh", "api", "--paginate", "--slurp",
                           f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
         jobs = [job for page in pages for job in page["jobs"]]
         job = one_executed_job(jobs, {GLEAM_HOSTED_JOB}, {GLEAM_HOSTED_JOB}, "Expected exactly one executed Gleam job")
         require(job.get("run_id") == run_id and job.get("head_sha") == pr["headRefOid"] and
                 job.get("status") == "completed" and job.get("conclusion") == "success", "Gleam job evidence mismatch")
+        require(parse_time(job.get("started_at"), "Gleam job start") >= began,
+                "Gleam job did not execute in the checked attempt")
         require(hosted_runner(job), "Gleam job evidence mismatch: unapproved hosted runner")
         gate = [step for step in job.get("steps", []) if step.get("name") == HOSTED_GATE_STEP]
         require(len(gate) == 1 and gate[0].get("conclusion") == "success",
@@ -1119,11 +1168,8 @@ class Queue:
         steps = [step for step in job.get("steps", []) if step.get("name") == "Run ./scripts/check.sh"]
         require(len(steps) == 1 and steps[0].get("conclusion") == "success", "Gleam check step did not pass")
         require(isinstance(job.get("id"), int), "Invalid Gleam job ID")
-        latest = self.api(f"actions/runs/{run_id}")
-        require(latest.get("id") == run_id and matches(latest) and
-                latest.get("status") == "completed" and latest.get("conclusion") == "success" and
-                latest.get("run_attempt") == attempt, "Gleam run changed while collecting evidence")
-        return job
+        self.same_checked_run(checked, matches, "Gleam run", "while collecting evidence")
+        return job, checked
 
     def check_main_not_frozen(self):
         """ELZ-059 freeze rule. The latest completed push run of the backend workflow on main decides: a
@@ -1545,9 +1591,8 @@ class Queue:
                     require(label["name"] != "task", f"{reason}: prior task label")
 
     def queue_made(self, head):
-        """The head that this run's own update-branch call started from, when `head` is the head that call made: its
-        first parent is that head, its second parent the main commit that it merged, and it holds no conflict
-        resolution (`git show --remerge-diff` is empty). None for any other head."""
+        """Starting head of an independently identified queue-made commit with the exact parents and empty remerge
+        diff. The asynchronous server update does not identify a result commit and cannot populate this mapping."""
         if head not in self.updates:
             return None
         started, merged_main = self.updates[head]
@@ -1621,6 +1666,74 @@ class Queue:
         self.emit(f"ELZOO ISSUE BODY {'VERIFIED' if result.new_row else 'UPDATED'} #{issue} sha256={expected}",
                   flush=True)
 
+    @staticmethod
+    def same_admission(pr, observed):
+        for key in ("number", "state", "isDraft", "isCrossRepository", "baseRefName", "headRefName",
+                    "headRefOid", "headRepository", "mergeable", "body", "createdAt"):
+            require(observed.get(key) == pr.get(key), f"PR admission changed: {key}; restart queue")
+
+    def canonical_ref(self, name):
+        ref = self.api(f"git/ref/heads/{name}")
+        require(isinstance(ref, dict) and isinstance(ref.get("object"), dict),
+                f"Invalid canonical {name} ref")
+        sha = ref["object"].get("sha")
+        require(valid_sha(sha), f"Invalid canonical {name} SHA")
+        return sha
+
+    def update_branch(self, pr):
+        """Conditional asynchronous server update: a matching result lineage does not prove authorship."""
+        base = self.fetched_main
+        self.check_main_not_frozen_unless_text_only(pr)
+        fresh = self.pr(pr["number"], wait=False)
+        self.same_admission(pr, fresh)
+        require(self.canonical_ref("main") == base, "Main changed before branch update; restart queue")
+        branch, head, number = pr["headRefName"], pr["headRefOid"], pr["number"]
+        require(self.canonical_ref(branch) == head, "Canonical branch changed before update; restart queue")
+        response = self.text("gh", "api", "-X", "PUT", "--include",
+                             f"repos/{REPO}/pulls/{number}/update-branch", "-f", f"expected_head_sha={head}")
+        headers, sep, body = response.partition("\n\n")
+        lines = headers.splitlines()
+        require(sep and lines and re.fullmatch(r"HTTP/\S+ 202(?: .*)?", lines[0]),
+                "Ambiguous branch update response; restart queue")
+        try:
+            accepted = json.loads(body)
+        except ValueError as error:
+            raise QueueError("Ambiguous branch update response; restart queue") from error
+        require(isinstance(accepted, dict) and accepted.get("message") == "Updating pull request branch." and
+                accepted.get("url") in (f"https://api.github.com/repos/{REPO}/pulls/{number}",
+                                       f"https://github.com/repos/{REPO}/pulls/{number}"),
+                "Ambiguous branch update response; restart queue")
+        end = self.clock() + 60
+        updated = self.pr(number, ready=False)
+        while updated["headRefOid"] == head:
+            self.pause("updated PR head", end)
+            updated = self.pr(number, ready=False)
+        require(updated["headRefName"] == branch and self.fetch(updated) and self.fetched_main == base,
+                "Branch update result does not match its requested base and branch; restart queue")
+        new = updated["headRefOid"]
+        require(self.text("git", "rev-list", "--parents", "-n1", new).split() == [new, head, base] and
+                not self.run(["git", "show", "--remerge-diff", "--no-ext-diff", "--no-color", "--format=", new]).stdout.strip(),
+                "Branch update result does not match its requested lineage; restart queue")
+        # The response does not identify a result commit. Do not register the observed head in self.updates.
+
+    def last_merge_admission(self, fresh, checked_base, backend, gleam):
+        """Final observations after the potentially lengthy checks, before the conditional merge request."""
+        self.same_checked_run(backend, lambda run: self.run_matches(run, fresh, backend["workflow_id"]),
+                              "Run", "after evidence")
+        newer = self.newer_run_of_head(backend, fresh)
+        require(newer is None, f"Run {newer} on head {fresh['headRefOid']} is newer than the evidence run "
+                               f"{backend['id']}; the push run could decide on it; refusing to merge")
+        if gleam is not None:
+            self.same_checked_run(gleam, lambda run: self.gleam_matches(run, fresh, gleam["workflow_id"]),
+                                  "Gleam run", "after evidence")
+            candidates = self.gleam_runs(fresh, gleam["workflow_id"], checked=gleam)
+            require(candidates and max(run["id"] for run in candidates) == gleam["id"],
+                    "Latest Gleam run does not match the checked run; restart queue")
+        final = self.pr(fresh["number"], wait=False)
+        self.same_admission(fresh, final)
+        require(self.canonical_ref("main") == checked_base,
+                "Canonical main changed after evidence; restart queue")
+
     def process(self, number):
         self.deadline = self.clock() + self.timeout
         self.start()
@@ -1637,16 +1750,7 @@ class Queue:
                 admitted = pr["headRefOid"]
             if not current:
                 self.emit(f"Updating PR #{number} by merging main", flush=True)
-                merged_main = self.api("git/ref/heads/main")["object"]["sha"]
-                self.text("gh", "pr", "update-branch", str(number), "-R", REPO)
-                end = self.clock() + 60
-                updated = self.pr(number, ready=False)
-                while updated["headRefOid"] == pr["headRefOid"]:
-                    self.pause("updated PR head", end)
-                    updated = self.pr(number, ready=False)
-                # ELZ-544: the head that this run's own update made; a review of the head it started from covers it
-                # only after the checks of `queue_made`.
-                self.updates[updated["headRefOid"]] = (pr["headRefOid"], merged_main)
+                self.update_branch(pr)
                 continue
             checked_base = self.fetched_main
             self.amendment(pr)
@@ -1661,13 +1765,13 @@ class Queue:
                 self.emit(f"Adopted pull_request run {run_id} for PR #{number} head={pr['headRefOid']}", flush=True)
             try:
                 try:
-                    jobs, mode = self.evidence(run_id, pr, workflow_id)
+                    jobs, mode, backend = self.evidence(run_id, pr, workflow_id)
                 except RangeMismatch:
                     if not adopted:
                         raise
                     self.emit(f"Run {run_id} has stale or missing range evidence; dispatching a full run", flush=True)
                     run_id, adopted = self.dispatch(pr, workflow_id), False
-                    jobs, mode = self.evidence(run_id, pr, workflow_id, allow_docs_only=False,
+                    jobs, mode, backend = self.evidence(run_id, pr, workflow_id, allow_docs_only=False,
                                                allow_piece=False, allow_spike=False)
                 if mode == "docs-only" and not self.docs_only_change(pr):
                     # The run passed the short check of its own classification; this queue's own classifier does
@@ -1677,7 +1781,7 @@ class Queue:
                               "documentation only, or the push run of the current main is not a completed "
                               "success); dispatching a full run", flush=True)
                     run_id, adopted = self.dispatch(pr, workflow_id), False
-                    jobs, mode = self.evidence(run_id, pr, workflow_id, allow_docs_only=False, allow_piece=False, allow_spike=False)
+                    jobs, mode, backend = self.evidence(run_id, pr, workflow_id, allow_docs_only=False, allow_piece=False, allow_spike=False)
                 elif mode == "piece" and not self.piece_only_change(pr):
                     # The run passed the small gate of its own classification; this queue's own classifier does not
                     # agree (or is unavailable), so only a full run is evidence.
@@ -1685,12 +1789,12 @@ class Queue:
                               f"head={pr['headRefOid']} (its own classification is not Piece-only); dispatching a "
                               "full run", flush=True)
                     run_id, adopted = self.dispatch(pr, workflow_id), False
-                    jobs, mode = self.evidence(run_id, pr, workflow_id, allow_docs_only=False, allow_piece=False, allow_spike=False)
+                    jobs, mode, backend = self.evidence(run_id, pr, workflow_id, allow_docs_only=False, allow_piece=False, allow_spike=False)
                 elif mode == "spike" and not self.spike_only_change(pr, jobs):
                     self.emit(f"Run {run_id} passed the spike gate, but the queue does not accept it "
                               "(its own classification is not spike-only); dispatching a full run", flush=True)
                     run_id, adopted = self.dispatch(pr, workflow_id), False
-                    jobs, mode = self.evidence(run_id, pr, workflow_id, allow_docs_only=False,
+                    jobs, mode, backend = self.evidence(run_id, pr, workflow_id, allow_docs_only=False,
                                                allow_piece=False, allow_spike=False)
             except (QueueError, KeyError, TypeError, ValueError, AttributeError):
                 # The run goes on after the queue stops; name it so that it can be adopted by hand.
@@ -1701,7 +1805,7 @@ class Queue:
                 self.check_piece_window()
             self.unchanged_pr(pr)
             required, why = self.gleam_required(pr)
-            gleam_job = self.gleam_evidence(pr) if required else None
+            gleam_job, gleam = self.gleam_evidence(pr) if required else (None, None)
             if not required:
                 self.emit(f"Gleam run not required for PR #{number}: {why}", flush=True)
             self.await_required_checks(pr)
@@ -1732,9 +1836,6 @@ class Queue:
                 require(self.sole_pull_request_of_head(fresh) and not self.ever_retargeted(fresh),
                         f"Another pull request for branch {fresh['headRefName']} or a base change appeared after "
                         f"run {run_id} was adopted; refusing to merge on it")
-            newer = self.newer_run_of_head(run_id, fresh)
-            require(newer is None, f"Run {newer} on head {fresh['headRefOid']} is newer than the evidence run "
-                                   f"{run_id}; the push run could decide on it; refusing to merge")
             self.check_main_not_frozen_unless_text_only(fresh)
             if mode in ("piece", "spike"):
                 self.check_piece_window()
@@ -1743,6 +1844,7 @@ class Queue:
             amendment = self.amendment(fresh)
             self.resolved_threads(fresh)
             self.check_settings()
+            self.last_merge_admission(fresh, checked_base, backend, gleam)
             try:
                 self.text("gh", "pr", "merge", str(number), "-R", REPO,
                           "--merge", "--match-head-commit", pr["headRefOid"])
