@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 APT = Path('/etc/apt')
 ARCHIVE = 'https://archive.ubuntu.com/ubuntu/'
@@ -59,8 +60,14 @@ def ascii_text(path, role, facts):
 
 def observe_unknown(uri, facts):
     # Categorize, never admit by this classification or retain input text.
-    host = re.match(r'https?://([^/?#]+)', uri)
-    if host and host[1] in {'archive.ubuntu.com', 'azure.archive.ubuntu.com'}:
+    host = None
+    if uri.startswith(('http://', 'https://')):
+        try:
+            host = urlsplit(uri).hostname
+        except ValueError:
+            # A malformed authority is an unknown form, never an admission.
+            pass
+    if host in {'archive.ubuntu.com', 'azure.archive.ubuntu.com'}:
         observed(facts, 'unrecognized_official_host_form')
     elif host:
         observed(facts, 'unknown_http_host')

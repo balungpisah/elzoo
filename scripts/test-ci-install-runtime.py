@@ -364,6 +364,9 @@ with patch.object(Path, "read_bytes", read_bytes):
             ('https://SecretUser:SecretPass@SecretHost.invalid/SecretPath?SecretQuery#SecretFragment',
              'unknown_http_host'),
             ('https://archive.ubuntu.com/SecretPath?SecretQuery#SecretFragment', 'unrecognized_official_host_form'),
+            ('https://archive.ubuntu.com:443/ubuntu/', 'unrecognized_official_host_form'),
+            ('https://SecretUser:SecretPass@azure.archive.ubuntu.com/ubuntu/', 'unrecognized_official_host_form'),
+            ('https://[SecretHost/SecretPath', 'unknown_uri_form'),
             ('mirror+file:/SecretPath', 'unknown_uri_form'),
         ):
             with self.subTest(fact=fact):
@@ -384,6 +387,35 @@ with patch.object(Path, "read_bytes", read_bytes):
         self.assertTrue(all(type(count) is int and 0 <= count <= 9999 for count in facts.values()))
         self.source.write_bytes(b'SecretField: ' + b'SecretPath' * 100000 + b'\x00')
         self.assert_cli_refusal('canonical source has a non-ASCII or control byte', {'canonical_malformed': 1})
+
+    def test_cli_continued_and_invalid_official_stanza_branches(self):
+        official = STANZA.format(uri=AZURE)
+        for text, reason, expected in (
+            (official.replace(f"URIs: {AZURE}", f"URIs: {AZURE}\n SecretPath"),
+             "continued URIs field", {"rejected_stanza_shape": 1}),
+            (official.replace("Suites: noble", "Suites: noble\n SecretPath"),
+             "continued field in an official stanza", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("Types: deb", "Types: SecretField"),
+             "official stanza types other than deb and deb-src", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("noble-backports", "SecretField;"),
+             "official stanza suite or component token", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("universe", "SecretField;"),
+             "official stanza suite or component token", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("/usr/share/keyrings/ubuntu-archive-keyring.gpg", "SecretPath"),
+             "official stanza Signed-By is not one absolute keyring path",
+             {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            ("Enabled: no\n" + official, "explicit Enabled field", {"canonical_malformed": 1}),
+            (" SecretField\n" + official, "malformed continuation line", {"canonical_malformed": 1}),
+            ("SecretField\n" + official, "line is not a comment, continuation or field", {"canonical_malformed": 1}),
+        ):
+            with self.subTest(reason=reason):
+                self.source.write_text(text)
+                self.assert_cli_refusal(reason, expected)
+
+    def test_cli_refusal_after_failed_primary_install(self):
+        self.source.write_text(STANZA.format(uri="https://SecretHost.invalid/SecretPath"))
+        self.assert_cli_refusal("no recognized official URI", {"unknown_http_host": 1},
+                                statuses=(0, 100), calls=[["update"], INSTALL])
 
     def test_cli_diagnostic_failure_retains_original_refusal(self):
         self.source.write_text(STANZA.format(uri='https://SecretHost.invalid/SecretPath'))
