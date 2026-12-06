@@ -17309,6 +17309,30 @@
       "issue_body_sha256": "b4995d9e32a32d93b3daa556069b4fce65c57610945c3f8eac6ce33edc03dab6"
     },
     {
+      "id": "ELZ-602",
+      "title": "ELZ-602 \u2014 repair CheckedCommand copy-support guard against stale PostgreSQL case counts",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-594"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "coordinator one-PR forward repair; independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-602-checked-command-copy-support-inventory.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09",
+        "P10"
+      ],
+      "issue": 1551,
+      "url": "https://github.com/balungpisah/elzoo/issues/1551",
+      "issue_body_sha256": "4a5afb1a65def0771cf0a06e31b79a6fe1ec3a8c7a8c119519b5890e98a756c5"
+    },
+    {
       "id": "ELZ-600",
       "title": "ELZ-600 \u2014 CI: assess a GitHub-hosted advisory ARM64 lane without changing required checks",
       "kind": "published",
