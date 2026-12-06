@@ -1139,7 +1139,7 @@ defmodule Elzoo.RunHostTest do
     # Only the driven variant holds the directory; the Host stays available for reap
     # and state reads while the real teardown waits for its Unit stop.
     if driven do
-      assert [{_, _}] = Registry.lookup(state(host).units, identity)
+      assert %{unit: ^identity} = run(host, :barrier_reap)
       :erlang.suspend_process(directory)
     end
 
