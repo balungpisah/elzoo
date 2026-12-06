@@ -1064,7 +1064,7 @@ defmodule Elzoo.RunHostTest do
       unit = unit_pids(state(host).units, "unit/" <> spec.unit)
       %{worker: worker, pids: %{engine: old_engine}} = run(host, :read_died)
 
-      :erlang.suspend_process(old_engine)
+      engine_hold = suspend_bounded(old_engine, 15_000)
       reader = Task.async(fn -> RunHost.status(host, :read_died, :with_incarnation) end)
       reader_pid = reader.pid
 
@@ -1072,8 +1072,9 @@ defmodule Elzoo.RunHostTest do
         queued?(old_engine, &match?({:"$gen_call", {^reader_pid, _}, :status}, &1))
       end)
 
-      :erlang.suspend_process(reader_pid)
+      reader_hold = suspend_bounded(reader_pid, 15_000)
       Process.exit(old_engine, :kill)
+      await_suspension_end(engine_hold)
       eventually(fn -> run(host, :read_died) == nil end)
       prove(cell, spawned() ++ unit, worker)
       assert [read_died: :woken] = RunHost.wake(host, [:read_died])
@@ -1081,13 +1082,71 @@ defmodule Elzoo.RunHostTest do
       assert new_engine != old_engine
 
       trace([{RunEngine, :status, 1}])
-      :erlang.resume_process(reader_pid)
+      release_suspension(reader_hold)
       assert {:error, :not_running} = Task.await(reader, 5_000)
       delivered = :erlang.trace_delivered(reader_pid)
       assert_receive {:trace_delivered, ^reader_pid, ^delivered}, 5_000
       refute_received {:trace, ^reader_pid, :call, {RunEngine, :status, _}}
       assert :ok = RunHost.reap(host, :read_died)
     end
+
+    test "suspension guard independently releases a held process without a test release" do
+      test = self()
+
+      target =
+        spawn(fn ->
+          receive do
+            :ping -> send(test, {:pong, self()})
+          after
+            5_000 -> :ok
+          end
+        end)
+
+      {guard, monitor} = suspend_bounded(target, 100)
+
+      try do
+        send(target, :ping)
+        assert_receive {:DOWN, ^monitor, :process, ^guard, :suspension_timeout}, 2_000
+        assert_receive {:pong, ^target}, 2_000
+      after
+        Process.exit(guard, :kill)
+        Process.exit(target, :kill)
+      end
+    end
+  end
+
+  # A separate holder owns the suspension. It releases automatically when
+  # the holder exits, even if the test is still alive and fails to signal it.
+  defp suspend_bounded(target, timeout) do
+    test = self()
+
+    {holder, monitor} =
+      spawn_monitor(fn ->
+        owner = Process.monitor(test)
+        target_ref = Process.monitor(target)
+        :erlang.suspend_process(target)
+        send(test, {:suspended, self(), target})
+
+        receive do
+          :release -> :ok
+          {:DOWN, ^owner, :process, ^test, _} -> :ok
+          {:DOWN, ^target_ref, :process, ^target, _} -> :ok
+        after
+          timeout -> exit(:suspension_timeout)
+        end
+      end)
+
+    assert_receive {:suspended, ^holder, ^target}, 5_000
+    {holder, monitor}
+  end
+
+  defp release_suspension({holder, _} = hold) do
+    send(holder, :release)
+    await_suspension_end(hold)
+  end
+
+  defp await_suspension_end({holder, monitor}) do
+    assert_receive {:DOWN, ^monitor, :process, ^holder, :normal}, 5_000
   end
 
   defp stale_predecessor_reap(driven) do
