@@ -1,2 +1,10 @@
 # A recorded server-sent-events file ends with an empty line that ends its last event; do not flag it.
 *.sse whitespace=-blank-at-eof
+
+# ELZ-598: keep the exact 39 upstream wheel members on checkout and in Git.
+scripts/vendor/ruamel/** -text
+scripts/vendor/ruamel-yaml-0.19.1/METADATA -text whitespace=-blank-at-eol
+scripts/vendor/ruamel-yaml-0.19.1/WHEEL -text whitespace=-blank-at-eof
+scripts/vendor/ruamel-yaml-0.19.1/RECORD -text
+scripts/vendor/ruamel-yaml-0.19.1/top_level.txt -text
+scripts/vendor/ruamel-yaml-0.19.1/licenses/LICENSE -text
