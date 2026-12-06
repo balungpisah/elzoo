@@ -641,6 +641,10 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-592](https://github.com/balungpisah/elzoo/issues/1528) | V2 / later | ELZ-438, ELZ-578, ELZ-579 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-593](https://github.com/balungpisah/elzoo/issues/1529) | V2 / later | ELZ-434, ELZ-482, ELZ-586, ELZ-588 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-594](https://github.com/balungpisah/elzoo/issues/1530) | V2 / later | ELZ-418, ELZ-439, ELZ-445 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-596](https://github.com/balungpisah/elzoo/issues/1532) | V2 / later | ELZ-335, ELZ-552 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-597](https://github.com/balungpisah/elzoo/issues/1533) | V2 / later | ELZ-435 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-598](https://github.com/balungpisah/elzoo/issues/1534) | V2 / later | none | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7774,6 +7778,46 @@ Publication copy: [tasks/ELZ-593-run-engine-repeated-pending-local-read-fault.md
 ELZ-594 — assembly/checked-command: exercise explicit retention inside an in-flight automatic checkpoint
 
 Publication copy: [tasks/ELZ-594-checked-command-mid-compaction-retention-barrier.md](../../tasks/ELZ-594-checked-command-mid-compaction-retention-barrier.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-596
+
+ELZ-596 — Coordinator guide: finish and clean up skipped automated-review rechecks
+
+Publication copy: [tasks/ELZ-596-automated-review-recheck-lifecycle.md](../../tasks/ELZ-596-automated-review-recheck-lifecycle.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-597
+
+ELZ-597 — CI: diagnose runtime-library fallback refusals without widening archive trust
+
+Publication copy: [tasks/ELZ-597-runtime-archive-refusal-diagnostics.md](../../tasks/ELZ-597-runtime-archive-refusal-diagnostics.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-598
+
+ELZ-598 — CI prerequisite: pin an offline Python YAML parser for the workflow guard
+
+Publication copy: [tasks/ELZ-598-pinned-ci-yaml-parser.md](../../tasks/ELZ-598-pinned-ci-yaml-parser.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-600
+
+ELZ-600 — CI: assess a GitHub-hosted advisory ARM64 lane without changing required checks
+
+Publication copy: [tasks/ELZ-600-advisory-arm64-feasibility.md](../../tasks/ELZ-600-advisory-arm64-feasibility.md).
 
 **Product aims:** P09.
 
