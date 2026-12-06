@@ -86,6 +86,29 @@ defmodule Elzoo.ExportTest do
     end
   end
 
+  test "skill export retains the Git YAML override and immutable provider receipt", ctx do
+    provider = ctx.registry.providers["yamerl"]
+    assert provider["override"] == true
+
+    for flag <- [:absent, true, false] do
+      changed =
+        update_in(ctx.registry, [:providers, "yamerl"], fn row ->
+          if flag == :absent, do: Map.delete(row, "override"), else: Map.put(row, "override", flag)
+        end)
+
+      plan = Elzoo.Export.plan!(changed, ["workflow/skill"], ctx.destination)
+      instructions = plan.files[plan.instructions]
+      suffix = if flag == :absent, do: "", else: ", override: #{flag}"
+
+      assert instructions =~
+               ~s({:yamerl, git: "#{provider["url"]}", ref: "#{provider["revision"]}", depth: 1#{suffix}})
+
+      assert instructions =~ ~s({:yaml_elixir, "~> 2.12.2"})
+      receipt = Jason.decode!(plan.files[plan.receipt])
+      assert receipt["providers"]["yamerl"] == changed.providers["yamerl"]
+    end
+  end
+
   test "a conflict found late in the selection writes nothing", ctx do
     file = Path.join(ctx.destination, "test/elzoo/json_recipe_test.exs")
     File.mkdir_p!(Path.dirname(file))

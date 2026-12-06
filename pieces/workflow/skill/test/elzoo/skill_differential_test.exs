@@ -3,7 +3,7 @@ defmodule Elzoo.SkillDifferentialTest do
   # `Elzoo.Skill.read/4` against the token stream of the pinned YAML parser.
   #
   # Test-only oracle: `:yamerl_parser.string/2` (exported, on hexdocs for the
-  # exactly pinned yamerl 0.10.0) with the option `token_fun`, which the docs do
+  # v0.10.0 base of the exact ELZ-601 Git pin) with the option `token_fun`, which the docs do
   # not expand (it is defined in an internal header). The test therefore opens
   # with a positive control: the oracle must report each forbidden token in a
   # fixed text, and none in a plain map. No file under `lib/` names the parser.

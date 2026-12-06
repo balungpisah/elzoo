@@ -339,11 +339,14 @@
       "license": "MIT"
     },
     "yamerl": {
-      "source": "hex",
+      "source": "git",
       "package": "yamerl",
       "version": "0.10.0",
-      "reference": "https://hexdocs.pm/yamerl/0.10.0/",
-      "license": "BSD-2-Clause"
+      "url": "https://github.com/balungpisah/yamerl.git",
+      "revision": "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",
+      "reference": "https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",
+      "license": "BSD-2-Clause",
+      "override": true
     },
     "floki": {
       "source": "hex",

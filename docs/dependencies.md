@@ -93,7 +93,7 @@ names it. "Use" is a short phrase taken from the `mix.exs` comment or the
 | `crontab` | `== 1.2.1` | MIT | `state/scheduler` | Public five-field cron evaluator |
 | `tz` | `== 0.28.4` | Apache-2.0 | `state/scheduler` | IANA timezone database Need for non-UTC schedules |
 | `yaml_elixir` | `== 2.12.2` | MIT | `workflow/skill` | YAML call surface of the skill frontmatter reader |
-| `yamerl` | `== 0.10.0` | BSD-2-Clause | `workflow/skill` | YAML parser behind `yaml_elixir`; its version decides what a document means |
+| `yamerl` | [`4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f`](https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f) (v0.10.0 base) | BSD-2-Clause | `workflow/skill` | YAML parser behind `yaml_elixir`; see [maintained fork](dependencies/forks/yamerl.md) |
 | `floki` | `== 0.38.5` | MIT | `integration/document-parse` | HTML parser; already locked through `cure`'s `md` dependency, declared directly by ELZ-330; adopted by ELZ-333 through `Floki.parse_document/2` with the bundled `Floki.HTMLParser.Mochiweb`, which the Piece's tests exercise; no claim is made that it is safe for hostile HTML beyond the listed cases |
 
 ## Source distribution and authoritative pins
@@ -126,7 +126,12 @@ not proved by those tests. See [the recipe](../pieces/integration/http/README.md
 ELZ-176 adopts `yaml_elixir` 2.12.2 (MIT) and `yamerl` 0.10.0 (BSD-2-Clause;
 the notice is retained in the package's `LICENSE` as distributed by Hex) as
 the provider of the later RC-67 `workflow/skill` Piece, which reads the YAML
-frontmatter of a `SKILL.md` file. Both are pinned exactly in `mix.exs`.
+frontmatter of a `SKILL.md` file. Both were pinned exactly in `mix.exs`.
+ELZ-601 retains the `yaml_elixir` Hex pin and replaces the stock yamerl Hex pin with an immutable Git override from
+the [maintained BSD-2-Clause fork](dependencies/forks/yamerl.md). The application
+version remains 0.10.0, not an assertion of the original Hex artifact. The
+finite ELZ-176 behavior and deadline assertions remain unchanged; the fork
+record separates the checked modifications from the base documentation.
 `yamerl` is named although it is transitive, because it is the parser: its
 version decides what a document means. No Piece, wrapper, writer or public
 Elzoo API is added. The root test `test/elz176_yaml_provider_test.exs` is the
@@ -234,10 +239,14 @@ it in a release or under `mix`. `YamlElixir` also calls
 `Application.start(:yamerl)` on every read, so a copied consumer that lists
 `yaml_elixir` as a dependency does not need to start `yamerl` itself, and a
 consumer that excludes it from `applications` still works through that call.
-Hex access is needed to fetch both packages; `yamerl` builds with rebar3.
+Hex access is needed for `yaml_elixir` and Git access for the pinned yamerl
+fork; `yamerl` builds with rebar3. The explicit Git override is required
+because yaml_elixir depends on the Hex package `yamerl ~> 0.10`.
 
-**Assumptions, not tested.** The behaviour of other versions, other input
-sizes, `atoms: true`, `maps_as_keywords`, the file readers and the `~y` sigil.
+**ELZ-176 assumptions, not tested by its seven groups.** The behaviour of
+other versions, other input sizes, `atoms: true`, `maps_as_keywords`, the file
+readers and the `~y` sigil. ELZ-601 compares a finite corpus including
+`maps_as_keywords` against stock; it does not adopt those options for skills.
 `yamerl` source for `yamerl_node_erlang_fun` was read: it evaluates the text
 with `erl_eval`.
 
