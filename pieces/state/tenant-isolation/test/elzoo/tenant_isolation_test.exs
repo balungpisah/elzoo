@@ -1036,16 +1036,22 @@ defmodule Elzoo.TenantIsolationTest do
           ]
       end
 
+    runner = {p, start_supervised!(Task.Supervisor)}
     started = System.monotonic_time(:millisecond)
 
     Enum.each(histories, fn trace ->
-      case scope_history(p, trace) do
+      case scope_history(runner, trace) do
         :ok ->
           :ok
 
-        {:failed, invariant, _, _} ->
-          minimal = shrink_scope(p, trace, invariant)
-          {:failed, ^invariant, expected, observed} = scope_history(p, minimal)
+        {:failed, invariant, original_expected, original_observed} ->
+          candidate = shrink_scope(runner, trace, invariant)
+
+          {minimal, expected, observed} =
+            case scope_history(runner, candidate) do
+              {:failed, ^invariant, expected, observed} -> {candidate, expected, observed}
+              _ -> {trace, original_expected, {:intermittent, original_observed}}
+            end
 
           flunk(
             "seed=#{seed} invariant=#{inspect(invariant)} minimal=#{inspect(minimal)} " <>
@@ -1063,16 +1069,16 @@ defmodule Elzoo.TenantIsolationTest do
     )
   end
 
-  defp shrink_scope(p, trace, invariant) do
+  defp shrink_scope(runner, trace, invariant) do
     smaller =
       trace
       |> Enum.with_index()
       |> Enum.find_value(fn {_, i} ->
         candidate = List.delete_at(trace, i)
-        if match?({:failed, ^invariant, _, _}, scope_history(p, candidate)), do: candidate
+        if match?({:failed, ^invariant, _, _}, scope_history(runner, candidate)), do: candidate
       end)
 
-    if smaller, do: shrink_scope(p, smaller, invariant), else: trace
+    if smaller, do: shrink_scope(runner, smaller, invariant), else: trace
   end
 
   defp scope_expect(_, equal, equal), do: :ok
@@ -1080,13 +1086,31 @@ defmodule Elzoo.TenantIsolationTest do
 
   # Reset caller-local state for every shrink attempt while keeping the same
   # physical connection available throughout the history.
-  defp scope_history(p, trace),
-    do: Task.async(fn -> run_scope_history(p, trace) end) |> Task.await(30_000)
+  defp scope_history({p, supervisor}, trace) do
+    task = Task.Supervisor.async_nolink(supervisor, fn -> run_scope_history(p, trace) end)
+
+    try do
+      case Task.yield(task, 30_000) || Task.shutdown(task, :brutal_kill) do
+        {:ok, result} -> result
+        {:exit, reason} -> {:failed, {:caller_exit, exit_kind(reason)}, :returned, :exited}
+        nil -> {:failed, :caller_timeout, :returned, :timeout}
+      end
+    after
+      # Only this ExUnit case owns this temporary schema. The owner resets its
+      # fixture after every attempt, including failed replays, without changing
+      # the application role or policy. Infrastructure failures surface here.
+      qr!(AdminRepo, "TRUNCATE TABLE #{p}.notes RESTART IDENTITY")
+    end
+  end
+
+  defp exit_kind({reason, _}) when is_atom(reason), do: reason
+  defp exit_kind(reason) when is_atom(reason), do: reason
+  defp exit_kind(_), do: :unexpected
 
   defp run_scope_history(p, trace) do
-    serial = System.unique_integer([:positive])
-    a = "fixture-a-#{serial}"
-    b = "fixture-b-#{serial}"
+    Process.put({__MODULE__, :history_event}, :fixture)
+    a = "fixture-a"
+    b = "fixture-b"
     fixture = %{p: p, a: a, b: b, backend: List.last(outside(AppRepo, p))}
     rows = for tenant <- [a, b], space <- ["blue", "red"], do: [tenant, space, "base-#{space}"]
 
@@ -1094,17 +1118,20 @@ defmodule Elzoo.TenantIsolationTest do
     for [tenant, space, body] <- rows do
       scope = %{tenant: tenant, spaces: [space]}
 
-      {:ok, _} =
+      seed_result =
         TI.transact(TestRepo, scope, fn ->
           store_note(TestRepo, p, [tenant, space, body])
           {:ok, :seed}
         end)
+
+      scope_expect(:fixture_write, true, match?({:ok, _}, seed_result))
     end
 
     opts = [prefix: p, tenant_column: "tenant", space_column: "space"]
     scope_expect(:catalog_floor, :ok, TI.verify(AppRepo, {p, "notes"}, opts))
 
     Enum.reduce(Enum.with_index(trace, 1), {:wide, rows}, fn {event, index}, {old, rows} ->
+      Process.put({__MODULE__, :history_event}, event)
       mode = if event in [:wide, :narrow, :other, :empty], do: event, else: old
       scope = history_scope(fixture, mode)
       next = scope_transition(fixture, scope, event, rows, index)
@@ -1119,8 +1146,27 @@ defmodule Elzoo.TenantIsolationTest do
     end)
 
     :ok
+  rescue
+    error ->
+      # Keep credentials and driver diagnostics out of a public replay.
+      # The code, operation and exception type identify the failure.
+      event = Process.get({__MODULE__, :history_event})
+      [{module, function, _, _} | _] = __STACKTRACE__
+
+      code =
+        case error do
+          %Postgrex.Error{postgres: %{code: code}} -> code
+          _ -> :exception
+        end
+
+      {:failed, {event, module, function, error.__struct__, code}, :returned, :raised}
   catch
-    {:failed, _, _, _} = failure -> failure
+    {:failed, _, _, _} = failure ->
+      failure
+
+    kind, reason ->
+      {:failed, {Process.get({__MODULE__, :history_event}), kind, exit_kind(reason)}, :returned,
+       kind}
   end
 
   defp history_scope(f, :wide), do: %{tenant: f.a, spaces: ["blue", "red"]}
