@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # Compare two separately compiled, independently locked Mix projects.
-# See docs/dependencies/forks/yamerl.md for preparing those projects.
 defmodule Elz601Differential do
   # The orchestrator deliberately has neither parser on its code path.
   @compile {:no_warn_undefined, [YamlElixir, :yamerl_parser]}
