@@ -14,7 +14,12 @@ defmodule Elzoo.MixProject do
       compilers: (Mix.compilers() -- [:app]) ++ [:cure, :app],
       elixirc_paths: ["lib"] ++ Path.wildcard("pieces/**/lib"),
       test_paths: ["test", "pieces"],
-      test_ignore_filters: [~r/test_helper.exs$/, ~r/\/examples\//],
+      test_ignore_filters: [
+        ~r/test_helper.exs$/,
+        ~r/\/examples\//,
+        # The standalone ELZ-601 comparison runs explicitly against two separately built projects.
+        ~r{(?:^|/)test/support/elz601_yaml_provider_differential\.exs$}
+      ],
       cure_paths: Path.wildcard("pieces/**/cure"),
       deps: deps(),
       aliases: aliases(),
@@ -109,7 +114,11 @@ defmodule Elzoo.MixProject do
       # yaml_elixir (MIT) is the call surface; yamerl (BSD-2-Clause) is named
       # and pinned because it is the parser that decides what a document means.
       {:yaml_elixir, "== 2.12.2"},
-      {:yamerl, "== 0.10.0"},
+      {:yamerl,
+       git: "https://github.com/balungpisah/yamerl.git",
+       ref: "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",
+       depth: 1,
+       override: true},
       # ELZ-330 provider prerequisite for integration/document-parse (MIT): the HTML parser,
       # already locked at 0.38.5 through cure's md dependency; declared directly and pinned.
       {:floki, "== 0.38.5"}

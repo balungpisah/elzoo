@@ -429,7 +429,7 @@ defmodule Elzoo.Registry do
     nonempty!(provider["version"], "provider version: #{id}")
     nonempty!(provider["license"], "provider license: #{id}")
 
-    for option <- ~w(runtime compile app) do
+    for option <- ~w(runtime compile app override) do
       ensure!(
         not Map.has_key?(provider, option) or is_boolean(provider[option]),
         "provider #{option}: #{id}"

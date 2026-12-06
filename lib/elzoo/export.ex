@@ -225,7 +225,7 @@ defmodule Elzoo.Export do
       |> Enum.sort()
       |> Enum.flat_map(fn {id, provider} ->
         options =
-          Enum.map_join(~w(compile app), fn option ->
+          Enum.map_join(~w(compile app override), fn option ->
             if Map.has_key?(provider, option), do: ", #{option}: #{provider[option]}", else: ""
           end)
 

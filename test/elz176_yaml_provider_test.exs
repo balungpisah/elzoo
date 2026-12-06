@@ -3,11 +3,14 @@ defmodule Elzoo.Elz176YamlProviderTest do
   # Not async: group 5 compares the VM-wide atom count, so no other test may run.
   use ExUnit.Case, async: false
 
-  # ELZ-176: finite behaviour of yaml_elixir 2.12.2 over yamerl 0.10.0 on literal
-  # documents. Every assertion below is the term that the pinned versions give.
+  # ELZ-176: finite behaviour of yaml_elixir 2.12.2 over base yamerl 0.10.0 on
+  # literal documents. ELZ-601 adopts the exact fork revision below, preserving
+  # the original result assertions and deadline.
 
   @yaml_elixir_version "2.12.2"
   @yamerl_version "0.10.0"
+  @yamerl_revision "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f"
+  @yamerl_url "https://github.com/balungpisah/yamerl.git"
   @read_options []
 
   defp read(document, options \\ @read_options),
@@ -297,11 +300,13 @@ defmodule Elzoo.Elz176YamlProviderTest do
     # Pins agree across mix.exs, the lock, the loaded applications and the providers.
     deps = Mix.Project.config()[:deps]
     assert {:yaml_elixir, "== " <> @yaml_elixir_version} in deps
-    assert {:yamerl, "== " <> @yamerl_version} in deps
+    assert {:yamerl, git: @yamerl_url, ref: @yamerl_revision, depth: 1, override: true} in deps
 
     lock = Mix.Dep.Lock.read()
     assert {:hex, :yaml_elixir, @yaml_elixir_version, _, _, _, "hexpm", _} = lock.yaml_elixir
-    assert {:hex, :yamerl, @yamerl_version, _, _, _, "hexpm", _} = lock.yamerl
+    assert {:git, @yamerl_url, @yamerl_revision, git_options} = lock.yamerl
+    assert git_options[:ref] == @yamerl_revision
+    assert git_options[:depth] == 1
 
     assert Application.spec(:yaml_elixir, :vsn) == String.to_charlist(@yaml_elixir_version)
     assert Application.spec(:yamerl, :vsn) == String.to_charlist(@yamerl_version)
@@ -312,21 +317,42 @@ defmodule Elzoo.Elz176YamlProviderTest do
 
     providers = Jason.decode!(File.read!("registry/providers.json"))["providers"]
 
-    for {id, version, license, hex_license} <- [
-          {"yaml_elixir", @yaml_elixir_version, "MIT", "MIT"},
-          {"yamerl", @yamerl_version, "BSD-2-Clause", "BSD 2-Clause"}
-        ] do
-      provider = providers[id]
-      assert provider["source"] == "hex"
-      assert provider["package"] == id
-      assert provider["version"] == version
-      assert provider["license"] == license
-      assert String.starts_with?(provider["reference"], "https://hexdocs.pm/#{id}/#{version}/")
+    provider = providers["yaml_elixir"]
+    assert provider["source"] == "hex"
+    assert provider["package"] == "yaml_elixir"
+    assert provider["version"] == @yaml_elixir_version
+    assert provider["license"] == "MIT"
 
-      path = Path.join(Mix.Project.deps_paths()[String.to_atom(id)], "hex_metadata.config")
-      {:ok, metadata} = :file.consult(String.to_charlist(path))
-      assert {"licenses", [hex_license]} == List.keyfind(metadata, "licenses", 0)
-    end
+    assert String.starts_with?(
+             provider["reference"],
+             "https://hexdocs.pm/yaml_elixir/#{@yaml_elixir_version}/"
+           )
+
+    path = Path.join(Mix.Project.deps_paths()[:yaml_elixir], "hex_metadata.config")
+    {:ok, metadata} = :file.consult(String.to_charlist(path))
+    assert {"licenses", ["MIT"]} == List.keyfind(metadata, "licenses", 0)
+
+    provider = providers["yamerl"]
+    assert provider["source"] == "git"
+    assert provider["package"] == "yamerl"
+    assert provider["version"] == @yamerl_version
+    assert provider["license"] == "BSD-2-Clause"
+    assert provider["url"] == @yamerl_url
+    assert provider["revision"] == @yamerl_revision
+    assert provider["override"] == true
+    assert provider["reference"] == "https://github.com/balungpisah/yamerl/tree/#{@yamerl_revision}"
+
+    path = Mix.Project.deps_paths()[:yamerl]
+    {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: path)
+    assert String.trim(head) == @yamerl_revision
+
+    assert File.read!(Path.join(path, "LICENSE")) =~
+             "Redistribution and use in source and binary forms"
+
+    {:ok, [{:application, :yamerl, app}]} =
+      :file.consult(String.to_charlist(Path.join(path, "src/yamerl.app.src")))
+
+    assert app[:licenses] == [~c"BSD 2-Clause"]
   end
 
   # Nested plain maps, four levels per entry, padded to exactly `size` bytes.

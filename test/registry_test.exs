@@ -96,6 +96,36 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
+  test "provider override is an optional Boolean" do
+    root = fixture()
+    file = "registry/providers.json"
+    original = File.read!(Path.join(root, file))
+
+    for flag <- [:absent, true, false] do
+      File.write!(Path.join(root, file), original)
+
+      change_json(root, file, fn data ->
+        update_in(data, ["providers", "yamerl"], fn provider ->
+          if flag == :absent,
+            do: Map.delete(provider, "override"),
+            else: Map.put(provider, "override", flag)
+        end)
+      end)
+
+      provider = Elzoo.Registry.load!(root).providers["yamerl"]
+      assert Map.get(provider, "override", :absent) == flag
+    end
+
+    for flag <- [nil, "true", 1, []] do
+      File.write!(Path.join(root, file), original)
+      change_json(root, file, &put_in(&1, ["providers", "yamerl", "override"], flag))
+
+      assert_raise ArgumentError, ~r/provider override: yamerl/, fn ->
+        Elzoo.Registry.load!(root)
+      end
+    end
+  end
+
   test "missing source, unlisted source and fake proof cannot become ready metadata" do
     root = fixture()
     file = Path.join(root, "pieces/core/operator/cure/elzoo/composition.cure")
