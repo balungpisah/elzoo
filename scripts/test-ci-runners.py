@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Negative controls for CI runner routing policy."""
+import json
 import pathlib
 import sys
 import shutil
@@ -31,8 +32,22 @@ import sys
 
 class Observe:
     def find_spec(self, fullname, path=None, target=None):
+        if fullname == "ruamel" and sys.argv[1] == "native":
+            # Namespace resolution has not begun. Even a finder capable of
+            # resolving the harmless synthetic native names must be blocked.
+            for name in ("_ruamel_yaml", "_ruamel_yaml_clibz"):
+                try:
+                    importlib.util.find_spec(name)
+                except ModuleNotFoundError as error:
+                    assert error.name == name
+                    assert "disabled optional YAML extension" in str(error)
+                else:
+                    raise AssertionError(f"native import not explicitly refused: {name}")
+                print("NATIVE REFUSED BEFORE PARSER IMPORT:", name, flush=True)
         if fullname == "ruamel" or fullname.startswith("ruamel.") or fullname.startswith("_ruamel_yaml"):
             print("PARSER IMPORT:", fullname, flush=True)
+        if sys.argv[1] == "native" and fullname in {"_ruamel_yaml", "_ruamel_yaml_clibz"}:
+            return importlib.util.spec_from_file_location(fullname, Path.cwd() / (fullname + ".py"))
         return None
 
 sys.meta_path.insert(0, Observe())
@@ -128,9 +143,11 @@ elif mode == "multiple":
             capture_output=True, text=True, check=False,
         )
 
-    def refused_before_import(self):
+    def refused_before_import(self, reason=None):
         result = self.launch()
         self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        if reason is not None:
+            self.assertIn("YAML pin refused: " + reason, result.stderr)
         self.assertNotIn("PARSER IMPORT:", result.stdout)
         self.assertNotIn("ambient package imported", result.stderr)
         self.assertNotIn("ambient parser imported", result.stderr)
@@ -197,7 +214,43 @@ elif mode == "multiple":
     def test_invalid_manifest(self):
         manifest = self.vendor / "ruamel-yaml-0.19.1/expected-members.json"
         manifest.write_text("[]")
-        self.refused_before_import()
+        self.refused_before_import("manifest count")
+
+    def test_manifest_duplicate_or_mismapped_member(self):
+        manifest = self.vendor / "ruamel-yaml-0.19.1/expected-members.json"
+        original = json.loads(manifest.read_text())
+        duplicate = original[:-1] + [original[0]]
+        mismapped = [dict(entry) for entry in original]
+        mismapped[0]["destination"] = "ruamel/yaml/not-the-member.py"
+        for entries in (duplicate, mismapped):
+            with self.subTest(entries="duplicate" if entries is duplicate else "mismapped"):
+                self.assertEqual(39, len(entries))
+                manifest.write_text(json.dumps(entries))
+                self.refused_before_import("member mapping or duplicate")
+
+    def test_manifest_size_and_hash_schema(self):
+        manifest = self.vendor / "ruamel-yaml-0.19.1/expected-members.json"
+        original = json.loads(manifest.read_text())
+        for field, invalid in (("size", True), ("size", -1), ("size", "0"),
+                               ("sha256", "a" * 63), ("sha256", "Z" * 64), ("sha256", 0)):
+            with self.subTest(field=field, invalid=invalid):
+                entries = [dict(entry) for entry in original]
+                entries[0][field] = invalid
+                self.assertEqual(39, len(entries))
+                manifest.write_text(json.dumps(entries))
+                self.refused_before_import("member size or digest")
+
+    def test_manifest_relative_paths_and_fields(self):
+        manifest = self.vendor / "ruamel-yaml-0.19.1/expected-members.json"
+        original = json.loads(manifest.read_text())
+        invalid_path = [dict(entry) for entry in original]
+        invalid_path[0]["member"] = "ruamel/yaml/../other.py"
+        invalid_fields = [dict(entry) for entry in original]
+        del invalid_fields[0]["sha256"]
+        for entries, reason in ((invalid_path, "member path"), (invalid_fields, "manifest entry fields")):
+            with self.subTest(reason=reason):
+                manifest.write_text(json.dumps(entries))
+                self.refused_before_import(reason)
 
     def test_isolation_flags_required(self):
         for flags in (("-S", "-B"), ("-I", "-B"), ("-I", "-S")):
@@ -208,11 +261,22 @@ elif mode == "multiple":
                 self.assertNotIn("PARSER IMPORT:", result.stdout)
 
     def test_preloaded_parser_refused(self):
-        self.entry.write_text(self.ENTRY.replace(
-            "parser = module.load_pinned_yaml()",
-            'sys.modules["ruamel"] = None\nparser = module.load_pinned_yaml()'
-        ))
-        self.refused_before_import()
+        for name in ("ruamel", "ruamel.yaml", "_ruamel_yaml", "_ruamel_yaml_clibz"):
+            with self.subTest(name=name):
+                self.entry.write_text(self.ENTRY.replace(
+                    "parser = module.load_pinned_yaml()",
+                    f'import types\nsys.modules[{name!r}] = types.ModuleType({name!r})\n'
+                    'parser = module.load_pinned_yaml()'
+                ))
+                self.refused_before_import("preloaded parser module")
+
+    def test_native_names_explicitly_refused_before_parser_import(self):
+        result = self.launch("native")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        for name in ("_ruamel_yaml", "_ruamel_yaml_clibz"):
+            self.assertLess(lines.index("NATIVE REFUSED BEFORE PARSER IMPORT: " + name),
+                            lines.index("PARSER IMPORT: ruamel"))
 
     def test_extra_search_path_refused(self):
         self.entry.write_text(self.ENTRY.replace(
