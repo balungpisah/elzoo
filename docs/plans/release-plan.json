@@ -17239,6 +17239,146 @@
       "issue": 1530,
       "url": "https://github.com/balungpisah/elzoo/issues/1530",
       "issue_body_sha256": "39ebd1ffd5f19983ddd89d01d09482e99469c4cac0709f546fe7cfc1eec70166"
+    },
+    {
+      "id": "ELZ-596",
+      "title": "ELZ-596 \u2014 Coordinator guide: finish and clean up skipped automated-review rechecks",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-335",
+        "ELZ-552"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-596-automated-review-recheck-lifecycle.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1532,
+      "url": "https://github.com/balungpisah/elzoo/issues/1532",
+      "issue_body_sha256": "a084907348b961df8ab9d3d4cf1c46261e4e7007389c0e3c4d7a072ff7f640bb"
+    },
+    {
+      "id": "ELZ-597",
+      "title": "ELZ-597 \u2014 CI: diagnose runtime-library fallback refusals without widening archive trust",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-435"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-597-runtime-archive-refusal-diagnostics.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1533,
+      "url": "https://github.com/balungpisah/elzoo/issues/1533",
+      "issue_body_sha256": "9760b8193abc7c3bd2231ce248d8d63e0c322e4f01079cca35fdfb00d37a14ae"
+    },
+    {
+      "id": "ELZ-598",
+      "title": "ELZ-598 \u2014 CI prerequisite: pin an offline Python YAML parser for the workflow guard",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-598-pinned-ci-yaml-parser.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1534,
+      "url": "https://github.com/balungpisah/elzoo/issues/1534",
+      "issue_body_sha256": "b4995d9e32a32d93b3daa556069b4fce65c57610945c3f8eac6ce33edc03dab6"
+    },
+    {
+      "id": "ELZ-602",
+      "title": "ELZ-602 \u2014 repair CheckedCommand copy-support guard against stale PostgreSQL case counts",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-594"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "coordinator one-PR forward repair; independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-602-checked-command-copy-support-inventory.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09",
+        "P10"
+      ],
+      "issue": 1551,
+      "url": "https://github.com/balungpisah/elzoo/issues/1551",
+      "issue_body_sha256": "4a5afb1a65def0771cf0a06e31b79a6fe1ec3a8c7a8c119519b5890e98a756c5"
+    },
+    {
+      "id": "ELZ-600",
+      "title": "ELZ-600 \u2014 CI: assess a GitHub-hosted advisory ARM64 lane without changing required checks",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-495"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-600-advisory-arm64-feasibility.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1535,
+      "url": "https://github.com/balungpisah/elzoo/issues/1535",
+      "issue_body_sha256": "0913813010b56476d5d36fe306abc3b388b40f06330a3314345b71f5e3b68e67"
+    },
+    {
+      "id": "ELZ-599",
+      "title": "ELZ-599 \u2014 CI: enforce the hosted-only workflow policy on parsed structure",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-495",
+        "ELZ-543",
+        "ELZ-598"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-599-hosted-ci-structural-guard.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1547,
+      "url": "https://github.com/balungpisah/elzoo/issues/1547",
+      "issue_body_sha256": "b7da9a3eda3a02508ffad33115bce0f2ec29cb66e7c38e4f2233937074a74cd8"
     }
   ],
   "entries": [
