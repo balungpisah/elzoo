@@ -280,12 +280,37 @@
     --no-merges --reverse --format=%H <range>`), and add each non-empty
     remerge diff as its own commit after the commits before it. Push both
     branches only when the build succeeds. Open a pull request from
-    `recheck/<PR>` to `recheck/<PR>-base`, mark it ready so the automated
-    reviewer passes, and close it unmerged. `recheck/<PR>` is not merged,
-    so before you delete it push an archive ref of its exact tip, as
-    `AGENTS.md` section 8 requires (`refs/heads/archive/recheck-<PR>-<UTC
-    time>-<tip>`), and name that ref in a comment on the closed recheck pull
-    request. Then delete both branches.
+    `recheck/<PR>` to `recheck/<PR>-base` and mark it ready promptly for
+    the automated reviewer. Never merge the recheck; it is a review
+    artifact, not merge evidence.
+  - The recheck's Check and Gleam pull_request runs are unrelated to that
+    review. Wait at most one minute for them to materialize, never past
+    the review deadline below. Find them by unambiguous pull_request
+    association with the recheck PR, its exact replay head and recheck
+    base. Cancel only queued or running runs belonging to this recheck,
+    never the original task PR, main push runs or another PR. Completed
+    runs need no cancellation. If no run appears in the window, association
+    is absent or ambiguous, or cancellation is refused, record that fact
+    and continue; never cancel by guess or workflow name alone.
+  - Observe the exact-head automated reviewer authenticated as
+    `devin-ai-integration[bot]`, as in `AGENTS.md` section 6. Close the
+    recheck PR unmerged when that bot posts findings or an explicit
+    no-findings review result for the replay head, when it is unavailable
+    or out of quota, or when the current section 6 window ends (10 minutes
+    after the later of ready mark and head push). A pending status alone,
+    success status without a posted review result, quota notice, or an
+    unrelated head, status or thread is not a qualifying result for this
+    list. Without a qualifying posted result the row stays and is eligible
+    for another recheck; the other-family review path below remains available.
+  - After closing unmerged, before deleting the replay branch push and
+    verify an archive ref of its exact tip, as `AGENTS.md` section 8
+    requires (`refs/heads/archive/recheck-<PR>-<UTC time>-<tip>`), and name
+    that ref in a comment on the closed recheck pull request. If the archive
+    push or verification fails, retain the unarchived replay branch and
+    record incomplete cleanup, not deletion. The recheck base points to a
+    commit already on main, contains no replay work and needs no separate
+    archive. Delete the base and the replay branch only after the replay
+    archive is verified and its ref recorded on the closed PR.
   - If a cherry-pick conflicts because a commit depends on a merge of
     `main`, or a remerge diff does not apply, abort it and push nothing for
     that row. The reviewer of another model family (`openai/gpt-6.1-terra`
