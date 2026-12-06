@@ -21,7 +21,11 @@ All wheel RECORD hashes and lengths match (the RECORD row itself has
 empty hash/size fields); all package files and the license agree byte for
 byte with the source distribution. The expected manifest includes the
 RECORD's own size and hash too. The distribution metadata retains the
-upstream whitespace verbatim. The two local records are this document and
+upstream whitespace verbatim. The repository attributes disable Git
+line-ending conversion for the 39 wheel members, including checkouts with
+`core.autocrlf=true`. Exact-file whitespace diagnostic exceptions for
+METADATA and WHEEL preserve the upstream bytes; the verifier never
+normalizes them. The two local records are this document and
 `expected-members.json`.
 
 ## Independently reproduce the comparison

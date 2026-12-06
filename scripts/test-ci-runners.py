@@ -159,6 +159,32 @@ elif mode == "multiple":
         self.assertIn("ruamel.yaml 0.19.1 scripts/vendor/ruamel/yaml/__init__.py MIT", result.stdout)
         print(next(line for line in result.stdout.splitlines() if line.startswith("PIN: ")), flush=True)
 
+    def test_autocrlf_checkout_preserves_exact_wheel_members(self):
+        # Stage only the pin, helper and actual repository attributes in a
+        # disposable index. Checkout into an empty directory using Git's real
+        # conversion path; no user/repository configuration or commit needed.
+        source = self.root / "staging"
+        scripts = source / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy2(ROOT / ".gitattributes", source)
+        shutil.copy2(ROOT / "scripts/ci-yaml-parser.py", scripts)
+        shutil.copytree(ROOT / "scripts/vendor", scripts / "vendor")
+        checkout = self.root / "fresh"
+        checkout.mkdir()
+        env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        for argv in (["init", "--quiet"],
+                     ["-c", "core.autocrlf=false", "add", "--", ".gitattributes", "scripts"],
+                     ["-c", "core.autocrlf=true", "checkout-index", "--all", "--prefix=" + str(checkout) + os.sep]):
+            result = subprocess.run(["git", *argv], cwd=source, env=env, capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        # Exercise the same verified import boundary with the fresh checkout.
+        self.entry = checkout / "scripts/smoke.py"
+        self.entry.write_text(self.ENTRY)
+        result = self.launch("workflows")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("PARSER IMPORT: ruamel", result.stdout)
+        self.assertIn("ruamel.yaml 0.19.1 scripts/vendor/ruamel/yaml/__init__.py MIT", result.stdout)
+
     def test_duplicate_keys_refused(self):
         result = self.launch("duplicate")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
