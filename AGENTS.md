@@ -288,8 +288,10 @@ files of section 3, and documents. `scripts/ci-change-class.py` decides this.
 The small gate runs format, compile, the ledger and Registry checks (including
 compiled Piece references against their declared closure), the
 classifier guard `scripts/test-ci-change-class.py`, the tests
-of each changed Piece and of each ready Piece that depends on it, the root
-tests that read the index, and the per-ID consumers of those IDs. One of the
+of each changed Piece and of each ready Piece that depends on it, every
+ordinary root test in `test/` (declared as depending on all Pieces, ELZ-603),
+and the per-ID consumers of those IDs. The aggregate shards, whole-catalogue
+test and Ash spike remain outside the small gate. One of the
 root tests plans the export of every ready Piece together. A ready Piece that
 the change touches and that has no per-ID consumer runs once in a copied
 consumer of its own: its dependency closure is copied and compiled, and only

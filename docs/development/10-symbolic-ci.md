@@ -995,18 +995,20 @@ classifier guard `python3 scripts/test-ci-change-class.py` as the stage `classif
 output and fails the gate before the test stage when the guard exits non-zero or `python3` is missing; the full check,
 `--affected` and `--part` do not run it, because the plan job runs the same guard for every pull request. Then one `mix test`
 run with these paths: the `test` directory of each changed Piece; the `test` directory of each ready Piece that
-depends on a changed ready ID (transitive, as in affected mode); the root tests of
-`Elzoo.CheckSelection.piece_root_tests/0`, which read the index and generated files or each Piece directory
-(`registry_test.exs`, `install_configuration_test.exs`, `elzoo_take_task_test.exs`, `cure_record_tags_test.exs`) or
-hold the per-ID consumers (`export_test.exs` and the three consumer group modules); and the per-ID consumers of the
+depends on a changed ready ID (transitive, as in affected mode); the entire root `test/` directory
+(ELZ-603 declares every ordinary root test as potentially dependent on any Piece, including future nested
+tests, using Mix's normal test discovery and ignore rules); and the per-ID consumers of the
 affected ready IDs. `export_test.exs` also plans the export of every ready Piece into one destination
 (`Elzoo.Export.plan!`: no write, no compile, no inner test run), so two Pieces that disagree on a target or on a
 setting fail before the merge, with the message of the exporter (ELZ-152); the part `root-b` runs this test too.
 A changed Piece directory that is not a ready ID (a new Piece) is valid: its own tests run. The
-aggregate consumer, the Ash spike and the other root tests do not run, also when an affected ID has no per-ID
-consumer. The report says so in its `LIMIT:` line, and the success marker is
-`ELZOO PIECE CHECK PASSED (small gate; a selected check, not the full check; see LIMIT)`, distinct from the full,
-part and affected markers. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
+aggregate consumer and Ash spike do not run, also when an affected ID has no per-ID
+consumer. The actual Mix arguments are checked before the test stage to refuse missing root directory
+coverage or filters other than the existing consumer-unit filters. The full-suite partition test checks the
+ordinary root identities against those arguments. The report says so in its `LIMIT:` line, and the success marker is
+`ELZOO PIECE CHECK PASSED (all ordinary roots; selected, not full; see LIMIT)`, distinct from the full,
+part and affected markers. The queue requires the new marker exactly once on check-piece; an old, missing or ambiguous
+marker is not qualifying evidence. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
 `scripts/check-roadmap.py` checks them in the plan job.
 
 **Consumer of a changed Piece (ELZ-153, owner decision on issue #328; ELZ-463).** Each ready Piece that the change
@@ -1665,6 +1667,103 @@ commit of `main` (48462d4); a public repository may differ. `http_job_test.exs:4
 control, not provider rollback") failed once in run 1 and passed in run 2 on the same commit: it looks timing-dependent
 (one failure and two passes; not measured further) and not like a lane defect. Hosted minutes are free for public repositories. Self-hosted runners must never stay attached
 to a public repository.
+
+## Advisory native ARM64 feasibility (ELZ-600; study only)
+
+**Recommendation (2026-12-06): no-go for activation now.** An optional hosted
+ARM64 lane could expose architecture-specific failures earlier, but it does
+not provide more required x64 capacity. The historical ELZ-041 pilot in #70
+established feasibility for its then-current native ARM64 snapshot; neither
+that result nor the artifact inventory below is evidence of present Elzoo
+correctness, capacity or speed. Current Check and Gleam jobs remain exclusively
+on the reviewed x64 `ubuntu-24.04` runner. AGENTS.md forbids adding a
+self-hosted runner or changing `runs-on`; any advisory implementation or
+pilot requires a separate owner-approved policy decision and a published
+task, and #70 remains open pending that decision. No pilot was run for this
+study.
+
+Applicability to Linux AArch64 on Ubuntu 24.04, inspected against the pins at
+`4c973fd8e876b5e7ed5bc4f53fa878dba1f550de` (the Check and Gleam
+workflows, `mix.exs`, `mix.lock` and the spike lockfiles). **Supported**
+means a documented platform or an exact artifact entry exists, not that it
+was installed or passed here; **unsupported** means a current pin or helper
+cannot be used as written; **unknown** means evidence is missing.
+
+| Input / exact pin | Applicability | Evidence and prerequisite |
+| --- | --- | --- |
+| Standard GitHub-hosted `ubuntu-24.04-arm` | Supported | [Runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) lists native arm64 public runners with 4 vCPU, 16 GB RAM and 14 GB SSD; [image inventory](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Arm64-Readme.md) reports Ubuntu 24.04.5 image 20261129.199.1 and Docker, gcc, g++, make and Node. The image label is rolling, not an immutable image digest. Actual allocation, queue time and free disk are unknown. |
+| `setup-beam@54075bcc5e249e4758d363f27d099f55d843f124` (v1.24.1), OTP 29.1.3, Elixir 1.20.5 (OTP 29) | Supported | The [pinned action README](https://github.com/erlef/setup-beam/blob/54075bcc5e249e4758d363f27d099f55d843f124/README.md) lists arm64 and Ubuntu 24.04. Its [source](https://github.com/erlef/setup-beam/blob/54075bcc5e249e4758d363f27d099f55d843f124/src/setup-beam.js) selects arm64 by runner architecture and understands `ubuntu24-arm64`. The [Hex Ubuntu arm64 listing](https://builds.hex.pm/builds/otp/arm64/ubuntu-24.04/builds.txt) has OTP-29.1.3 with build digest `92f62a6f1404fac2d33fb121eaa5cd1713a1d74c21be238a94c76e9b3db65f6e`; the [Elixir listing](https://builds.hex.pm/builds/elixir/builds.txt) has v1.20.5-otp-29, digest `f424d6f0bb710a1d4898f2645d8ad6cab3f5eab8d71848c0dda2579d3a8e8a06`. Native BEAM boot and actual resolved tool versions still need a smoke run. |
+| Runtime libraries `libncurses6`, `libsctp1`, `libssl3` (APT package names, not binary pins) | Unknown | Ubuntu lists [ncurses](https://packages.ubuntu.com/noble/arm64/libncurses6), [SCTP](https://packages.ubuntu.com/noble/arm64/libsctp1) and [OpenSSL t64](https://packages.ubuntu.com/noble/arm64/libssl3t64) for arm64. Ubuntu [announced migration](https://discourse.ubuntu.com/t/ubuntu-on-arm-summer-26-update/84872) to the main archive including a Noble backport; current [Noble](https://archive.ubuntu.com/ubuntu/dists/noble/Release), [updates](https://archive.ubuntu.com/ubuntu/dists/noble-updates/Release) and [security](https://archive.ubuntu.com/ubuntu/dists/noble-security/Release) indices list arm64 packages. The actual hosted source form, signed metadata and installation are untested. `scripts/ci-install-runtime.py` admits only its existing official direct/designated mirror forms and five-field stanza shape; a ports URI or new Architecture field is refused. Before an ARM lane, inspect the actual source form and ground any architecture-aware helper change in a separate approved task; never broaden admission by guess. |
+| Cure 0.35.0 at `208248063d64e621782cd26dd30698ee42850a89` | Unknown | The pinned [Cure mix.exs](https://github.com/balungpisah/cure-lang/blob/208248063d64e621782cd26dd30698ee42850a89/mix.exs) compiles on BEAM, specifies pure-Elixir md and pure-Erlang toml rather than a mandatory native compiler NIF; the [optional SMT port](https://github.com/balungpisah/cure-lang/blob/208248063d64e621782cd26dd30698ee42850a89/lib/cure/smt/process.ex) needs native Z3 if exercised. No exact current ARM64 Elzoo compile/law/consumer result or solver requirement/availability established. Record whether any path invokes an external solver; verify the same compile and laws, not a weaker path. |
+| Native root dependency closure: MDEx 0.14.9, mdex_native 0.3.4, rustler_precompiled 0.10.1; erlexec 2.6.0; Lua source `7579fc9d7ed90240487251dfb69168f8e64e9294` | Unknown | The official [mdex_native Hex archive](https://repo.hex.pm/tarballs/mdex_native-0.3.4.tar) contains checksum entries for NIF ABI 2.15 aarch64-linux-gnu (base, lumis and syntect variants); exact loading under OTP 29 is untested. [erlexec 2.6.0 source archive](https://repo.hex.pm/tarballs/erlexec-2.6.0.tar) supplies C++17 port source and uses the target compiler; [Lua source commit](https://github.com/lua/lua/tree/7579fc9d7ed90240487251dfb69168f8e64e9294) and Elzoo's `runtime/lua-sandbox` build use native cc/ar. The hosted ARM image lists these build tools, but native port/NIF loading, sandbox/process behavior and all other root/Ash lockfile transitive native paths need a native smoke and the same respective tests. No dependency change justified by metadata alone. |
+| Gleam 1.19.2 | Supported | `spikes/gleam_ui/scripts/setup_gleam.py` already pins Linux/aarch64 musl [asset 633423257](https://api.github.com/repos/gleam-lang/gleam/releases/assets/633423257), size 10,126,116, digest `d1d1a9d53f6b317c0563a4806873c8ccace54291ead023373728af379402d4f1`; official asset metadata agrees. Actual download/checksum/launch and spike run unknown. |
+| Node 26.13.1; `setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1` (v7.1.0) | Supported | [Release checksums](https://nodejs.org/dist/v26.13.1/SHASUMS256.txt) include linux-arm64 tar.xz, SHA-256 `89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd`. The [pinned action](https://github.com/actions/setup-node/blob/949feb2413d6458794dcd2491c4babbbce0c15c1/action.yml) defaults to system architecture. |
+| Playwright 1.65.1 (Gleam browser spike) | Unknown | [Pinned browser inventory](https://github.com/microsoft/playwright/blob/v1.65.1/packages/playwright-core/browsers.json) names Chromium revision 1255, browser 159.0.8154.6. [Pinned download mapping](https://github.com/microsoft/playwright/blob/v1.65.1/packages/playwright-core/src/server/registry/index.ts) has Ubuntu 24.04 arm64 Chrome and headless shell paths; [system requirements](https://playwright.dev/docs/intro) list arm64. Exact browser fetch, native system dependencies and browser checks remain untested; no browser pin change established. |
+| pgvector service `pgvector/pgvector:0.8.7-pg19-trixie@sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08` | Supported | All seven PostgreSQL service declarations use this one digest. The [registry manifest index](https://registry-1.docker.io/v2/pgvector/pgvector/manifests/sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08) (anonymous pull token; OCI index Accept header) was fetched and its bytes matched the pinned SHA-256. It contains linux/arm64 `sha256:7238ede62e99f6a4c83341bf901084a88994f65d0ab3d7857fbe77cd7bf8df89` and linux/amd64 `sha256:454ef8175fbb888961034dd4fa3a5334a138b277176052d32ab081ddc4d9f722` plus two unknown-platform entries, not executable platform variants. No digest change needed for availability; actual pull, health, migrations and consumers untested. No current Ubuntu job-container pin or second service-image digest. |
+| MinIO `RELEASE.2025-09-07T16-13-09Z` | Unsupported | `scripts/ci-minio.py` hard-pins **linux-amd64** asset 404655976, 110,989,496 bytes, SHA-256 `7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f`. The [upstream release](https://github.com/minio/minio/releases/tag/RELEASE.2025-09-07T16-13-09Z) separately lists [linux-arm64 asset 404655924](https://api.github.com/repos/minio/minio/releases/assets/404655924), 105,251,000 bytes, metadata digest `5c83cd2cf151717ba0243f73e1c7802ff36e272b67144bdd7f1f7d684fd6f03d`. Not a portable x64 pin or an approved new pin. Independently check the exact ARM artifact and license/support status, publish a platform-specific pin/helper task, preserve fail-closed size/digest/download checks and native health tests; no emulation. |
+| Checkout 7.0.1 `3d3c42e5aac5ba805825da76410c181273ba90b1`, cache 6.1.0 `55cc8345863c7cc4c66a329aec7e433d2d1c52a9`; cache namespaces | Unsupported as-is for sharing compiled or MinIO data | [Pinned checkout](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/action.yml) and [cache restore](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/restore/action.yml) use Node 24. Action execution needs testing. Current dependency key and restore prefix include OS, fixed `ImageOS: ubuntu24`, OTP/Elixir and lock/manifest hash, but **not architecture**; they contain deps and _build for root and Ash, including native outputs. MinIO key is release plus amd64 digest. An advisory lane would need disjoint architecture-qualified keys **and restore prefixes**, matching ARM ImageOS and independently pinned MinIO digest/cache path; never restore x64 build or S3 binary data. Initially disable advisory cache writes to avoid evicting required x64 caches. |
+
+**Resource/cost and approval.** [GitHub billing](https://docs.github.com/en/actions/concepts/billing-and-usage)
+makes standard hosted public-repository compute free, not preferentially
+scheduled or guaranteed capacity. [Actions limits](https://docs.github.com/en/actions/reference/limits)
+give standard concurrency by plan (Free 20, Pro 40, Team 60, Enterprise 500),
+six-hour maximum job execution, default 10 GB cache per repository and
+plan-dependent artifact storage. Actual applicable account quota and contention
+are unmeasured; additional jobs take slots from other work even when compute
+is free. Do not use private or larger/paid runners, increase account quotas
+or settings, or allocate hardware. Owner must approve a fixed resource
+budget and the separate advisory runner policy; current Check/Gleam names,
+required checks, guard and queue rules remain as-is in this study.
+
+**Proposed bounded future measurement (not authorized by this task).**
+First resolve the hard MinIO and cache prerequisites, and decide the runtime
+source/helper question from official ARM source evidence. Publish separate
+pin/helper changes if needed; no existing x64 behavior, required workflow,
+tests, failure markers or trust rules may be weakened. Use a separate
+non-required workflow identity with no dependency of Check/Gleam on its
+result, same-repository trusted trigger only, read-only permissions and no
+additional secrets. The guard must distinguish exactly this approved advisory
+shape, and the queue must still admit only exact-head canonical x64 evidence.
+Use an architecture-checked fresh hosted VM, isolated disposable DB and
+loopback S3, same source SHA/locks, native executables, scheduler count and
+test inputs as the x64 comparison.
+
+Propose one 15-minute provisioning smoke per architecture (runner identity,
+disk/RAM, compiler, OTP/Elixir, native dependencies, DB/S3 health, Gleam/Node).
+If both pass, at most three matched cold pairs of one chosen current
+root-a shard (including the same native tests or separately prescribed native
+test subset on both), and at most one matched pair of the current Gleam job,
+each job at most 60 minutes. Run one advisory job at a time and stop on any
+provisioning failure, resource limit or pressure on required checks; total
+advisory running budget at most 255 minutes, including smoke (same x64
+comparison budget), with no automatic retries. Measure queue/setup/test and
+wall times separately, CPU/memory/disk peaks, test/law counts and failures,
+actual cache state (cold means no restore), and record ranges/medians only
+for comparable completed pairs. A partial shard is not full Check evidence.
+If useful, a later owner decision may admit broader/warm pairs; until then
+no capacity, correctness or timing parity is claimed. Stop on completion or
+budget expiry, cancel only pilot runs, remove disposable services and
+temporary artifacts/caches, verify no processes or enabled advisory trigger
+remain; no persistent runner registration. Revert only the pilot's own
+separate approved configuration through normal review.
+
+**Design controls (walkthrough only, not executable CI evidence).**
+
+| Future scenario | Required outcome |
+| --- | --- |
+| Advisory pass, required Check/Gleam absent, failed, or wrong-head | Refuse merge; advisory success never satisfies Check or Gleam. |
+| Advisory failure or cancellation | Cannot skip required x64 evidence, nor affect its result. Advisory itself is not a required gate. |
+| Fork PR, or stale advisory/x64 candidate | No new fork trust; same-repository admission remains; queue requires existing exact-head, base and authenticated x64 evidence. |
+| Advisory lane disabled | Required checks, x64 execution and queue admission unchanged. |
+
+The decision remains no-go for activation pending owner-approved policy and
+resource limits, separately reviewed MinIO ARM pin/bootstrap, architecture
+cache isolation, source-form/runtime provisioning evidence, native BEAM/Cure
+and dependency loading, actual service and browser checks, and the bounded
+comparison. The metadata-supported pins above need not change merely
+because the architecture differs; a failed exact-pin probe is evidence for
+its own scoped repair, not permission to change pins here.
+
 
 ## Parallel jobs (ELZ-073)
 

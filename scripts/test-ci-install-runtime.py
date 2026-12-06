@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -244,8 +245,200 @@ sys.exit(statuses[len(calls)] if len(calls) < len(statuses) else 99)
         legacy = self.apt / 'sources.list'
         original = 'deb ' + AZURE + ' noble main\n'
         legacy.write_text(original)
-        self.assertEqual([['update']], self.provision([100], FileNotFoundError))
+        self.assertEqual([['update']], self.provision([100], ValueError))
         self.assertEqual(original, legacy.read_text())
+
+    # Launch the real __main__ entry point, changing only the canonical
+    # test root. The subprocess never reads or writes the live apt tree.
+    def cli(self, statuses, *, unreadable=None, broken_diagnostic=False):
+        self.trace.unlink(missing_ok=True)
+        program = self.root / 'ci-install-runtime.py'
+        source = Path(SPEC.origin).read_text()
+        program.write_text(source.replace("APT = Path('/etc/apt')", f"APT = Path({str(self.apt)!r})", 1))
+        driver = """
+import json
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+original_read = Path.read_bytes
+def read_bytes(path):
+    if str(path) == sys.argv[2]:
+        raise PermissionError("SyntheticRawException SecretReadPath")
+    return original_read(path)
+def broken(*args, **kwargs):
+    raise ValueError("SyntheticRawException SecretDiagnostic")
+with patch.object(Path, "read_bytes", read_bytes):
+    if sys.argv[3] == "True":
+        with patch.object(json, "dumps", broken):
+            runpy.run_path(sys.argv[1], run_name="__main__")
+    else:
+        runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        def snapshot():
+            return {p.relative_to(self.apt): p.read_bytes() for p in self.apt.rglob('*') if p.is_file()}
+        before = snapshot()
+        env = os.environ | {'PATH': str(self.root) + os.pathsep + os.environ['PATH'],
+                            'APT_TRACE': str(self.trace), 'APT_STATUSES': json.dumps(statuses)}
+        result = subprocess.run([sys.executable, '-c', driver, str(program), str(unreadable),
+                                 str(broken_diagnostic)], env=env, capture_output=True, text=True)
+        self.assertEqual(before, snapshot())
+        records = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        paths = {arg.split('=', 1)[1] for record in records for arg in record['args']
+                 if arg.startswith('Dir::Etc::sourcelist=')}
+        self.assertLessEqual(len(paths), 1)
+        directories = [str(Path(path).parent) for path in paths]
+        for directory in directories:
+            self.assertFalse(Path(directory).exists())
+            self.assertFalse(Path(directory).is_relative_to(self.apt))
+        self.assertTrue(all(parts == [] for record in records for parts in record['parts']))
+        self.lists = [text for record in records for text in record['lists']]
+        calls = [[arg.replace(directories[0], 'TEMP') if directories else arg for arg in record['args']]
+                 for record in records]
+        return result, calls
+
+    def assert_cli_refusal(self, category, facts, *, unreadable=None, broken_diagnostic=False,
+                           statuses=(100,), calls=None):
+        result, argv = self.cli(statuses, unreadable=unreadable, broken_diagnostic=broken_diagnostic)
+        output = result.stdout + result.stderr
+        self.assertEqual(1, result.returncode, output)
+        self.assertEqual([['update']] if calls is None else calls, argv)
+        self.assertIn('Runtime provisioning failed: unsupported Ubuntu source: ' + category, result.stderr)
+        self.assertNotIn('Retrying', output)
+        self.assertLessEqual(len(output.encode('utf-8')), 4096)
+        self.assertNotIn(str(self.root), output)
+        for marker in ('SecretUser', 'SecretPass', 'SecretHost', 'SecretQuery', 'SecretFragment',
+                       'SecretPath', 'SecretField', 'SecretReadPath', 'SecretDiagnostic',
+                       'SyntheticRawException', 'Traceback', 'PermissionError'):
+            self.assertNotIn(marker, output)
+        lines = [line.removeprefix('Runtime source diagnostic: ') for line in result.stderr.splitlines()
+                 if line.startswith('Runtime source diagnostic: ')]
+        self.assertEqual(1, len(lines), output)
+        actual = json.loads(lines[0])
+        for name, count in facts.items():
+            self.assertEqual(count, actual.get(name), output)
+        return actual
+
+    def test_cli_canonical_missing_unreadable_malformed(self):
+        self.source.unlink()
+        self.assert_cli_refusal('canonical source missing', {'canonical_missing': 1})
+        self.source.write_text(STANZA.format(uri=AZURE))
+        self.assert_cli_refusal('canonical source unreadable', {'canonical_unreadable': 1},
+                                unreadable=self.source)
+        self.source.write_bytes(b'SecretField: \x00SecretPath')
+        self.assert_cli_refusal('canonical source has a non-ASCII or control byte',
+                                {'canonical_malformed': 1})
+        self.source.write_text('SecretField: value\nSecretField: SecretPath\n')
+        self.assert_cli_refusal('repeated field', {'canonical_malformed': 1})
+
+    def test_cli_mirror_missing_unreadable_malformed(self):
+        self.source.write_text(STANZA.format(uri=runtime.MIRROR))
+        mirror = self.apt / 'apt-mirrors.txt'
+        designated = {'designated_mirror_uri': 1}
+        self.assert_cli_refusal('mirror source missing', designated | {'mirror_missing': 1})
+        mirror.write_text(AZURE)
+        self.assert_cli_refusal('mirror source unreadable', designated | {'mirror_unreadable': 1},
+                                unreadable=mirror)
+        mirror.write_bytes(b'SecretHost\x00SecretPath')
+        self.assert_cli_refusal('mirror source has a non-ASCII or control byte',
+                                designated | {'mirror_malformed': 1})
+
+    def test_cli_missing_and_empty_uri_fields(self):
+        for field, fact in (('', 'missing_uri_field'), ('URIs: \n', 'empty_uri_field')):
+            with self.subTest(fact=fact):
+                self.source.write_text(STANZA.format(uri=AZURE).replace(f'URIs: {AZURE}\n', field))
+                self.assert_cli_refusal('no recognized official URI', {fact: 1, 'inspected_stanza': 1})
+
+    def test_cli_empty_and_unrecognized_mirror_entries(self):
+        self.source.write_text(STANZA.format(uri=runtime.MIRROR))
+        mirror = self.apt / 'apt-mirrors.txt'
+        mirror.write_text(' \t\n')
+        self.assert_cli_refusal('no recognized official URI',
+                                {'designated_mirror_uri': 1, 'empty_mirror_entries': 1})
+        mirror.write_text('https://SecretUser:SecretPass@SecretHost.invalid/SecretPath?SecretQuery#SecretFragment\n')
+        self.assert_cli_refusal('no recognized official URI',
+                                {'designated_mirror_uri': 1, 'unrecognized_mirror_entry': 1, 'unknown_http_host': 1})
+
+    def test_cli_unknown_uri_classes_and_redacted_values(self):
+        for uri, fact in (
+            ('https://SecretUser:SecretPass@SecretHost.invalid/SecretPath?SecretQuery#SecretFragment',
+             'unknown_http_host'),
+            ('https://archive.ubuntu.com/SecretPath?SecretQuery#SecretFragment', 'unrecognized_official_host_form'),
+            ('https://archive.ubuntu.com:443/ubuntu/', 'unrecognized_official_host_form'),
+            ('https://SecretUser:SecretPass@azure.archive.ubuntu.com/ubuntu/', 'unrecognized_official_host_form'),
+            ('https://[SecretHost/SecretPath', 'unknown_uri_form'),
+            ('mirror+file:/SecretPath', 'unknown_uri_form'),
+        ):
+            with self.subTest(fact=fact):
+                self.source.write_text(STANZA.format(uri=uri))
+                self.assert_cli_refusal('no recognized official URI', {fact: 1})
+
+    def test_cli_recognized_stanza_shapes_and_large_counts(self):
+        self.source.write_text(STANZA.format(uri=AZURE) + 'SecretField: SecretPath\n')
+        self.assert_cli_refusal('official stanza fields other than Types, URIs, Suites, Components and Signed-By',
+                                {'recognized_direct_uri': 1, 'rejected_stanza_shape': 1})
+        self.source.write_text(STANZA.format(uri=runtime.MIRROR) + 'SecretField: SecretPath\n')
+        (self.apt / 'apt-mirrors.txt').write_text(AZURE)
+        self.assert_cli_refusal('official stanza fields other than Types, URIs, Suites, Components and Signed-By',
+                                {'designated_mirror_uri': 1, 'recognized_mirror_entry': 1,
+                                 'rejected_stanza_shape': 1})
+        self.source.write_text('URIs: ' + 'https://SecretHost.invalid/SecretPath ' * 12000)
+        facts = self.assert_cli_refusal('no recognized official URI', {'unknown_http_host': 9999})
+        self.assertTrue(all(type(count) is int and 0 <= count <= 9999 for count in facts.values()))
+        self.source.write_bytes(b'SecretField: ' + b'SecretPath' * 100000 + b'\x00')
+        self.assert_cli_refusal('canonical source has a non-ASCII or control byte', {'canonical_malformed': 1})
+
+    def test_cli_continued_and_invalid_official_stanza_branches(self):
+        official = STANZA.format(uri=AZURE)
+        for text, reason, expected in (
+            (official.replace(f"URIs: {AZURE}", f"URIs: {AZURE}\n SecretPath"),
+             "continued URIs field", {"rejected_stanza_shape": 1}),
+            (official.replace("Suites: noble", "Suites: noble\n SecretPath"),
+             "continued field in an official stanza", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("Types: deb", "Types: SecretField"),
+             "official stanza types other than deb and deb-src", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("noble-backports", "SecretField;"),
+             "official stanza suite or component token", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("universe", "SecretField;"),
+             "official stanza suite or component token", {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            (official.replace("/usr/share/keyrings/ubuntu-archive-keyring.gpg", "SecretPath"),
+             "official stanza Signed-By is not one absolute keyring path",
+             {"recognized_direct_uri": 1, "rejected_stanza_shape": 1}),
+            ("Enabled: no\n" + official, "explicit Enabled field", {"canonical_malformed": 1}),
+            (" SecretField\n" + official, "malformed continuation line", {"canonical_malformed": 1}),
+            ("SecretField\n" + official, "line is not a comment, continuation or field", {"canonical_malformed": 1}),
+        ):
+            with self.subTest(reason=reason):
+                self.source.write_text(text)
+                self.assert_cli_refusal(reason, expected)
+
+    def test_cli_refusal_after_failed_primary_install(self):
+        self.source.write_text(STANZA.format(uri="https://SecretHost.invalid/SecretPath"))
+        self.assert_cli_refusal("no recognized official URI", {"unknown_http_host": 1},
+                                statuses=(0, 100), calls=[["update"], INSTALL])
+
+    def test_cli_diagnostic_failure_retains_original_refusal(self):
+        self.source.write_text(STANZA.format(uri='https://SecretHost.invalid/SecretPath'))
+        facts = self.assert_cli_refusal('no recognized official URI', {'diagnostic_unavailable': True},
+                                        broken_diagnostic=True)
+        self.assertEqual({'diagnostic_unavailable': True}, facts)
+
+    def test_cli_success_does_not_emit_diagnostics(self):
+        self.source.unlink()
+        result, calls = self.cli([0, 0])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([['update'], INSTALL], calls)
+        self.assertNotIn('Runtime source diagnostic:', result.stdout + result.stderr)
+        for uri in (AZURE, runtime.MIRROR):
+            with self.subTest(uri=uri):
+                self.source.write_text(STANZA.format(uri=uri))
+                (self.apt / 'apt-mirrors.txt').write_text(AZURE)
+                result, calls = self.cli([0, 100, 0, 0])
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual([['update'], INSTALL, FALLBACK_UPDATE, FALLBACK_INSTALL], calls)
+                self.assertEqual([ARCHIVE_STANZA, ARCHIVE_STANZA], self.lists)
+                self.assertNotIn('Runtime source diagnostic:', result.stdout + result.stderr)
+
 
 
 if __name__ == '__main__':
