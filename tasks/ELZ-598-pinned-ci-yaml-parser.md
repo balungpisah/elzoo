@@ -36,10 +36,12 @@ Paths: `scripts/vendor/ruamel/**` (unmodified package source from the
 wheel), `scripts/vendor/ruamel-yaml-0.19.1/**` (upstream distribution
 metadata, license/notices and provenance/hash manifest),
 `scripts/ci-yaml-parser.py` (stdlib-only verified-import helper),
-`scripts/test-ci-runners.py` (pin and smoke tests only), ordinary
-publication files and generated plan views. CI dependency change, full
-hosted check. No changes to workflows, guard behavior, queue, runner
-policy, other dependencies, toolchain pins or Piece Contracts.
+`scripts/test-ci-runners.py` (pin and smoke tests only), `.gitattributes`
+(only exact-file whitespace attributes for the upstream METADATA
+and WHEEL files, respectively disabling blank-at-eol and blank-at-eof),
+ordinary publication files and generated plan views. CI dependency
+change, full hosted check. No changes to workflows, guard behavior,
+queue, runner policy, other dependencies, toolchain pins or Piece Contracts.
 
 ## Required behavior
 
