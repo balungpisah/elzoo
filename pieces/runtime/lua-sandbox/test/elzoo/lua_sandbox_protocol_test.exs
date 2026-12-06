@@ -501,9 +501,9 @@ defmodule Elzoo.LuaSandboxProtocolTest do
       assert exchange.result == {:host_outcome, :process_exit}
       assert pid_from(pidfile) == exchange.pid
       assert is_integer(exchange.pid)
-      assert exchange.elapsed < request.limits.wall_ms
-
-      assert saw_early_exit?(exchange)
+      # Measure the Port end observation, not the caller's later cleanup.
+      assert is_integer(exchange.exit_observed_ms)
+      assert exchange.exit_observed_ms >= 0 and exchange.exit_observed_ms < request.limits.wall_ms
     end
 
     @tag timeout: 300_000
@@ -605,6 +605,7 @@ defmodule Elzoo.LuaSandboxProtocolTest do
                    :procs,
                    :call,
                    :receive,
+                   :monotonic_timestamp,
                    :set_on_first_spawn
                  ])
 
@@ -613,8 +614,9 @@ defmodule Elzoo.LuaSandboxProtocolTest do
         elapsed = System.monotonic_time(:millisecond) - started
         ref = make_ref()
         send(tracer, {:collect, session, ref})
-        assert_receive {^ref, events}, 5_000
+        assert_receive {^ref, timed_events}, 5_000
         assert_receive {:DOWN, ^monitor, :process, ^tracer, :normal}, 5_000
+        events = Enum.map(timed_events, &elem(&1, 0))
         owners = for {:trace, ^caller, :spawn, owner, _} <- events, do: owner
         assert [owner] = owners
         refute Process.alive?(owner)
@@ -653,7 +655,23 @@ defmodule Elzoo.LuaSandboxProtocolTest do
           end
 
         assert Enum.all?(opened, &(Port.info(&1) == nil))
-        %{result: result, elapsed: elapsed, owner: owner, port: port, pid: pid, events: events}
+
+        exit_observed_ms =
+          Enum.find_value(timed_events, fn {event, timestamp} ->
+            if early_exit_event?(event, owner, port) do
+              System.convert_time_unit(timestamp, :native, :millisecond) - started
+            end
+          end)
+
+        %{
+          result: result,
+          elapsed: elapsed,
+          owner: owner,
+          port: port,
+          pid: pid,
+          events: events,
+          exit_observed_ms: exit_observed_ms
+        }
       after
         :trace.session_destroy(session)
 
@@ -669,20 +687,29 @@ defmodule Elzoo.LuaSandboxProtocolTest do
     defp trace_events(delivered, caller, acc, delivered?, deadline) do
       owner =
         Enum.find_value(acc, fn
-          {:trace, ^caller, :spawn, owner, _} -> owner
+          {{:trace, ^caller, :spawn, owner, _}, _} -> owner
           _ -> nil
         end)
 
       if delivered? and not is_nil(owner) and
-           Enum.any?(acc, &match?({:trace, ^owner, :exit, _}, &1)) do
+           Enum.any?(acc, &match?({{:trace, ^owner, :exit, _}, _}, &1)) do
         Enum.reverse(acc)
       else
         receive do
           {:trace_delivered, :all, ^delivered} ->
             trace_events(delivered, caller, acc, true, deadline)
 
-          event when elem(event, 0) == :trace ->
-            trace_events(delivered, caller, [event | acc], delivered?, deadline)
+          event when elem(event, 0) == :trace_ts ->
+            index = tuple_size(event) - 1
+            normalized = event |> Tuple.delete_at(index) |> put_elem(0, :trace)
+
+            trace_events(
+              delivered,
+              caller,
+              [{normalized, elem(event, index)} | acc],
+              delivered?,
+              deadline
+            )
         after
           max(0, deadline - System.monotonic_time(:millisecond)) ->
             flunk("sandbox trace did not settle")
@@ -726,24 +753,19 @@ defmodule Elzoo.LuaSandboxProtocolTest do
           assert killed == {:killed, exchange.pid}
 
         "exit-at-once" ->
-          assert saw_early_exit?(exchange)
+          assert is_integer(exchange.exit_observed_ms)
       end
     end
 
     defp assert_exit_event(%{result: {:host_outcome, :wall_time}}, _, _, _), do: :ok
 
-    defp saw_early_exit?(exchange) do
-      Enum.any?(exchange.events, fn
-        {:trace, owner, :receive, {port, {:exit_status, 0}}} ->
-          owner == exchange.owner and port == exchange.port
+    defp early_exit_event?({:trace, owner, :receive, {port, {:exit_status, 0}}}, owner, port),
+      do: true
 
-        {:trace, owner, :receive, {:EXIT, port, :epipe}} ->
-          owner == exchange.owner and port == exchange.port
+    defp early_exit_event?({:trace, owner, :receive, {:EXIT, port, :epipe}}, owner, port),
+      do: true
 
-        _ ->
-          false
-      end)
-    end
+    defp early_exit_event?(_, _, _), do: false
 
     defp exchange_with_killer(fake, request, pidfile, false),
       do: {observed_exchange(fake, request, pidfile), nil}
