@@ -962,7 +962,7 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert %{reconciliation: :unavailable} = view(engine2)
     end
 
-    test "buffered local_work result is preserved when flush_pending_local hits a one-shot journal read failure after recovery drain" do
+    test "buffered local_work result is preserved when flush_pending_local hits repeated persistent journal read failures after recovery drain" do
       unless Process.whereis(:run_engine_observer) == self(),
         do: Process.register(self(), :run_engine_observer)
 
@@ -1025,56 +1025,106 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
       assert_receive {:effect_started, opening, _}, 5_000
 
-      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+      try do
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
 
-      assert {:ok, _} =
-               Elzoo.RunResource.command(owner, %{
-                 id: "opened",
-                 at_ms: 2_000,
-                 body:
-                   {:observed, ["tenant", "account", "effect", "publish", "open"],
-                    {:completed, %{opened_at_ms: 2_000}}}
-               })
+        assert {:ok, _} =
+                 Elzoo.RunResource.command(owner, %{
+                   id: "opened",
+                   at_ms: 2_000,
+                   body:
+                     {:observed, ["tenant", "account", "effect", "publish", "open"],
+                      {:completed, %{opened_at_ms: 2_000}}}
+                 })
 
-      Agent.update(head_fault, fn _ -> :fail end)
+        Agent.update(head_fault, fn _ -> :fail end)
 
-      assert {:error, :source_unavailable} =
-               RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
+        assert {:error, :source_unavailable} =
+                 RunEngine.input(engine, "trig", Map.put(wake(), "version", 2), verified())
 
-      assert_receive {:local_started, task}, 5_000
-      local_id = stable_id("local:", {1, "run", {2, 0}})
+        assert_receive {:local_started, task}, 5_000
+        local_id = stable_id("local:", {1, "run", {2, 0}})
 
-      task_ref = Process.monitor(task)
-      send(task, :finish)
-      assert_receive {:DOWN, ^task_ref, :process, ^task, :normal}, 5_000
-      wait_for_buffered_local(engine, local_id)
+        task_ref = Process.monitor(task)
+        send(task, :finish)
+        assert_receive {:DOWN, ^task_ref, :process, ^task, :normal}, 5_000
+        wait_for_buffered_local(engine, local_id)
 
-      # Recovery drain succeeds (activating w2), then source.head arms a one-shot read
-      # failure that hits flush_pending_local's find_input_fenced lookup.
-      Agent.update(head_fault, fn _ -> :arm_flush_unavailable end)
+        assert [{^local_id, pending}] = :sys.get_state(engine).pending_local
 
-      assert {:error, :source_unavailable} =
-               RunEngine.input(engine, "next-1", Map.put(wake(), "version", 2), verified())
+        # Trace only this engine's flush entry and exact local outcome lookup.
+        :erlang.trace(engine, true, [:call, {:tracer, self()}])
+        flush = {RunEngine, :flush_pending_local, 1}
+        lookup = {RunEngine, :find_input_fenced, 2}
+        caller = {RunEngine, :handle_call, 3}
+        :erlang.trace_pattern(flush, true, [:local])
+        :erlang.trace_pattern(lookup, [{[:_, local_id], [], [{:return_trace}]}], [:local])
 
-      assert ReadFaultStore.armed?(store)
-      refute "next-1" in input_ids(c)
-      refute local_id in input_ids(c)
-      assert [_] = event_activations(c)
-      assert view(engine).reconciliation == nil
-      assert view(engine).slots[{2, 0}].phase == :running
-      assert Enum.any?(:sys.get_state(engine).pending_local, fn {id, _} -> id == local_id end)
+        :erlang.trace_pattern(
+          caller,
+          [{[{:input, :_, :_, :_}, :_, :_], [], [{:return_trace}]}],
+          [:local]
+        )
 
-      ReadFaultStore.clear_fault(store)
+        on_exit(fn ->
+          :erlang.trace_pattern(flush, false, [:local])
+          :erlang.trace_pattern(lookup, false, [:local])
+          :erlang.trace_pattern(caller, false, [:local])
+        end)
 
-      assert {:ok, :applied} =
-               RunEngine.input(engine, "next-1", Map.put(wake(), "version", 2), verified())
+        # Recovery drain succeeds (activating w2), then source.head arms a persistent
+        # read fault for flush_pending_local's find_input_fenced lookup.
+        Agent.update(head_fault, fn _ -> :arm_flush_unavailable end)
+        input = Map.put(wake(), "version", 2)
+        context = verified()
 
-      assert view(engine).slots[{2, 0}].phase == :settled
-      assert view(engine).slots[{2, 0}].outcome == "completed"
-      assert local_id in input_ids(c)
-      assert "next-1" in input_ids(c)
-      assert input_sequence(c, local_id) < input_sequence(c, "next-1")
-      send(opening, {:result, %{}})
+        assert {:error, :source_unavailable} = RunEngine.input(engine, "next-1", input, context)
+        assert_failed_local_flush(engine, "next-1", local_id, pending)
+        assert ReadFaultStore.armed?(store)
+        refute "next-1" in input_ids(c)
+        refute local_id in input_ids(c)
+        assert [activation] = event_activations(c)
+        assert view(engine).reconciliation == nil
+        assert view(engine).slots[{2, 0}].phase == :running
+        assert :sys.get_state(engine).pending_local == [{local_id, pending}]
+        assert Process.alive?(engine)
+        refute_received {:local_started, _}
+
+        assert {:error, :source_unavailable} = RunEngine.input(engine, "next-2", input, context)
+        assert_failed_local_flush(engine, "next-2", local_id, pending)
+        assert ReadFaultStore.armed?(store)
+        assert Process.alive?(engine)
+        refute "next-1" in input_ids(c)
+        refute "next-2" in input_ids(c)
+        refute local_id in input_ids(c)
+        assert event_activations(c) == [activation]
+        assert view(engine).reconciliation == nil
+        assert view(engine).slots[{2, 0}].phase == :running
+        assert :sys.get_state(engine).pending_local == [{local_id, pending}]
+        refute_received {:local_started, _}
+
+        :erlang.trace(engine, false, [:call])
+        :erlang.trace_pattern(flush, false, [:local])
+        :erlang.trace_pattern(lookup, false, [:local])
+        :erlang.trace_pattern(caller, false, [:local])
+        ReadFaultStore.clear_fault(store)
+
+        assert {:ok, :applied} = RunEngine.input(engine, "next-1", input, context)
+        assert {:ok, :applied} = RunEngine.input(engine, "next-2", input, context)
+        assert view(engine).slots[{2, 0}].phase == :settled
+        assert view(engine).slots[{2, 0}].outcome == "completed"
+        assert :sys.get_state(engine).pending_local == []
+
+        assert Enum.filter(input_ids(c), &(&1 in [local_id, "next-1", "next-2"])) ==
+                 [local_id, "next-1", "next-2"]
+
+        assert input_sequence(c, local_id) < input_sequence(c, "next-1")
+        assert input_sequence(c, "next-1") < input_sequence(c, "next-2")
+        assert event_activations(c) == [activation]
+        refute_received {:local_started, _}
+      after
+        send(opening, {:result, %{}})
+      end
     end
 
     test "unfinished_replacement_recovery with an approved queued resource_use behind an active predecessor dispatches the queued use once the predecessor completes" do
@@ -1230,6 +1280,59 @@ defmodule Elzoo.RunEngineReadFailureTest do
       send(opening, {:result, %{}})
       send(using, {:result, %{}})
       send(queued, {:result, %{}})
+    end
+  end
+
+  defp assert_failed_local_flush(engine, caller_id, local_id, pending) do
+    delivered = :erlang.trace_delivered(engine)
+    events = local_flush_events(engine, delivered, [])
+
+    assert [{:call, {RunEngine, :handle_call, [{:input, ^caller_id, _, _}, _, _]}} | during_call] =
+             Enum.drop_while(events, fn
+               {:call, {RunEngine, :handle_call, [{:input, ^caller_id, _, _}, _, _]}} -> false
+               _ -> true
+             end)
+
+    {during_call, after_call} =
+      Enum.split_while(during_call, fn
+        {:return_from, {RunEngine, :handle_call, 3}, _} -> false
+        _ -> true
+      end)
+
+    assert [
+             {:return_from, {RunEngine, :handle_call, 3},
+              {:reply, {:error, :source_unavailable}, _}}
+             | _
+           ] = after_call
+
+    assert Enum.any?(Enum.chunk_every(during_call, 3, 1, :discard), fn
+             [
+               {:call,
+                {RunEngine, :flush_pending_local, [%{pending_local: [{^local_id, ^pending}]}]}},
+               {:call, {RunEngine, :find_input_fenced, [_, ^local_id]}},
+               {:return_from, {RunEngine, :find_input_fenced, 2}, {:error, :source_unavailable}}
+             ] ->
+               true
+
+             _ ->
+               false
+           end)
+  end
+
+  # Consume the exact engine's trace batch in arrival order up to the delivery
+  # marker, so no trace left by the first rejection can satisfy the second.
+  defp local_flush_events(engine, delivered, acc) do
+    receive do
+      {:trace, ^engine, :call, mfa} ->
+        local_flush_events(engine, delivered, [{:call, mfa} | acc])
+
+      {:trace, ^engine, :return_from, mfa, reply} ->
+        local_flush_events(engine, delivered, [{:return_from, mfa, reply} | acc])
+
+      {:trace_delivered, ^engine, ^delivered} ->
+        Enum.reverse(acc)
+    after
+      5_000 -> flunk("engine trace delivery marker missing")
     end
   end
 
