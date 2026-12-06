@@ -822,11 +822,17 @@ def action(step, name):
                and value.split("@", 1)[0].lower() == name for key, value in step.items())
 
 
+def yaml_source_lines(text):
+    # Match the pinned YAML 1.2 reader's line marks: LF, CRLF and CR.
+    # Python splitlines() also splits printable YAML characters like U+2028.
+    return re.split(r"\r\n|\r|\n", text)
+
+
 def lexical_errors(text, filename, wanted_text):
     # Keep the reviewed source conventions not represented by constructed YAML,
     # in particular quotes/escapes, explicit keys, document markers and raw
     # occurrences even in comments. These checks never admit a workflow.
-    lines = text.splitlines()
+    lines = yaml_source_lines(text)
     skip = scalar_or_comment_lines(lines)
     result = []
     for i, line in enumerate(lines):
@@ -1030,7 +1036,7 @@ def job_lines(lines, root):
             for i, (name, start) in enumerate(starts)}
 
 
-def check_gate_gap(name, root, text, errors):
+def check_gate_gap(name, root, lines, errors):
     # Preserve the narrow source convention for the two fork-refusing
     # jobs: between the exact gate scalar and the refusal, only whitespace
     # is admitted. Node marks locate the gap; comments in the script are
@@ -1045,7 +1051,7 @@ def check_gate_gap(name, root, text, errors):
     if isinstance(steps, SequenceNode) and len(steps.value) >= 2:
         run = child(steps.value[0], "run")
         if isinstance(run, ScalarNode) and run.style in {"|", ">"}:
-            gap = text.splitlines()[run.end_mark.line:steps.value[1].start_mark.line]
+            gap = lines[run.end_mark.line:steps.value[1].start_mark.line]
             if any(line.strip() for line in gap):
                 errors.append(f"the identity gate step must end at its pinned text, right before the refusal step ({name})")
 
@@ -1076,12 +1082,13 @@ def check_workflow(filename, actual, wanted, text, root):
         errors.append("jobs must be block-style mappings")
         return errors
     nested_policy(actual, filename, errors)
-    raw = job_lines(text.splitlines(), root)
+    lines = yaml_source_lines(text)
+    raw = job_lines(lines, root)
     for name, head, runner, header, role in expected[filename]:
         if name in jobs:
             check_job(name, role, jobs[name], wanted["jobs"][name], head, raw.get(name, []), errors)
             if role in {"gleam", "aggregate"}:
-                check_gate_gap(name, root, text, errors)
+                check_gate_gap(name, root, lines, errors)
     return errors
 
 

@@ -2314,6 +2314,25 @@ class RunnerPolicyTest(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
 
+    def test_source_line_marks_match_yaml_12(self):
+        # U+2028 is printable comment content in YAML 1.2, not a line
+        # break. Both LF and CRLF are actual YAML line breaks.
+        for filename, job in (("symbolic-check.yml", "check-hosted"),
+                              ("symbolic-gleam.yml", "gleam-hosted")):
+            for newline in ("\n", "\r\n"):
+                with self.subTest(filename=filename, newline=repr(newline)):
+                    path = self.root / ".github" / "workflows" / filename
+                    text = "# CI policy note\u2028\n" + path.read_text()
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    self.check(0)
+                    position = text.index("      - name: Refuse a fork pull request\n",
+                                          text.index(f"  {job}:\n"))
+                    text = text[:position] + "      # Between gate and refusal\n" + text[position:]
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    self.assertIn("identity gate step must end at its pinned text", self.check(1).stderr)
+                    self.tearDown()
+                    self.setUp()
+
     def test_exact_workflow_names_and_concurrency(self):
         for filename, name in (("symbolic-check.yml", "Check"), ("symbolic-gleam.yml", "Gleam")):
             for old, new, reason in (

@@ -1593,7 +1593,9 @@ Retain intentional raw-source exclusions for `vars`, `ELZOO_CI_LANE`,
 self-hosted spellings, token expressions and evidence markers (including
 comments/script content); the permitted token locations and marker
 scripts additionally have exact parsed pins. Source spans from the
-composer identify job marker scopes. For the two fork-refusing jobs,
+composer identify job marker scopes using the same YAML 1.2 LF, CRLF and
+CR line numbering; printable Unicode separators within comments are not
+additional YAML source lines. For the two fork-refusing jobs,
 retain the narrower convention of no nonblank text between the identity
 script and the refusal step, even a YAML comment. This is source
 restriction, not a general YAML or Actions expression evaluator.
