@@ -544,7 +544,7 @@ substitute Memory for those SQL checks.
 ## Evidence
 
 With the SQL test helper available, `mix test
-pieces/assembly/checked-command/test` runs 87 finite Piece tests, including 38
+pieces/assembly/checked-command/test` runs 89 finite Piece tests, including 39
 against real PostgreSQL. The scenarios cover public `stream/1`,
 `decode_stream/1`, `fold/0..1`, and `limits/0..1` helpers (canonical round-trip,
 malformed/non-canonical stream rejection, and Memory/PostgreSQL Store
@@ -564,7 +564,7 @@ cold-BEAM PostgreSQL recovery of a pruned Approval checkpoint without preloading
 `Elzoo.Approval`. The copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 38 tagged PostgreSQL cases against the disposable
+load that helper and run all 39 tagged PostgreSQL cases against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations

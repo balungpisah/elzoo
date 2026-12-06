@@ -963,71 +963,11 @@ defmodule Elzoo.RunHostTest do
     end
 
     test "stale predecessor observation reference at a lost start's on_lost barrier does not join teardown or release newer claim" do
-      test = self()
-      key = "run/barrier-reap"
-      {:ok, armed} = Agent.start_link(fn -> false end)
+      stale_predecessor_reap(false)
+    end
 
-      hook = fn
-        :before_write, %{key: ^key} ->
-          if Agent.get_and_update(armed, &{&1, false}) do
-            send(test, {:claiming, self()})
-            receive do: (:go -> :ok)
-          end
-
-        _, _ ->
-          :ok
-      end
-
-      on_lost = fn ref, reason ->
-        send(test, {:lost, ref, reason, self()})
-        receive do: (:go -> :ok)
-      end
-
-      env = memory(lease: [test_hook: hook])
-      {host, _} = host(env, on_lost: on_lost, lease_ttl_ms: 60_000)
-      spec = spec("barrier-reap", stub([]))
-
-      assert :ok = RunHost.start_run(host, :barrier_reap, spec)
-      assert {:ok, _, pred_inc} = RunHost.status(host, :barrier_reap, :with_incarnation)
-      assert :ok = RunHost.reap(host, :barrier_reap, pred_inc)
-
-      Agent.update(armed, fn _ -> true end)
-      start = Task.async(fn -> RunHost.start_run(host, :barrier_reap, spec) end)
-
-      assert_receive {:claiming, backend}, 5_000
-      :sys.suspend(host)
-      send(backend, :go)
-
-      eventually(fn ->
-        queued?(
-          host,
-          &match?({:"$gen_call", _, {:runner, :barrier_reap, _, {:held, _, _}}}, &1)
-        )
-      end)
-
-      assert {:held, %{live: %{revision: reclaimed}}} =
-               Lease.claim(env.lease, key, "node-a", 60_000)
-
-      :sys.resume(host)
-
-      assert_receive {:lost, :barrier_reap, {:lease_lost, %{reason: :superseded}}, callback},
-                     3_000
-
-      assert %{phase: phase, admission: :lease_lost} = run(host, :barrier_reap)
-      assert phase in [:tearing_down, :awaiting]
-      assert Process.alive?(callback)
-
-      # Predecessor's observation reference is refused while on_lost is still held.
-      assert {:error, :not_running} = RunHost.reap(host, :barrier_reap, pred_inc)
-      assert Process.alive?(callback)
-      assert %{phase: ^phase, admission: :lease_lost, reap: false} = run(host, :barrier_reap)
-
-      send(callback, :go)
-      assert {:error, :lease_lost} = Task.await(start, 10_000)
-      eventually(fn -> run(host, :barrier_reap) == nil end)
-
-      assert {_, {:ok, %{status: :active, holder: %{owner: "node-a"}, record: ^reclaimed}}} =
-               RunHost.lease_reading(env.lease, key, "node-a")
+    test "stale predecessor reap stays refused as confirmed teardown advances to awaiting" do
+      stale_predecessor_reap(true)
     end
 
     test "tagged reap returning :release_unconfirmed retries with its saved reference while reservation exists without engine" do
@@ -1124,7 +1064,7 @@ defmodule Elzoo.RunHostTest do
       unit = unit_pids(state(host).units, "unit/" <> spec.unit)
       %{worker: worker, pids: %{engine: old_engine}} = run(host, :read_died)
 
-      :sys.suspend(old_engine)
+      engine_hold = suspend_bounded(old_engine, 15_000)
       reader = Task.async(fn -> RunHost.status(host, :read_died, :with_incarnation) end)
       reader_pid = reader.pid
 
@@ -1132,8 +1072,9 @@ defmodule Elzoo.RunHostTest do
         queued?(old_engine, &match?({:"$gen_call", {^reader_pid, _}, :status}, &1))
       end)
 
-      :erlang.suspend_process(reader_pid)
+      reader_hold = suspend_bounded(reader_pid, 15_000)
       Process.exit(old_engine, :kill)
+      await_suspension_end(engine_hold)
       eventually(fn -> run(host, :read_died) == nil end)
       prove(cell, spawned() ++ unit, worker)
       assert [read_died: :woken] = RunHost.wake(host, [:read_died])
@@ -1141,11 +1082,191 @@ defmodule Elzoo.RunHostTest do
       assert new_engine != old_engine
 
       trace([{RunEngine, :status, 1}])
-      :erlang.resume_process(reader_pid)
+      release_suspension(reader_hold)
       assert {:error, :not_running} = Task.await(reader, 5_000)
+      delivered = :erlang.trace_delivered(reader_pid)
+      assert_receive {:trace_delivered, ^reader_pid, ^delivered}, 5_000
       refute_received {:trace, ^reader_pid, :call, {RunEngine, :status, _}}
       assert :ok = RunHost.reap(host, :read_died)
     end
+
+    test "suspension guard independently releases a held process without a test release" do
+      test = self()
+
+      target =
+        spawn(fn ->
+          receive do
+            :ping -> send(test, {:pong, self()})
+          after
+            5_000 -> :ok
+          end
+        end)
+
+      {guard, monitor} = suspend_bounded(target, 100)
+
+      try do
+        send(target, :ping)
+        assert_receive {:DOWN, ^monitor, :process, ^guard, :suspension_timeout}, 2_000
+        assert_receive {:pong, ^target}, 2_000
+      after
+        Process.exit(guard, :kill)
+        Process.exit(target, :kill)
+      end
+    end
+  end
+
+  # A separate holder owns the suspension. It releases automatically when
+  # the holder exits, even if the test is still alive and fails to signal it.
+  defp suspend_bounded(target, timeout) do
+    test = self()
+
+    {holder, monitor} =
+      spawn_monitor(fn ->
+        owner = Process.monitor(test)
+        target_ref = Process.monitor(target)
+        :erlang.suspend_process(target)
+        send(test, {:suspended, self(), target})
+
+        receive do
+          :release -> :ok
+          {:DOWN, ^owner, :process, ^test, _} -> :ok
+          {:DOWN, ^target_ref, :process, ^target, _} -> :ok
+        after
+          timeout -> exit(:suspension_timeout)
+        end
+      end)
+
+    assert_receive {:suspended, ^holder, ^target}, 5_000
+    {holder, monitor}
+  end
+
+  defp release_suspension({holder, _} = hold) do
+    send(holder, :release)
+    await_suspension_end(hold)
+  end
+
+  defp await_suspension_end({holder, monitor}) do
+    assert_receive {:DOWN, ^monitor, :process, ^holder, :normal}, 5_000
+  end
+
+  defp stale_predecessor_reap(driven) do
+    test = self()
+    key = "run/barrier-reap"
+    {:ok, armed} = Agent.start_link(fn -> false end)
+
+    hook = fn
+      :before_write, %{key: ^key} ->
+        if Agent.get_and_update(armed, &{&1, false}) do
+          send(test, {:claiming, self()})
+
+          receive do
+            :go -> :ok
+          after
+            15_000 -> exit(:barrier_timeout)
+          end
+        end
+
+      _, _ ->
+        :ok
+    end
+
+    on_lost = fn ref, reason ->
+      send(test, {:lost, ref, reason, self()})
+
+      receive do
+        :go -> :ok
+      after
+        15_000 -> exit(:barrier_timeout)
+      end
+    end
+
+    env = memory(lease: [test_hook: hook])
+    {host, _} = host(env, on_lost: on_lost, lease_ttl_ms: 60_000)
+    spec = spec("barrier-reap", stub([]))
+
+    assert :ok = RunHost.start_run(host, :barrier_reap, spec)
+    assert {:ok, _, pred_inc} = RunHost.status(host, :barrier_reap, :with_incarnation)
+    assert :ok = RunHost.reap(host, :barrier_reap, pred_inc)
+
+    Agent.update(armed, fn _ -> true end)
+    start = Task.async(fn -> RunHost.start_run(host, :barrier_reap, spec) end)
+
+    assert_receive {:claiming, backend}, 5_000
+    directory = state(host).directory
+    identity = "unit/" <> spec.unit
+
+    # Only the driven variant holds the directory; the Host stays available for reap
+    # and state reads while the real teardown waits for its Unit stop.
+    if driven do
+      assert %{unit: ^identity} = run(host, :barrier_reap)
+      :erlang.suspend_process(directory)
+    end
+
+    {reclaimed, callback} =
+      try do
+        :sys.suspend(host)
+
+        reclaimed =
+          try do
+            send(backend, :go)
+
+            eventually(fn ->
+              queued?(
+                host,
+                &match?({:"$gen_call", _, {:runner, :barrier_reap, _, {:held, _, _}}}, &1)
+              )
+            end)
+
+            assert {:held, %{live: %{revision: reclaimed}}} =
+                     Lease.claim(env.lease, key, "node-a", 60_000)
+
+            reclaimed
+          after
+            :sys.resume(host)
+          end
+
+        assert_receive {:lost, :barrier_reap, {:lease_lost, %{reason: :superseded}}, callback},
+                       3_000
+
+        if driven do
+          eventually(fn ->
+            queued?(directory, &match?({:"$gen_call", _, {:stop, ^identity}}, &1))
+          end)
+        end
+
+        assert %{phase: phase, admission: :lease_lost} = run(host, :barrier_reap)
+        assert phase in [:tearing_down, :awaiting]
+        if driven, do: assert(phase == :tearing_down)
+        assert Process.alive?(callback)
+
+        # Predecessor's observation reference is refused while on_lost is still held.
+        assert {:error, :not_running} = RunHost.reap(host, :barrier_reap, pred_inc)
+        assert Process.alive?(callback)
+        {reclaimed, callback}
+      after
+        if driven, do: :erlang.resume_process(directory)
+      end
+
+    try do
+      if driven do
+        eventually(fn -> match?(%{phase: :awaiting}, run(host, :barrier_reap)) end)
+      end
+
+      assert %{phase: final_phase, admission: :lease_lost, reap: false} =
+               run(host, :barrier_reap)
+
+      assert final_phase in [:tearing_down, :awaiting]
+      if driven, do: assert(final_phase == :awaiting)
+      assert Process.alive?(callback)
+    after
+      send(callback, :go)
+    end
+
+    assert {:error, :lease_lost} = Task.await(start, 10_000)
+    eventually(fn -> run(host, :barrier_reap) == nil end)
+
+    assert {_, {:ok, %{status: :active, holder: %{owner: "node-a"}, record: ^reclaimed}}} =
+             RunHost.lease_reading(env.lease, key, "node-a")
   end
 
   defp delayed_observer_replacement(env) do

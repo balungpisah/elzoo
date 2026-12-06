@@ -5,9 +5,12 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
   @root File.cwd!()
   @piece_id "assembly/checked-command"
   @checked_test "test/elzoo/checked_command_test.exs"
+  @source_checked_test "pieces/assembly/checked-command/" <> @checked_test
   @sql_helper "test/support/durable_log_postgres_test_helper.exs"
   @source_sql_helper "pieces/integration/sql/test/support/durable_log_postgres_test_helper.exs"
   @probe_sentinel "sql-test-support-sentinel"
+  # Keep the established coverage floor; additions need no root-test count update.
+  @minimum_postgres_cases 39
 
   test "the exported CheckedCommand test keeps real SQL support in either load order" do
     destination = consumer_destination!()
@@ -34,15 +37,16 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
              Path.dirname(checked_test)
            ) == sql_helper
 
-    for order <- [:support_first, :checked_test_first] do
-      output =
-        run_child!(
-          destination,
-          support_order_script(order, checked_test, sql_helper)
-        )
+    expected =
+      postgres_inventory!(
+        destination,
+        :support_first,
+        Path.join(@root, @source_checked_test),
+        Path.join(@root, @source_sql_helper)
+      )
 
-      assert output =~ "REAL_SHARED_HELPER=true"
-      assert output =~ "POSTGRES_CASES=38 ENABLED=true"
+    for order <- [:support_first, :checked_test_first] do
+      assert postgres_inventory!(destination, order, checked_test, sql_helper) == expected
     end
   end
 
@@ -51,7 +55,7 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
     on_exit(fn -> File.rm_rf!(destination) end)
     checked_test = Path.join(destination, @checked_test)
     File.mkdir_p!(Path.dirname(checked_test))
-    File.cp!(Path.join(@root, "pieces/assembly/checked-command/" <> @checked_test), checked_test)
+    File.cp!(Path.join(@root, @source_checked_test), checked_test)
 
     output =
       run_child!(
@@ -94,6 +98,19 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
     output
   end
 
+  defp postgres_inventory!(destination, order, checked_test, sql_helper) do
+    output = run_child!(destination, support_order_script(order, checked_test, sql_helper))
+
+    assert output =~ "REAL_SHARED_HELPER=true"
+
+    assert [inventory] =
+             output
+             |> String.split("\n")
+             |> Enum.filter(&String.starts_with?(&1, "POSTGRES_CASES="))
+
+    inventory
+  end
+
   defp support_order_script(order, checked_test, sql_helper) do
     loads =
       case order do
@@ -115,12 +132,13 @@ defmodule Elzoo.CheckedCommandCopySupportTest do
 
     unless Elzoo.DurableLog.PostgresHarness.database_url!() == System.get_env("ELZOO_TEST_DATABASE_URL") and
              Elzoo.DurableLog.TestRepo.__adapter__() == Ecto.Adapters.Postgres and
-             length(postgres_tests) == 38 and enabled do
+             length(postgres_tests) >= #{@minimum_postgres_cases} and enabled do
       raise "copied SQL support was replaced or PostgreSQL cases were disabled"
     end
 
     IO.puts("REAL_SHARED_HELPER=true")
-    IO.puts("POSTGRES_CASES=\#{length(postgres_tests)} ENABLED=\#{enabled}")
+    names = postgres_tests |> Enum.map(& &1.name) |> Enum.sort()
+    IO.puts("POSTGRES_CASES=\#{inspect(names, limit: :infinity, printable_limit: :infinity, width: :infinity)} ENABLED=\#{enabled}")
     """
   end
 
