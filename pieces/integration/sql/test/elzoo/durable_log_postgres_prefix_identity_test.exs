@@ -568,10 +568,20 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     do: Postgres.append(c.writer, c.stream, expected, rows, [item])
 
   defp append_history(c, steps) do
-    Enum.reduce(Enum.with_index(steps, 1), [], fn {event, index}, committed ->
+    Enum.reduce(Enum.with_index(steps, 1), {[], []}, fn {event, index}, {committed, probes} ->
       revision = 2 * length(committed)
-      a = batch(c.stream, revision, 2 * index)
+
+      expected =
+        if event == :wrong_revision,
+          do: if(revision == 0, do: 1, else: revision - 1),
+          else: revision
+
+      a = batch(c.stream, expected, 2 * index)
       b = batch(c.stream, revision, 2 * index + 1)
+
+      racing = event in [:cas_commit, :cas_abort, :precommit_commit, :precommit_abort]
+      attempted = if racing, do: [a, b], else: [a]
+      keys = probes ++ for {rows, _} <- attempted, row <- rows, do: row.lookup_key
 
       # The model decides visibility before either connection executes.
       next =
@@ -586,12 +596,10 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
           expect(:batch_result, {:committed, revision + 2}, issue_batch(c, revision, a))
 
         :wrong_revision ->
-          wrong = if revision == 0, do: 1, else: revision - 1
-
           expect(
             :expected_revision,
-            {:conflict, %{expected: wrong, observed: revision}},
-            issue_batch(c, wrong, batch(c.stream, wrong, 2 * index))
+            {:conflict, %{expected: expected, observed: revision}},
+            issue_batch(c, expected, a)
           )
 
         :lost_reply ->
@@ -603,15 +611,15 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
           expect(:rolled_back_reply, :indeterminate, elem(issue_batch(c, revision, a), 0))
 
         race ->
-          race_batches(c, race, revision, committed, a, b)
+          race_batches(c, race, revision, committed, keys, a, b)
       end
 
-      observe_committed(c, next)
-      next
+      observe_committed(c, next, keys)
+      {next, keys}
     end)
   end
 
-  defp race_batches(c, race, revision, committed, a, b) do
+  defp race_batches(c, race, revision, committed, keys, a, b) do
     commits = race in [:cas_commit, :precommit_commit]
     phase = if race in [:cas_abort, :cas_commit], do: :after_head_cas, else: :before_commit
     token = make_ref()
@@ -637,7 +645,7 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
         end
 
       expect(:writer_lock, :blocked, observe_block(contender, waiting, blocker, 500))
-      observe_committed(c, committed)
+      observe_committed(c, committed, keys)
       finish = if commits, do: :release, else: :rollback
 
       expect(
@@ -658,7 +666,7 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     end
   end
 
-  defp observe_committed(c, batches) do
+  defp observe_committed(c, batches, keys) do
     rows = Enum.flat_map(batches, &elem(&1, 0))
     items = Enum.map(batches, &elem(&1, 1))
     expected_head = if rows == [], do: [], else: [[length(rows), 0]]
@@ -711,9 +719,23 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
 
     expect(:fresh_pending, {:ok, Enum.map(items, &Map.from_struct/1)}, pending)
 
-    case List.last(rows) do
-      nil -> expect(:fresh_lookup, {:ok, :absent}, Postgres.lookup(c.writer, c.stream, "absent"))
-      row -> expect(:fresh_lookup, {:ok, row}, Postgres.lookup(c.writer, c.stream, row.lookup_key))
+    heads = %{revision: length(rows), low_water: 0}
+    expect(:fresh_head, {:ok, heads}, Postgres.head(c.writer, c.stream))
+    page = Enum.map(rows, &Map.delete(&1, :lookup_key))
+    public_head = Map.put(heads, :capabilities, %{append_visibility: :atomic})
+    expect(:fresh_page, {:ok, page, public_head}, Log.read(c.writer, c.stream, 1, 64))
+
+    committed_by_key = Map.new(rows, &{&1.lookup_key, &1})
+    {_, options} = c.writer
+
+    for key <- keys do
+      expected = Map.get(committed_by_key, key, :absent)
+
+      expect(
+        :fresh_lookup,
+        {:ok, expected},
+        Log.lookup(c.writer, c.stream, key, options.fold, options.limits)
+      )
     end
   end
 
