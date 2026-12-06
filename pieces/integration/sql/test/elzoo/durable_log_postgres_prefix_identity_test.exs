@@ -701,7 +701,15 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     expect(:atomic_head, expected_head, head)
     expect(:keyed_records, expected_rows, records)
     expect(:pending_outbox, expected_items, outbox)
-    expect(:fresh_pending, {:ok, items}, Elzoo.Outbox.pending(c.writer, c.stream, 64))
+    # The public outbox contract exposes item fields. Adapters may return a
+    # struct or a plain map with the same fields.
+    pending =
+      case Elzoo.Outbox.pending(c.writer, c.stream, 64) do
+        {:ok, observed} -> {:ok, Enum.map(observed, &Map.delete(&1, :__struct__))}
+        error -> error
+      end
+
+    expect(:fresh_pending, {:ok, Enum.map(items, &Map.from_struct/1)}, pending)
 
     case List.last(rows) do
       nil -> expect(:fresh_lookup, {:ok, :absent}, Postgres.lookup(c.writer, c.stream, "absent"))
