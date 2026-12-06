@@ -17330,6 +17330,31 @@
       "issue": 1535,
       "url": "https://github.com/balungpisah/elzoo/issues/1535",
       "issue_body_sha256": "0913813010b56476d5d36fe306abc3b388b40f06330a3314345b71f5e3b68e67"
+    },
+    {
+      "id": "ELZ-599",
+      "title": "ELZ-599 \u2014 CI: enforce the hosted-only workflow policy on parsed structure",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-495",
+        "ELZ-543",
+        "ELZ-598"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-599-hosted-ci-structural-guard.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1547,
+      "url": "https://github.com/balungpisah/elzoo/issues/1547",
+      "issue_body_sha256": "b7da9a3eda3a02508ffad33115bce0f2ec29cb66e7c38e4f2233937074a74cd8"
     }
   ],
   "entries": [
