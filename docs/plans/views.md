@@ -635,6 +635,12 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-586](https://github.com/balungpisah/elzoo/issues/1508) | V2 / later | ELZ-504, ELZ-575 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-587](https://github.com/balungpisah/elzoo/issues/1516) | V2 / later | ELZ-463, ELZ-582 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-588](https://github.com/balungpisah/elzoo/issues/1519) | V2 / later | ELZ-586 | published 2026-12-05 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-589](https://github.com/balungpisah/elzoo/issues/1525) | V2 / later | ELZ-386, ELZ-426, ELZ-522 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-590](https://github.com/balungpisah/elzoo/issues/1526) | V2 / later | ELZ-176 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-591](https://github.com/balungpisah/elzoo/issues/1527) | V2 / later | ELZ-407, ELZ-426, ELZ-522 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-592](https://github.com/balungpisah/elzoo/issues/1528) | V2 / later | ELZ-438, ELZ-578, ELZ-579 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-593](https://github.com/balungpisah/elzoo/issues/1529) | V2 / later | ELZ-434, ELZ-482, ELZ-586, ELZ-588 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-594](https://github.com/balungpisah/elzoo/issues/1530) | V2 / later | ELZ-418, ELZ-439, ELZ-445 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7708,6 +7714,66 @@ Publication copy: [tasks/ELZ-587-own-consumer-timeout-guard-budget.md](../../tas
 ELZ-588 — assembly/run-engine: settle Unit shutdown before the fixtures stop it
 
 Publication copy: [tasks/ELZ-588-run-engine-stop-settling-fixtures.md](../../tasks/ELZ-588-run-engine-stop-settling-fixtures.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-589
+
+ELZ-589 — runtime/lua-sandbox: distinguish early exit from the absolute deadline in the caller-survival tests
+
+Publication copy: [tasks/ELZ-589-lua-sandbox-early-exit-deadline.md](../../tasks/ELZ-589-lua-sandbox-early-exit-deadline.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-590
+
+ELZ-590 — ELZ-176: investigate the repeated five-second YAML provider finding without loosening the bound
+
+Publication copy: [tasks/ELZ-590-yaml-provider-five-second-finding.md](../../tasks/ELZ-590-yaml-provider-five-second-finding.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-591
+
+ELZ-591 — runtime/recipe-test: keep the Lua module-call scenario reliable without hiding wall-time failures
+
+Publication copy: [tasks/ELZ-591-recipe-test-lua-module-call-timing.md](../../tasks/ELZ-591-recipe-test-lua-module-call-timing.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-592
+
+ELZ-592 — assembly/run-host: synchronize the ELZ-438 teardown and tagged-reader assertions
+
+Publication copy: [tasks/ELZ-592-run-host-reap-and-reader-barriers.md](../../tasks/ELZ-592-run-host-reap-and-reader-barriers.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-593
+
+ELZ-593 — assembly/run-engine: preserve the buffered local outcome through repeated journal scan failures
+
+Publication copy: [tasks/ELZ-593-run-engine-repeated-pending-local-read-fault.md](../../tasks/ELZ-593-run-engine-repeated-pending-local-read-fault.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-594
+
+ELZ-594 — assembly/checked-command: exercise explicit retention inside an in-flight automatic checkpoint
+
+Publication copy: [tasks/ELZ-594-checked-command-mid-compaction-retention-barrier.md](../../tasks/ELZ-594-checked-command-mid-compaction-retention-barrier.md).
 
 **Product aims:** P09.
 

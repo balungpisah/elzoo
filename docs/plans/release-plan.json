@@ -17090,6 +17090,155 @@
       "issue": 1519,
       "url": "https://github.com/balungpisah/elzoo/issues/1519",
       "issue_body_sha256": "5a3fd66485293eb570be3d9ceb86fef54453a89e82dca9e598cb3b80eb746cca"
+    },
+    {
+      "id": "ELZ-589",
+      "title": "ELZ-589 \u2014 runtime/lua-sandbox: distinguish early exit from the absolute deadline in the caller-survival tests",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-386",
+        "ELZ-426",
+        "ELZ-522"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-589-lua-sandbox-early-exit-deadline.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1525,
+      "url": "https://github.com/balungpisah/elzoo/issues/1525",
+      "issue_body_sha256": "922b0b52b9c15766c41cabae570e83527fa2dcebc316612e8da6cfe2731ec4ab"
+    },
+    {
+      "id": "ELZ-590",
+      "title": "ELZ-590 \u2014 ELZ-176: investigate the repeated five-second YAML provider finding without loosening the bound",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-176"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-590-yaml-provider-five-second-finding.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1526,
+      "url": "https://github.com/balungpisah/elzoo/issues/1526",
+      "issue_body_sha256": "dc5d78b8b16975b10c7350995698a07abf54c0db54df3f7c7db7fb441a2ee86b"
+    },
+    {
+      "id": "ELZ-591",
+      "title": "ELZ-591 \u2014 runtime/recipe-test: keep the Lua module-call scenario reliable without hiding wall-time failures",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-407",
+        "ELZ-426",
+        "ELZ-522"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-591-recipe-test-lua-module-call-timing.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1527,
+      "url": "https://github.com/balungpisah/elzoo/issues/1527",
+      "issue_body_sha256": "dbbf641a700b232aaccf2608f7d35c1dcb605c18e30e92fe6c31683b88524086"
+    },
+    {
+      "id": "ELZ-592",
+      "title": "ELZ-592 \u2014 assembly/run-host: synchronize the ELZ-438 teardown and tagged-reader assertions",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-438",
+        "ELZ-578",
+        "ELZ-579"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-592-run-host-reap-and-reader-barriers.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1528,
+      "url": "https://github.com/balungpisah/elzoo/issues/1528",
+      "issue_body_sha256": "c53802ae1a322b0fd64ca733d3c0d1f8f38a241285aaaef4b574e6936461abe6"
+    },
+    {
+      "id": "ELZ-593",
+      "title": "ELZ-593 \u2014 assembly/run-engine: preserve the buffered local outcome through repeated journal scan failures",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-434",
+        "ELZ-482",
+        "ELZ-586",
+        "ELZ-588"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-593-run-engine-repeated-pending-local-read-fault.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1529,
+      "url": "https://github.com/balungpisah/elzoo/issues/1529",
+      "issue_body_sha256": "26e90db6b0c5d47be82043cb9a7a2df405914386b7cb677762bcc9c6674f1784"
+    },
+    {
+      "id": "ELZ-594",
+      "title": "ELZ-594 \u2014 assembly/checked-command: exercise explicit retention inside an in-flight automatic checkpoint",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-418",
+        "ELZ-439",
+        "ELZ-445"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-594-checked-command-mid-compaction-retention-barrier.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1530,
+      "url": "https://github.com/balungpisah/elzoo/issues/1530",
+      "issue_body_sha256": "39ebd1ffd5f19983ddd89d01d09482e99469c4cac0709f546fe7cfc1eec70166"
     }
   ],
   "entries": [
