@@ -14,7 +14,12 @@ defmodule Elzoo.MixProject do
       compilers: (Mix.compilers() -- [:app]) ++ [:cure, :app],
       elixirc_paths: ["lib"] ++ Path.wildcard("pieces/**/lib"),
       test_paths: ["test", "pieces"],
-      test_ignore_filters: [~r/test_helper.exs$/, ~r/\/examples\//],
+      test_ignore_filters: [
+        ~r/test_helper.exs$/,
+        ~r/\/examples\//,
+        # The standalone ELZ-601 comparison runs explicitly against two separately built projects.
+        ~r{(?:^|/)test/support/elz601_yaml_provider_differential\.exs$}
+      ],
       cure_paths: Path.wildcard("pieces/**/cure"),
       deps: deps(),
       aliases: aliases(),
