@@ -19088,7 +19088,7 @@
       "baseline_status": "not in baseline (new row, RC-67)",
       "disposition": "ready-contract",
       "manifest": "pieces/workflow/skill/piece.json",
-      "manifest_sha256": "d6df0640abb580ef906d6e579a0245fb2f0fab1cf0f88ccf752f84faafa02e09",
+      "manifest_sha256": "bdfa328aee23454e4d25aee53194280c1ee0423b2f91546792bed5801710c321",
       "catalogue_reference": "registry/catalogue.json"
     },
     {
