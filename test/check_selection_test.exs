@@ -803,19 +803,95 @@ defmodule Elzoo.CheckSelectionTest do
       refute "pieces/core/port/test" in selection.test_paths
     end
 
-    test "the root list holds the index readers and the four consumer modules" do
-      assert Selection.piece_root_tests() == [
-               "test/registry_test.exs",
-               "test/install_configuration_test.exs",
-               "test/elzoo_take_task_test.exs",
-               "test/cure_record_tags_test.exs",
-               "test/export_test.exs",
-               "test/consumer_group_a_test.exs",
-               "test/consumer_group_b_test.exs",
-               "test/consumer_group_c_test.exs"
-             ]
+    test "all ordinary root inputs are declared for every Piece-only change" do
+      registry = Elzoo.Registry.load!()
 
-      for path <- Selection.piece_root_tests(), do: assert(File.regular?(path), path)
+      for paths <- [
+            ["pieces/assembly/checked-command/test/elzoo/checked_command_test.exs"],
+            ["pieces/integration/sql/test/support/durable_log_postgres_test_helper.exs"],
+            ["pieces/state/new-one/README.md"],
+            ["pieces/core/port/piece.json", "pieces/state/new-one/README.md"]
+          ] do
+        assert {:ok, ids} = Selection.classify_piece_paths(paths)
+        selection = Selection.piece(registry, %{pieces: ids})
+        args = Selection.test_args(selection)
+        assert "test" in args
+        assert :ok = Selection.validate_piece_test_args!(selection, args)
+      end
+    end
+
+    test "the pre-suite guard refuses missing root coverage and filters that exclude ordinary tests",
+         ctx do
+      selection = Selection.piece(ctx.registry, %{pieces: ["core/port"]})
+      args = Selection.test_args(selection)
+      assert :ok = Selection.validate_piece_test_args!(selection, args)
+
+      for bad_args <- [
+            List.delete(args, "test"),
+            List.delete(args, "test") ++ ["test/registry_test.exs", "test/export_test.exs"],
+            [
+              "--exclude",
+              "file:#{Path.expand("test/checked_command_copy_support_test.exs")}" | args
+            ],
+            ["--only", "consumer_id:core/port" | args],
+            args ++ ["test/checked_command_copy_support_test.exs:12"]
+          ] do
+        assert_raise Mix.Error, ~r/Piece root coverage is incomplete/, fn ->
+          Selection.validate_piece_test_args!(selection, bad_args)
+        end
+      end
+    end
+
+    test "Mix discovers a new nested ordinary root test that reads a Piece input", ctx do
+      root = piece_tree([])
+      input = Path.join(root, "pieces/state/new-one/input.txt")
+      File.mkdir_p!(Path.dirname(input))
+      File.write!(input, "expected")
+      File.mkdir_p!(Path.join(root, "test/nested"))
+
+      File.write!(Path.join(root, "mix.exs"), """
+      defmodule RootInputFixture.MixProject do
+        use Mix.Project
+        def project, do: [app: :root_input_fixture, version: "0.1.0", test_paths: ["test", "pieces"],
+                          test_ignore_filters: #{inspect(Mix.Project.config()[:test_ignore_filters])}]
+      end
+      """)
+
+      File.write!(Path.join(root, "test/test_helper.exs"), "ExUnit.start()\n")
+      File.write!(Path.join(root, "pieces/test_helper.exs"), "")
+
+      File.write!(Path.join(root, "test/nested/input_test.exs"), """
+      defmodule RootInputFixtureTest do
+        use ExUnit.Case
+        test "nested root input" do
+          assert File.read!("pieces/state/new-one/input.txt") == "expected"
+        end
+      end
+      """)
+
+      assert {:ok, ids} = Selection.classify_piece_paths(["pieces/state/new-one/input.txt"])
+      selection = Selection.piece(ctx.registry, %{pieces: ids}, root)
+      args = Selection.test_args(selection)
+      assert :ok = Selection.validate_piece_test_args!(selection, args, root)
+
+      run = fn ->
+        System.cmd("mix", ["test", "--trace" | args],
+          cd: root,
+          stderr_to_stdout: true,
+          env: [{"MIX_ENV", "test"}, {"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil}]
+        )
+      end
+
+      assert {output, 0} = run.()
+      assert output =~ "nested root input"
+      assert output =~ "Result: 1 passed"
+
+      File.write!(input, "wrong")
+      assert {output, 2} = run.()
+      assert output =~ "nested root input"
+      assert output =~ ~s(left:  "wrong")
+      assert output =~ "Failed: 1 test"
+      refute output =~ Selection.success_marker(selection)
     end
 
     test "a new Piece directory has no dependants and no consumer; its own tests run", ctx do

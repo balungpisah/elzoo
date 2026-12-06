@@ -645,6 +645,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-597](https://github.com/balungpisah/elzoo/issues/1533) | V2 / later | ELZ-435 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-598](https://github.com/balungpisah/elzoo/issues/1534) | V2 / later | none | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-602](https://github.com/balungpisah/elzoo/issues/1551) | V2 / later | ELZ-594 | published 2026-12-06 | coordinator one-PR forward repair; independent review and merge queue |
+| [ELZ-603](https://github.com/balungpisah/elzoo/issues/1554) | V2 / later | ELZ-602 | published 2026-12-06 | coordinator one-PR forward repair; independent review and merge queue |
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 
@@ -7812,6 +7813,16 @@ ELZ-598 — CI prerequisite: pin an offline Python YAML parser for the workflow 
 Publication copy: [tasks/ELZ-598-pinned-ci-yaml-parser.md](../../tasks/ELZ-598-pinned-ci-yaml-parser.md).
 
 **Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-603
+
+ELZ-603 — CI: cover root tests that consume Piece inputs in the selected gate
+
+Publication copy: [tasks/ELZ-603-piece-root-input-coverage.md](../../tasks/ELZ-603-piece-root-input-coverage.md).
+
+**Product aims:** P09, P10.
 
 **Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
 

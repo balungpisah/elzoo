@@ -995,18 +995,20 @@ classifier guard `python3 scripts/test-ci-change-class.py` as the stage `classif
 output and fails the gate before the test stage when the guard exits non-zero or `python3` is missing; the full check,
 `--affected` and `--part` do not run it, because the plan job runs the same guard for every pull request. Then one `mix test`
 run with these paths: the `test` directory of each changed Piece; the `test` directory of each ready Piece that
-depends on a changed ready ID (transitive, as in affected mode); the root tests of
-`Elzoo.CheckSelection.piece_root_tests/0`, which read the index and generated files or each Piece directory
-(`registry_test.exs`, `install_configuration_test.exs`, `elzoo_take_task_test.exs`, `cure_record_tags_test.exs`) or
-hold the per-ID consumers (`export_test.exs` and the three consumer group modules); and the per-ID consumers of the
+depends on a changed ready ID (transitive, as in affected mode); the entire root `test/` directory
+(ELZ-603 declares every ordinary root test as potentially dependent on any Piece, including future nested
+tests, using Mix's normal test discovery and ignore rules); and the per-ID consumers of the
 affected ready IDs. `export_test.exs` also plans the export of every ready Piece into one destination
 (`Elzoo.Export.plan!`: no write, no compile, no inner test run), so two Pieces that disagree on a target or on a
 setting fail before the merge, with the message of the exporter (ELZ-152); the part `root-b` runs this test too.
 A changed Piece directory that is not a ready ID (a new Piece) is valid: its own tests run. The
-aggregate consumer, the Ash spike and the other root tests do not run, also when an affected ID has no per-ID
-consumer. The report says so in its `LIMIT:` line, and the success marker is
-`ELZOO PIECE CHECK PASSED (small gate; a selected check, not the full check; see LIMIT)`, distinct from the full,
-part and affected markers. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
+aggregate consumer and Ash spike do not run, also when an affected ID has no per-ID
+consumer. The actual Mix arguments are checked before the test stage to refuse missing root directory
+coverage or filters other than the existing consumer-unit filters. The full-suite partition test checks the
+ordinary root identities against those arguments. The report says so in its `LIMIT:` line, and the success marker is
+`ELZOO PIECE CHECK PASSED (all ordinary roots; selected, not full; see LIMIT)`, distinct from the full,
+part and affected markers. The queue requires the new marker exactly once on check-piece; an old, missing or ambiguous
+marker is not qualifying evidence. No ExUnit test reads `docs/plans/release-plan.json` or the two plan views:
 `scripts/check-roadmap.py` checks them in the plan job.
 
 **Consumer of a changed Piece (ELZ-153, owner decision on issue #328; ELZ-463).** Each ready Piece that the change
