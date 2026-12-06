@@ -137,7 +137,7 @@ def marker_pattern(marker):
 FULL_MARKER = "ELZOO CHECK PASSED"
 DOCS_MARKER = "ELZOO DOCS-ONLY CHECK PASSED"
 # Elzoo.CheckSelection.success_marker(%{mode: :piece}); scripts/test-merge-queue.py compares the two.
-PIECE_MARKER = "ELZOO PIECE CHECK PASSED (small gate; a selected check, not the full check; see LIMIT)"
+PIECE_MARKER = "ELZOO PIECE CHECK PASSED (all ordinary roots; selected, not full; see LIMIT)"
 SPIKE_JOB = "check-spike"
 SPIKE_MARKER = "ELZOO SPIKE CHECK PASSED"
 AFFECTED_MARKER = "ELZOO AFFECTED CHECK PASSED"
@@ -908,7 +908,8 @@ class Queue:
             require(has_line(plan, r"ELZOO PLAN: run=false skip=\S+ docs_only=false") and
                     has_line(plan, r"ELZOO PIECE PLAN: piece=true piece_only=true"),
                     "Missing small gate plan lines")
-            require(has_line(piece, re.escape(PIECE_MARKER)), "Missing small gate marker (check-piece)")
+            piece_markers = re.findall(LOG_STAMP + r"(ELZOO PIECE CHECK PASSED[^\r\n]*)\r?$", log(piece))
+            require(piece_markers == [PIECE_MARKER], "Missing, old or ambiguous small gate marker (check-piece)")
             # No other marker: not the full, part, docs-only or affected marker in any executed job.
             for job in (plan, piece, aggregate):
                 require(not has_line(job, re.escape(FULL_MARKER)) and not has_line(job, re.escape(DOCS_MARKER)) and

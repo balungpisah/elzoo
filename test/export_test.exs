@@ -660,6 +660,57 @@ defmodule Elzoo.ExportTest do
     assert length(per_part.("root-a")) + length(per_part.("root-b")) ==
              length(tests) - length(shards) - 1 - length(Elzoo.CheckSelection.consumer_ids())
 
+    # ELZ-603: ordinary tests from both root parts under test/ must execute in piece mode.
+    # The pre-suite guard checks the actual directory argument independently of this test being loaded.
+    ordinary_root =
+      (per_part.("root-a") ++ per_part.("root-b"))
+      |> Enum.filter(fn test ->
+        String.starts_with?(Path.relative_to(test.tags.file, File.cwd!()), "test/") and
+          not Map.has_key?(test.tags, :new_piece_consumer)
+      end)
+
+    for file <- [
+          "test/checked_command_copy_support_test.exs",
+          "test/wave4_command_conversation_test.exs"
+        ] do
+      assert Enum.any?(ordinary_root, &(Path.relative_to(&1.tags.file, File.cwd!()) == file)), file
+    end
+
+    registry = Elzoo.Registry.load!()
+
+    for ids <- [
+          ["assembly/checked-command"],
+          ["integration/sql"],
+          ["state/new-one"],
+          ["core/port", "state/new-one"]
+        ] do
+      selection = Elzoo.CheckSelection.piece(registry, %{pieces: ids})
+      args = Elzoo.CheckSelection.test_args(selection)
+      assert :ok = Elzoo.CheckSelection.validate_piece_test_args!(selection, args)
+
+      {opts, paths, []} =
+        OptionParser.parse(args,
+          strict: [warnings_as_errors: :boolean, include: :keep, exclude: :keep]
+        )
+
+      assert "test" in paths
+      include = opts |> Keyword.get_values(:include) |> ExUnit.Filters.parse()
+
+      exclude =
+        (opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()) ++ [:new_piece_consumer]
+
+      for test <- ordinary_root do
+        tags = Map.put(test.tags, :test, test.name)
+
+        assert ExUnit.Filters.eval(include, exclude, tags, [test]) == :ok,
+               "#{inspect({test.module, test.name})} is not selected for #{inspect(ids)}"
+      end
+    end
+
+    IO.puts(
+      "ELZOO PIECE ROOT COVERAGE: #{length(ordinary_root)} ordinary root test identities for each of four changes"
+    )
+
     # ELZ-543: parse the real root-a commands and check that every root-a test
     # is selected by one shard. The root-b files and consumer tags remain outside.
     root_shards = Elzoo.CheckSelection.root_a_shards()

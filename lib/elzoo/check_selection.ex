@@ -29,23 +29,12 @@ defmodule Elzoo.CheckSelection do
                    pieces/delivery/data-stream/test/elzoo/data_stream_copy_test.exs
                    pieces/assembly/http-job/test/elzoo/http_job_test.exs)
 
-  # Small gate (`mix check --piece BASE`): the root tests that read the index and generated files or every Piece
-  # directory, and the four modules that hold the per-ID consumers. Each one runs in every small gate:
-  # - registry_test.exs: loads registry/catalogue.json and every manifest, compares LEDGER.md with the ledger;
-  # - install_configuration_test.exs: loads the Registry and plans the export of every ready ID;
-  # - elzoo_take_task_test.exs: loads the Registry and runs `mix elzoo.take` on one ready ID;
-  # - cure_record_tags_test.exs: reads every .cure file below pieces/ (record names unique across Pieces);
-  # - export_test.exs and the three consumer group modules: their setup loads the Registry; they hold the per-ID
-  #   consumers (filtered by tag, as in affected mode); export_test.exs asserts that all four modules are loaded.
-  #   ELZ-152: export_test.exs also plans the export of every ready ID into one destination.
-  #   ELZ-153: it also holds one consumer test (tag `new_piece_consumer`) for each ready ID outside the inventory
-  #   above. test/test_helper.exs excludes that tag; `test_args/1` of piece and affected mode includes it, for the
-  #   changed ready IDs (ELZ-463: also one that was ready at the base).
+  # ELZ-603: conservatively declare every ordinary root test as depending on all Pieces.
+  # Pass the directory (not an inventory of files) to Mix, so its normal recursive discovery and ignore
+  # rules apply, including for newly added tests. The existing consumer-tag filters still apply.
   # docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:
   # scripts/check-roadmap.py checks them in the plan job of the workflow.
-  @piece_root_tests ~w(test/registry_test.exs test/install_configuration_test.exs test/elzoo_take_task_test.exs
-                       test/cure_record_tags_test.exs test/export_test.exs test/consumer_group_a_test.exs
-                       test/consumer_group_b_test.exs test/consumer_group_c_test.exs)
+  @piece_root_tests ["test"]
 
   def consumer_ids, do: @consumer_ids
 
@@ -414,7 +403,7 @@ defmodule Elzoo.CheckSelection do
 
   @doc """
   Small gate, second half: the tests of each changed Piece, of each ready Piece that depends on a changed one
-  (transitively, the closure of affected mode), the root tests of `piece_root_tests/0` and the per-ID consumers of
+  (transitively, the closure of affected mode), all ordinary root tests in `test/` and the per-ID consumers of
   the affected ready IDs. The aggregate consumer never runs here. A changed directory that is not a ready ID (a new
   Piece) has no dependants and no consumer; its own tests run. A ready ID that the change adds (`added` of
   `piece_changes/3`) and that is outside the inventory gets a copied consumer of its own, in which only its own
@@ -639,6 +628,39 @@ defmodule Elzoo.CheckSelection do
   end
 
   @doc """
+  ELZ-603: validate the actual arguments before the small gate runs Mix.test. The guard lives outside
+  the selected suite, so omitting the root path (or excluding the coverage tests) cannot hide its failure.
+  Mix discovers the entire root test directory with its normal configuration; the only allowed filters
+  are the existing consumer-unit filters, which cannot exclude an ordinary root test.
+  """
+  def validate_piece_test_args!(selection, args, root \\ File.cwd!()) do
+    {opts, paths, invalid} =
+      OptionParser.parse(args,
+        strict: [warnings_as_errors: :boolean, exclude: :keep, include: :keep]
+      )
+
+    expected_excludes = @aggregate_tags ++ Enum.map(selection.skipped, &"consumer_id:#{&1}")
+    expected_includes = Enum.map(selection.new_piece_consumers, &"new_piece_consumer:#{&1}")
+
+    unless invalid == [] and Keyword.get_values(opts, :warnings_as_errors) == [true] and
+             Enum.sort(Keyword.get_values(opts, :exclude)) == Enum.sort(expected_excludes) and
+             Enum.sort(Keyword.get_values(opts, :include)) == Enum.sort(expected_includes) and
+             Enum.count(paths, &(&1 == "test")) == 1 and
+             Enum.all?(
+               paths,
+               &(&1 == "test" or
+                   Regex.match?(~r/\Apieces\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*\/test\z/, &1))
+             ) and
+             File.dir?(Path.join(root, "test")) do
+      Mix.raise(
+        "Piece root coverage is incomplete: expected the entire test/ directory and only consumer filters; run mix check"
+      )
+    end
+
+    :ok
+  end
+
+  @doc """
   The ExUnit filters of one part, as `mix test` takes them (`--only` and `--exclude`). The single source
   of the part's test arguments and of the partition check in test/export_test.exs.
 
@@ -721,6 +743,7 @@ defmodule Elzoo.CheckSelection do
       "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own with its own tests " <>
         "only (#{length(selection.new_piece_consumers)}): #{inspect(selection.new_piece_consumers, limit: :infinity)}",
       "Test paths: #{inspect(selection.test_paths, limit: :infinity)}",
+      "Root inputs: all Pieces; every ordinary test in test/ is selected",
       "Aggregate shards and whole-catalogue test: not run in piece mode",
       "Ash spike: not run in piece mode",
       "Guard before the tests: " <>
@@ -729,7 +752,7 @@ defmodule Elzoo.CheckSelection do
         end),
       "LIMIT: a selected check, not the full check: only the test paths above run (unselected per-ID consumers " <>
         "excluded; the own consumer of a changed Piece runs the tests of that Piece only, and a dependant gets " <>
-        "none); the aggregate shards, the other root tests and the Ash spike do not run. The full check runs " <>
+        "none); the aggregate shards and the Ash spike do not run. The full check runs " <>
         "on main after the merge."
     ]
     |> Enum.join("\n")
@@ -776,7 +799,7 @@ defmodule Elzoo.CheckSelection do
   def success_marker(%{mode: :part, part: "consumers"}), do: "ELZOO CONSUMERS PASSED"
 
   def success_marker(%{mode: :piece}),
-    do: "ELZOO PIECE CHECK PASSED (small gate; a selected check, not the full check; see LIMIT)"
+    do: "ELZOO PIECE CHECK PASSED (all ordinary roots; selected, not full; see LIMIT)"
 
   def success_marker(%{mode: :affected}),
     do: "ELZOO AFFECTED CHECK PASSED (not full consumer acceptance; see selected consumer scope)"

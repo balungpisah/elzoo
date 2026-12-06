@@ -644,7 +644,10 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-596](https://github.com/balungpisah/elzoo/issues/1532) | V2 / later | ELZ-335, ELZ-552 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-597](https://github.com/balungpisah/elzoo/issues/1533) | V2 / later | ELZ-435 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-598](https://github.com/balungpisah/elzoo/issues/1534) | V2 / later | none | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-602](https://github.com/balungpisah/elzoo/issues/1551) | V2 / later | ELZ-594 | published 2026-12-06 | coordinator one-PR forward repair; independent review and merge queue |
+| [ELZ-603](https://github.com/balungpisah/elzoo/issues/1554) | V2 / later | ELZ-602 | published 2026-12-06 | coordinator one-PR forward repair; independent review and merge queue |
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7813,11 +7816,41 @@ Publication copy: [tasks/ELZ-598-pinned-ci-yaml-parser.md](../../tasks/ELZ-598-p
 
 **Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
 
+### ELZ-603
+
+ELZ-603 — CI: cover root tests that consume Piece inputs in the selected gate
+
+Publication copy: [tasks/ELZ-603-piece-root-input-coverage.md](../../tasks/ELZ-603-piece-root-input-coverage.md).
+
+**Product aims:** P09, P10.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-602
+
+ELZ-602 — repair CheckedCommand copy-support guard against stale PostgreSQL case counts
+
+Publication copy: [tasks/ELZ-602-checked-command-copy-support-inventory.md](../../tasks/ELZ-602-checked-command-copy-support-inventory.md).
+
+**Product aims:** P09, P10.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
 ### ELZ-600
 
 ELZ-600 — CI: assess a GitHub-hosted advisory ARM64 lane without changing required checks
 
 Publication copy: [tasks/ELZ-600-advisory-arm64-feasibility.md](../../tasks/ELZ-600-advisory-arm64-feasibility.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-599
+
+ELZ-599 — CI: enforce the hosted-only workflow policy on parsed structure
+
+Publication copy: [tasks/ELZ-599-hosted-ci-structural-guard.md](../../tasks/ELZ-599-hosted-ci-structural-guard.md).
 
 **Product aims:** P09.
 

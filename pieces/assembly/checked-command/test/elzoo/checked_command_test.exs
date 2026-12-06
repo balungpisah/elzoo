@@ -39,6 +39,8 @@ defmodule Elzoo.CheckedCommandTest do
         Agent.start_link(fn ->
           %{
             calls: [],
+            observer: nil,
+            observations: [],
             hooks: %{},
             faults: MapSet.new(),
             reply_losses: MapSet.new(),
@@ -51,6 +53,13 @@ defmodule Elzoo.CheckedCommandTest do
 
     def calls({__MODULE__, config}), do: Agent.get(config.agent, &Enum.reverse(&1.calls))
     def reset({__MODULE__, config}), do: Agent.update(config.agent, &%{&1 | calls: []})
+
+    # Separate opt-in observations keep the existing call summaries unchanged.
+    def observe({__MODULE__, config}, caller),
+      do: Agent.update(config.agent, &%{&1 | observer: caller, observations: []})
+
+    def observations({__MODULE__, config}),
+      do: Agent.get(config.agent, &Enum.reverse(&1.observations))
 
     def hook({__MODULE__, config}, operation, fun),
       do: Agent.update(config.agent, &%{&1 | hooks: Map.put(&1.hooks, operation, fun)})
@@ -128,7 +137,18 @@ defmodule Elzoo.CheckedCommandTest do
             apply(module, operation, [inner | args])
         end
 
-      Agent.update(config.agent, &%{&1 | calls: [summary(operation, args, result) | &1.calls]})
+      caller = self()
+
+      Agent.update(config.agent, fn state ->
+        state = %{state | calls: [summary(operation, args, result) | state.calls]}
+
+        if state.observer == caller do
+          %{state | observations: [{caller, operation, args, result} | state.observations]}
+        else
+          state
+        end
+      end)
+
       result
     end
 
@@ -5012,6 +5032,134 @@ defmodule Elzoo.CheckedCommandTest do
     assert {:refused, :expired} = run(reopened, "op-1", "r", 0, %{"value" => "v1"}, 200, issued: 50)
   end
 
+  defp exercise_mid_cycle_maintain_barrier(store) do
+    descriptor = %{window_ms: 100, max_skew_ms: 10, checkpoint_rows: 4, outbox: "notify"}
+    handle = scenario_handle(store, descriptor)
+    tenant_stream = stream()
+
+    assert {:completed, %{revision: 1}} =
+             run(handle, "op-1", "r", 0, %{"value" => "v1"}, 50)
+
+    assert [%{sequence: 1, idempotency_key: key, nonce: nonce}] = ack_all(store)
+
+    for n <- 2..3 do
+      assert {:completed, %{revision: ^n}} =
+               run(handle, "op-#{n}", "r", n - 1, %{"value" => "v#{n}"}, 200)
+
+      assert [%{sequence: ^n}] = ack_all(store)
+    end
+
+    parent = self()
+
+    task =
+      Task.async(fn ->
+        receive do
+          :begin -> run(handle, "op-4", "r", 3, %{"value" => "v4"}, 200)
+        after
+          10_000 -> exit(:start_barrier_timeout)
+        end
+      end)
+
+    caller = task.pid
+    Probe.reset(store)
+    Probe.observe(store, caller)
+
+    Probe.hook(store, :read_ack, fn args ->
+      if self() == caller and args == [key] do
+        send(parent, {:automatic_read_ack, self(), :read_ack, args})
+
+        receive do
+          :go -> :ok
+        after
+          15_000 -> exit(:automatic_barrier_timeout)
+        end
+      end
+    end)
+
+    try do
+      send(caller, :begin)
+      assert_receive {:automatic_read_ack, ^caller, :read_ack, [^key]}, 10_000
+      Probe.unhook(store, :read_ack)
+
+      # Row four is committed, and the automatic cycle has already loaded the
+      # projection against floor zero. Its blocked read_ack has not delegated.
+      observations = Probe.observations(store)
+      assert {:append, :committed} in Probe.calls(store)
+
+      assert Enum.any?(observations, fn
+               {^caller, :head, [^tenant_stream], {:ok, %{revision: 4, low_water: 0}}} -> true
+               _ -> false
+             end)
+
+      refute Enum.any?(observations, fn {_, op, _, _} -> op == :read_ack end)
+      assert store_head(store) == %{revision: 4, low_water: 0}
+      assert :absent = checkpoint_at(store, 4)
+
+      assert {:ok, %{idempotency_key: ^key, nonce: ^nonce, state: :acked}} =
+               Elzoo.DurableLog.Store.read(store, :read_ack, [key])
+
+      assert {:ok, [%{sequence: 4} = pending]} =
+               Elzoo.Outbox.pending(store, tenant_stream, 10)
+
+      assert {:ok, %{checkpoint: 4, low_water: 3}} =
+               CheckedCommand.maintain(handle, "tenant-1", 200)
+
+      assert Process.alive?(caller)
+      assert store_head(store) == %{revision: 4, low_water: 3}
+      assert %{sequence: 4} = checkpoint = latest_checkpoint(store)
+      assert {:ok, :absent} = Elzoo.DurableLog.Store.read(store, :read_ack, [key])
+      assert {:unknown, :not_observed} = result(handle, "op-1")
+      assert {:ok, %{revision: 4}} = read_resource(handle, "r")
+      assert {:ok, [^pending]} = Elzoo.Outbox.pending(store, tenant_stream, 10)
+
+      # Isolate the stale automatic cycle's observations after the barrier.
+      Probe.reset(store)
+      Probe.observe(store, caller)
+      send(caller, :go)
+      assert {:completed, %{revision: 4}} = Task.await(task, 10_000)
+      after_release = Probe.observations(store)
+      calls = Probe.calls(store)
+
+      refute Enum.any?(calls, fn call ->
+               elem(call, 0) in [:read_checkpoint, :put_checkpoint, :append, :retain]
+             end)
+
+      assert [
+               {^caller, :read_ack, [^key], {:ok, :absent}},
+               {^caller, :head, [^tenant_stream], {:ok, %{revision: 4, low_water: 3}}},
+               {^caller, :head, [^tenant_stream], {:ok, %{revision: 4, low_water: 3}}}
+             ] =
+               Enum.filter(after_release, fn {_, op, _, _} -> op in [:read_ack, :head] end)
+
+      assert store_head(store) == %{revision: 4, low_water: 3}
+      assert latest_checkpoint(store) == checkpoint
+      assert {:completed, %{revision: 4}} = result(handle, "op-4")
+      assert {:unknown, :not_observed} = result(handle, "op-1")
+      assert {:ok, %{revision: 4}} = read_resource(handle, "r")
+      assert {:ok, [^pending]} = Elzoo.Outbox.pending(store, tenant_stream, 10)
+
+      reopened_store = Probe.reopen(store)
+      reopened = scenario_handle(reopened_store, descriptor)
+      assert {:unknown, :not_observed} = result(reopened, "op-1")
+
+      assert {:refused, :expired} =
+               run(reopened, "op-1", "r", 0, %{"value" => "v1"}, 200, issued: 50)
+
+      assert [%{sequence: 4}] = ack_all(reopened_store)
+
+      assert {:ok, %{checkpoint: 4, low_water: 4}} =
+               CheckedCommand.maintain(reopened, "tenant-1", 200)
+
+      assert {:completed, %{revision: 4}} = result(reopened, "op-4")
+      assert {:unknown, :not_observed} = result(reopened, "op-1")
+      assert {:ok, %{revision: 4}} = read_resource(reopened, "r")
+    after
+      Probe.unhook(store, :read_ack)
+      send(caller, :go)
+      if Process.alive?(caller), do: Task.shutdown(task, :brutal_kill)
+    end
+  end
+
   defp exercise_cold_beam_postgres(ctx) do
     store = probe_postgres(ctx)
     descriptor = %{window_ms: 1_000, max_skew_ms: 10, checkpoint_rows: 1_024, outbox: "notify"}
@@ -5331,6 +5479,15 @@ defmodule Elzoo.CheckedCommandTest do
   test "PostgreSQL: automatic checkpoint after concurrent maintain/3 never resurrects an evicted receipt",
        ctx do
     exercise_concurrent_maintain_barrier(probe_postgres(ctx))
+  end
+
+  test "Memory: stale automatic checkpoint stops after concurrent mid-cycle retention" do
+    exercise_mid_cycle_maintain_barrier(probe_memory())
+  end
+
+  @tag :postgres
+  test "PostgreSQL: stale automatic checkpoint stops after concurrent mid-cycle retention", ctx do
+    exercise_mid_cycle_maintain_barrier(probe_postgres(ctx))
   end
 
   @tag :postgres
