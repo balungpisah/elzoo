@@ -648,6 +648,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-603](https://github.com/balungpisah/elzoo/issues/1554) | V2 / later | ELZ-602 | published 2026-12-06 | coordinator one-PR forward repair; independent review and merge queue |
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-601](https://github.com/balungpisah/elzoo/issues/1557) | V2 / later | ELZ-176, ELZ-590 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7851,6 +7852,16 @@ Publication copy: [tasks/ELZ-600-advisory-arm64-feasibility.md](../../tasks/ELZ-
 ELZ-599 — CI: enforce the hosted-only workflow policy on parsed structure
 
 Publication copy: [tasks/ELZ-599-hosted-ci-structural-guard.md](../../tasks/ELZ-599-hosted-ci-structural-guard.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-601
+
+ELZ-601 — ELZ-176: reduce YAML construction latency without changing its contract
+
+Publication copy: [tasks/ELZ-601-yaml-provider-parser-latency.md](../../tasks/ELZ-601-yaml-provider-parser-latency.md).
 
 **Product aims:** P09.
 
