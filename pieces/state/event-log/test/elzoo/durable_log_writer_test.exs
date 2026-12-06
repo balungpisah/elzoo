@@ -927,6 +927,7 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
 
             Enum.reduce_while(events, {:ok, model, []}, fn cmd, {:ok, model, prefix} ->
               history = [cmd | prefix]
+              send(parent, {ref, :step, cmd})
 
               try do
                 next = step(model, cmd)
@@ -936,13 +937,15 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
                 exception ->
                   {:halt,
                    {:error, {exception.__struct__, location(__STACKTRACE__)}, Enum.reverse(history),
-                    Exception.message(exception)}}
+                    diagnostic(Map.from_struct(exception))}}
               catch
                 {:invariant, key, detail} ->
-                  {:halt, {:error, key, Enum.reverse(history), detail}}
+                  {:halt, {:error, key, Enum.reverse(history), diagnostic(detail)}}
 
                 kind, value ->
-                  {:halt, {:error, {kind, location(__STACKTRACE__)}, Enum.reverse(history), value}}
+                  {:halt,
+                   {:error, {kind, location(__STACKTRACE__)}, Enum.reverse(history),
+                    diagnostic(value)}}
               end
             end)
           after
@@ -954,7 +957,14 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
         send(parent, {ref, result})
       end)
 
+    await_history(pid, monitor, ref, [])
+  end
+
+  defp await_history(pid, monitor, ref, prefix) do
     receive do
+      {^ref, :step, cmd} ->
+        await_history(pid, monitor, ref, [cmd | prefix])
+
       {^ref, {:ok, _, _}} ->
         Process.demonitor(monitor, [:flush])
         :ok
@@ -964,13 +974,41 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
         error
 
       {:DOWN, ^monitor, :process, ^pid, why} ->
-        {:error, :fixture, [], why}
+        {:error, :fixture, Enum.reverse(prefix), diagnostic(why)}
     after
       10_000 ->
         Process.exit(pid, :kill)
-        flunk("writer history fixture timed out: #{inspect(events)}")
+        Process.demonitor(monitor, [:flush])
+        {:error, :fixture_timeout, Enum.reverse(prefix), :timeout}
     end
   end
+
+  # Match against the original bytes first; translate only the printed failure.
+  defp diagnostic(term) do
+    attempts = Map.new(Process.get(:nonces, %{}), fn {id, bytes} -> {bytes, {:attempt, id}} end)
+    label_values(term, attempts)
+  end
+
+  defp label_values(term, attempts) when is_map(term) do
+    Map.new(Map.to_list(term), fn
+      {:nonce, bytes} when is_binary(bytes) ->
+        {:nonce, Map.get(attempts, bytes, :unrecognized_nonce)}
+
+      {key, value} ->
+        {label_values(key, attempts), label_values(value, attempts)}
+    end)
+  end
+
+  defp label_values(term, attempts) when is_tuple(term),
+    do: term |> Tuple.to_list() |> Enum.map(&label_values(&1, attempts)) |> List.to_tuple()
+
+  defp label_values(term, attempts) when is_list(term),
+    do: Enum.map(term, &label_values(&1, attempts))
+
+  defp label_values(term, attempts) when is_binary(term), do: Map.get(attempts, term, term)
+  defp label_values(term, _) when is_pid(term), do: :process
+  defp label_values(term, _) when is_reference(term), do: :reference
+  defp label_values(term, _), do: term
 
   defp location([{module, fun, _, metadata} | _]), do: {module, fun, metadata[:line]}
   defp eq(_key, x, x), do: :ok
