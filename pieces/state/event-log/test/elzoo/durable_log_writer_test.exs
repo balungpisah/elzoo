@@ -773,3 +773,673 @@ defmodule Elzoo.DurableLog.WriterTest do
     refute Enum.any?(chunks[:imports], &match?({Elzoo.Checkpoint, _, _}, &1))
   end
 end
+
+defmodule Elzoo.DurableLog.WriterHistoryTest do
+  use ExUnit.Case, async: false
+
+  alias Elzoo.DurableLog, as: Log
+  alias Elzoo.DurableLog.{Codec, Memory, Record, Writer}
+
+  @stream "history"
+  @limits %{max_record_bytes: 64, max_batch_size: 8, max_checkpoint_bytes: 10_000}
+  @core [:append_a, :append_b, :pause, :release]
+  @events @core ++
+            [
+              :batch,
+              :rollback,
+              :lost_reply,
+              :replace_a,
+              :replace_b,
+              :kill_after_commit,
+              :duplicate,
+              :wrong_receipt,
+              :retain,
+              :stage,
+              :damage,
+              {:race, :a},
+              {:race, :b}
+            ]
+  @directed [
+    [:pause, :append_b, :wrong_receipt, :release, :replace_a],
+    [:pause, :rollback, :replace_a, :batch, :duplicate],
+    [:batch, :kill_after_commit, :replace_a, :append_b],
+    [:stage, :replace_a, :append_a],
+    [:append_a, :damage, :replace_a],
+    [:lost_reply, :replace_a, :batch, :retain],
+    [{:race, :a}, {:race, :b}, :batch],
+    [{:race, :b}, :duplicate, :retain],
+    [:pause, :replace_a, :batch, :release, :retain]
+  ]
+
+  # Two live Writers can both reach this gate using the same sampled head.
+  # The driver decides independently when each Store call and caller reply proceeds.
+  defmodule Gate do
+    for {op, arity} <- [head: 1, capabilities: 0, read: 3, read_at: 2, repair_torn_tail: 4] do
+      args = Macro.generate_arguments(arity, __MODULE__)
+
+      def unquote(op)({_, opts}, unquote_splicing(args)),
+        do: apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(args)])
+    end
+
+    def append({_, opts}, stream, expected, rows, items) do
+      send(opts.driver, {:at_store, self(), expected, rows})
+
+      receive do
+        :write -> :ok
+      end
+
+      result = Memory.append({Memory, opts}, stream, expected, rows, items)
+      send(opts.driver, {:after_store, self(), result})
+
+      receive do
+        :reply -> result
+      end
+    end
+  end
+
+  @tag :writer_history
+  @tag timeout: 120_000
+  test "committed prefix, writer views and receipts agree after every scheduled event" do
+    seed = System.get_env("ELZOO_WRITER_SEED", "605") |> String.to_integer()
+    soak = System.get_env("ELZOO_WRITER_SOAK") == "1"
+    {count, depth} = if soak, do: {160, 32}, else: {20, 10}
+    :rand.seed(:exsss, {605, seed, 1})
+    pairs = for a <- @events, b <- @events, do: [a, b]
+    triples = for a <- @core, b <- @core, c <- @core, do: [a, b, c]
+    # Damage and retention can terminate a stream. Keep them at the end of
+    # long histories so the scheduled writes and races still do actual work.
+    live = @events -- [:retain, :damage]
+
+    random =
+      for _ <- 1..count do
+        Enum.map(1..(depth - 1), fn _ -> Enum.random(live) end) ++ [Enum.random(@events)]
+      end
+
+    histories = @directed ++ pairs ++ triples ++ random
+    started = System.monotonic_time(:millisecond)
+
+    Enum.each(histories, fn events ->
+      case run_history(events) do
+        :ok ->
+          :ok
+
+        {:error, key, prefix, _} ->
+          minimal = shrink(prefix, key)
+          {:error, ^key, _, detail} = run_history(minimal)
+          path = Path.relative_to_cwd(__ENV__.file)
+
+          flunk(
+            "invariant=#{inspect(key)} seed=#{seed} minimal=#{inspect(minimal)}\n" <>
+              "replay: ELZOO_WRITER_SEED=#{seed} ELZOO_WRITER_SOAK=#{if soak, do: 1, else: 0} mix test --only writer_history #{path}\n#{inspect(detail)}"
+          )
+      end
+    end)
+
+    IO.puts(
+      "Writer histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} seed=#{seed} elapsed_ms=#{System.monotonic_time(:millisecond) - started}"
+    )
+  end
+
+  defp shrink(trace, key) do
+    shorter =
+      trace
+      |> Enum.with_index()
+      |> Enum.find_value(fn {_, i} ->
+        case run_history(List.delete_at(trace, i)) do
+          {:error, ^key, prefix, _} -> {:found, prefix}
+          _ -> nil
+        end
+      end)
+
+    case shorter do
+      nil -> trace
+      {:found, prefix} -> shrink(prefix, key)
+    end
+  end
+
+  # Isolating each history also isolates delayed EXIT and gate messages during shrinking.
+  defp run_history(events) do
+    parent = self()
+    ref = make_ref()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        Process.flag(:trap_exit, true)
+
+        result =
+          try do
+            {:ok, memory} = Memory.start_link(fold: fold(), limits: @limits)
+            Process.put(:history_store, Memory.store(memory))
+            Process.put(:resources, [memory])
+            Process.put(:nonces, %{})
+
+            model = %{
+              rows: [],
+              views: %{a: nil, b: nil},
+              low: 0,
+              receipts: [],
+              pending: nil,
+              next: 1,
+              damaged: false
+            }
+
+            model = model |> reopen(:a) |> reopen(:b)
+
+            Enum.reduce_while(events, {:ok, model, []}, fn cmd, {:ok, model, prefix} ->
+              history = [cmd | prefix]
+
+              try do
+                next = step(model, cmd)
+                check(next)
+                {:cont, {:ok, next, history}}
+              rescue
+                exception ->
+                  {:halt,
+                   {:error, {exception.__struct__, location(__STACKTRACE__)}, Enum.reverse(history),
+                    Exception.message(exception)}}
+              catch
+                {:invariant, key, detail} ->
+                  {:halt, {:error, key, Enum.reverse(history), detail}}
+
+                kind, value ->
+                  {:halt, {:error, {kind, location(__STACKTRACE__)}, Enum.reverse(history), value}}
+              end
+            end)
+          after
+            for child <- Process.get(:resources, []),
+                Process.alive?(child),
+                do: Process.exit(child, :kill)
+          end
+
+        send(parent, {ref, result})
+      end)
+
+    receive do
+      {^ref, {:ok, _, _}} ->
+        Process.demonitor(monitor, [:flush])
+        :ok
+
+      {^ref, error} ->
+        Process.demonitor(monitor, [:flush])
+        error
+
+      {:DOWN, ^monitor, :process, ^pid, why} ->
+        {:error, :fixture, [], why}
+    after
+      10_000 ->
+        Process.exit(pid, :kill)
+        flunk("writer history fixture timed out: #{inspect(events)}")
+    end
+  end
+
+  defp location([{module, fun, _, metadata} | _]), do: {module, fun, metadata[:line]}
+  defp eq(_key, x, x), do: :ok
+
+  defp eq(key, expected, actual),
+    do: throw({:invariant, key, %{expected: expected, actual: actual}})
+
+  defp fold,
+    do: %{
+      initial: [],
+      kinds: %{"added" => :state_bearing},
+      versions: [1],
+      destinations: [],
+      reduce: fn xs, _, _, p -> xs ++ [p] end
+    }
+
+  defp store, do: Process.get(:history_store)
+  defp pid(slot), do: Process.get({:writer, slot})
+  defp remember(pid), do: Process.put(:resources, [pid | Process.get(:resources, [])])
+  defp nonce(id), do: Map.fetch!(Process.get(:nonces), id)
+
+  defp stop(slot) do
+    if child = Process.delete({:writer, slot}) do
+      monitor = Process.monitor(child)
+      Process.exit(child, :kill)
+
+      receive do
+        {:DOWN, ^monitor, :process, ^child, _} -> :ok
+      after
+        1_000 -> throw({:invariant, :stop_timeout, slot})
+      end
+    end
+  end
+
+  defp reopen(m, slot) do
+    stop(slot)
+    {_, opts} = store()
+
+    result =
+      Writer.start_link(
+        store: {Gate, Map.put(opts, :driver, self())},
+        stream: @stream,
+        fold: fold(),
+        limits: @limits
+      )
+
+    cond do
+      m.damaged ->
+        eq(:damaged_start, true, match?({:error, {:replay_damaged, _}}, result))
+        put_in(m.views[slot], nil)
+
+      m.low > 0 ->
+        eq(:pruned_start, {:error, {:storage, {:pruned, m.low}}}, result)
+        put_in(m.views[slot], nil)
+
+      true ->
+        {:ok, child} = result
+        remember(child)
+        Process.put({:writer, slot}, child)
+        put_in(m.views[slot], payloads(m.rows))
+    end
+  end
+
+  defp payloads(rows), do: Enum.map(rows, &elem(&1, 1))
+  defp step(m, :replace_a), do: reopen(m, :a)
+  defp step(m, :replace_b), do: reopen(m, :b)
+  defp step(m, :duplicate), do: replay_probe(m)
+  defp step(m, :wrong_receipt), do: wrong_receipt(m)
+  defp step(m, :retain), do: retain(m)
+  defp step(m, :damage), do: damage(m)
+  defp step(m, :stage), do: stage(m)
+  defp step(m, :release), do: settle_pending(m, :release)
+  defp step(m, :rollback), do: settle_pending(m, :rollback)
+  defp step(m, {:race, winner}), do: race(m, winner)
+
+  defp step(m, cmd) do
+    {slot, values, fault} =
+      case cmd do
+        :append_a -> {:a, ["same"], :normal}
+        :append_b -> {:b, ["same"], :normal}
+        :batch -> {:a, ["first", "second"], :normal}
+        :pause -> {:a, ["same"], :pause}
+        :lost_reply -> {:a, ["same"], :lost_reply}
+        :kill_after_commit -> {:a, ["same"], :kill}
+      end
+
+    if m.views[slot] && not m.damaged && m.low == 0 && (fault != :pause || is_nil(m.pending)) do
+      {request, m} = begin_write(m, slot, values)
+      if fault == :pause, do: Memory.fault(store(), :append, {:pause, :delayed})
+      if fault == :lost_reply, do: Memory.fault(store(), :append, :reply_loss)
+      perform(m, request, fault)
+    else
+      m
+    end
+  end
+
+  defp begin_write(m, slot, values) do
+    child = pid(slot)
+    parent = self()
+    tag = make_ref()
+    args = Enum.map(values, &{"added", 1, &1})
+
+    caller =
+      spawn_link(fn ->
+        answer =
+          try do
+            Writer.append(child, args)
+          catch
+            :exit, _ -> :caller_exit
+          end
+
+        send(parent, {tag, answer})
+      end)
+
+    remember(caller)
+    expected = length(m.views[slot])
+    id = m.next
+
+    receive do
+      {:at_store, ^child, actual, rows} ->
+        eq(:writer_expected, expected, actual)
+        witness = hd(rows).nonce
+        eq(:fresh_attempt, false, witness in Map.values(Process.get(:nonces)))
+
+        eq(
+          :request_rows,
+          Enum.with_index(values, expected + 1),
+          Enum.map(rows, &{&1.payload, &1.sequence})
+        )
+
+        eq(:one_nonce, [witness], Enum.uniq(Enum.map(rows, & &1.nonce)))
+        Process.put(:nonces, Map.put(Process.get(:nonces), id, witness))
+    after
+      1000 -> throw({:invariant, :missing_store_call, slot})
+    end
+
+    r = %{slot: slot, id: id, expected: expected, values: values, tag: tag, child: child}
+    {r, %{m | next: id + 1, receipts: [Map.take(r, [:id, :expected, :values]) | m.receipts]}}
+  end
+
+  defp perform(m, r, fault) do
+    send(r.child, :write)
+
+    finish_write(m, r, fault)
+  end
+
+  defp finish_write(m, r, fault) do
+    actual =
+      receive do
+        {:after_store, child, result} when child == r.child -> result
+      after
+        1000 -> throw({:invariant, :store_timeout, r.slot})
+      end
+
+    fits = r.expected == length(m.rows)
+
+    committed =
+      if fits && fault != :pause, do: m.rows ++ Enum.map(r.values, &{r.id, &1}), else: m.rows
+
+    normal = if fits, do: {:committed, length(committed)}, else: {:conflict, length(m.rows)}
+
+    if fault in [:pause, :lost_reply] do
+      eq(:uncertain_store, true, match?({:indeterminate, %{}}, actual))
+    else
+      expected =
+        if fits, do: normal, else: {:conflict, %{expected: r.expected, observed: length(m.rows)}}
+
+      eq(:store_cas, expected, actual)
+    end
+
+    # At this barrier a writer cannot reply or fold; fresh reads must already see the commit.
+    check_head(committed, m.low)
+    if fault == :kill, do: stop(r.slot), else: send(r.child, :reply)
+
+    answer =
+      receive do
+        {tag, result} when tag == r.tag -> result
+      after
+        1000 -> throw({:invariant, :caller_reply_timeout, r.slot})
+      end
+
+    next = %{m | rows: committed}
+
+    case fault do
+      :kill ->
+        eq(:killed_caller, :caller_exit, answer)
+        put_in(next.views[r.slot], nil)
+
+      f when f in [:pause, :lost_reply] ->
+        eq(:indeterminate, true, match?({:indeterminate, %{}}, answer))
+        {:indeterminate, info} = answer
+        eq(:receipt_identity, {r.expected, nonce(r.id)}, {info.expected, info.nonce})
+        monitor = Process.monitor(r.child)
+
+        receive do
+          {:DOWN, ^monitor, :process, _, _} -> :ok
+        after
+          1000 -> throw({:invariant, :indeterminate_owner_lived, r.slot})
+        end
+
+        Process.delete({:writer, r.slot})
+        next = put_in(next.views[r.slot], nil)
+        if f == :pause, do: %{next | pending: r}, else: next
+
+      :normal ->
+        eq(:caller_cas, normal, answer)
+        put_in(next.views[r.slot], payloads(committed))
+    end
+  end
+
+  defp race(m, winner) do
+    if m.low == 0 and not m.damaged do
+      m = m |> reopen(:a) |> reopen(:b)
+      {a, m} = begin_write(m, :a, ["same"])
+      {b, m} = begin_write(m, :b, ["same"])
+      {first, second} = if winner == :a, do: {a, b}, else: {b, a}
+      # Queue both real CAS calls before allowing Memory to process either.
+      # The command records which request is first, so its schedule survives shrinking.
+      {_, %{pid: memory}} = store()
+      :ok = :sys.suspend(memory)
+
+      try do
+        for request <- [first, second] do
+          send(request.child, :write)
+          wait_for_append(memory, request.child, System.monotonic_time(:millisecond) + 1_000)
+        end
+      after
+        :ok = :sys.resume(memory)
+      end
+
+      m |> finish_write(first, :normal) |> finish_write(second, :normal)
+    else
+      m
+    end
+  end
+
+  defp wait_for_append(memory, writer, deadline) do
+    {:messages, queue} = Process.info(memory, :messages)
+    queued = Enum.any?(queue, &match?({:"$gen_call", {^writer, _}, {:operation, :append, _}}, &1))
+
+    cond do
+      queued ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        throw({:invariant, :cas_call_not_queued, :append})
+
+      true ->
+        Process.sleep(1)
+        wait_for_append(memory, writer, deadline)
+    end
+  end
+
+  defp settle_pending(%{pending: nil} = m, _), do: m
+
+  defp settle_pending(m, :rollback) do
+    eq(:rollback, :ok, Memory.conformance_hook(store(), :rollback, [:delayed]))
+    %{m | pending: nil}
+  end
+
+  defp settle_pending(m, :release) do
+    r = m.pending
+
+    if r.expected == length(m.rows) do
+      rows = m.rows ++ Enum.map(r.values, &{r.id, &1})
+      eq(:late_commit, {:committed, length(rows)}, Memory.release(store(), :delayed))
+      %{m | rows: rows, pending: nil}
+    else
+      eq(
+        :fenced_release,
+        {:conflict, %{expected: r.expected, observed: length(m.rows)}},
+        Memory.release(store(), :delayed)
+      )
+
+      %{m | pending: nil}
+    end
+  end
+
+  defp record(seq, id, payload) do
+    row = %Record{
+      stream: @stream,
+      sequence: seq,
+      kind: "added",
+      schema_version: 1,
+      payload: payload,
+      nonce: nonce(id)
+    }
+
+    %{row | digest: Log.digest(row)}
+  end
+
+  defp expected_records(m),
+    do: m.rows |> Enum.with_index(1) |> Enum.map(fn {{id, p}, seq} -> record(seq, id, p) end)
+
+  defp check_head(rows, low) do
+    {:ok, head} = Memory.head(store(), @stream)
+    eq(:atomic_head, {length(rows), low}, {head.revision, head.low_water})
+  end
+
+  defp check(m) do
+    check_head(m.rows, m.low)
+    {:ok, rows, _} = Memory.read(store(), @stream, m.low + 1, 256)
+    expected = m |> expected_records() |> Enum.drop(m.low)
+
+    if m.damaged do
+      eq(
+        :committed_damage,
+        true,
+        match?(%{cursor: {_, true, _}}, Log.replay(rows, length(m.rows), fold()))
+      )
+    else
+      eq(:durable_rows, expected, rows)
+
+      for {s, view} <- m.views,
+          view != nil,
+          do: eq(:writer_view, view, Writer.query(pid(s), &Function.identity/1))
+
+      if m.low == 0 do
+        {:ok, fresh} =
+          Writer.start_link(store: store(), stream: @stream, fold: fold(), limits: @limits)
+
+        try do
+          eq(:fresh_fold, payloads(m.rows), Writer.query(fresh, &Function.identity/1))
+        after
+          GenServer.stop(fresh)
+        end
+      end
+
+      for r <- m.receipts do
+        wanted =
+          Enum.with_index(r.values, r.expected + 1) |> Enum.map(fn {p, n} -> record(n, r.id, p) end)
+
+        eq(
+          :confirmation,
+          confirm_expected(m, r),
+          Log.confirm(store(), @stream, r.expected, nonce(r.id), wanted)
+        )
+      end
+    end
+  end
+
+  defp confirm_expected(m, r) do
+    cells =
+      for seq <- (r.expected + 1)..(r.expected + length(r.values)),
+          do: if(seq <= m.low, do: :pruned, else: Enum.at(m.rows, seq - 1, :absent))
+
+    cond do
+      :absent in cells ->
+        {:unknown, :unfenced}
+
+      :pruned in cells ->
+        {:unknown, :malformed}
+
+      cells == Enum.map(r.values, &{r.id, &1}) ->
+        {:committed, r.expected + length(cells)}
+
+      length(Enum.uniq(Enum.map(cells, &elem(&1, 0)))) == 1 && elem(hd(cells), 0) != r.id ->
+        :superseded
+
+      true ->
+        {:unknown, :mismatch}
+    end
+  end
+
+  defp wrong_receipt(m) do
+    if not m.damaged && m.low == 0 do
+      for r <- m.receipts,
+          length(r.values) == 1,
+          {other, p} <- Enum.slice(m.rows, r.expected, 1),
+          other != r.id do
+        actual = record(r.expected + 1, other, p)
+
+        eq(
+          :receipt_nonce,
+          :superseded,
+          Log.confirm(store(), @stream, r.expected, nonce(r.id), [actual])
+        )
+      end
+    end
+
+    m
+  end
+
+  defp replay_probe(m) do
+    if m.rows != [] && m.low == 0 && not m.damaged do
+      [first | _] = rows = expected_records(m)
+      duplicated = Log.replay([first | rows], length(rows), fold())
+      eq(:duplicate_once, payloads(m.rows), duplicated.model)
+      eq(:duplicate_cursor, {length(rows), false, []}, duplicated.cursor)
+      other = %{first | payload: "changed"}
+      other = %{other | digest: Log.digest(other)}
+      inconsistent = Log.replay([first, other | tl(rows)], length(rows), fold())
+
+      eq(
+        :conflicting_identity,
+        true,
+        match?({_, true, [{:corrupt, 1, :sequence_identity_mismatch} | _]}, inconsistent.cursor)
+      )
+    end
+
+    m
+  end
+
+  defp retain(m) do
+    n = length(m.rows)
+
+    if n > m.low && not m.damaged && is_nil(m.pending) do
+      seen = Map.new(expected_records(m), &{&1.sequence, &1.digest})
+
+      c = %{
+        stream: @stream,
+        sequence: n,
+        fold_version: 1,
+        model: "saved",
+        cursor: {n, false, []},
+        seen: seen,
+        nonce: <<1::128>>
+      }
+
+      checkpoint = Map.put(c, :digest, Codec.hash(Codec.checkpoint_bytes(c)))
+      eq(:retention_anchor, {:committed, n}, Memory.put_checkpoint(store(), checkpoint))
+      eq(:retention, {:committed, n}, Memory.retain(store(), @stream, m.low, n, <<2::128>>))
+      stop(:a)
+      stop(:b)
+      %{m | low: n, views: %{a: nil, b: nil}}
+    else
+      m
+    end
+  end
+
+  defp damage(m) do
+    if m.rows != [] && m.low == 0 && not m.damaged && is_nil(m.pending) do
+      :ok = Memory.corrupt(store(), :records, {@stream, 1}, %{digest: <<0::256>>})
+      %{m | damaged: true} |> reopen(:a) |> reopen(:b)
+    else
+      m
+    end
+  end
+
+  defp stage(m) do
+    if m.low == 0 && not m.damaged && is_nil(m.pending) do
+      n = length(m.rows) + 1
+      token = <<255::128>>
+
+      r = %Record{
+        stream: @stream,
+        sequence: n,
+        kind: "added",
+        schema_version: 1,
+        payload: "uncommitted",
+        nonce: token
+      }
+
+      r = %{r | digest: Log.digest(r)}
+      Memory.fault(store(), :append, :stage)
+
+      eq(
+        :staged_unknown,
+        true,
+        match?({:indeterminate, _}, Memory.append(store(), @stream, n - 1, [r], []))
+      )
+
+      {:ok, rows, head} = Log.read(store(), @stream, 1, 256)
+      eq(:staged_torn, :torn, Log.replay(rows, head, fold()).tail)
+      next = reopen(m, :a)
+      eq(:repair_fences, true, match?({:conflict, _}, Memory.release(store(), token)))
+      next
+    else
+      m
+    end
+  end
+end
