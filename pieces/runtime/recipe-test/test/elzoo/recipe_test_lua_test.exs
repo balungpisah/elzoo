@@ -432,14 +432,10 @@ defmodule Elzoo.RecipeTestLuaTest do
 
   describe "lua_tool_module_call" do
     @tag :golden_record
-    test "the sandbox module call gives the frozen record", %{executable: executable} do
+    test "an agent calls the Lua tool, which makes one module call and gives the frozen record",
+         %{executable: executable} do
       entry = put_in(lua_entry(), [:limits, "wall_ms"], 1_000)
       assert {:ok, record} = RecipeTest.run(lua_agent_spec(executable, nil, entry))
-      RecipeTest.RecordFixture.assert_record(:lua_module_call, record)
-    end
-
-    test "an agent calls the Lua tool, which makes one module call", %{executable: executable} do
-      assert {:ok, record} = RecipeTest.run(lua_agent_spec(executable))
       assert record.asked == %{{:model, "scripted-model"} => 2, {:tool, "calc_add"} => 1}
 
       child = child_id(2, "d1:t:1:1")
@@ -502,6 +498,8 @@ defmodule Elzoo.RecipeTestLuaTest do
             do: input
 
       assert [%{"outcome" => "completed", "payload" => %{"result" => %{"n" => 2}}}] = modules
+
+      RecipeTest.RecordFixture.assert_record(:lua_module_call, record)
     end
 
     test "a root graph tool node gives the object of the Lua tool", %{executable: executable} do
