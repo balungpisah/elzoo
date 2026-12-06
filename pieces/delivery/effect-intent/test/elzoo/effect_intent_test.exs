@@ -1156,11 +1156,13 @@ defmodule Elzoo.EffectIntent.HistoryTest do
           {:ok, covered} ->
             MapSet.union(seen, covered)
 
-          {:failure, invariant, history, expected, got} ->
+          {:failure, invariant, history, _, _} ->
             minimal = minimize(history, invariant)
+            {:failure, ^invariant, _, expected, got} = run_history(minimal)
+            path = Path.relative_to_cwd(__ENV__.file)
 
             flunk(
-              "invariant=#{inspect(invariant)} seed=#{seed} replay with ELZOO_INTENT_SEED=#{seed} ELZOO_INTENT_SOAK=#{if soak, do: 1, else: 0}\n" <>
+              "invariant=#{inspect(invariant)} seed=#{seed} replay with ELZOO_INTENT_SEED=#{seed} ELZOO_INTENT_SOAK=#{if soak, do: 1, else: 0} mix test --only intent_history #{path}\n" <>
                 "minimal failing subsequence=#{inspect(minimal, limit: :infinity)}\nexpected=#{inspect(expected)} got=#{inspect(got)}"
             )
         end
@@ -1171,6 +1173,17 @@ defmodule Elzoo.EffectIntent.HistoryTest do
     IO.puts(
       "EffectIntent histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} phase_event_transitions=#{MapSet.size(coverage)} seed=#{seed} elapsed_ms=#{elapsed}"
     )
+
+    if System.get_env("ELZOO_INTENT_COVERAGE") == "1" do
+      for {{active, phase, next_active, next_phase}, edges} <-
+            coverage |> Enum.group_by(fn {a, p, _, b, q} -> {a, p, b, q} end) |> Enum.sort() do
+        events = edges |> Enum.map(&elem(&1, 2)) |> Enum.sort()
+
+        IO.puts(
+          "EffectIntent edge #{inspect({active, phase})} -> #{inspect({next_active, next_phase})} on #{inspect(events)}"
+        )
+      end
+    end
   end
 
   # Deletion-minimal for the same assertion, with fresh owners and stores on
