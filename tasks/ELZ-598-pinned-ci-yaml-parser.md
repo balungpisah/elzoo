@@ -37,8 +37,11 @@ wheel), `scripts/vendor/ruamel-yaml-0.19.1/**` (upstream distribution
 metadata, license/notices and provenance/hash manifest),
 `scripts/ci-yaml-parser.py` (stdlib-only verified-import helper),
 `scripts/test-ci-runners.py` (pin and smoke tests only), `.gitattributes`
-(only exact-file whitespace attributes for the upstream METADATA
-and WHEEL files, respectively disabling blank-at-eol and blank-at-eof),
+(only the exact-file whitespace attributes for the upstream METADATA
+and WHEEL files, respectively disabling blank-at-eol and blank-at-eof,
+and `-text` for the 39 mapped wheel member files: the package root
+`scripts/vendor/ruamel/**` and the five exact distribution metadata/license
+files, not the local provenance/manifest records or any other paths),
 ordinary publication files and generated plan views. CI dependency
 change, full hosted check. No changes to workflows, guard behavior,
 queue, runner policy, other dependencies, toolchain pins or Piece Contracts.
@@ -160,6 +163,17 @@ queue, runner policy, other dependencies, toolchain pins or Piece Contracts.
   test: it fails. Temporarily enable duplicate-key acceptance in the
   smoke test and run its refusal test: it fails. Restore every
   temporary edit; retain only the executable fixture tests.
+- Preserve all 39 exact wheel member bytes on a fresh Git checkout even
+  with `core.autocrlf=true`; disable line-ending conversion only for the
+  mapped wheel members and keep the two existing whitespace attributes.
+  Exercise an actual fresh Git checkout of a disposable fixture inventory
+  (a Git index checkout to an empty directory is sufficient, with no
+  changes to the canonical repository or actual Git user configuration).
+  Run the isolated smoke helper from those checked-out bytes and assert
+  success with the same manifest and origin contract; temporarily remove
+  the `-text` attributes and show that fixture's integrity check fails
+  before parser import, then restore. Do not normalize source bytes in
+  the verifier or modify upstream files.
 - Relevant guard checks, roadmap/claims and diff checks. Local broad
   Mix gate optional under AGENTS.md section 5. Full hosted Check and
   Gleam on exact head, independent review and applicable automated
