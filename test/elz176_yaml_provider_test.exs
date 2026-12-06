@@ -256,14 +256,40 @@ defmodule Elzoo.Elz176YamlProviderTest do
       # Exactly the stated size in bytes.
       assert byte_size(document) == size
 
-      task = Task.async(fn -> :timer.tc(fn -> read(document) end) end)
-      result = Task.yield(task, 5_000) || Task.shutdown(task)
+      started = System.monotonic_time(:microsecond)
 
-      assert {:ok, {microseconds, {:ok, map}}} = result
-      assert is_map(map) and map_size(map) > 1
-      assert map["k0"] == %{"a" => %{"b" => %{"c" => "v0"}}}
+      task =
+        Task.async(fn ->
+          {:reductions, before} = Process.info(self(), :reductions)
+          {microseconds, parsed} = :timer.tc(fn -> read(document) end)
+          {:reductions, after_parse} = Process.info(self(), :reductions)
+          {microseconds, parsed, after_parse - before}
+        end)
 
-      IO.puts("ELZ-176: bounded_time bytes=#{size} microseconds=#{microseconds}")
+      yielded = Task.yield(task, 5_000)
+      caller_us = System.monotonic_time(:microsecond) - started
+
+      case yielded do
+        nil ->
+          {cleanup_us, _shutdown_result} = :timer.tc(fn -> Task.shutdown(task) end)
+
+          flunk(
+            "ELZ-176: bounded_time bytes=#{size} yield exceeded 5000 ms; caller_us=#{caller_us} cleanup_us=#{cleanup_us}"
+          )
+
+        result ->
+          assert {:ok, {microseconds, {:ok, map}, reductions}} = result
+
+          IO.puts(
+            "ELZ-176: bounded_time bytes=#{size} microseconds=#{microseconds} caller_us=#{caller_us} cleanup_us=0 reductions=#{reductions}"
+          )
+
+          assert microseconds <= 5_000_000,
+                 "ELZ-176: bounded_time bytes=#{size} parse exceeded 5000000 us: #{microseconds}"
+
+          assert is_map(map) and map_size(map) > 1
+          assert map["k0"] == %{"a" => %{"b" => %{"c" => "v0"}}}
+      end
     end
   end
 
