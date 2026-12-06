@@ -17403,6 +17403,30 @@
       "issue": 1547,
       "url": "https://github.com/balungpisah/elzoo/issues/1547",
       "issue_body_sha256": "b7da9a3eda3a02508ffad33115bce0f2ec29cb66e7c38e4f2233937074a74cd8"
+    },
+    {
+      "id": "ELZ-601",
+      "title": "ELZ-601 \u2014 ELZ-176: reduce YAML construction latency without changing its contract",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-176",
+        "ELZ-590"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-601-yaml-provider-parser-latency.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1557,
+      "url": "https://github.com/balungpisah/elzoo/issues/1557",
+      "issue_body_sha256": "b6861833d564b15e3c68eaf24810b2b5a5939d6d183588fc27fd0aa77440a667"
     }
   ],
   "entries": [
