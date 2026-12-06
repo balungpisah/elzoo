@@ -423,6 +423,398 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     assert tail == revision + 1
   end
 
+  # Each history has a fresh stream. Only one history mutates the schema-wide
+  # prefix identity at a time. A replay therefore needs no previous history.
+  @append_events [
+    :batch,
+    :wrong_revision,
+    :lost_reply,
+    :rollback,
+    :cas_commit,
+    :cas_abort,
+    :precommit_commit,
+    :precommit_abort
+  ]
+  @prefix_events [:replace, :undo_replace, :remove, :restore, :reader_first, :writer_first, :retain]
+
+  @tag :postgres_history
+  @tag timeout: 120_000
+  test "ELZ-606 bounded histories of atomic appends and guarded reads", c do
+    :ok = migrate(c)
+
+    :ok =
+      Ecto.Migrator.up(TestRepo, 3, Elzoo.DurableLog.TestLookupMigration,
+        prefix: c.prefix,
+        log: false
+      )
+
+    controller = start_supervised!(PostgresHarness)
+    fold = %{@fold | reduce: &reduce/4, destinations: ["sink"]}
+    limits = %{max_record_bytes: 64, max_batch_size: 8, max_checkpoint_bytes: 10_000}
+
+    c =
+      Map.merge(c, %{
+        writer: PostgresHarness.attach(TestRepo, c.prefix, fold, limits, controller),
+        controller: controller
+      })
+
+    seed = String.to_integer(System.get_env("ELZOO_SQL_SEED", "606"))
+    soak = System.get_env("ELZOO_SQL_SOAK") == "1"
+    started = System.monotonic_time(:millisecond)
+
+    suites = [
+      {"append", @append_events, &append_history/2},
+      {"prefix", @prefix_events, &prefix_history/2}
+    ]
+
+    {histories, commands} =
+      Enum.reduce(suites, {0, 0}, fn {name, events, run}, {histories, commands} ->
+        :rand.seed(:exsss, {606, seed, length(events)})
+
+        traces =
+          case System.get_env("ELZOO_SQL_REPLAY") do
+            nil ->
+              {count, depth} = if soak, do: {24, 12}, else: {4, 6}
+
+              Enum.map(events, &[&1]) ++
+                for(a <- events, b <- events, do: [a, b]) ++
+                for _ <- 1..count, do: for(_ <- 1..depth, do: Enum.random(events))
+
+            replay ->
+              [domain, steps] = String.split(replay, "/", parts: 2)
+              if domain not in ["append", "prefix"], do: flunk("unknown replay domain")
+
+              if domain == name do
+                [
+                  Enum.map(String.split(steps, ",", trim: true), fn step ->
+                    Enum.find(events, &(Atom.to_string(&1) == step)) ||
+                      flunk("unknown event #{step}")
+                  end)
+                ]
+              else
+                []
+              end
+          end
+
+        Enum.each(traces, fn trace ->
+          attempt = fn steps ->
+            stream = "history-" <> Integer.to_string(System.unique_integer([:positive]))
+
+            try do
+              run.(Map.put(c, :stream, stream), steps)
+              :ok
+            catch
+              {:invariant, _, _, _} = failure -> failure
+            after
+              PostgresHarness.cleanup(controller)
+            end
+          end
+
+          case attempt.(trace) do
+            :ok ->
+              :ok
+
+            {:invariant, invariant, _, _} ->
+              minimal = shrink_history(trace, invariant, attempt)
+              {:invariant, ^invariant, expected, observed} = attempt.(minimal)
+
+              flunk(
+                "seed=#{seed} invariant=#{invariant} minimal=#{inspect(minimal)} " <>
+                  "expected=#{inspect(expected)} observed=#{inspect(observed)}\n" <>
+                  "ELZOO_SQL_SEED=#{seed} ELZOO_SQL_REPLAY=#{name}/#{Enum.join(minimal, ",")} " <>
+                  "mix test --only postgres_history pieces/integration/sql/test/elzoo/durable_log_postgres_prefix_identity_test.exs"
+              )
+          end
+        end)
+
+        {histories + length(traces), commands + Enum.sum(Enum.map(traces, &length/1))}
+      end)
+
+    IO.puts(
+      "ELZOO PostgreSQL histories seed=#{seed} histories=#{histories} commands=#{commands} elapsed_ms=#{System.monotonic_time(:millisecond) - started}"
+    )
+  end
+
+  defp shrink_history(trace, invariant, run) do
+    smaller =
+      trace
+      |> Enum.with_index()
+      |> Enum.find_value(fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:invariant, ^invariant, _, _}, run.(candidate)), do: candidate
+      end)
+
+    if smaller, do: shrink_history(smaller, invariant, run), else: trace
+  end
+
+  defp expect(_invariant, same, same), do: :ok
+  defp expect(invariant, expected, observed), do: throw({:invariant, invariant, expected, observed})
+
+  # A committed batch contributes two keyed rows and one pending effect.
+  # Competing requests have distinct bytes even at the same expected version.
+  defp batch(stream, expected, attempt) do
+    nonce = <<attempt::128>>
+
+    rows =
+      for seq <- (expected + 1)..(expected + 2) do
+        row = record(stream, seq, nonce)
+        Map.put(row, :lookup_key, "k-#{attempt}-#{seq}")
+      end
+
+    {rows, Elzoo.Outbox.new(stream, expected + 2, 1, "sink", "send-#{attempt}", nonce)}
+  end
+
+  defp issue_batch(c, expected, {rows, item}),
+    do: Postgres.append(c.writer, c.stream, expected, rows, [item])
+
+  defp append_history(c, steps) do
+    Enum.reduce(Enum.with_index(steps, 1), [], fn {event, index}, committed ->
+      revision = 2 * length(committed)
+      a = batch(c.stream, revision, 2 * index)
+      b = batch(c.stream, revision, 2 * index + 1)
+
+      # The model decides visibility before either connection executes.
+      next =
+        case event do
+          op when op in [:batch, :lost_reply, :cas_commit, :precommit_commit] -> committed ++ [a]
+          op when op in [:cas_abort, :precommit_abort] -> committed ++ [b]
+          op when op in [:rollback, :wrong_revision] -> committed
+        end
+
+      case event do
+        :batch ->
+          expect(:batch_result, {:committed, revision + 2}, issue_batch(c, revision, a))
+
+        :wrong_revision ->
+          wrong = if revision == 0, do: 1, else: revision - 1
+
+          expect(
+            :expected_revision,
+            {:conflict, %{expected: wrong, observed: revision}},
+            issue_batch(c, wrong, batch(c.stream, wrong, 2 * index))
+          )
+
+        :lost_reply ->
+          PostgresHarness.hook(c.writer, :inject, [:append, :reply_loss])
+          expect(:lost_reply, :indeterminate, elem(issue_batch(c, revision, a), 0))
+
+        :rollback ->
+          PostgresHarness.hook(c.writer, :inject, [:append, :rollback])
+          expect(:rolled_back_reply, :indeterminate, elem(issue_batch(c, revision, a), 0))
+
+        race ->
+          race_batches(c, race, revision, committed, a, b)
+      end
+
+      observe_committed(c, next)
+      next
+    end)
+  end
+
+  defp race_batches(c, race, revision, committed, a, b) do
+    commits = race in [:cas_commit, :precommit_commit]
+    phase = if race in [:cas_abort, :cas_commit], do: :after_head_cas, else: :before_commit
+    token = make_ref()
+    PostgresHarness.hook(c.writer, :inject, [:append, {:pause, token, phase}])
+    expect(:held_reply, :indeterminate, elem(issue_batch(c, revision, a), 0))
+    %{backend: blocker} = PostgresHarness.paused(c.controller, token)
+    parent = self()
+
+    contender =
+      Task.async(fn ->
+        TestRepo.checkout(fn ->
+          send(parent, {token, backend()})
+          issue_batch(c, revision, b)
+        end)
+      end)
+
+    try do
+      waiting =
+        receive do
+          {^token, pid} -> pid
+        after
+          5_000 -> throw({:invariant, :second_connection, :connected, :timeout})
+        end
+
+      expect(:writer_lock, :blocked, observe_block(contender, waiting, blocker, 500))
+      observe_committed(c, committed)
+      finish = if commits, do: :release, else: :rollback
+
+      expect(
+        :holder_outcome,
+        if(commits, do: {:committed, revision + 2}, else: :ok),
+        PostgresHarness.hook(c.writer, finish, [token])
+      )
+
+      expected =
+        if commits,
+          do: {:conflict, %{expected: revision, observed: revision + 2}},
+          else: {:committed, revision + 2}
+
+      expect(:cas_winner, expected, Task.await(contender, 5_000))
+    after
+      PostgresHarness.hook(c.writer, :rollback, [token])
+      Task.shutdown(contender, :brutal_kill)
+    end
+  end
+
+  defp observe_committed(c, batches) do
+    rows = Enum.flat_map(batches, &elem(&1, 0))
+    items = Enum.map(batches, &elem(&1, 1))
+    expected_head = if rows == [], do: [], else: [[length(rows), 0]]
+
+    expected_rows =
+      for r <- rows,
+          do: [r.sequence, r.kind, r.schema_version, r.payload, r.nonce, r.digest, r.lookup_key]
+
+    expected_items =
+      for i <- items,
+          do: [
+            i.sequence,
+            i.position,
+            i.destination,
+            i.payload,
+            i.nonce,
+            i.digest,
+            "pending",
+            nil,
+            nil
+          ]
+
+    {:ok, {head, records, outbox}} =
+      TestRepo.transaction(fn ->
+        sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+        {sql("SELECT revision, low_water FROM #{c.schema}.elzoo_log_heads WHERE stream=$1", [
+           c.stream
+         ]).rows,
+         sql(
+           "SELECT sequence,kind,schema_version,payload,nonce,digest,lookup_key FROM #{records(c)} WHERE stream=$1 ORDER BY sequence",
+           [c.stream]
+         ).rows,
+         sql(
+           "SELECT sequence,position,destination,payload,nonce,digest,state,ack_nonce,ack_digest FROM #{c.schema}.elzoo_outbox WHERE stream=$1 ORDER BY sequence,position",
+           [c.stream]
+         ).rows}
+      end)
+
+    expect(:atomic_head, expected_head, head)
+    expect(:keyed_records, expected_rows, records)
+    expect(:pending_outbox, expected_items, outbox)
+    expect(:fresh_pending, {:ok, items}, Elzoo.Outbox.pending(c.writer, c.stream, 64))
+
+    case List.last(rows) do
+      nil -> expect(:fresh_lookup, {:ok, :absent}, Postgres.lookup(c.writer, c.stream, "absent"))
+      row -> expect(:fresh_lookup, {:ok, row}, Postgres.lookup(c.writer, c.stream, row.lookup_key))
+    end
+  end
+
+  defp prefix_history(c, steps) do
+    original = record(c.stream, 1, <<1::128>>)
+    expect(:seed_append, {:committed, 1}, Postgres.append(c.writer, c.stream, 0, [original], []))
+    initial = %{row: original, low: 0, retired: MapSet.new()}
+    identity = observe_prefix(c, initial)
+
+    Enum.reduce(Enum.with_index(steps, 1), {initial, identity}, fn {event, i}, {old, prior} ->
+      replacement = %{original | payload: "v#{i}"}
+      replacement = %{replacement | digest: Log.digest(replacement)}
+      {next, invalidates} = prefix_step(c, event, old, prior, original, replacement)
+      current = observe_prefix(c, next)
+      expect(:prefix_invalidation, invalidates, prior != current)
+      retired = if invalidates, do: MapSet.put(next.retired, prior), else: next.retired
+      expect(:retired_identity, false, MapSet.member?(retired, current))
+      {%{next | retired: retired}, current}
+    end)
+  end
+
+  defp prefix_step(c, :restore, %{row: nil, low: 0} = old, _, original, _) do
+    insert(c, original)
+    {%{old | row: original}, false}
+  end
+
+  defp prefix_step(_c, _event, %{row: nil} = old, _, _, _), do: {old, false}
+
+  defp prefix_step(c, event, old, prior, _original, replacement) do
+    case event do
+      :replace ->
+        replace(c, replacement)
+        {%{old | row: replacement}, true}
+
+      :undo_replace ->
+        {:error, :undo} =
+          TestRepo.transaction(fn ->
+            replace(c, replacement)
+            TestRepo.rollback(:undo)
+          end)
+
+        {old, false}
+
+      :remove ->
+        sql("DELETE FROM #{records(c)} WHERE stream=$1 AND sequence=1", [c.stream])
+        {%{old | row: nil}, true}
+
+      :restore ->
+        {old, false}
+
+      :retain ->
+        expect(:checkpoint, {:committed, 1}, Postgres.put_checkpoint(c.writer, checkpoint(old.row)))
+        expect(:retain, {:committed, 1}, Postgres.retain(c.writer, c.stream, 0, 1, <<19::128>>))
+        {%{old | row: nil, low: 1}, true}
+
+      ordering ->
+        parent = self()
+        reader = Task.async(fn -> prefix_read(held_reader(c, parent), c.stream, old.low) end)
+
+        receive do
+          {:reader_held, worker, _} ->
+            try do
+              if ordering == :writer_first, do: replace(c, replacement)
+              send(worker, :continue)
+
+              expect(
+                :guarded_snapshot,
+                {List.wrap(old.row), old.low, prior},
+                Task.await(reader, 5_000)
+              )
+
+              if ordering == :reader_first, do: replace(c, replacement)
+            after
+              send(worker, :continue)
+              Task.shutdown(reader, :brutal_kill)
+            end
+        after
+          5_000 ->
+            Task.shutdown(reader, :brutal_kill)
+            throw({:invariant, :held_reader, :started, :timeout})
+        end
+
+        {%{old | row: replacement}, true}
+    end
+  end
+
+  defp prefix_read(store, stream, low) do
+    case Log.read_with_prefix_identity(store, stream, low + 1, 1) do
+      {:ok, rows, %{revision: 1, low_water: water}, token} -> {rows, water, token}
+      other -> throw({:invariant, :guarded_page, :page_at_revision_one, other})
+    end
+  end
+
+  defp observe_prefix(c, model) do
+    {rows, low, token} = prefix_read(c.store, c.stream, model.low)
+    expect(:guarded_rows, List.wrap(model.row), rows)
+    expect(:low_water, model.low, low)
+
+    if low > 0 do
+      expect(
+        :pruned_page,
+        {:error, {:pruned, low}},
+        Log.read_with_prefix_identity(c.store, c.stream, 1, 1)
+      )
+    end
+
+    token
+  end
+
   defp sql(statement, args \\ []), do: SQL.query!(TestRepo, statement, args, log: false)
 
   defp migrate(c, module \\ TestPrefixIdentityMigration),
