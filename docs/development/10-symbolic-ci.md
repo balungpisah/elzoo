@@ -119,7 +119,7 @@ the plan-only test "every ready Piece plans into one destination". The root part
 shards=<K>`, and fails on a refused constant. `check-aggregate` is a matrix job over `aggregate_shards` with
 `fail-fast: false`, the name `check-aggregate (I/K)` and a 60-minute limit; it runs `mix check --part aggregate --shard
 I/K`. `check-hosted` keeps its name, its `needs` and its steps: the matrix's combined result is `success` only when every
-shard passed. Branch protection is unchanged. The workflow guard pins the matrix lines, the plan step and outputs and the
+shard passed. Branch protection is unchanged. The workflow guard pins the parsed matrix, the plan step and outputs and the
 partition test step.
 
 **The evidence readers.** The queue and the skip decision accept a split unit whose aggregate jobs are exactly
@@ -1534,16 +1534,80 @@ on the one label `ubuntu-24.04`, without a job container. A push to `main`, a ma
 the two required jobs, which stop at the refusal step described below. The backend dispatch requires the current main
 SHA and exact PR head SHA; it checks the head and ancestry, runs the whitespace and changed-Piece consumer checks
 against that range, and the queue rechecks that main has not moved before merging. The Gleam dispatch has no inputs.
-`scripts/check-ci-runners.py` pins their job conditions and header lines exactly: token permissions, time limit,
+`scripts/check-ci-runners.py` pins their parsed job conditions and header values exactly: token permissions, time limit,
 `ERL_FLAGS`, and for the work jobs the Postgres service container (image pinned by digest, health check; since ELZ-084
 the pgvector image, see "PostgreSQL service with the pgvector extension (ELZ-084)"). It rejects
 every other label (`ubuntu-latest`, larger runners, expressions), any `self-hosted` text, any `labels:` list on a job,
 any workflow input beyond the pinned backend range inputs, any use of `vars` or of the former variable name `ELZOO_CI_LANE` (in any letter case, also in script
 text and comments), a job container, and a job of any other name, so the removed shapes cannot return silently. The
 plan job runs `python3 scripts/check-roadmap.py` (plain, offline), so a stale generated roadmap view fails
-the check; the guard pins that step and the `Run mix check` step of every work job by their exact text. The
+the check; the guard pins that step and the `Run mix check` step of every work job by their exact parsed values. The
 first step of each job checks `RUNNER_ENVIRONMENT`, `RUNNER_OS`, `RUNNER_ARCH` and `/etc/os-release`. The dependency
 cache key has no runner name: `elzoo-hosted-v1-<OS>-<ImageOS>-<OTP>-<Elixir>-<lock files hash>`.
+
+**Structural workflow guard (ELZ-599).** The public
+`python3 scripts/check-ci-runners.py` CLI re-enters the same interpreter
+with `-I -S -B`, preserving its argument vector and fixture working
+directory. It loads `scripts/ci-yaml-parser.py` relative to its own file
+and calls ELZ-598's `load_pinned_yaml()`; verification of the exact offline
+pin precedes any parser import. Missing or unusable pin is a failure.
+There is no alternative parser or unvalidated line-shape path.
+
+The guard's trusted policy fragments describe the two complete reviewed
+workflows (not the candidate files). Shared step fragments, including the
+root/spike BEAM pin used by Gleam, remain shared. The same safe pure-Python
+YAML 1.2 parser constructs each candidate once as a single document and
+constructs the fixed policy fragments. Compared values are typed: a
+Boolean is not an integer or a quoted string. Compare mapping keys and
+values and ordered step lists exactly, and the names and order of all
+jobs (including both shard matrices); no unknown fields, jobs, steps or
+workflows. The workflow must end with its jobs mapping and a job with its
+steps sequence. Job conditions, dependencies, permissions, concurrency,
+runner selectors, service/configuration, environment/defaults, exact
+action pins, exact shell strings/expressions and all step conditions,
+including the fork refusal, check-plan range and required-check
+aggregation, are part of that comparison. Even the previously only
+partially pinned setup/reporting steps and dependency cache are compared
+as whole steps. The guard does not evaluate expressions or shell scripts.
+
+The accepted subset is UTF-8 YAML with block mappings, scalar flow
+sequences on one line, string keys, implicit string/Boolean/integer/null
+scalars, single-line plain or quoted values and reviewed block scalar
+content. Quoting a string value, reordering ordinary mapping keys,
+moving the indentation uniformly, or adding harmless YAML comments may
+preserve policy. Quoted keys, anchors, aliases, merge keys, explicit
+keys/tags, flow maps, nested/multiline flow collections, double-quoted
+escapes, multiline quoted/plain continuations, tab indentation, explicit block
+scalar indentation indicators (not part of the reviewed scalar convention),
+and explicit document markers/directives remain refused by the conservative
+source convention: some distinctions are lost on construction. The
+composer independently refuses unsupported tags, anchors/aliases and
+non-string keys before safe construction; duplicate keys and multiple
+documents are refused. Read at most 128 KiB plus one byte from each
+regular workflow file, reject excess, and bound composition to depth 32
+and 10,000 nodes per document; the latter bounds are checked before
+unbounded construction/recursion. These bounds cover the current
+workflows, not arbitrary valid YAML.
+
+Retain intentional raw-source exclusions for `vars`, `ELZOO_CI_LANE`,
+self-hosted spellings, token expressions and evidence markers (including
+comments/script content); the permitted token locations and marker
+scripts additionally have exact parsed pins. Source spans from the
+composer identify job marker scopes. For the two fork-refusing jobs,
+retain the narrower convention of no nonblank text between the identity
+script and the refusal step, even a YAML comment. This is source
+restriction, not a general YAML or Actions expression evaluator.
+The test suite exercises the actual CLI on disposable copies, keeps the
+ELZ-598 pin/import tests and the previous policy refusal fixtures, and
+adds unchanged-policy formatting, typed values, full-SHA replacement,
+concurrency, input bounds and parse/pin refusal cases.
+
+Limit: this is policy of the checked workflow structures, not proof of
+GitHub-side settings, runner state, script behavior or end-to-end security.
+Exact step comparison now also refuses extra workflow commands, but a
+same-repository pull request still controls the called script contents;
+the existing independent review, exact-head hosted gates and queue remain
+necessary.
 
 **Evidence.** The merge queue (`scripts/merge-queue.py`) and the push skip decision (`scripts/ci-skip-decision.py`)
 accept a run when its job list holds exactly the jobs of one evidence unit, each once (at ELZ-069 the five jobs and
@@ -1794,8 +1858,10 @@ work job is `skipped`. A failed, cancelled or skipped work job therefore shows `
 run 1 `check-root` failed and `check-hosted` failed). The guard pins its `if`, its `needs`, its `contents: read` permission and the
 step text, and allows `ELZOO CHECK PASSED` on that step only. `mix check --part` prints the part marker
 (`Elzoo.CheckSelection.success_marker/1`) after the part passed; the guard rejects a part marker written in full on any
-line of the workflow (a marker built in a shell script passes, as for the other markers). The guard cannot see a step that rewrites `scripts/run-ci-check.sh` before `Run mix check`: a pull request controls
-its scripts, which is the existing trust model (see "Coordinator merge queue").
+line of the workflow. At ELZ-073 a marker built in a shell script or a step rewriting `scripts/run-ci-check.sh` before
+`Run mix check` was outside the partial pin. ELZ-599 compares all parsed step values, so extra or changed workflow steps
+are refused; a same-repository pull request still controls the called scripts, which is the existing trust model
+(see "Coordinator merge queue").
 
 **The parts.** `mix check --part root|consumers-db|consumers` (`Elzoo.CheckSelection.part_filters/1`) selects exactly the tests
 of one part with `--only` and `--exclude`. ExUnit lets `--only` win over `--exclude`, and `--exclude consumer_id` drops every
