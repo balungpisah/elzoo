@@ -491,47 +491,315 @@ defmodule Elzoo.LuaSandboxProtocolTest do
       assert LuaSandbox.run(exe, largest_request(1)) == {:refused, :invalid_request}
     end
 
+    test "an actual small early exit is classified exactly", %{dir: dir} do
+      pidfile = Path.join(dir, "exact.pid")
+      fake = Helper.fake!(dir, "exact", "echo $$ > #{pidfile}\nexit 0")
+      request = Helper.request(@identity, 1)
+      exchange = observed_exchange(fake, request, pidfile)
+
+      assert_settled(exchange, pidfile)
+      assert exchange.result == {:host_outcome, :process_exit}
+      assert pid_from(pidfile) == exchange.pid
+      assert is_integer(exchange.pid)
+      # Measure the Port end observation, not the caller's later cleanup.
+      assert is_integer(exchange.exit_observed_ms)
+      assert exchange.exit_observed_ms >= 0 and exchange.exit_observed_ms < request.limits.wall_ms
+    end
+
     @tag timeout: 300_000
     test "a child that exits at once never ends the caller: 200 exchanges", %{dir: dir} do
-      fake = Helper.fake!(dir, "exit-at-once", "exit 0")
-      request = largest_request(0)
-
-      for _ <- 1..@exchanges do
-        assert LuaSandbox.run(fake, request) == {:host_outcome, :process_exit}
-        assert Process.alive?(self())
-      end
+      stress_batch(dir, "exit-at-once", "exit 0")
     end
 
     @tag timeout: 300_000
     test "a child that closes its input never ends the caller and is reaped: 200 exchanges",
          %{dir: dir} do
-      request = largest_request(0)
-
-      for index <- 1..@exchanges do
-        pidfile = Path.join(dir, "closed-#{index}.pid")
-
-        fake =
-          Helper.fake!(dir, "closed-#{index}", "echo $$ > #{pidfile}\nexec 0<&-\nexec sleep 30")
-
-        assert LuaSandbox.run(fake, request) == {:host_outcome, :process_exit}
-        assert Process.alive?(self())
-        assert Helper.gone?(read_pid!(pidfile))
-      end
+      stress_batch(dir, "closed-input", "exec 0<&-\nexec sleep 30")
     end
 
     @tag timeout: 300_000
     test "a child killed from outside while the request is written: 200 exchanges",
          %{dir: dir} do
+      stress_batch(dir, "killed-outside", "exec sleep 30")
+    end
+
+    defp stress_batch(dir, name, body) do
       request = largest_request(0)
 
-      for index <- 1..@exchanges do
-        pidfile = Path.join(dir, "killed-#{index}.pid")
-        fake = Helper.fake!(dir, "killed-#{index}", "echo $$ > #{pidfile}\nexec sleep 30")
-        spawn(fn -> kill_when_started(pidfile, 5_000) end)
+      exchanges =
+        for index <- 1..@exchanges do
+          pidfile = Path.join(dir, "#{name}-#{index}.pid")
+          closed = pidfile <> ".closed"
 
-        assert LuaSandbox.run(fake, request) == {:host_outcome, :process_exit}
-        assert Process.alive?(self())
-        assert Helper.gone?(read_pid!(pidfile))
+          body =
+            if name == "closed-input",
+              do: "exec 0<&-\necho closed > #{closed}\nexec sleep 30",
+              else: body
+
+          fake = Helper.fake!(dir, "#{name}-#{index}", "echo $$ > #{pidfile}\n" <> body)
+
+          {exchange, killed} =
+            exchange_with_killer(fake, request, pidfile, name == "killed-outside")
+
+          assert_settled(exchange, pidfile)
+          assert_stress_outcome(exchange.result, exchange.elapsed, request.limits.wall_ms)
+          assert_exit_event(exchange, name, closed, killed)
+          assert Process.alive?(self())
+          {exchange.result, exchange.elapsed}
+        end
+
+      counts = Enum.frequencies_by(exchanges, &elem(&1, 0))
+      {minimum, maximum} = exchanges |> Enum.map(&elem(&1, 1)) |> Enum.min_max()
+      IO.puts("#{name}: #{inspect(counts)}, caller elapsed #{minimum}..#{maximum} ms")
+      assert Map.get(counts, {:host_outcome, :process_exit}, 0) > 0
+    end
+
+    # The lower bound includes cleanup; it cannot establish which event won.
+    defp assert_stress_outcome(result, elapsed, wall_ms) do
+      assert result == {:host_outcome, :process_exit} or
+               (result == {:host_outcome, :wall_time} and elapsed >= wall_ms - 1),
+             "unexpected #{inspect(result)} at #{elapsed} ms (deadline #{wall_ms} ms)"
+    end
+
+    # Scope observation to this caller and its first spawned process (the owner).
+    # Observe launch separately from reap, so a missing marker cannot hide a
+    # started child. The delivered barrier drains the session before inspection.
+    defp observed_exchange(fake, request, pidfile) do
+      Code.ensure_loaded!(LuaSandbox.Child)
+      caller = self()
+
+      {tracer, monitor} =
+        spawn_monitor(fn ->
+          receive do
+            {:collect, session, ref} ->
+              events =
+                trace_events(
+                  :trace.delivered(session, :all),
+                  caller,
+                  [],
+                  false,
+                  System.monotonic_time(:millisecond) + 4_000
+                )
+
+              send(caller, {ref, events})
+          end
+        end)
+
+      session = :trace.session_create(:sandbox_exchange, tracer, [])
+
+      try do
+        assert 1 = :trace.function(session, {LuaSandbox.Child, :reap, 2}, true, [:local])
+
+        assert 1 =
+                 :trace.recv(
+                   session,
+                   [
+                     {[:_, :_, {:EXIT, :"$1", :_}], [{:is_port, :"$1"}], []},
+                     {[:_, :_, {:"$1", {:exit_status, :_}}], [{:is_port, :"$1"}], []}
+                   ],
+                   []
+                 )
+
+        assert 1 =
+                 :trace.process(session, caller, true, [
+                   :procs,
+                   :call,
+                   :receive,
+                   :monotonic_timestamp,
+                   :set_on_first_spawn
+                 ])
+
+        started = System.monotonic_time(:millisecond)
+        result = LuaSandbox.run(fake, request)
+        elapsed = System.monotonic_time(:millisecond) - started
+        ref = make_ref()
+        send(tracer, {:collect, session, ref})
+        assert_receive {^ref, timed_events}, 5_000
+        assert_receive {:DOWN, ^monitor, :process, ^tracer, :normal}, 5_000
+        events = Enum.map(timed_events, &elem(&1, 0))
+        owners = for {:trace, ^caller, :spawn, owner, _} <- events, do: owner
+        assert [owner] = owners
+        refute Process.alive?(owner)
+        assert {:trace, owner, :exit, :normal} in events
+
+        opened = for {:trace, ^owner, :link, port} <- events, is_port(port), do: port
+
+        reaped =
+          for {:trace, ^owner, :call, {LuaSandbox.Child, :reap, [port, pid]}} <- events,
+              do: {port, pid}
+
+        {port, pid} =
+          case {opened, reaped} do
+            {[], []} ->
+              {nil, nil}
+
+            {[port | _], [{port, pid}]} ->
+              {port, pid}
+
+            {[port], []} ->
+              # The executable may have exited before the owner reached run/4.
+              # Its marker and actual Port end distinguish this from failed launch.
+              pid = pid_from(pidfile)
+              assert is_integer(pid)
+
+              assert Enum.any?(events, fn
+                       {:trace, ^owner, :receive, {^port, {:exit_status, _}}} -> true
+                       {:trace, ^owner, :receive, {:EXIT, ^port, _}} -> true
+                       _ -> false
+                     end)
+
+              {port, pid}
+
+            other ->
+              flunk("Port launch/reap mismatch: #{inspect(other)}")
+          end
+
+        assert Enum.all?(opened, &(Port.info(&1) == nil))
+
+        exit_observed_ms =
+          Enum.find_value(timed_events, fn {event, timestamp} ->
+            if early_exit_event?(event, owner, port) do
+              System.convert_time_unit(timestamp, :native, :millisecond) - started
+            end
+          end)
+
+        %{
+          result: result,
+          elapsed: elapsed,
+          owner: owner,
+          port: port,
+          pid: pid,
+          events: events,
+          exit_observed_ms: exit_observed_ms
+        }
+      after
+        :trace.session_destroy(session)
+
+        if Process.alive?(tracer) do
+          Process.exit(tracer, :kill)
+          assert_receive {:DOWN, ^monitor, :process, ^tracer, _}, 5_000
+        end
+
+        Process.demonitor(monitor, [:flush])
+      end
+    end
+
+    defp trace_events(delivered, caller, acc, delivered?, deadline) do
+      owner =
+        Enum.find_value(acc, fn
+          {{:trace, ^caller, :spawn, owner, _}, _} -> owner
+          _ -> nil
+        end)
+
+      if delivered? and not is_nil(owner) and
+           Enum.any?(acc, &match?({{:trace, ^owner, :exit, _}, _}, &1)) do
+        Enum.reverse(acc)
+      else
+        receive do
+          {:trace_delivered, :all, ^delivered} ->
+            trace_events(delivered, caller, acc, true, deadline)
+
+          event when elem(event, 0) == :trace_ts ->
+            index = tuple_size(event) - 1
+            normalized = event |> Tuple.delete_at(index) |> put_elem(0, :trace)
+
+            trace_events(
+              delivered,
+              caller,
+              [{normalized, elem(event, index)} | acc],
+              delivered?,
+              deadline
+            )
+        after
+          max(0, deadline - System.monotonic_time(:millisecond)) ->
+            flunk("sandbox trace did not settle")
+        end
+      end
+    end
+
+    defp assert_settled(exchange, pidfile) do
+      case exchange.pid do
+        nil ->
+          assert pid_from(pidfile) == nil
+          assert exchange.result == {:host_outcome, :wall_time}
+
+        pid ->
+          marker = pid_from(pidfile)
+          if exchange.result == {:host_outcome, :process_exit}, do: assert(marker == pid)
+          if marker, do: assert(marker == pid)
+          assert Port.info(exchange.port) == nil
+          assert Helper.gone?(pid)
+      end
+
+      assert piece_processes() == []
+    end
+
+    defp assert_exit_event(
+           %{result: {:host_outcome, :process_exit}} = exchange,
+           name,
+           closed,
+           killed
+         ) do
+      assert is_integer(exchange.pid)
+
+      case name do
+        "closed-input" ->
+          # The shell either marked its successful close or the owner's Port
+          # observed the pipe error before the shell could write the marker.
+          assert File.read(closed) == {:ok, "closed\n"} or
+                   {:trace, exchange.owner, :receive, {:EXIT, exchange.port, :epipe}} in exchange.events
+
+        "killed-outside" ->
+          assert killed == {:killed, exchange.pid}
+
+        "exit-at-once" ->
+          assert is_integer(exchange.exit_observed_ms)
+      end
+    end
+
+    defp assert_exit_event(%{result: {:host_outcome, :wall_time}}, _, _, _), do: :ok
+
+    defp early_exit_event?({:trace, owner, :receive, {port, {:exit_status, 0}}}, owner, port),
+      do: true
+
+    defp early_exit_event?({:trace, owner, :receive, {:EXIT, port, :epipe}}, owner, port),
+      do: true
+
+    defp early_exit_event?(_, _, _), do: false
+
+    defp exchange_with_killer(fake, request, pidfile, false),
+      do: {observed_exchange(fake, request, pidfile), nil}
+
+    defp exchange_with_killer(fake, request, pidfile, true) do
+      {helper, monitor} =
+        spawn_monitor(fn ->
+          exit(
+            {:kill_result, kill_when_started(pidfile, System.monotonic_time(:millisecond) + 5_000)}
+          )
+        end)
+
+      try do
+        exchange = observed_exchange(fake, request, pidfile)
+        send(helper, :stop)
+        {exchange, settle_killer(helper, monitor)}
+      after
+        if Process.alive?(helper) do
+          send(helper, :stop)
+          settle_killer(helper, monitor)
+        end
+
+        Process.demonitor(monitor, [:flush])
+      end
+    end
+
+    defp settle_killer(helper, monitor) do
+      receive do
+        {:DOWN, ^monitor, :process, ^helper, {:kill_result, result}} -> result
+      after
+        5_000 ->
+          Process.exit(helper, :kill)
+          assert_receive {:DOWN, ^monitor, :process, ^helper, _}, 5_000
+          flunk("external-kill helper did not settle")
       end
     end
 
@@ -589,28 +857,29 @@ defmodule Elzoo.LuaSandboxProtocolTest do
       Helper.request(@identity, 1, %{}, %{mode: "replay", names: ["pad"], recorded: recorded})
     end
 
-    defp read_pid!(pidfile), do: pidfile |> File.read!() |> String.trim() |> String.to_integer()
+    # Poll for the child's marker until a stop or an absolute helper deadline.
+    defp kill_when_started(pidfile, deadline) do
+      receive do
+        :stop -> :stopped
+      after
+        0 ->
+          cond do
+            System.monotonic_time(:millisecond) >= deadline ->
+              :gave_up
 
-    # Polls for the child's pid file, then kills the child: it never reads its input.
-    defp kill_when_started(pidfile, wait_ms) do
-      pid =
-        with {:ok, text} <- File.read(pidfile),
-             {pid, ""} <- Integer.parse(String.trim(text)) do
-          pid
-        else
-          _ -> nil
-        end
+            pid = pid_from(pidfile) ->
+              case System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true) do
+                {_, 0} -> {:killed, pid}
+                {_, _} -> :not_killed
+              end
 
-      cond do
-        pid != nil ->
-          System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
-
-        wait_ms <= 0 ->
-          :gave_up
-
-        true ->
-          Process.sleep(2)
-          kill_when_started(pidfile, wait_ms - 2)
+            true ->
+              receive do
+                :stop -> :stopped
+              after
+                2 -> kill_when_started(pidfile, deadline)
+              end
+          end
       end
     end
   end
@@ -645,23 +914,41 @@ defmodule Elzoo.LuaSandboxProtocolTest do
 
         try do
           pidfile = Path.join(dir, "#{name}-#{trapping}.pid")
+          closed = pidfile <> ".closed"
+
+          body =
+            if name == "closed-input",
+              do: "exec 0<&-\necho closed > #{closed}\nexec sleep 30",
+              else: body
+
           fake = Helper.fake!(dir, "#{name}-#{trapping}", "echo $$ > #{pidfile}\n" <> body)
-          if kill?, do: spawn(fn -> kill_when_started(pidfile, 5_000) end)
 
           # `System.cmd` in the test itself (`Helper.gone?`) leaves its own Port exit behind
           drain_test_ports()
           before = caller_state()
-          started = System.monotonic_time(:millisecond)
-          result = LuaSandbox.run(fake, request)
-          elapsed = System.monotonic_time(:millisecond) - started
+          {exchange, killed} = exchange_with_killer(fake, request, pidfile, kill?)
+          result = exchange.result
+          elapsed = exchange.elapsed
 
           label = "#{name}, trap_exit #{trapping}"
-          assert result == expected, label
+          stress? = name in ["exit-at-once", "closed-input", "killed-outside"]
+
+          if stress? do
+            assert_stress_outcome(result, elapsed, request.limits.wall_ms)
+            assert_exit_event(exchange, name, closed, killed)
+          else
+            assert result == expected, label
+          end
+
           assert caller_state() == before, label
           assert Process.info(self(), :messages) == {:messages, []}, label
           assert piece_processes() == [], label
-          if gone?, do: assert(Helper.gone?(read_pid!(pidfile)), label)
-          if name == "never-reads", do: assert(elapsed < 200 + 1_000, label)
+          if stress? or gone?, do: assert_settled(exchange, pidfile)
+
+          if name == "never-reads" do
+            assert is_integer(exchange.pid) and pid_from(pidfile) == exchange.pid, label
+            assert elapsed < 200 + 1_000, label
+          end
 
           assert {:ok, %{value: 1}} = Helper.identity_function(exe, 1)
         after
