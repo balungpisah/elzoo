@@ -7,9 +7,10 @@ defmodule Mix.Tasks.Check do
   The aggregate part runs one shard at a time, `--part aggregate --shard I/K`
   (ELZ-542): `K` must equal the count of `Elzoo.CheckSelection.aggregate_shards/1` and `I` must be in `1..K`,
   and shard 1 also runs the whole-catalogue test. `--piece BASE` is the small gate of a Piece-only change: format, compile,
-  ledger, the Registry, the classifier guard `scripts/test-ci-change-class.py` (ELZ-224), and the tests of the changed Pieces, their dependants, the root tests that read
-  the index and the per-ID consumers of the affected ready IDs. One of the root tests plans the export
-  of every ready Piece into one destination. Each ready Piece that the change touches and that has no
+  ledger, the Registry, the classifier guard `scripts/test-ci-change-class.py` (ELZ-224), the tests of the
+  changed Pieces and their dependants, all ordinary root tests in `test/` (declared as depending on all Pieces), and the per-ID consumers of the
+  affected ready IDs. The aggregate shards, whole-catalogue test and Ash spike remain outside the selected gate.
+  One of the root tests plans the export of every ready Piece into one destination. Each ready Piece that the change touches and that has no
   per-ID consumer runs its own tests once in a copied consumer of its own (ELZ-463: also one that was ready
   at the base; affected mode does the same for its diff). It refuses any other change.
   """
@@ -126,6 +127,10 @@ defmodule Mix.Tasks.Check do
 
     Elzoo.CheckSelection.announce(selection)
 
+    test_args = Elzoo.CheckSelection.test_args(selection)
+
+    if piece_changes, do: Elzoo.CheckSelection.validate_piece_test_args!(selection, test_args)
+
     System.at_exit(fn status ->
       if status == 0, do: Mix.shell().info(Elzoo.CheckSelection.success_marker(selection))
     end)
@@ -136,7 +141,7 @@ defmodule Mix.Tasks.Check do
     suite_started = System.monotonic_time(:millisecond)
 
     stage(started, if(piece_changes, do: "piece_suite", else: "root_suite"), fn ->
-      Mix.Task.run("test", Elzoo.CheckSelection.test_args(selection))
+      Mix.Task.run("test", test_args)
     end)
 
     report_root_a_budget(selection, System.monotonic_time(:millisecond) - suite_started)
