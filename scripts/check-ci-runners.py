@@ -1,16 +1,98 @@
 #!/usr/bin/env python3
 """Check the repository's CI workflows: two workflows, GitHub-hosted jobs only, in the reviewed shape."""
+import sys
+import os
+
+# Re-enter with the selected interpreter; the entry point's repository-relative
+# location and caller's working directory are preserved.
+if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+    os.execv(sys.executable, [sys.executable, "-I", "-S", "-B",
+                            os.path.abspath(__file__), *sys.argv[1:]])
+
+import importlib.util
 import pathlib
 import re
-import sys
+import stat
+
+MAX_WORKFLOW_BYTES = 128 * 1024
+MAX_DEPTH = 32
+MAX_NODES = 10000
+
+
+def pinned_parser():
+    path = pathlib.Path(__file__).resolve().with_name("ci-yaml-parser.py")
+    spec = importlib.util.spec_from_file_location("ci_yaml_parser", path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper.load_pinned_yaml()
+
+
+try:
+    parser = pinned_parser()
+except Exception as error:
+    sys.exit(f"YAML parser pin refused: {error}")
+
+# These classes are from the verified pure-Python pin only.
+from ruamel.yaml.composer import Composer
+from ruamel.yaml.events import AliasEvent, MappingStartEvent, ScalarEvent, SequenceStartEvent
+from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
+
+class UnsupportedWorkflow(ValueError):
+    pass
+
+
+class WorkflowComposer(Composer):
+    """Limit composition and reject constructs before safe construction."""
+
+    def compose_document(self):
+        self.nodes = 0
+        event = self.parser.peek_event()
+        if event.explicit or event.version or event.tags:
+            raise UnsupportedWorkflow("one YAML document without directives is required")
+        self.root = super().compose_document()
+        return self.root
+
+    def compose_node(self, parent, index):
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise UnsupportedWorkflow("workflow YAML node limit exceeded")
+        event = self.parser.peek_event()
+        if isinstance(event, AliasEvent) or event.anchor is not None or event.tag is not None:
+            raise UnsupportedWorkflow("anchors, aliases and tags are outside the reviewed YAML subset")
+        if isinstance(event, MappingStartEvent) and event.flow_style:
+            raise UnsupportedWorkflow("flow mappings are outside the reviewed source convention")
+        if isinstance(event, SequenceStartEvent) and event.flow_style:
+            # The reviewed flow sequences contain scalars only; no maps or nested lists.
+            if isinstance(parent, SequenceNode) and parent.flow_style:
+                raise UnsupportedWorkflow("nested flow collections are outside the reviewed source convention")
+        is_key = isinstance(parent, MappingNode) and index is None
+        if is_key:
+            if not isinstance(event, ScalarEvent):
+                raise UnsupportedWorkflow("workflow mapping keys must be strings")
+            if event.style is not None:
+                raise UnsupportedWorkflow("quoted YAML keys are outside the reviewed source convention")
+            if event.value == "<<":
+                raise UnsupportedWorkflow("merge keys are outside the reviewed source convention")
+        node = super().compose_node(parent, index)
+        if isinstance(node, ScalarNode):
+            if is_key and node.tag != "tag:yaml.org,2002:str":
+                raise UnsupportedWorkflow("workflow mapping keys must be strings")
+            if node.tag not in {"tag:yaml.org,2002:" + kind for kind in ("str", "int", "bool", "null")}:
+                raise UnsupportedWorkflow("unsupported YAML scalar type")
+        return node
+
+
+parser.Composer = WorkflowComposer
+parser.max_depth = MAX_DEPTH
 
 # ELZ-069: the repository has one lane, GitHub-hosted. The self-hosted jobs, the lane variable ELZOO_CI_LANE and the
 # tier input are gone; no workflow reads `vars`. Each workflow has exactly one job whose `if:` line is pinned here.
 HOSTED_BACKEND_GATE = """    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}"""
-# A hosted job runs on the one GitHub-hosted label below, without a job container. Its header lines
-# below runs-on are pinned exactly: token permissions, time limit, environment and the database service.
+# A hosted job runs on this one label, without a job container. The trusted
+# fragments describe the exact parsed permission, time, environment and service values.
 HOSTED_LABEL = "runs-on: ubuntu-24.04"
-# ELZ-129: the backend workflow has eight jobs. `check-plan` runs the guards, the classification and the push-skip
+# ELZ-129: the backend workflow now has nine jobs. `check-plan` runs the guards, the classification and the push-skip
 # decision once (it is the only job with `actions: read`, `pull-requests: read` and the decision token) and says through its output `run`
 # whether the five work jobs run; the work jobs run the five parts of `mix check`; `check-hosted` (the name that
 # branch protection requires) aggregates them and fails explicitly when a job it needs is not as planned.
@@ -213,8 +295,6 @@ DECISION_STEP = """      - name: Decide whether the full check is redundant
         run: python3 scripts/ci-skip-decision.py"""
 # ELZ-071: a documentation-only pull request (classified by scripts/ci-change-class.py, step `class`) skips every
 # heavy step and runs the short `Docs-only check` instead.
-SKIP_IF = "        if: ${{ steps.skip.outputs.skip != 'true' && steps.class.outputs.docs_only != 'true' }}"
-DOCS_IF = "        if: ${{ steps.class.outputs.docs_only == 'true' }}"
 # ELZ-064: the disposable S3 test server. Its start step is the only other backend step that sees the job
 # token (to fetch the pinned release asset); the restore and save steps use the same pinned cache key.
 MINIO_KEY = "elzoo-minio-RELEASE.2025-09-07T16-13-09Z-7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f"
@@ -224,7 +304,6 @@ MINIO_START_STEP = """      - name: Start the disposable S3 test server
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-minio.py"""
 MINIO_SAVE_IF = "        if: ${{ matrix.shard == 1 && steps.minio.outputs.source != 'cache' }}"
-DEPS_SAVE_IF = "        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}"
 MINIO_CACHE_STEPS = [
     """      - name: Restore the pinned S3 test server binary
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -249,7 +328,7 @@ RUNTIME_STEP = """      - name: Install runtime libraries
 RUNTIME_TEST_STEP = "      - run: python3 scripts/test-ci-install-runtime.py"
 # ELZ-059: the pull request run is the merge evidence, so it runs the full check (no affected mode), and the
 # generated roadmap views are checked, not regenerated. ELZ-129: the full check runs as five parts, one per
-# work job (`mix check --part ...`), and the steps are pinned by their exact text.
+# work job (`mix check --part ...`), and the parsed step mappings and run values are pinned exactly.
 MIX_CHECK_STEPS = {
     job: f"""      - name: Run mix check
         run: sh scripts/run-ci-check.sh --part {part}"""
@@ -400,7 +479,6 @@ AGG_STEP = """      - name: Require every job
             test "$DB" = skipped
             test "$CONSUMERS" = skipped
           fi"""
-REPORT_STEP_IF = ("      - name: Report container resource observations", "        if: always()")
 # Pinned steps and step-level conditions per job. Pairs are (step header line, if: line), in order.
 SPIKE_CLASS_STEP = """      - name: Classify a spike change
         id: spike
@@ -428,26 +506,6 @@ OWN_CONSUMERS_STEP = '''      - name: Run changed Piece own consumers
         env:
           COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
         run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"'''
-PLAN_PINNED = ["      - run: python3 scripts/test-ci-pr-range.py", PR_DIFF_STEP, CLASS_STEP + "\n" + PIECE_CLASS_STEP + "\n" + SPIKE_CLASS_STEP, CLASS_TEST_STEP, ROADMAP_SELF_TEST_STEP, RUNTIME_TEST_STEP, ROADMAP_STEP, DOCS_ONLY_STEP,
-               AGGREGATE_TEST_STEP, SHARD_PLAN_STEP + "\n" + PLAN_STEP]
-PLAN_STEP_IFS = [
-    ("      - name: Check pull request whitespace", "        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}"),
-    ("      - name: Check the roadmap views", SKIP_IF),
-    ("      - name: Docs-only check", DOCS_IF),
-]
-# Only the root-a job saves the caches (jobs saving the same key would race); the others only restore.
-WORK_STEP_IFS = {
-    "check-root": [
-        ("      - name: Save the pinned S3 test server binary", MINIO_SAVE_IF),
-        ("      - name: Save dependency cache after mix setup", DEPS_SAVE_IF),
-        REPORT_STEP_IF,
-    ],
-    "check-root-b": [("      - name: Run changed Piece own consumers", OWN_CONSUMERS_IF), REPORT_STEP_IF],
-    "check-aggregate": [REPORT_STEP_IF],
-    "check-consumers-db": [REPORT_STEP_IF],
-    "check-consumers": [REPORT_STEP_IF],
-    "check-piece": [REPORT_STEP_IF],
-}
 # Approved triggers: push to main, same-repository pull_request, and workflow_dispatch with pinned backend range inputs.
 # pull_request_target and every other event need a new reviewed policy.
 _triggers = [
@@ -505,12 +563,113 @@ GLEAM_BEAM_STEP = '\n'.join([
     '        with:',
     next(line for line in SPIKE_JOB.split('\n') if line.startswith('          otp-version: ')),
 ])
+# The previously partial pins now form the complete trusted workflow policy.
+# Reuse the spike's shared dependency/BEAM pin; moving it moves all jobs.
+def spike_step(label):
+    text = SPIKE_JOB[SPIKE_JOB.index("      - " + label):]
+    return text.split("\n      - ", 1)[0]
+
+
+HOST_LOAD_STEP = spike_step("name: Report host load and memory context")
+BEAM_STEP = spike_step("uses: erlef/setup-beam@")
+DEPS_RESTORE_STEP = spike_step("name: Restore dependency cache")
+LOCAL_SETUP_STEPS = ["      - run: mix local.hex --force", "      - run: mix local.rebar --force",
+                     "      - run: mix setup"]
+BEAM_REPORT_STEP = """      - name: Report BEAM capacity
+        run: |
+          erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'"""
+DEPS_SAVE_STEP = """      - name: Save dependency cache after mix setup
+        if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+            spikes/ash_foundation/deps
+            spikes/ash_foundation/_build
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}"""
+RESOURCE_REPORT_STEP = """      - name: Report container resource observations
+        if: always()
+        run: |
+          if test -r /sys/fs/cgroup/memory.peak; then
+            echo "cgroup memory peak bytes: $(cat /sys/fs/cgroup/memory.peak)"
+          else
+            echo "cgroup memory peak unavailable"
+          fi
+          if test -r "$RUNNER_TEMP/elzoo-ci-cpu.json"; then
+            cat "$RUNNER_TEMP/elzoo-ci-cpu.json"
+          else
+            echo "cgroup CPU sample unavailable"
+          fi
+          sed -n '1,5p' /proc/meminfo
+          cat /proc/loadavg"""
+GLEAM_NODE_STEP = """      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'"""
+GLEAM_LOCK_STEP = """      - name: Locked dependencies remain unchanged
+        run: |
+          git rev-parse --is-inside-work-tree
+          git diff --exit-code HEAD -- manifest.toml package-lock.json"""
+
+PLAN_STEPS = [
+    HOSTED_BACKEND_GATE_STEP, CHECKOUT_STEP, PR_DIFF_STEP,
+    CLASS_STEP, PIECE_CLASS_STEP, SPIKE_CLASS_STEP, AMENDMENT_STEP,
+    "      - run: python3 scripts/check-claims.py",
+    "      - run: python3 scripts/check-ci-runners.py",
+    "      - run: python3 scripts/test-ci-runners.py",
+    "      - run: python3 scripts/test-ci-pr-range.py", RUNTIME_TEST_STEP,
+    "      - run: python3 scripts/test-merge-queue.py",
+    "      - run: python3 scripts/test-ci-minio.py", CLASS_TEST_STEP,
+    ROADMAP_SELF_TEST_STEP, AMENDMENT_TEST_STEP, AGGREGATE_TEST_STEP,
+    "      - run: python3 scripts/test-worker-services.py",
+    "      - run: python3 scripts/test-ci-skip.py", DECISION_STEP,
+    ROADMAP_STEP, DOCS_ONLY_STEP, SHARD_PLAN_STEP, PLAN_STEP,
+]
+
+GLEAM_STEPS = [
+    HOSTED_GLEAM_GATE_STEP, GLEAM_FORK_REFUSAL_STEP, HOSTED_GLEAM_CHECKOUT,
+    GLEAM_RUNTIME_STEP, GLEAM_BEAM_STEP, BEAM_REPORT_STEP, GLEAM_NODE_STEP,
+    GLEAM_SETUP_STEP, "      - run: npx --no-install playwright install-deps chromium",
+    "      - run: ./scripts/check.sh", GLEAM_LOCK_STEP,
+]
+
+
+def work_steps(name):
+    steps = [HOSTED_BACKEND_GATE_STEP, HOST_LOAD_STEP, WORK_DATABASE_STEP, CHECKOUT_STEP,
+             RUNTIME_STEP, MINIO_CACHE_STEPS[0], MINIO_START_STEP]
+    if name == "check-root":
+        steps.append(MINIO_CACHE_STEPS[1])
+    steps += [BEAM_STEP, BEAM_REPORT_STEP, DEPS_RESTORE_STEP, *LOCAL_SETUP_STEPS]
+    if name == "check-root":
+        steps.append(DEPS_SAVE_STEP)
+    steps.append(MIX_CHECK_STEPS[name])
+    if name == "check-root-b":
+        steps.append(OWN_CONSUMERS_STEP)
+    return steps + [RESOURCE_REPORT_STEP]
+
+
+def trusted_source(filename):
+    gleam = filename == "symbolic-gleam.yml"
+    lines = ["name: " + ("Gleam" if gleam else "Check"), *expected_triggers[filename],
+             "permissions:", "  contents: read", "concurrency:",
+             "  group: " + ("gleam-" if gleam else "check-") +
+             "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "jobs:"]
+    for name, head, runner, header, role in expected[filename]:
+        if role == "spike":
+            lines.append(SPIKE_JOB)
+            continue
+        steps = (PLAN_STEPS if role == "plan" else work_steps(name) if role == "work" else
+                 [HOSTED_BACKEND_GATE_STEP, FORK_REFUSAL_STEP, AGG_STEP] if role == "aggregate"
+                 else GLEAM_STEPS)
+        lines += ["  " + name + ":", *head, "    " + runner, *header, *steps]
+    return "\n".join(lines) + "\n"
+
+
 TOKEN_EXPRESSION = re.compile(
     r"github\s*\.\s*token|github\s*\.\s*\*|github\s*\[|\bsecrets\b|tojson\s*\(\s*(?:github|secrets)\b",
     re.IGNORECASE)
-digest_image = re.compile(r'\s+image:\s*[^\s@\'"]+@sha256:[0-9a-f]{64}\s*')
-# ELZ-043: every action is pinned by a full commit SHA; a tag or branch can move.
-pinned_action = re.compile(r'\s*(?:-\s+)?uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}(?:\s+#.*)?')
+# Source conventions retained alongside the parsed policy.
 quoted_key = re.compile(r'\s*(?:-\s*)?(["\'])[^"\']*\1\s*:(?:\s|$)')
 # Plain block scalars (`key: |`, `key: >-`); explicit indentation digits are not
 # recognised, so their content stays subject to every check.
@@ -541,9 +700,10 @@ def scalar_or_comment_lines(lines):
 
 
 def line_problem(line):
-    """Reject YAML forms the reviewed workflows never use, so line checks see every key.
+    """Reject unreviewed lexical forms that can disappear on YAML construction.
 
-    Not a parser: it only walks node starts on one line and fails closed.
+    Not a parser and never an admission path: this only walks source node
+    starts on one line. Parsed mappings, types and values enforce policy.
     """
     i, n, depth, start = 0, len(line), 0, True
     flow_mapping = sequence_mapping = has_escape = False
@@ -624,364 +784,358 @@ def line_problem(line):
     return None
 
 
-files = sorted(pathlib.Path('.github/workflows').glob('*.y*ml'))
-errors = []
-for name in expected.keys() - {file.name for file in files}:
-    errors.append(f'Missing required workflow: {name}')
-for file in files:
-    if file.name not in expected:
-        errors.append(f'{file}: new workflows require an explicit runner-role policy')
-        continue
-    lines = file.read_text().splitlines()
-    on_roots = [i for i, line in enumerate(lines)
-                if re.match(r'''^["']?(?:on|true)["']?\s*:''', line)]
-    trigger_block = []
-    if len(on_roots) == 1:
-        start = on_roots[0]
-        end = next((i for i in range(start + 1, len(lines))
-                    if re.match(r'^[^\s#]', lines[i])), len(lines))
-        trigger_block = [line.rstrip() for line in lines[start:end]
-                         if line.strip() and not line.lstrip().startswith('#')]
-    if trigger_block != expected_triggers[file.name]:
-        errors.append(f'{file}: triggers must be exactly push to main, pull_request and workflow_dispatch')
-    # Script text and comments are not YAML keys; structure checks below still see every line.
-    skip = scalar_or_comment_lines(lines)
-    yaml_lines = [line for i, line in enumerate(lines) if i not in skip]
-    for line in yaml_lines:
-        if problem := line_problem(line):
-            errors.append(f'{file}: {problem}: {line.strip()}')
-    if any(re.match(r'(?:---|\.\.\.)(?:\s|$)|%', line) for line in lines):
-        errors.append(f'{file}: one YAML document without directives is required')
-    if any('pull_request_target' in line for line in yaml_lines):
-        errors.append(f'{file}: pull_request_target is not an approved trigger')
-    if any(quoted_key.match(line) for line in yaml_lines):
-        errors.append(f'{file}: quoted YAML keys are outside the reviewed source convention')
-    if any('\t' in line[:len(line) - len(line.lstrip())] for line in lines):
-        errors.append(f'{file}: tab indentation is outside the reviewed source convention')
-    for line in yaml_lines:
-        # Every visible line starts a key or a list item; a plain-scalar continuation
-        # line (for example a second line under a pinned uses:) is outside the convention.
-        if line.strip() and not re.match(r'\s*(?:-\s+)?[A-Za-z_$][^:#]*:(?:\s|$)|\s*-\s+\S', line):
-            errors.append(f'{file}: plain-scalar continuation lines are outside the reviewed source convention: {line.strip()}')
-        if re.match(r'\s*image\s*:', line) and not digest_image.fullmatch(line):
-            errors.append(f'{file}: container images must be pinned by @sha256 digest: {line.strip()}')
-        # GitHub reads step keys without regard to case, so `Uses:` or `USES:` would still select an action;
-        # only the reviewed lower-case spelling is accepted, and every spelling must be pinned.
-        uses_key = re.match(r'\s*(?:-\s*)?(uses)\s*:', line, re.IGNORECASE)
-        if uses_key and uses_key.group(1) != 'uses':
-            errors.append(f'{file}: step keys must be spelled in lower case (uses:): {line.strip()}')
-        if uses_key and not pinned_action.fullmatch(line):
-            errors.append(f'{file}: actions must be pinned by a full commit SHA: {line.strip()}')
-        if re.fullmatch(r'\s*container\s*:\s*[^\s#].*', line):
-            errors.append(f'{file}: container must be a mapping with a digest-pinned image')
-    spec = expected[file.name]
-    names = [item[0] for item in spec]
-    jobs_roots = [i for i, line in enumerate(lines) if line == 'jobs:']
-    job_headers = []
-    end = len(lines)
-    if len(jobs_roots) == 1:
-        start = jobs_roots[0] + 1
-        if any(re.match(r'^[^\s#]', line) for line in lines[start:]):
-            errors.append(f'{file}: jobs: must be the last top-level key')
-        job_headers = [(i, m.group(1)) for i in range(start, end)
-                       if (m := re.fullmatch(r'  ([A-Za-z_][A-Za-z0-9_-]*):\s*', lines[i]))]
-        # Flow-style, aliased or explicit-key jobs would hide runs-on from the line checks:
-        # every line indented less than a job body must be a bare block-style job header.
-        for i in range(start, end):
-            line = lines[i]
-            indent = len(line) - len(line.lstrip(' '))
-            if (line.strip() and not line.lstrip().startswith('#') and indent < 4
-                    and not re.fullmatch(r'  [A-Za-z_][A-Za-z0-9_-]*:\s*', line)):
-                errors.append(f'{file}: jobs must be block-style mappings: {line.strip()}')
-    shape_ok = [name for _, name in job_headers] == names
-    if not shape_ok:
-        if len(names) == 1:
-            errors.append(f'{file}: exactly one {names[0]} job is required')
-        else:
-            errors.append(f'{file}: exactly the jobs {", ".join(names)} are required, in this order')
-    pinned_tokens = []
-    job_ranges = []
-    for k, (name, head, runs_on, hosted, role) in enumerate(spec if shape_ok else []):
-        h = job_headers[k][0]
-        e = job_headers[k + 1][0] if k + 1 < len(job_headers) else len(lines)
-        block = range(h, e)
-        job_ranges.append(block)
-        if lines[h + 1:h + 1 + len(head)] != head:
-            expected_header = ", ".join(line.strip() for line in head)
-            errors.append(f'{file}: {name}: expected job header {expected_header}')
-        selectors = [i for i in block if re.match(r'\s*(?:-\s*)?runs-on\s*:', lines[i])]
-        if (len(selectors) != 1 or selectors[0] in skip or selectors[0] != h + 1 + len(head)
-                or lines[selectors[0]] != '    ' + runs_on):
-            errors.append(f'{file}: every job must use {runs_on} ({name})')
-        containers = [i for i in block if re.match(r'\s*(?:-\s*)?container\s*:', lines[i])]
-        # A hosted job is pinned by its exact header and has no job container.
-        if lines[h + 2 + len(head):h + 2 + len(head) + len(hosted)] != hosted:
-            errors.append(f'{file}: the hosted job header lines below runs-on changed ({name})')
-        if containers:
-            errors.append(f'{file}: a hosted job must not use a job container ({name})')
-        # Steps must be one visible block-style list, so the gate below is a real first step.
-        steps = [i for i in block if re.match(r'\s*(?:-\s*)?steps\s*:', lines[i])]
-        if len(steps) != 1 or lines[steps[0]] != '    steps:' or steps[0] in skip:
-            errors.append(f'{file}: the job must keep one block-style steps: list ({name})')
-        gate_step = {
-            'symbolic-check.yml': HOSTED_BACKEND_GATE_STEP,
-            'symbolic-gleam.yml': HOSTED_GLEAM_GATE_STEP,
-        }.get(file.name)
-        if gate_step is not None:
-            gate_lines = gate_step.split('\n')
-            after_gate = steps[0] + 1 + len(gate_lines) if len(steps) == 1 else e
-            # The gate must be a whole step: up to the next step only its own script text
-            # may follow, so no key such as if:, continue-on-error: or shell: can switch it off.
-            next_step = next((i for i in range(after_gate, e) if lines[i].startswith('      - ')), None)
-            if (len(steps) != 1 or lines[steps[0] + 1:after_gate] != gate_lines
-                    or any(i in skip for i in range(steps[0] + 1, steps[0] + 2))
-                    or next_step is None
-                    or any(lines[i].strip() and i not in skip for i in range(after_gate, next_step))):
-                errors.append(f'{file}: approved runner identity gate is missing or changed ({name})')
-        if len(steps) == 1:
-            # No job-level key (strategy:, services:, environment:, continue-on-error:) may follow the steps list.
-            late = [i for i in range(steps[0] + 1, e)
-                    if lines[i].strip() and not lines[i].lstrip().startswith('#') and i not in skip
-                    and len(lines[i]) - len(lines[i].lstrip(' ')) <= 4]
-            if late:
-                errors.append(f'{file}: a hosted job must end with its steps list ({name}): {lines[late[0]].strip()}')
-        if name in ('check-hosted', 'gleam-hosted'):
-            refusal = (GLEAM_FORK_REFUSAL_STEP if name == 'gleam-hosted' else FORK_REFUSAL_STEP).split('\n')
-            refusal_at = next_step if next_step is not None else e
-            refusal_end = refusal_at + len(refusal)
-            if any(lines[i].strip() for i in range(after_gate, refusal_at)):
-                errors.append(f'{file}: the identity gate step must end at its pinned text, right before the refusal step ({name})')
-            if (lines[refusal_at:refusal_end] != refusal
-                    or refusal_end >= e or not lines[refusal_end].startswith('      - ')):
-                errors.append(f'{file}: the pinned fork refusal must immediately follow the identity gate ({name})')
-        if file.name == 'symbolic-gleam.yml':
-            # Conditions could switch off the refusal or a Gleam check.
-            for i in block:
-                if i not in skip and re.match(r'\s*(?:-\s+)?if\s*:', lines[i]):
-                    errors.append(f'{file}: unreviewed if: key ({name}): {lines[i].strip()}')
-            pin = HOSTED_GLEAM_CHECKOUT.split('\n')
-            found = [i for i in block if re.match(r'\s*(?:-\s+)?uses\s*:\s*actions/checkout@', lines[i])]
-            after_pin = ([line for line in lines[found[0] + len(pin):e]
-                          if line.strip() and not line.lstrip().startswith('#')] if len(found) == 1 else [])
-            if (len(found) != 1 or lines[found[0]:found[0] + len(pin)] != pin or found[0] in skip
-                    or not after_pin or not after_pin[0].startswith('      - ')):
-                errors.append(f'{file}: the pinned checkout step (persist-credentials: false) is missing or changed ({name})')
-            runtime = GLEAM_RUNTIME_STEP.split('\n')
-            if (len(found) != 1 or lines[found[0] + len(pin):found[0] + len(pin) + len(runtime)] != runtime
-                    or len(after_pin) <= len(runtime) or not after_pin[len(runtime)].startswith('      - ')):
-                errors.append(f'{file}: the pinned runtime step must immediately follow checkout ({name})')
-            # The refusal runs before checkout. Runtime and BEAM setup follow checkout back to back.
-            beam = GLEAM_BEAM_STEP.split('\n')
-            step_starts = [i for i in range(steps[0] + 1, e) if lines[i].startswith('      - ') and i not in skip] \
-                if len(steps) == 1 else []
-            if (len(found) != 1 or len(step_starts) < 5
-                    or step_starts[:5] != [steps[0] + 1, refusal_at, refusal_end, found[0] + len(pin),
-                                           found[0] + len(pin) + len(runtime)]
-                    or step_starts[2] != found[0]
-                    or lines[step_starts[4]:step_starts[4] + len(beam)] != beam):
-                errors.append(f'{file}: the pinned BEAM setup step must immediately follow the runtime step, '
-                              f'after only the identity, fork refusal, checkout and runtime steps ({name})')
-        if file.name == 'symbolic-check.yml':
-            # ELZ-073: the pinned steps and conditions depend on the role of the job.
-            def pin(step_text):
-                step_lines = step_text.split('\n')
-                found = [i for i in block if lines[i:i + len(step_lines)] == step_lines]
-                after_step = ([line for line in lines[found[0] + len(step_lines):e]
-                               if line.strip() and not line.lstrip().startswith('#')] if len(found) == 1 else [])
-                # A pinned step ends where the next step starts, or where the job ends: no key can be appended.
-                if len(found) != 1 or found[0] in skip or (after_step and not after_step[0].startswith('      - ')):
-                    errors.append(f'{file}: the pinned step "{step_lines[0].strip()[2:]}" is missing or changed ({name})')
-                    return None
-                return found[0]
+def equal(actual, wanted):
+    """YAML typed equality: bool/int are not interchangeable."""
+    if type(actual) is not type(wanted):
+        return False
+    if isinstance(wanted, dict):
+        return actual.keys() == wanted.keys() and all(equal(actual[key], value) for key, value in wanted.items())
+    if isinstance(wanted, (list, tuple)):
+        return len(actual) == len(wanted) and all(equal(a, b) for a, b in zip(actual, wanted))
+    return actual == wanted
 
-            checkout = CHECKOUT_STEP.split('\n')
-            checkouts = [i for i in block if re.match(r'\s*(?:-\s+)?uses\s*:\s*actions/checkout@', lines[i])]
-            # The step must end where the next step starts: no further input (ref:, repository:, token:) may follow.
-            after_checkout = ([line for line in lines[checkouts[0] + len(checkout):e]
-                               if line.strip() and not line.lstrip().startswith('#')]
-                              if len(checkouts) == 1 else [])
-            checkout_ok = not (len(checkouts) != 1 or lines[checkouts[0]:checkouts[0] + len(checkout)] != checkout
-                               or checkouts[0] in skip or not after_checkout or not after_checkout[0].startswith('      - '))
-            if role == 'aggregate':
-                if checkouts:
-                    errors.append(f'{file}: the aggregating job must not check out the repository ({name})')
-            elif not checkout_ok:
-                errors.append(f'{file}: the pinned checkout step (persist-credentials: false) is missing or changed ({name})')
-            if role == 'plan':
-                decision = DECISION_STEP.split('\n')
-                starts = [i for i in block if lines[i:i + len(decision)] == decision]
-                rest = [line for line in lines[starts[0] + len(decision):e]
-                        if line.strip() and not line.lstrip().startswith('#')] if len(starts) == 1 else []
-                if (len(starts) != 1 or starts[0] in skip or lines[starts[0] - 1] != '      - run: python3 scripts/test-ci-skip.py'
-                        or not rest or not rest[0].startswith('      - ')):
-                    errors.append(f'{file}: the pinned decision step is missing or changed ({name})')
-                else:
-                    pinned_tokens.append(starts[0] + 3)
-                for pinned_step in PLAN_PINNED:
-                    pin(pinned_step)
-                roadmap_at = [i for i in block if lines[i] == ROADMAP_STEP.split('\n')[0]]
-                for pinned_step in (AMENDMENT_STEP, AMENDMENT_TEST_STEP):
-                    at = pin(pinned_step)
-                    if at is not None and (len(roadmap_at) != 1 or at > roadmap_at[0]):
-                        errors.append(f'{file}: the pinned step "{pinned_step.split(chr(10))[0].strip()[2:]}" '
-                                      f'must come before the roadmap check ({name})')
-                expected_ifs = PLAN_STEP_IFS
-            elif role == 'work':
-                # ELZ-110: one pinned runtime install now separates checkout from the intact S3 block.
-                # Only the root job saves the binary (the other jobs only restore it).
-                s3_steps = [MINIO_CACHE_STEPS[0], MINIO_START_STEP] + ([MINIO_CACHE_STEPS[1]] if name == 'check-root' else [])
-                s3_block = '\n'.join(s3_steps).split('\n')
-                runtime = pin(RUNTIME_STEP)
-                if checkout_ok and runtime != checkouts[0] + len(checkout):
-                    errors.append(f'{file}: the pinned runtime step must immediately follow checkout ({name})')
-                s3_start = runtime + len(RUNTIME_STEP.split('\n')) if runtime is not None else -1
-                s3_rest = [line for line in lines[s3_start + len(s3_block):e]
-                           if line.strip() and not line.lstrip().startswith('#')] if s3_start >= 0 else []
-                if (s3_start < 0 or lines[s3_start:s3_start + len(s3_block)] != s3_block or s3_start in skip
-                        or not s3_rest or not s3_rest[0].startswith('      - ')):
-                    errors.append(f'{file}: the pinned S3 test server steps are missing or changed ({name})')
-                else:
-                    pinned_tokens.append(s3_start + len(MINIO_CACHE_STEPS[0].split('\n')) + 3)
-                database = pin(WORK_DATABASE_STEP)
-                if checkout_ok and database is not None and database + len(WORK_DATABASE_STEP.splitlines()) != checkouts[0]:
-                    errors.append(f'{file}: the disposable database step must immediately precede checkout ({name})')
-                check_at = pin(MIX_CHECK_STEPS[name])
-                if name == "check-root-b":
-                    own_at = pin(OWN_CONSUMERS_STEP)
-                    if check_at is not None and own_at is not None and own_at <= check_at:
-                        errors.append(f"{file}: changed Piece consumers must run after the root check ({name})")
-                expected_ifs = WORK_STEP_IFS[name]
-            elif role == 'spike':
-                # ELZ-431: the spike job compiles the root project (`mix setup`) and runs the spike through
-                # `mix elzoo.ash_spike` against the same disposable PostgreSQL as the work jobs. It is pinned
-                # whole, from its header line to the line before the next job: nothing may be moved, dropped
-                # or appended — a second database preparation step after the success marker would pass a
-                # steps-only pin and then fail at the duplicate CREATE ROLE. It restores the shared
-                # dependency cache but never saves it and has no S3 steps.
-                if lines[h:e] != SPIKE_JOB.split('\n'):
-                    errors.append(f'{file}: the pinned spike job is missing or changed ({name})')
-                expected_ifs = [("      - name: Check the Ash spike", "        if: ${{ needs.check-plan.outputs.ash == 'true' }}")]
-            else:
-                require_at = pin(AGG_STEP)
-                step_starts = [i for i in block if lines[i].startswith('      - ') and len(steps) == 1 and i > steps[0]]
-                if len(steps) != 1 or step_starts != [steps[0] + 1, refusal_at, require_at]:
-                    errors.append(f'{file}: the aggregating job has exactly the identity, fork refusal and require steps ({name})')
-                expected_ifs = []
-            # Any if: key other than the reviewed 8-space step-level lines (a header-form `- if:`, or another
-            # indentation) is outside the convention; the job-level gate sits at h + 1.
-            for i in block:
-                if (i != h + 1 and i not in skip and re.match(r'\s*(?:-\s+)?if\s*:', lines[i])
-                        and not lines[i].startswith('        if:')):
-                    errors.append(f'{file}: unreviewed if: key ({name}): {lines[i].strip()}')
-            pairs = []
-            for i in block:
-                if lines[i].startswith('        if:') and i not in skip:
-                    header = next((j for j in range(i - 1, h, -1) if lines[j].startswith('      - ')), None)
-                    pairs.append((lines[header] if header is not None else '', lines[i]))
-            if pairs != expected_ifs:
-                errors.append(f'{file}: step-level conditions are not the reviewed ones ({name})')
-            # ELZ-071: the queue accepts the docs-only marker line, so the pinned Docs-only check step is the one
-            # place in the workflow that may print it (the step text itself is pinned above). ELZ-073: the full-check
-            # marker is printed by the aggregating job only.
-            docs_lines = [i for i in block if DOCS_ONLY_MARKER in lines[i]]  # raw lines: script text and comments count
-            full_lines = [i for i in block if FULL_MARKER in lines[i]]
-            if sum("ELZOO SPIKE CHECK PASSED" in lines[i] for i in block) != (1 if role == "spike" else 0):
-                errors.append(f'{file}: the spike marker belongs only in the pinned spike job ({name})')
-            if len(docs_lines) != (1 if role == 'plan' else 0):
-                errors.append(f'{file}: the docs-only marker may be printed by the pinned Docs-only check step only ({name})')
-            if len(full_lines) != (1 if role == 'aggregate' else 0):
-                errors.append(f'{file}: the full-check marker may be printed by the pinned aggregating step only ({name})')
-            # ELZ-073: the part markers are printed by `mix check --part` only; the queue accepts them as part evidence,
-            # so no workflow line may print one. Review of PR #144, should-fix 2.
-            # Limit (ELZ-078): the check finds only a marker written in full on one line, as for the other markers of
-            # this guard; a marker built in a shell script (a printf of two pieces) passes it.
-            part_lines = [i for i in block if any(marker in lines[i] for marker in PART_MARKERS)]
-            if part_lines:
-                errors.append(f'{file}: a part marker may be printed by mix check --part only, not by the workflow ({name})')
-            own_steps = sum("scripts/check-changed-piece-consumers.exs" in lines[i] for i in block)
-            if own_steps != (1 if name == "check-root-b" else 0):
-                errors.append(f'{file}: changed Piece own consumers run once in check-root-b ({name})')
-            # Only the root job saves caches (three jobs saving one key would race, and a save step that no pinned
-            # condition covers is invisible to the step-level comparison). `actions/cache@` saves in its post step too.
-            # Case-insensitive (ELZ-078): the pinned-action check allows capitals in an action name, and GitHub resolves
-            # the owner and repository part without regard to case (the path inside the repository is probably case-
-            # sensitive, so a capital spelling may not even run; refusing it is the safe side). The pattern sees only
-            # `actions/cache` and `actions/cache/save` written in this form; other spellings (a `.` path part) and other
-            # actions that cache are not counted (follow-ups on #147).
-            cache_saves = [i for i in block if re.search(r'uses\s*:\s*actions/cache(?:/save)?@', lines[i], re.IGNORECASE)]
-            if len(cache_saves) != (2 if name == 'check-root' else 0):
-                errors.append(f'{file}: only the root job saves caches, with exactly two save steps ({name})')
-    # ELZ-069: no workflow reads `vars` (the lane variable is gone), and no self-hosted runner, label list or
-    # tier input may come back. Case-insensitive and on raw lines, script text and comments included: GitHub
-    # expressions ignore case.
+
+def step_name(step):
+    if not isinstance(step, dict):
+        return "(non-mapping step)"
+    for field in ("name", "uses", "run"):
+        if isinstance(step.get(field), str):
+            return field + ": " + step[field].splitlines()[0] if step[field] else field + ":"
+    return "(unnamed step)"
+
+
+def indexes(steps, wanted):
+    return [i for i, step in enumerate(steps) if equal(step, wanted)]
+
+
+def index(steps, wanted):
+    found = indexes(steps, wanted)
+    return found[0] if len(found) == 1 else None
+
+
+def starts_at(steps, want, at):
+    return at is not None and equal(steps[at:at + len(want)], want)
+
+
+def action(step, name):
+    return any(isinstance(key, str) and key.lower() == "uses" and isinstance(value, str)
+               and value.split("@", 1)[0].lower() == name for key, value in step.items())
+
+
+def yaml_source_lines(text):
+    # Match the pinned YAML 1.2 reader's line marks: LF, CRLF and CR.
+    # Python splitlines() also splits printable YAML characters like U+2028.
+    return re.split(r"\r\n|\r|\n", text)
+
+
+def lexical_errors(text, filename, wanted_text):
+    # Keep the reviewed source conventions not represented by constructed YAML,
+    # in particular quotes/escapes, explicit keys, document markers and raw
+    # occurrences even in comments. These checks never admit a workflow.
+    lines = yaml_source_lines(text)
+    skip = scalar_or_comment_lines(lines)
+    result = []
     for i, line in enumerate(lines):
         if re.search(r'\bvars\b|ELZOO_CI_LANE', line, re.IGNORECASE):
-            errors.append(f'{file}: vars and the repository variable ELZOO_CI_LANE are not allowed: {line.strip()}')
+            result.append("vars and the repository variable ELZOO_CI_LANE are not allowed")
         if re.search(r'self[-_ ]?hosted', line, re.IGNORECASE):
-            errors.append(f'{file}: self-hosted runners are not allowed in this repository: {line.strip()}')
-    for line in yaml_lines:
-        if re.match(r'\s*(?:-\s+)?labels\s*:', line):
-            errors.append(f'{file}: a labels: list could select a runner and is not allowed: {line.strip()}')
-        if re.match(r'\s*(?:-\s+)?inputs\s*:', line) and not (file.name == "symbolic-check.yml" and line == "    inputs:" and trigger_block == expected_triggers[file.name]):
-            errors.append(f'{file}: workflow_dispatch inputs (the tier input) are not allowed: {line.strip()}')
-    # Token exposure: github.token and secrets appear nowhere except the pinned steps.
-    # Case-insensitive and tolerant of spacing, bracket access and whole-object dumps; script text and
-    # comments are included on purpose (the check reads raw lines). A source-convention check only.
-    token_lines = [i for i, line in enumerate(lines) if TOKEN_EXPRESSION.search(line)]
-    if file.name == 'symbolic-gleam.yml':
-        step = GLEAM_SETUP_STEP.split('\n')
-        starts = [i for i in range(len(lines)) if lines[i:i + len(step)] == step]
-        # The Gleam job has exactly one pinned setup step.
-        pinned = (shape_ok and len(starts) == len(job_ranges)
-                  and all(sum(1 for t in starts if t in r) == 1 for r in job_ranges)
-                  and all(t not in skip for t in starts)
-                  and token_lines == [t + 2 for t in starts])
-        for t in starts if pinned else []:
-            before = lines[t - 1]
-            # The first line after the step that is neither blank nor a comment decides where the step ends.
-            rest = [line for line in lines[t + len(step):] if line.strip() and not line.lstrip().startswith('#')]
-            after = rest[0] if rest else ''
-            # The step must follow the setup-node step and end where the next step starts, so no key
-            # (shell:, if:, working-directory:, continue-on-error:) can be appended to it.
-            pinned = pinned and (before == "          node-version: '26.13.1'"
-                                 and (not after or after.startswith('      - ')
-                                      or len(after) - len(after.lstrip(' ')) <= 4))
-        if not pinned:
-            errors.append(f'{file}: the pinned Gleam setup step is missing or changed, or the token appears elsewhere')
-        # ELZ-432: exactly one BEAM setup step, the pinned one, and it ends where the next step starts, so no
-        # input (elixir-version:, version-file:) and no step key can be added to it. Script text and comments
-        # that spell the action count too, which fails closed.
-        beam = GLEAM_BEAM_STEP.split('\n')
-        beam_starts = [i for i, line in enumerate(lines)
-                       if re.match(r'\s*(?:-\s+)?uses\s*:\s*["\']?erlef/setup-beam\b', line, re.IGNORECASE)]
-        beam_rest = ([line for line in lines[beam_starts[0] + len(beam):]
-                      if line.strip() and not line.lstrip().startswith('#')] if len(beam_starts) == 1 else [])
-        beam_after = beam_rest[0] if beam_rest else ''
-        if (not shape_ok or len(beam_starts) != 1 or not any(beam_starts[0] in r for r in job_ranges)
-                or beam_starts[0] in skip or lines[beam_starts[0]:beam_starts[0] + len(beam)] != beam
-                or not (not beam_after or beam_after.startswith('      - ')
-                        or len(beam_after) - len(beam_after.lstrip(' ')) <= 4)):
-            errors.append(f'{file}: the pinned BEAM setup step (with: exactly {beam[-1].strip()}, '
-                          f'the OTP version of the root jobs) is missing or changed')
-    elif token_lines != pinned_tokens:
-        errors.append(f'{file}: github.token and secrets are not allowed in this workflow outside the pinned decision and S3 test server steps')
-    # Token permissions: one top-level contents: read block, plus actions: read and pull-requests: read on check-plan only; never write.
-    perm_lines = [i for i, line in enumerate(lines) if re.match(r'\s*permissions\s*:', line)]
-    expected_perms = ['permissions:'] + (['    permissions:'] * len(spec) if file.name == 'symbolic-check.yml' else [])
-    top = perm_lines[0] if perm_lines else None
-    if ([lines[i] for i in perm_lines] != expected_perms or top is None or lines[top:top + 2] != ['permissions:', '  contents: read']
-            or (top + 2 < len(lines) and lines[top + 2].strip() and lines[top + 2][0] == ' ')
-            or any(re.search(r':\s*write(?:-all)?\b|permissions\s*:\s*\S', line) for line in yaml_lines)):
-        errors.append(f'{file}: token permissions must be exactly the reviewed ones (contents: read; actions: read and pull-requests: read on check-plan only; no write)')
-    if file.name == 'symbolic-check.yml' and any(
-            re.match(r'\s*(?:-\s+)?(?:defaults|shell|continue-on-error)\s*:', line) for line in yaml_lines):
-        errors.append(f'{file}: defaults:, shell: and continue-on-error: could disable the runner identity gate')
-    if file.name == 'symbolic-gleam.yml' and any(
-            re.match(r'\s*(?:-\s+)?(?:shell|continue-on-error)\s*:', line) for line in yaml_lines):
-        errors.append(f'{file}: shell: and continue-on-error: could disable a Gleam gate or check')
-    if any(re.match(r'\s*(?:-\s*)?uses:\s*.*\.github/workflows/', line) for line in lines):
-        errors.append(f'{file}: reusable workflow runners need explicit policy review')
-if errors:
-    print('\n'.join(errors), file=sys.stderr)
-    sys.exit(1)
-print('All workflow jobs are the reviewed GitHub-hosted jobs; no self-hosted runner, label list, tier input or lane variable')
+            result.append("self-hosted runners are not allowed in this repository")
+        if '\t' in line[:len(line) - len(line.lstrip())]:
+            result.append("tab indentation is outside the reviewed source convention")
+        if re.match(r'(?:---|\.\.\.)(?:\s|$)|%', line):
+            result.append("one YAML document without directives is required")
+        if i in skip:
+            continue
+        if problem := line_problem(line):
+            result.append(problem)
+        if quoted_key.match(line):
+            result.append("quoted YAML keys are outside the reviewed source convention")
+        if line.strip() and not re.match(r'\s*(?:-\s+)?[A-Za-z_$][^:#]*:(?:\s|$)|\s*-\s+\S', line):
+            result.append("plain-scalar continuation lines are outside the reviewed source convention")
+        if 'pull_request_target' in line:
+            result.append("pull_request_target is not an approved trigger")
+    if sum(len(TOKEN_EXPRESSION.findall(line)) for line in lines) != len(TOKEN_EXPRESSION.findall(wanted_text)):
+        result.append("github.token and secrets are not allowed in this workflow outside the pinned decision and S3 "
+                      "test server steps" if filename == "symbolic-check.yml" else
+                      "the pinned Gleam setup step is missing or changed, or the token appears elsewhere")
+    return list(dict.fromkeys(result))
+
+
+def nested_policy(node, filename, errors):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key.lower() == "uses":
+                if key != "uses":
+                    errors.append("step keys must be spelled in lower case (uses:)")
+                if key != "uses" or not isinstance(value, str) or not re.fullmatch(
+                        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}", value):
+                    errors.append("actions must be pinned by a full commit SHA")
+                if isinstance(value, str) and ".github/workflows/" in value:
+                    errors.append("reusable workflow runners need explicit policy review")
+            if key == "image" and not (isinstance(value, str) and
+                                        re.fullmatch(r'[^\s@]+@sha256:[0-9a-f]{64}', value)):
+                errors.append("container images must be pinned by @sha256 digest")
+            if key == "container" and not isinstance(value, dict):
+                errors.append("container must be a mapping with a digest-pinned image")
+            if key == "labels":
+                errors.append("a labels: list could select a runner and is not allowed")
+            if key in {"shell", "continue-on-error"} or (key == "defaults" and filename == "symbolic-check.yml"):
+                errors.append("shell: and continue-on-error: could disable a Gleam gate or check"
+                              if filename == "symbolic-gleam.yml" else
+                              "defaults:, shell: and continue-on-error: could disable the runner identity gate")
+            nested_policy(value, filename, errors)
+    elif isinstance(node, list):
+        for value in node:
+            nested_policy(value, filename, errors)
+
+
+PERMISSIONS_ERROR = ("token permissions must be exactly the reviewed ones (contents: read; actions: read and "
+                     "pull-requests: read on check-plan only; no write)")
+
+
+def check_markers(name, role, raw, errors):
+    def count(marker):
+        return sum(marker in line for line in raw)
+    if count("ELZOO SPIKE CHECK PASSED") != (1 if role == "spike" else 0):
+        errors.append(f"the spike marker belongs only in the pinned spike job ({name})")
+    if count(DOCS_ONLY_MARKER) != (1 if role == "plan" else 0):
+        errors.append(f"the docs-only marker may be printed by the pinned Docs-only check step only ({name})")
+    if count(FULL_MARKER) != (1 if role == "aggregate" else 0):
+        errors.append(f"the full-check marker may be printed by the pinned aggregating step only ({name})")
+    if any(count(marker) for marker in PART_MARKERS):
+        errors.append(f"a part marker may be printed by mix check --part only, not by the workflow ({name})")
+    if count("scripts/check-changed-piece-consumers.exs") != (1 if name == "check-root-b" else 0):
+        errors.append(f"changed Piece own consumers run once in check-root-b ({name})")
+
+
+def check_steps(name, role, actual, wanted, errors):
+    if not isinstance(actual, list) or not all(isinstance(step, dict) for step in actual):
+        errors.append(f"the job must keep one block-style steps: list ({name})")
+        return
+    if not starts_at(actual, wanted[:1], 0):
+        errors.append(f"approved runner identity gate is missing or changed ({name})")
+        if role in {"aggregate", "gleam"}:
+            errors.append(f"the identity gate step must end at its pinned text, right before the refusal step ({name})")
+    if role in {"aggregate", "gleam"} and not starts_at(actual, wanted[1:2], 1):
+        errors.append(f"the pinned fork refusal must immediately follow the identity gate ({name})")
+    # One exact comparison of each sequence slot (including every key/value),
+    # with named policy diagnostics rather than line-shape matches.
+    for at, step in enumerate(wanted):
+        if not starts_at(actual, [step], at):
+            errors.append(f'the pinned step "{step_name(step)}" is missing or changed ({name})')
+    if len(actual) != len(wanted):
+        errors.append(f"the reviewed step sequence or count changed ({name})")
+    if role == "spike" and not equal(actual, wanted):
+        errors.append(f"the pinned spike job is missing or changed ({name})")
+
+    def conditions(steps):
+        return [(step_name(step), step["if"]) for step in steps if "if" in step]
+
+    if not equal(conditions(actual), conditions(wanted)):
+        errors.append(f"step-level conditions are not the reviewed ones ({name})")
+        errors.append(f"unreviewed if: key ({name})")
+    if role == "gleam" and conditions(actual):
+        errors.append(f"unreviewed if: key ({name})")
+
+    checkouts = [i for i, step in enumerate(actual) if action(step, "actions/checkout")]
+    want_checkout = next((step for step in wanted if action(step, "actions/checkout")), None)
+    checkout = index(actual, want_checkout) if want_checkout is not None else None
+    if role == "aggregate":
+        if checkouts:
+            errors.append(f"the aggregating job must not check out the repository ({name})")
+        if len(actual) != len(wanted) or [step_name(s) for s in actual] != [step_name(s) for s in wanted]:
+            errors.append(f"the aggregating job has exactly the identity, fork refusal and require steps ({name})")
+    elif checkout is None or checkouts != [checkout]:
+        errors.append(f"the pinned checkout step (persist-credentials: false) is missing or changed ({name})")
+
+    runtime = next((step for step in wanted if step.get("name") == "Install runtime libraries"), None)
+    runtime_at = index(actual, runtime) if runtime is not None else None
+    if runtime is not None and (checkout is None or runtime_at != checkout + 1):
+        errors.append(f"the pinned runtime step must immediately follow checkout ({name})")
+    if role == "work":
+        wanted_s3 = [s for s in wanted if s.get("name") in {"Restore the pinned S3 test server binary",
+                                                           "Start the disposable S3 test server",
+                                                           "Save the pinned S3 test server binary"}]
+        if not starts_at(actual, wanted_s3, runtime_at + 1 if runtime_at is not None else None):
+            errors.append(f"the pinned S3 test server steps are missing or changed ({name})")
+        database = next(s for s in wanted if s.get("name") == "Prepare disposable PostgreSQL database")
+        database_at = index(actual, database)
+        if checkout is not None and database_at != checkout - 1:
+            errors.append(f"the disposable database step must immediately precede checkout ({name})")
+        if name == "check-root-b":
+            check_at = next((i for i,s in enumerate(actual) if s.get("name") == "Run mix check"), None)
+            own = next((i for i,s in enumerate(actual) if s.get("name") == "Run changed Piece own consumers"), None)
+            if own is None or check_at is None or own <= check_at:
+                errors.append(f"changed Piece consumers must run after the root check ({name})")
+    if role == "plan":
+        decision = next(step for step in wanted if step.get("id") == "skip")
+        at = index(actual, decision)
+        if at is None or at == 0 or actual[at - 1] != {"run": "python3 scripts/test-ci-skip.py"}:
+            errors.append(f"the pinned decision step is missing or changed ({name})")
+        roadmap = next(step for step in wanted if step.get("name") == "Check the roadmap views")
+        roadmap_at = index(actual, roadmap)
+        for step in wanted:
+            if step.get("name") == "Check the task amendment" or step.get("run") == "python3 scripts/test-task-amendment.py":
+                at = index(actual, step)
+                if at is not None and (roadmap_at is None or at > roadmap_at):
+                    errors.append(f'the pinned step "{step_name(step)}" must come before the roadmap check ({name})')
+    if role == "gleam":
+        beam = wanted[4]
+        beam_at = index(actual, beam)
+        beam_steps = [i for i, step in enumerate(actual) if action(step, "erlef/setup-beam")]
+        if beam_at != 4 or beam_steps != [4]:
+            errors.append("the pinned BEAM setup step (with: exactly otp-version: "
+                          f"'{beam['with']['otp-version']}', the OTP version of the root jobs) is missing or changed")
+        if not starts_at(actual, wanted[:5], 0):
+            errors.append(f"the pinned BEAM setup step must immediately follow the runtime step, "
+                          f"after only the identity, fork refusal, checkout and runtime steps ({name})")
+        setup = wanted[7]
+        setup_at = index(actual, setup)
+        if setup_at is None or setup_at == 0 or not equal(actual[setup_at - 1], wanted[6]):
+            errors.append("the pinned Gleam setup step is missing or changed, or the token appears elsewhere")
+    else:
+        saves = sum(action(step, "actions/cache") or action(step, "actions/cache/save") for step in actual)
+        if saves != (2 if name == "check-root" else 0):
+            errors.append(f"only the root job saves caches, with exactly two save steps ({name})")
+
+
+def check_job(name, role, actual, wanted, head, raw, errors):
+    if not isinstance(actual, dict):
+        errors.append(f"job must be a mapping ({name})")
+        return
+    if any(not equal(actual.get(key), wanted.get(key)) or (key in actual) != (key in wanted) for key in ("if", "needs")):
+        errors.append(f'{name}: expected job header {", ".join(line.strip() for line in head)}')
+        if role == "gleam":
+            errors.append(f'unreviewed if: key ({name})')
+    if not equal(actual.get("runs-on"), wanted["runs-on"]):
+        errors.append(f"every job must use runs-on: {wanted['runs-on']} ({name})")
+    if "container" in actual:
+        errors.append(f"a hosted job must not use a job container ({name})")
+    fields = {"if", "needs", "runs-on", "steps"}
+    if not equal({k:v for k,v in actual.items() if k not in fields},
+                 {k:v for k,v in wanted.items() if k not in fields}):
+        errors.append(f"the hosted job header lines below runs-on changed ({name})")
+    if not equal(actual.get("permissions"), wanted.get("permissions")) or ("permissions" in actual) != ("permissions" in wanted):
+        errors.append(PERMISSIONS_ERROR)
+    if not actual or list(actual)[-1] != "steps":
+        errors.append(f"a hosted job must end with its steps list ({name})")
+    check_steps(name, role, actual.get("steps"), wanted["steps"], errors)
+    if role != "gleam":
+        check_markers(name, role, raw, errors)
+
+
+def job_lines(lines, root):
+    # Source spans are from the composer, not a guessed job header indentation.
+    if not isinstance(root, MappingNode):
+        return {}
+    jobs = next((value for key, value in root.value if isinstance(key, ScalarNode) and key.value == "jobs"), None)
+    if not isinstance(jobs, MappingNode):
+        return {}
+    starts = [(key.value, key.start_mark.line) for key, value in jobs.value if isinstance(key, ScalarNode)]
+    return {name: lines[start:starts[i+1][1] if i+1 < len(starts) else len(lines)]
+            for i, (name, start) in enumerate(starts)}
+
+
+def check_gate_gap(name, root, lines, errors):
+    # Preserve the narrow source convention for the two fork-refusing
+    # jobs: between the exact gate scalar and the refusal, only whitespace
+    # is admitted. Node marks locate the gap; comments in the script are
+    # already compared as part of its exact run value.
+    def child(node, key):
+        if not isinstance(node, MappingNode):
+            return None
+        return next((value for k, value in node.value
+                     if isinstance(k, ScalarNode) and k.value == key), None)
+
+    steps = child(child(child(root, "jobs"), name), "steps")
+    if isinstance(steps, SequenceNode) and len(steps.value) >= 2:
+        run = child(steps.value[0], "run")
+        if isinstance(run, ScalarNode) and run.style in {"|", ">"}:
+            gap = lines[run.end_mark.line:steps.value[1].start_mark.line]
+            if any(line.strip() for line in gap):
+                errors.append(f"the identity gate step must end at its pinned text, right before the refusal step ({name})")
+
+
+def check_workflow(filename, actual, wanted, text, root):
+    errors = []
+    if not isinstance(actual, dict):
+        return ["workflow must be a mapping"]
+    if actual.keys() != wanted.keys():
+        errors.append("workflow top-level keys are not the reviewed ones")
+    if not equal(actual.get("name"), wanted["name"]):
+        errors.append("workflow name is not the reviewed one")
+    if not equal(actual.get("on"), wanted["on"]):
+        errors.append("triggers must be exactly push to main, pull_request and workflow_dispatch")
+        errors.append("workflow_dispatch inputs (the tier input) are not allowed except the reviewed comparison range")
+    if not equal(actual.get("permissions"), wanted["permissions"]):
+        errors.append(PERMISSIONS_ERROR)
+    if not equal(actual.get("concurrency"), wanted["concurrency"]):
+        errors.append("workflow concurrency is not the reviewed one")
+    if not actual or list(actual)[-1] != "jobs":
+        errors.append("jobs: must be the last top-level key")
+    jobs = actual.get("jobs")
+    names = list(wanted["jobs"])
+    if not isinstance(jobs, dict) or list(jobs) != names:
+        errors.append(f"exactly one {names[0]} job is required" if len(names) == 1 else
+                      f"exactly the jobs {', '.join(names)} are required, in this order")
+    if not isinstance(jobs, dict):
+        errors.append("jobs must be block-style mappings")
+        return errors
+    nested_policy(actual, filename, errors)
+    lines = yaml_source_lines(text)
+    raw = job_lines(lines, root)
+    for name, head, runner, header, role in expected[filename]:
+        if name in jobs:
+            check_job(name, role, jobs[name], wanted["jobs"][name], head, raw.get(name, []), errors)
+            if role in {"gleam", "aggregate"}:
+                check_gate_gap(name, root, lines, errors)
+    return errors
+
+
+def read_workflow(file):
+    if not stat.S_ISREG(file.lstat().st_mode):
+        raise UnsupportedWorkflow("workflow must be a regular file")
+    with file.open("rb") as stream:
+        data = stream.read(MAX_WORKFLOW_BYTES + 1)
+    if len(data) > MAX_WORKFLOW_BYTES:
+        raise UnsupportedWorkflow("workflow exceeds byte limit")
+    return data.decode("utf-8")
+
+
+def main():
+    directory = pathlib.Path(".github/workflows")
+    try:
+        if not all(stat.S_ISDIR(path.lstat().st_mode) for path in (directory.parent, directory)):
+            raise UnsupportedWorkflow("workflow directory must be a real directory")
+        files = {file.name: file for file in directory.iterdir()}
+    except (OSError, UnsupportedWorkflow) as error:
+        sys.exit(f"Missing or invalid required workflow directory: {error}")
+    errors = [f"Missing required workflow: {name}" for name in sorted(expected.keys() - files.keys())]
+    for filename in sorted(files.keys() - expected.keys()):
+        errors.append(f"{filename}: new workflows require an explicit runner-role policy")
+    # Parse the fixed policy fragments, then each candidate exactly once.
+    trusted = {name: trusted_source(name) for name in expected}
+    policies = {name: parser.load(source) for name, source in trusted.items()}
+    for filename, source in trusted.items():
+        wanted = policies[filename]
+        if filename not in files:
+            continue
+        try:
+            text = read_workflow(files[filename])
+            errors.extend(f"{filename}: {message}" for message in lexical_errors(text, filename, source))
+            actual = parser.load(text)
+            errors.extend(f"{filename}: {message}" for message in
+                          check_workflow(filename, actual, wanted, text, parser.composer.root))
+        except Exception as error:
+            errors.append(f"{filename}: workflow YAML refused: {error}")
+            # The upstream parser may not be reusable after a failed parse.
+            break
+    if errors:
+        print("\n".join(dict.fromkeys(errors)), file=sys.stderr)
+        return 1
+    print("All workflow jobs are the reviewed GitHub-hosted jobs; no self-hosted runner, label list, tier input or lane variable")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

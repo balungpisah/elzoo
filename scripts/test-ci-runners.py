@@ -553,15 +553,15 @@ class RunnerPolicyTest(unittest.TestCase):
 
     def test_flow_style_backend_job_rejected(self):
         self.append("symbolic-check.yml", "  evil: {runs-on: ubuntu-latest, steps: [{run: 'true'}]}\n")
-        self.assertIn("jobs must be block-style mappings", self.check(1).stderr)
+        self.assertIn("flow mappings are outside the reviewed source convention", self.check(1).stderr)
 
     def test_flow_style_gleam_job_rejected(self):
         self.append("symbolic-gleam.yml", "  evil: {runs-on: ubuntu-latest, steps: [{run: 'true'}]}\n")
-        self.assertIn("jobs must be block-style mappings", self.check(1).stderr)
+        self.assertIn("flow mappings are outside the reviewed source convention", self.check(1).stderr)
 
     def test_explicit_key_flow_job_rejected(self):
         self.append("symbolic-check.yml", "  ? evil\n  : {runs-on: ubuntu-latest, steps: [{run: 'true'}]}\n")
-        self.assertIn("jobs must be block-style mappings", self.check(1).stderr)
+        self.assertIn("flow mappings are outside the reviewed source convention", self.check(1).stderr)
 
 
 
@@ -581,7 +581,12 @@ class RunnerPolicyTest(unittest.TestCase):
         for job in ("check-plan", "check-root", "check-root-b", "check-aggregate",
                     "check-consumers-db", "check-consumers", "check-piece"):
             self.change_in_job("symbolic-check.yml", job, gate_end, gate_end + script)
-        self.change("symbolic-gleam.yml", "\njobs:\n", "\n# No pull_request_target trigger.\njobs:\n")
+        self.assertIn("approved runner identity gate is missing or changed", self.check(1).stderr)
+        self.tearDown()
+        self.setUp()
+        # The exact scripts remain unchanged. YAML comments are not keys.
+        for filename in ("symbolic-check.yml", "symbolic-gleam.yml"):
+            self.change(filename, "\njobs:\n", "\n# No pull_request_target trigger.\njobs:\n")
         self.check(0)
 
     def test_spike_gate_script_text_is_pinned(self):
@@ -725,7 +730,7 @@ class RunnerPolicyTest(unittest.TestCase):
         self.change("symbolic-check.yml", "    steps:\n", "    steps: [ uses: docker://alpine:3 ]\n    old-steps:\n")
         stderr = self.check(1).stderr
         self.assertIn("mappings inside flow sequences are outside", stderr)
-        self.assertIn("one block-style steps: list", stderr)
+        self.assertIn("workflow YAML refused: flow mappings are outside the reviewed source convention", stderr)
 
     def test_gate_only_in_block_scalar_rejected(self):
         gate = self.gate_text()
@@ -868,8 +873,11 @@ class RunnerPolicyTest(unittest.TestCase):
             with self.subTest(new=new):
                 try:
                     self.change("symbolic-gleam.yml", self.BEAM_STEP, new)
-                    self.assertIn("pinned BEAM setup step (with: exactly otp-version: '29.1.3', the OTP version of the root jobs)",
-                                  self.check(1).stderr)
+                    if new == self.BEAM_STEP.replace(otp, "          otp-version: 29.1.3\n"):
+                        self.check(0)  # ELZ-599: unquoted 29.1.3 is still a YAML string.
+                    else:
+                        self.assertIn("pinned BEAM setup step (with: exactly otp-version: '29.1.3', the OTP version of the root jobs)",
+                                      self.check(1).stderr)
                 finally:
                     self.tearDown()
                     self.setUp()
@@ -974,6 +982,8 @@ class RunnerPolicyTest(unittest.TestCase):
     def test_gleam_otp_version_follows_the_root_jobs(self):
         # Bumping only the Gleam job, or only the root jobs, is refused: the pin is the spike job's OTP version.
         guard = self.root / "check-ci-runners.py"
+        shutil.copy2(ROOT / "scripts/ci-yaml-parser.py", self.root)
+        shutil.copytree(ROOT / "scripts/vendor", self.root / "vendor")
         guard.write_text(GUARD.read_text().replace("          otp-version: '29.1.3'\n", "          otp-version: '29.2.0'\n"))
         result = subprocess.run(["python3", str(guard)], cwd=self.root, capture_output=True, text=True, check=False)
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
@@ -1040,7 +1050,10 @@ class RunnerPolicyTest(unittest.TestCase):
                     "    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n"):
             with self.subTest(new=new):
                 self.change("symbolic-check.yml", self.ANY_PERMS, new)
-                self.assertIn("job header lines below runs-on changed", self.check(1).stderr)
+                if new == "    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n":
+                    self.check(0)  # ELZ-599: identical permission mapping, different key order.
+                else:
+                    self.assertIn("job header lines below runs-on changed", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
@@ -1200,7 +1213,10 @@ class RunnerPolicyTest(unittest.TestCase):
                          ("      - run: python3 scripts/test-ci-runners.py\n", "      - run: python3 scripts/test-ci-runners.py\n         if: ${{ false }}\n")):
             with self.subTest(new=new.strip()[:50]):
                 self.change_all("symbolic-check.yml", old, new)
-                self.assertIn("unreviewed if: key", self.check(1).stderr)
+                if new.startswith("      - run: python3 scripts/test-ci-runners.py"):
+                    self.assertIn("workflow YAML refused: mapping values are not allowed here", self.check(1).stderr)
+                else:
+                    self.assertIn("unreviewed if: key", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
@@ -1526,7 +1542,10 @@ class RunnerPolicyTest(unittest.TestCase):
                  "        continue-on-error: true\n")):
             with self.subTest(job=job, extra=extra.strip()):
                 self.change_in_job("symbolic-check.yml", job, step, step + extra)
-                self.assertIn(f"the pinned step \"{pinned}\" is missing or changed ({job})", self.check(1).stderr)
+                if job == "check-plan":
+                    self.assertIn("workflow YAML refused: mapping values are not allowed here", self.check(1).stderr)
+                else:
+                    self.assertIn(f"the pinned step \"{pinned}\" is missing or changed ({job})", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
 
@@ -1672,7 +1691,10 @@ class RunnerPolicyTest(unittest.TestCase):
                 with self.subTest(file=filename, inputs=inputs.strip()[:30]):
                     self.change(filename, "  workflow_dispatch:\n", "  workflow_dispatch:\n" + inputs)
                     stderr = self.check(1).stderr
-                    self.assertIn("triggers must be exactly", stderr)
+                    if filename == "symbolic-check.yml":
+                        self.assertIn('found duplicate key "inputs"', stderr)
+                    else:
+                        self.assertIn("triggers must be exactly", stderr)
                     self.assertIn("inputs", stderr)
                     self.tearDown()
                     self.setUp()
@@ -1855,7 +1877,10 @@ class RunnerPolicyTest(unittest.TestCase):
                         "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n    needs: check-root\n"):
                 with self.subTest(job=job, new=new.strip()[:70]):
                     self.change_in_job("symbolic-check.yml", job, self.WORK_HEAD, new)
-                    self.assertIn(f"{job}: expected job header " + self.WORK_HEAD.strip().splitlines()[0], self.check(1).stderr)
+                    if new == "    needs: check-plan\n    if: ${{ needs.check-plan.outputs.run == 'true' }}\n":
+                        self.check(0)  # ELZ-599: identical condition and dependency, reordered mapping keys.
+                    else:
+                        self.assertIn(f"{job}: expected job header " + self.WORK_HEAD.strip().splitlines()[0], self.check(1).stderr)
                     self.tearDown()
                     self.setUp()
 
@@ -1891,6 +1916,11 @@ class RunnerPolicyTest(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
                 self.change_in_job("symbolic-check.yml", job, gate, gate.replace("test \"$RUNNER_ENVIRONMENT\" = github-hosted\n", ""))
+                self.assertIn("workflow YAML refused: while parsing a block mapping", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+                # Remove the whole line as well: valid YAML, but a missing identity assertion.
+                self.change_in_job("symbolic-check.yml", job, gate, gate.replace('          test "$RUNNER_ENVIRONMENT" = github-hosted\n', ""))
                 self.assertIn(f"approved runner identity gate is missing or changed ({job})", self.check(1).stderr)
                 self.tearDown()
                 self.setUp()
@@ -2250,6 +2280,164 @@ class RunnerPolicyTest(unittest.TestCase):
         self.assertTrue(self.check(1).stderr)
         self.tearDown()
         self.setUp()
+
+    # ELZ-599: use the actual CLI and isolated helper on fixture workflows.
+    def test_semantically_equivalent_formatting_in_both_workflows(self):
+        for filename in ("symbolic-check.yml", "symbolic-gleam.yml"):
+            path = self.root / ".github" / "workflows" / filename
+            text = path.read_text()
+            text = text.replace("runs-on: ubuntu-24.04", 'runs-on: "ubuntu-24.04"')
+            text = text.replace("contents: read", "contents: 'read'")
+            text = text.replace("jobs:\n", "# unchanged job policy\njobs:\n")
+            # Move the whole nested indentation equally. Literal run text,
+            # including its internal indentation/chomping, is unchanged.
+            text = "\n".join("  " + line if line.startswith(" ") else line
+                             for line in text.splitlines()) + "\n"
+            path.write_text(text)
+        self.check(0)
+
+    def test_fork_gate_source_gap_is_retained_with_equivalent_folded_scalar(self):
+        for filename, job in (("symbolic-check.yml", "check-hosted"),
+                              ("symbolic-gleam.yml", "gleam-hosted")):
+            with self.subTest(filename=filename):
+                path = self.root / ".github" / "workflows" / filename
+                text = path.read_text()
+                a = text.index("      - name: Verify the GitHub-hosted runner\n", text.index(f"  {job}:\n"))
+                b = text.index("      - name: Refuse a fork pull request\n", a)
+                gate = text[a:b]
+                head, script = gate.split("        run: |\n", 1)
+                folded = head + "        run: >\n" + "\n\n".join(script.rstrip("\n").splitlines()) + "\n"
+                path.write_text(text[:a] + folded + text[b:])
+                self.check(0)
+                path.write_text(text[:a] + folded + "      # Between gate and refusal\n" + text[b:])
+                self.assertIn("identity gate step must end at its pinned text", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_source_line_marks_match_yaml_12(self):
+        # U+2028 is printable comment content in YAML 1.2, not a line
+        # break. Both LF and CRLF are actual YAML line breaks.
+        for filename, job in (("symbolic-check.yml", "check-hosted"),
+                              ("symbolic-gleam.yml", "gleam-hosted")):
+            for newline in ("\n", "\r\n"):
+                with self.subTest(filename=filename, newline=repr(newline)):
+                    path = self.root / ".github" / "workflows" / filename
+                    text = "# CI policy note\u2028\n" + path.read_text()
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    self.check(0)
+                    position = text.index("      - name: Refuse a fork pull request\n",
+                                          text.index(f"  {job}:\n"))
+                    text = text[:position] + "      # Between gate and refusal\n" + text[position:]
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    self.assertIn("identity gate step must end at its pinned text", self.check(1).stderr)
+                    self.tearDown()
+                    self.setUp()
+
+    def test_exact_workflow_names_and_concurrency(self):
+        for filename, name in (("symbolic-check.yml", "Check"), ("symbolic-gleam.yml", "Gleam")):
+            for old, new, reason in (
+                (f"name: {name}\n", "name: Other\n", "workflow name is not the reviewed one"),
+                ("  group: ", "  other-group: ", "workflow concurrency is not the reviewed one"),
+                ("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                 "  cancel-in-progress: true", "workflow concurrency is not the reviewed one"),
+                ("jobs:\n", "env:\n  EXTRA: value\njobs:\n", "workflow top-level keys are not the reviewed ones"),
+            ):
+                with self.subTest(filename=filename, old=old):
+                    self.change(filename, old, new)
+                    self.assertIn(reason, self.check(1).stderr)
+                    self.tearDown()
+                    self.setUp()
+
+    def test_typed_policy_values_are_not_coerced(self):
+        for filename, old, new, reason in (
+            ("symbolic-check.yml", "      fail-fast: false", "      fail-fast: 0", "hosted job header"),
+            ("symbolic-check.yml", "        required: true", "        required: 'true'", "triggers must be exactly"),
+            ("symbolic-check.yml", "          persist-credentials: false",
+             "          persist-credentials: 'false'", "pinned checkout step"),
+            ("symbolic-gleam.yml", "          persist-credentials: false",
+             "          persist-credentials: 0", "pinned checkout step"),
+            ("symbolic-gleam.yml", "          otp-version: '29.1.3'",
+             "          otp-version: 29.1", "unsupported YAML scalar type"),
+            ("symbolic-check.yml", "timeout-minutes: 20", "timeout-minutes: '20'", "hosted job header"),
+        ):
+            with self.subTest(filename=filename, old=old):
+                self.change(filename, old, new)
+                self.assertIn(reason, self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_non_string_mapping_keys_are_refused_before_construction(self):
+        for filename in ("symbolic-check.yml", "symbolic-gleam.yml"):
+            for key in ("true", "[name]"):
+                with self.subTest(filename=filename, key=key):
+                    self.change(filename, "jobs:\n", f"{key}: value\njobs:\n")
+                    self.assertIn("workflow YAML refused: workflow mapping keys must be strings", self.check(1).stderr)
+                    self.tearDown()
+                    self.setUp()
+
+    def test_different_complete_action_pin_is_refused(self):
+        for filename, action, pin in (
+            ("symbolic-check.yml", "erlef/setup-beam", "54075bcc5e249e4758d363f27d099f55d843f124"),
+            ("symbolic-gleam.yml", "actions/setup-node", "949feb2413d6458794dcd2491c4babbbce0c15c1"),
+        ):
+            with self.subTest(filename=filename):
+                self.change(filename, f"{action}@{pin}", f"{action}@" + "0" * 40)
+                self.assertIn(f'the pinned step "uses: {action}@{pin}" is missing or changed', self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_missing_pin_refuses_actual_cli(self):
+        guard = self.root / "check-ci-runners.py"
+        shutil.copy2(GUARD, guard)
+        result = subprocess.run([sys.executable, str(guard)], cwd=self.root,
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("YAML parser pin refused", result.stderr)
+        shutil.copy2(ROOT / "scripts/ci-yaml-parser.py", self.root)
+        result = subprocess.run([sys.executable, str(guard)], cwd=self.root,
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("YAML parser pin refused", result.stderr)
+
+    def test_duplicate_key_and_unsupported_document_directive(self):
+        for filename, name in (("symbolic-check.yml", "Check"), ("symbolic-gleam.yml", "Gleam")):
+            with self.subTest(filename=filename, shape="duplicate"):
+                self.change(filename, f"name: {name}\n", f"name: {name}\nname: {name}\n")
+                self.assertIn('found duplicate key "name"', self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+            with self.subTest(filename=filename, shape="directive"):
+                self.change(filename, f"name: {name}\n", f"%YAML 1.2\n---\nname: {name}\n")
+                self.assertIn("one YAML document without directives is required", self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+
+    def test_input_byte_limit_before_parsing(self):
+        path = self.root / ".github" / "workflows" / "symbolic-gleam.yml"
+        data = path.read_bytes()
+        limit = 128 * 1024
+        # A harmless comment at the exact limit preserves the parsed policy.
+        at_limit = data + b"#" + b"x" * (limit - len(data) - 2) + b"\n"
+        self.assertEqual(limit, len(at_limit))
+        path.write_bytes(at_limit)
+        self.check(0)
+        path.write_bytes(at_limit + b"\n")
+        self.assertIn("workflow exceeds byte limit", self.check(1).stderr)
+
+    def test_composition_depth_and_node_limits(self):
+        filename = "symbolic-gleam.yml"
+        for depth, reason in ((20, "workflow top-level keys are not the reviewed ones"),
+                              (40, "maximum depth of data structure exceeded")):
+            with self.subTest(depth=depth):
+                nested = "extra:\n" + "".join("  " * i + "key:\n" for i in range(1, depth))
+                nested += "  " * depth + "leaf: value\n"
+                self.change(filename, "jobs:\n", nested + "jobs:\n")
+                self.assertIn(reason, self.check(1).stderr)
+                self.tearDown()
+                self.setUp()
+        self.change(filename, "jobs:\n", "extra:\n" + "  - x\n" * 10001 + "jobs:\n")
+        self.assertIn("workflow YAML node limit exceeded", self.check(1).stderr)
+
 
 
 if __name__ == "__main__":
