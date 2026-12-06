@@ -649,6 +649,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-601](https://github.com/balungpisah/elzoo/issues/1557) | V2 / later | ELZ-176, ELZ-590 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-604](https://github.com/balungpisah/elzoo/issues/1561) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7862,6 +7863,16 @@ Publication copy: [tasks/ELZ-599-hosted-ci-structural-guard.md](../../tasks/ELZ-
 ELZ-601 — ELZ-176: reduce YAML construction latency without changing its contract
 
 Publication copy: [tasks/ELZ-601-yaml-provider-parser-latency.md](../../tasks/ELZ-601-yaml-provider-parser-latency.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-604
+
+ELZ-604 — delivery/effect-intent: check reservation, send and recovery histories against an independent model
+
+Publication copy: [tasks/ELZ-604-effect-intent-model-checker.md](../../tasks/ELZ-604-effect-intent-model-checker.md).
 
 **Product aims:** P09.
 

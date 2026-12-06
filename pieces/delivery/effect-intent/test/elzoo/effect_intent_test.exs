@@ -961,3 +961,496 @@ defmodule Elzoo.EffectIntentTest do
     end
   end
 end
+
+defmodule Elzoo.EffectIntent.HistoryTest do
+  use ExUnit.Case, async: false
+
+  alias Elzoo.DurableLog.{Memory, Store}
+  alias Elzoo.EffectIntent, as: Intent
+  alias Elzoo.EffectIntent.{Model, StoreHost, TestBinding}
+
+  # Only the fixture uses the production fold. The oracle below works from the
+  # command history and the adapter contract, without replaying production rows.
+  defmodule Expected do
+    defstruct phase: {:Intended, :Fresh, 0},
+              active: true,
+              attempts: 0,
+              sends: [],
+              outcomes: [],
+              now: 100,
+              anchor: nil,
+              dependent: false,
+              frozen: false,
+              revisions: 0
+
+    def step(s, :read_only), do: %{s | active: false}
+    def step(s, :recover), do: %{s | active: true}
+    def step(s, {:time, t}), do: %{s | now: max(s.now, t)}
+    def step(%{active: false} = s, _), do: s
+    def step(%{frozen: true} = s, _), do: s
+
+    def step(s, event) when event in [:send, :no_bytes, :parallel, :uncertain] do
+      case s.phase do
+        {:Intended, origin, _} ->
+          if room?(s) and live?(s) do
+            n = s.attempts + 1
+
+            reserved = %{
+              s
+              | attempts: n,
+                outcomes: s.outcomes ++ [:pending],
+                anchor: s.anchor || s.now,
+                phase: {:Dispatched, origin, n}
+            }
+
+            case event do
+              :uncertain -> %{reserved | active: false}
+              :no_bytes -> settle(%{reserved | sends: s.sends ++ [n]}, :AdapterNoSend)
+              _ -> %{reserved | sends: s.sends ++ [n]}
+            end
+          else
+            s
+          end
+
+        _ ->
+          s
+      end
+    end
+
+    def step(%{phase: {:Dispatched, _, _}} = s, :no_effect), do: settle(s, :ProviderNoEffect)
+
+    def step(%{phase: {:Dispatched, _, n}} = s, :unknown) do
+      if replay_fits?(s), do: settle(s, :ProviderReplaySafe), else: %{s | phase: {:Stranded, n}}
+    end
+
+    def step(%{phase: {:Definite, ground, n}} = s, :rearm) do
+      if room?(s) and live?(s) and (ground != :ProviderReplaySafe or replay_fits?(s)) do
+        %{
+          s
+          | phase: {:Intended, {:After, ground}, n},
+            dependent: s.dependent or ground == :ProviderReplaySafe
+        }
+      else
+        s
+      end
+    end
+
+    def step(%{phase: {:Dispatched, _, n}, now: t} = s, :expire) when t >= 5100,
+      do: %{s | phase: {:Stranded, n}}
+
+    def step(s, event) when event in [:oldest, :newest] do
+      target = if event == :oldest, do: List.first(s.sends), else: List.last(s.sends)
+
+      cond do
+        target == nil ->
+          s
+
+        Enum.any?(Enum.drop(s.outcomes, target - 1), &(&1 in [:ProviderNoEffect, :AdapterNoSend])) ->
+          %{s | frozen: true}
+
+        match?({:Stranded, _}, s.phase) ->
+          s
+
+        true ->
+          %{s | phase: {:Confirmed, s.attempts}}
+      end
+    end
+
+    def step(s, :revise) do
+      if (match?({:Intended, _, _}, s.phase) or match?({:Definite, _, _}, s.phase)) and
+           Enum.all?(s.outcomes, &(&1 == :AdapterNoSend)) and room?(s) and not s.dependent do
+        %{s | revisions: s.revisions + 1}
+      else
+        s
+      end
+    end
+
+    def step(s, _event), do: s
+
+    defp settle(s, ground),
+      do: %{
+        s
+        | phase: {:Definite, ground, s.attempts},
+          outcomes: List.replace_at(s.outcomes, -1, ground)
+      }
+
+    defp room?(s), do: s.attempts + s.revisions < 256
+    defp live?(s), do: s.now < 5000 and (not s.dependent or replay_fits?(s))
+    defp replay_fits?(s), do: s.now + 110 <= s.anchor + 1000
+  end
+
+  @alphabet [:send, :no_bytes, :rearm, :read_only]
+  @events @alphabet ++
+            [
+              :no_effect,
+              :unknown,
+              :oldest,
+              :newest,
+              :recover,
+              :parallel,
+              :uncertain,
+              :expire,
+              :revise,
+              {:time, 990},
+              {:time, 991},
+              {:time, 4999},
+              {:time, 5000},
+              {:time, 5100}
+            ]
+
+  @tag :intent_history
+  @tag timeout: 120_000
+  test "bounded histories agree with the owner, its reservation checkpoints and physical sends" do
+    seed = System.get_env("ELZOO_INTENT_SEED", "604") |> String.to_integer()
+    soak = System.get_env("ELZOO_INTENT_SOAK") == "1"
+    count = if soak, do: 512, else: 24
+    length = if soak, do: 64, else: 12
+
+    directed = [
+      [:send, :read_only, :send, :recover, :parallel],
+      [:uncertain, :recover, :send],
+      [:no_bytes, :rearm, :send, :oldest, :read_only, :recover, :rearm],
+      [:send, :unknown, :rearm, :parallel, :oldest, :oldest],
+      [:send, :no_effect, :rearm, :no_bytes, :newest],
+      [:send, :unknown, {:time, 990}, :rearm, {:time, 991}, :send],
+      [{:time, 4999}, :send, {:time, 5100}, :expire, :recover],
+      [{:time, 5000}, :send],
+      [:parallel],
+      [:compete, :send],
+      [:send, :compete],
+      List.duplicate(:revise, 255) ++ [:no_bytes, :rearm, :send]
+    ]
+
+    pairs = for a <- @events, b <- @events, do: [a, b]
+    triples = for a <- @alphabet, b <- @alphabet, c <- @alphabet, do: [a, b, c]
+    :rand.seed(:exsss, {seed, 604, 1})
+    random = for _ <- 1..count, do: Enum.map(1..length, fn _ -> Enum.random(@events) end)
+
+    histories = directed ++ pairs ++ triples ++ random
+    started = System.monotonic_time(:millisecond)
+
+    Enum.each(histories, fn events ->
+      case run_history(events) do
+        :ok ->
+          :ok
+
+        {:failure, invariant, history, expected, got} ->
+          minimal = minimize(history, invariant)
+
+          flunk(
+            "invariant=#{inspect(invariant)} seed=#{seed} replay with ELZOO_INTENT_SEED=#{seed} ELZOO_INTENT_SOAK=#{if soak, do: 1, else: 0}\n" <>
+              "minimal failing subsequence=#{inspect(minimal, limit: :infinity)}\nexpected=#{inspect(expected)} got=#{inspect(got)}"
+          )
+      end
+    end)
+
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    IO.puts(
+      "EffectIntent histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} seed=#{seed} elapsed_ms=#{elapsed}"
+    )
+  end
+
+  # Deletion-minimal for the same assertion, with fresh owners and stores on
+  # each replay. Reduce complete chunks first, including alternate prefixes.
+  defp minimize(history, invariant),
+    do: reduce_chunks(history, invariant, max(div(length(history), 2), 1))
+
+  defp reduce_chunks(history, invariant, size) do
+    shorter =
+      Enum.find_value(0..(length(history) - 1)//1, fn i ->
+        candidate = Enum.take(history, i) ++ Enum.drop(history, i + size)
+
+        case run_history(candidate) do
+          {:failure, ^invariant, prefix, _, _} -> {:found, prefix}
+          _ -> nil
+        end
+      end)
+
+    case shorter do
+      {:found, seq} -> reduce_chunks(seq, invariant, min(size, max(length(seq), 1)))
+      nil when size == 1 -> history
+      nil -> reduce_chunks(history, invariant, max(div(size, 2), 1))
+    end
+  end
+
+  defp run_history(events) do
+    {:ok, tree} = Supervisor.start_link([], strategy: :one_for_one)
+
+    try do
+      run = fixture(tree)
+
+      Enum.reduce(events, {run, %Expected{}, []}, fn event, {r, before, prefix} ->
+        after_event = Expected.step(before, event)
+
+        try do
+          r = execute(r, before, event)
+          idle(r.pid)
+          check(r, after_event)
+          {r, after_event, [event | prefix]}
+        catch
+          {:mismatch, tag, want, got} ->
+            throw({:failure, tag, Enum.reverse([event | prefix]), want, got})
+        end
+      end)
+
+      :ok
+    catch
+      {:failure, _, _, _, _} = failure -> failure
+    after
+      Supervisor.stop(tree)
+      flush_notifications()
+    end
+  end
+
+  defp child(tree, spec) do
+    {:ok, pid} =
+      Supervisor.start_child(tree, Supervisor.child_spec(spec, id: make_ref(), restart: :temporary))
+
+    pid
+  end
+
+  defp fixture(tree) do
+    store =
+      Memory.store(child(tree, {Memory, fold: Intent.fold(TestBinding), limits: Intent.limits()}))
+
+    markers =
+      Memory.store(child(tree, {Memory, fold: StoreHost.fold(), limits: StoreHost.limits()}))
+
+    control = child(tree, {Agent, fn -> %{now: 100, mode: :fresh, response: :send, calls: []} end})
+    pool = child(tree, {Task.Supervisor, []})
+
+    host = %{
+      store: markers,
+      authorize: fn _, g ->
+        case Agent.get(control, & &1.mode) do
+          :recover -> {:recovered, g}
+          mode -> mode
+        end
+      end
+    }
+
+    ctx = %{
+      parent: self(),
+      send: fn req ->
+        stream = Model.stream(req.key)
+        {:ok, checkpoint} = Store.read(store, :latest_checkpoint, [stream, 1])
+        {:ok, head} = Store.read(store, :head, [stream])
+        {:ok, row, _} = Store.read(store, :read_at, [stream, checkpoint.sequence])
+        reservation = :erlang.binary_to_term(row.payload, [:safe])
+
+        response =
+          Agent.get_and_update(control, fn s ->
+            {s.response,
+             %{s | calls: [{req, checkpoint.sequence, head.revision, reservation} | s.calls]}}
+          end)
+
+        if response == :no_bytes,
+          do: {:error, :no_send, "none"},
+          else: {:error, :timeout, "unknown"}
+      end,
+      poll: fn _ ->
+        result = Agent.get(control, & &1.response)
+        {if(result == :unknown, do: :unknown_to_provider, else: :no_effect), "trusted"}
+      end
+    }
+
+    opts = [
+      binding: TestBinding,
+      identity: ["tenant", "account", "test", "refund", "checker"],
+      arguments: "args",
+      deadline: 5000,
+      clock: fn -> Agent.get(control, & &1.now) end,
+      store: store,
+      host: {StoreHost, host},
+      adapter_context: ctx,
+      task_supervisor: pool,
+      allow_volatile: true
+    ]
+
+    %{tree: tree, opts: opts, store: store, control: control, pid: child(tree, {Intent, opts})}
+  end
+
+  defp execute(r, _s, {:time, t}) do
+    Agent.update(r.control, &%{&1 | now: max(t, &1.now)})
+    r
+  end
+
+  defp execute(r, _s, event) when event in [:read_only, :recover] do
+    ref = Process.monitor(r.pid)
+    Process.exit(r.pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      2000 -> throw({:mismatch, :owner_exit, :down, :still_alive})
+    end
+
+    Agent.update(r.control, &%{&1 | mode: event})
+    %{r | pid: child(r.tree, {Intent, r.opts})}
+  end
+
+  defp execute(r, _s, :compete) do
+    # Both contenders read the same empty marker head before either may write.
+    # Their nonce-bound grants are distinct even though their snapshots agree.
+    parent = self()
+    gate = make_ref()
+    {StoreHost, host} = r.opts[:host]
+
+    barrier = fn _, generation ->
+      send(parent, {gate, self(), generation})
+
+      receive do
+        {^gate, :proceed} -> :fresh
+      after
+        2000 -> :deny
+      end
+    end
+
+    base = %{
+      key: Model.key(["tenant", "account", "test", "refund", "race"]),
+      revision: 0,
+      digest: :crypto.hash(:sha256, "empty")
+    }
+
+    contenders =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          req = Map.put(base, :nonce, :crypto.strong_rand_bytes(16))
+          {req, StoreHost.activate(%{host | authorize: barrier}, req)}
+        end)
+      end
+
+    waiting =
+      for _ <- contenders do
+        receive do
+          {^gate, worker, 0} -> worker
+        after
+          2000 -> throw({:mismatch, :activation_barrier, :both_waiting, :timeout})
+        end
+      end
+
+    Enum.each(waiting, &send(&1, {gate, :proceed}))
+
+    grants =
+      for task <- contenders, {req, {:active, 1, grant}} <- [Task.await(task)], do: {req, grant}
+
+    equal(:single_grant, 1, length(grants))
+    [{request, grant}] = grants
+    equal(:grant_snapshot, Map.put(request, :generation, 1), grant)
+    other = child(r.tree, {Intent, r.opts})
+    equal(:competing_activation, false, Intent.status(other).active)
+    equal(:competing_dispatch, {:error, :read_only}, Intent.advance(other, :dispatch))
+    r
+  end
+
+  defp execute(r, _s, :parallel) do
+    Agent.update(r.control, &%{&1 | response: :send})
+    calls = for _ <- 1..2, do: Task.async(fn -> Intent.advance(r.pid, :dispatch) end)
+    Enum.each(calls, &Task.await/1)
+    r
+  end
+
+  defp execute(r, before, :uncertain) do
+    if Expected.step(before, :uncertain).attempts > before.attempts do
+      :ok = Memory.fault(r.store, :put_checkpoint, {:pause, :barrier})
+      result = Intent.advance(r.pid, :dispatch)
+      idle(r.pid)
+      equal(:send_before_confirmation, before.sends, sent_attempts(r))
+      equal(:checkpoint_reply, true, match?({:error, {:checkpoint, _}}, result))
+      equal(:late_checkpoint, true, match?({:committed, _}, Memory.release(r.store, :barrier)))
+    else
+      Intent.advance(r.pid, :dispatch)
+    end
+
+    r
+  end
+
+  defp execute(r, _, event) when event in [:send, :no_bytes, :no_effect, :unknown] do
+    Agent.update(r.control, &%{&1 | response: event})
+    operation = if event in [:send, :no_bytes], do: :dispatch, else: :poll
+    Intent.advance(r.pid, operation)
+    r
+  end
+
+  defp execute(r, _, event) when event in [:oldest, :newest] do
+    calls = Agent.get(r.control, & &1.calls)
+    item = if event == :oldest, do: List.last(calls), else: List.first(calls)
+
+    if item do
+      {req, _, _, _} = item
+
+      Intent.observe(r.pid, %{
+        "version" => 1,
+        "message_id" => req.key,
+        "correlation_id" => req.key,
+        "attempt_id" => req.attempt_id,
+        "outcome" => "completed",
+        "dispatch" => "dispatched",
+        "value" => %{"digest" => req.arguments_digest},
+        "value_schema_id" => "completion",
+        "value_schema_version" => 1
+      })
+    end
+
+    r
+  end
+
+  defp execute(r, _, :revise) do
+    Intent.revise(r.pid, "args")
+    r
+  end
+
+  defp execute(r, _, event) when event in [:expire, :rearm] do
+    Intent.advance(r.pid, event)
+    r
+  end
+
+  # Synchronize on the owner's consumption of each task reply or DOWN. This
+  # private field is a test barrier only; model comparisons use public status.
+  defp idle(pid), do: idle(pid, System.monotonic_time(:millisecond) + 2000)
+
+  defp idle(pid, deadline) do
+    unless map_size(:sys.get_state(pid).tasks) == 0 do
+      if System.monotonic_time(:millisecond) >= deadline,
+        do: throw({:mismatch, :quiescence, :idle, :busy})
+
+      Process.sleep(1)
+      idle(pid, deadline)
+    end
+  end
+
+  defp flush_notifications do
+    receive do
+      {op, _, _} when op in [:physical_send, :physical_poll] -> flush_notifications()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp equal(_tag, value, value), do: :ok
+  defp equal(tag, want, got), do: throw({:mismatch, tag, want, got})
+
+  defp sent_attempts(r),
+    do: Agent.get(r.control, fn s -> Enum.reverse(Enum.map(s.calls, &elem(&1, 0).attempt)) end)
+
+  defp check(r, s) do
+    actual = Intent.status(r.pid)
+    equal(:physical_sends, s.sends, sent_attempts(r))
+    equal(:activation, s.active, actual.active)
+    equal(:attempts, s.attempts, actual.attempts)
+    equal(:phase, s.phase, actual.phase)
+    equal(:quarantine, s.frozen, actual.flags.quarantined)
+    equal(:replay_dependence, s.dependent, actual.flags.replay_dependent)
+
+    for {req, checkpoint, head, reservation} <- Agent.get(r.control, & &1.calls) do
+      equal(:checkpoint_at_send, head, checkpoint)
+
+      equal(
+        :reserved_attempt,
+        {:step, 1, :Arm, req.attempt - 1},
+        reservation |> Tuple.to_list() |> Enum.take(4) |> List.to_tuple()
+      )
+    end
+  end
+end
