@@ -17309,6 +17309,30 @@
       "issue_body_sha256": "b4995d9e32a32d93b3daa556069b4fce65c57610945c3f8eac6ce33edc03dab6"
     },
     {
+      "id": "ELZ-603",
+      "title": "ELZ-603 \u2014 CI: cover root tests that consume Piece inputs in the selected gate",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [
+        "ELZ-602"
+      ],
+      "status": "published 2026-12-06",
+      "owner_role": "coordinator one-PR forward repair; independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-603-piece-root-input-coverage.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09",
+        "P10"
+      ],
+      "issue": 1554,
+      "url": "https://github.com/balungpisah/elzoo/issues/1554",
+      "issue_body_sha256": "391dc27117ab2894f7a668efd40a145d5d946595f3ed230d773fd8f5f3169a45"
+    },
+    {
       "id": "ELZ-602",
       "title": "ELZ-602 \u2014 repair CheckedCommand copy-support guard against stale PostgreSQL case counts",
       "kind": "published",
