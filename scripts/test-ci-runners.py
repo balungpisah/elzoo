@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Negative controls for CI runner routing policy."""
 import pathlib
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,208 @@ PART_ARG = {"root-a": "root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.o
             "aggregate": "aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}",
             "consumers-db": "consumers-db", "consumers": "consumers"}
 IMAGE = "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
+
+
+class PinnedYamlTest(unittest.TestCase):
+    # A real entry point, not an import from an ambient package. The observer
+    # records import *attempts*, including the namespace, before resolution.
+    ENTRY = r"""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+class Observe:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "ruamel" or fullname.startswith("ruamel.") or fullname.startswith("_ruamel_yaml"):
+            print("PARSER IMPORT:", fullname, flush=True)
+        return None
+
+sys.meta_path.insert(0, Observe())
+helper = Path(__file__).resolve().with_name("ci-yaml-parser.py")
+spec = importlib.util.spec_from_file_location("ci_yaml_parser", helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+parser = module.load_pinned_yaml()
+import ruamel
+import ruamel.yaml
+from ruamel.yaml.parser import Parser
+from ruamel.yaml.constructor import DuplicateKeyError
+from ruamel.yaml.composer import ComposerError
+assert ruamel.yaml.__version__ == "0.19.1"
+assert parser.typ == ["safe"] and parser.pure and parser.version == (1, 2)
+assert type(parser.parser) is Parser
+assert list(ruamel.__path__) == [str(module.VENDOR / "ruamel")]
+manifest = json.loads((module.VENDOR / module.METADATA / "expected-members.json").read_text())
+members = {module.VENDOR / entry["destination"] for entry in manifest}
+for name, loaded in tuple(sys.modules.items()):
+    if name.startswith("ruamel."):
+        assert Path(loaded.__spec__.origin) in members, name
+    assert name not in {"_ruamel_yaml", "_ruamel_yaml_clibz"}, name
+assert sys.path[-1] == str(module.VENDOR)
+assert all("site-packages" not in path and "dist-packages" not in path for path in sys.path)
+print("PIN: Python", sys.version.split()[0], "ruamel.yaml", ruamel.yaml.__version__,
+      Path(ruamel.yaml.__file__).relative_to(helper.parent.parent),
+      "MIT", "27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93")
+
+mode = sys.argv[1]
+if mode == "workflows":
+    workflows = Path(sys.argv[2])
+    literal = (
+        "test \"$RUNNER_ENVIRONMENT\" = github-hosted\n"
+        "test \"$RUNNER_OS\" = Linux\n"
+        "test \"$RUNNER_ARCH\" = X64\n"
+        ". /etc/os-release\n"
+        "test \"$ID\" = ubuntu\n"
+        "test \"$VERSION_ID\" = 24.04\n"
+        "echo \"Hosted runner: $RUNNER_NAME\"\n"
+    )
+    for filename, job, body in (
+        ("symbolic-check.yml", "check-plan", literal + "free -h || true\n"),
+        ("symbolic-gleam.yml", "gleam-hosted", literal),
+    ):
+        parsed = parser.load((workflows / filename).read_text())
+        assert "on" in parsed and "pull_request" in parsed["on"]
+        assert isinstance(parsed["jobs"], dict)
+        steps = parsed["jobs"][job]["steps"]
+        assert isinstance(steps, list) and all(isinstance(step, dict) for step in steps)
+        assert steps[0]["run"] == body
+        checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+        assert checkout["with"]["persist-credentials"] is False
+elif mode == "duplicate":
+    try:
+        parser.load("on: true\non: false\n")
+    except DuplicateKeyError:
+        pass
+    else:
+        raise AssertionError("duplicate key accepted")
+elif mode == "multiple":
+    try:
+        parser.load("on: true\n---\non: false\n")
+    except ComposerError:
+        pass
+    else:
+        raise AssertionError("multiple documents accepted")
+"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.scripts = self.root / "scripts"
+        self.scripts.mkdir()
+        shutil.copy2(ROOT / "scripts/ci-yaml-parser.py", self.scripts)
+        self.vendor = self.scripts / "vendor"
+        shutil.copytree(ROOT / "scripts/vendor", self.vendor)
+        self.entry = self.scripts / "smoke.py"
+        self.entry.write_text(self.ENTRY)
+        self.ambient = self.root / "ambient"
+        alternate = self.ambient / "ruamel" / "yaml"
+        alternate.mkdir(parents=True)
+        (alternate.parent / "__init__.py").write_text("raise AssertionError('ambient package imported')")
+        (alternate / "__init__.py").write_text("raise AssertionError('ambient parser imported')")
+        for name in ("_ruamel_yaml", "_ruamel_yaml_clibz"):
+            (self.ambient / (name + ".py")).write_text("raise AssertionError('ambient native imported')")
+
+    def launch(self, mode="pin", flags=("-I", "-S", "-B")):
+        return subprocess.run(
+            [sys.executable, *flags, str(self.entry), mode, str(WORKFLOWS)],
+            cwd=self.ambient, env={**os.environ, "PYTHONPATH": str(self.ambient)},
+            capture_output=True, text=True, check=False,
+        )
+
+    def refused_before_import(self):
+        result = self.launch()
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertNotIn("PARSER IMPORT:", result.stdout)
+        self.assertNotIn("ambient package imported", result.stderr)
+        self.assertNotIn("ambient parser imported", result.stderr)
+
+    def test_pinned_workflows_and_origins(self):
+        result = self.launch("workflows")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("PARSER IMPORT: ruamel", result.stdout)
+        self.assertIn("ruamel.yaml 0.19.1 scripts/vendor/ruamel/yaml/__init__.py MIT", result.stdout)
+        print(next(line for line in result.stdout.splitlines() if line.startswith("PIN: ")), flush=True)
+
+    def test_duplicate_keys_refused(self):
+        result = self.launch("duplicate")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_multiple_documents_refused(self):
+        result = self.launch("multiple")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_missing_package(self):
+        shutil.rmtree(self.vendor / "ruamel")
+        self.refused_before_import()
+
+    def test_altered_byte(self):
+        path = self.vendor / "ruamel/yaml/anchor.py"
+        data = path.read_bytes()
+        path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        self.refused_before_import()
+
+    def test_extra_file(self):
+        (self.vendor / "ruamel/yaml/extra.txt").touch()
+        self.refused_before_import()
+
+    def test_extra_directory(self):
+        (self.vendor / "ruamel/yaml/extra").mkdir()
+        self.refused_before_import()
+
+    def test_nonregular_file(self):
+        path = self.vendor / "ruamel/yaml/py.typed"
+        target = self.root / "typed"
+        path.rename(target)
+        path.symlink_to(target)
+        self.refused_before_import()
+
+    def test_nonregular_directory(self):
+        path = self.vendor / "ruamel"
+        target = self.root / "package"
+        path.rename(target)
+        path.symlink_to(target, target_is_directory=True)
+        self.refused_before_import()
+
+    def test_missing_license(self):
+        (self.vendor / "ruamel-yaml-0.19.1/licenses/LICENSE").unlink()
+        self.refused_before_import()
+
+    def test_missing_metadata(self):
+        (self.vendor / "ruamel-yaml-0.19.1/METADATA").unlink()
+        self.refused_before_import()
+
+    def test_missing_record(self):
+        (self.vendor / "ruamel-yaml-0.19.1/RECORD").unlink()
+        self.refused_before_import()
+
+    def test_invalid_manifest(self):
+        manifest = self.vendor / "ruamel-yaml-0.19.1/expected-members.json"
+        manifest.write_text("[]")
+        self.refused_before_import()
+
+    def test_isolation_flags_required(self):
+        for flags in (("-S", "-B"), ("-I", "-B"), ("-I", "-S")):
+            with self.subTest(flags=flags):
+                result = self.launch(flags=flags)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("requires Python -I -S -B", result.stderr)
+                self.assertNotIn("PARSER IMPORT:", result.stdout)
+
+    def test_preloaded_parser_refused(self):
+        self.entry.write_text(self.ENTRY.replace(
+            "parser = module.load_pinned_yaml()",
+            'sys.modules["ruamel"] = None\nparser = module.load_pinned_yaml()'
+        ))
+        self.refused_before_import()
+
+    def test_extra_search_path_refused(self):
+        self.entry.write_text(self.ENTRY.replace(
+            "parser = module.load_pinned_yaml()",
+            'sys.path.append(str(Path.cwd()))\nparser = module.load_pinned_yaml()'
+        ))
+        self.refused_before_import()
 
 
 class RunnerPolicyTest(unittest.TestCase):
