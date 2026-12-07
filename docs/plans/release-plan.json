@@ -17511,6 +17511,27 @@
       "issue": 1567,
       "url": "https://github.com/balungpisah/elzoo/issues/1567",
       "issue_body_sha256": "de754c5ede06e2916cc14234384d987da59bfb0bb335298aa4f7cf927e003fcd"
+    },
+    {
+      "id": "ELZ-608",
+      "title": "ELZ-608 \u2014 state/checkpoint: check checkpoint selection and recovery histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-608-checkpoint-recovery-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1569,
+      "url": "https://github.com/balungpisah/elzoo/issues/1569",
+      "issue_body_sha256": "712d7a411a51fa5c802019458b32fdfb80f5609a369ff462c03fbfc0778489a0"
     }
   ],
   "entries": [

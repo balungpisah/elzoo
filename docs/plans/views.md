@@ -653,6 +653,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-605](https://github.com/balungpisah/elzoo/issues/1563) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-606](https://github.com/balungpisah/elzoo/issues/1565) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-607](https://github.com/balungpisah/elzoo/issues/1567) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-608](https://github.com/balungpisah/elzoo/issues/1569) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7906,6 +7907,16 @@ Publication copy: [tasks/ELZ-606-postgres-store-model-checker.md](../../tasks/EL
 ELZ-607 — state/tenant-isolation: check scoped transaction and connection reuse histories
 
 Publication copy: [tasks/ELZ-607-tenant-scope-model-checker.md](../../tasks/ELZ-607-tenant-scope-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-608
+
+ELZ-608 — state/checkpoint: check checkpoint selection and recovery histories
+
+Publication copy: [tasks/ELZ-608-checkpoint-recovery-model-checker.md](../../tasks/ELZ-608-checkpoint-recovery-model-checker.md).
 
 **Product aims:** P09.
 
