@@ -324,6 +324,23 @@ defmodule Elzoo.ArtifactTest do
     assert {:error, {:object_store_unknown, _}} = Artifact.commit(art, c, aid, 1)
   end
 
+  @tag :artifact_checkpoint_memory_history
+  @tag timeout: 240_000
+  test "checkpoint histories preserve artifact versions through retention" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.CheckpointHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   test "L9 staging past its ttl is :staging_expired" do
     if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
     %{art: art, clock: clock} = memory(staging_ttl_ms: 1_000)

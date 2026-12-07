@@ -298,6 +298,17 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   # ── ELZ-491 on the PostgreSQL Store ──────────────────────────────────
 
+  @tag :artifact_checkpoint_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "checkpoint histories preserve PostgreSQL retention floors and tail rows", ctx do
+    Elzoo.Artifact.CheckpointHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   alias Elzoo.Artifact.RecordFirstScenarios, as: R
 
   test("PR1 a stage that loses its record append writes no byte", ctx, do: R.stage_race(pg_fx(ctx)))
