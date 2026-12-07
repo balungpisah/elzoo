@@ -36,6 +36,17 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag :cleanup_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "cleanup histories reconcile PostgreSQL rows and object bytes", ctx do
+    Elzoo.Artifact.CleanupHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   @tag capture_log: true
   test "guard_names_the_failure" do
     start_supervised!(
