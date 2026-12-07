@@ -17469,6 +17469,27 @@
       "issue": 1563,
       "url": "https://github.com/balungpisah/elzoo/issues/1563",
       "issue_body_sha256": "4f50430215b85f1b190ddf4815a6dd2654034f5e6f4ab34952b8ea1c66bd947b"
+    },
+    {
+      "id": "ELZ-606",
+      "title": "ELZ-606 \u2014 integration/sql: check atomic append visibility and guarded prefix snapshots",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-606-postgres-store-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1565,
+      "url": "https://github.com/balungpisah/elzoo/issues/1565",
+      "issue_body_sha256": "a492f2010154bbaf759e708e2eb1cbafe21631d7f5b74172771f8208a4dcd77b"
     }
   ],
   "entries": [
