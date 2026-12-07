@@ -17490,6 +17490,27 @@
       "issue": 1565,
       "url": "https://github.com/balungpisah/elzoo/issues/1565",
       "issue_body_sha256": "a492f2010154bbaf759e708e2eb1cbafe21631d7f5b74172771f8208a4dcd77b"
+    },
+    {
+      "id": "ELZ-607",
+      "title": "ELZ-607 \u2014 state/tenant-isolation: check scoped transaction and connection reuse histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-607-tenant-scope-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1567,
+      "url": "https://github.com/balungpisah/elzoo/issues/1567",
+      "issue_body_sha256": "de754c5ede06e2916cc14234384d987da59bfb0bb335298aa4f7cf927e003fcd"
     }
   ],
   "entries": [

@@ -652,6 +652,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-604](https://github.com/balungpisah/elzoo/issues/1561) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-605](https://github.com/balungpisah/elzoo/issues/1563) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-606](https://github.com/balungpisah/elzoo/issues/1565) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-607](https://github.com/balungpisah/elzoo/issues/1567) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7895,6 +7896,16 @@ Publication copy: [tasks/ELZ-605-event-log-model-checker.md](../../tasks/ELZ-605
 ELZ-606 — integration/sql: check atomic append visibility and guarded prefix snapshots
 
 Publication copy: [tasks/ELZ-606-postgres-store-model-checker.md](../../tasks/ELZ-606-postgres-store-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-607
+
+ELZ-607 — state/tenant-isolation: check scoped transaction and connection reuse histories
+
+Publication copy: [tasks/ELZ-607-tenant-scope-model-checker.md](../../tasks/ELZ-607-tenant-scope-model-checker.md).
 
 **Product aims:** P09.
 
