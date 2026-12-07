@@ -649,6 +649,14 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-601](https://github.com/balungpisah/elzoo/issues/1557) | V2 / later | ELZ-176, ELZ-590 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-604](https://github.com/balungpisah/elzoo/issues/1561) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-605](https://github.com/balungpisah/elzoo/issues/1563) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-606](https://github.com/balungpisah/elzoo/issues/1565) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-607](https://github.com/balungpisah/elzoo/issues/1567) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-608](https://github.com/balungpisah/elzoo/issues/1569) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-609](https://github.com/balungpisah/elzoo/issues/1571) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-610](https://github.com/balungpisah/elzoo/issues/1573) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-611](https://github.com/balungpisah/elzoo/issues/1575) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-612](https://github.com/balungpisah/elzoo/issues/1577) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
@@ -7863,6 +7871,86 @@ Publication copy: [tasks/ELZ-599-hosted-ci-structural-guard.md](../../tasks/ELZ-
 ELZ-601 — ELZ-176: reduce YAML construction latency without changing its contract
 
 Publication copy: [tasks/ELZ-601-yaml-provider-parser-latency.md](../../tasks/ELZ-601-yaml-provider-parser-latency.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-604
+
+ELZ-604 — delivery/effect-intent: check reservation, send and recovery histories against an independent model
+
+Publication copy: [tasks/ELZ-604-effect-intent-model-checker.md](../../tasks/ELZ-604-effect-intent-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-605
+
+ELZ-605 — state/event-log: check conflicting appends, uncertain receipts and replay against a committed-prefix model
+
+Publication copy: [tasks/ELZ-605-event-log-model-checker.md](../../tasks/ELZ-605-event-log-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-606
+
+ELZ-606 — integration/sql: check atomic append visibility and guarded prefix snapshots
+
+Publication copy: [tasks/ELZ-606-postgres-store-model-checker.md](../../tasks/ELZ-606-postgres-store-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-607
+
+ELZ-607 — state/tenant-isolation: check scoped transaction and connection reuse histories
+
+Publication copy: [tasks/ELZ-607-tenant-scope-model-checker.md](../../tasks/ELZ-607-tenant-scope-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-608
+
+ELZ-608 — state/checkpoint: check checkpoint selection and recovery histories
+
+Publication copy: [tasks/ELZ-608-checkpoint-recovery-model-checker.md](../../tasks/ELZ-608-checkpoint-recovery-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-609
+
+ELZ-609 — state/outbox: check offer, acknowledgment and retention histories
+
+Publication copy: [tasks/ELZ-609-outbox-model-checker.md](../../tasks/ELZ-609-outbox-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-610
+
+ELZ-610 — integration/jobs: check persisted job identity and admission histories
+
+Publication copy: [tasks/ELZ-610-jobs-admission-model-checker.md](../../tasks/ELZ-610-jobs-admission-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-611
+
+ELZ-611 — integration/jobs: check relay delivery and acknowledgment histories
+
+Publication copy: [tasks/ELZ-611-jobs-relay-model-checker.md](../../tasks/ELZ-611-jobs-relay-model-checker.md).
 
 **Product aims:** P09.
 
