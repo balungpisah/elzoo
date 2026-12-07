@@ -47,6 +47,23 @@ defmodule Elzoo.ArtifactTest do
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag :cleanup_memory_history
+  @tag timeout: 240_000
+  test "cleanup histories reconcile the journal, replies and physical bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.CleanupHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   # ── construction and validation ─────────────────────────────────────
 
   test "A1 construction validates bindings and bounds" do
