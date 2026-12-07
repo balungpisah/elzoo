@@ -17658,6 +17658,27 @@
       "issue": 1581,
       "url": "https://github.com/balungpisah/elzoo/issues/1581",
       "issue_body_sha256": "19c44c608e9aaabc66427c03b1e13644b64a75354941e441a4f958719598333f"
+    },
+    {
+      "id": "ELZ-615",
+      "title": "ELZ-615 \u2014 state/artifact: check paged stray-object sweeping and resumption",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-615-artifact-page-sweep-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1583,
+      "url": "https://github.com/balungpisah/elzoo/issues/1583",
+      "issue_body_sha256": "43fef68c3512e9eb9412121ef7824b524192a27ab85e8ad35f0ef8778560dae2"
     }
   ],
   "entries": [

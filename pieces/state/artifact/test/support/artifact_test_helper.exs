@@ -2303,6 +2303,613 @@ defmodule Elzoo.Artifact.RecordFirstScenarios do
   end
 end
 
+defmodule Elzoo.Artifact.PageSweepHistory do
+  @moduledoc false
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{CountingStore, RecordFirstScenarios, TestClock}
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.ObjectStore
+  import ExUnit.Assertions, only: [flunk: 1]
+
+  @core [:legacy_candidate, :stage, :page_one]
+  @base @core ++ [:current_orphan, :ordinary, :page_two, :reset, :reopen]
+  @directed [
+    [:ordinary, :ordinary, :page_one, :page_one, :page_one],
+    [:ordinary, :ordinary, :ordinary, :page_two, :reopen, :page_two, :reset, :page_two],
+    [:legacy_candidate, :page_one, :stage, :reset, :walk],
+    [:legacy_candidate, :record_legacy, :walk],
+    [:stage, :abort, :restore, :walk, :confirm, :restore, :walk],
+    [:legacy_candidate, :stage_before_sample, :walk],
+    [:legacy_candidate, :stage_after_sample, :walk],
+    [:ordinary, :ordinary, :interrupt, :reopen, :walk],
+    [:ordinary, :delete_refused, :reset, :walk],
+    [:ordinary, :delete_unknown, :reset, :walk],
+    [:ordinary, :list_unknown, :walk],
+    [:ordinary, :initial_load_down, :walk],
+    [:ordinary, :fresh_load_down, :walk],
+    [:current_orphan, :page_one],
+    [:stage, :ordinary, :current_orphan, :page_one, :walk]
+  ]
+
+  def run(adapter, fx, file) do
+    seed = System.get_env("ELZOO_SWEEP_SEED", "615") |> String.to_integer()
+    :rand.seed(:exsss, {615, seed, 1})
+    alphabet = if adapter == :memory, do: @base, else: @core
+    pairs = for a <- alphabet, b <- alphabet, do: [a, b]
+
+    triples =
+      if adapter == :memory, do: for(a <- @core, b <- @core, c <- @core, do: [a, b, c]), else: []
+
+    {count, depth} =
+      case {adapter, System.get_env("ELZOO_SWEEP_SOAK")} do
+        {:memory, "1"} -> {16, 12}
+        {:sql, x} when x != "1" -> {0, 6}
+        _ -> {6, 6}
+      end
+
+    histories =
+      case System.get_env("ELZOO_SWEEP_REPLAY") do
+        nil ->
+          random =
+            for _ <- List.duplicate(:run, count), do: for(_ <- 1..depth, do: Enum.random(@base))
+
+          Enum.map(alphabet, &[&1]) ++ pairs ++ triples ++ @directed ++ random
+
+        s ->
+          allowed = @base ++ List.flatten(@directed)
+
+          [
+            Enum.map(String.split(s, ",", trim: true), fn name ->
+              Enum.find(allowed, &(Atom.to_string(&1) == name)) ||
+                flunk("unknown sweep command #{name}")
+            end)
+          ]
+      end
+
+    start = System.monotonic_time(:millisecond)
+
+    for trace <- histories do
+      case trial(fx, trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, _, _} ->
+          minimal = shrink(fx, trace, tag)
+          {:failure, ^tag, wanted, observed} = trial(fx, minimal)
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(wanted, limit: 10)} observed=#{inspect(observed, limit: 10)}\nELZOO_SWEEP_SEED=#{seed} ELZOO_SWEEP_REPLAY=#{Enum.join(minimal, ",")} mix test --only sweep_#{adapter}_history #{file}"
+          )
+      end
+    end
+
+    IO.puts(
+      "ELZOO sweep #{adapter} histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - start}"
+    )
+  end
+
+  defp shrink(fx, trace, tag) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, trial(fx, candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink(fx, shorter, tag), else: trace
+  end
+
+  defp expect(_, same, same), do: :ok
+  defp expect(tag, wanted, actual), do: throw({:failure, tag, wanted, actual})
+
+  defp trial(fx, trace) do
+    tenant = "pages-" <> Base.encode16(:crypto.strong_rand_bytes(10), case: :lower)
+    id = "walk"
+
+    ctx =
+      Map.merge(fx, %{
+        id: id,
+        c: H.caller(tenant),
+        prefix: "artifacts/#{tenant}/#{id}/",
+        stream: "artifact/#{tenant}/#{id}"
+      })
+
+    TestClock.set(ctx.clock, H.epoch())
+
+    m = %{
+      objects: %{},
+      versions: %{},
+      journal: [],
+      serial: 0,
+      cursor: nil,
+      last: nil,
+      now: H.epoch()
+    }
+
+    try do
+      observe(ctx, m)
+
+      Enum.reduce(trace, {ctx, m}, fn event, {ctx, m} ->
+        journal = fingerprint(ctx)
+        {ctx, next} = step(event, ctx, m)
+
+        if event not in [
+             :stage,
+             :record_legacy,
+             :abort,
+             :confirm,
+             :stage_before_sample,
+             :stage_after_sample
+           ] do
+          expect(:unchanged_journal, journal, fingerprint(ctx))
+        end
+
+        observe(ctx, next)
+        {ctx, next}
+      end)
+
+      :ok
+    rescue
+      e ->
+        [{mod, fun, _, _} | _] = __STACKTRACE__
+        {:failure, {:exception, mod, fun, e.__struct__}, :returned, :raised}
+    catch
+      {:failure, _, _, _} = failure -> failure
+    after
+      for key <- listing(ctx, page_size: 1000).keys, do: ObjectStore.delete(ctx.object_store, key)
+    end
+  end
+
+  defp listing(ctx, opts) do
+    %{status: :listed} = page = ObjectStore.list(ctx.object_store, ctx.prefix, opts)
+    page
+  end
+
+  defp hash(bytes), do: Base.encode16(:crypto.hash(:sha256, <<1, bytes::binary>>), case: :lower)
+  defp legacy_key(ctx, v), do: ctx.prefix <> "v#{v}/" <> hash("legacy")
+  defp object(kind, v, bytes), do: %{kind: kind, v: v, bytes: bytes}
+
+  defp add_record(m, v, key, data) do
+    record = %{key: key, data: data, created: m.now, state: :staging, confirmed: false}
+
+    %{
+      m
+      | versions: Map.put(m.versions, v, record),
+        objects: Map.put(m.objects, key, data),
+        journal: m.journal ++ [{"artifact_staged", v, key}]
+    }
+  end
+
+  defp step(event, ctx, m) when event in [:ordinary, :current_orphan, :legacy_candidate] do
+    serial = m.serial + 1
+    v = map_size(m.versions) + 1
+
+    {k, data} =
+      case event do
+        :ordinary ->
+          {ctx.prefix <> "orphan-#{serial}", object(:ordinary, nil, "loose")}
+
+        :legacy_candidate ->
+          {legacy_key(ctx, v), object(:legacy, v, "legacy")}
+
+        :current_orphan ->
+          bytes = "unrecorded-#{serial}"
+
+          {ctx.prefix <> "v#{v}/" <> String.duplicate("0", 32) <> "/" <> hash(bytes),
+           object(:current, v, bytes)}
+      end
+
+    %{status: :committed} = ObjectStore.put(ctx.object_store, k, data.bytes)
+    {ctx, %{m | serial: serial, objects: Map.put(m.objects, k, data)}}
+  end
+
+  defp step(:stage, ctx, m) do
+    v = map_size(m.versions) + 1
+    bytes = "recorded-#{v}"
+    {:ok, rec} = Artifact.stage(ctx.art, ctx.c, ctx.id, H.input(bytes))
+    expect(:stage_number, {v, :staging}, {rec.version, rec.state})
+    {ctx, add_record(m, v, rec.object_key, object(:current, v, bytes))}
+  end
+
+  defp step(:record_legacy, ctx, m) do
+    v = map_size(m.versions) + 1
+    key = legacy_key(ctx, v)
+
+    if data = m.objects[key] do
+      actual = RecordFirstScenarios.legacy_stage!(ctx, ctx.c, ctx.id, v, data.bytes)
+      expect(:legacy_key, key, actual)
+      next = add_record(m, v, key, data)
+      {ctx, put_in(next, [:versions, v, :created], H.epoch())}
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(:abort, ctx, m) do
+    v = map_size(m.versions)
+
+    case m.versions[v] do
+      %{state: :staging, key: key} = rec ->
+        {:ok, %{object: :deleted, record: %{state: :deleted}}} =
+          Artifact.abort(ctx.art, ctx.c, %{artifact_id: ctx.id, version: v})
+
+        confirmed = m.now >= rec.created + ctx.art.staging_ttl_ms
+
+        entries =
+          [{"artifact_deleted", v, key}] ++
+            if(confirmed, do: [{"artifact_absent", v, key}], else: [])
+
+        {ctx,
+         %{
+           m
+           | versions: Map.put(m.versions, v, %{rec | state: :deleted, confirmed: confirmed}),
+             objects: Map.delete(m.objects, key),
+             journal: m.journal ++ entries
+         }}
+
+      _ ->
+        {ctx, m}
+    end
+  end
+
+  defp step(:restore, ctx, m) do
+    case m.versions[map_size(m.versions)] do
+      %{state: :deleted, key: key, data: data} ->
+        %{status: :committed} = ObjectStore.put(ctx.object_store, key, data.bytes)
+        {ctx, put_in(m, [:objects, key], data)}
+
+      _ ->
+        {ctx, m}
+    end
+  end
+
+  defp step(:confirm, ctx, m) do
+    now = m.now + ctx.art.staging_ttl_ms
+    TestClock.set(ctx.clock, now)
+    due = for {v, rec} <- Enum.sort(m.versions), rec.state == :staging, do: {v, rec.key}
+    pending = for {v, rec} <- Enum.sort(m.versions), not rec.confirmed, do: {v, rec.key}
+    result = Artifact.reap(ctx.art, ctx.c, ctx.id)
+    {:ok, r} = result
+    expect(:reaped, Enum.map(due, &elem(&1, 0)), r.reaped)
+    expect(:confirmed, Enum.map(pending, &elem(&1, 0)), r.confirmed)
+
+    versions =
+      Map.new(m.versions, fn {v, rec} -> {v, %{rec | state: :deleted, confirmed: true}} end)
+
+    rows =
+      for({v, key} <- due, do: {"artifact_deleted", v, key}) ++
+        for {v, key} <- pending, do: {"artifact_absent", v, key}
+
+    {ctx,
+     %{
+       m
+       | now: now,
+         versions: versions,
+         objects: Map.drop(m.objects, Enum.map(pending, &elem(&1, 1))),
+         journal: m.journal ++ rows
+     }}
+  end
+
+  defp step(:reset, ctx, m), do: {ctx, %{m | cursor: nil, last: nil}}
+
+  defp step(:reopen, ctx, m) do
+    {:ok, art} =
+      Artifact.new(
+        store: ctx.store,
+        object_store: ctx.object_store,
+        clock: {:manual, ctx.clock},
+        staging_ttl_ms: ctx.art.staging_ttl_ms
+      )
+
+    {%{ctx | art: art}, m}
+  end
+
+  defp step(size, ctx, m) when size in [:page_one, :page_two] do
+    {ctx, page(ctx, m, if(size == :page_one, do: 1, else: 2))}
+  end
+
+  defp step(:walk, ctx, m), do: {ctx, walk(ctx, m, map_size(m.objects) + 1)}
+
+  defp step(mode, ctx, m) when mode in [:stage_before_sample, :stage_after_sample] do
+    # Require a real listing that changes classification when a competing stage lands.
+    if Map.has_key?(m.objects, legacy_key(ctx, map_size(m.versions) + 1)) do
+      {ctx, between_loads(ctx, %{m | cursor: nil, last: nil}, mode)}
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(:interrupt, ctx, m) do
+    reset = %{m | cursor: nil, last: nil}
+    selected = reset.objects |> Map.keys() |> Enum.sort() |> Enum.take(2)
+
+    if length(selected) == 2 and Enum.all?(selected, &(classify(reset, &1) == :deleted)) do
+      {ctx, interrupt(ctx, reset, hd(selected))}
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(mode, ctx, m) when mode in [:initial_load_down, :fresh_load_down] do
+    ref = make_ref()
+    cut = if mode == :initial_load_down, do: 1, else: 2
+
+    probe = fn
+      :head, [stream] when stream == ctx.stream ->
+        n = Process.get(ref, 0) + 1
+        Process.put(ref, n)
+        if n == cut, do: {:reply, {:error, :unavailable}}, else: :pass
+
+      _, _ ->
+        :pass
+    end
+
+    next = %{ctx.art | store: CountingStore.wrap(ctx.store, self(), probe)}
+
+    expect(
+      {:unavailable_metadata, mode},
+      {:error, :store_unavailable},
+      Artifact.sweep_unrecorded(next, ctx.c, ctx.id, page_size: 2)
+    )
+
+    expect(:failed_load_observed, cut, Process.delete(ref))
+    {ctx, m}
+  end
+
+  defp step(mode, ctx, m) when mode in [:delete_refused, :delete_unknown, :list_unknown] do
+    {cfg, pid} = H.fake_s3()
+
+    try do
+      for {key, data} <- m.objects,
+          do: %{status: :committed} = ObjectStore.put(cfg, key, data.bytes)
+
+      op = if mode == :list_unknown, do: :get, else: :delete
+      H.fake_fail(pid, op, if(mode == :delete_refused, do: 403, else: 503))
+      art = %{ctx.art | object_store: cfg}
+      result = Artifact.sweep_unrecorded(art, ctx.c, ctx.id, page_size: 1000)
+      keys = Map.keys(m.objects) |> Enum.sort()
+
+      if mode == :list_unknown do
+        expect(:list_unknown, true, match?({:error, {:object_store_unknown, _}}, result))
+        expect(:no_delete_after_list_failure, [], for({"delete", k} <- H.fake_requests(pid), do: k))
+      else
+        outcome = if mode == :delete_refused, do: :refused, else: :unknown
+        {wanted, _} = classify_page(m, keys, outcome)
+        expect({:delete_failure, mode}, {:ok, Map.put(wanted, :continuation, nil)}, result)
+        expected_calls = Enum.sort(Map.keys(wanted.deleted) ++ Map.keys(wanted.stray))
+        calls = for {"delete", k} <- H.fake_requests(pid), do: k
+        expect(:delete_requests, expected_calls, Enum.sort(calls))
+      end
+
+      expect(
+        :faulted_objects_retained,
+        Enum.sort(Map.keys(m.objects)),
+        Enum.sort(Map.keys(H.fake_objects(pid)))
+      )
+
+      {ctx, m}
+    after
+      GenServer.stop(pid)
+    end
+  end
+
+  defp classify(m, key) do
+    data = Map.fetch!(m.objects, key)
+
+    case m.versions[data.v] do
+      %{key: ^key, confirmed: true} -> :stray
+      %{key: ^key} -> :kept
+      _ when data.kind == :legacy and data.v > map_size(m.versions) -> :kept
+      _ -> :deleted
+    end
+  end
+
+  defp classify_page(m, keys, outcome) do
+    groups = Enum.group_by(keys, &classify(m, &1))
+    deleted = Map.new(Map.get(groups, :deleted, []), &{&1, outcome})
+    stray = Map.new(Map.get(groups, :stray, []), &{&1, outcome})
+
+    objects =
+      if outcome == :deleted,
+        do: Map.drop(m.objects, Map.keys(deleted) ++ Map.keys(stray)),
+        else: m.objects
+
+    {%{deleted: deleted, stray: stray, kept: length(Map.get(groups, :kept, []))},
+     %{m | objects: objects}}
+  end
+
+  defp page(ctx, m, size) do
+    opts = [page_size: size, continuation: m.cursor]
+    independent = listing(ctx, opts)
+
+    remaining =
+      m.objects |> Map.keys() |> Enum.filter(&(is_nil(m.last) or &1 > m.last)) |> Enum.sort()
+
+    keys = Enum.take(remaining, size)
+    # MinIO can return a continuation on a full final page, followed by an empty page.
+    # The provider owns the token. The model owns the expected ordered keys.
+    more = independent.truncated
+    expect(:provider_page, keys, independent.keys)
+    expect(:remaining_page, true, more or length(remaining) <= size)
+    {wanted, next} = classify_page(m, keys, :deleted)
+    {:ok, r} = Artifact.sweep_unrecorded(ctx.art, ctx.c, ctx.id, opts)
+    expect(:page_classification, wanted, Map.delete(r, :continuation))
+    present = is_binary(r.continuation) and byte_size(r.continuation) > 0
+    expect(:continuation, more, present)
+    if not more, do: expect(:last_page, nil, r.continuation)
+    %{next | cursor: r.continuation, last: if(more, do: List.last(keys) || m.last)}
+  end
+
+  defp walk(_, _, 0), do: expect(:walk_termination, :done, :budget_exceeded)
+
+  defp walk(ctx, m, budget) do
+    next = page(ctx, m, 1)
+    observe(ctx, next)
+    if is_nil(next.cursor), do: next, else: walk(ctx, next, budget - 1)
+  end
+
+  defp between_loads(ctx, m, mode) do
+    keys = listing(ctx, page_size: 1000).keys
+    ref = make_ref()
+    owner = self()
+    {module, _} = ctx.store
+
+    probe = fn
+      :head, [stream] when stream == ctx.stream ->
+        n = Process.get(ref, 0) + 1
+        Process.put(ref, n)
+
+        if n == 2 do
+          sampled =
+            if mode == :stage_after_sample,
+              do: {:reply, module.head(ctx.store, stream)},
+              else: :pass
+
+          send(owner, {ref, :listed})
+
+          receive do
+            {^ref, :go} -> sampled
+          after
+            5000 -> raise "metadata sample barrier expired"
+          end
+        else
+          :pass
+        end
+
+      _, _ ->
+        :pass
+    end
+
+    art = %{ctx.art | store: CountingStore.wrap(ctx.store, self(), probe)}
+    task = Task.async(fn -> Artifact.sweep_unrecorded(art, ctx.c, ctx.id, page_size: 1000) end)
+
+    try do
+      receive do
+        {^ref, :listed} -> observe(ctx, m)
+      after
+        4000 -> expect(:metadata_sample_barrier, :entered, :missing)
+      end
+
+      {_, staged} = step(:stage, ctx, m)
+      observe(ctx, staged)
+      journal = fingerprint(ctx)
+      send(task.pid, {ref, :go})
+
+      {wanted, _} =
+        classify_page(if(mode == :stage_before_sample, do: staged, else: m), keys, :deleted)
+
+      expect({:sampled_page, mode}, {:ok, Map.put(wanted, :continuation, nil)}, Task.await(task))
+      expect(:unchanged_journal_after_stage, journal, fingerprint(ctx))
+
+      %{
+        staged
+        | objects: Map.drop(staged.objects, Map.keys(wanted.deleted) ++ Map.keys(wanted.stray))
+      }
+    after
+      Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  defp interrupt(ctx, m, first) do
+    owner = self()
+    ref = make_ref()
+    calls = :atomics.new(1, [])
+    # The binding resolves its request credentials inside BoundedCall. Hold the
+    # second DELETE before it can be sent, then observe and kill the sweep caller.
+    cfg = %{
+      ctx.object_store
+      | credentials: fn ->
+          if :atomics.add_get(calls, 1, 1) == 3 do
+            send(owner, {ref, :second_delete, self()})
+
+            receive do
+              {^ref, :abandon} -> :error
+            after
+              5000 -> :error
+            end
+          else
+            ctx.object_store.credentials.()
+          end
+        end
+    }
+
+    art = %{ctx.art | object_store: cfg}
+
+    {pid, mon} =
+      spawn_monitor(fn -> Artifact.sweep_unrecorded(art, ctx.c, ctx.id, page_size: 2) end)
+
+    next = %{m | objects: Map.delete(m.objects, first)}
+
+    try do
+      receive do
+        {^ref, :second_delete, worker} ->
+          try do
+            observe(ctx, next)
+            Process.exit(pid, :kill)
+
+            receive do
+              {:DOWN, ^mon, :process, ^pid, reason} -> expect(:interrupted_caller, :killed, reason)
+            after
+              5000 -> expect(:interrupted_caller, :killed, :still_running)
+            end
+          after
+            send(worker, {ref, :abandon})
+          end
+      after
+        4000 -> expect(:interrupt_barrier, :entered, :missing)
+      end
+
+      next
+    after
+      Process.exit(pid, :kill)
+      Process.demonitor(mon, [:flush])
+    end
+  end
+
+  defp fingerprint(ctx) do
+    :crypto.hash(
+      :sha256,
+      :erlang.term_to_binary(H.stream_rows(ctx.store, ctx.stream), [:deterministic])
+    )
+  end
+
+  defp observe(ctx, m) do
+    {rows, head} = H.stream_rows(ctx.store, ctx.stream)
+
+    actual =
+      for {row, i} <- Enum.with_index(rows, 1) do
+        p = Jason.decode!(row.payload)
+
+        expect(
+          :row_identity,
+          {ctx.stream, i, ctx.c.tenant, ctx.id},
+          {row.stream, row.sequence, p["tenant"], p["artifact_id"]}
+        )
+
+        {row.kind, p["version"], p["object_key"]}
+      end
+
+    expect(:journal, {length(m.journal), m.journal}, {head.revision, actual})
+
+    expect(
+      :physical_keys,
+      Enum.sort(Map.keys(m.objects)),
+      Enum.sort(listing(ctx, page_size: 1000).keys)
+    )
+
+    for {key, data} <- m.objects do
+      %{status: :found, body: bytes} = ObjectStore.get(ctx.object_store, key)
+      expect(:physical_bytes, data.bytes, bytes)
+    end
+
+    for {v, r} <- m.versions do
+      result = Artifact.status(ctx.art, ctx.c, %{artifact_id: ctx.id, version: v})
+      {:ok, %{object: actual, record: rec}} = result
+      wanted = if Map.has_key?(m.objects, r.key), do: :verified, else: :absent
+      expect(:public_record, {r.state, r.key, wanted}, {rec.state, rec.object_key, actual})
+    end
+  end
+end
+
 defmodule Elzoo.Artifact.CheckpointScenarios do
   @moduledoc false
   import ExUnit.Assertions

@@ -222,6 +222,23 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, [%{version: 1}]} = Artifact.versions(art, c, aid)
   end
 
+  @tag :sweep_memory_history
+  @tag timeout: 240_000
+  test "page walks preserve claimable and recorded objects across interruption" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.PageSweepHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   test "L2 new_version increments and head follows" do
     if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
     %{art: art} = memory()
