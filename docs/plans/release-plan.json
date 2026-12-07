@@ -17595,6 +17595,27 @@
       "issue": 1575,
       "url": "https://github.com/balungpisah/elzoo/issues/1575",
       "issue_body_sha256": "7997e213d7e47de00c6e8e94c5086a55ee536ddf93f7393add4560eb30ccc753"
+    },
+    {
+      "id": "ELZ-612",
+      "title": "ELZ-612 \u2014 state/lease: check lease authority, expiry and revision fences",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-612-lease-authority-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1577,
+      "url": "https://github.com/balungpisah/elzoo/issues/1577",
+      "issue_body_sha256": "40d94bacdf4b973b92cd94486bfba4c41c2b2d9e8ccae4e886527c4565753a91"
     }
   ],
   "entries": [
