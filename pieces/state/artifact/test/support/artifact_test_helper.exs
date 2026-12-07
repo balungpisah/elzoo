@@ -3058,7 +3058,7 @@ defmodule Elzoo.Artifact.IndexHistory do
     [:stage_a, :stage_b, :commit_b, :commit_a, :delete_a, :next, :next],
     [:stage_a, :stage_b, :commit_b, :next, :next],
     [:refuse_index, :commit_a, :reopen, :stage_a, :next],
-    [:lose_index, :commit_a, :reopen, :next],
+    [:lose_index, :commit_a, :reopen, :stage_a, :next, :commit_a, :reopen],
     [:kill_index, :reopen, :commit_a, :stage_a, :commit_a, :next],
     [:a_first, :commit_a, :commit_b, :stage_b, :next],
     [:b_first, :commit_b, :commit_a, :stage_a, :next],

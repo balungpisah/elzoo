@@ -7870,7 +7870,7 @@ Publication copy: [tasks/ELZ-601-yaml-provider-parser-latency.md](../../tasks/EL
 
 ### ELZ-617
 
-ELZ-617: Check cross-stream artifact indexing and tenant list pages
+ELZ-617 — state/artifact: check cross-stream indexing and tenant list pages
 
 Publication copy: [tasks/ELZ-617-artifact-tenant-index-model-checker.md](../../tasks/ELZ-617-artifact-tenant-index-model-checker.md).
 

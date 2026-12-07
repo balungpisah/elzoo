@@ -17430,7 +17430,7 @@
     },
     {
       "id": "ELZ-617",
-      "title": "ELZ-617: Check cross-stream artifact indexing and tenant list pages",
+      "title": "ELZ-617 \u2014 state/artifact: check cross-stream indexing and tenant list pages",
       "kind": "published",
       "release": "V2",
       "stage": "later",
