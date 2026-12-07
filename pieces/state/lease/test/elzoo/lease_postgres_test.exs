@@ -178,6 +178,377 @@ defmodule Elzoo.LeasePostgresTest do
   @minute 60_000
   @hour_us 3_600_000_000
 
+  alias Elzoo.Lease.HistoryCheck
+  @pg_keys ["lease/a", "lease/b"]
+  @pg_owners ["first", "second"]
+  @pg_base [:claim_a, :claim_b, :release_a, :release_b]
+  @pg_races [:commit_a, :commit_b, :rollback_a, :rollback_b]
+  @pg_sweeps [:sweep_ab, :sweep_ba]
+
+  @tag :lease_sql_history
+  @tag timeout: 120_000
+  test "ELZ-612 database leases publish one authority at each revision", ctx do
+    opts = [
+      base: @pg_base,
+      core: [],
+      directed: Enum.map(@pg_races ++ @pg_sweeps, &[&1]),
+      random: @pg_base,
+      normal: {0, 4},
+      soak: {8, 6},
+      path: "pieces/state/lease/test/elzoo/lease_postgres_test.exs"
+    ]
+
+    supervisor = start_supervised!(Task.Supervisor)
+
+    HistoryCheck.run(:sql, supervisor, opts, fn trace ->
+      prefix = Postgres.identifier(ctx.prefix)
+
+      names =
+        Enum.map_join(
+          ~w(elzoo_log_heads elzoo_log_records elzoo_outbox elzoo_checkpoints),
+          ",",
+          fn table ->
+            prefix <> "." <> Postgres.identifier(table)
+          end
+        )
+
+      SQL.query!(TestRepo, "TRUNCATE " <> names, [], log: false)
+      empty = Map.new(@pg_keys, &{&1, []})
+      see_sql_leases(ctx, empty)
+
+      Enum.reduce(trace, empty, fn event, m ->
+        next =
+          cond do
+            event in @pg_base -> sql_lease_step(ctx, m, event)
+            m != empty -> m
+            event in @pg_races -> sql_lease_race(ctx, m, event)
+            event in @pg_sweeps -> sql_lease_sweep(ctx, m, event)
+          end
+
+        see_sql_leases(ctx, next)
+        next
+      end)
+    end)
+  end
+
+  defp pg_holder(rows) do
+    case List.last(rows) do
+      %{kind: kind, owner: owner} when kind in ["lease_claimed", "lease_seized", "lease_renewed"] ->
+        owner
+
+      _ ->
+        nil
+    end
+  end
+
+  # The Store samples its own clock under lock. The expected history records
+  # a permitted time interval, then checks each stored stamp and expiry.
+  defp pg_record(kind, owner, lo, hi, extras \\ %{}),
+    do: Map.merge(%{kind: kind, owner: owner, lo: lo, hi: hi}, extras)
+
+  defp pg_authority(m, key, owner, action, reply, lo, hi) do
+    rows = m[key]
+    rev = length(rows)
+    holder = pg_holder(rows)
+
+    case {action, holder} do
+      {:claim, h} when h == nil or h == owner ->
+        case reply do
+          {:held, %{owner: ^owner, live: %{key: ^key, revision: n, at: at, until: until}}} ->
+            HistoryCheck.expect(
+              :sql_claim,
+              {rev + 1, true, at + @minute * 1000},
+              {n, at in lo..hi, until}
+            )
+
+            Map.put(m, key, rows ++ [pg_record("lease_claimed", owner, at, at)])
+
+          _ ->
+            HistoryCheck.expect(:sql_claim, :held, reply)
+        end
+
+      {:release, ^owner} ->
+        HistoryCheck.expect(:sql_release, {:free, %{as_of: rev + 1, revision: rev + 1}}, reply)
+
+        Map.put(
+          m,
+          key,
+          rows ++ [pg_record("lease_released", owner, lo, hi, %{by: owner, reason: "released"})]
+        )
+
+      {:release, nil} ->
+        HistoryCheck.expect(:sql_free_release, {:free, %{as_of: rev, revision: rev}}, reply)
+        m
+
+      _ ->
+        reason = if action == :claim, do: :active, else: :not_holder
+
+        HistoryCheck.expect(
+          :sql_refusal,
+          {:lease_refused, %{holder: holder, status: :active, revision: rev, reason: reason}},
+          reply
+        )
+
+        m
+    end
+  end
+
+  defp sql_lease_step(ctx, m, event) do
+    key = hd(@pg_keys)
+    owner = if event in [:claim_a, :release_a], do: hd(@pg_owners), else: List.last(@pg_owners)
+    action = if event in [:claim_a, :claim_b], do: :claim, else: :release
+    lo = TestHelper.pg_now(TestRepo)
+
+    reply =
+      if action == :claim,
+        do: Lease.claim(ctx.lease, key, owner, @minute),
+        else: Lease.release(ctx.lease, key, owner)
+
+    pg_authority(m, key, owner, action, reply, lo, TestHelper.pg_now(TestRepo))
+  end
+
+  defp check_sql_rows(ctx, key, expected) do
+    rows = TestHelper.rows(ctx.store, key)
+    HistoryCheck.expect(:sql_row_count, length(expected), length(rows))
+
+    for {{r, e}, index} <- Enum.with_index(Enum.zip(rows, expected), 1) do
+      data = Jason.decode!(r.payload)
+      at = data["at"]
+
+      fields =
+        if e.kind == "lease_released" do
+          %{"v" => 1, "owner" => e.owner, "at" => at, "by" => e.by, "reason" => e.reason}
+        else
+          %{
+            "v" => 1,
+            "owner" => e.owner,
+            "at" => at,
+            "ttl_ms" => @minute,
+            "until" => at + @minute * 1000
+          }
+        end
+
+      HistoryCheck.expect(
+        :sql_contents,
+        {key, index, 1, e.kind, true, fields},
+        {r.stream, r.sequence, r.schema_version, r.kind, at in e.lo..e.hi, data}
+      )
+    end
+
+    rows
+  end
+
+  defp see_sql_leases(ctx, m) do
+    for key <- @pg_keys do
+      expected = m[key]
+      rows = check_sql_rows(ctx, key, expected)
+      rev = length(expected)
+      before_sample = TestHelper.pg_now(TestRepo)
+      {:ok, s} = Lease.status(ctx.lease, key)
+      after_sample = TestHelper.pg_now(TestRepo)
+      HistoryCheck.expect(:sql_clock_sample, true, s.now in before_sample..after_sample)
+      owner = pg_holder(expected)
+
+      holder =
+        if owner do
+          data = Jason.decode!(List.last(rows).payload)
+          %{owner: owner, at: data["at"], until: data["until"]}
+        end
+
+      status =
+        cond do
+          holder == nil -> :free
+          s.now < holder.at -> :ambiguous
+          s.now >= holder.until -> :stale
+          true -> :active
+        end
+
+      HistoryCheck.expect(
+        :sql_view,
+        {rev, rev, 0, status, holder},
+        {s.revision, s.as_of, s.low_water, s.status, s.holder}
+      )
+
+      for caller <- @pg_owners do
+        wanted =
+          cond do
+            status == :free ->
+              {:free, %{revision: rev, as_of: rev}}
+
+            status == :active and caller == owner ->
+              {:held,
+               %{owner: owner, live: %{key: key, revision: rev, at: holder.at, until: holder.until}}}
+
+            true ->
+              {:lease_refused, %{reason: status, status: status, holder: owner, revision: rev}}
+          end
+
+        HistoryCheck.expect(:sql_read_holder, wanted, Lease.hold(ctx.lease, key, caller))
+      end
+
+      HistoryCheck.expect(
+        :sql_retention,
+        {:ok, %{as_of: rev, through: max(0, rev - 1)}},
+        Lease.retention_bound(ctx.lease, key)
+      )
+    end
+  end
+
+  defp sql_lease_race(ctx, m, event) do
+    [first, second] =
+      if event in [:commit_a, :rollback_a], do: @pg_owners, else: Enum.reverse(@pg_owners)
+
+    key = hd(@pg_keys)
+    driver = self()
+    ref = make_ref()
+
+    first_hook = fn
+      :after_write, %{repo: repo} ->
+        [[backend]] = SQL.query!(repo, "SELECT pg_backend_pid()", [], log: false).rows
+        send(driver, {ref, :staged, self(), backend})
+
+        receive do
+          {^ref, :commit} -> :ok
+          {^ref, :rollback} -> raise "fixture rollback"
+        after
+          5_000 -> raise "holder timed out"
+        end
+
+      _, _ ->
+        :ok
+    end
+
+    second_hook = fn
+      :before_lock, %{repo: repo} ->
+        [[backend]] = SQL.query!(repo, "SELECT pg_backend_pid()", [], log: false).rows
+        send(driver, {ref, :contender, self(), backend})
+
+      _, _ ->
+        :ok
+    end
+
+    {:ok, left} = TestHelper.pg_lease(ctx.store, hook: first_hook)
+    {:ok, right} = TestHelper.pg_lease(ctx.store, hook: second_hook)
+    lo = TestHelper.pg_now(TestRepo)
+    a = Task.async(fn -> Lease.claim(left, key, first, @minute) end)
+    {holder, backend} = lease_barrier(ref, :staged)
+    b = Task.async(fn -> Lease.claim(right, key, second, @minute) end)
+
+    try do
+      {_, contender} = lease_barrier(ref, :contender)
+
+      wait_until(
+        fn ->
+          SQL.query!(
+            TestRepo,
+            "SELECT $1::int = ANY(pg_blocking_pids($2::int))",
+            [backend, contender],
+            log: false
+          ).rows == [[true]]
+        end,
+        3_000
+      )
+
+      see_sql_leases(ctx, m)
+      commit = event in [:commit_a, :commit_b]
+      send(holder, {ref, if(commit, do: :commit, else: :rollback)})
+      ar = Task.await(a)
+      br = Task.await(b)
+      hi = TestHelper.pg_now(TestRepo)
+
+      model =
+        if commit do
+          pg_authority(m, key, first, :claim, ar, lo, hi)
+        else
+          case ar do
+            {:indeterminate, %{cause: :unavailable, target: 1, expected: 0, stream: ^key}} -> :ok
+            other -> HistoryCheck.expect(:rollback_receipt, :unknown, other)
+          end
+
+          m
+        end
+
+      pg_authority(model, key, second, :claim, br, lo, hi)
+    after
+      send(holder, {ref, :rollback})
+      Task.shutdown(a, :brutal_kill)
+      Task.shutdown(b, :brutal_kill)
+    end
+  end
+
+  defp lease_barrier(ref, phase) do
+    receive do
+      {^ref, ^phase, pid, backend} -> {pid, backend}
+    after
+      3_000 -> HistoryCheck.expect({:sql_barrier, phase}, :entered, :timeout)
+    end
+  end
+
+  defp sql_lease_sweep(ctx, _m, event) do
+    [locked, open] = if event == :sweep_ab, do: @pg_keys, else: Enum.reverse(@pg_keys)
+    [prior, owner] = @pg_owners
+    past = TestHelper.pg_now(TestRepo) - @hour_us
+
+    expected =
+      Map.new(@pg_keys, fn key ->
+        TestHelper.forge!(ctx.store, key, 0, [
+          {"lease_claimed", TestHelper.holder_payload(prior, past, @minute)}
+        ])
+
+        {key, [pg_record("lease_claimed", prior, past, past)]}
+      end)
+
+    see_sql_leases(ctx, expected)
+    lock = hold_lock(ctx.prefix, locked)
+    lo = TestHelper.pg_now(TestRepo)
+
+    try do
+      {:claimed, r} =
+        Lease.claim_expired(ctx.lease, owner, @minute, 3, [locked, open, "lease/absent"])
+
+      hi = TestHelper.pg_now(TestRepo)
+      HistoryCheck.expect(:sql_skip_locked, [locked], r.skipped_locked)
+
+      HistoryCheck.expect(
+        :sql_sweep_refused,
+        %{"lease/absent" => %{reason: :free, holder: nil, status: :free, revision: 0}},
+        r.refused
+      )
+
+      case r.held do
+        [%{owner: ^owner, live: %{key: ^open, revision: 3, at: at, until: until}}] ->
+          HistoryCheck.expect(:sql_sweep_sample, {true, at + @minute * 1000}, {at in lo..hi, until})
+
+          additions = [
+            pg_record("lease_released", prior, at, at, %{by: owner, reason: "stale"}),
+            pg_record("lease_claimed", owner, at, at)
+          ]
+
+          result = Map.update!(expected, open, &(&1 ++ additions))
+          see_sql_leases(ctx, result)
+          prefix = Postgres.identifier(ctx.prefix)
+
+          HistoryCheck.expect(
+            :sql_absent_head,
+            [],
+            SQL.query!(
+              TestRepo,
+              "SELECT revision FROM #{prefix}.elzoo_log_heads WHERE stream=$1",
+              ["lease/absent"],
+              log: false
+            ).rows
+          )
+
+          result
+
+        other ->
+          HistoryCheck.expect(:sql_sweep_grant, {open, 3}, other)
+      end
+    after
+      release_lock(lock)
+    end
+  end
+
   setup_all do
     {:ok, repo} = TestRepo.start_link(url: TestHelper.url!(), pool_size: 2, log: false)
 

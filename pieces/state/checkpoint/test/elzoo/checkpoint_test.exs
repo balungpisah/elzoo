@@ -270,9 +270,20 @@ defmodule Elzoo.CheckpointTest do
     def read_checkpoint({__MODULE__, o}, stream, sequence, version),
       do: call(o, :read_checkpoint, [stream, sequence, version])
 
+    for {operation, arity} <- [append: 4, ack: 2, put_checkpoint: 1, retain: 4, repair_torn_tail: 4] do
+      args = Macro.generate_arguments(arity, __MODULE__)
+
+      def unquote(operation)({__MODULE__, o}, unquote_splicing(args)) do
+        Agent.update(o.calls, &[{unquote(operation), [unquote_splicing(args)]} | &1])
+        {:rejected, :read_only}
+      end
+    end
+
     defp call(o, operation, args) do
       Agent.update(o.calls, &[{operation, args} | &1])
-      apply(Memory, operation, [o.inner | args])
+      result = apply(Memory, operation, [o.inner | args])
+      if hook = Map.get(o, :after_read), do: hook.(operation)
+      result
     end
   end
 
@@ -433,5 +444,496 @@ defmodule Elzoo.CheckpointTest do
              {:rejected, :checkpoint_not_configured}
 
     assert Process.alive?(writer)
+  end
+
+  @checkpoint_events [
+    :append,
+    :snapshot,
+    :other_version,
+    :lost_reply,
+    :damage,
+    :replace,
+    :retain,
+    :reject_latest,
+    :gap,
+    :terminal,
+    :truncated,
+    :read_other
+  ]
+  @checkpoint_schedules [:append_after_head, :retain_before_tail, :full_page]
+
+  @tag :checkpoint_history
+  @tag timeout: 120_000
+  test "ELZ-608 checkpoint recovery agrees with an independent prefix fold and read audit" do
+    seed = String.to_integer(System.get_env("ELZOO_CHECKPOINT_SEED", "608"))
+    :rand.seed(:exsss, {608, seed, 1})
+    {count, depth} = if System.get_env("ELZOO_CHECKPOINT_SOAK") == "1", do: {48, 20}, else: {10, 8}
+
+    histories =
+      case System.get_env("ELZOO_CHECKPOINT_REPLAY") do
+        nil ->
+          pairs = for a <- @checkpoint_events, b <- @checkpoint_events, do: [a, b]
+          core = [:append, :snapshot, :retain]
+          triples = for a <- core, b <- core, c <- core, do: [a, b, c]
+
+          directed = [
+            [:append_after_head],
+            [:full_page],
+            [:append, :snapshot, :append, :snapshot, :retain, :reject_latest],
+            [:append, :snapshot, :retain, :append, :snapshot, :reject_latest],
+            [:append, :snapshot, :retain, :damage, :replace],
+            [:append, :terminal, :append],
+            [:append, :truncated, :append],
+            [:append, :append, :gap, :append],
+            [:append, :snapshot, :append, :other_version, :retain_before_tail],
+            [:append, :snapshot, :retain, :append_after_head]
+          ]
+
+          random =
+            for _ <- 1..count,
+                do:
+                  for(
+                    _ <- 1..depth,
+                    do: Enum.random(@checkpoint_events ++ [:append_after_head, :retain_before_tail])
+                  )
+
+          Enum.map(@checkpoint_events, &[&1]) ++ pairs ++ triples ++ directed ++ random
+
+        replay ->
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn token ->
+              Enum.find(@checkpoint_events ++ @checkpoint_schedules, &(Atom.to_string(&1) == token)) ||
+                flunk("unknown checkpoint event #{token}")
+            end)
+          ]
+      end
+
+    supervisor = start_supervised!(Task.Supervisor)
+    started = System.monotonic_time(:millisecond)
+
+    for trace <- histories do
+      case checkpoint_history(supervisor, trace) do
+        :ok ->
+          :ok
+
+        {:failed, invariant, expected, observed} ->
+          candidate = shrink_checkpoint(supervisor, trace, invariant)
+
+          {minimal, expected, observed} =
+            case checkpoint_history(supervisor, candidate) do
+              {:failed, ^invariant, expected, observed} -> {candidate, expected, observed}
+              _ -> {trace, expected, {:intermittent, observed}}
+            end
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(invariant)} minimal=#{inspect(minimal)} expected=#{inspect(expected, limit: 10)} observed=#{inspect(observed, limit: 10)}\n" <>
+              "ELZOO_CHECKPOINT_SEED=#{seed} ELZOO_CHECKPOINT_REPLAY=#{Enum.join(minimal, ",")} mix test --only checkpoint_history pieces/state/checkpoint/test/elzoo/checkpoint_test.exs"
+          )
+      end
+    end
+
+    IO.puts(
+      "ELZOO checkpoint histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - started}"
+    )
+  end
+
+  defp shrink_checkpoint(supervisor, trace, invariant) do
+    smaller =
+      trace
+      |> Enum.with_index()
+      |> Enum.find_value(fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+
+        if match?({:failed, ^invariant, _, _}, checkpoint_history(supervisor, candidate)),
+          do: candidate
+      end)
+
+    if smaller, do: shrink_checkpoint(supervisor, smaller, invariant), else: trace
+  end
+
+  defp ck(_, equal, equal), do: :ok
+  defp ck(invariant, expected, observed), do: throw({:failed, invariant, expected, observed})
+
+  defp checkpoint_history(supervisor, trace) do
+    trial = Task.Supervisor.async_nolink(supervisor, fn -> run_checkpoint_history(trace) end)
+
+    case Task.yield(trial, 15_000) || Task.shutdown(trial, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} when is_atom(reason) -> {:failed, {:history_exit, reason}, :returned, :exit}
+      {:exit, _} -> {:failed, :history_exit, :returned, :exit}
+      nil -> {:failed, :history_timeout, :returned, :timeout}
+    end
+  end
+
+  defp run_checkpoint_history(trace) do
+    {:ok, pid} = Memory.start_link(fold: fold(), limits: @limits)
+    {:ok, calls} = Agent.start_link(fn -> [] end)
+    store = Memory.store(pid, %{fold: fold()})
+    v = %{store: store, calls: calls}
+
+    try do
+      Enum.reduce(trace, %{rows: [], anchors: %{}, low: 0}, fn event, model ->
+        next = checkpoint_step(v, model, event)
+        verify_recovery(v, next, 1, :accept)
+        verify_recovery(v, next, 2, :accept)
+        next
+      end)
+
+      :ok
+    rescue
+      error ->
+        [{module, function, _, _} | _] = __STACKTRACE__
+        {:failed, {:exception, module, function, error.__struct__}, :returned, :raised}
+    catch
+      {:failed, _, _, _} = failure -> failure
+      :exit, _ -> {:failed, :process_exit, :returned, :exit}
+    after
+      if Process.alive?(pid), do: GenServer.stop(pid)
+      if Process.alive?(calls), do: Agent.stop(calls)
+    end
+  end
+
+  defp blank_fold, do: %{model: 0, cursor: {0, false, []}, seen: %{}, tail: :intact}
+
+  # Only consecutive state-bearing rows enter the generated tail. Derive the
+  # value and identity witnesses directly, without calling replay or recover.
+  defp extend_fold(state, rows) do
+    Enum.reduce(rows, state, fn r, acc ->
+      {_, damaged, diagnostics} = acc.cursor
+
+      %{
+        acc
+        | model: acc.model + String.to_integer(r.payload),
+          cursor: {r.sequence, damaged, diagnostics},
+          seen: Map.put(acc.seen, r.sequence, r.digest)
+      }
+    end)
+  end
+
+  defp checkpoint_step(v, model, :append), do: history_append(v, model, 1)
+  defp checkpoint_step(v, model, :full_page), do: history_append(v, model, 1001)
+
+  defp checkpoint_step(v, model, event)
+       when event in [:snapshot, :other_version, :lost_reply, :gap, :terminal, :truncated] do
+    seq = length(model.rows)
+    version = if event == :other_version, do: 2, else: 1
+    normal = extend_fold(blank_fold(), model.rows)
+
+    state =
+      case event do
+        :gap when seq >= 2 ->
+          gap = extend_fold(blank_fold(), tl(model.rows))
+          %{gap | cursor: {seq, true, [{2, :gap}]}}
+
+        :terminal ->
+          %{normal | cursor: {seq, true, [{:corrupt, seq + 1, :digest_mismatch}]}}
+
+        :truncated ->
+          %{normal | cursor: {seq, true, [{:truncated, seq + 1, seq}]}}
+
+        _ ->
+          normal
+      end
+
+    duplicate = Map.has_key?(model.anchors, {seq, version})
+    if event == :lost_reply, do: Memory.fault(v.store, :put_checkpoint, :reply_loss)
+    actual = take(v.store, state, version)
+
+    expected =
+      if duplicate, do: {:conflict, %{expected: seq, observed: seq}}, else: {:committed, seq}
+
+    if event == :lost_reply,
+      do: ck(:lost_reply, :indeterminate, elem(actual, 0)),
+      else: ck(:snapshot_outcome, expected, actual)
+
+    if duplicate do
+      model
+    else
+      {:ok, stored} = Memory.read_checkpoint(v.store, "s", seq, version)
+      # Retain the physical checksum only for fixture restoration, never for
+      # predicting whether the checkpoint is eligible.
+      anchor = %{state: state, valid: true, original_digest: stored.digest}
+      put_in(model.anchors[{seq, version}], anchor)
+    end
+  end
+
+  defp checkpoint_step(v, model, event) when event in [:damage, :replace] do
+    case newest(model, 1) do
+      nil ->
+        model
+
+      {seq, anchor} ->
+        valid = event == :replace
+        digest = if valid, do: anchor.original_digest, else: <<0::256>>
+        Memory.corrupt(v.store, :checkpoints, {"s", seq, 1}, %{digest: digest})
+        put_in(model.anchors[{seq, 1}].valid, valid)
+    end
+  end
+
+  defp checkpoint_step(v, model, :retain),
+    do: history_retain(v, model, min(model.low + 1, length(model.rows)))
+
+  defp checkpoint_step(v, model, :reject_latest) do
+    verify_recovery(v, model, 1, :reject_newest)
+    model
+  end
+
+  defp checkpoint_step(v, model, :read_other) do
+    verify_recovery(v, model, 3, :accept)
+    model
+  end
+
+  defp checkpoint_step(v, model, :append_after_head) do
+    # A later valid snapshot can appear between head and latest_checkpoint.
+    # Its model can equal a full refold, so also observe the decoder and
+    # the index from which recovery actually starts reading.
+    {next, {result, calls}} =
+      held_recovery(v, :head, fn ->
+        checkpoint_step(v, history_append(v, model, 1), :snapshot)
+      end)
+
+    sampled = length(model.rows)
+    future = Integer.to_string(extend_fold(blank_fold(), next.rows).model)
+    decoded = for {:decode, bytes} <- calls, do: bytes
+    ck(:sampled_head_decode, false, future in decoded)
+    probes = for {:read_checkpoint, ["s", n, 1]} <- calls, do: n
+    ck(:sampled_head_probes, true, Enum.all?(probes, &(&1 in model.low..sampled)))
+
+    # Dropping the raced snapshot allows a full refold. An implementation
+    # can also select an eligible older anchor from the sampled prefix.
+    full =
+      if model.low > 0,
+        do: {:error, {:pruned, model.low}},
+        else: extend_fold(blank_fold(), next.rows)
+
+    legal =
+      case selected(model, 1, :accept) do
+        nil ->
+          [{1, full}]
+
+        {seq, anchor} ->
+          prior =
+            if terminal_seed?(anchor.state),
+              do: {nil, anchor.state},
+              else: {seq + 1, extend_fold(anchor.state, Enum.drop(next.rows, seq))}
+
+          [{1, full}, prior]
+      end
+
+    ck(:sampled_head_result, true, {List.first(tail_starts(calls)), result} in legal)
+    next
+  end
+
+  defp checkpoint_step(v, model, :retain_before_tail) do
+    # Use a seed strictly before the new retention point; version two can
+    # independently authorize retention. Terminal seeds never request a page.
+    case selected(model, 1, :accept) do
+      {seq, anchor} ->
+        through = length(model.rows)
+
+        if seq < through and through > model.low and not terminal_seed?(anchor.state) do
+          {next, {result, calls}} =
+            held_recovery(v, :capabilities, fn -> history_retain(v, model, through) end)
+
+          expected =
+            if next.low >= seq + 1,
+              do: {:error, {:pruned, next.low}},
+              else: extend_fold(anchor.state, Enum.drop(model.rows, seq))
+
+          ck(:retained_during_read, expected, result)
+          ck(:race_tail_start, seq + 1, List.first(tail_starts(calls)))
+          next
+        else
+          model
+        end
+
+      nil ->
+        model
+    end
+  end
+
+  defp history_append(v, model, count) do
+    head = length(model.rows)
+
+    rows =
+      for seq <- (head + 1)..(head + count) do
+        r = %{row(seq) | payload: Integer.to_string(1 + rem(seq, 5))}
+        %{r | digest: Log.digest(r)}
+      end
+
+    Enum.reduce(Enum.chunk_every(rows, 8), head, fn batch, n ->
+      target = n + length(batch)
+      ck(:append, {:committed, target}, Memory.append(v.store, "s", n, batch, []))
+      target
+    end)
+
+    %{model | rows: model.rows ++ rows}
+  end
+
+  defp history_retain(v, model, through) do
+    if through <= model.low do
+      model
+    else
+      anchor =
+        Enum.any?(model.anchors, fn {{seq, _}, a} ->
+          seq >= through and a.valid and not elem(a.state.cursor, 1)
+        end)
+
+      expected =
+        if anchor, do: {:committed, through}, else: {:rejected, :retention_beyond_checkpoint}
+
+      ck(:retention, expected, Memory.retain(v.store, "s", model.low, through, <<through::128>>))
+
+      if anchor,
+        do: %{
+          model
+          | low: through,
+            anchors: Map.reject(model.anchors, fn {{seq, _}, _} -> seq < through end)
+        },
+        else: model
+    end
+  end
+
+  defp anchors(model, version),
+    do:
+      for({{seq, ^version}, anchor} <- model.anchors, do: {seq, anchor})
+      |> Enum.sort_by(&elem(&1, 0), :desc)
+
+  defp newest(model, version), do: List.first(anchors(model, version))
+
+  defp rejected_value(model, version, :reject_newest) do
+    case newest(model, version) do
+      nil -> nil
+      {_, anchor} -> Integer.to_string(anchor.state.model)
+    end
+  end
+
+  defp rejected_value(_, _, :accept), do: nil
+
+  defp selected(model, version, policy) do
+    refused = rejected_value(model, version, policy)
+
+    Enum.find(anchors(model, version), fn {_, anchor} ->
+      anchor.valid and Integer.to_string(anchor.state.model) != refused
+    end)
+  end
+
+  defp terminal_seed?(state),
+    do:
+      Enum.any?(elem(state.cursor, 2), fn
+        {:corrupt, _, _} -> true
+        {:truncated, _, _} -> true
+        _ -> false
+      end)
+
+  defp verify_recovery(v, model, version, policy) do
+    seed = selected(model, version, policy)
+    {seq, state} = if seed, do: {elem(seed, 0), elem(seed, 1).state}, else: {0, blank_fold()}
+
+    {expected, pages} =
+      cond do
+        terminal_seed?(state) ->
+          {state, []}
+
+        seq < model.low ->
+          {{:error, {:pruned, model.low}}, [seq + 1]}
+
+        true ->
+          last = length(model.rows)
+          # A full 1,000-row page is followed by a probe, even exactly at head.
+          {extend_fold(state, Enum.drop(model.rows, seq)),
+           Enum.to_list((seq + 1)..(last + 1)//1000)}
+      end
+
+    {result, calls} = audited_recover(v, version, rejected_value(model, version, policy), nil)
+    ck(:recovered_prefix, expected, result)
+    ck(:tail_pages, pages, tail_starts(calls))
+    probes = for {:read_checkpoint, ["s", n, ^version]} <- calls, do: n
+
+    expected_probes =
+      case newest(model, version) do
+        nil ->
+          []
+
+        {latest, _} when latest == seq and seed != nil ->
+          []
+
+        {latest, _} ->
+          floor = if seed, do: seq, else: model.low
+          Enum.to_list((latest - 1)..floor//-1)
+      end
+
+    ck(:fallback_bounds, expected_probes, probes)
+  end
+
+  defp tail_starts(calls), do: for({:read, ["s", from, 1000]} <- calls, do: from)
+
+  defp audited_recover(v, version, refused, hook) do
+    Agent.update(v.calls, fn _ -> [] end)
+    counting = {CountingStore, %{inner: v.store, calls: v.calls, after_read: hook}}
+
+    decoder = fn bytes ->
+      Agent.update(v.calls, &[{:decode, bytes} | &1])
+      if bytes == refused, do: {:error, :rejected}, else: decode(bytes)
+    end
+
+    result = Checkpoint.recover(counting, "s", fold(), version, decoder)
+    calls = Agent.get(v.calls, &Enum.reverse/1)
+
+    ck(
+      :read_only,
+      [],
+      for(
+        {op, _} <- calls,
+        op in [:append, :ack, :put_checkpoint, :retain, :repair_torn_tail],
+        do: op
+      )
+    )
+
+    {result, calls}
+  end
+
+  defp held_recovery(v, operation, change) do
+    parent = self()
+    token = make_ref()
+
+    hook = fn op ->
+      if op == operation and not Process.get(token, false) do
+        Process.put(token, true)
+        send(parent, {token, self()})
+
+        receive do
+          ^token -> :ok
+        after
+          5_000 -> throw({:failed, :race_release, :released, :timeout})
+        end
+      end
+    end
+
+    reader =
+      Task.async(fn ->
+        try do
+          audited_recover(v, 1, nil, hook)
+        catch
+          {:failed, _, _, _} = failure -> failure
+        end
+      end)
+
+    try do
+      receive do
+        {^token, pid} ->
+          next = change.()
+          send(pid, token)
+
+          case Task.await(reader, 5_000) do
+            {:failed, _, _, _} = failure -> throw(failure)
+            result -> {next, result}
+          end
+      after
+        5_000 -> throw({:failed, :race_barrier, operation, :timeout})
+      end
+    after
+      Task.shutdown(reader, :brutal_kill)
+    end
   end
 end
