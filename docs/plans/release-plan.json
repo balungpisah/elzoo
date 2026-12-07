@@ -17616,6 +17616,27 @@
       "issue": 1577,
       "url": "https://github.com/balungpisah/elzoo/issues/1577",
       "issue_body_sha256": "40d94bacdf4b973b92cd94486bfba4c41c2b2d9e8ccae4e886527c4565753a91"
+    },
+    {
+      "id": "ELZ-613",
+      "title": "ELZ-613 \u2014 state/artifact: check staged version and object-commit histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-613-artifact-version-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1579,
+      "url": "https://github.com/balungpisah/elzoo/issues/1579",
+      "issue_body_sha256": "251a1e9e2c8dda7c66c314d4b801c9faf886537ac1fb4ed0bf0074b6196f6091"
     }
   ],
   "entries": [

@@ -658,6 +658,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-610](https://github.com/balungpisah/elzoo/issues/1573) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-611](https://github.com/balungpisah/elzoo/issues/1575) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-612](https://github.com/balungpisah/elzoo/issues/1577) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-613](https://github.com/balungpisah/elzoo/issues/1579) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7961,6 +7962,16 @@ Publication copy: [tasks/ELZ-611-jobs-relay-model-checker.md](../../tasks/ELZ-61
 ELZ-612 — state/lease: check lease authority, expiry and revision fences
 
 Publication copy: [tasks/ELZ-612-lease-authority-model-checker.md](../../tasks/ELZ-612-lease-authority-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-613
+
+ELZ-613 — state/artifact: check staged version and object-commit histories
+
+Publication copy: [tasks/ELZ-613-artifact-version-model-checker.md](../../tasks/ELZ-613-artifact-version-model-checker.md).
 
 **Product aims:** P09.
 

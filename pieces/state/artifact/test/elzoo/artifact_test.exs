@@ -2973,4 +2973,21 @@ defmodule Elzoo.ArtifactTest do
     {m, fake} = fake_memory()
     Elzoo.Artifact.CleanupScenarios.migration(m, fake)
   end
+
+  @tag :artifact_memory_history
+  @tag timeout: 240_000
+  test "bounded version histories agree with Memory and object bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.VersionHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
 end
