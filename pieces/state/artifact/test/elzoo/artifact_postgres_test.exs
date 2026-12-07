@@ -357,4 +357,15 @@ defmodule Elzoo.ArtifactPostgresTest do
       Elzoo.Artifact.CleanupScenarios.cost(pg, nil, count, operation)
     end
   end
+
+  @tag :artifact_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "bounded version histories agree with PostgreSQL and object bytes", ctx do
+    Elzoo.Artifact.VersionHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
 end
