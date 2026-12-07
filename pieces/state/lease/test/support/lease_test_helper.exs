@@ -217,3 +217,104 @@ defmodule Elzoo.Lease.TestHelper do
     :ok
   end
 end
+
+defmodule Elzoo.Lease.HistoryCheck do
+  @moduledoc false
+  import ExUnit.Assertions, only: [flunk: 1]
+
+  def expect(_, same, same), do: :ok
+  def expect(tag, expected, observed), do: throw({:failure, tag, expected, observed})
+
+  def run(adapter, supervisor, opts, trial) do
+    seed = String.to_integer(System.get_env("ELZOO_LEASE_SEED", "612"))
+    :rand.seed(:exsss, {612, seed, 1})
+    base = opts[:base]
+    core = opts[:core]
+    events = Enum.uniq(base ++ List.flatten(opts[:directed]))
+    soak = System.get_env("ELZOO_LEASE_SOAK") == "1"
+    {count, depth} = if soak, do: opts[:soak], else: opts[:normal]
+
+    histories =
+      case System.get_env("ELZOO_LEASE_REPLAY") do
+        nil ->
+          pairs = for a <- base, b <- base, do: [a, b]
+          triples = for a <- core, b <- core, c <- core, do: [a, b, c]
+
+          random =
+            for _ <- List.duplicate(:trace, count),
+                do: for(_ <- 1..depth, do: Enum.random(opts[:random]))
+
+          Enum.map(base, &[&1]) ++ pairs ++ triples ++ opts[:directed] ++ random
+
+        replay ->
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn s ->
+              Enum.find(events, &(Atom.to_string(&1) == s)) ||
+                flunk("unknown #{adapter} event #{s}")
+            end)
+          ]
+      end
+
+    check = fn trace -> isolated(supervisor, fn -> trial.(trace) end) end
+    start = System.monotonic_time(:millisecond)
+
+    for trace <- histories do
+      case check.(trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, expected, actual} ->
+          candidate = shrink(trace, tag, check)
+
+          {minimal, expected, actual} =
+            case check.(candidate) do
+              {:failure, ^tag, wanted, observed} -> {candidate, wanted, observed}
+              _ -> {trace, expected, {:intermittent, actual}}
+            end
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(expected, limit: 12)} observed=#{inspect(actual, limit: 12)}\n" <>
+              "ELZOO_LEASE_SEED=#{seed} ELZOO_LEASE_REPLAY=#{Enum.join(minimal, ",")} mix test --only lease_#{adapter}_history #{opts[:path]}"
+          )
+      end
+    end
+
+    IO.puts(
+      "ELZOO lease #{adapter} histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - start}"
+    )
+  end
+
+  defp isolated(supervisor, fun) do
+    task =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        try do
+          fun.()
+          :ok
+        rescue
+          e ->
+            [{mod, name, _, _} | _] = __STACKTRACE__
+            {:failure, {:exception, mod, name, e.__struct__}, :returned, :raised}
+        catch
+          {:failure, _, _, _} = error -> error
+          :exit, reason when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+        end
+      end)
+
+    case Task.yield(task, 15_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+      {:exit, _} -> {:failure, :caller_exit, :returned, :exit}
+      nil -> {:failure, :caller_timeout, :returned, :timeout}
+    end
+  end
+
+  defp shrink(trace, tag, check) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, check.(candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink(shorter, tag, check), else: trace
+  end
+end
