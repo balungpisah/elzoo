@@ -17574,6 +17574,27 @@
       "issue": 1573,
       "url": "https://github.com/balungpisah/elzoo/issues/1573",
       "issue_body_sha256": "14169e4a7a336fd8aac34ebc0ee3f58b899f308e9122d3758bea8596886f6723"
+    },
+    {
+      "id": "ELZ-611",
+      "title": "ELZ-611 \u2014 integration/jobs: check relay delivery and acknowledgment histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-611-jobs-relay-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1575,
+      "url": "https://github.com/balungpisah/elzoo/issues/1575",
+      "issue_body_sha256": "7997e213d7e47de00c6e8e94c5086a55ee536ddf93f7393add4560eb30ccc753"
     }
   ],
   "entries": [
