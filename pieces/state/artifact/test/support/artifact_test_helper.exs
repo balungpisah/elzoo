@@ -2778,6 +2778,8 @@ defmodule Elzoo.Artifact.CleanupHistory do
     [:stage, :expiry, :crash_before_confirm, :reopen, :reap],
     [:put, :expiry, :lost_confirmation, :reopen, :erase],
     [:stage, :put, :stage, :put, :stage, :expiry, :lost_confirmation, :reopen, :erase],
+    [:protected, :switch, :erase],
+    [:protected, :stage, :expiry, :switch, :erase, :erase],
     [:protected, :stage, :switch, :erase, :switch, :erase],
     [:stage, :put, :stage, :put, :stage, :expiry, :batch_erase, :erase],
     [:stage, :expiry, :erase_wins],
