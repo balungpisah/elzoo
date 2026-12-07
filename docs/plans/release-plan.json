@@ -17532,6 +17532,27 @@
       "issue": 1569,
       "url": "https://github.com/balungpisah/elzoo/issues/1569",
       "issue_body_sha256": "712d7a411a51fa5c802019458b32fdfb80f5609a369ff462c03fbfc0778489a0"
+    },
+    {
+      "id": "ELZ-609",
+      "title": "ELZ-609 \u2014 state/outbox: check offer, acknowledgment and retention histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-609-outbox-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1571,
+      "url": "https://github.com/balungpisah/elzoo/issues/1571",
+      "issue_body_sha256": "2f178fcabf7f22481c63bc5d1088595ff9b5829dcbb16619aaac15b66d3301e9"
     }
   ],
   "entries": [

@@ -654,6 +654,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-606](https://github.com/balungpisah/elzoo/issues/1565) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-607](https://github.com/balungpisah/elzoo/issues/1567) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-608](https://github.com/balungpisah/elzoo/issues/1569) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-609](https://github.com/balungpisah/elzoo/issues/1571) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7917,6 +7918,16 @@ Publication copy: [tasks/ELZ-607-tenant-scope-model-checker.md](../../tasks/ELZ-
 ELZ-608 — state/checkpoint: check checkpoint selection and recovery histories
 
 Publication copy: [tasks/ELZ-608-checkpoint-recovery-model-checker.md](../../tasks/ELZ-608-checkpoint-recovery-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-609
+
+ELZ-609 — state/outbox: check offer, acknowledgment and retention histories
+
+Publication copy: [tasks/ELZ-609-outbox-model-checker.md](../../tasks/ELZ-609-outbox-model-checker.md).
 
 **Product aims:** P09.
 
