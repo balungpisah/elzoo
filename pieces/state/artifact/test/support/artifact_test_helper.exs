@@ -3041,6 +3041,541 @@ defmodule Elzoo.Artifact.SelectiveScenarios do
   end
 end
 
+defmodule Elzoo.Artifact.IndexHistory do
+  @moduledoc false
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.CountingStore
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.ObjectStore
+  import ExUnit.Assertions, only: [flunk: 1]
+
+  @core [:stage_a, :stage_b, :commit_a]
+  @base @core ++ [:commit_b, :delete_a, :next, :switch, :reopen]
+  @directed [
+    [:stage_a, :stage_b, :commit_b, :commit_a, :switch, :next, :next],
+    [:stage_b, :stage_a, :commit_a, :commit_b, :stage_b, :next, :next],
+    [:stage_a, :stage_b, :commit_b, :commit_a, :stage_a, :commit_a, :next],
+    [:stage_a, :stage_b, :commit_b, :commit_a, :delete_a, :next, :next],
+    [:stage_a, :stage_b, :commit_b, :next, :next],
+    [:refuse_index, :commit_a, :reopen, :stage_a, :next],
+    [:lose_index, :commit_a, :reopen, :next],
+    [:kill_index, :reopen, :commit_a, :stage_a, :commit_a, :next],
+    [:a_first, :commit_a, :commit_b, :stage_b, :next],
+    [:b_first, :commit_b, :commit_a, :stage_a, :next],
+    [:stage_a, :commit_a, :stage_b, :commit_b, :detail_failure, :reopen, :next],
+    [:stage_a, :commit_a, :index_failure, :reopen, :next]
+  ]
+
+  def run(adapter, fx, file) do
+    seed = String.to_integer(System.get_env("ELZOO_ARTIFACT_INDEX_SEED", "617"))
+    :rand.seed(:exsss, {617, seed, 1})
+    alphabet = if adapter == :memory, do: @base, else: @core
+    pairs = for a <- alphabet, b <- alphabet, do: [a, b]
+
+    triples =
+      if adapter == :memory, do: for(a <- @core, b <- @core, c <- @core, do: [a, b, c]), else: []
+
+    soak? = System.get_env("ELZOO_ARTIFACT_INDEX_SOAK") == "1"
+
+    {count, depth} =
+      case {adapter, soak?} do
+        {:memory, true} -> {16, 12}
+        {:sql, false} -> {0, 6}
+        _ -> {6, 6}
+      end
+
+    histories =
+      case System.get_env("ELZOO_ARTIFACT_INDEX_REPLAY") do
+        nil ->
+          random =
+            for _ <- List.duplicate(:run, count), do: for(_ <- 1..depth, do: Enum.random(@base))
+
+          Enum.map(alphabet, &[&1]) ++ pairs ++ triples ++ @directed ++ random
+
+        replay ->
+          allowed = @base ++ List.flatten(@directed)
+
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn name ->
+              Enum.find(allowed, &(Atom.to_string(&1) == name)) ||
+                flunk("unknown index command #{name}")
+            end)
+          ]
+      end
+
+    start = System.monotonic_time(:millisecond)
+
+    Enum.each(histories, fn trace ->
+      case trial(fx, trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, _, _} ->
+          minimal = shrink(fx, trace, tag)
+          {:failure, ^tag, wanted, observed} = trial(fx, minimal)
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(wanted, limit: 8)} observed=#{inspect(observed, limit: 8)}\nELZOO_ARTIFACT_INDEX_SEED=#{seed} ELZOO_ARTIFACT_INDEX_REPLAY=#{Enum.join(minimal, ",")} mix test --only artifact_index_#{adapter}_history #{file}"
+          )
+      end
+    end)
+
+    IO.puts(
+      "ELZOO artifact_index #{adapter} histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - start}"
+    )
+  end
+
+  defp shrink(fx, trace, tag) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, trial(fx, candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink(fx, shorter, tag), else: trace
+  end
+
+  defp expect(_, same, same), do: :ok
+  defp expect(tag, wanted, actual), do: throw({:failure, tag, wanted, actual})
+
+  defp trial(fx, trace) do
+    t = "index-" <> Base.encode16(:crypto.strong_rand_bytes(10), case: :lower)
+
+    ctx =
+      Map.merge(fx, %{
+        owner: H.caller(t, principal: "owner"),
+        reader: H.caller(t, principal: "reader"),
+        index: "artifact-index/" <> t,
+        prefix: "artifacts/" <> t <> "/"
+      })
+
+    ctx = %{ctx | art: open(ctx)}
+
+    model = %{
+      raw: [],
+      versions: %{"a" => %{}, "b" => %{}},
+      rows: %{"a" => [], "b" => []},
+      reader: :owner,
+      cursor: nil
+    }
+
+    try do
+      observe(ctx, model)
+
+      Enum.reduce(trace, {ctx, model}, fn event, {ctx, m} ->
+        {ctx, next} = step(event, ctx, m)
+        observe(ctx, next)
+        {ctx, next}
+      end)
+
+      :ok
+    rescue
+      e ->
+        [{mod, fun, _, _} | _] = __STACKTRACE__
+        {:failure, {:exception, mod, fun, e.__struct__}, :returned, :raised}
+    catch
+      {:failure, _, _, _} = failure -> failure
+    after
+      %{status: :listed, keys: keys} =
+        ObjectStore.list(ctx.object_store, ctx.prefix, page_size: 1000)
+
+      for k <- keys, do: ObjectStore.delete(ctx.object_store, k)
+    end
+  end
+
+  defp open(ctx) do
+    {:ok, art} =
+      Artifact.new(
+        store: ctx.store,
+        object_store: ctx.object_store,
+        clock: {:manual, ctx.clock},
+        staging_ttl_ms: 60_000,
+        checkpoint_rows: :never
+      )
+
+    art
+  end
+
+  defp wrapped(ctx, hook), do: %{ctx.art | store: CountingStore.wrap(ctx.store, self(), hook)}
+  defp stream(ctx, id), do: "artifact/" <> ctx.owner.tenant <> "/" <> id
+  defp bytes(id, v), do: "payload-#{id}-#{v}"
+
+  defp input(ctx, id, v) do
+    terms = if id == "a", do: %{tenant: ctx.owner.tenant, principals: ["owner"], scopes: :any}
+    H.input(bytes(id, v), access: terms)
+  end
+
+  defp projected({:ok, %{version: v, state: s}}), do: {:ok, v, s}
+  defp projected({:ok, %{record: rec, object: o}}), do: {:ok, rec.version, rec.state, o}
+  defp projected(other), do: other
+
+  defp record(m, id, kind, v, d) do
+    m |> put_in([:versions, id, v], d) |> update_in([:rows, id], &(&1 ++ [{kind, v, d.key}]))
+  end
+
+  defp stage(m, ctx, id, art, mode) do
+    v = map_size(m.versions[id]) + 1
+    result = Artifact.stage(art, ctx.owner, id, input(ctx, id, v))
+    expect({:stage_result, mode}, {:ok, v, :staging}, projected(result))
+    {:ok, rec} = result
+    m = record(m, id, "artifact_staged", v, %{key: rec.object_key, present: true, state: :staging})
+    if mode == :refuse_index, do: m, else: %{m | raw: m.raw ++ [id]}
+  end
+
+  defp step(:reopen, ctx, m), do: {%{ctx | art: open(ctx)}, m}
+
+  defp step(:switch, ctx, m),
+    do: {ctx, %{m | reader: if(m.reader == :owner, do: :reader, else: :owner)}}
+
+  defp step(:next, ctx, m) do
+    {_, cursor} = check_page(ctx, m, m.reader, m.cursor, 1)
+    {ctx, %{m | cursor: cursor}}
+  end
+
+  defp step(e, ctx, m) when e in [:stage_a, :stage_b] do
+    id = if e == :stage_a, do: "a", else: "b"
+    {ctx, stage(m, ctx, id, ctx.art, :ordinary)}
+  end
+
+  defp step(e, ctx, m) when e in [:commit_a, :commit_b, :delete_a] do
+    id = if e == :commit_b, do: "b", else: "a"
+    op = if e == :delete_a, do: :delete, else: :commit
+    v = if op == :delete, do: head(m, id) || 1, else: max(1, map_size(m.versions[id]))
+
+    {reply, next} =
+      case {op, m.versions[id][v]} do
+        {_, nil} ->
+          {{:error, :not_found}, m}
+
+        {_, %{state: :deleted}} ->
+          {{:error, :deleted}, m}
+
+        {:delete, %{state: :staging}} ->
+          {{:error, {:invalid, :state}}, m}
+
+        {:commit, %{state: :committed}} ->
+          {{:ok, v, :committed}, m}
+
+        {:commit, %{present: false}} ->
+          {{:error, {:commit_failed, %{evidence: :absent}}}, m}
+
+        {:commit, d} ->
+          {{:ok, v, :committed}, record(m, id, "artifact_committed", v, %{d | state: :committed})}
+
+        {:delete, d} ->
+          {{:ok, v, :deleted, :deleted},
+           record(m, id, "artifact_deleted", v, %{d | state: :deleted, present: false})}
+      end
+
+    expect({:operation, op}, reply, projected(apply(Artifact, op, [ctx.art, ctx.owner, id, v])))
+    {ctx, next}
+  end
+
+  defp step(mode, ctx, m) when mode in [:refuse_index, :lose_index] do
+    ref = make_ref()
+    owner = self()
+    {mod, _} = ctx.store
+
+    hook = fn
+      :append, [s, rev, rows, items] when s == ctx.index ->
+        result =
+          if mode == :lose_index, do: mod.append(ctx.store, s, rev, rows, items), else: :unwritten
+
+        send(owner, {ref, result})
+
+        if mode == :lose_index,
+          do: {:reply, {:indeterminate, %{cause: :timeout}}},
+          else: {:reply, {:rejected, :record_too_large}}
+
+      _, _ ->
+        :pass
+    end
+
+    next = stage(m, ctx, "a", wrapped(ctx, hook), mode)
+    expected = if mode == :lose_index, do: {:committed, length(m.raw) + 1}, else: :unwritten
+    expect(:index_fault_sample, expected, receive_ref(ref))
+    {ctx, next}
+  end
+
+  defp step(mode, ctx, m) when mode in [:detail_failure, :index_failure] do
+    target = if mode == :index_failure, do: ctx.index, else: stream(ctx, "b")
+
+    if mode == :index_failure or "b" in m.raw do
+      owner = self()
+      ref = make_ref()
+
+      hook = fn
+        :head, [^target] ->
+          send(owner, {ref, :visited})
+          {:reply, {:error, :unavailable}}
+
+        _, _ ->
+          :pass
+      end
+
+      result = Artifact.list(wrapped(ctx, hook), ctx.owner, 2, nil)
+      expect({:whole_page_failure, mode}, {:error, :store_unavailable}, result)
+      expect(:read_fault_injected, :visited, receive_ref(ref))
+    end
+
+    {ctx, m}
+  end
+
+  defp step(:kill_index, ctx, m) do
+    ref = make_ref()
+    v = map_size(m.versions["a"]) + 1
+    worker = hold_stage(ctx, "a", v, ref)
+    {pid, monitor} = worker
+
+    try do
+      expect(:killed_stage_boundary, {:held, "a", length(m.raw)}, receive_ref(ref))
+      {rows, _} = H.stream_rows(ctx.store, stream(ctx, "a"))
+      row = List.last(rows)
+      payload = Jason.decode!(row.payload)
+
+      expect(
+        :intent_before_index,
+        {"artifact_staged", "a", v},
+        {row.kind, payload["artifact_id"], payload["version"]}
+      )
+
+      next =
+        record(m, "a", "artifact_staged", v, %{
+          key: payload["object_key"],
+          present: false,
+          state: :staging
+        })
+
+      observe(ctx, next)
+      Process.exit(pid, :kill)
+      expect(:caller_terminated, :killed, down(monitor, pid))
+      {ctx, next}
+    after
+      stop_worker(worker)
+    end
+  end
+
+  defp step(mode, ctx, m) when mode in [:a_first, :b_first] do
+    first = if mode == :a_first, do: "a", else: "b"
+    second = if first == "a", do: "b", else: "a"
+    ref = make_ref()
+
+    actors =
+      for id <- [first, second], into: %{} do
+        {id, hold_stage(ctx, id, map_size(m.versions[id]) + 1, ref)}
+      end
+
+    try do
+      rev = length(m.raw)
+      held = Enum.sort([receive_ref(ref), receive_ref(ref)])
+      expect(:both_sampled_same_revision, [{:held, "a", rev}, {:held, "b", rev}], held)
+      {index_rows, _} = H.stream_rows(ctx.store, ctx.index)
+      expect(:index_before_release, rev, length(index_rows))
+
+      next =
+        Enum.reduce([first, second], m, fn id, acc ->
+          {pid, monitor} = actors[id]
+          send(pid, {ref, :release})
+          reply = receive_ref(ref)
+          expected = if id == first, do: {:committed, rev + 1}, else: {:conflict, rev, rev + 1}
+          expect(:physical_index_cas, {:index_reply, id, expected}, reply)
+          result = receive_ref(ref)
+          v = map_size(m.versions[id]) + 1
+
+          expect(
+            :stage_after_index_contention,
+            {:done, id, {:ok, v, :staging}},
+            case result do
+              {:done, ^id, r} -> {:done, id, projected(r)}
+              other -> other
+            end
+          )
+
+          {:done, ^id, {:ok, rec}} = result
+          expect(:worker_returned, :normal, down(monitor, pid))
+
+          record(acc, id, "artifact_staged", v, %{
+            key: rec.object_key,
+            state: :staging,
+            present: true
+          })
+        end)
+
+      {ctx, %{next | raw: m.raw ++ [first]}}
+    after
+      Enum.each(Map.values(actors), &stop_worker/1)
+    end
+  end
+
+  defp hold_stage(ctx, id, v, ref) do
+    owner = self()
+    {mod, _} = ctx.store
+
+    hook = fn
+      :append, [s, rev, rows, items] when s == ctx.index ->
+        send(owner, {ref, {:held, id, rev}})
+
+        receive do
+          {^ref, :release} -> :ok
+        after
+          10_000 -> exit(:index_release_timeout)
+        end
+
+        r = mod.append(ctx.store, s, rev, rows, items)
+
+        sample =
+          case r do
+            {:conflict, %{expected: e, observed: o}} -> {:conflict, e, o}
+            other -> other
+          end
+
+        send(owner, {ref, {:index_reply, id, sample}})
+        {:reply, r}
+
+      _, _ ->
+        :pass
+    end
+
+    art = wrapped(ctx, hook)
+
+    spawn_monitor(fn ->
+      send(owner, {ref, {:done, id, Artifact.stage(art, ctx.owner, id, input(ctx, id, v))}})
+    end)
+  end
+
+  defp receive_ref(ref) do
+    receive do
+      {^ref, value} -> value
+    after
+      4000 -> :timeout
+    end
+  end
+
+  defp down(ref, pid) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} -> reason
+    after
+      4000 -> :timeout
+    end
+  end
+
+  defp stop_worker({pid, monitor}) do
+    if Process.alive?(pid) do
+      Process.exit(pid, :kill)
+      down(monitor, pid)
+    end
+
+    Process.demonitor(monitor, [:flush])
+  end
+
+  defp head(m, id) do
+    for({v, %{state: :committed}} <- m.versions[id], do: v) |> Enum.max(fn -> nil end)
+  end
+
+  defp check_page(ctx, m, reader, cursor, limit) do
+    ids = Enum.uniq(m.raw)
+    start = cursor || 0
+
+    entries =
+      for id <- Enum.slice(ids, start, limit),
+          v = head(m, id),
+          reader == :owner or id != "a",
+          do: {id, id, v, :committed, m.versions[id][v].key}
+
+    next = if start + limit < length(ids), do: start + limit
+
+    observed =
+      case Artifact.list(ctx.art, Map.fetch!(ctx, reader), limit, cursor) do
+        {:ok, %{entries: es, cursor: c}} ->
+          {Enum.map(es, fn %{artifact_id: id, head: r} ->
+             {id, r.artifact_id, r.version, r.state, r.object_key}
+           end), c}
+
+        error ->
+          error
+      end
+
+    # Keep filtered-position errors separate from entry ordering and identity.
+    case observed do
+      {es, c} when is_list(es) ->
+        expect(:page_entries, entries, es)
+        expect(:position_cursor, next, c)
+
+      other ->
+        expect(:list_result, :page, other)
+    end
+
+    {entries, next}
+  end
+
+  defp observe(ctx, m) do
+    {index, ih} = H.stream_rows(ctx.store, ctx.index)
+    expect(:index_revision, {0, length(m.raw)}, {ih.low_water, ih.revision})
+
+    actual =
+      Enum.map(index, fn r ->
+        {r.stream, r.sequence, r.kind, Jason.decode!(r.payload)["artifact_id"]}
+      end)
+
+    expected = for {id, i} <- Enum.with_index(m.raw, 1), do: {ctx.index, i, "artifact_index", id}
+    expect(:ordered_raw_index, expected, actual)
+
+    for id <- ["a", "b"] do
+      stream = stream(ctx, id)
+      {rows, h} = H.stream_rows(ctx.store, stream)
+      expect(:artifact_revision, {0, length(m.rows[id])}, {h.low_water, h.revision})
+
+      actual =
+        for {r, i} <- Enum.with_index(rows, 1) do
+          payload = Jason.decode!(r.payload)
+
+          expect(
+            :row_address,
+            {stream, i, id, ctx.owner.tenant},
+            {r.stream, r.sequence, payload["artifact_id"], payload["tenant"]}
+          )
+
+          terms = %{
+            "tenant" => ctx.owner.tenant,
+            "principals" => if(id == "a", do: ["owner"], else: "any"),
+            "scopes" => "any"
+          }
+
+          expect(:recorded_access, terms, payload["access"])
+          {r.kind, payload["version"], payload["object_key"]}
+        end
+
+      expect(:ordered_artifact_rows, m.rows[id], actual)
+
+      expected_head =
+        case head(m, id) do
+          nil -> {:error, :not_found}
+          v -> {:ok, v, :committed}
+        end
+
+      expect(:direct_head, expected_head, projected(Artifact.head(ctx.art, ctx.owner, id)))
+
+      for {v, d} <- m.versions[id] do
+        expected = if d.present, do: {:found, bytes(id, v)}, else: :absent
+
+        actual =
+          case ObjectStore.get(ctx.object_store, d.key) do
+            %{status: :found, body: b} -> {:found, b}
+            %{status: status} -> status
+          end
+
+        expect(:staged_object, expected, actual)
+      end
+    end
+
+    for who <- [:owner, :reader] do
+      check_page(ctx, m, who, nil, 2)
+      check_page(ctx, m, who, nil, 1)
+      if length(Enum.uniq(m.raw)) > 1, do: check_page(ctx, m, who, 1, 1)
+    end
+  end
+end
+
 defmodule Elzoo.Artifact.SelectiveIndexScenarios do
   @moduledoc false
   import ExUnit.Assertions

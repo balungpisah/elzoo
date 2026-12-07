@@ -185,6 +185,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     assert {:ok, %{bytes: "race-data"}} = Artifact.get(art, c, race_id, 1)
   end
 
+  @tag :artifact_index_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "tenant index histories preserve physical PostgreSQL appends and visible pages", ctx do
+    Elzoo.Artifact.IndexHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   test "P3 staged and committed records are ordinary validated Store rows", %{pg: %{art: art}} do
     if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
     c = H.caller("t-#{id("t")}")
