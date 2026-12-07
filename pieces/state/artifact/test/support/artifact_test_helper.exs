@@ -2055,7 +2055,19 @@ defmodule Elzoo.Artifact.IndexTreeHistory do
     )
 
     expect(:large_journal_preserved, {:ok, before}, Store.read(ctx.store, :head, [s]))
-    expect(:healthy_retry, {:ok, %{entries: [], cursor: 1}}, Artifact.list(large, c, 1, nil))
+    reopened = %{open(ctx) | checkpoint_chunk_records: 1, checkpoint_fanout: 2}
+    expect(:healthy_retry, {:ok, %{entries: [], cursor: nil}}, Artifact.list(reopened, c, 1, size))
+    expect(:retry_preserves_journal, {:ok, before}, Store.read(ctx.store, :head, [s]))
+    {tail, unchanged} = H.stream_rows(ctx.store, s, size + 16)
+    expected = Enum.map(1..size, &"row-#{&1}") ++ List.duplicate("row-1", 16)
+
+    expect(
+      :retry_preserves_ids,
+      expected,
+      Enum.map(tail, &Jason.decode!(&1.payload)["artifact_id"])
+    )
+
+    expect(:retry_floor_and_head, {0, size + 16}, {unchanged.low_water, unchanged.revision})
     {ctx, m}
   end
 
