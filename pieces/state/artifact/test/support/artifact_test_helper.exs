@@ -4682,6 +4682,8 @@ defmodule Elzoo.Artifact.VersionHistory do
     [:boundary],
     [:stage_a, :stage_b, :race_first],
     [:stage_a, :stage_b, :race_last],
+    [:stage_a, :commit, :stage_b, :stage_a],
+    [:stage_a, :commit, :stage_b, :abort, :stage_a],
     [:stage_a, :commit, :reopen, :read],
     [:legacy, :commit, :read, :delete],
     [:stage_a, :remove, :commit],
