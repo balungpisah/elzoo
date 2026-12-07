@@ -1587,6 +1587,590 @@ defmodule Elzoo.Artifact.DeleteAllScenarios do
   end
 end
 
+defmodule Elzoo.Artifact.IndexTreeHistory do
+  @moduledoc false
+  alias Elzoo.Artifact
+  alias Elzoo.Artifact.{CheckpointScenarios, CheckpointTree, CountingStore, Record}
+  alias Elzoo.Artifact.TestHelper, as: H
+  alias Elzoo.DurableLog.Store
+  alias Elzoo.ObjectStore
+  import ExUnit.Assertions, only: [flunk: 1]
+
+  @core [:a, :compact, :edge]
+  @base @core ++ [:b, :stage, :inside, :reopen]
+  @directed [
+    [:a, :b, :compact, :tail, :edge, :reopen],
+    [:b, :a, :compact, :tail, :compact, :inside, :edge],
+    [:threshold, :edge, :tail, :edge, :reopen],
+    [:threshold, :refuse_member, :edge, :reopen],
+    [:threshold, :kill_between, :reopen, :edge],
+    [:a, :b, :compact, :tail, :kill_between, :edge],
+    [:a, :append_before_retain, :reopen, :edge],
+    [:a, :b, :compact, :tail, :missing_member, :edge],
+    [:a, :b, :compact, :tail, :contradiction, :edge],
+    [:a, :b, :compact, :tail, :edge, :compact, :reopen],
+    [:threshold_minus_one, :stage, :edge, :reopen]
+  ]
+  def run(adapter, fx, file) do
+    seed = String.to_integer(System.get_env("ELZOO_INDEX_TREE_SEED", "618"))
+    :rand.seed(:exsss, {618, seed, 1})
+    alphabet = if adapter == :memory, do: @base, else: @core
+    pairs = for a <- alphabet, b <- alphabet, do: [a, b]
+
+    triples =
+      if adapter == :memory, do: for(a <- @core, b <- @core, c <- @core, do: [a, b, c]), else: []
+
+    soak? = System.get_env("ELZOO_INDEX_TREE_SOAK") == "1"
+
+    {count, depth} =
+      case {adapter, soak?} do
+        {:memory, true} -> {14, 10}
+        {:sql, false} -> {0, 5}
+        {:sql, true} -> {4, 5}
+        _ -> {6, 5}
+      end
+
+    directed = if adapter == :memory, do: @directed ++ [[:repair_limit]], else: @directed
+
+    histories =
+      case System.get_env("ELZOO_INDEX_TREE_REPLAY") do
+        nil ->
+          random =
+            for _ <- List.duplicate(:run, count), do: for(_ <- 1..depth, do: Enum.random(@base))
+
+          Enum.map(alphabet, &[&1]) ++ pairs ++ triples ++ directed ++ random
+
+        replay ->
+          allowed = @base ++ List.flatten(directed)
+
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn name ->
+              Enum.find(allowed, &(Atom.to_string(&1) == name)) ||
+                flunk("unknown index command #{name}")
+            end)
+          ]
+      end
+
+    start = System.monotonic_time(:millisecond)
+
+    Enum.each(histories, fn trace ->
+      case trial(fx, trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, _, _} ->
+          minimal = shrink(fx, trace, tag)
+          {:failure, ^tag, wanted, observed} = trial(fx, minimal)
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(wanted, limit: 8)} observed=#{inspect(observed, limit: 8)}\nELZOO_INDEX_TREE_SEED=#{seed} ELZOO_INDEX_TREE_REPLAY=#{Enum.join(minimal, ",")} mix test --only index_tree_#{adapter}_history #{file}"
+          )
+      end
+    end)
+
+    IO.puts(
+      "ELZOO index_tree #{adapter} histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - start}"
+    )
+  end
+
+  defp shrink(fx, trace, tag) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, trial(fx, candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink(fx, shorter, tag), else: trace
+  end
+
+  defp expect(_, same, same), do: :ok
+  defp expect(tag, wanted, actual), do: throw({:failure, tag, wanted, actual})
+
+  defp trial(fx, trace) do
+    tenant = "tree-" <> Base.encode16(:crypto.strong_rand_bytes(10), case: :lower)
+
+    ctx =
+      Map.merge(fx, %{
+        c: H.caller(tenant),
+        stream: Record.index_stream(tenant),
+        scope: %{tenant: tenant, artifact_id: nil},
+        prefix: "artifacts/" <> tenant <> "/"
+      })
+
+    ctx = %{ctx | art: open(ctx)}
+    model = %{raw: [], low: 0, roots: %{}, stages: 0, witnesses: %{}}
+
+    try do
+      # Give every small fixture ID a real committed head while leaving the
+      # best-effort tenant index empty. Its later rows come from the history.
+      no_index =
+        wrapped(ctx, fn
+          :append, [s, _, _, _] when s == ctx.stream -> {:reply, {:rejected, :record_too_large}}
+          _, _ -> :pass
+        end)
+
+      for id <- ["a", "b", "c"] do
+        {:ok, %{version: 1, object_key: key}} = Artifact.put(no_index, ctx.c, id, H.input(id))
+        %{status: :found, body: ^id} = ObjectStore.get(ctx.object_store, key)
+      end
+
+      model = observe(ctx, model)
+
+      Enum.reduce(trace, {ctx, model}, fn event, {ctx, m} ->
+        {next_ctx, next} = step(event, ctx, m)
+        {next_ctx, observe(next_ctx, next)}
+      end)
+
+      :ok
+    rescue
+      e ->
+        [{mod, fun, _, _} | _] = __STACKTRACE__
+        {:failure, {:exception, mod, fun, e.__struct__}, :returned, :raised}
+    catch
+      {:failure, _, _, _} = f -> f
+    after
+      %{status: :listed, keys: keys} =
+        ObjectStore.list(ctx.object_store, ctx.prefix, page_size: 1000)
+
+      Enum.each(keys, &ObjectStore.delete(ctx.object_store, &1))
+    end
+  end
+
+  defp open(ctx) do
+    {:ok, art} =
+      Artifact.new(
+        store: ctx.store,
+        object_store: ctx.object_store,
+        clock: {:manual, ctx.clock},
+        checkpoint_rows: 16,
+        checkpoint_chunk_records: 8,
+        checkpoint_fanout: 4
+      )
+
+    art
+  end
+
+  defp wrapped(ctx, hook), do: %{ctx.art | store: CountingStore.wrap(ctx.store, self(), hook)}
+  defp rev(m), do: length(m.raw)
+  defp seed(m), do: max(m.roots[{:position, :anchor}] || 0, m.roots[{:position, :incremental}] || 0)
+  defp family(m), do: if(seed(m) == 0, do: :anchor, else: :incremental)
+  defp key(kind, family), do: CheckpointTree.root_version(kind, family)
+  defp root(m, kind, family), do: put_in(m, [:roots, {kind, family}], rev(m))
+  defp publish(m, family), do: m |> root(:membership, family) |> root(:position, family)
+
+  defp retained(m) do
+    n = rev(m)
+    %{m | low: n, roots: Map.reject(m.roots, fn {_, seq} -> seq < n end)}
+  end
+
+  defp ids_at(m, n), do: m.raw |> Enum.take(n) |> Enum.uniq()
+  defp offset(_m, :inside), do: 0
+  defp offset(m, :edge), do: max(0, length(ids_at(m, seed(m))) - 1)
+  defp page_size(:inside), do: 1
+  defp page_size(:edge), do: 2
+
+  defp page(ctx, art, m, offset, limit) do
+    ids = Enum.uniq(m.raw)
+    want = Enum.slice(ids, offset, limit)
+    next = if offset + limit < length(ids), do: offset + limit
+
+    actual =
+      case Artifact.list(art, ctx.c, limit, offset) do
+        {:ok, %{entries: entries, cursor: cursor}} ->
+          {Enum.map(entries, fn e -> {e.artifact_id, e.head.artifact_id, e.head.version} end),
+           cursor}
+
+        other ->
+          other
+      end
+
+    expect(:first_seen_page, {Enum.map(want, &{&1, &1, 1}), next}, actual)
+  end
+
+  defp append_ids(store, stream, ids) do
+    specs =
+      Enum.map(ids, &{Record.index_kind(), Record.version(), Record.index_payload(&1, H.epoch())})
+
+    CheckpointScenarios.append_specs(store, stream, specs)
+  end
+
+  defp append(ctx, m, ids) do
+    append_ids(ctx.store, ctx.stream, ids)
+    %{m | raw: m.raw ++ ids}
+  end
+
+  defp step(:reopen, ctx, m), do: {%{ctx | art: open(ctx)}, m}
+  defp step(e, ctx, m) when e in [:a, :b], do: {ctx, append(ctx, m, [Atom.to_string(e)])}
+
+  defp step(e, ctx, m) when e in [:threshold, :threshold_minus_one, :tail] do
+    n = if e == :threshold_minus_one, do: 15, else: 16
+    count = max(0, n - (rev(m) - seed(m)))
+
+    ids =
+      case {e, count} do
+        {_, 0} -> []
+        {:tail, _} -> List.duplicate("b", count - 1) ++ ["c"]
+        _ -> Enum.take(Stream.cycle(["a", "b"]), count)
+      end
+
+    {ctx, append(ctx, m, ids)}
+  end
+
+  defp step(:stage, ctx, m) do
+    {:ok, rec} = Artifact.stage(ctx.art, ctx.c, "a", H.input("next"))
+    expect(:stage_version, m.stages + 2, rec.version)
+    expect(:stage_bytes, "next", Map.get(ObjectStore.get(ctx.object_store, rec.object_key), :body))
+    next = %{m | raw: m.raw ++ ["a"], stages: m.stages + 1}
+    {ctx, if(rev(next) - seed(m) >= 16, do: publish(next, family(m)), else: next)}
+  end
+
+  defp step(e, ctx, m) when e in [:inside, :edge] do
+    start = offset(m, e)
+    limit = page_size(e)
+    page(ctx, ctx.art, m, start, limit)
+    inside = start + limit < length(ids_at(m, seed(m)))
+    next = if not inside and rev(m) - seed(m) >= 16, do: publish(m, family(m)), else: m
+    {ctx, next}
+  end
+
+  defp step(:compact, ctx, m) do
+    expect(:compaction, success(ctx, rev(m)), Artifact.compact_index(ctx.art, ctx.c))
+    {ctx, if(rev(m) == 0, do: m, else: retained(publish(m, :anchor)))}
+  end
+
+  defp step(:append_before_retain, ctx, m) do
+    if rev(m) > m.low do
+      owner = self()
+      ref = make_ref()
+      {mod, _} = ctx.store
+
+      probe = fn
+        :retain, [s, expected, through, nonce] when s == ctx.stream ->
+          anchors =
+            for kind <- [:membership, :position] do
+              tree = root_tree(ctx, kind, :anchor)
+              tree && tree.sequence
+            end
+
+          Task.async(fn -> append_ids(ctx.store, s, ["c"]) end) |> Task.await()
+          {:ok, head} = Store.read(ctx.store, :head, [s])
+          send(owner, {ref, {anchors, expected, through, head.revision}})
+          {:reply, mod.retain(ctx.store, s, expected, through, nonce)}
+
+        _, _ ->
+          :pass
+      end
+
+      result = Artifact.compact_index(wrapped(ctx, probe), ctx.c)
+      expect(:retention_sample, {[rev(m), rev(m)], m.low, rev(m), rev(m) + 1}, receive_ref(ref))
+      expect(:retained_through_sample, success(ctx, rev(m)), result)
+      next = retained(publish(m, :anchor))
+      {ctx, %{next | raw: m.raw ++ ["c"]}}
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(:refuse_member, ctx, m) do
+    if rev(m) - seed(m) >= 16 do
+      owner = self()
+      ref = make_ref()
+      target = key(:membership, family(m))
+
+      hook = fn
+        :put_checkpoint, [%{stream: s, fold_version: ^target, sequence: n}] when s == ctx.stream ->
+          send(owner, {ref, n})
+          {:reply, {:rejected, :checkpoint_too_large}}
+
+        _, _ ->
+          :pass
+      end
+
+      page(ctx, wrapped(ctx, hook), m, offset(m, :edge), 2)
+      expect(:member_refused, rev(m), receive_ref(ref))
+    end
+
+    {ctx, m}
+  end
+
+  defp step(:kill_between, ctx, m) do
+    if rev(m) - seed(m) >= 16 do
+      f = family(m)
+      target = key(:position, f)
+      owner = self()
+      ref = make_ref()
+
+      hook = fn
+        :put_checkpoint, [%{stream: s, fold_version: ^target, sequence: n}] when s == ctx.stream ->
+          send(owner, {ref, n})
+
+          receive do
+            {^ref, :release} -> :pass
+          after
+            10_000 -> exit(:release_timeout)
+          end
+
+        _, _ ->
+          :pass
+      end
+
+      art = wrapped(ctx, hook)
+      {pid, monitor} = spawn_monitor(fn -> Artifact.list(art, ctx.c, 2, offset(m, :edge)) end)
+
+      try do
+        expect(:pending_position, rev(m), receive_ref(ref))
+        next = root(m, :membership, f)
+        observe(ctx, next)
+        Process.exit(pid, :kill)
+
+        reason =
+          receive do
+            {:DOWN, ^monitor, :process, ^pid, r} -> r
+          after
+            4000 -> :timeout
+          end
+
+        expect(:caller_killed, :killed, reason)
+        {ctx, next}
+      after
+        Process.exit(pid, :kill)
+        Process.demonitor(monitor, [:flush])
+      end
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(mode, ctx, m) when mode in [:missing_member, :contradiction] do
+    n = seed(m)
+
+    if n > 0 and m.roots[{:position, :anchor}] == n and List.last(ids_at(m, n)) == "b" and
+         rev(m) - n >= 16 do
+      mem = root_tree(ctx, :membership, :anchor)
+      ref = make_ref()
+      owner = self()
+
+      hook =
+        case mode do
+          :missing_member ->
+            leaf = hd(mem.children).entry
+            child = CheckpointTree.child_version(:membership, leaf.index)
+
+            fn
+              :read_checkpoint, [s, seq, ^child] when s == ctx.stream and seq == leaf.sequence ->
+                send(owner, {ref, :visited})
+                {:reply, {:ok, :absent}}
+
+              _, _ ->
+                :pass
+            end
+
+          :contradiction ->
+            substitute = alternative_membership(ctx, mem, ids_at(m, n))
+
+            fn
+              :read_checkpoint, [s, ^n, v] when s == ctx.stream and is_map_key(substitute, v) ->
+                send(owner, {ref, :visited})
+                {:reply, {:ok, Map.fetch!(substitute, v)}}
+
+              _, _ ->
+                :pass
+            end
+        end
+
+      broken = wrapped(ctx, hook)
+
+      if mode == :contradiction do
+        {:ok, h} = Store.read(ctx.store, :head, [ctx.stream])
+
+        {:ok, cp} =
+          Store.read(broken.store, :read_checkpoint, [ctx.stream, n, key(:membership, :anchor)])
+
+        {:ok, t} = CheckpointTree.load(broken.store, ctx.stream, ctx.scope, :membership, cp, h)
+
+        expect(
+          :membership_fault_premise,
+          {length(ids_at(m, n)), false, true},
+          {t.node.count, "b" in t.values, "other" in t.values}
+        )
+
+        messages(ref)
+      end
+
+      page(ctx, broken, m, offset(m, :edge), 2)
+      expect({:repair_path, mode}, true, :visited in messages(ref))
+      {ctx, publish(m, :anchor)}
+    else
+      {ctx, m}
+    end
+  end
+
+  defp step(:repair_limit, ctx, m) do
+    c = H.caller(ctx.c.tenant <> "-limit")
+    s = Record.index_stream(c.tenant)
+    large = %{ctx.art | checkpoint_chunk_records: 1, checkpoint_fanout: 2}
+    size = 1026
+    append_ids(ctx.store, s, Enum.map(1..size, &"row-#{&1}"))
+    expect(:large_seed, {:ok, %{entries: [], cursor: 1}}, Artifact.list(large, c, 1, nil))
+    append_ids(ctx.store, s, List.duplicate("row-1", 16))
+    {:ok, before} = Store.read(ctx.store, :head, [s])
+    member = key(:membership, :anchor)
+    pos = key(:position, :incremental)
+    pend = key(:membership, :incremental)
+    position_anchor = key(:position, :anchor)
+    ref = make_ref()
+    owner = self()
+
+    hook = fn
+      :read_checkpoint, [^s, ^size, ^member] ->
+        send(owner, {ref, :failed_member})
+        {:reply, {:ok, :absent}}
+
+      :read_checkpoint, [^s, _, v] when v > pos and v < pend and v != position_anchor ->
+        send(owner, {ref, :position_child})
+        :pass
+
+      :read, [^s, from, _] ->
+        send(owner, {ref, {:rows, from}})
+        :pass
+
+      :put_checkpoint, [%{stream: ^s}] ->
+        send(owner, {ref, :write})
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    result = Artifact.list(%{large | store: CountingStore.wrap(ctx.store, owner, hook)}, c, 1, size)
+    observed = messages(ref)
+    expect(:repair_refusal, {:error, :index_repair_limit}, result)
+    expect(:repair_child_count, 2048, Enum.count(observed, &(&1 == :position_child)))
+    expect(:repair_fault_seen, 1, Enum.count(observed, &(&1 == :failed_member)))
+
+    expect(
+      :no_replay_or_write,
+      [{:rows, size}],
+      Enum.reject(observed, &(&1 in [:position_child, :failed_member]))
+    )
+
+    expect(:large_journal_preserved, {:ok, before}, Store.read(ctx.store, :head, [s]))
+    expect(:healthy_retry, {:ok, %{entries: [], cursor: 1}}, Artifact.list(large, c, 1, nil))
+    {ctx, m}
+  end
+
+  # Build a checksum-valid membership tree with a different set of the same
+  # cardinality. Its writes go only into this test process's capture. The
+  # public reader sees the substituted root and children at the old sequence.
+  defp alternative_membership(ctx, mem, ids) do
+    owner = self()
+    ref = make_ref()
+
+    art =
+      wrapped(ctx, fn
+        :put_checkpoint, [cp] ->
+          send(owner, {ref, cp})
+          {:reply, {:committed, cp.sequence}}
+
+        _, _ ->
+          :pass
+      end)
+
+    different = Enum.map(ids, fn id -> if id == "b", do: "other", else: id end)
+    items = CheckpointTree.membership_items(different)
+
+    {:ok, :written, _, _} =
+      CheckpointTree.write(
+        art,
+        ctx.stream,
+        ctx.scope,
+        :membership,
+        mem.sequence,
+        mem.witness,
+        items,
+        nil,
+        items
+      )
+
+    Map.new(messages(ref), &{&1.fold_version, &1})
+  end
+
+  defp success(ctx, n), do: {:ok, %{stream: ctx.stream, revision: n, retained_through: n}}
+
+  defp receive_ref(ref) do
+    receive do
+      {^ref, value} -> value
+    after
+      4000 -> :timeout
+    end
+  end
+
+  defp messages(ref) do
+    receive do
+      {^ref, v} -> [v | messages(ref)]
+    after
+      0 -> []
+    end
+  end
+
+  defp root_tree(ctx, kind, f) do
+    {:ok, h} = Store.read(ctx.store, :head, [ctx.stream])
+
+    case Store.read(ctx.store, :latest_checkpoint, [ctx.stream, key(kind, f)]) do
+      {:ok, :none} ->
+        nil
+
+      {:ok, cp} ->
+        {:ok, tree} = CheckpointTree.load(ctx.store, ctx.stream, ctx.scope, kind, cp, h)
+        tree
+    end
+  end
+
+  defp observe(ctx, m) do
+    {rows, h} = H.stream_rows(ctx.store, ctx.stream)
+    expect(:journal_floor, {rev(m), m.low}, {h.revision, h.low_water})
+
+    actual =
+      Enum.map(rows, fn r -> {r.sequence, r.kind, Jason.decode!(r.payload)["artifact_id"]} end)
+
+    tail =
+      m.raw
+      |> Enum.drop(m.low)
+      |> Enum.with_index(m.low + 1)
+      |> Enum.map(fn {id, i} -> {i, "artifact_index", id} end)
+
+    expect(:unpruned_tail, tail, actual)
+    # Sample each row while it still exists. A successful retention may
+    # remove the anchor's own journal row from both providers.
+    witnesses =
+      Enum.reduce(rows, m.witnesses, fn row, seen ->
+        expect(:immutable_row_digest, Map.get(seen, row.sequence, row.digest), row.digest)
+        Map.put_new(seen, row.sequence, row.digest)
+      end)
+
+    for kind <- [:membership, :position], f <- [:anchor, :incremental] do
+      seq = m.roots[{kind, f}]
+      tree = root_tree(ctx, kind, f)
+      expect({:root_sequence, kind, f}, seq, tree && tree.sequence)
+
+      if seq do
+        values = ids_at(m, seq)
+        expected = if kind == :membership, do: Enum.sort(values), else: values
+        found = if kind == :membership, do: Enum.sort(tree.values), else: tree.values
+        expect({:root_values, kind}, expected, found)
+        expect(:root_cardinality, length(values), tree.node.count)
+        expect(:root_witness, Map.fetch!(witnesses, seq), tree.witness)
+      end
+    end
+
+    readonly = %{ctx.art | checkpoint_rows: :never}
+    page(ctx, readonly, m, 0, 1)
+    page(ctx, readonly, m, offset(m, :edge), 2)
+    page(ctx, readonly, m, 0, 3)
+    %{m | witnesses: witnesses}
+  end
+end
+
 defmodule Elzoo.Artifact.RecordFirstScenarios do
   @moduledoc """
   ELZ-491 scenarios: the staging record is appended before the object put, so

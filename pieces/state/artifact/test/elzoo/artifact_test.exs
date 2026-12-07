@@ -1743,6 +1743,23 @@ defmodule Elzoo.ArtifactTest do
     for n <- 1..1_000, do: refute(tree.member?(membership, "unknown-#{n}"))
   end
 
+  @tag :index_tree_memory_history
+  @tag timeout: 240_000
+  test "tenant index trees publish in order and recover within the repair limit" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.IndexTreeHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   test "ELZ-531 a membership chunk keeps all IDs whose keys collide" do
     {m, _fake} = fake_memory()
     art = %{m.art | checkpoint_chunk_records: 1, checkpoint_fanout: 4}
