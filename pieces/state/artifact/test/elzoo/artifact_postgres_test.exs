@@ -36,6 +36,17 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag :cleanup_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "cleanup histories reconcile PostgreSQL rows and object bytes", ctx do
+    Elzoo.Artifact.CleanupHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   @tag capture_log: true
   test "guard_names_the_failure" do
     start_supervised!(
@@ -222,6 +233,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     end)
   end
 
+  @tag :sweep_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "page walks agree with the fresh PostgreSQL version snapshot", ctx do
+    Elzoo.Artifact.PageSweepHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   # ── ELZ-487 on the PostgreSQL Store ──────────────────────────────────
 
   alias Elzoo.Artifact.DeleteAllScenarios, as: E
@@ -367,5 +389,16 @@ defmodule Elzoo.ArtifactPostgresTest do
     for count <- [50, 500], operation <- [:reap, :delete_all] do
       Elzoo.Artifact.CleanupScenarios.cost(pg, nil, count, operation)
     end
+  end
+
+  @tag :artifact_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "bounded version histories agree with PostgreSQL and object bytes", ctx do
+    Elzoo.Artifact.VersionHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
   end
 end

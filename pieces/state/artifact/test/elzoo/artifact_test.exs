@@ -47,6 +47,23 @@ defmodule Elzoo.ArtifactTest do
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag :cleanup_memory_history
+  @tag timeout: 240_000
+  test "cleanup histories reconcile the journal, replies and physical bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.CleanupHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   # ── construction and validation ─────────────────────────────────────
 
   test "A1 construction validates bindings and bounds" do
@@ -203,6 +220,23 @@ defmodule Elzoo.ArtifactTest do
     assert rec.sha256 == Record.content_hash(1, "hello")
     assert {:ok, %{bytes: "hello", record: ^rec}} = Artifact.get(art, c, aid, :head)
     assert {:ok, [%{version: 1}]} = Artifact.versions(art, c, aid)
+  end
+
+  @tag :sweep_memory_history
+  @tag timeout: 240_000
+  test "page walks preserve claimable and recorded objects across interruption" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.PageSweepHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
   end
 
   test "L2 new_version increments and head follows" do
@@ -2989,5 +3023,22 @@ defmodule Elzoo.ArtifactTest do
   test "ELZ-534 a previous tree seeds migration and confirms all pending versions" do
     {m, fake} = fake_memory()
     Elzoo.Artifact.CleanupScenarios.migration(m, fake)
+  end
+
+  @tag :artifact_memory_history
+  @tag timeout: 240_000
+  test "bounded version histories agree with Memory and object bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.VersionHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
   end
 end
