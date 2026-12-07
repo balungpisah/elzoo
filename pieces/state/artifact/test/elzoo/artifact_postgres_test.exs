@@ -222,6 +222,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     end)
   end
 
+  @tag :sweep_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "page walks agree with the fresh PostgreSQL version snapshot", ctx do
+    Elzoo.Artifact.PageSweepHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   # ── ELZ-487 on the PostgreSQL Store ──────────────────────────────────
 
   alias Elzoo.Artifact.DeleteAllScenarios, as: E
