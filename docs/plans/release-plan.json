@@ -17679,6 +17679,27 @@
       "issue": 1583,
       "url": "https://github.com/balungpisah/elzoo/issues/1583",
       "issue_body_sha256": "43fef68c3512e9eb9412121ef7824b524192a27ab85e8ad35f0ef8778560dae2"
+    },
+    {
+      "id": "ELZ-616",
+      "title": "ELZ-616 \u2014 state/artifact: check per-artifact checkpoint publication and retention",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-616-artifact-checkpoint-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1585,
+      "url": "https://github.com/balungpisah/elzoo/issues/1585",
+      "issue_body_sha256": "20442fdf63ea8d10d96e89912567fa401517f76c136251dab8b3143bb56953b7"
     }
   ],
   "entries": [

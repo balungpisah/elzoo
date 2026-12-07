@@ -661,6 +661,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-613](https://github.com/balungpisah/elzoo/issues/1579) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-614](https://github.com/balungpisah/elzoo/issues/1581) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-615](https://github.com/balungpisah/elzoo/issues/1583) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-616](https://github.com/balungpisah/elzoo/issues/1585) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -7994,6 +7995,16 @@ Publication copy: [tasks/ELZ-614-artifact-cleanup-model-checker.md](../../tasks/
 ELZ-615 — state/artifact: check paged stray-object sweeping and resumption
 
 Publication copy: [tasks/ELZ-615-artifact-page-sweep-model-checker.md](../../tasks/ELZ-615-artifact-page-sweep-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-616
+
+ELZ-616 — state/artifact: check per-artifact checkpoint publication and retention
+
+Publication copy: [tasks/ELZ-616-artifact-checkpoint-model-checker.md](../../tasks/ELZ-616-artifact-checkpoint-model-checker.md).
 
 **Product aims:** P09.
 
