@@ -17429,6 +17429,69 @@
       "issue_body_sha256": "b6861833d564b15e3c68eaf24810b2b5a5939d6d183588fc27fd0aa77440a667"
     },
     {
+      "id": "ELZ-604",
+      "title": "ELZ-604 \u2014 delivery/effect-intent: check reservation, send and recovery histories against an independent model",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-604-effect-intent-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1561,
+      "url": "https://github.com/balungpisah/elzoo/issues/1561",
+      "issue_body_sha256": "0b0932776fe5cf5bace24beae134e81dbcb80b82242b53bbccd25401739724a4"
+    },
+    {
+      "id": "ELZ-605",
+      "title": "ELZ-605 \u2014 state/event-log: check conflicting appends, uncertain receipts and replay against a committed-prefix model",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-605-event-log-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1563,
+      "url": "https://github.com/balungpisah/elzoo/issues/1563",
+      "issue_body_sha256": "4f50430215b85f1b190ddf4815a6dd2654034f5e6f4ab34952b8ea1c66bd947b"
+    },
+    {
+      "id": "ELZ-606",
+      "title": "ELZ-606 \u2014 integration/sql: check atomic append visibility and guarded prefix snapshots",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-606-postgres-store-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1565,
+      "url": "https://github.com/balungpisah/elzoo/issues/1565",
+      "issue_body_sha256": "a492f2010154bbaf759e708e2eb1cbafe21631d7f5b74172771f8208a4dcd77b"
+    },
+    {
       "id": "ELZ-607",
       "title": "ELZ-607 \u2014 state/tenant-isolation: check scoped transaction and connection reuse histories",
       "kind": "published",
