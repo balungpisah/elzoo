@@ -30,6 +30,334 @@ defmodule Elzoo.LeaseTest do
   @minute 60_000
   @epoch TestHelper.epoch()
 
+  alias Elzoo.Lease.HistoryCheck
+  @keys ["lease/a", "lease/b"]
+  @owners ["first", "second"]
+  @history_ttl 5
+  @lease_events [
+    :claim,
+    :switch_key,
+    :switch_owner,
+    :release,
+    :renew,
+    :seize,
+    :write,
+    :write_old,
+    :complete,
+    :complete_old,
+    :last_live,
+    :expire,
+    :regress,
+    :restore
+  ]
+
+  @tag :lease_memory_history
+  @tag timeout: 120_000
+  test "ELZ-612 manual-clock leases follow a two-key authority and fence model" do
+    directed = [
+      [:claim, :last_live, :renew, :expire, :renew],
+      [:claim, :expire, :write, :switch_owner, :claim],
+      [:claim, :switch_owner, :renew],
+      [:claim, :renew, :write_old, :complete_old],
+      [:claim, :write, :complete, :reuse_receipt, :release],
+      [:claim, :release, :release],
+      [:claim, :regress, :complete, :restore, :complete],
+      [:claim, :release, :regress, :claim, :seize],
+      [:claim, :expire, :switch_owner, :claim, :switch_owner, :write_old],
+      [:claim, :switch_key, :switch_owner, :seize, :switch_key, :renew]
+    ]
+
+    opts = [
+      base: @lease_events,
+      core: [:claim, :renew, :write],
+      random: @lease_events ++ [:reuse_receipt],
+      directed: directed,
+      normal: {8, 8},
+      soak: {32, 20},
+      path: "pieces/state/lease/test/elzoo/lease_test.exs"
+    ]
+
+    supervisor = start_supervised!(Task.Supervisor)
+    HistoryCheck.run(:memory, supervisor, opts, &lease_history/1)
+  end
+
+  defp lease_history(trace) do
+    sys = TestHelper.memory()
+    empty = %{holder: nil, stamp: 0, rows: [], latest: 0, fences: [], receipts: []}
+    initial = %{now: @epoch, key: hd(@keys), owner: hd(@owners), keys: Map.new(@keys, &{&1, empty})}
+
+    try do
+      see_leases(sys, initial)
+
+      Enum.reduce(trace, initial, fn event, m ->
+        next = lease_event(sys, m, event)
+        see_leases(sys, next)
+        next
+      end)
+    after
+      for pid <- [sys.lease.backend.owner, sys.clock, sys.memory],
+          Process.alive?(pid),
+          do: GenServer.stop(pid)
+    end
+  end
+
+  defp alt([a, b], a), do: b
+  defp alt([a, _], _), do: a
+  defp lease_event(_, m, :switch_key), do: %{m | key: alt(@keys, m.key)}
+  defp lease_event(_, m, :switch_owner), do: %{m | owner: alt(@owners, m.owner)}
+
+  defp lease_event(sys, m, event) when event in [:last_live, :expire, :regress, :restore] do
+    k = m.keys[m.key]
+    until = if k.holder, do: k.holder.until, else: m.now
+
+    now =
+      case event do
+        :last_live -> if k.holder, do: until - 1, else: m.now
+        :expire -> until
+        :regress -> max(0, k.stamp - 1)
+        :restore -> max(@epoch, k.stamp)
+      end
+
+    :ok = Clock.set(sys.clock, now)
+    %{m | now: now}
+  end
+
+  defp lease_event(sys, m, :reuse_receipt) do
+    if receipt = List.first(m.keys[m.key].receipts) do
+      invalid = {:error, {:invalid, :held}}
+
+      HistoryCheck.expect(
+        :receipt_write,
+        invalid,
+        Lease.write(sys.lease, receipt, [{"added", 1, "x"}])
+      )
+
+      HistoryCheck.expect(
+        :receipt_complete,
+        invalid,
+        Lease.complete(sys.lease, receipt, [{"done", 1, "x"}])
+      )
+    end
+
+    m
+  end
+
+  defp lease_event(sys, m, event) when event in [:claim, :seize, :renew, :release] do
+    k = m.keys[m.key]
+    {expected, next} = authority(m, k, event)
+
+    actual =
+      case event do
+        :claim -> Lease.claim(sys.lease, m.key, m.owner, @history_ttl)
+        :seize -> Lease.seize(sys.lease, m.key, m.owner, @history_ttl, :operator_takeover)
+        :renew -> Lease.renew(sys.lease, m.owner, [m.key], @history_ttl)
+        :release -> Lease.release(sys.lease, m.key, m.owner)
+      end
+
+    expected =
+      case {event, expected} do
+        {:renew, {:held, f}} ->
+          {:renewed, %{keys: [m.key], held: %{m.key => f}, refused: %{}, errors: %{}}}
+
+        {:renew, {:lease_refused, r}} ->
+          {:renewed, %{keys: [], held: %{}, refused: %{m.key => r}, errors: %{}}}
+
+        _ ->
+          expected
+      end
+
+    HistoryCheck.expect({:authority, event}, expected, actual)
+    put_in(m.keys[m.key], next)
+  end
+
+  defp lease_event(sys, m, event) when event in [:write, :write_old, :complete, :complete_old] do
+    k = m.keys[m.key]
+    owned = Enum.filter(k.fences, &(&1.owner == m.owner))
+    f = if event in [:write_old, :complete_old], do: List.last(owned), else: List.first(owned)
+
+    if f do
+      complete = event in [:complete, :complete_old]
+      {kind, data} = if complete, do: {"done", "end"}, else: {"added", "value"}
+      {expected, next} = fence_transition(m, k, f, complete, {kind, data})
+
+      actual =
+        if complete,
+          do: Lease.complete(sys.lease, f, [{kind, 1, data}]),
+          else: Lease.write(sys.lease, f, [{kind, 1, data}])
+
+      HistoryCheck.expect({:fenced_operation, event}, expected, actual)
+      put_in(m.keys[m.key], next)
+    else
+      m
+    end
+  end
+
+  defp authority(m, k, event) do
+    status = lease_status(k, m.now)
+    owner = k.holder && k.holder.owner
+
+    reason =
+      cond do
+        event == :seize -> nil
+        m.now < k.stamp -> if status == :ambiguous, do: :ambiguous, else: :regression
+        event == :claim and status == :active and owner != m.owner -> :active
+        event == :renew and status in [:free, :stale] -> status
+        (event in [:renew, :release] and k.holder) && owner != m.owner -> :not_holder
+        true -> nil
+      end
+
+    cond do
+      reason ->
+        {{:lease_refused,
+          %{status: status, reason: reason, revision: length(k.rows), holder: owner}}, k}
+
+      event == :release and status == :free ->
+        {{:free, %{revision: length(k.rows), as_of: length(k.rows)}}, k}
+
+      event == :release ->
+        next = release_row(k, m.owner, m.now, if(status == :stale, do: :stale, else: :released))
+        {{:free, %{revision: length(next.rows), as_of: length(next.rows)}}, next}
+
+      true ->
+        k =
+          cond do
+            event == :seize -> release_row(k, m.owner, m.now, :operator_takeover)
+            event == :claim and status == :stale -> release_row(k, m.owner, m.now, :stale)
+            true -> k
+          end
+
+        kind = %{claim: "lease_claimed", renew: "lease_renewed", seize: "lease_seized"}[event]
+        until = m.now + 1000 * @history_ttl
+
+        payload = %{
+          "v" => 1,
+          "at" => m.now,
+          "until" => until,
+          "ttl_ms" => @history_ttl,
+          "owner" => m.owner
+        }
+
+        rows = k.rows ++ [{kind, payload}]
+        f = fence_for(m.key, m.owner, length(rows), m.now, until)
+
+        {{:held, f},
+         %{
+           k
+           | holder: %{owner: m.owner, at: m.now, until: until},
+             stamp: m.now,
+             rows: rows,
+             latest: length(rows),
+             fences: [f | k.fences]
+         }}
+    end
+  end
+
+  defp release_row(k, by, now, reason) do
+    data = %{
+      "v" => 1,
+      "owner" => k.holder && k.holder.owner,
+      "by" => by,
+      "at" => now,
+      "reason" => Atom.to_string(reason)
+    }
+
+    rows = k.rows ++ [{"lease_released", data}]
+    %{k | holder: nil, stamp: now, latest: length(rows), rows: rows}
+  end
+
+  defp fence_transition(m, k, f, complete, record) do
+    rev = length(k.rows)
+
+    cond do
+      f.live.revision != rev ->
+        {{:fenced, %{expected: f.live.revision, observed: rev}}, k}
+
+      complete and m.now < k.stamp ->
+        {{:lease_refused,
+          %{
+            reason: :regression,
+            status: lease_status(k, m.now),
+            holder: k.holder && k.holder.owner,
+            revision: rev
+          }}, k}
+
+      complete ->
+        next = release_row(%{k | rows: k.rows ++ [record]}, f.owner, m.now, :terminal)
+        receipt = %{key: m.key, owner: f.owner, revision: length(next.rows)}
+        {{:completed, receipt}, %{next | receipts: [receipt | k.receipts]}}
+
+      true ->
+        updated = put_in(f.live.revision, rev + 1)
+        {{:held, updated}, %{k | rows: k.rows ++ [record], fences: [updated | k.fences]}}
+    end
+  end
+
+  defp fence_for(key, owner, rev, at, until),
+    do: %{owner: owner, live: %{key: key, revision: rev, at: at, until: until}}
+
+  defp lease_status(%{holder: nil}, _), do: :free
+  defp lease_status(%{holder: h}, now) when now < h.at, do: :ambiguous
+  defp lease_status(%{holder: h}, now) when now >= h.until, do: :stale
+  defp lease_status(_, _), do: :active
+
+  defp see_leases(sys, m) do
+    for key <- @keys do
+      k = m.keys[key]
+      rev = length(k.rows)
+      status = lease_status(k, m.now)
+      observed = Lease.status(sys.lease, key)
+      reason = if status == :ambiguous, do: :future_stamp
+
+      want = %{
+        status: status,
+        holder: k.holder,
+        revision: rev,
+        as_of: rev,
+        low_water: 0,
+        now: m.now,
+        reason: reason
+      }
+
+      HistoryCheck.expect(:lease_status, {:ok, want}, observed)
+
+      HistoryCheck.expect(
+        :retention_bound,
+        {:ok, %{as_of: rev, through: max(0, k.latest - 1)}},
+        Lease.retention_bound(sys.lease, key)
+      )
+
+      for owner <- @owners do
+        expected =
+          cond do
+            status == :free ->
+              {:free, %{revision: rev, as_of: rev}}
+
+            status == :active and k.holder.owner == owner ->
+              {:held, fence_for(key, owner, rev, k.holder.at, k.holder.until)}
+
+            true ->
+              {:lease_refused,
+               %{reason: status, status: status, revision: rev, holder: k.holder.owner}}
+          end
+
+        HistoryCheck.expect(:read_holder, expected, Lease.hold(sys.lease, key, owner))
+      end
+
+      rows =
+        Enum.map(TestHelper.rows(sys.store, key), fn r ->
+          data =
+            if String.starts_with?(r.kind, "lease_"), do: Jason.decode!(r.payload), else: r.payload
+
+          {r.stream, r.sequence, r.schema_version, r.kind, data}
+        end)
+
+      expected =
+        for {{kind, data}, seq} <- Enum.with_index(k.rows, 1), do: {key, seq, 1, kind, data}
+
+      HistoryCheck.expect(:lease_records, expected, rows)
+    end
+  end
+
   defp law_line(law) do
     @source
     |> String.split("\n")
