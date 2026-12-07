@@ -17427,6 +17427,27 @@
       "issue": 1557,
       "url": "https://github.com/balungpisah/elzoo/issues/1557",
       "issue_body_sha256": "b6861833d564b15e3c68eaf24810b2b5a5939d6d183588fc27fd0aa77440a667"
+    },
+    {
+      "id": "ELZ-610",
+      "title": "ELZ-610 \u2014 integration/jobs: check persisted job identity and admission histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-610-jobs-admission-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1573,
+      "url": "https://github.com/balungpisah/elzoo/issues/1573",
+      "issue_body_sha256": "14169e4a7a336fd8aac34ebc0ee3f58b899f308e9122d3758bea8596886f6723"
     }
   ],
   "entries": [
