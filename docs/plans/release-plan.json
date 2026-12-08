@@ -17784,6 +17784,27 @@
       "issue": 1589,
       "url": "https://github.com/balungpisah/elzoo/issues/1589",
       "issue_body_sha256": "046382ad5e8bf9efe0bf590208468e975177321f8140be2d08d2574125734423"
+    },
+    {
+      "id": "ELZ-621",
+      "title": "ELZ-621 — assembly/run-engine: exercise prefix replay across an idle Unit replacement",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-621-run-engine-prefix-idle-replacement.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1600,
+      "url": "https://github.com/balungpisah/elzoo/issues/1600",
+      "issue_body_sha256": "02cf5a2497b1b8e1d4ea95b00a586f799c0ecf3927ff36082c937bf4c3fff094"
     }
   ],
   "entries": [

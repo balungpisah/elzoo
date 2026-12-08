@@ -769,7 +769,8 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
       end)
 
     assert is_map(record)
-    assert {:ok, old_unit} = DynamicUnits.find(c.directory, c.prefix)
+    # Reading the settled journal can outlast the Unit's idle interval.
+    assert {:ok, old_unit} = DynamicUnits.start(c.directory, c.prefix)
     assert :ok = DynamicUnits.stop(c.directory, c.prefix)
     assert {:ok, replacement_unit} = DynamicUnits.start(c.directory, c.prefix)
     refute replacement_unit == old_unit

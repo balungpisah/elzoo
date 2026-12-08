@@ -666,6 +666,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-620](https://github.com/balungpisah/elzoo/issues/1593) | V1B / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-619](https://github.com/balungpisah/elzoo/issues/1591) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-618](https://github.com/balungpisah/elzoo/issues/1589) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-621](https://github.com/balungpisah/elzoo/issues/1600) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -8049,6 +8050,16 @@ Publication copy: [tasks/ELZ-619-durable-unit-model-checker.md](../../tasks/ELZ-
 ELZ-618 — state/artifact: check tenant index checkpoint publication and repair
 
 Publication copy: [tasks/ELZ-618-artifact-tenant-index-checkpoint-model-checker.md](../../tasks/ELZ-618-artifact-tenant-index-checkpoint-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-621
+
+ELZ-621 — assembly/run-engine: exercise prefix replay across an idle Unit replacement
+
+Publication copy: [tasks/ELZ-621-run-engine-prefix-idle-replacement.md](../../tasks/ELZ-621-run-engine-prefix-idle-replacement.md).
 
 **Product aims:** P09.
 
