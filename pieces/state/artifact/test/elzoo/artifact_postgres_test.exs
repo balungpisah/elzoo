@@ -36,6 +36,17 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag :cleanup_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "cleanup histories reconcile PostgreSQL rows and object bytes", ctx do
+    Elzoo.Artifact.CleanupHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   @tag capture_log: true
   test "guard_names_the_failure" do
     start_supervised!(
@@ -196,6 +207,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     assert {:ok, %{bytes: "race-data"}} = Artifact.get(art, c, race_id, 1)
   end
 
+  @tag :artifact_index_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "tenant index histories preserve physical PostgreSQL appends and visible pages", ctx do
+    Elzoo.Artifact.IndexHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   test "P3 staged and committed records are ordinary validated Store rows", %{pg: %{art: art}} do
     if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
     c = H.caller("t-#{id("t")}")
@@ -231,6 +253,17 @@ defmodule Elzoo.ArtifactPostgresTest do
       assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid)
       assert {:error, :caller_transaction} = Artifact.sweep_unrecorded(stub, c, aid, page_size: 1)
     end)
+  end
+
+  @tag :sweep_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "page walks agree with the fresh PostgreSQL version snapshot", ctx do
+    Elzoo.Artifact.PageSweepHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
   end
 
   # ── ELZ-487 on the PostgreSQL Store ──────────────────────────────────
@@ -309,6 +342,17 @@ defmodule Elzoo.ArtifactPostgresTest do
 
   # ── ELZ-491 on the PostgreSQL Store ──────────────────────────────────
 
+  @tag :artifact_checkpoint_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "checkpoint histories preserve PostgreSQL retention floors and tail rows", ctx do
+    Elzoo.Artifact.CheckpointHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   alias Elzoo.Artifact.RecordFirstScenarios, as: R
 
   test("PR1 a stage that loses its record append writes no byte", ctx, do: R.stage_race(pg_fx(ctx)))
@@ -367,5 +411,16 @@ defmodule Elzoo.ArtifactPostgresTest do
     for count <- [50, 500], operation <- [:reap, :delete_all] do
       Elzoo.Artifact.CleanupScenarios.cost(pg, nil, count, operation)
     end
+  end
+
+  @tag :artifact_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "bounded version histories agree with PostgreSQL and object bytes", ctx do
+    Elzoo.Artifact.VersionHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
   end
 end

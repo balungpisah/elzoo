@@ -649,7 +649,23 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-600](https://github.com/balungpisah/elzoo/issues/1535) | V2 / later | ELZ-495 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-599](https://github.com/balungpisah/elzoo/issues/1547) | V2 / later | ELZ-495, ELZ-543, ELZ-598 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-601](https://github.com/balungpisah/elzoo/issues/1557) | V2 / later | ELZ-176, ELZ-590 | published 2026-12-06 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-618](https://github.com/balungpisah/elzoo/issues/1589) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-604](https://github.com/balungpisah/elzoo/issues/1561) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-605](https://github.com/balungpisah/elzoo/issues/1563) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-606](https://github.com/balungpisah/elzoo/issues/1565) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-607](https://github.com/balungpisah/elzoo/issues/1567) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-608](https://github.com/balungpisah/elzoo/issues/1569) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-609](https://github.com/balungpisah/elzoo/issues/1571) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-610](https://github.com/balungpisah/elzoo/issues/1573) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-611](https://github.com/balungpisah/elzoo/issues/1575) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-612](https://github.com/balungpisah/elzoo/issues/1577) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-613](https://github.com/balungpisah/elzoo/issues/1579) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-614](https://github.com/balungpisah/elzoo/issues/1581) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-615](https://github.com/balungpisah/elzoo/issues/1583) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-616](https://github.com/balungpisah/elzoo/issues/1585) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-617](https://github.com/balungpisah/elzoo/issues/1587) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-620](https://github.com/balungpisah/elzoo/issues/1593) | V1B / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-619](https://github.com/balungpisah/elzoo/issues/1591) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-618](https://github.com/balungpisah/elzoo/issues/1589) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -700,7 +716,7 @@ Baseline status is immutable inventory history, not a current planning status. R
 | delivery/pubsub | planned | V2 / later | RC-27 / P11, P12 | blocked-admission-proposal: OTP Registry/`pg` or a broker; subscriber loss/replay semantics must be tested |
 | [delivery/request-reply](../../pieces/delivery/request-reply/piece.json) | ready | V1 / pieces | ELZ-007 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Stateless request/result identity correlation and named reply-wrapper validation over core/envelope; results pass through unchanged. |
 | delivery/resequence | planned | V2 / later | RC-28 / P11, P12 | blocked-admission-proposal: `T,X`; only after ordering assumptions are declared |
-| [delivery/retry-timeout](../../pieces/delivery/retry-timeout/piece.json) | ready | V1 / pieces | ELZ-006 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff. |
+| [delivery/retry-timeout](../../pieces/delivery/retry-timeout/piece.json) | ready | V1 / pieces | ELZ-006 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff. next/4: a neutral DeliveryResult decision that retries only the attested timed_out/not_dispatched/unavailable triple and applies the inclusive deadline guard. |
 | [delivery/routing](../../pieces/delivery/routing/piece.json) | ready | V1 / pieces | ELZ-007 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Pure Envelope metadata filtering among declared Wiring edges, with source-before-match validation and sorted explicit selection; no execution or expiry. |
 | [delivery/stream-combinators](../../pieces/delivery/stream-combinators/piece.json) | ready | V1 / pieces | ELZ-007 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Use Enum for finite transforms and Stream for lazy map/filter/take/scan. |
 | [delivery/time](../../pieces/delivery/time/piece.json) | ready | V1 / pieces | ELZ-006 / P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12 | retained-ready-contract: Use Process.send_after and cancellation references; feed elapsed/deadline events into pure decisions. |
@@ -7863,6 +7879,166 @@ Publication copy: [tasks/ELZ-599-hosted-ci-structural-guard.md](../../tasks/ELZ-
 ELZ-601 — ELZ-176: reduce YAML construction latency without changing its contract
 
 Publication copy: [tasks/ELZ-601-yaml-provider-parser-latency.md](../../tasks/ELZ-601-yaml-provider-parser-latency.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-604
+
+ELZ-604 — delivery/effect-intent: check reservation, send and recovery histories against an independent model
+
+Publication copy: [tasks/ELZ-604-effect-intent-model-checker.md](../../tasks/ELZ-604-effect-intent-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-605
+
+ELZ-605 — state/event-log: check conflicting appends, uncertain receipts and replay against a committed-prefix model
+
+Publication copy: [tasks/ELZ-605-event-log-model-checker.md](../../tasks/ELZ-605-event-log-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-606
+
+ELZ-606 — integration/sql: check atomic append visibility and guarded prefix snapshots
+
+Publication copy: [tasks/ELZ-606-postgres-store-model-checker.md](../../tasks/ELZ-606-postgres-store-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-607
+
+ELZ-607 — state/tenant-isolation: check scoped transaction and connection reuse histories
+
+Publication copy: [tasks/ELZ-607-tenant-scope-model-checker.md](../../tasks/ELZ-607-tenant-scope-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-608
+
+ELZ-608 — state/checkpoint: check checkpoint selection and recovery histories
+
+Publication copy: [tasks/ELZ-608-checkpoint-recovery-model-checker.md](../../tasks/ELZ-608-checkpoint-recovery-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-609
+
+ELZ-609 — state/outbox: check offer, acknowledgment and retention histories
+
+Publication copy: [tasks/ELZ-609-outbox-model-checker.md](../../tasks/ELZ-609-outbox-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-610
+
+ELZ-610 — integration/jobs: check persisted job identity and admission histories
+
+Publication copy: [tasks/ELZ-610-jobs-admission-model-checker.md](../../tasks/ELZ-610-jobs-admission-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-611
+
+ELZ-611 — integration/jobs: check relay delivery and acknowledgment histories
+
+Publication copy: [tasks/ELZ-611-jobs-relay-model-checker.md](../../tasks/ELZ-611-jobs-relay-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-612
+
+ELZ-612 — state/lease: check lease authority, expiry and revision fences
+
+Publication copy: [tasks/ELZ-612-lease-authority-model-checker.md](../../tasks/ELZ-612-lease-authority-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-613
+
+ELZ-613 — state/artifact: check staged version and object-commit histories
+
+Publication copy: [tasks/ELZ-613-artifact-version-model-checker.md](../../tasks/ELZ-613-artifact-version-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-614
+
+ELZ-614 — state/artifact: check durable deletion and absence confirmation
+
+Publication copy: [tasks/ELZ-614-artifact-cleanup-model-checker.md](../../tasks/ELZ-614-artifact-cleanup-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-615
+
+ELZ-615 — state/artifact: check paged stray-object sweeping and resumption
+
+Publication copy: [tasks/ELZ-615-artifact-page-sweep-model-checker.md](../../tasks/ELZ-615-artifact-page-sweep-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-616
+
+ELZ-616 — state/artifact: check per-artifact checkpoint publication and retention
+
+Publication copy: [tasks/ELZ-616-artifact-checkpoint-model-checker.md](../../tasks/ELZ-616-artifact-checkpoint-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-617
+
+ELZ-617 — state/artifact: check cross-stream indexing and tenant list pages
+
+Publication copy: [tasks/ELZ-617-artifact-tenant-index-model-checker.md](../../tasks/ELZ-617-artifact-tenant-index-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-620
+
+ELZ-620 — share the AI retry decision while preserving independent interfaces
+
+Publication copy: [tasks/ELZ-620-shared-ai-retry-decision.md](../../tasks/ELZ-620-shared-ai-retry-decision.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-619
+
+ELZ-619 — runtime/durable-unit: check input persistence, completion and FIFO identity recovery
+
+Publication copy: [tasks/ELZ-619-durable-unit-model-checker.md](../../tasks/ELZ-619-durable-unit-model-checker.md).
 
 **Product aims:** P09.
 

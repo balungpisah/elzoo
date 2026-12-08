@@ -180,6 +180,425 @@ defmodule Elzoo.JobsTest do
     TestHelper.poll(fn -> Jobs.state(o, "real", "x") == {:ok, {id, "completed"}} end)
   end
 
+  @relay_events [:append, :run, :tick, :stop, :restart, :done, :skip, :raise, :lost_ack]
+  @relay_extra [:mixed, :invalid, :exit, :fail_ack, :fail_read, :crash, :race_ab, :race_ba]
+  @relay_stream "jobs/relay"
+  @tag :relay_history
+  @tag timeout: 120_000
+  test "ELZ-611 relay deliveries agree with an independent offer and acknowledgment history" do
+    seed = String.to_integer(System.get_env("ELZOO_RELAY_SEED", "611"))
+    :rand.seed(:exsss, {611, seed, 1})
+    alphabet = @relay_events ++ @relay_extra
+    {count, depth} = if System.get_env("ELZOO_RELAY_SOAK") == "1", do: {40, 24}, else: {8, 8}
+
+    histories =
+      case System.get_env("ELZOO_RELAY_REPLAY") do
+        nil ->
+          pairs = for a <- @relay_events, b <- @relay_events, do: [a, b]
+          core = [:append, :run, :skip]
+          triples = for a <- core, b <- core, c <- core, do: [a, b, c]
+
+          directed = [
+            [:append, :append, :append, :skip, :run, :tick, :done, :run, :run],
+            [:append, :append, :mixed, :run, :run],
+            [:append, :invalid, :run, :exit, :run, :raise, :run, :done, :run],
+            [:append, :fail_read, :run],
+            [:append, :fail_ack, :run, :run],
+            [:append, :lost_ack, :run, :restart, :run],
+            [:append, :crash, :restart, :run],
+            [:append, :timer_crash, :run],
+            [:append, :append, :race_ab],
+            [:append, :append, :race_ba],
+            [:append, :stop, :append, :restart, :tick]
+          ]
+
+          random = for _ <- 1..count, do: for(_ <- 1..depth, do: Enum.random(alphabet))
+          Enum.map(@relay_events, &[&1]) ++ pairs ++ triples ++ directed ++ random
+
+        replay ->
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn s ->
+              Enum.find([:timer_crash | alphabet], &(Atom.to_string(&1) == s)) ||
+                flunk("unknown relay event #{s}")
+            end)
+          ]
+      end
+
+    supervisor = start_supervised!(Task.Supervisor)
+    trial = &relay_trial(supervisor, &1)
+    start = System.monotonic_time(:millisecond)
+
+    for trace <- histories do
+      case trial.(trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, expected, actual} ->
+          candidate = shrink_relay(trace, tag, trial)
+
+          {minimal, expected, actual} =
+            case trial.(candidate) do
+              {:failure, ^tag, wanted, observed} -> {candidate, wanted, observed}
+              _ -> {trace, expected, {:intermittent, actual}}
+            end
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(expected, limit: 10)} observed=#{inspect(actual, limit: 10)}\n" <>
+              "ELZOO_RELAY_SEED=#{seed} ELZOO_RELAY_REPLAY=#{Enum.join(minimal, ",")} mix test --only relay_history pieces/integration/jobs/test/elzoo/jobs_test.exs"
+          )
+      end
+    end
+
+    IO.puts(
+      "ELZOO relay histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - start}"
+    )
+  end
+
+  defp shrink_relay(trace, tag, trial) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, trial.(candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink_relay(shorter, tag, trial), else: trace
+  end
+
+  defp relay_expect(_, same, same), do: :ok
+  defp relay_expect(tag, expected, observed), do: throw({:failure, tag, expected, observed})
+
+  defp child(dyn, spec) do
+    {:ok, pid} =
+      DynamicSupervisor.start_child(dyn, Supervisor.child_spec(spec, restart: :temporary))
+
+    pid
+  end
+
+  defp relay_trial(supervisor, trace) do
+    task =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        {:ok, dyn} = DynamicSupervisor.start_link(strategy: :one_for_one)
+
+        try do
+          mem = child(dyn, {Memory, [fold: @fold, limits: @limits]})
+          store = Memory.store(mem)
+
+          writer =
+            child(
+              dyn,
+              {Writer, [store: store, stream: @relay_stream, fold: @fold, limits: @limits]}
+            )
+
+          probe = child(dyn, {Agent, fn -> %{mode: :done, calls: [], gates: %{}, main: nil} end})
+          ctx = %{dyn: dyn, store: store, writer: writer, probe: probe, supervisor: supervisor}
+          start_primary(ctx)
+          initial = %{head: 0, pending: [], calls: [], mode: :done, fault: nil, running: true}
+          observe_relay(ctx, initial)
+
+          Enum.reduce(trace, initial, fn event, m ->
+            next = relay_step(ctx, m, event)
+            observe_relay(ctx, next)
+            next
+          end)
+
+          :ok
+        rescue
+          e ->
+            [{mod, fun, _, _} | _] = __STACKTRACE__
+            {:failure, {:exception, mod, fun, e.__struct__}, :returned, :raised}
+        catch
+          {:failure, _, _, _} = failure -> failure
+          :exit, reason when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+        after
+          if Process.alive?(dyn), do: Supervisor.stop(dyn)
+        end
+      end)
+
+    case Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+      {:exit, _} -> {:failure, :caller_exit, :returned, :exit}
+      nil -> {:failure, :caller_timeout, :returned, :timeout}
+    end
+  end
+
+  defp relay_key(n), do: "#{@relay_stream}/#{n}/1"
+  defp call_for(role, n), do: {role, n, relay_key(n), "offer-#{n}"}
+  defp primary(ctx), do: Agent.get(ctx.probe, & &1.main)
+
+  defp start_primary(ctx) do
+    pid = start_relay(ctx, :main, :manual)
+    Agent.update(ctx.probe, &%{&1 | main: pid})
+  end
+
+  defp start_relay(ctx, role, interval) do
+    handle = fn item ->
+      {mode, gate} =
+        Agent.get_and_update(ctx.probe, fn p ->
+          {gate, gates} = Map.pop(p.gates, role)
+
+          {{p.mode, gate},
+           %{
+             p
+             | gates: gates,
+               calls: [{role, item.sequence, item.idempotency_key, item.payload} | p.calls]
+           }}
+        end)
+
+      if gate do
+        {driver, ref} = gate
+        send(driver, {:in_handler, ref, self()})
+
+        receive do
+          {:allow, ^ref} -> :ok
+        after
+          3_000 -> exit(:handler_barrier)
+        end
+      end
+
+      case mode do
+        :skip -> {:skip, :later}
+        :mixed when rem(item.sequence, 2) == 1 -> {:skip, :later}
+        :raise -> raise ArgumentError
+        :invalid -> :unexpected
+        :exit -> exit(:fixture)
+        _ -> :done
+      end
+    end
+
+    child(
+      ctx.dyn,
+      {Relay,
+       [store: ctx.store, stream: @relay_stream, handle: handle, limit: 2, interval_ms: interval]}
+    )
+  end
+
+  defp relay_step(ctx, m, :append) do
+    n = m.head + 1
+
+    relay_expect(
+      :append,
+      {:committed, n},
+      Writer.append(ctx.writer, [{"event", 1, "record"}], [{"jobs", "offer-#{n}"}])
+    )
+
+    %{m | head: n, pending: m.pending ++ [n]}
+  end
+
+  defp relay_step(ctx, m, mode) when mode in [:done, :skip, :mixed, :raise, :invalid, :exit] do
+    Agent.update(ctx.probe, &%{&1 | mode: mode})
+    %{m | mode: mode}
+  end
+
+  defp relay_step(ctx, m, op) when op in [:fail_ack, :lost_ack] do
+    fault = if op == :lost_ack, do: :reply_loss, else: :unavailable
+    Memory.fault(ctx.store, :ack, fault)
+    %{m | fault: op}
+  end
+
+  defp relay_step(ctx, m, :stop) do
+    if m.running, do: GenServer.stop(primary(ctx))
+    %{m | running: false}
+  end
+
+  defp relay_step(ctx, m, :restart) do
+    m = relay_step(ctx, m, :stop)
+    start_primary(ctx)
+    %{m | running: true}
+  end
+
+  defp relay_step(_, %{running: false} = m, _), do: m
+
+  defp relay_step(ctx, m, :fail_read) do
+    Memory.fault(ctx.store, :pending, :unavailable)
+    relay_expect(:failed_read, {:error, :unavailable}, Relay.run_once(primary(ctx)))
+    m
+  end
+
+  defp relay_step(ctx, m, op) when op in [:run, :tick] do
+    page = Enum.take(m.pending, 2)
+    {report, next} = predict_pass(m, page, m.mode)
+
+    if op == :tick do
+      pid = primary(ctx)
+      send(pid, :tick)
+      :sys.get_state(pid)
+    else
+      check_report(report, Relay.run_once(primary(ctx)))
+    end
+
+    %{next | calls: m.calls ++ Enum.map(page, &call_for(:main, &1))}
+  end
+
+  defp relay_step(_, %{pending: []} = m, _), do: m
+
+  defp relay_step(ctx, m, op) when op in [:crash, :timer_crash] do
+    [n | _] = m.pending
+    role = if op == :crash, do: :main, else: :timer
+    ref = gate_relay(ctx, role)
+
+    {pid, task} =
+      if role == :main do
+        pid = primary(ctx)
+        {pid, pass_task(ctx, pid)}
+      else
+        {start_relay(ctx, :timer, 5), nil}
+      end
+
+    reached_gate(pid, ref)
+    held = %{m | calls: m.calls ++ [call_for(role, n)]}
+    observe_relay(ctx, held)
+    monitor = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, :killed} -> :ok
+    after
+      1_000 -> relay_expect(:crash, :killed, :timeout)
+    end
+
+    if task, do: relay_expect(:aborted_pass, :relay_exit, Task.await(task))
+    %{held | running: role != :main}
+  end
+
+  defp relay_step(ctx, m, race) when race in [:race_ab, :race_ba] do
+    peer = start_relay(ctx, :peer, :manual)
+    participants = [{:main, primary(ctx)}, {:peer, peer}]
+    [first, second] = if race == :race_ab, do: participants, else: Enum.reverse(participants)
+    Agent.update(ctx.probe, &%{&1 | mode: :done})
+    page = Enum.take(m.pending, 2)
+    [n | tail] = page
+
+    try do
+      {first_role, first_pid, first_ref, first_task} = hold_pass(ctx, first)
+      {second_role, second_pid, second_ref, second_task} = hold_pass(ctx, second)
+      calls = m.calls ++ [call_for(first_role, n), call_for(second_role, n)]
+      observe_relay(ctx, %{m | calls: calls})
+      {expected, after_first} = predict_pass(m, page, :done)
+      send(first_pid, {:allow, first_ref})
+      check_report(expected, Task.await(first_task))
+      calls = calls ++ Enum.map(tail, &call_for(first_role, &1))
+      observe_relay(ctx, %{after_first | calls: calls})
+      {expected, after_second} = predict_pass(after_first, page, :done)
+      send(second_pid, {:allow, second_ref})
+      check_report(expected, Task.await(second_task))
+      %{after_second | calls: calls ++ Enum.map(tail, &call_for(second_role, &1))}
+    after
+      if Process.alive?(peer), do: Process.exit(peer, :kill)
+      Agent.update(ctx.probe, &%{&1 | mode: m.mode})
+    end
+  end
+
+  defp gate_relay(ctx, role) do
+    driver = self()
+    ref = make_ref()
+    Agent.update(ctx.probe, &put_in(&1.gates[role], {driver, ref}))
+    ref
+  end
+
+  defp reached_gate(pid, ref) do
+    receive do
+      {:in_handler, ^ref, ^pid} -> :ok
+    after
+      1_000 -> relay_expect(:handler_barrier, :entered, :timeout)
+    end
+  end
+
+  defp pass_task(ctx, pid) do
+    Task.Supervisor.async_nolink(ctx.supervisor, fn ->
+      try do
+        Relay.run_once(pid, 4_000)
+      catch
+        :exit, _ -> :relay_exit
+      end
+    end)
+  end
+
+  defp hold_pass(ctx, {role, pid}) do
+    ref = gate_relay(ctx, role)
+    task = pass_task(ctx, pid)
+    reached_gate(pid, ref)
+    {role, pid, ref, task}
+  end
+
+  defp predict_pass(m, page, mode) do
+    Enum.reduce(page, {%{acked: [], skipped: []}, m}, fn n, {pass, state} ->
+      handler =
+        case mode do
+          :skip -> {:skip, :later}
+          :mixed when rem(n, 2) == 1 -> {:skip, :later}
+          :raise -> {:skip, {:exception, ArgumentError}}
+          :exit -> {:skip, {:caught, :exit}}
+          :invalid -> {:skip, {:invalid_handle_result, :unexpected}}
+          _ -> :done
+        end
+
+      {result, next} =
+        case {handler, state.fault, n in state.pending} do
+          {{:skip, reason}, _, _} ->
+            {{:skipped, reason}, state}
+
+          {:done, :fail_ack, _} ->
+            {{:skipped, {:ack, :unknown}}, %{state | fault: nil}}
+
+          {:done, :lost_ack, _} ->
+            {{:skipped, {:ack, :unknown}},
+             %{state | fault: nil, pending: List.delete(state.pending, n)}}
+
+          {:done, nil, true} ->
+            {:acked, %{state | pending: List.delete(state.pending, n)}}
+
+          {:done, nil, false} ->
+            {{:skipped, {:ack, {:conflict, %{expected: n, observed: :unknown}}}}, state}
+        end
+
+      pass =
+        case result do
+          :acked -> %{pass | acked: pass.acked ++ [relay_key(n)]}
+          {:skipped, reason} -> %{pass | skipped: pass.skipped ++ [{relay_key(n), reason}]}
+        end
+
+      {pass, next}
+    end)
+  end
+
+  defp check_report(expected, {:ok, %{acked: acked, skipped: skipped}}) do
+    normalized =
+      for entry <- skipped do
+        case entry do
+          {key, {:ack, {:indeterminate, %{cause: :unavailable, nonce: nonce} = info}}} ->
+            relay_expect(:ack_nonce, true, match?(<<_::128>>, nonce))
+            receipt = Elzoo.DurableLog.Codec.ack_receipt(key, nonce)
+
+            relay_expect(
+              :ack_evidence,
+              Map.take(receipt, [:operation, :stream, :expected, :target, :digest]),
+              Map.take(info, [:operation, :stream, :expected, :target, :digest])
+            )
+
+            {key, {:ack, :unknown}}
+
+          _ ->
+            entry
+        end
+      end
+
+    relay_expect(:pass_report, expected, %{acked: acked, skipped: normalized})
+  end
+
+  defp check_report(expected, other), do: relay_expect(:pass_result, {:ok, expected}, other)
+
+  defp observe_relay(ctx, m) do
+    relay_expect(:primary_lifetime, m.running, Process.alive?(primary(ctx)))
+    {:ok, head} = Memory.head(ctx.store, @relay_stream)
+    relay_expect(:committed_head, m.head, head.revision)
+    {:ok, items} = Elzoo.Outbox.pending(ctx.store, @relay_stream, 64)
+    observed = Enum.map(items, &{&1.sequence, &1.idempotency_key, &1.payload})
+    wanted = Enum.map(m.pending, &{&1, relay_key(&1), "offer-#{&1}"})
+    relay_expect(:pending_offers, wanted, observed)
+    relay_expect(:handler_calls, m.calls, Agent.get(ctx.probe, &Enum.reverse(&1.calls)))
+  end
+
   defp memory_with_items(n) do
     {:ok, pid} = Memory.start_link(fold: @fold, limits: @limits)
     store = Memory.store(pid)
@@ -252,6 +671,337 @@ defmodule Elzoo.JobsTest do
 
     assert {:error, :invalid_options} =
              Relay.start_link(store: nil, stream: "s", handle: :no, interval_ms: :manual)
+  end
+
+  @admission_commands [:enqueue, :switch_queue, :switch_key, :cancel, :read, :foreign, :extra]
+  @admission_races for outcome <- [:commit, :rollback, :crash],
+                       first <- [:a, :b],
+                       do: {String.to_atom("#{outcome}_#{first}"), {outcome, first}}
+  @queues ["jobs_a", "jobs_b"]
+  @job_keys ["first", "second"]
+
+  @tag :job_admission_history
+  @tag timeout: 120_000
+  test "ELZ-610 persisted job identities agree with real admission and cancellation histories",
+       ctx do
+    oban = oban(ctx, JobsAdmission)
+    supervisor = start_supervised!(Task.Supervisor)
+    seed = String.to_integer(System.get_env("ELZOO_JOBS_SEED", "610"))
+    :rand.seed(:exsss, {610, seed, 1})
+    events = @admission_commands ++ Keyword.keys(@admission_races)
+    {count, depth} = if System.get_env("ELZOO_JOBS_SOAK") == "1", do: {20, 16}, else: {6, 6}
+
+    histories =
+      case System.get_env("ELZOO_JOBS_REPLAY") do
+        nil ->
+          pairs = for a <- @admission_commands, b <- @admission_commands, do: [a, b]
+          core = [:enqueue, :switch_queue, :cancel]
+          triples = for a <- core, b <- core, c <- core, do: [a, b, c]
+          races = for {race, _} <- @admission_races, do: [race]
+
+          directed = [
+            [:enqueue, :cancel, :enqueue],
+            [:enqueue, :switch_key, :enqueue, :switch_key, :cancel],
+            [:foreign, :enqueue, :cancel],
+            [:enqueue, :extra, :cancel],
+            [:enqueue, :switch_queue, :enqueue, :switch_queue, :enqueue],
+            [:enqueue, :cancel, :rollback_b]
+          ]
+
+          random = for _ <- 1..count, do: for(_ <- 1..depth, do: Enum.random(events))
+          Enum.map(@admission_commands, &[&1]) ++ pairs ++ triples ++ races ++ directed ++ random
+
+        replay ->
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn word ->
+              Enum.find(events, &(Atom.to_string(&1) == word)) ||
+                flunk("unknown admission event #{word}")
+            end)
+          ]
+      end
+
+    started = System.monotonic_time(:millisecond)
+    trial = fn trace -> admission_trial(supervisor, oban, ctx.prefix, trace) end
+
+    for trace <- histories do
+      case trial.(trace) do
+        :ok ->
+          :ok
+
+        {:failure, tag, expected, actual} ->
+          candidate = shrink_admission(trace, tag, trial)
+
+          {minimal, expected, actual} =
+            case trial.(candidate) do
+              {:failure, ^tag, wanted, observed} -> {candidate, wanted, observed}
+              _ -> {trace, expected, {:intermittent, actual}}
+            end
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(tag)} minimal=#{inspect(minimal)} expected=#{inspect(expected, limit: 12)} observed=#{inspect(actual, limit: 12)}\n" <>
+              "ELZOO_JOBS_SEED=#{seed} ELZOO_JOBS_REPLAY=#{Enum.join(minimal, ",")} mix test --only job_admission_history pieces/integration/jobs/test/elzoo/jobs_test.exs"
+          )
+      end
+    end
+
+    IO.puts(
+      "ELZOO job admission histories seed=#{seed} histories=#{length(histories)} commands=#{Enum.sum(Enum.map(histories, &length/1))} elapsed_ms=#{System.monotonic_time(:millisecond) - started}"
+    )
+  end
+
+  defp shrink_admission(trace, tag, trial) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failure, ^tag, _, _}, trial.(candidate)), do: candidate
+      end)
+
+    if shorter, do: shrink_admission(shorter, tag, trial), else: trace
+  end
+
+  defp job_expect(_, same, same), do: :ok
+  defp job_expect(tag, expected, actual), do: throw({:failure, tag, expected, actual})
+
+  defp admission_trial(supervisor, oban, prefix, trace) do
+    task =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        try do
+          # Reset the isolated schema on every candidate, including minimized replays.
+          TestRepo.query!("TRUNCATE #{prefix}.oban_jobs RESTART IDENTITY", [], log: false)
+          start = %{rows: %{}, queue: hd(@queues), key: hd(@job_keys)}
+          observe_admission(oban, prefix, start)
+
+          Enum.reduce(trace, start, fn event, model ->
+            next = step_admission(event, oban, prefix, model)
+            observe_admission(oban, prefix, next)
+            next
+          end)
+
+          :ok
+        rescue
+          e ->
+            [{mod, fun, _, _} | _] = __STACKTRACE__
+            {:failure, {:exception, mod, fun, e.__struct__}, :returned, :raised}
+        catch
+          {:failure, _, _, _} = failure -> failure
+          :exit, reason when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+        end
+      end)
+
+    case Task.yield(task, 15_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} when is_atom(reason) -> {:failure, {:caller_exit, reason}, :returned, :exit}
+      {:exit, _} -> {:failure, :caller_exit, :returned, :exit}
+      nil -> {:failure, :caller_timeout, :returned, :timeout}
+    end
+  end
+
+  defp other([first, second], first), do: second
+  defp other([first, _], _), do: first
+  defp step_admission(:switch_queue, _, _, m), do: %{m | queue: other(@queues, m.queue)}
+  defp step_admission(:switch_key, _, _, m), do: %{m | key: other(@job_keys, m.key)}
+  defp step_admission(:read, _, _, m), do: m
+
+  defp step_admission(:enqueue, oban, _, m), do: bind_admission(m, enqueue_job(oban, m))
+
+  defp step_admission(:cancel, oban, _, m) do
+    active = for {id, "available"} <- keyed_rows(m, m.queue, m.key), do: id
+    job_expect(:cancel_count, {:ok, length(active)}, Jobs.cancel(oban, m.queue, m.key))
+    Enum.reduce(active, m, fn id, acc -> put_in(acc.rows[id].state, "cancelled") end)
+  end
+
+  defp step_admission(:extra, oban, _, m), do: physical_job(m, oban, Worker, m.queue)
+
+  defp step_admission(:foreign, oban, _, m) do
+    # One foreign worker in the addressed queue and one otherwise matching worker
+    # in a different physical queue. Both have args for the addressed logical key.
+    m
+    |> physical_job(oban, ForeignWorker, m.queue)
+    |> physical_job(oban, Worker, other(@queues, m.queue))
+  end
+
+  defp step_admission(race, oban, prefix, m) do
+    {outcome, first} = Keyword.fetch!(@admission_races, race)
+    race_admission(oban, prefix, m, outcome, first)
+  end
+
+  defp enqueue_job(oban, m), do: Jobs.enqueue(oban, Jobs.changeset(m.queue, m.key, 3))
+
+  defp logical_row(m, worker, queue),
+    do: %{
+      worker: Oban.Worker.to_string(worker),
+      queue: queue,
+      arg_queue: m.queue,
+      key: m.key,
+      state: "available"
+    }
+
+  defp insert_model_row(m, id, row) do
+    job_expect(:new_id, true, is_integer(id) and id > 0 and not Map.has_key?(m.rows, id))
+    put_in(m.rows[id], row)
+  end
+
+  defp physical_job(m, oban, worker, queue) do
+    args = %{"v" => 1, "queue" => m.queue, "job_key" => m.key}
+    {:ok, %Oban.Job{id: id}} = Oban.insert(oban, worker.new(args, queue: queue))
+    insert_model_row(m, id, logical_row(m, worker, queue))
+  end
+
+  defp bind_admission(m, {:ok, id}) do
+    case keyed_rows(m, m.queue, m.key) do
+      [] ->
+        insert_model_row(m, id, logical_row(m, Worker, m.queue))
+
+      existing ->
+        job_expect(:persisted_identity, true, Enum.any?(existing, fn {known, _} -> known == id end))
+        m
+    end
+  end
+
+  defp bind_admission(_, reply), do: job_expect(:admission_result, :persisted_id, reply)
+
+  defp keyed_rows(m, queue, key) do
+    worker = Oban.Worker.to_string(Worker)
+
+    for {id, row} <- m.rows,
+        row.worker == worker and row.queue == queue and row.arg_queue == queue and row.key == key,
+        do: {id, row.state}
+  end
+
+  defp observe_admission(oban, prefix, m) do
+    sql =
+      "SELECT id, worker, queue, args->>'queue', args->>'job_key', state::text FROM #{prefix}.oban_jobs ORDER BY id"
+
+    rows = TestRepo.query!(sql, [], log: false).rows
+    expected = for {id, r} <- m.rows, do: [id, r.worker, r.queue, r.arg_queue, r.key, r.state]
+    job_expect(:committed_rows, Enum.sort(expected), rows)
+
+    for q <- @queues, k <- @job_keys do
+      rows = Enum.sort(keyed_rows(m, q, k))
+      job_expect(:ordered_keyed_states, {:ok, rows}, Jobs.states(oban, q, k))
+      state = Jobs.state(oban, q, k)
+      allowed = if rows == [], do: [{:ok, :absent}], else: Enum.map(rows, &{:ok, &1})
+      unless state in allowed, do: job_expect(:keyed_state, allowed, state)
+    end
+
+    for {id, r} <- m.rows,
+        do: job_expect(:state_by_id, {:ok, {id, r.state}}, Jobs.state_by_id(oban, id))
+
+    job_expect(:absent_id, {:ok, :absent}, Jobs.state_by_id(oban, -1))
+  end
+
+  defp backend_id,
+    do: TestRepo.query!("SELECT pg_backend_pid()", [], log: false).rows |> hd() |> hd()
+
+  defp race_admission(oban, prefix, m, outcome, first) do
+    parent = self()
+    token = make_ref()
+    # Create both participants first. Their identities stay fixed when the
+    # driver's chosen ordering changes. A driver exit rolls back a held write.
+    actors =
+      for name <- [:a, :b], into: %{} do
+        {pid, monitor} =
+          spawn_monitor(fn ->
+            guardian = Process.monitor(parent)
+
+            receive do
+              {^token, role} ->
+                reply =
+                  TestRepo.transaction(fn ->
+                    backend = backend_id()
+                    admission = enqueue_job(oban, m)
+                    send(parent, {token, name, :entered, backend, admission})
+
+                    if role == :hold do
+                      receive do
+                        {^token, :commit} -> :ok
+                        {^token, :rollback} -> TestRepo.rollback(:probe)
+                        {:DOWN, ^guardian, :process, ^parent, _} -> TestRepo.rollback(:driver_exit)
+                      after
+                        5_000 -> TestRepo.rollback(:driver_timeout)
+                      end
+                    end
+                  end)
+
+                send(parent, {token, name, :finished, reply})
+
+              {:DOWN, ^guardian, :process, ^parent, _} ->
+                :ok
+            end
+          end)
+
+        {name, {pid, monitor}}
+      end
+
+    second = other([:a, :b], first)
+    {holder, hold_ref} = actors[first]
+    {contender, _} = actors[second]
+
+    try do
+      send(holder, {token, :hold})
+      {held_backend, held_reply} = admission_message(token, first, :entered)
+      prospective = bind_admission(m, held_reply)
+      observe_admission(oban, prefix, m)
+      send(contender, {token, :contend})
+      {other_backend, reply} = admission_message(token, second, :entered)
+      job_expect(:independent_connections, false, other_backend == held_backend)
+      job_expect(:unique_lock_retry, {:retry, :unique_lock_held}, reply)
+      job_expect(:contender_finished, {:ok, nil}, admission_message(token, second, :finished))
+      observe_admission(oban, prefix, m)
+
+      case outcome do
+        :crash ->
+          Process.exit(holder, :kill)
+
+          receive do
+            {:DOWN, ^hold_ref, :process, ^holder, :killed} -> :ok
+          after
+            5_000 -> job_expect(:holder_exit, :killed, :timeout)
+          end
+
+          await_transaction_end(held_backend, System.monotonic_time(:millisecond) + 5_000)
+
+        action ->
+          send(holder, {token, action})
+          expected = if action == :commit, do: {:ok, :ok}, else: {:error, :probe}
+          job_expect(:holder_finished, expected, admission_message(token, first, :finished))
+      end
+
+      settled = if outcome == :commit, do: prospective, else: m
+      observe_admission(oban, prefix, settled)
+      bind_admission(settled, enqueue_job(oban, settled))
+    after
+      for {_, {pid, monitor}} <- actors do
+        if Process.alive?(pid), do: Process.exit(pid, :kill)
+        Process.demonitor(monitor, [:flush])
+      end
+    end
+  end
+
+  defp admission_message(token, name, phase) do
+    receive do
+      {^token, ^name, ^phase, backend, reply} -> {backend, reply}
+      {^token, ^name, ^phase, reply} -> reply
+    after
+      5_000 -> throw({:failure, {:barrier, name, phase}, :arrived, :timeout})
+    end
+  end
+
+  defp await_transaction_end(backend, deadline) do
+    sql =
+      "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid = $1 AND xact_start IS NOT NULL AND pid <> pg_backend_pid())"
+
+    case TestRepo.query!(sql, [backend], log: false).rows do
+      [[false]] ->
+        :ok
+
+      [[true]] ->
+        if System.monotonic_time(:millisecond) >= deadline,
+          do: job_expect(:transaction_cleanup, :ended, :open)
+
+        Process.sleep(2)
+        await_transaction_end(backend, deadline)
+    end
   end
 end
 
