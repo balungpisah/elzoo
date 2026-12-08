@@ -1191,6 +1191,7 @@ defmodule Elzoo.DurableUnitTest do
   @tag :unit_history
   @tag timeout: 120_000
   test "ELZ-619 retained identities and journal histories", ctx do
+    started = System.monotonic_time(:millisecond)
     seed = String.to_integer(System.get_env("ELZOO_UNIT_SEED", "2619"))
     {count, depth} = if System.get_env("ELZOO_UNIT_SOAK") == "1", do: {24, 16}, else: {10, 8}
     :rand.seed(:exsss, {seed, 619, 2})
@@ -1211,6 +1212,7 @@ defmodule Elzoo.DurableUnitTest do
     traces =
       case System.get_env("ELZOO_UNIT_REPLAY") do
         nil -> histories
+        "empty" -> [[]]
         commands -> [Enum.map(String.split(commands, ","), &String.to_existing_atom/1)]
       end
 
@@ -1221,16 +1223,17 @@ defmodule Elzoo.DurableUnitTest do
 
         {:failed, invariant, error} ->
           small = minimize_unit(ctx, trace, invariant)
+          replay = if small == [], do: "empty", else: Enum.join(small, ",")
 
-          flunk(
-            "seed=#{seed} ELZOO_UNIT_REPLAY=#{Enum.join(small, ",")} assertion_line=#{invariant}\n#{Exception.message(error)}"
-          )
+          flunk("seed=#{seed} ELZOO_UNIT_REPLAY=#{replay} failure=#{inspect(invariant)}\n#{error}")
       end
     end
 
     IO.puts(
       "ELZ-619 seed=#{seed} histories=#{length(traces)} commands=#{Enum.sum(Enum.map(traces, &length/1))}"
     )
+
+    IO.puts("ELZ-619 retained elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
   end
 
   defp minimize_unit(ctx, trace, invariant) do
@@ -1254,10 +1257,25 @@ defmodule Elzoo.DurableUnitTest do
     opts = Keyword.put(unit_opts(ctx), :store, ctx.raw)
     model = %{state: 2, fifo: [], rows: [], items: [], checkpoint: nil}
     run_unit(opts, start(opts), model, trace)
-  rescue
-    e in ExUnit.AssertionError ->
-      {_, _, _, location} = Enum.find(__STACKTRACE__, fn {mod, _, _, _} -> mod == __MODULE__ end)
-      {:failed, Keyword.fetch!(location, :line), e}
+  catch
+    kind, reason ->
+      # Match the failure class and observation site, ignoring run-specific PIDs.
+      stack = __STACKTRACE__
+
+      site =
+        Enum.find_value(stack, fn
+          {__MODULE__, fun, _, loc} -> {fun, loc[:line]}
+          _ -> nil
+        end)
+
+      class =
+        case Exception.normalize(kind, reason, stack) do
+          %{__struct__: type} -> type
+          {cause, {GenServer, :call, _}} -> cause
+          other -> other
+        end
+
+      {:failed, {kind, class, site}, Exception.format_banner(kind, reason, stack)}
   end
 
   defp run_unit(opts, unit, model, trace) do
@@ -1350,6 +1368,8 @@ defmodule Elzoo.DurableUnitTest do
 
   @tag :unit_history
   test "ELZ-619 interrupted input, evaluation, result and caller", ctx do
+    started = System.monotonic_time(:millisecond)
+
     for point <- [:before_input, :evaluating, :before_result, :after_result, :caller] do
       opts = unit_opts(ctx)
       stream = opts[:stream]
@@ -1419,10 +1439,14 @@ defmodule Elzoo.DurableUnitTest do
 
       GenServer.stop(reopened)
     end
+
+    IO.puts("ELZ-619 interrupted elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
   end
 
   @tag :unit_history
   test "ELZ-619 both input and recovery CAS orders", ctx do
+    started = System.monotonic_time(:millisecond)
+
     for winner <- [:first, :second] do
       opts = unit_opts(ctx)
       stream = opts[:stream]
@@ -1484,5 +1508,7 @@ defmodule Elzoo.DurableUnitTest do
       journal(opts, [input_row, {"result", {"A", 11}}], [{2, 18}])
       GenServer.stop(win)
     end
+
+    IO.puts("ELZ-619 both elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
   end
 end
