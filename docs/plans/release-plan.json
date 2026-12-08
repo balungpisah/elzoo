@@ -17742,6 +17742,27 @@
       "issue": 1593,
       "url": "https://github.com/balungpisah/elzoo/issues/1593",
       "issue_body_sha256": "2207b315cff6fe7b1f756cd8dcec63a0ad334c13edb60d26fa7f61cd9dda3a74"
+    },
+    {
+      "id": "ELZ-619",
+      "title": "ELZ-619 \u2014 runtime/durable-unit: check input persistence, completion and FIFO identity recovery",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-619-durable-unit-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1591,
+      "url": "https://github.com/balungpisah/elzoo/issues/1591",
+      "issue_body_sha256": "f0d3f8c2349de5923bbd8efec65d335f9969160f6e3114f0eab0b6b266e79b23"
     }
   ],
   "entries": [
