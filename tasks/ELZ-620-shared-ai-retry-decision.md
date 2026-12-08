@@ -33,8 +33,10 @@ is edited by hand and no CI pin points at an unpublished commit.
 - `pieces/delivery/retry-timeout/**`
 - `pieces/integration/ai-text/lib/elzoo/ai_text/retry.ex`
 - `pieces/integration/ai-text/README.md`
+- `pieces/integration/ai-text/test/elzoo/ai_text_test.exs`
 - `pieces/integration/ai-embedding/lib/elzoo/ai_embedding/retry.ex`
 - `pieces/integration/ai-embedding/README.md`
+- `pieces/integration/ai-embedding/test/elzoo/ai_embedding_test.exs`
 - the `delivery/retry-timeout`, `integration/ai-text` and
   `integration/ai-embedding` rows of `docs/plans/release-plan.json`, their
   manifest hashes/notes when required, and generated ledger/views/dependencies
