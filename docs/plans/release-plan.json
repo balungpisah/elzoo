@@ -17763,6 +17763,27 @@
       "issue": 1591,
       "url": "https://github.com/balungpisah/elzoo/issues/1591",
       "issue_body_sha256": "f0d3f8c2349de5923bbd8efec65d335f9969160f6e3114f0eab0b6b266e79b23"
+    },
+    {
+      "id": "ELZ-618",
+      "title": "ELZ-618 \u2014 state/artifact: check tenant index checkpoint publication and repair",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-618-artifact-tenant-index-checkpoint-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1589,
+      "url": "https://github.com/balungpisah/elzoo/issues/1589",
+      "issue_body_sha256": "046382ad5e8bf9efe0bf590208468e975177321f8140be2d08d2574125734423"
     }
   ],
   "entries": [
