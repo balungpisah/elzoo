@@ -1177,4 +1177,338 @@ defmodule Elzoo.DurableUnitTest do
     assert {:error, :invalid_options} =
              DurableUnit.start_link(Keyword.put(ctx.opts, :max_record_bytes, 0))
   end
+
+  # ELZ-619. The oracle keeps literal payloads and FIFO order, never the Unit's
+  # digest, fold or checkpoint model. Every run gets its own Memory stream.
+  @events [:a, :changed_a, :b, :c, :reopen, :checkpoint, :snapshot]
+  @inputs %{
+    a: {"A", {3, 5, true}},
+    changed_a: {"A", {1, 4, false}},
+    b: {"B", {2, -4, false}},
+    c: {"C", {1, 7, true}}
+  }
+
+  @tag :unit_history
+  @tag timeout: 120_000
+  test "ELZ-619 retained identities and journal histories", ctx do
+    started = System.monotonic_time(:millisecond)
+    seed = String.to_integer(System.get_env("ELZOO_UNIT_SEED", "2619"))
+    {count, depth} = if System.get_env("ELZOO_UNIT_SOAK") == "1", do: {24, 16}, else: {10, 8}
+    :rand.seed(:exsss, {seed, 619, 2})
+    core = [:a, :b, :reopen]
+
+    histories =
+      Enum.map(@events, &[&1]) ++
+        for(a <- @events, b <- @events, do: [a, b]) ++
+        for(a <- core, b <- core, c <- core, do: [a, b, c]) ++
+        [
+          [:a, :b, :a, :c, :a],
+          [:a, :b, :a, :checkpoint, :reopen, :c, :b, :a],
+          [:a, :reopen, :changed_a],
+          [:a, :b, :c, :changed_a]
+        ] ++
+        for _ <- 1..count, do: Enum.map(1..depth, fn _ -> Enum.random(@events) end)
+
+    traces =
+      case System.get_env("ELZOO_UNIT_REPLAY") do
+        nil -> histories
+        "empty" -> [[]]
+        commands -> [Enum.map(String.split(commands, ","), &String.to_existing_atom/1)]
+      end
+
+    for trace <- traces do
+      case unit_trial(ctx, trace) do
+        :ok ->
+          :ok
+
+        {:failed, invariant, error} ->
+          small = minimize_unit(ctx, trace, invariant)
+          replay = if small == [], do: "empty", else: Enum.join(small, ",")
+
+          flunk("seed=#{seed} ELZOO_UNIT_REPLAY=#{replay} failure=#{inspect(invariant)}\n#{error}")
+      end
+    end
+
+    IO.puts(
+      "ELZ-619 seed=#{seed} histories=#{length(traces)} commands=#{Enum.sum(Enum.map(traces, &length/1))}"
+    )
+
+    IO.puts("ELZ-619 retained elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
+  end
+
+  defp minimize_unit(ctx, trace, invariant) do
+    shorter =
+      Enum.find_value(Enum.with_index(trace), fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failed, ^invariant, _}, unit_trial(ctx, candidate)), do: candidate
+      end)
+
+    if shorter, do: minimize_unit(ctx, shorter, invariant), else: trace
+  end
+
+  defp unit_opts(ctx) do
+    Keyword.merge(ctx.opts,
+      stream: "history-#{System.unique_integer([:positive])}",
+      offer: fn _ -> :ok end
+    )
+  end
+
+  defp unit_trial(ctx, trace) do
+    opts = Keyword.put(unit_opts(ctx), :store, ctx.raw)
+    model = %{state: 2, fifo: [], rows: [], items: [], checkpoint: nil}
+    run_unit(opts, start(opts), model, trace)
+  catch
+    kind, reason ->
+      # Match the failure class and observation site, ignoring run-specific PIDs.
+      stack = __STACKTRACE__
+
+      site =
+        Enum.find_value(stack, fn
+          {__MODULE__, fun, _, loc} -> {fun, loc[:line]}
+          _ -> nil
+        end)
+
+      class =
+        case Exception.normalize(kind, reason, stack) do
+          %{__struct__: type} -> type
+          {cause, {GenServer, :call, _}} -> cause
+          other -> other
+        end
+
+      {:failed, {kind, class, site}, Exception.format_banner(kind, reason, stack)}
+  end
+
+  defp run_unit(opts, unit, model, trace) do
+    try do
+      {events, rest} = Enum.split_while(trace, &(&1 != :reopen))
+      assert DurableUnit.snapshot(unit) == model.state
+      refute_received {:transition, ^unit, _, _}
+      journal(opts, model.rows, model.items)
+
+      model =
+        Enum.reduce(events, model, fn event, m ->
+          updated = unit_event(event, unit, m)
+          assert DurableUnit.snapshot(unit) == updated.state
+          refute_received {:transition, ^unit, _, _}
+          journal(opts, updated.rows, updated.items)
+          updated
+        end)
+
+      GenServer.stop(unit)
+
+      case rest do
+        [] -> :ok
+        [:reopen | tail] -> run_unit(opts, start(opts), model, tail)
+      end
+    after
+      if Process.alive?(unit), do: Process.exit(unit, :kill)
+    end
+  end
+
+  defp unit_event(:snapshot, _, m), do: m
+
+  defp unit_event(:checkpoint, unit, m) do
+    seq = length(m.rows)
+
+    expected =
+      if m.checkpoint == seq,
+        do: {:conflict, %{expected: seq, observed: seq}},
+        else: {:committed, seq}
+
+    assert DurableUnit.checkpoint(unit) == expected
+    %{m | checkpoint: seq}
+  end
+
+  defp unit_event(event, unit, m) do
+    {id, {factor, add, emit} = input} = Map.fetch!(@inputs, event)
+    reply = DurableUnit.step(unit, id, input)
+
+    case List.keyfind(m.fifo, id, 0) do
+      nil ->
+        assert reply == {:ok, :applied}
+        before = m.state
+        assert_received {:transition, ^unit, ^before, ^input}
+        next = before * factor + add
+        rows = m.rows ++ [{"input", {id, input}}, {"result", {id, next}}]
+        items = if emit, do: m.items ++ [{length(rows), next + 7}], else: m.items
+        %{m | state: next, rows: rows, items: items, fifo: Enum.take(m.fifo, -1) ++ [{id, input}]}
+
+      {_, ^input} ->
+        assert reply == {:ok, :duplicate}
+        m
+
+      _ ->
+        assert reply == {:error, :input_id_conflict}
+        m
+    end
+  end
+
+  defp journal(opts, expected, outputs) do
+    stream = opts[:stream]
+
+    actual =
+      for r <- rows(opts[:store], stream),
+          do: {r.sequence, r.kind, r.schema_version, decode(r.payload)}
+
+    assert actual ==
+             Enum.with_index(expected, 1)
+             |> Enum.map(fn {{kind, payload}, i} -> {i, kind, 1, payload} end)
+
+    assert {:ok, items} = Outbox.pending(opts[:store], stream, 64)
+
+    observed =
+      for i <- items,
+          do: {i.sequence, i.position, i.destination, i.idempotency_key, decode(i.payload)}
+
+    assert observed ==
+             Enum.map(outputs, fn {seq, value} ->
+               {seq, 1, "outputs", "#{stream}/#{seq}/1", value}
+             end)
+  end
+
+  @tag :unit_history
+  test "ELZ-619 interrupted input, evaluation, result and caller", ctx do
+    started = System.monotonic_time(:millisecond)
+
+    for point <- [:before_input, :evaluating, :before_result, :after_result, :caller] do
+      opts = unit_opts(ctx)
+      stream = opts[:stream]
+      input = {3, 5, true}
+      recorded = [{"input", {"A", input}}]
+      completed = recorded ++ [{"result", {"A", 11}}]
+      observer = self()
+
+      held = fn item ->
+        send(observer, {:committed_offer, self(), item})
+        receive do: (:continue -> :ok)
+      end
+
+      probe(%{append: %{0 => :block, 1 => :block}, block: false})
+      unit = start(Keyword.put(opts, :offer, held))
+      caller = call_step(unit, "A", input)
+      writer = held_writer(stream)
+      journal(opts, [], [])
+      refute_received {:transition, ^unit, _, _}
+      refute_received {:reply, _}
+      if point == :caller, do: killed(caller)
+
+      unless point == :before_input do
+        probe(%{block: true})
+        send(writer, :continue)
+        assert_receive {:transition, ^unit, 2, ^input}, 5000
+        journal(opts, recorded, [])
+
+        unless point == :evaluating do
+          send(unit, :continue)
+          assert_receive {:append, ^writer, 1, _, _}, 5000
+          journal(opts, recorded, [])
+
+          if point in [:after_result, :caller] do
+            send(writer, :continue)
+            assert_receive {:committed_offer, ^unit, item}, 5000
+            assert item.idempotency_key == "#{stream}/2/1"
+            journal(opts, completed, [{2, 18}])
+          end
+        end
+      end
+
+      refute_received {:reply, _}
+
+      if point == :caller do
+        send(unit, :continue)
+        assert DurableUnit.snapshot(unit) == 11
+        GenServer.stop(unit)
+      else
+        killed(unit)
+        down(writer, :killed)
+        assert_receive {:reply, :uncertain}, 5000
+      end
+
+      probe(%{append: %{}, block: false})
+      reopened = start(opts)
+      assert DurableUnit.snapshot(reopened) == if(point == :before_input, do: 2, else: 11)
+
+      if point in [:evaluating, :before_result],
+        do: assert_received({:transition, ^reopened, 2, ^input})
+
+      refute_received {:transition, ^reopened, _, _}
+
+      if point == :before_input,
+        do: journal(opts, [], []),
+        else: journal(opts, completed, [{2, 18}])
+
+      GenServer.stop(reopened)
+    end
+
+    IO.puts("ELZ-619 interrupted elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
+  end
+
+  @tag :unit_history
+  test "ELZ-619 both input and recovery CAS orders", ctx do
+    started = System.monotonic_time(:millisecond)
+
+    for winner <- [:first, :second] do
+      opts = unit_opts(ctx)
+      stream = opts[:stream]
+      probe(%{append: %{0 => :block}})
+      a = start(opts)
+      b = start(opts)
+      assert DurableUnit.snapshot(a) == 2
+      assert DurableUnit.snapshot(b) == 2
+      ca = Task.async(fn -> DurableUnit.step(a, "A", {3, 5, true}) end)
+      wa = held_writer(stream)
+      cb = Task.async(fn -> DurableUnit.step(b, "B", {2, -4, false}) end)
+      wb = held_writer(stream)
+      journal(opts, [], [])
+
+      {win, lose, w, l, event} =
+        if winner == :first, do: {a, b, wa, wb, :a}, else: {b, a, wb, wa, :b}
+
+      {id, input} = Map.fetch!(@inputs, event)
+      {value, out} = if event == :a, do: {11, [{2, 18}]}, else: {0, []}
+      {wc, lc} = if winner == :first, do: {ca, cb}, else: {cb, ca}
+      send(w, :continue)
+      assert Task.await(wc) == {:ok, :applied}
+      assert_received {:transition, ^win, 2, ^input}
+      refute_received {:transition, ^win, _, _}
+      ref = Process.monitor(lose)
+      send(l, :continue)
+      assert Task.await(lc) == {:error, :durable_unit_conflict}
+      assert_receive {:DOWN, ^ref, :process, ^lose, {:shutdown, :durable_unit_conflict}}, 5000
+      refute_received {:transition, ^lose, _, _}
+      assert DurableUnit.snapshot(win) == value
+      journal(opts, [{"input", {id, input}}, {"result", {id, value}}], out)
+      GenServer.stop(win)
+
+      opts = unit_opts(ctx)
+      probe(%{append: %{1 => :block}})
+      live = start(opts)
+      call_step(live, "A", {3, 5, true})
+      assert_receive {:transition, ^live, 2, {3, 5, true}}, 5000
+      stream = opts[:stream]
+      assert_receive {:append, w1, 1, [%{stream: ^stream}], _}, 5000
+      recovery = start(opts)
+      assert_receive {:transition, ^recovery, 2, {3, 5, true}}, 5000
+      assert_receive {:append, w2, 1, [%{stream: ^stream}], _}, 5000
+      input_row = {"input", {"A", {3, 5, true}}}
+      journal(opts, [input_row], [])
+
+      {win, lose, w, l} =
+        if winner == :first, do: {live, recovery, w1, w2}, else: {recovery, live, w2, w1}
+
+      ref = Process.monitor(lose)
+      send(w, :continue)
+      assert DurableUnit.snapshot(win) == 11
+      send(l, :continue)
+      assert_receive {:DOWN, ^ref, :process, ^lose, {:shutdown, :durable_unit_conflict}}, 5000
+      expected = if win == live, do: {:ok, :applied}, else: {:error, :durable_unit_conflict}
+      assert_receive {:reply, ^expected}, 5000
+      refute_received {:transition, ^live, _, _}
+      refute_received {:transition, ^recovery, _, _}
+      journal(opts, [input_row, {"result", {"A", 11}}], [{2, 18}])
+      GenServer.stop(win)
+    end
+
+    IO.puts("ELZ-619 both elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
+  end
 end
