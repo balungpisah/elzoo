@@ -458,6 +458,9 @@ defmodule Elzoo.AiEmbeddingTest do
     assert {:stop, :deadline} =
              Retry.next(policy, 1, :credentials_unavailable, now_ms: 95, deadline_ms: 100)
 
+    assert {:stop, :deadline} =
+             Retry.next(policy, 1, :credentials_unavailable, now_ms: 90, deadline_ms: 100)
+
     for tag <- [:throttled, :overloaded] do
       c = config(respond: fn _ -> {:ok, {:status, tag, %{retry_after: 7}}} end)
       {pid, _a, _status, delivery} = dispatch(c, request(), ctx, "t-#{tag}")

@@ -18165,7 +18165,7 @@
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/delivery/retry-timeout/piece.json",
-      "manifest_sha256": "304a32986697a83e4ef5d3be1ba7591a38d22e4d8e2c6ff70ef1bdd12dbe240f"
+      "manifest_sha256": "1d719a58239b929c51eea0c2267bac9a19b02fe88169750d58cfe659ac41f758"
     },
     {
       "id": "delivery/routing",

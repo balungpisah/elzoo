@@ -116,7 +116,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/retry_delay_test.exs",
-      "claim": "Golden backoff/decide table recorded before ELZ-357, delay/4 cases, boundary and order, a seeded jitter sweep against an independent formula with its range bounds, and runner class/random use; finite evidence not proofs."
+      "claim": "Golden backoff/decide table recorded before ELZ-357, delay/4 cases, next/4 neutral decision and inclusive deadline boundary, a seeded jitter sweep against an independent formula with its range bounds, and runner class/random use; finite evidence not proofs."
     },
     {
       "kind": "upstream",
