@@ -123,14 +123,25 @@ defmodule Elzoo.RunHostTest do
           send(test, {:terminal, ref, outcome})
       end
 
-      {host, _} = host(env, on_terminal: on_terminal, max_runs: 2, idle_ms: 100)
+      # Keep the normal idle deadline for :done. The sleepy Unit is driven through the
+      # directory's own live-generation idle event below, so this test does not make the
+      # traced :done start race a scheduler-dependent 100 ms timer.
+      {host, _} = host(env, on_terminal: on_terminal, max_runs: 2)
       sleepy = spec("sleepy", stub)
       done = spec("done", stub)
 
       assert :ok = RunHost.start_run(host, :sleepy, sleepy)
       units = state(host).units
+      directory = state(host).directory
+      _ = :sys.get_state(run(host, :sleepy).worker)
+      sleepy_entry = :sys.get_state(directory).entries["unit/" <> sleepy.unit]
+      sleepy_unit = sleepy_entry.pid
+      sleepy_ref = Process.monitor(sleepy_unit)
+      send(directory, {:idle, "unit/" <> sleepy.unit, sleepy_entry.generation, sleepy_entry.token})
+      assert_receive {:DOWN, ^sleepy_ref, :process, ^sleepy_unit, _}, 5_000
       eventually(fn -> Registry.lookup(units, "unit/" <> sleepy.unit) == [] end)
       assert {:ok, %{phase: :active}} = RunHost.status(host, :sleepy)
+      assert {:ok, %{status: :active}} = Lease.status(env.lease, "run/" <> sleepy.unit)
 
       # The processes of :done, found without the host's tracking: everything spawned
       # under its start (traced: its group leader, worker and all that the worker starts);
