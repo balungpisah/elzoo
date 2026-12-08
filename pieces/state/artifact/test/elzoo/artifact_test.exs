@@ -25,6 +25,23 @@ defmodule Elzoo.ArtifactTest do
            committed_abort_refuses deleted_refuses
            staged_erase_deletes committed_due_erase_deletes committed_live_erase_deletes)
 
+  @tag :artifact_index_memory_history
+  @tag timeout: 240_000
+  test "tenant index histories preserve raw membership and visible pages" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.IndexHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   defp law_line(law) do
     @source
     |> String.split("\n")
