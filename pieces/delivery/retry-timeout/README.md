@@ -39,6 +39,16 @@ an integer. A possibly dispatched result's delay is exactly backoff/2:
 order: :invalid_policy, :invalid_attempt, :invalid_class, :invalid_delay_input
 (not a map of exactly those two keys in range). delay/4 does not decide whether
 to retry (decide/3 does) and may pass the deadline; the caller checks it.
+
+`next(policy, attempts_made, result, opts)` composes `classify/1`,
+`decide/3` and `backoff/2` for a neutral `DeliveryResult`. It returns the
+same `{:stop, decision}` vocabulary as the delivery wrappers, but a `:retry`
+decision is allowed only for the attested
+`timed_out` / `not_dispatched` / `unavailable` triple. `opts` may contain
+`now_ms` and `deadline_ms`; a delay whose end is equal to or later than the
+deadline returns `{:stop, :deadline}`. Integration Pieces keep their own
+failure-tag and outcome tables, then delegate this neutral decision to
+`Elzoo.RetryTimeout.next/4`, so each family remains independently copyable.
 Cure RetryPolicy erases to {:RetryPolicy, max, base, cap, mode, jitter,
 max_failure_delay_ms} with jitter :JitterNone | :JitterFull; nullary sums erase
 to atoms. The pre-ELZ-357 5-tuple is refused as :invalid_policy. Validating
