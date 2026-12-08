@@ -121,6 +121,17 @@ defmodule Elzoo.ArtifactPostgresTest do
     Elzoo.Artifact.CheckpointScenarios.compact_outcomes(pg)
   end
 
+  @tag :index_tree_sql_history
+  @tag capture_log: true
+  @tag timeout: 240_000
+  test "PostgreSQL index trees preserve sampled positions and membership", ctx do
+    Elzoo.Artifact.IndexTreeHistory.run(
+      :sql,
+      pg_fx(ctx),
+      "pieces/state/artifact/test/elzoo/artifact_postgres_test.exs"
+    )
+  end
+
   test "P1 durable lifecycle: put, head, get, versions, delete on the real Store", %{
     pg: %{art: art}
   } do
