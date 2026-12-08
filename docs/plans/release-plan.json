@@ -18160,12 +18160,12 @@
     {
       "id": "delivery/retry-timeout",
       "job": "ELZ-006",
-      "note": "Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff.",
+      "note": "Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff. next/4: a neutral DeliveryResult decision that retries only the attested timed_out/not_dispatched/unavailable triple and applies the inclusive deadline guard.",
       "baseline_status": "ready",
       "disposition": "retained-ready-contract",
       "catalogue_reference": "registry/catalogue.json",
       "manifest": "pieces/delivery/retry-timeout/piece.json",
-      "manifest_sha256": "6c66629e41b3d2a2d41ca7e96028208e2d95d15076c58c1bd23fa931da9ee2e2"
+      "manifest_sha256": "1d719a58239b929c51eea0c2267bac9a19b02fe88169750d58cfe659ac41f758"
     },
     {
       "id": "delivery/routing",

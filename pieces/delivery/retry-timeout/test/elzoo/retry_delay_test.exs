@@ -112,8 +112,47 @@ defmodule Elzoo.RetryDelayTest do
   defp delay(policy, n, class, fd, r),
     do: R.delay(policy, n, class, %{failure_delay_ms: fd, random: r})
 
+  defp result(outcome, dispatch, error_class) do
+    base = %{
+      "version" => 1,
+      "message_id" => "m",
+      "correlation_id" => "m",
+      "outcome" => outcome,
+      "dispatch" => dispatch
+    }
+
+    if is_nil(error_class),
+      do: Map.merge(base, %{"value" => nil, "value_schema_id" => "v", "value_schema_version" => 1}),
+      else: Map.put(base, "error_class", error_class)
+  end
+
   # Independent integer formula of the Contract text.
   defp spread(r, b), do: div(r * (b + 1), @two32)
+
+  test "next: only the neutral attested no-send result can retry and deadline equality stops" do
+    policy = policy!(base_backoff_ms: 10, max_backoff_ms: 1000)
+    no_send = result("timed_out", "not_dispatched", "unavailable")
+
+    assert R.next(policy, 1, no_send) == {:retry, 10}
+    assert R.next(policy, 1, no_send, now_ms: 89, deadline_ms: 100) == {:retry, 10}
+    assert R.next(policy, 1, no_send, now_ms: 90, deadline_ms: 100) == {:stop, :deadline}
+
+    for dispatched <- [
+          result("failed", "dispatched", "retryable"),
+          result("unknown", "dispatched", "unclassified"),
+          result("timed_out", "unknown", "unclassified")
+        ] do
+      assert R.next(policy, 1, dispatched) == {:stop, :unresolved}
+    end
+
+    {:ok, idempotent} = R.policy(max_attempts: 3, mode: :redispatch_idempotent)
+
+    assert R.next(idempotent, 1, result("failed", "dispatched", "retryable")) ==
+             {:stop, :unresolved}
+
+    assert R.next(policy, 1, %{}) == {:error, :invalid_shape}
+    assert R.next(policy, 0, no_send) == {:error, :invalid_attempt}
+  end
 
   test "default_policy_unchanged: new keys default, change no backoff/2 or decide/3, refuse bad values" do
     for {_, opts} <-

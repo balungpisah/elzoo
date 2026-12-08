@@ -118,6 +118,13 @@ differ.
 | `provider_timeout`, `timeout` | unknown | timed_out / unknown / unclassified | no |
 | `transport`, `adapter_error` | unknown | unknown / unknown / unclassified | no |
 
+`Elzoo.AiText.Retry.next/4` owns only this family's failure-tag to neutral
+delivery mapping (including text-only `input_unavailable`) and delegates the
+shared decision, backoff and inclusive deadline check to
+`Elzoo.RetryTimeout.next/4`. The delivery Piece accepts only the attested
+`timed_out` / `not_dispatched` / `unavailable` triple, so the family remains
+independently installable without duplicating retry policy.
+
 **Throttling and overload (Contract amendment 1).** `throttled` and
 `overloaded` are provider-reported rejections after the request reached
 transport. The provider's documentation may say they come before generation;
