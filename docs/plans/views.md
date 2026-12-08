@@ -662,7 +662,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-614](https://github.com/balungpisah/elzoo/issues/1581) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-615](https://github.com/balungpisah/elzoo/issues/1583) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-616](https://github.com/balungpisah/elzoo/issues/1585) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
-| [ELZ-617](https://github.com/balungpisah/elzoo/issues/1587) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-617](https://github.com/balungpisah/elzoo/issues/1587) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 

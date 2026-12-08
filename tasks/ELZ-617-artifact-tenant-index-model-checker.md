@@ -6,7 +6,7 @@ Part of #1560. Keep the map issue open.
 
 ## Contract and scope
 
-Use the coordinator test-only one-PR flow. Publication owns this task file, its job row and generated plan views. Use the listed `pieces/state/artifact/test/elzoo/artifact_test.exs`, `pieces/state/artifact/test/elzoo/artifact_postgres_test.exs` and `pieces/state/artifact/test/support/artifact_test_helper.exs`. Model the best-effort tenant index append, independent per-artifact state, and caller-visible paged listing. Use root-free streams so index checkpoint publication, membership tree repair and path-copy compaction remain separate lifecycles.
+Publish this task separately before merging the test-only implementation in #1588. Publication owns this task file, its job row and generated plan views. Use the listed `pieces/state/artifact/test/elzoo/artifact_test.exs`, `pieces/state/artifact/test/elzoo/artifact_postgres_test.exs` and `pieces/state/artifact/test/support/artifact_test_helper.exs`. Model the best-effort tenant index append, independent per-artifact state, and caller-visible paged listing. Use root-free streams so index checkpoint publication, membership tree repair and path-copy compaction remain separate lifecycles.
 
 ## Scenarios
 
