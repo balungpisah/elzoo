@@ -663,6 +663,7 @@ Reconciled main `32aef4e7dba40231257e2a91095910377c5c4ab9`. Original baseline st
 | [ELZ-615](https://github.com/balungpisah/elzoo/issues/1583) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-616](https://github.com/balungpisah/elzoo/issues/1585) | V2 / later | none | published 2026-12-07 | one claimed task worker; coordinator owns independent review and merge queue |
 | [ELZ-617](https://github.com/balungpisah/elzoo/issues/1587) | V2 / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
+| [ELZ-620](https://github.com/balungpisah/elzoo/issues/1593) | V1B / later | none | published 2026-12-08 | one claimed task worker; coordinator owns independent review and merge queue |
 
 ## Catalogue accounting
 
@@ -8016,6 +8017,16 @@ Publication copy: [tasks/ELZ-616-artifact-checkpoint-model-checker.md](../../tas
 ELZ-617 — state/artifact: check cross-stream indexing and tenant list pages
 
 Publication copy: [tasks/ELZ-617-artifact-tenant-index-model-checker.md](../../tasks/ELZ-617-artifact-tenant-index-model-checker.md).
+
+**Product aims:** P09.
+
+**Acceptance:** Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.
+
+### ELZ-620
+
+ELZ-620 — share the AI retry decision while preserving independent interfaces
+
+Publication copy: [tasks/ELZ-620-shared-ai-retry-decision.md](../../tasks/ELZ-620-shared-ai-retry-decision.md).
 
 **Product aims:** P09.
 
