@@ -283,6 +283,9 @@ defmodule Elzoo.AiTextTest do
     assert {:stop, :deadline} =
              Retry.next(policy, 1, :credentials_unavailable, now_ms: 95, deadline_ms: 100)
 
+    assert {:stop, :deadline} =
+             Retry.next(policy, 1, :credentials_unavailable, now_ms: 90, deadline_ms: 100)
+
     # Throttled (429-like) and overloaded: failed/dispatched/retryable, not redispatched.
     for tag <- [:throttled, :overloaded] do
       c = config(respond: fn _ -> {:ok, {:status, tag, %{retry_after: 7}}} end)

@@ -17,7 +17,7 @@
     "delivery/dead-letter",
     "delivery/time"
   ],
-  "contract": "Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff.",
+  "contract": "Local bounded volatile attempt/deadline runner over pure retry policy; default forbids possibly-dispatched retries; validates and correlates completed results; dead-letter sink failures settle as unsettled. delay/4: a retry delay from a not-dispatched failure, clamped, with optional full jitter; every other class keeps backoff. next/4: a neutral DeliveryResult decision that retries only the attested timed_out/not_dispatched/unavailable triple and applies the inclusive deadline guard.",
   "limits": [
     "Local single-node volatile operations; no durability, exactly-once, at-least-once, distributed credit or shedding.",
     "Capacity bounds admitted operations (including backoff), not OTP mailbox bytes. Caller call timeout means unknown admission.",
@@ -116,7 +116,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/retry_delay_test.exs",
-      "claim": "Golden backoff/decide table recorded before ELZ-357, delay/4 cases, boundary and order, a seeded jitter sweep against an independent formula with its range bounds, and runner class/random use; finite evidence not proofs."
+      "claim": "Golden backoff/decide table recorded before ELZ-357, delay/4 cases, next/4 neutral decision and inclusive deadline boundary, a seeded jitter sweep against an independent formula with its range bounds, and runner class/random use; finite evidence not proofs."
     },
     {
       "kind": "upstream",
