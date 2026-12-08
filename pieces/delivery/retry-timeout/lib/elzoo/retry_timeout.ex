@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.RetryTimeout do
-  @moduledoc "Validated local retry policy. Idempotent redispatch is an unverified caller assertion."
+  @moduledoc "Validated local retry policy and neutral retry decision. Idempotent redispatch is an unverified caller assertion."
   @cure :"Cure.Elzoo.RetryPolicy"
   @classes %{
     ClassCompleted: :completed,
@@ -86,6 +86,51 @@ defmodule Elzoo.RetryTimeout do
       {:ok, apply(@cure, :delay, [policy, attempt, tag, failure, random])}
     end
   end
+
+  @doc """
+  Decides whether a validated neutral DeliveryResult may be retried.
+
+  Only the attested no-send triple (`timed_out`, `not_dispatched`,
+  `unavailable`) is eligible for redispatch. A retryable result with any
+  other delivery evidence is stopped as `:unresolved`, including when the
+  policy permits idempotent redispatch. `opts` may contain `:now_ms` and
+  `:deadline_ms`; a delay ending at or after the deadline stops as `:deadline`.
+  """
+  def next(policy, attempt, result, opts \\ []) do
+    with {:ok, class} <- classify(result),
+         {:ok, decision} <- decide(policy, attempt, class) do
+      case decision do
+        :retry ->
+          if attested_no_send?(result),
+            do: next_delay(policy, attempt, opts),
+            else: {:stop, :unresolved}
+
+        other ->
+          {:stop, other}
+      end
+    end
+  end
+
+  defp next_delay(policy, attempt, opts) do
+    {:ok, ms} = backoff(policy, attempt)
+
+    case {Keyword.get(opts, :now_ms), Keyword.get(opts, :deadline_ms)} do
+      {now, deadline} when is_integer(now) and is_integer(deadline) and now + ms >= deadline ->
+        {:stop, :deadline}
+
+      _ ->
+        {:retry, ms}
+    end
+  end
+
+  defp attested_no_send?(%{
+         "outcome" => "timed_out",
+         "dispatch" => "not_dispatched",
+         "error_class" => "unavailable"
+       }),
+       do: true
+
+  defp attested_no_send?(_), do: false
 
   defp delay_input(%{failure_delay_ms: fd, random: r} = input)
        when map_size(input) == 2 and (is_nil(fd) or (is_integer(fd) and fd >= 0)) and

@@ -2,9 +2,10 @@
 defmodule Elzoo.AiEmbedding.Retry do
   @moduledoc """
   Bounded retries through the ready `delivery/retry-timeout` policy
-  (`Elzoo.RetryTimeout.classify/1`, `decide/3`, `backoff/2`), applied by the
-  host between EffectIntent commands; the Runner is not used, because the
-  intent owner is the dispatch authority.
+  (`Elzoo.RetryTimeout.next/4`), applied by the host between EffectIntent
+  commands; this wrapper retains the embedding failure mapping while the
+  neutral Piece owns the decision, backoff and deadline; the Runner is not
+  used, because the intent owner is the dispatch authority.
 
   `next(policy, attempts_made, result, opts)` takes the outcome of the latest
   attempt (`:completed` or a failure tag) and returns:
@@ -30,33 +31,8 @@ defmodule Elzoo.AiEmbedding.Retry do
   alias Elzoo.AiEmbedding.Outcome
 
   def next(policy, attempts, result, opts \\ []) do
-    with {:ok, envelope} <- envelope(result),
-         {:ok, class} <- Elzoo.RetryTimeout.classify(envelope),
-         {:ok, decision} <- Elzoo.RetryTimeout.decide(policy, attempts, class) do
-      case decision do
-        # Only an attested no-send result is redispatched, whatever the policy's
-        # mode: a :redispatch_idempotent policy would permit dispatched results,
-        # but no provider here supplies an idempotency or no-effect ground.
-        :retry ->
-          if result in Outcome.no_send(),
-            do: delay(policy, attempts, opts),
-            else: {:stop, :unresolved}
-
-        other ->
-          {:stop, other}
-      end
-    end
-  end
-
-  defp delay(policy, attempts, opts) do
-    {:ok, ms} = Elzoo.RetryTimeout.backoff(policy, attempts)
-
-    case {Keyword.get(opts, :now_ms), Keyword.get(opts, :deadline_ms)} do
-      {now, deadline} when is_integer(now) and is_integer(deadline) and now + ms >= deadline ->
-        {:stop, :deadline}
-
-      _ ->
-        {:retry, ms}
+    with {:ok, envelope} <- envelope(result) do
+      Elzoo.RetryTimeout.next(policy, attempts, envelope, opts)
     end
   end
 

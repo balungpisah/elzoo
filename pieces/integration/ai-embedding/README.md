@@ -189,6 +189,12 @@ independently copyable:
 | `provider_timeout`, `timeout` | unknown | timed_out / unknown / unclassified | no |
 | `transport`, `adapter_error` | unknown | unknown / unknown / unclassified | no |
 
+`Elzoo.AiEmbedding.Retry.next/4` owns only this family's failure-tag to
+neutral delivery mapping and delegates the shared decision, backoff and
+inclusive deadline check to `Elzoo.RetryTimeout.next/4`. The embedding
+family's no-send set remains credentials-only, and the two Pieces stay
+independently installable without duplicating retry policy.
+
 `throttled` and `overloaded` are provider-reported rejections after the request
 reached transport (the family rule of ELZ-079 amendment 1): they reach the
 caller with the provider's `retry_after` and are **not redispatched by
