@@ -17805,6 +17805,27 @@
       "issue": 1600,
       "url": "https://github.com/balungpisah/elzoo/issues/1600",
       "issue_body_sha256": "02cf5a2497b1b8e1d4ea95b00a586f799c0ecf3927ff36082c937bf4c3fff094"
+    },
+    {
+      "id": "ELZ-622",
+      "title": "ELZ-622 — assembly/run-host: exercise capacity with a sleeping Unit and a terminal Run",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-622-run-host-capacity-sleep.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1602,
+      "url": "https://github.com/balungpisah/elzoo/issues/1602",
+      "issue_body_sha256": "a3c4089b36035900469d147b44a45a8ba05de823aaf916ae5be6173b55f46186"
     }
   ],
   "entries": [
