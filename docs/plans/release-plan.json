@@ -17700,6 +17700,27 @@
       "issue": 1585,
       "url": "https://github.com/balungpisah/elzoo/issues/1585",
       "issue_body_sha256": "20442fdf63ea8d10d96e89912567fa401517f76c136251dab8b3143bb56953b7"
+    },
+    {
+      "id": "ELZ-617",
+      "title": "ELZ-617 \u2014 state/artifact: check cross-stream indexing and tenant list pages",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-617-artifact-tenant-index-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1587,
+      "url": "https://github.com/balungpisah/elzoo/issues/1587",
+      "issue_body_sha256": "83164da3dd10ddb7086867fff932b8288cf794b761039f78f192cb2f45da4314"
     }
   ],
   "entries": [
