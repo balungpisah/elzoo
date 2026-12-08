@@ -17427,6 +17427,321 @@
       "issue": 1557,
       "url": "https://github.com/balungpisah/elzoo/issues/1557",
       "issue_body_sha256": "b6861833d564b15e3c68eaf24810b2b5a5939d6d183588fc27fd0aa77440a667"
+    },
+    {
+      "id": "ELZ-604",
+      "title": "ELZ-604 \u2014 delivery/effect-intent: check reservation, send and recovery histories against an independent model",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-604-effect-intent-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1561,
+      "url": "https://github.com/balungpisah/elzoo/issues/1561",
+      "issue_body_sha256": "0b0932776fe5cf5bace24beae134e81dbcb80b82242b53bbccd25401739724a4"
+    },
+    {
+      "id": "ELZ-605",
+      "title": "ELZ-605 \u2014 state/event-log: check conflicting appends, uncertain receipts and replay against a committed-prefix model",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-605-event-log-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1563,
+      "url": "https://github.com/balungpisah/elzoo/issues/1563",
+      "issue_body_sha256": "4f50430215b85f1b190ddf4815a6dd2654034f5e6f4ab34952b8ea1c66bd947b"
+    },
+    {
+      "id": "ELZ-606",
+      "title": "ELZ-606 \u2014 integration/sql: check atomic append visibility and guarded prefix snapshots",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-606-postgres-store-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1565,
+      "url": "https://github.com/balungpisah/elzoo/issues/1565",
+      "issue_body_sha256": "a492f2010154bbaf759e708e2eb1cbafe21631d7f5b74172771f8208a4dcd77b"
+    },
+    {
+      "id": "ELZ-607",
+      "title": "ELZ-607 \u2014 state/tenant-isolation: check scoped transaction and connection reuse histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-607-tenant-scope-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1567,
+      "url": "https://github.com/balungpisah/elzoo/issues/1567",
+      "issue_body_sha256": "de754c5ede06e2916cc14234384d987da59bfb0bb335298aa4f7cf927e003fcd"
+    },
+    {
+      "id": "ELZ-608",
+      "title": "ELZ-608 \u2014 state/checkpoint: check checkpoint selection and recovery histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-608-checkpoint-recovery-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1569,
+      "url": "https://github.com/balungpisah/elzoo/issues/1569",
+      "issue_body_sha256": "712d7a411a51fa5c802019458b32fdfb80f5609a369ff462c03fbfc0778489a0"
+    },
+    {
+      "id": "ELZ-609",
+      "title": "ELZ-609 \u2014 state/outbox: check offer, acknowledgment and retention histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-609-outbox-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1571,
+      "url": "https://github.com/balungpisah/elzoo/issues/1571",
+      "issue_body_sha256": "2f178fcabf7f22481c63bc5d1088595ff9b5829dcbb16619aaac15b66d3301e9"
+    },
+    {
+      "id": "ELZ-610",
+      "title": "ELZ-610 \u2014 integration/jobs: check persisted job identity and admission histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-610-jobs-admission-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1573,
+      "url": "https://github.com/balungpisah/elzoo/issues/1573",
+      "issue_body_sha256": "14169e4a7a336fd8aac34ebc0ee3f58b899f308e9122d3758bea8596886f6723"
+    },
+    {
+      "id": "ELZ-611",
+      "title": "ELZ-611 \u2014 integration/jobs: check relay delivery and acknowledgment histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-611-jobs-relay-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1575,
+      "url": "https://github.com/balungpisah/elzoo/issues/1575",
+      "issue_body_sha256": "7997e213d7e47de00c6e8e94c5086a55ee536ddf93f7393add4560eb30ccc753"
+    },
+    {
+      "id": "ELZ-612",
+      "title": "ELZ-612 \u2014 state/lease: check lease authority, expiry and revision fences",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-612-lease-authority-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1577,
+      "url": "https://github.com/balungpisah/elzoo/issues/1577",
+      "issue_body_sha256": "40d94bacdf4b973b92cd94486bfba4c41c2b2d9e8ccae4e886527c4565753a91"
+    },
+    {
+      "id": "ELZ-613",
+      "title": "ELZ-613 \u2014 state/artifact: check staged version and object-commit histories",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-613-artifact-version-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1579,
+      "url": "https://github.com/balungpisah/elzoo/issues/1579",
+      "issue_body_sha256": "251a1e9e2c8dda7c66c314d4b801c9faf886537ac1fb4ed0bf0074b6196f6091"
+    },
+    {
+      "id": "ELZ-614",
+      "title": "ELZ-614 \u2014 state/artifact: check durable deletion and absence confirmation",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-614-artifact-cleanup-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1581,
+      "url": "https://github.com/balungpisah/elzoo/issues/1581",
+      "issue_body_sha256": "19c44c608e9aaabc66427c03b1e13644b64a75354941e441a4f958719598333f"
+    },
+    {
+      "id": "ELZ-615",
+      "title": "ELZ-615 \u2014 state/artifact: check paged stray-object sweeping and resumption",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-615-artifact-page-sweep-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1583,
+      "url": "https://github.com/balungpisah/elzoo/issues/1583",
+      "issue_body_sha256": "43fef68c3512e9eb9412121ef7824b524192a27ab85e8ad35f0ef8778560dae2"
+    },
+    {
+      "id": "ELZ-616",
+      "title": "ELZ-616 \u2014 state/artifact: check per-artifact checkpoint publication and retention",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-07",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-616-artifact-checkpoint-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1585,
+      "url": "https://github.com/balungpisah/elzoo/issues/1585",
+      "issue_body_sha256": "20442fdf63ea8d10d96e89912567fa401517f76c136251dab8b3143bb56953b7"
+    },
+    {
+      "id": "ELZ-617",
+      "title": "ELZ-617 \u2014 state/artifact: check cross-stream indexing and tenant list pages",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-617-artifact-tenant-index-model-checker.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1587,
+      "url": "https://github.com/balungpisah/elzoo/issues/1587",
+      "issue_body_sha256": "83164da3dd10ddb7086867fff932b8288cf794b761039f78f192cb2f45da4314"
+    },
+    {
+      "id": "ELZ-620",
+      "title": "ELZ-620 — share the AI retry decision while preserving independent interfaces",
+      "kind": "published",
+      "release": "V1B",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-08",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-620-shared-ai-retry-decision.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1593,
+      "url": "https://github.com/balungpisah/elzoo/issues/1593",
+      "issue_body_sha256": "2207b315cff6fe7b1f756cd8dcec63a0ad334c13edb60d26fa7f61cd9dda3a74"
     }
   ],
   "entries": [

@@ -25,6 +25,23 @@ defmodule Elzoo.ArtifactTest do
            committed_abort_refuses deleted_refuses
            staged_erase_deletes committed_due_erase_deletes committed_live_erase_deletes)
 
+  @tag :artifact_index_memory_history
+  @tag timeout: 240_000
+  test "tenant index histories preserve raw membership and visible pages" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.IndexHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   defp law_line(law) do
     @source
     |> String.split("\n")
@@ -46,6 +63,23 @@ defmodule Elzoo.ArtifactTest do
   defp caller(tenant, opts \\ []), do: H.caller(tenant, opts)
 
   defp id(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
+
+  @tag :cleanup_memory_history
+  @tag timeout: 240_000
+  test "cleanup histories reconcile the journal, replies and physical bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.CleanupHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
 
   # ── construction and validation ─────────────────────────────────────
 
@@ -205,6 +239,23 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, [%{version: 1}]} = Artifact.versions(art, c, aid)
   end
 
+  @tag :sweep_memory_history
+  @tag timeout: 240_000
+  test "page walks preserve claimable and recorded objects across interruption" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.PageSweepHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
+  end
+
   test "L2 new_version increments and head follows" do
     if not s3?(), do: raise("ELZOO_TEST_S3_* required (fail closed)")
     %{art: art} = memory()
@@ -322,6 +373,23 @@ defmodule Elzoo.ArtifactTest do
              Artifact.status(art, c, %{artifact_id: aid, version: 1})
 
     assert {:error, {:object_store_unknown, _}} = Artifact.commit(art, c, aid, 1)
+  end
+
+  @tag :artifact_checkpoint_memory_history
+  @tag timeout: 240_000
+  test "checkpoint histories preserve artifact versions through retention" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.CheckpointHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
   end
 
   test "L9 staging past its ttl is :staging_expired" do
@@ -2972,5 +3040,22 @@ defmodule Elzoo.ArtifactTest do
   test "ELZ-534 a previous tree seeds migration and confirms all pending versions" do
     {m, fake} = fake_memory()
     Elzoo.Artifact.CleanupScenarios.migration(m, fake)
+  end
+
+  @tag :artifact_memory_history
+  @tag timeout: 240_000
+  test "bounded version histories agree with Memory and object bytes" do
+    fx = H.memory(object_store: H.config!())
+
+    try do
+      Elzoo.Artifact.VersionHistory.run(
+        :memory,
+        fx,
+        "pieces/state/artifact/test/elzoo/artifact_test.exs"
+      )
+    after
+      GenServer.stop(fx.memory)
+      GenServer.stop(fx.clock)
+    end
   end
 end

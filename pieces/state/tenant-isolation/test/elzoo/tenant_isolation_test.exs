@@ -978,4 +978,388 @@ defmodule Elzoo.TenantIsolationTest do
       IO.puts("TenantIsolation non-owner boundary: EXERCISED")
     end
   end
+
+  @scope_events [
+    :wide,
+    :narrow,
+    :other,
+    :empty,
+    :insert,
+    :edit,
+    :delete,
+    :rollback,
+    :error,
+    :raise,
+    :nested
+  ]
+  @scope_schedules [:parallel_commit, :parallel_rollback, :deadline]
+
+  @tag :scope_history
+  @tag timeout: 120_000
+  test "ELZ-607 scoped callbacks and pool reuse agree with committed fixture rows", %{p: p} do
+    role = System.fetch_env!("ELZOO_TEST_APP_ROLE")
+    assert role =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/
+    admin!("GRANT USAGE ON SCHEMA #{p} TO #{role}")
+    admin!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA #{p} TO #{role}")
+    admin!("GRANT USAGE ON ALL SEQUENCES IN SCHEMA #{p} TO #{role}")
+
+    for repo <- [AppRepo, LogRepo] do
+      Harness.start!(repo,
+        pool_size: 1,
+        after_connect: {Postgrex, :query!, ["SET ROLE #{role}", []]}
+      )
+
+      assert [[^role]] = qr!(repo, "SELECT current_user")
+    end
+
+    seed = String.to_integer(System.get_env("ELZOO_SCOPE_SEED", "607"))
+    :rand.seed(:exsss, {607, seed, 1})
+    soak = System.get_env("ELZOO_SCOPE_SOAK") == "1"
+    {count, depth} = if soak, do: {32, 12}, else: {4, 6}
+    random_events = @scope_events ++ [:parallel_commit, :parallel_rollback]
+
+    histories =
+      case System.get_env("ELZOO_SCOPE_REPLAY") do
+        nil ->
+          singletons = Enum.map(@scope_events, &[&1])
+          pairs = for a <- @scope_events, b <- @scope_events, do: [a, b]
+          schedules = for event <- @scope_schedules, do: [event, :other, :insert, :narrow]
+          random = for _ <- 1..count, do: for(_ <- 1..depth, do: Enum.random(random_events))
+          singletons ++ pairs ++ schedules ++ random
+
+        replay ->
+          [
+            Enum.map(String.split(replay, ",", trim: true), fn token ->
+              Enum.find(@scope_events ++ @scope_schedules, &(Atom.to_string(&1) == token)) ||
+                flunk("unknown scope event #{token}")
+            end)
+          ]
+      end
+
+    runner = {p, start_supervised!(Task.Supervisor)}
+    started = System.monotonic_time(:millisecond)
+
+    Enum.each(histories, fn trace ->
+      case scope_history(runner, trace) do
+        :ok ->
+          :ok
+
+        {:failed, invariant, original_expected, original_observed} ->
+          candidate = shrink_scope(runner, trace, invariant)
+
+          {minimal, expected, observed} =
+            case scope_history(runner, candidate) do
+              {:failed, ^invariant, expected, observed} -> {candidate, expected, observed}
+              _ -> {trace, original_expected, {:intermittent, original_observed}}
+            end
+
+          flunk(
+            "seed=#{seed} invariant=#{inspect(invariant)} minimal=#{inspect(minimal)} " <>
+              "expected=#{inspect(expected)} observed=#{inspect(observed)}\n" <>
+              "ELZOO_SCOPE_SEED=#{seed} ELZOO_SCOPE_REPLAY=#{Enum.join(minimal, ",")} " <>
+              "mix test --only scope_history pieces/state/tenant-isolation/test/elzoo/tenant_isolation_test.exs"
+          )
+      end
+    end)
+
+    commands = Enum.sum(Enum.map(histories, &length/1))
+
+    IO.puts(
+      "ELZOO tenant histories seed=#{seed} histories=#{length(histories)} commands=#{commands} elapsed_ms=#{System.monotonic_time(:millisecond) - started}"
+    )
+  end
+
+  defp shrink_scope(runner, trace, invariant) do
+    smaller =
+      trace
+      |> Enum.with_index()
+      |> Enum.find_value(fn {_, i} ->
+        candidate = List.delete_at(trace, i)
+        if match?({:failed, ^invariant, _, _}, scope_history(runner, candidate)), do: candidate
+      end)
+
+    if smaller, do: shrink_scope(runner, smaller, invariant), else: trace
+  end
+
+  defp scope_expect(_, equal, equal), do: :ok
+  defp scope_expect(label, wanted, actual), do: throw({:failed, label, wanted, actual})
+
+  # Reset caller-local state for every shrink attempt while keeping the same
+  # physical connection available throughout the history.
+  defp scope_history({p, supervisor}, trace) do
+    task = Task.Supervisor.async_nolink(supervisor, fn -> run_scope_history(p, trace) end)
+
+    try do
+      case Task.yield(task, 30_000) || Task.shutdown(task, :brutal_kill) do
+        {:ok, result} -> result
+        {:exit, reason} -> {:failed, {:caller_exit, exit_kind(reason)}, :returned, :exited}
+        nil -> {:failed, :caller_timeout, :returned, :timeout}
+      end
+    after
+      # Only this ExUnit case owns this temporary schema. The owner resets its
+      # fixture after every attempt, including failed replays, without changing
+      # the application role or policy. Infrastructure failures surface here.
+      qr!(AdminRepo, "TRUNCATE TABLE #{p}.notes RESTART IDENTITY")
+    end
+  end
+
+  defp exit_kind({reason, _}) when is_atom(reason), do: reason
+  defp exit_kind(reason) when is_atom(reason), do: reason
+  defp exit_kind(_), do: :unexpected
+
+  defp run_scope_history(p, trace) do
+    Process.put({__MODULE__, :history_event}, :fixture)
+    a = "fixture-a"
+    b = "fixture-b"
+    fixture = %{p: p, a: a, b: b, backend: List.last(outside(AppRepo, p))}
+    rows = for tenant <- [a, b], space <- ["blue", "red"], do: [tenant, space, "base-#{space}"]
+
+    # Single-space setup establishes an independent fixture for each replay.
+    for [tenant, space, body] <- rows do
+      scope = %{tenant: tenant, spaces: [space]}
+
+      seed_result =
+        TI.transact(TestRepo, scope, fn ->
+          store_note(TestRepo, p, [tenant, space, body])
+          {:ok, :seed}
+        end)
+
+      scope_expect(:fixture_write, true, match?({:ok, _}, seed_result))
+    end
+
+    opts = [prefix: p, tenant_column: "tenant", space_column: "space"]
+    scope_expect(:catalog_floor, :ok, TI.verify(AppRepo, {p, "notes"}, opts))
+
+    Enum.reduce(Enum.with_index(trace, 1), {:wide, rows}, fn {event, index}, {old, rows} ->
+      Process.put({__MODULE__, :history_event}, event)
+      mode = if event in [:wide, :narrow, :other, :empty], do: event, else: old
+      scope = history_scope(fixture, mode)
+      next = scope_transition(fixture, scope, event, rows, index)
+      execute_scope(fixture, scope, event, rows, index)
+      scope_expect(:returned_connection, [nil, [], 0, 0, fixture.backend], outside(AppRepo, p))
+
+      for borrower <- [:wide, :other, :empty] do
+        verify_borrower(LogRepo, p, history_scope(fixture, borrower), next)
+      end
+
+      {mode, next}
+    end)
+
+    :ok
+  rescue
+    error ->
+      # Keep credentials and driver diagnostics out of a public replay.
+      # The code, operation and exception type identify the failure.
+      event = Process.get({__MODULE__, :history_event})
+      [{module, function, _, _} | _] = __STACKTRACE__
+
+      code =
+        case error do
+          %Postgrex.Error{postgres: %{code: code}} -> code
+          _ -> :exception
+        end
+
+      {:failed, {event, module, function, error.__struct__, code}, :returned, :raised}
+  catch
+    {:failed, _, _, _} = failure ->
+      failure
+
+    kind, reason ->
+      {:failed, {Process.get({__MODULE__, :history_event}), kind, exit_kind(reason)}, :returned,
+       kind}
+  end
+
+  defp history_scope(f, :wide), do: %{tenant: f.a, spaces: ["blue", "red"]}
+  defp history_scope(f, :narrow), do: %{tenant: f.a, spaces: ["red"]}
+  defp history_scope(f, :other), do: %{tenant: f.b, spaces: ["blue", "red"]}
+  defp history_scope(f, :empty), do: %{tenant: f.a, spaces: []}
+
+  defp visible_notes(rows, scope),
+    do:
+      Enum.filter(rows, fn [tenant, space, _] ->
+        tenant == scope.tenant and space in scope.spaces
+      end)
+      |> Enum.sort()
+
+  defp added_note(%{spaces: []}, _), do: []
+
+  defp added_note(%{tenant: tenant, spaces: [space | _]}, index),
+    do: [[tenant, space, "note-#{index}"]]
+
+  defp scope_transition(f, scope, event, rows, i) do
+    visible = visible_notes(rows, scope)
+
+    case event do
+      :insert -> rows ++ added_note(scope, i)
+      :delete -> rows -- visible
+      :edit -> (rows -- visible) ++ for [t, s, _] <- visible, do: [t, s, "edit-#{i}"]
+      :parallel_commit -> rows ++ [[f.a, "red", "held-#{i}"], [f.b, "blue", "other-#{i}"]]
+      :parallel_rollback -> rows ++ [[f.b, "blue", "other-#{i}"]]
+      _ -> rows
+    end
+  end
+
+  defp store_note(repo, p, [tenant, space, body]) do
+    qr!(repo, "INSERT INTO #{p}.notes (tenant,space,body) VALUES ($1,$2,$3)", [tenant, space, body])
+  end
+
+  defp observe_inside(repo, p, scope, rows) do
+    [[tenant, spaces]] = qr!(repo, "SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()")
+    scope_expect(:installed_scope, {scope.tenant, scope.spaces}, {tenant, spaces})
+    sql_rows = qr!(repo, "SELECT tenant,space,body FROM #{p}.notes ORDER BY tenant,space,body")
+    scope_expect(:visible_rows, visible_notes(rows, scope), sql_rows)
+  end
+
+  defp verify_borrower(repo, p, scope, rows) do
+    result =
+      TI.transact(repo, scope, fn ->
+        observe_inside(repo, p, scope, rows)
+        {:ok, :observed}
+      end)
+
+    scope_expect(:fresh_borrower, {:ok, :observed}, result)
+  end
+
+  defp execute_scope(f, _, event, rows, i) when event in [:parallel_commit, :parallel_rollback] do
+    primary = history_scope(f, :wide)
+    other = history_scope(f, :other)
+    first = [f.a, "red", "held-#{i}"]
+    second = [f.b, "blue", "other-#{i}"]
+
+    outcome =
+      TI.transact(AppRepo, primary, fn ->
+        observe_inside(AppRepo, f.p, primary, rows)
+        store_note(AppRepo, f.p, first)
+        # Both SQL transactions are open. The second physical connection sees
+        # the original committed rows and publishes its own write first.
+        verify_borrower(LogRepo, f.p, primary, rows)
+
+        reply =
+          TI.transact(LogRepo, other, fn ->
+            [[pid]] = qr!(LogRepo, "SELECT pg_backend_pid()")
+            scope_expect(:independent_connection, true, pid != f.backend)
+            observe_inside(LogRepo, f.p, other, rows)
+            store_note(LogRepo, f.p, second)
+            {:ok, :other_committed}
+          end)
+
+        scope_expect(:parallel_writer, {:ok, :other_committed}, reply)
+        observe_inside(AppRepo, f.p, primary, rows ++ [first])
+
+        if event == :parallel_commit,
+          do: {:ok, :first_committed},
+          else: AppRepo.rollback(:first_rolled_back)
+      end)
+
+    expected =
+      if event == :parallel_commit, do: {:ok, :first_committed}, else: {:error, :first_rolled_back}
+
+    scope_expect(:parallel_outcome, expected, outcome)
+  end
+
+  defp execute_scope(f, _, :deadline, rows, i) do
+    scope = history_scope(f, :wide)
+    ref = make_ref()
+
+    capture_log(fn ->
+      result =
+        TI.transact(
+          LogRepo,
+          scope,
+          fn ->
+            observe_inside(LogRepo, f.p, scope, rows)
+            store_note(LogRepo, f.p, [f.a, "red", "expired-#{i}"])
+            send(self(), ref)
+            Process.sleep(650)
+            {:ok, :late}
+          end,
+          timeout: 450
+        )
+
+      scope_expect(:deadline_admission, 1, marker_count(ref))
+      scope_expect(:expired_before_commit, {:error, :unavailable}, result)
+    end)
+
+    # The schedule expired inside the callback. Independently inspect the
+    # committed rows before reusing the timed connection.
+    verify_borrower(AppRepo, f.p, scope, rows)
+  end
+
+  defp execute_scope(f, scope, event, rows, index) do
+    ref = make_ref()
+    value = {:result, index}
+
+    expected =
+      case event do
+        :error -> {:error, {:callback, index}}
+        :rollback -> {:error, {:requested, index}}
+        :raise -> {:raised, "synthetic callback"}
+        _ -> {:ok, value}
+      end
+
+    result =
+      try do
+        TI.transact(
+          AppRepo,
+          scope,
+          fn ->
+            send(self(), ref)
+            observe_inside(AppRepo, f.p, scope, rows)
+
+            case event do
+              op when op in [:insert, :error, :rollback, :raise] ->
+                for row <- added_note(scope, index), do: store_note(AppRepo, f.p, row)
+
+              :edit ->
+                %{num_rows: n} =
+                  SQL.query!(AppRepo, "UPDATE #{f.p}.notes SET body=$1", ["edit-#{index}"],
+                    log: false
+                  )
+
+                scope_expect(:updated_count, length(visible_notes(rows, scope)), n)
+
+              :delete ->
+                %{num_rows: n} = SQL.query!(AppRepo, "DELETE FROM #{f.p}.notes", [], log: false)
+                scope_expect(:deleted_count, length(visible_notes(rows, scope)), n)
+
+              :nested ->
+                marker = make_ref()
+
+                nested =
+                  TI.transact(AppRepo, history_scope(f, :other), fn ->
+                    send(self(), marker)
+                    {:ok, :inner}
+                  end)
+
+                scope_expect(:nested_result, {:error, {:tenant_isolation, :in_transaction}}, nested)
+                scope_expect(:nested_admission, 0, marker_count(marker))
+
+              _ ->
+                :ok
+            end
+
+            case event do
+              :error -> {:error, {:callback, index}}
+              :rollback -> AppRepo.rollback({:requested, index})
+              :raise -> raise ArgumentError, "synthetic callback"
+              _ -> {:ok, value}
+            end
+          end,
+          timeout: 5_000
+        )
+      rescue
+        e in ArgumentError -> {:raised, e.message}
+      end
+
+    scope_expect(:callback_admission, 1, marker_count(ref))
+    scope_expect(:callback_result, expected, result)
+  end
+
+  defp marker_count(marker) do
+    receive do
+      ^marker -> 1 + marker_count(marker)
+    after
+      0 -> 0
+    end
+  end
 end
