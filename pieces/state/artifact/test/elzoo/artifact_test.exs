@@ -680,6 +680,28 @@ defmodule Elzoo.ArtifactTest do
     {H.memory(object_store: config), pid}
   end
 
+  test "FakeS3 releases its listener on shutdown and an independent fixture works" do
+    {first_config, first} = H.fake_s3()
+    first_port = Elzoo.Artifact.FakeS3.port(first)
+    {second_config, second} = H.fake_s3()
+
+    try do
+      assert %{status: :committed} =
+               Elzoo.ObjectStore.put(first_config, "fixture/first", "record")
+
+      assert :ok = GenServer.stop(first)
+
+      assert {:error, :econnrefused} =
+               :gen_tcp.connect({127, 0, 0, 1}, first_port, [:binary], 500)
+
+      assert %{status: :committed} =
+               Elzoo.ObjectStore.put(second_config, "fixture/second", "record")
+    after
+      if Process.alive?(first), do: GenServer.stop(first)
+      if Process.alive?(second), do: GenServer.stop(second)
+    end
+  end
+
   test "L20 new_version and commit enforce the committed head's recorded access" do
     {m, _pid} = fake_memory()
     %{art: art} = m

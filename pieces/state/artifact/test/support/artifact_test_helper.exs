@@ -454,6 +454,8 @@ defmodule Elzoo.Artifact.FakeS3 do
   """
   use GenServer
 
+  @request_timeout_ms 30_000
+
   def start_link,
     do:
       GenServer.start_link(__MODULE__, %{
@@ -482,29 +484,34 @@ defmodule Elzoo.Artifact.FakeS3 do
     {:ok, port} = :inet.port(listen)
     fake = self()
 
-    spawn(fn -> accept_loop(listen, fake) end)
-    |> then(&:gen_tcp.controlling_process(listen, &1))
+    spawn_link(fn -> accept_loop(listen, fake) end)
 
     {:ok, Map.merge(state, %{listen: listen, port: port})}
   end
 
+  @impl true
+  def terminate(_reason, %{listen: listen}), do: :gen_tcp.close(listen)
+
   defp accept_loop(listen, fake) do
-    case :gen_tcp.accept(listen, 30_000) do
+    case :gen_tcp.accept(listen) do
       {:ok, socket} ->
         spawn(fn -> serve(socket, fake) end)
         |> then(&:gen_tcp.controlling_process(socket, &1))
 
         accept_loop(listen, fake)
 
-      _ ->
-        :gen_tcp.close(listen)
+      {:error, :closed} ->
+        :ok
+
+      {:error, reason} ->
+        exit({:fake_s3_accept_failed, reason})
     end
   end
 
   defp serve(socket, fake) do
     case read_request(socket) do
       {:ok, request} ->
-        response = GenServer.call(fake, {:request, request})
+        response = GenServer.call(fake, {:request, request}, @request_timeout_ms)
         :gen_tcp.send(socket, response)
         :gen_tcp.close(socket)
 

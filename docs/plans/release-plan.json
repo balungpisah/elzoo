@@ -17826,6 +17826,27 @@
       "issue": 1602,
       "url": "https://github.com/balungpisah/elzoo/issues/1602",
       "issue_body_sha256": "a3c4089b36035900469d147b44a45a8ba05de823aaf916ae5be6173b55f46186"
+    },
+    {
+      "id": "ELZ-623",
+      "title": "ELZ-623 — state/artifact: keep the loopback object-store fixture available for its owner",
+      "kind": "published",
+      "release": "V2",
+      "stage": "later",
+      "dependencies": [],
+      "status": "published 2026-12-09",
+      "owner_role": "one claimed task worker; coordinator owns independent review and merge queue",
+      "paths": [
+        "tasks/ELZ-623-artifact-s3-fixture-lifetime.md"
+      ],
+      "outputs": [],
+      "acceptance": "Named scenarios and negative controls of the task, the gate its change class requires, exact-head hosted check and the independent review its risk requires.",
+      "product_aims": [
+        "P09"
+      ],
+      "issue": 1604,
+      "url": "https://github.com/balungpisah/elzoo/issues/1604",
+      "issue_body_sha256": "1a872c228c954dc95cb74717ddc5ce4e0c77961c2f1544d0d8e805b8b5aabcc3"
     }
   ],
   "entries": [
