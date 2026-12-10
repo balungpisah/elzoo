@@ -7,15 +7,18 @@ workflow steps verbatim:
 - `.github` and `.github/workflows` are real directories (not symlinks) with the
   exact expected workflow files (`symbolic-check.yml`, `symbolic-gleam.yml`).
 - Strict YAML subset: single document, no directives, no anchors/aliases, no
-  merge keys, no flow mappings, no quoted/non-string keys, no duplicate keys.
+  merge keys, no flow mappings, no quoted/non-string keys, no duplicate keys,
+  lowercase keys in workflow/on/permissions/job/step mappings.
 - No `pull_request_target` or `workflow_run` triggers.
 - Explicit read-only top-level `permissions:` (and read-only job permissions).
 - Every job uses `runs-on: ubuntu-24.04`, no job `container:`, no reusable
   workflow `uses:`.
-- Every step `uses:` action is pinned to a full 40-char commit SHA.
+- Every step `uses:` action is pinned to a full 40-char commit SHA with a valid
+  GitHub owner/repo path (no relative `.` or `..` segments).
 - Every job reachable on a fork `pull_request` (any entry job without `needs` or
   any job using `always()`/`failure()`/`cancelled()`) enforces a fork-PR guard
-  either in its job `if:` or in a refusal step strictly before `actions/checkout`.
+  either in its job `if:` (exact safe disjunction) or in an unconditional
+  refusal step before any `uses:` action.
 """
 import os
 import sys
@@ -41,12 +44,23 @@ EXPECTED_WORKFLOWS = {
 HOSTED_RUNNER = "ubuntu-24.04"
 FORBIDDEN_TRIGGERS = {"pull_request_target", "workflow_run"}
 ALLOWED_PERMISSION_VALUES = {"read", "none"}
-SHA_PIN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
-FORK_JOB_IF = re.compile(
-    r"github\.event_name\s*==\s*'pull_request'\s*&&\s*"
-    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository"
+SHA_PIN = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$"
 )
-UNCONDITIONAL_STATUS_FN = re.compile(r"\b(?:always|failure|cancelled)\s*\(")
+SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch|schedule)'"
+SAFE_PR_CLAUSE = (
+    r"\(\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*"
+    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\s*\)"
+)
+FORK_JOB_IF = re.compile(
+    rf"^\$\{{\{{\s*(?:{SAFE_NON_PR_CLAUSE}\s*\|\|\s*)*{SAFE_PR_CLAUSE}"
+    rf"(?:\s*\|\|\s*{SAFE_NON_PR_CLAUSE})*\s*\}}\}}$"
+)
+UNCONDITIONAL_STATUS_FN = re.compile(r"\b(?:always|failure|cancelled)\s*\(", re.IGNORECASE)
+EXPR_EVENT = re.compile(r"^\$\{\{\s*github\.event_name\s*\}\}$")
+EXPR_HEAD_REPO = re.compile(r"^\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}$")
+EXPR_REPO = re.compile(r"^\$\{\{\s*github\.repository\s*\}\}$")
 
 
 def load_yaml_parser():
@@ -107,32 +121,54 @@ def fail(path, message):
     raise ValueError(f"{path}: {message}")
 
 
+def require_lowercase_keys(path, mapping, context):
+    for key in mapping:
+        if not isinstance(key, str) or key != key.lower():
+            fail(path, f"{context}: mapping key {key!r} must be lowercase")
+
+
 def validate_permissions(path, perms, context):
     if not isinstance(perms, dict) or not perms:
         fail(path, f"{context}: explicit read-only permissions mapping is required")
+    require_lowercase_keys(path, perms, context)
     for scope, level in perms.items():
-        if not isinstance(scope, str) or level not in ALLOWED_PERMISSION_VALUES:
+        if not isinstance(level, str) or level not in ALLOWED_PERMISSION_VALUES:
             fail(path, f"{context}: permission {scope!r}={level!r} must be read or none")
 
 
 def trigger_names(path, on_value):
     if isinstance(on_value, str):
-        return {on_value}
-    if isinstance(on_value, list) and all(isinstance(item, str) for item in on_value):
-        return set(on_value)
-    if isinstance(on_value, dict) and all(isinstance(k, str) for k in on_value):
-        return set(on_value)
-    fail(path, "invalid `on` trigger declaration")
+        names = [on_value]
+    elif isinstance(on_value, list) and all(isinstance(item, str) for item in on_value):
+        names = on_value
+    elif isinstance(on_value, dict) and all(isinstance(k, str) for k in on_value):
+        require_lowercase_keys(path, on_value, "on triggers")
+        names = list(on_value.keys())
+    else:
+        fail(path, "invalid `on` trigger declaration")
+    for name in names:
+        if name != name.lower():
+            fail(path, f"on trigger {name!r} must be lowercase")
+    return set(names)
+
+
+def valid_sha_pin(ref):
+    if not isinstance(ref, str) or not SHA_PIN.fullmatch(ref):
+        return False
+    repo_part = ref.split("@", 1)[0]
+    return all(seg not in (".", "..") for seg in repo_part.split("/"))
 
 
 def has_fork_if_gate(job):
     cond = job.get("if")
     if not isinstance(cond, str) or UNCONDITIONAL_STATUS_FN.search(cond):
         return False
-    return bool(FORK_JOB_IF.search(cond))
+    return bool(FORK_JOB_IF.fullmatch(cond.strip()))
 
 
 def is_fork_refusal_step(step):
+    if "if" in step or "continue-on-error" in step:
+        return False
     run = step.get("run")
     env = step.get("env")
     if not isinstance(run, str) or not isinstance(env, dict):
@@ -141,28 +177,31 @@ def is_fork_refusal_step(step):
     for k, v in env.items():
         if not isinstance(k, str) or not isinstance(v, str):
             continue
-        if "github.event_name" in v:
+        stripped = v.strip()
+        if EXPR_EVENT.fullmatch(stripped):
             event_var = k
-        if "github.event.pull_request.head.repo.full_name" in v:
+        elif EXPR_HEAD_REPO.fullmatch(stripped):
             head_var = k
-        if "github.repository" in v:
+        elif EXPR_REPO.fullmatch(stripped):
             repo_var = k
-    if not (event_var and head_var and repo_var):
+    if not (event_var and head_var and repo_var) or len({event_var, head_var, repo_var}) != 3:
         return False
-    return (
-        f"${event_var}" in run
-        and f"${head_var}" in run
-        and f"${repo_var}" in run
-        and "pull_request" in run
-        and "!=" in run
-        and bool(re.search(r"\bexit\s+[1-9][0-9]*\b", run))
+
+    active = "\n".join(
+        line for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")
     )
+    pattern = re.compile(
+        rf'\bif\s+\[\s*"\${re.escape(event_var)}"\s*=\s*pull_request\s*\]\s*&&\s*'
+        rf'\[\s*"\${re.escape(head_var)}"\s*!=\s*"\${re.escape(repo_var)}"\s*\];\s*then\b'
+        rf'.*?\bexit\s+[1-9][0-9]*\b.*?\bfi\b',
+        re.DOTALL,
+    )
+    return bool(pattern.search(active))
 
 
-def has_pre_checkout_fork_refusal(steps):
+def has_pre_uses_fork_refusal(steps):
     for step in steps:
-        uses = step.get("uses")
-        if isinstance(uses, str) and uses.startswith("actions/checkout@"):
+        if "uses" in step:
             return False
         if is_fork_refusal_step(step):
             return True
@@ -189,11 +228,12 @@ def validate_workflow(parser, path, required_jobs):
 
     if not isinstance(doc, dict):
         fail(path, "workflow root must be a YAML mapping")
+    require_lowercase_keys(path, doc, "workflow root")
 
     if "on" not in doc:
         fail(path, "workflow must declare `on` triggers")
     triggers = trigger_names(path, doc["on"])
-    forbidden = triggers & FORBIDDEN_TRIGGERS
+    forbidden = {t.lower() for t in triggers} & FORBIDDEN_TRIGGERS
     if forbidden:
         fail(path, f"forbidden triggers: {', '.join(sorted(forbidden))}")
 
@@ -212,6 +252,7 @@ def validate_workflow(parser, path, required_jobs):
     for job_name, job in jobs.items():
         if not isinstance(job, dict):
             fail(path, f"job {job_name}: job definition must be a mapping")
+        require_lowercase_keys(path, job, f"job {job_name}")
         if "uses" in job:
             fail(path, f"job {job_name}: reusable workflow jobs are not permitted")
         if "container" in job:
@@ -227,9 +268,10 @@ def validate_workflow(parser, path, required_jobs):
         for idx, step in enumerate(steps, 1):
             if not isinstance(step, dict):
                 fail(path, f"job {job_name} step {idx}: step must be a mapping")
+            require_lowercase_keys(path, step, f"job {job_name} step {idx}")
             if "uses" in step:
                 ref = step["uses"]
-                if not isinstance(ref, str) or not SHA_PIN.fullmatch(ref):
+                if not valid_sha_pin(ref):
                     fail(path, f"job {job_name} step {idx}: action {ref!r} must be pinned to a 40-char commit SHA")
 
         if "pull_request" in triggers:
@@ -238,11 +280,11 @@ def validate_workflow(parser, path, required_jobs):
             is_entry = not needs
             runs_unconditionally = isinstance(cond, str) and bool(UNCONDITIONAL_STATUS_FN.search(cond))
             if is_entry or runs_unconditionally:
-                if not (has_fork_if_gate(job) or has_pre_checkout_fork_refusal(steps)):
+                if not (has_fork_if_gate(job) or has_pre_uses_fork_refusal(steps)):
                     fail(
                         path,
-                        f"job {job_name}: reachable on fork pull_request without a job-level fork gate "
-                        "or a pre-checkout fork refusal step",
+                        f"job {job_name}: reachable on fork pull_request without a safe job-level fork gate "
+                        "or an unconditional pre-uses fork refusal step",
                     )
 
 

@@ -161,33 +161,91 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertEqual(1, self.run_guard().returncode)
                 (self.workflows / target).write_text(CHECK_SRC if idx == 0 else GLEAM_SRC, encoding="utf-8")
 
-    def test_rejects_removed_or_post_checkout_or_toothless_fork_guard(self):
-        # 1. Remove check-plan's job-level fork if: gate (even though check-hosted still mentions fork strings)
+    def test_rejects_case_sensitivity_bypasses(self):
+        cases = [
+            ("symbolic-check.yml", CHECK_SRC.replace("    steps:\n", "    Container: evil:latest\n    steps:\n", 1)),
+            ("symbolic-gleam.yml", GLEAM_SRC.replace("    steps:\n", "    Permissions: write-all\n    steps:\n", 1)),
+            ("symbolic-gleam.yml", GLEAM_SRC.replace("    steps:\n", "    steps:\n      - Uses: evil/action@main\n", 1)),
+            ("symbolic-check.yml", CHECK_SRC.replace("  pull_request:\n", "  Pull_Request_Target:\n", 1)),
+            ("symbolic-check.yml", CHECK_SRC.replace("    if: ${{ needs.check-plan.outputs.run == 'true' }}\n", "    If: ${{ always() }}\n", 1)),
+            ("symbolic-check.yml", CHECK_SRC.replace("    if: ${{ needs.check-plan.outputs.run == 'true' }}\n", "    if: ${{ Always() }}\n", 1)),
+        ]
+        for idx, (filename, mutated) in enumerate(cases):
+            with self.subTest(case=idx):
+                (self.workflows / filename).write_text(mutated, encoding="utf-8")
+                self.assertEqual(1, self.run_guard().returncode)
+                (self.workflows / filename).write_text(CHECK_SRC if filename == "symbolic-check.yml" else GLEAM_SRC, encoding="utf-8")
+
+    def test_rejects_relative_owner_in_sha_pin(self):
+        mutated = re.sub(r"actions/checkout@([0-9a-f]{40})", r"./checkout@\1", CHECK_SRC, count=1)
+        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
+
+    def test_rejects_removed_disabled_inverted_or_pre_uses_fork_guard(self):
+        # 1. Remove check-plan's job-level fork if: gate
         mutated_check = re.sub(r"^    if: \$\{\{ github\.event_name == 'push'.*\n", "", CHECK_SRC, count=1, flags=re.M)
         (self.workflows / "symbolic-check.yml").write_text(mutated_check, encoding="utf-8")
         result = self.run_guard()
         self.assertEqual(1, result.returncode)
         self.assertIn("fork", result.stderr)
+
+        # 2. Inverted job-level fork if: gate
+        inverted = re.sub(
+            r"^    if: \$\{\{ github\.event_name == 'push'.*$",
+            "    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
+            CHECK_SRC,
+            count=1,
+            flags=re.M,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(inverted, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
+
+        # 3. Tautological job-level fork if: gate
+        tautological = re.sub(
+            r"^    if: \$\{\{ github\.event_name == 'push'.*$",
+            "    if: ${{ true || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
+            CHECK_SRC,
+            count=1,
+            flags=re.M,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(tautological, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
         (self.workflows / "symbolic-check.yml").write_text(CHECK_SRC, encoding="utf-8")
 
-        # 2. Replace exit 1 with echo in symbolic-gleam.yml fork refusal step
-        toothless_gleam = GLEAM_SRC.replace("exit 1", "echo skipped")
-        (self.workflows / "symbolic-gleam.yml").write_text(toothless_gleam, encoding="utf-8")
-        self.assertEqual(1, self.run_guard().returncode)
-
-        # 3. Move actions/checkout BEFORE Refuse a fork pull request in symbolic-gleam.yml
-        checkout_block = (
-            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
-            "        with:\n"
-            "          persist-credentials: false\n"
-        )
-        moved_gleam = GLEAM_SRC.replace(checkout_block, "").replace(
-            "      - name: Refuse a fork pull request\n",
-            checkout_block + "      - name: Refuse a fork pull request\n",
-            1,
-        )
-        (self.workflows / "symbolic-gleam.yml").write_text(moved_gleam, encoding="utf-8")
-        self.assertEqual(1, self.run_guard().returncode)
+        # 4. Toothless, disabled, commented-out, literal-env, or post-uses refusal step in symbolic-gleam.yml
+        gleam_cases = [
+            GLEAM_SRC.replace("exit 1", "echo skipped"),
+            GLEAM_SRC.replace(
+                "      - name: Refuse a fork pull request\n",
+                "      - name: Refuse a fork pull request\n        continue-on-error: true\n",
+                1,
+            ),
+            GLEAM_SRC.replace(
+                "      - name: Refuse a fork pull request\n",
+                "      - name: Refuse a fork pull request\n        if: false\n",
+                1,
+            ),
+            GLEAM_SRC.replace(
+                '          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then\n'
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n'
+                '            exit 1\n'
+                '          fi\n',
+                '          # if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then exit 1; fi\n'
+                '          echo bypassed\n',
+                1,
+            ),
+            GLEAM_SRC.replace("EVENT: ${{ github.event_name }}", "EVENT: github.event_name", 1),
+            GLEAM_SRC.replace(
+                "      - name: Refuse a fork pull request\n",
+                "      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1\n"
+                "      - name: Refuse a fork pull request\n",
+                1,
+            ),
+        ]
+        for idx, mutated in enumerate(gleam_cases):
+            with self.subTest(gleam_case=idx):
+                (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+                self.assertEqual(1, self.run_guard().returncode)
 
 
 if __name__ == "__main__":
