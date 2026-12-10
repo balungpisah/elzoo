@@ -316,13 +316,13 @@ def parse_raw(output):
 
 
 def diff_argv(base, head):
-    """The one Git command that both the workflow and the queue run: the changes of the head since the merge
+    """The one Git command used by the workflow and local checks: the changes of the head since the merge
     base. Object names are written in full (--no-abbrev); a revision may not start with a dash."""
     for value in (base, head):
         if not re.fullmatch(r"[0-9a-f]{40}|[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}", value or ""):
             raise Unclear("unsafe revision argument")
-    # --ignore-submodules=none and --no-relative: a diff.ignoreSubmodules or diff.relative setting of the host
-    # (the queue runs on a person's machine) must not hide a gitlink or a path outside the working directory.
+    # --ignore-submodules=none and --no-relative: a local diff.ignoreSubmodules or diff.relative setting
+    # must not hide a gitlink or a path outside the working directory.
     return ["git", "diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-relative",
             f"{base}...{head}", "--"]
 

@@ -42,7 +42,7 @@ A task is done only when the implementation and Contract match the issue, hosted
 checks pass on the merged head, external contracts are named rather than
 presented as proofs, and required independent review is complete.
 
-Proof, test, monitor and upstream contract remain distinct claims. Passing a
+Proof, type check, test, monitor and upstream contract remain distinct claims. Passing a
 test does not prove an unbounded property. Better wording does not upgrade
 evidence. A known limitation is a successful handoff when stated clearly.
 

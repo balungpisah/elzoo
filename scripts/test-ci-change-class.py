@@ -195,7 +195,7 @@ class RangeClassification(unittest.TestCase):
         repo.git("config", "diff.ignoreSubmodules", "all")
         repo.git("config", "diff.relative", "true")
         repo.branch(lambda: (repo.write("docs/b.md", "b\n"), repo.gitlink("docs/sub")))
-        # With the host setting, a plain diff does not list the gitlink; the queue's command does.
+        # With the host setting, a plain diff does not list the gitlink; diff_argv does.
         plain = subprocess.run(["git", "-C", repo.dir, "diff", "--raw", "HEAD^1...HEAD^2"], capture_output=True, text=True).stdout
         self.assertNotIn("160000", plain)
         self.assertFalse(repo.github())
@@ -219,7 +219,7 @@ class RangeClassification(unittest.TestCase):
 
 
 class GitRepository(unittest.TestCase):
-    """Real Git: the same commands that the workflow and the queue run."""
+    """Real Git: the same commands that the CI workflow runs."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="elzoo-class-test-")
@@ -822,8 +822,10 @@ class AllowlistGuard(unittest.TestCase):
         self.assertEqual(set(reads), found)
         # ELZ-073 (review note): the literal itself is reported, not only the file.
         literals = {file: [lit for _key, found_literals in documentation_literals(scratch).items() if _key[0] == file
-                           for lit, _number in found_literals] for file in ("test/ac_test.exs", "lib/ad.ex")}
-        self.assertEqual({"test/ac_test.exs": ["AGENTS.md"], "lib/ad.ex": ["AGENTS.md"]}, literals)
+                           for lit, _number in found_literals]
+                    for file in ("test/ac_test.exs", "lib/ad.ex", "test/ae_test.exs")}
+        self.assertEqual({"test/ac_test.exs": ["AGENTS.md"], "lib/ad.ex": ["AGENTS.md"],
+                          "test/ae_test.exs": ["CLAUDE.md"]}, literals)
 
     def test_a_new_read_in_a_file_with_a_reviewed_line_is_still_new(self):
         # The reviewed list is keyed by the line itself, so a root README read added next to a piece README line
@@ -959,7 +961,7 @@ class PieceOnly(unittest.TestCase):
         self.assertEqual(["core/port", "integration/ai-text-anthropic", "state/new-piece"], ids)
 
     def test_index_generated_and_documentation_files_may_come_with_a_piece(self):
-        for extra in sorted(cc.INDEX_FILES) + ["docs/a.md", "tasks/ELZ-200.md", "AGENTS.md", "README.md"]:
+        for extra in sorted(cc.INDEX_FILES) + ["docs/a.md", "tasks/ELZ-200.md", "AGENTS.md", "CLAUDE.md", "README.md"]:
             with self.subTest(extra=extra):
                 self.assertEqual((True, ["core/port"]),
                                  cc.piece_only([file_entry("pieces/core/port/lib/x.ex"), file_entry(extra)]))

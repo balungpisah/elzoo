@@ -143,7 +143,7 @@ def digest(ids):
 
 
 def shards_from_bytes(catalogue_bytes, constants_bytes):
-    """The partition from the two files' bytes, as the queue reads them with `git show <head>:<path>`."""
+    """The partition from the two files' bytes (for example read via `git show <rev>:<path>`)."""
     constants = read_json(constants_bytes)
     if constants_shape(constants_bytes) == MATRIX_ROOT:
         constants = {key: constants[key] for key in AGGREGATE_KEYS}

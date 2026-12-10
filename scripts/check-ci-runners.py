@@ -166,6 +166,23 @@ def has_fork_if_gate(job):
     return bool(FORK_JOB_IF.fullmatch(cond.strip()))
 
 
+def validate_defaults(path, defaults, context):
+    if not isinstance(defaults, dict):
+        fail(path, f"{context}: defaults must be a mapping")
+    require_lowercase_keys(path, defaults, context)
+    if "run" in defaults:
+        run_defaults = defaults["run"]
+        if not isinstance(run_defaults, dict):
+            fail(path, f"{context}.run: must be a mapping")
+        require_lowercase_keys(path, run_defaults, f"{context}.run")
+        if "shell" in run_defaults:
+            fail(path, f"{context}.run: custom default shell is not permitted")
+
+
+SHELL_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+NONZERO_EXIT = r"(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])"
+
+
 def is_fork_refusal_step(step):
     if "if" in step or "continue-on-error" in step or "shell" in step:
         return False
@@ -175,7 +192,7 @@ def is_fork_refusal_step(step):
         return False
     event_var = head_var = repo_var = None
     for k, v in env.items():
-        if not isinstance(k, str) or not isinstance(v, str):
+        if not isinstance(k, str) or not isinstance(v, str) or not SHELL_IDENT.fullmatch(k):
             continue
         stripped = v.strip()
         if EXPR_EVENT.fullmatch(stripped):
@@ -191,10 +208,10 @@ def is_fork_refusal_step(step):
         line.strip() for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")
     )
     pattern = re.compile(
-        rf'if\s+\[\s*"\${re.escape(event_var)}"\s*=\s*pull_request\s*\]\s*&&\s*'
-        rf'\[\s*"\${re.escape(head_var)}"\s*!=\s*"\${re.escape(repo_var)}"\s*\];\s*then\n'
-        rf'(?:echo\s+[^\n]+\n)*'
-        rf'exit\s+[1-9][0-9]*\n'
+        rf'if[ \t]+\[[ \t]+"?\${re.escape(event_var)}"?[ \t]+=[ \t]+pull_request[ \t]+\][ \t]+&&[ \t]+'
+        rf'\[[ \t]+"\${re.escape(head_var)}"[ \t]+!=[ \t]+"\${re.escape(repo_var)}"[ \t]+\];[ \t]*then\n'
+        rf'(?:echo[ \t]+(?:"[^"$`\\]*"|\'[^\']*\')\n)*'
+        rf'exit[ \t]+{NONZERO_EXIT}\n'
         rf'fi'
     )
     return bool(pattern.fullmatch(active))
@@ -241,6 +258,8 @@ def validate_workflow(parser, path, required_jobs):
     if "permissions" not in doc:
         fail(path, "top-level explicit read-only `permissions` is required")
     validate_permissions(path, doc["permissions"], "top-level permissions")
+    if "defaults" in doc:
+        validate_defaults(path, doc["defaults"], "top-level defaults")
 
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
@@ -262,6 +281,8 @@ def validate_workflow(parser, path, required_jobs):
             fail(path, f"job {job_name}: every job must use runs-on: {HOSTED_RUNNER}")
         if "permissions" in job:
             validate_permissions(path, job["permissions"], f"job {job_name} permissions")
+        if "defaults" in job:
+            validate_defaults(path, job["defaults"], f"job {job_name} defaults")
 
         steps = job.get("steps")
         if not isinstance(steps, list) or not steps:

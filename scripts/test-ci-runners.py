@@ -251,6 +251,44 @@ class CiRunnerGuardTest(unittest.TestCase):
                 '          exit 0\n          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then\n',
                 1,
             ),
+            # Echo command separator, backslash continuation, newline, command substitution, exit 256
+            GLEAM_SRC.replace(
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n',
+                '            echo "fork"; exit 0\n',
+                1,
+            ),
+            GLEAM_SRC.replace(
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n',
+                '            echo "fork" \\\n',
+                1,
+            ),
+            GLEAM_SRC.replace(
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n',
+                '            echo\n            exit 0\n',
+                1,
+            ),
+            GLEAM_SRC.replace(
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n',
+                '            echo "$(id)"\n',
+                1,
+            ),
+            GLEAM_SRC.replace("exit 1", "exit 256", 1),
+            # Job-level and workflow-level defaults.run.shell (+ case-sensitivity)
+            GLEAM_SRC.replace(
+                "        working-directory: spikes/gleam_ui\n",
+                "        working-directory: spikes/gleam_ui\n        shell: true {0}\n",
+                1,
+            ),
+            GLEAM_SRC.replace(
+                "        working-directory: spikes/gleam_ui\n",
+                "        working-directory: spikes/gleam_ui\n        Shell: true {0}\n",
+                1,
+            ),
+            GLEAM_SRC.replace(
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\ndefaults:\n  run:\n    shell: true {0}\n",
+                1,
+            ),
         ]
         for idx, mutated in enumerate(gleam_cases):
             with self.subTest(gleam_case=idx):

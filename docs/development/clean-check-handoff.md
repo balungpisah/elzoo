@@ -1,5 +1,8 @@
 # Clean-check handoff for the current exemplar
 
+> **Historical bootstrap record.** Do not use this file as active workflow
+> rules; see [AGENTS.md](../../AGENTS.md).
+
 ELZ-012 records reproducibility of the existing exemplar and selected P1/P2/P3
 Assemblies. The task's historical `core/grounding` and `verification/clean-check`
 headings name this evidence handoff: no executable Piece or readiness promotion
