@@ -349,4 +349,3 @@ code at 1.8.1, held by drift tests.
   `Elzoo.McpClient.Ledger` (which owns and tears down `ExMCP.Client` on exit or
   supervisor shutdown); the public `connect/2`, `close/1`, `list_tools/1`, and
   `call_tool/3` APIs are unchanged.
-

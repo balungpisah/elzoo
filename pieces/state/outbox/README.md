@@ -33,4 +33,3 @@ consumer assumptions are distinct; no disk durability or exactly-once claim.
 ## Changes
 
 - **2026-12-10:** `pending/3` uses the Store's single-snapshot `pending_snapshot/3` callback when supported (reading pending outbox rows and the stream head under one snapshot, falling back to `pending/3` + `head/2` on Stores without it).
-

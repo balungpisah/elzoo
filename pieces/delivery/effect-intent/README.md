@@ -243,5 +243,3 @@ and dependency tags), as exercised by the copy test.
 
 - **2026-12-10 (breaking):** Replaced `:erlang.term_to_binary` / `:erlang.binary_to_term` with canonical OTP-invariant `EZC1` binary framing (`Model.binary/1`, `Model.decode_term/2`, and `Binding.compile!/1` descriptor digest). Rejects raw ETF (`131`), non-canonical varints/integers, unknown atoms, unsorted/duplicate map keys, nesting depth above 64, and trailing bytes. Also aligns checkpoint `seen` sizing with `state/event-log` v2 O(1) boundary witnesses. **To move:** re-initialize intent streams and bindings under the new codec.
 - **2026-12-10 (breaking):** Optional (`{:optional, _}`) evidence entries are now capped at `256` (`Model.max_optional_evidence/0`), permanently reserving all `768` (`256 * 3`) priority slots so repeated refused observations on an active attempt can no longer exhaust capacity needed by a later permitted `:rearm` and dispatch. **To move:** callers asserting exact optional refusal counts should expect `257` retained refusals on attempt 1 (`1` priority + `256` optional) before `{:not_retained, :capacity}`.
-
-

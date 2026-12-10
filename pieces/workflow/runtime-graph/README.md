@@ -179,4 +179,3 @@ Application-owned module, Apache-2.0; no new dependency or pin.
   overruns with `{:refused, [%{path: [], code: :invalid_schema}]}`. Consumers must
   copy `core/payload-schema` alongside `workflow/runtime-graph` (already a transitive
   dependency via `domain/recipe-graph`).
-
