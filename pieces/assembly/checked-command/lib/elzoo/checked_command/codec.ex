@@ -20,6 +20,17 @@ defmodule Elzoo.CheckedCommand.Codec do
     @stream_prefix <> Base.url_encode64(encoded, padding: false)
   end
 
+  def stream(tenant, resource) when is_binary(tenant) and is_binary(resource) do
+    digest =
+      :crypto.hash(
+        :sha256,
+        <<"cc2", byte_size(tenant)::unsigned-big-32, tenant::binary,
+          byte_size(resource)::unsigned-big-32, resource::binary>>
+      )
+
+    "cc2:" <> Base.encode16(digest, case: :lower)
+  end
+
   def decode_stream(<<@stream_prefix, encoded::binary>> = stream_name)
       when byte_size(stream_name) <= 200 do
     with {:ok, bytes} <- Base.url_decode64(encoded, padding: false),

@@ -1216,7 +1216,7 @@ defmodule Elzoo.RunResourceTest do
     assert {:ok, _} = RunResource.command(sent.owner, action(sent, "close", "resource_close"))
     assert snapshot(sent).state.phase == :closing
     model = :sys.get_state(sent.owner).model
-    seq = List.last(:sys.get_state(sent.owner).entries)["seq"]
+    seq = hd(:sys.get_state(sent.owner).entries)["seq"]
 
     report = %{
       "command" => [0, ["observed", open_intent.identity, ["failed", "not_dispatched", nil]]],
@@ -1270,7 +1270,9 @@ defmodule Elzoo.RunResourceTest do
       assert state.model["intents"][c_key]["status"] == "reserved"
 
       [reserved_at | _] =
-        for e <- state.entries, e["command_id"] == ["dispatch", "send-close"], do: e["seq"]
+        for e <- Enum.reverse(state.entries),
+            e["command_id"] == ["dispatch", "send-close"],
+            do: e["seq"]
 
       model =
         offsets
@@ -1939,5 +1941,57 @@ defmodule Elzoo.RunResourceTest do
       {:committed, _} = module.append(store, "run-log", current.revision, rows, [])
       next
     end)
+  end
+
+  test "read_fences_ownership_and_expiry" do
+    # Seized lease causes read/2 to fail closed with :ownership_lost and stop the stale owner.
+    seized = fixture() |> open()
+    ref = Process.monitor(seized.owner)
+
+    {:held, _} =
+      Lease.seize(
+        seized.lease,
+        seized.options.held.live.key,
+        "replacement",
+        60_000,
+        :operator_takeover
+      )
+
+    assert {:error, :ownership_lost} = RunResource.read(seized.owner, 0)
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1_000
+
+    # Expired lease (with no seizure) also fails closed on read/2 and stops the stale owner.
+    expired = fixture() |> open()
+    ref2 = Process.monitor(expired.owner)
+    :ok = Clock.advance(expired.lease_clock, 60_000_000)
+    assert {:error, :ownership_lost} = RunResource.read(expired.owner, 0)
+    assert_receive {:DOWN, ^ref2, :process, _, :normal}, 1_000
+  end
+
+  test "transient_unavailable_preserves_owner_within_ttl_and_entries_remain_ascending" do
+    f = fixture() |> open()
+    assert {:ok, _} = cmd(f, "tick-1", :tick)
+    assert {:ok, _} = cmd(f, "tick-2", :tick)
+
+    # Inject transient :unavailable on :head during :renew timer and command; owner stays alive.
+    Memory.fault(f.store, :head, :unavailable)
+    send(f.owner, :renew)
+    Process.sleep(20)
+    assert Process.alive?(f.owner)
+
+    Memory.fault(f.store, :head, :unavailable)
+    assert {:error, :unavailable} = cmd(f, "tick-3", :tick)
+    assert Process.alive?(f.owner)
+
+    # Once store recovers, commands and cursor reads work normally in ascending seq order.
+    assert {:ok, %{seq: s3}} = cmd(f, "tick-3", :tick)
+    {:ok, all} = RunResource.read(f.owner, 0)
+    seqs = Enum.map(all.entries, & &1.seq)
+    assert seqs == Enum.sort(seqs)
+    assert List.last(seqs) == s3
+
+    mid = Enum.at(seqs, div(length(seqs), 2))
+    {:ok, tail} = RunResource.read(f.owner, mid)
+    assert Enum.map(tail.entries, & &1.seq) == Enum.filter(seqs, &(&1 > mid))
   end
 end

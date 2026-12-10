@@ -66,11 +66,14 @@ defmodule Elzoo.DurableLog.Store do
             ) :: {:ok, map() | :none} | {:error, term()}
   @callback pending_snapshot(store(), binary(), pos_integer()) ::
               {:ok, [map()], map()} | {:error, term()}
+  @callback read_acks(store(), [binary()]) ::
+              {:ok, %{optional(binary()) => map() | :absent}} | {:error, term()}
   @optional_callbacks lookup: 3,
                       read_with_prefix_identity: 4,
                       checkpoint_snapshot: 3,
                       previous_checkpoint: 5,
-                      pending_snapshot: 3
+                      pending_snapshot: 3,
+                      read_acks: 2
   @rejections ~w(empty_batch batch_too_large record_too_large invalid_stream invalid_revision unknown_kind unsupported_version invalid_outbox_item checkpoint_too_large checkpoint_beyond_tail checkpoint_below_low_water invalid_retention_range retention_beyond_checkpoint retention_beyond_pending_outbox torn_repair_unsupported unfenced_tail caller_transaction invalid_lookup_key duplicate_lookup_key lookup_unsupported)a
 
   def read(store, operation, args) do
@@ -163,6 +166,9 @@ defmodule Elzoo.DurableLog.Store do
   defp read_reply?(:previous_checkpoint, {:ok, c}), do: is_map(c) or c == :none
   defp read_reply?(:lookup, {:ok, row}), do: is_map(row) or row == :absent
   defp read_reply?(:lookup, {:error, :lookup_unsupported}), do: true
+
+  defp read_reply?(:read_acks, {:ok, map}) when is_map(map),
+    do: Enum.all?(map, fn {k, v} -> is_binary(k) and (is_map(v) or v == :absent) end)
 
   defp read_reply?(op, {:ok, row})
        when op in [:read_ack, :read_checkpoint, :read_maintenance, :latest_checkpoint],

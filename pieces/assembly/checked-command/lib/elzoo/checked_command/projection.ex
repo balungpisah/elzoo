@@ -22,10 +22,10 @@ defmodule Elzoo.CheckedCommand.Projection do
 
   def kind, do: @kind
 
-  def new(tenant) do
+  def new(tenant, stream \\ nil) do
     %{
       tenant: tenant,
-      stream: Codec.stream(tenant),
+      stream: stream || Codec.stream(tenant),
       revision: 0,
       digest: nil,
       low_water: 0,
@@ -42,18 +42,19 @@ defmodule Elzoo.CheckedCommand.Projection do
   # ------------------------------------------------------------------ load
 
   @doc """
-  Load the projection of `tenant`: the newest checkpoint of this Piece's
-  version when it validates, plus the rows after its anchor; with no usable
-  checkpoint, the whole stream when nothing is pruned.
+  Load the projection of `tenant` (on its tenant stream or an explicit sharded
+  `stream`): the newest checkpoint of this Piece's version when it validates,
+  plus the rows after its anchor; with no usable checkpoint, the whole stream
+  when nothing is pruned.
   """
-  def load(store, tenant) do
-    stream = Codec.stream(tenant)
+  def load(store, tenant, stream \\ nil) do
+    stream = stream || Codec.stream(tenant)
 
     with %{append_visibility: :atomic} <- Store.read(store, :capabilities, []),
          {:ok, head} <- Store.read(store, :head, [stream]),
          {:ok, latest} <-
            Store.read(store, :latest_checkpoint, [stream, Codec.checkpoint_version()]),
-         {:ok, seed} <- seed(latest, tenant, head),
+         {:ok, seed} <- seed(latest, tenant, stream, head),
          {:ok, seed, rows} <- seeded_rows(store, stream, seed, head) do
       replay(seed, rows)
     else
@@ -69,25 +70,26 @@ defmodule Elzoo.CheckedCommand.Projection do
     _, _ -> {:error, :storage}
   end
 
-  defp seed(latest, tenant, head) when latest in [:none, :absent], do: unseeded(tenant, head)
+  defp seed(latest, tenant, stream, head) when latest in [:none, :absent],
+    do: unseeded(tenant, stream, head)
 
-  defp seed(checkpoint, tenant, head) when is_map(checkpoint) do
+  defp seed(checkpoint, tenant, stream, head) when is_map(checkpoint) do
     sequence = Map.get(checkpoint, :sequence)
 
     if is_integer(sequence) and sequence > head.revision do
       {:error, :changed}
     else
-      case from_checkpoint(checkpoint, tenant, head) do
+      case from_checkpoint(checkpoint, tenant, stream, head) do
         {:ok, projection} -> {:ok, projection}
-        :invalid -> unseeded(tenant, head)
+        :invalid -> unseeded(tenant, stream, head)
       end
     end
   end
 
-  defp seed(_, _, _), do: {:error, :malformed}
+  defp seed(_, _, _, _), do: {:error, :malformed}
 
-  defp unseeded(tenant, %{low_water: 0}), do: {:ok, new(tenant)}
-  defp unseeded(_tenant, _head), do: {:error, :unresolved}
+  defp unseeded(tenant, stream, %{low_water: 0}), do: {:ok, new(tenant, stream)}
+  defp unseeded(_tenant, _stream, _head), do: {:error, :unresolved}
 
   # Above low_water the anchor row is read too, only to check the checkpoint's
   # witness. A checkpoint whose witness is not the stored row is not usable.
@@ -97,7 +99,7 @@ defmodule Elzoo.CheckedCommand.Projection do
       if witness?(seed, row) do
         {:ok, seed, rest}
       else
-        with {:ok, base} <- unseeded(seed.tenant, head),
+        with {:ok, base} <- unseeded(seed.tenant, stream, head),
              {:ok, rows} <- read_rows(store, stream, 1, head),
              do: {:ok, base, rows}
       end
@@ -127,8 +129,7 @@ defmodule Elzoo.CheckedCommand.Projection do
       {:ok, page, page_head} ->
         with {:ok, count} <- Values.bounded_list_length(page, limit),
              true <- count > 0,
-             true <-
-               page_head.revision == head.revision and page_head.low_water == head.low_water do
+             true <- page_head.revision >= head.revision and page_head.low_water < from do
           read_rows(store, stream, from + count, head, [page | pages])
         else
           _ -> {:error, :changed}
@@ -863,7 +864,7 @@ defmodule Elzoo.CheckedCommand.Projection do
   @doc "True when `model` decodes and passes the loader's model checks at `projection`'s anchor."
   def valid_model?(model, projection) do
     with {:ok, decoded} <- Codec.decode_model(model),
-         {:ok, _} <- from_model(decoded, projection.tenant, projection.revision) do
+         {:ok, _} <- from_model(decoded, projection.tenant, projection.stream, projection.revision) do
       true
     else
       _ -> false
@@ -886,9 +887,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> false
   end
 
-  defp from_checkpoint(checkpoint, tenant, head) do
-    stream = Codec.stream(tenant)
-
+  defp from_checkpoint(checkpoint, tenant, stream, head) do
     with true <- StoreCodec.checkpoint_valid?(checkpoint),
          true <- checkpoint.stream == stream,
          true <- checkpoint.fold_version == Codec.checkpoint_version(),
@@ -897,7 +896,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- checkpoint.cursor == {anchor, false, []},
          [{^anchor, digest}] <- Map.to_list(checkpoint.seen),
          {:ok, model} <- Codec.decode_model(checkpoint.model),
-         {:ok, projection} <- from_model(model, tenant, anchor) do
+         {:ok, projection} <- from_model(model, tenant, stream, anchor) do
       {:ok,
        %{projection | revision: anchor, digest: digest, anchor: anchor, low_water: head.low_water}}
     else
@@ -909,7 +908,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _, _ -> :invalid
   end
 
-  defp from_model(model, tenant, anchor) do
+  defp from_model(model, tenant, stream, anchor) do
     with true <- model.tenant == tenant,
          true <- Values.uint?(model.removal, 0, anchor),
          true <- Values.uint?(model.watermark, 0, Values.max_i64()),
@@ -919,7 +918,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          :ok <- valid_approval(model.approval, receipts, model.watermark) do
       {:ok,
        %{
-         new(tenant)
+         new(tenant, stream)
          | removal: model.removal,
            watermark: model.watermark,
            window: model.window,

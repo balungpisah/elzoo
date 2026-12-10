@@ -38,7 +38,15 @@ defmodule Elzoo.RunResource do
          {:ok, descriptor} <- descriptor(resource),
          %{owner: _, live: %{key: _, at: at, until: until}} <- held,
          ttl when ttl > 0 <- div(until - at, 1000),
-         s = %{lease: lease, held: held, clock: clock, ttl: ttl, model: nil, entries: []},
+         s = %{
+           lease: lease,
+           held: held,
+           clock: clock,
+           ttl: ttl,
+           lease_checked_mono: System.monotonic_time(:millisecond),
+           model: nil,
+           entries: []
+         },
          {:ok, s} <- recover(s),
          true <- s.model == nil or s.model["resource"] == descriptor,
          # A recovered closed resource writes nothing, its startup renewal included.
@@ -83,7 +91,9 @@ defmodule Elzoo.RunResource do
 
   defp initialize(s, _) do
     if s.model["phase"] in ["opening", "open", "closing"] do
-      internal(s, "recovery", now(s), fn m -> m |> observed_statuses(s.entries) |> lose(now(s)) end)
+      internal(s, "recovery", now(s), fn m ->
+        m |> observed_statuses(Enum.reverse(s.entries)) |> lose(now(s))
+      end)
     else
       {:ok, s}
     end
@@ -91,13 +101,21 @@ defmodule Elzoo.RunResource do
 
   @impl true
   def handle_call({:read, cursor}, _, s) when is_integer(cursor) and cursor >= 0 do
-    case Store.read(s.lease.store, :head, [s.held.live.key]) do
-      {:ok, _} ->
-        entries = for e <- s.entries, e["seq"] > cursor, do: entry_view(e, s.model)
+    case check_read_ownership(s) do
+      :ok ->
+        entries =
+          s.entries
+          |> Enum.take_while(&(&1["seq"] > cursor))
+          |> Enum.reverse()
+          |> Enum.map(&entry_view(&1, s.model))
+
         {:reply, {:ok, %{state: view(s.model), entries: entries}}, s}
 
-      _ ->
-        {:reply, {:error, :unavailable}, s}
+      {:error, :ownership_lost} ->
+        {:stop, :normal, {:error, :ownership_lost}, s}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, s}
     end
   end
 
@@ -127,7 +145,19 @@ defmodule Elzoo.RunResource do
       if message == :deadline, do: deadline_timer(s)
       {:noreply, s}
     else
-      {:error, _} -> {:stop, :normal, s}
+      {:error, :unavailable} ->
+        remaining = lease_remaining_ms(s)
+
+        if remaining > 0 do
+          Process.send_after(self(), :renew, min(100, max(1, div(remaining, 2))))
+          if message == :deadline, do: deadline_timer(s)
+          {:noreply, s}
+        else
+          {:stop, :normal, s}
+        end
+
+      {:error, _} ->
+        {:stop, :normal, s}
     end
   end
 
@@ -183,7 +213,7 @@ defmodule Elzoo.RunResource do
 
       _ ->
         disposition = if tag == "control", do: :applied, else: :late
-        {{:ok, %{seq: List.last(s.entries)["seq"], disposition: disposition}}, s}
+        {{:ok, %{seq: hd(s.entries)["seq"], disposition: disposition}}, s}
     end
   end
 
@@ -248,14 +278,46 @@ defmodule Elzoo.RunResource do
   end
 
   defp storage_failure(s, :unknown, id), do: {{:unknown, %{command_id: id}}, s, :stop}
-  defp storage_failure(s, reason, _), do: {{:error, reason}, s, :stop}
+  defp storage_failure(s, :ownership_lost, _), do: {{:error, :ownership_lost}, s, :stop}
+
+  defp storage_failure(s, :unavailable, _) do
+    if lease_remaining_ms(s) > 0,
+      do: {{:error, :unavailable}, s},
+      else: {{:error, :unavailable}, s, :stop}
+  end
+
+  defp check_read_ownership(%{model: %{"phase" => "closed"}} = s) do
+    case Store.read(s.lease.store, :head, [s.held.live.key]) do
+      {:ok, %{revision: rev}} when rev == s.held.live.revision -> :ok
+      {:ok, _} -> {:error, :ownership_lost}
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp check_read_ownership(s) do
+    case Lease.status(s.lease, s.held.live.key) do
+      {:ok, %{status: :active, revision: rev, holder: %{owner: owner}}}
+      when rev == s.held.live.revision and owner == s.held.owner ->
+        :ok
+
+      {:ok, _} ->
+        {:error, :ownership_lost}
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp lease_remaining_ms(s) do
+    s.ttl - (System.monotonic_time(:millisecond) - s.lease_checked_mono)
+  end
 
   defp renew(s) do
     key = s.held.live.key
 
     case Lease.renew(s.lease, s.held.owner, [key], s.ttl) do
       {:renewed, %{held: %{^key => held}}} ->
-        {:ok, %{s | held: held}}
+        {:ok, %{s | held: held, lease_checked_mono: System.monotonic_time(:millisecond)}}
 
       {:renewed, %{refused: refused, errors: errors}} ->
         cond do
@@ -314,7 +376,7 @@ defmodule Elzoo.RunResource do
     payload = Jason.encode!(%{"version" => 2, "patch" => patch(s.model, m), "entry" => entry})
 
     case Lease.write(s.lease, s.held, [{"run_resource_state", 1, payload}]) do
-      {:held, held} -> {:ok, %{s | held: held, model: m, entries: s.entries ++ [entry]}}
+      {:held, held} -> {:ok, %{s | held: held, model: m, entries: [entry | s.entries]}}
       {:fenced, _} -> {:error, :ownership_lost}
       {:indeterminate, _} -> {:error, :unknown}
       _ -> {:error, :unavailable}
@@ -354,7 +416,7 @@ defmodule Elzoo.RunResource do
           {m, [record["entry"] | entries]}
         end)
 
-      {:ok, %{s | model: prune(model), entries: Enum.reverse(entries)}}
+      {:ok, %{s | model: prune(model), entries: entries}}
     else
       false -> {:error, :incompatible_recovery}
       _ -> {:error, :unavailable}

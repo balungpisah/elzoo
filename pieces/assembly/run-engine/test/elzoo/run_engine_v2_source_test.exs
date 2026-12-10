@@ -1347,10 +1347,10 @@ defmodule Elzoo.RunEngineV2SourceTest do
         }
       end)
 
-      :erlang.trace_pattern({RunEngine, :drain_round, 2}, true, [:local])
+      :erlang.trace_pattern({Elzoo.RunEngine.Coordinator, :drain_round, 2}, true, [:local])
 
       :erlang.trace_pattern(
-        {RunEngine, :activate_event_wait, 3},
+        {Elzoo.RunEngine.Coordinator, :activate_event_wait, 3},
         [{[:_, :"$1", :_], [], [{:message, :"$1"}]}],
         [:local]
       )
@@ -1380,8 +1380,11 @@ defmodule Elzoo.RunEngineV2SourceTest do
                ]
       after
         :erlang.trace(engine, false, [:call, :arity])
-        :erlang.trace_pattern({RunEngine, :drain_round, 2}, false, [:local])
-        :erlang.trace_pattern({RunEngine, :activate_event_wait, 3}, false, [:local])
+        :erlang.trace_pattern({Elzoo.RunEngine.Coordinator, :drain_round, 2}, false, [:local])
+
+        :erlang.trace_pattern({Elzoo.RunEngine.Coordinator, :activate_event_wait, 3}, false, [
+          :local
+        ])
       end
 
       assert activation_records(c) == []
@@ -1980,10 +1983,10 @@ defmodule Elzoo.RunEngineV2SourceTest do
 
   defp drain_activation_trace(engine, acc) do
     receive do
-      {:trace, ^engine, :call, {RunEngine, :drain_round, 2}} ->
+      {:trace, ^engine, :call, {Elzoo.RunEngine.Coordinator, :drain_round, 2}} ->
         drain_activation_trace(engine, [:priorities | acc])
 
-      {:trace, ^engine, :call, {RunEngine, :activate_event_wait, 3}, key} ->
+      {:trace, ^engine, :call, {Elzoo.RunEngine.Coordinator, :activate_event_wait, 3}, key} ->
         drain_activation_trace(engine, [key | acc])
     after
       0 -> Enum.reverse(acc)

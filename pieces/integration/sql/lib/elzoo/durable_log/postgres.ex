@@ -492,6 +492,67 @@ defmodule Elzoo.DurableLog.Postgres do
   end
 
   @impl true
+  def read_acks(store, []) do
+    read(store, :read_acks, fn _opts -> {:ok, %{}} end)
+  end
+
+  def read_acks(store, ids) when is_list(ids) do
+    case parse_ack_keys(ids, MapSet.new(), [], [], [], []) do
+      {:ok, unique_ids, streams, seqs, positions} ->
+        read(store, :read_acks, fn opts ->
+          rows =
+            query(
+              opts,
+              "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} o " <>
+                "JOIN UNNEST($1::text[], $2::bigint[], $3::integer[]) AS k(k_stream, k_sequence, k_position) " <>
+                "ON o.stream = k.k_stream AND o.sequence = k.k_sequence AND o.position = k.k_position",
+              [Enum.reverse(streams), Enum.reverse(seqs), Enum.reverse(positions)]
+            ).rows
+
+          decoded = Enum.map(rows, &item/1)
+
+          if Enum.all?(decoded, &valid_item?(opts, &1)) do
+            by_id = Map.new(decoded, &{&1.idempotency_key, &1})
+            {:ok, Map.new(unique_ids, &{&1, Map.get(by_id, &1, :absent)})}
+          else
+            {:error, :malformed}
+          end
+        end)
+
+      :error ->
+        {:error, :malformed}
+    end
+  end
+
+  def read_acks(_store, _), do: {:error, :malformed}
+
+  defp parse_ack_keys([], _seen, unique_ids, streams, seqs, positions),
+    do: {:ok, unique_ids, streams, seqs, positions}
+
+  defp parse_ack_keys([id | rest], seen, unique_ids, streams, seqs, positions) do
+    case Codec.parse_key(id) do
+      {:ok, {stream, seq, pos}} ->
+        if MapSet.member?(seen, id) do
+          parse_ack_keys(rest, seen, unique_ids, streams, seqs, positions)
+        else
+          parse_ack_keys(
+            rest,
+            MapSet.put(seen, id),
+            [id | unique_ids],
+            [stream | streams],
+            [seq | seqs],
+            [pos | positions]
+          )
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_ack_keys(_, _, _, _, _, _), do: :error
+
+  @impl true
   def ack(store, id, nonce) do
     with {:ok, {stream, sequence, position}} <- Codec.parse_key(id), true <- Codec.nonce?(nonce) do
       opts = options(store)

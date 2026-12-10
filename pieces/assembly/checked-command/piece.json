@@ -40,13 +40,19 @@
     "lib/elzoo/checked_command/projection.ex",
     "lib/elzoo/checked_command/values.ex",
     "examples/elzoo/postgres_trigger_binding.exs",
-    "test/elzoo/checked_command_test.exs"
+    "test/elzoo/checked_command_test.exs",
+    "test/elzoo/checked_command_hardening_test.exs"
   ],
   "grounding": [
     {
       "kind": "test",
       "file": "test/elzoo/checked_command_test.exs",
       "claim": "Finite Memory and real disposable PostgreSQL cases cover public stream/1, decode_stream/1, fold/0..1, and limits/0..1 helpers (canonical round-trip, adversarial malformed/non-canonical stream rejection, option validation, and end-to-end Memory/PostgreSQL Store construction), mutation/replay, gate and Authorization denial, identity conflicts, public bounds/scopes, command-purpose Approval, response-loss confirmation, unresolved paused append, 10,000 operations with expiring receipts and a bounded load, compaction of a checkpoint of 65,536 ASK lines, a full 65,535-pending-ASK queue leaving release room, a cut before a checkpoint, 1,000 resources and removal staleness, retries/eviction/skew, a pending ASK through retention, pinned and acknowledged outbox items, window changes, append/checkpoint/retention races, concurrent maintain/3 vs automatic checkpoint barrier, the live-state budget, time freeing room, checkpoint retention, explicit maintain/3-only retention across direct, confirmed and room cycles, rejected checkpoints including a tampered Approval state, a version 1 stream migration (with max-size legacy retries and v1-released ASKs), and cold-BEAM PostgreSQL recovery without preloading Approval. These scenarios are not proofs of production behavior."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/checked_command_hardening_test.exs",
+      "claim": "Finite Memory and PostgreSQL cases cover multi-page Projection.load/2 without livelock under concurrent writes, batched Store.read(:read_acks) outbox verification during maintain/3, and optional stream_scope: :resource sharding across stream/2, execute/3, resource/3, result/4, release/5, maintain/4, and cross-scope refusal."
     },
     {
       "kind": "upstream",

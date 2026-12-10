@@ -42,6 +42,7 @@ defmodule Elzoo.DurableLog.Memory do
         pending: [:stream, :limit],
         pending_snapshot: [:stream, :limit],
         read_ack: [:id],
+        read_acks: [:ids],
         read_checkpoint: [:stream, :sequence, :version],
         read_maintenance: [:stream, :operation],
         lookup: [:stream, :key]
@@ -575,6 +576,18 @@ defmodule Elzoo.DurableLog.Memory do
 
   defp execute(:read_ack, [id], state), do: {{:ok, Map.get(state.items, id, :absent)}, state}
 
+  defp execute(:read_acks, [ids], state) do
+    case collect_read_ack_ids(ids, []) do
+      {:ok, valid_ids} ->
+        {{:ok, Map.new(valid_ids, &{&1, Map.get(state.items, &1, :absent)})}, state}
+
+      :error ->
+        {{:error, :malformed}, state}
+    end
+  end
+
+  defp execute(:read_acks, _, state), do: {{:error, :malformed}, state}
+
   defp execute(:ack, [id, nonce], state) do
     case Map.get(state.items, id) do
       %{state: :pending} = item ->
@@ -748,4 +761,15 @@ defmodule Elzoo.DurableLog.Memory do
       {{:rejected, :torn_repair_unsupported}, state}
     end
   end
+
+  defp collect_read_ack_ids([], acc), do: {:ok, acc}
+
+  defp collect_read_ack_ids([id | rest], acc) do
+    case Codec.parse_key(id) do
+      {:ok, _} -> collect_read_ack_ids(rest, [id | acc])
+      _ -> :error
+    end
+  end
+
+  defp collect_read_ack_ids(_, _acc), do: :error
 end

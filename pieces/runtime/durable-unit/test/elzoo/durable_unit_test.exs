@@ -1511,4 +1511,83 @@ defmodule Elzoo.DurableUnitTest do
 
     IO.puts("ELZ-619 both elapsed_ms=#{System.monotonic_time(:millisecond) - started}")
   end
+
+  test "keyed stores index input records by input_lookup_key and still allow evicted IDs to re-apply",
+       ctx do
+    opts = Keyword.put(ctx.opts, :store, ctx.raw)
+    unit = start(opts)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "in-1", {1, 10, false})
+    assert {:ok, :applied} = DurableUnit.step(unit, "in-2", {1, 20, false})
+    assert {:ok, :applied} = DurableUnit.step(unit, "in-3", {1, 30, false})
+
+    # First occurrence of in-1 is O(1) lookupable via DurableLog.lookup/5 even after eviction from retention_count=2.
+    assert {:ok, row} =
+             Log.lookup(
+               ctx.raw,
+               "unit",
+               DurableUnit.input_lookup_key("in-1"),
+               DurableUnit.fold(opts),
+               DurableUnit.limits(opts)
+             )
+
+    assert row.sequence == 1
+    assert row.kind == "input"
+    assert decode(row.payload) == {"in-1", {1, 10, false}}
+
+    # Evicted ID can still re-apply (falls back to unkeyed append); lookup_key remains pinned to first occurrence.
+    assert {:ok, :applied} = DurableUnit.step(unit, "in-1", {1, 99, false})
+    assert DurableUnit.snapshot(unit) == 2 + 10 + 20 + 30 + 99
+
+    assert {:ok, first_row} =
+             Log.lookup(
+               ctx.raw,
+               "unit",
+               DurableUnit.input_lookup_key("in-1"),
+               DurableUnit.fold(opts),
+               DurableUnit.limits(opts)
+             )
+
+    assert first_row.sequence == 1
+  end
+
+  test "on_transition_failure: :quarantine records rejected input and keeps Unit alive across restart",
+       ctx do
+    opts = Keyword.merge(ctx.opts, store: ctx.raw, on_transition_failure: :quarantine)
+    unit = start(opts)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "ok-1", {1, 5, false})
+    assert DurableUnit.snapshot(unit) == 7
+
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-1", :raise)
+    assert Process.alive?(unit)
+    assert DurableUnit.snapshot(unit) == 7
+    assert {:ok, :duplicate} = DurableUnit.step(unit, "bad-1", :raise)
+    assert {:ok, :applied} = DurableUnit.step(unit, "ok-2", {2, 0, false})
+    assert DurableUnit.snapshot(unit) == 14
+
+    GenServer.stop(unit)
+    restarted = start(opts)
+    assert DurableUnit.snapshot(restarted) == 14
+    assert {:ok, :duplicate} = DurableUnit.step(restarted, "bad-1", :raise)
+  end
+
+  test "checkpoint_every takes automatic periodic checkpoints and invalid options are rejected",
+       ctx do
+    assert {:error, :invalid_options} =
+             DurableUnit.start_link(Keyword.put(ctx.opts, :on_transition_failure, :invalid))
+
+    assert {:error, :invalid_options} =
+             DurableUnit.start_link(Keyword.put(ctx.opts, :checkpoint_every, 0))
+
+    opts = Keyword.merge(ctx.opts, store: ctx.raw, checkpoint_every: 2)
+    unit = start(opts)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "c1", {1, 1, false})
+    assert {:ok, :none} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "c2", {1, 2, false})
+    assert {:ok, cp} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+    assert cp.sequence == 4
+  end
 end

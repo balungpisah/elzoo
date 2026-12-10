@@ -534,6 +534,26 @@ defmodule Elzoo.AggregationTest do
       assert record.dispatch == nil
       assert record.error_class == nil
     end
+
+    test "large (>32-key) atom-keyed maps built in different key orders produce identical canonical digests" do
+      {:ok, join, _} = new_join(["a"], max_result_bytes: 16_384)
+      keys = Enum.map(1..50, &:"k_#{&1}")
+      map_fwd = Map.new(keys, &{&1, %{nested: Atom.to_string(&1)}})
+      map_rev = keys |> Enum.reverse() |> Map.new(&{&1, %{nested: Atom.to_string(&1)}})
+
+      {:ok, join} = Aggregation.accept(join, completed("a", map_fwd))
+      {:ok, join} = Aggregation.accept(join, completed("a", map_rev))
+      {:ok, %{"a" => rec}} = Aggregation.status(join)
+      assert rec.status == :fulfilled
+      assert rec.conflicted == false
+      assert rec.duplicate_count == 1
+
+      map_diff = Map.put(map_rev, :k_25, %{nested: "changed"})
+      {:ok, join} = Aggregation.accept(join, completed("a", map_diff))
+      {:ok, %{"a" => rec2}} = Aggregation.status(join)
+      assert rec2.status == :conflicted
+      assert rec2.conflicted == true
+    end
   end
 
   describe "deadline and closure" do

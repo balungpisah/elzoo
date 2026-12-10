@@ -3215,3 +3215,22 @@ fail). Listed finite scenarios, not a proof.
   `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
   matching `workflow/run-approval-release` and replacing raw ETF. **To move:** write
   and read `"completion"` evidence rows with `Elzoo.EffectIntent.Model`.
+- **2026-12-10 (breaking):** Modularized `Elzoo.RunEngine` into six acyclic modules
+  (`RunEngine`, `HistoryVersion`, `Capacity`, `Transition`, `ResultReader`,
+  `Coordinator`), made `step/2` total across expiry passes under `budget_rule: :pause`,
+  pattern crashes, nested budget validation, and post-eviction `:lifecycle` replays
+  (recording consumed `id`s in `control.lifecycle_ids` when admission room allows),
+  stored deterministic `admitted_at` on resource slots so dispatch retries never suffer
+  clock-skew `:id_conflict`, moved uncertain/conflicting `RunResource` dispatch replies
+  to `:reconcile` holding Budget reservations instead of settling `refused` with actual
+  `0`, made `consume_resource` and `Run.status` failures non-crashing, monitored cached
+  `EffectIntent` processes for `:DOWN` eviction, added O(1) `lookup/3` input lookup
+  with fallback for unkeyed streams, and batched `ResultReader` pagination up to 64
+  records per page. **What breaks:** new journals record `id` on `:lifecycle` inputs,
+  `lifecycle_ids` in `control`, `admitted_at` on resource slots, and canonical SHA-256
+  `Aggregation.value_digest/1` digests; pre-existing frozen `completed-v1` fixtures and
+  callers tracing private functions on `Elzoo.RunEngine` must update to the new module
+  layout and stored format. **How to move:** copy all six modules listed in `piece.json`,
+  regenerate any frozen record snapshots, and treat `:resource_dispatch_unknown` with a
+  `:reconcile` slot as an uncertain dispatch requiring reconciliation rather than a
+  zero-cost refusal.

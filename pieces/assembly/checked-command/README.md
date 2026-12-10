@@ -573,6 +573,11 @@ external effects or universally exactly-once behavior.
 
 ## Changes
 
+- **2026-12-10 (additive):** Eliminated multi-page read livelock under concurrent writes, batched outbox ack verification during maintenance, and added optional per-resource stream sharding:
+  - `Projection.load/2..3` accepts monotonic `page_head.revision >= head.revision` with `page_head.low_water < from` across pages instead of failing with `:changed` on every concurrent append.
+  - `maintain/3..4` and automatic compaction batch outbox ack lookups in chunks of 500 via `Elzoo.DurableLog.Store.read(store, :read_acks, [keys])` when supported by the Store (falling back to `:read_ack` on Stores without `read_acks/2`) and fetch `:head` at most once lazily for absent items above `projection.low_water`.
+  - Descriptor accepts optional `stream_scope: :tenant | :resource` (default `:tenant`). Under `stream_scope: :resource`, streams are sharded per `{tenant, resource}` (`stream/2`, `"cc2:" <> sha256`), `execute/3` and `resource/3` route automatically, and `result/4`, `release/5`, and `maintain/4` take `resource_id`; mismatched arities fail closed.
+
 - **2026-12-10 (breaking):** Replaced `:erlang.term_to_binary` / `:erlang.binary_to_term` across records, canonical requests, mutation bindings, checkpoints, approval owner digests, resource/response bounds, and tenant stream names with canonical OTP-invariant `EZC1` binary framing and deterministic length-prefixed stream framing (`"cc1:" <> Base.url_encode64(<<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>, padding: false)`). Rejects raw ETF (`131`), non-canonical varints/integers, unknown atoms, unsorted/duplicate map keys, nesting depth above 64, and trailing bytes. **To move:** re-initialize tenant streams and checkpoints under the new framing.
 
 - ELZ-418: no lifetime cap for a tenant. Breaking:

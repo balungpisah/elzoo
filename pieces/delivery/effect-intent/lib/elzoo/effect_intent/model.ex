@@ -407,6 +407,13 @@ defmodule Elzoo.EffectIntent.Model do
       match?({:Intended, _, _}, Policy.phase(m.policy)) and
         Policy.count(m.policy) + Policy.revisions(m.policy) < 256
 
+  @max_optional_evidence 256
+
+  def max_optional_evidence, do: @max_optional_evidence
+
+  def optional_used(m),
+    do: Enum.count(m.evidence, fn {slot, _} -> match?({:optional, _}, slot) end)
+
   def priority_used(m),
     do:
       Enum.count(m.evidence, fn {slot, _} ->
@@ -416,7 +423,8 @@ defmodule Elzoo.EffectIntent.Model do
   def held(m), do: 3 * length(m.attempts) - priority_used(m) + if(planned?(m), do: 3, else: 0)
 
   def capacity?(m) do
-    map_size(m.evidence) + held(m) <= 1024 and
+    optional_used(m) <= @max_optional_evidence and
+      map_size(m.evidence) + held(m) <= 1024 and
       m.events + held(m) + if(planned?(m), do: 1, else: 0) <= 4096 and
       Policy.count(m.policy) + Policy.revisions(m.policy) <= 256
   end

@@ -163,15 +163,18 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
 
   test "a page changes identity during suffix advancement, or attestation fails on a warm prefix" do
     {c, engine, hook, _} = completed(3)
+    assert live_transcript(engine) === cold_transcript(c)
     {:ok, [], before, _} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
     append_owner_view(c)
-    second = before.revision + 2
+    {:ok, [], tip, _} = DurableLog.read_with_prefix_identity(c.store, c.prefix, 65_537, 1)
+    first_suffix = before.revision + 1
+    second_page = tip.revision + 1
 
     Agent.update(hook, fn _ ->
       fn
         :read_with_prefix_identity,
         stream,
-        ^second,
+        ^second_page,
         {:ok, rows, head, <<installation::128, global::64, stream_gen::64>>}
         when stream == c.prefix ->
           {:ok, rows, head, <<installation::128, global::64, stream_gen + 1::64>>}
@@ -184,7 +187,8 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
     {reply, events} = observe_reader(engine, fn -> live_transcript(engine) end)
     assert reply === cold_transcript(c)
     counts = reader_counts(events, engine, c.prefix)
-    assert second in counts.attested
+    assert first_suffix in counts.attested
+    assert second_page in counts.attested
     assert 1 in counts.ordinary
 
     Agent.update(hook, fn _ -> nil end)

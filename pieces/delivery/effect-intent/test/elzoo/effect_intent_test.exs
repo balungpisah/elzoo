@@ -603,11 +603,11 @@ defmodule Elzoo.EffectIntentTest do
     eventually(fn -> Intent.status(pid).revision == 3 end)
     invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
 
-    for _ <- 1..1022 do
+    for _ <- 1..257 do
       assert {:refused, :retained} = Intent.observe(pid, invalid)
     end
 
-    assert %{phase: {:Dispatched, :Fresh, 1}, evidence: 1022, active: true} = Intent.status(pid)
+    assert %{phase: {:Dispatched, :Fresh, 1}, evidence: 257, active: true} = Intent.status(pid)
     assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
     assert Intent.status(pid).active
     assert {:error, :not_rearmable} = Intent.advance(pid, :rearm)
@@ -615,17 +615,38 @@ defmodule Elzoo.EffectIntentTest do
     assert {:ok, :polling} = Intent.advance(pid, :poll)
     assert_receive {:physical_poll, _, _}
     eventually(fn -> Intent.status(pid).phase == {:Definite, :ProviderNoEffect, 1} end)
-    assert Intent.status(pid).evidence == 1023
+    assert Intent.status(pid).evidence == 258
     assert {:ok, :retained} = Intent.observe(pid, completed(req))
     assert Intent.status(pid).flags.quarantined
-    assert Intent.status(pid).evidence == 1024
+    assert Intent.status(pid).evidence == 259
     assert {:error, :not_rearmable} = Intent.advance(pid, :rearm)
     GenServer.stop(pid)
     Agent.update(c.authority, fn _ -> :recover end)
     recovered = owner(c.opts)
     assert Intent.status(recovered).flags.quarantined
-    assert Intent.status(recovered).evidence == 1024
+    assert Intent.status(recovered).evidence == 259
     assert {:error, :not_rearmable} = Intent.advance(recovered, :rearm)
+  end
+
+  test "optional refusal saturation never blocks a subsequent permitted rearm and dispatch", c do
+    context = %{c.context | poll: fn _ -> {:no_effect, "trusted"} end}
+    pid = owner(Keyword.put(c.opts, :adapter_context, context))
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {:physical_send, _, req}
+    eventually(fn -> Intent.status(pid).revision == 3 end)
+    invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
+
+    for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+    assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
+
+    assert {:ok, :polling} = Intent.advance(pid, :poll)
+    assert_receive {:physical_poll, _, _}
+    eventually(fn -> Intent.status(pid).phase == {:Definite, :ProviderNoEffect, 1} end)
+
+    assert {:ok, :Stop} = Intent.advance(pid, :rearm)
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {:physical_send, _, req2}
+    assert req2.attempt == 2
   end
 
   test "public observations cannot forge internal mapped or poll authority", c do
@@ -733,11 +754,11 @@ defmodule Elzoo.EffectIntentTest do
       assert_receive {:physical_send, _, req}
       eventually(fn -> Intent.status(pid).revision == 3 end)
       invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
-      for _ <- 1..1022, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+      for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
       assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
       assert {:ok, :polling} = Intent.advance(pid, :poll)
       eventually(fn -> Intent.status(pid).phase == expected end)
-      assert Intent.status(pid).evidence == 1023
+      assert Intent.status(pid).evidence == 258
       assert Intent.status(pid).active
 
       recovered =
@@ -760,11 +781,11 @@ defmodule Elzoo.EffectIntentTest do
     assert_receive {:physical_send, _, req}
     eventually(fn -> Intent.status(pid).revision == 3 end)
     invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
-    for _ <- 1..1022, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+    for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
     Agent.update(c.clock, fn _ -> 5100 end)
     assert {:ok, :Reconcile} = Intent.advance(pid, :expire)
     assert Intent.status(pid).phase == {:Stranded, 1}
-    assert Intent.status(pid).evidence == 1023
+    assert Intent.status(pid).evidence == 258
     revision = Intent.status(pid).revision
     assert {:ok, _} = Intent.advance(pid, :expire)
     assert Intent.status(pid).revision == revision

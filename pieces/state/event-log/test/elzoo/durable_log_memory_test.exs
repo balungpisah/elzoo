@@ -664,4 +664,54 @@ defmodule Elzoo.DurableLogMemoryTest do
 
     assert {:unknown, {:pruned, 1}} = Log.confirm(s, "pruned-confirm", 0, p1.nonce, [p1])
   end
+
+  test "Wave 5: Memory.read_acks/2 batches present, acked, absent, duplicate, invalid, and fault cases",
+       %{store: s} do
+    assert {:ok, %{}} = Store.read(s, :read_acks, [[]])
+
+    r1 = row(1, <<51::128>>)
+    r2 = row(2, <<52::128>>)
+
+    item_for = fn r ->
+      item = %{
+        stream: r.stream,
+        sequence: r.sequence,
+        position: 1,
+        destination: "sink",
+        payload: "p",
+        nonce: r.nonce,
+        state: :pending,
+        ack_nonce: nil,
+        ack_digest: nil,
+        idempotency_key: Codec.item_key(r.stream, r.sequence, 1)
+      }
+
+      Map.put(item, :digest, Codec.hash(Codec.item_bytes(item)))
+    end
+
+    i1 = item_for.(r1)
+    i2 = item_for.(r2)
+    missing = Codec.item_key("s", 99, 1)
+
+    assert {:committed, 1} = Memory.append(s, "s", 0, [r1], [i1])
+    assert {:committed, 2} = Memory.append(s, "s", 1, [r2], [i2])
+    assert {:committed, 1} = Memory.ack(s, i1.idempotency_key, <<61::128>>)
+
+    assert {:ok, batch} =
+             Store.read(s, :read_acks, [
+               [i1.idempotency_key, i2.idempotency_key, missing, i1.idempotency_key]
+             ])
+
+    assert map_size(batch) == 3
+    assert %{state: :acked, nonce: <<51::128>>} = batch[i1.idempotency_key]
+    assert %{state: :pending, nonce: <<52::128>>} = batch[i2.idempotency_key]
+    assert batch[missing] == :absent
+
+    assert {:error, :malformed} = Store.read(s, :read_acks, [["not-a-key"]])
+    assert {:error, :malformed} = Store.read(s, :read_acks, [[i1.idempotency_key | :improper]])
+    assert {:error, :malformed} = Store.read(s, :read_acks, [:not_a_list])
+
+    Memory.fault(s, :read_acks, :unavailable)
+    assert {:error, :unavailable} = Store.read(s, :read_acks, [[i1.idempotency_key]])
+  end
 end

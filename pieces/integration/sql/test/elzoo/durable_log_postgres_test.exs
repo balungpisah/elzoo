@@ -1966,6 +1966,94 @@ defmodule Elzoo.DurableLog.PostgresTest do
              Postgres.pending_snapshot(s, "paginated-retain", 10)
   end
 
+  test "Wave 5: Postgres.read_acks/2 fetches mixed outbox rows in one UNNEST query and enforces input and caller-transaction guards",
+       %{store: s} do
+    assert {:ok, %{}} = Store.read(s, :read_acks, [[]])
+
+    stream = "batch-acks"
+    r1 = row(1, <<71::128>>, stream)
+    r2 = row(2, <<72::128>>, stream)
+
+    item_for = fn r, payload ->
+      item = %{
+        stream: r.stream,
+        sequence: r.sequence,
+        position: 1,
+        destination: "sink",
+        payload: payload,
+        nonce: r.nonce,
+        state: :pending,
+        ack_nonce: nil,
+        ack_digest: nil,
+        idempotency_key: Codec.item_key(r.stream, r.sequence, 1)
+      }
+
+      Map.put(item, :digest, Codec.hash(Codec.item_bytes(item)))
+    end
+
+    i1 = item_for.(r1, "p1")
+    i2 = item_for.(r2, "p2")
+    missing = Codec.item_key(stream, 99, 1)
+
+    assert {:committed, 1} = Postgres.append(s, stream, 0, [r1], [i1])
+    assert {:committed, 2} = Postgres.append(s, stream, 1, [r2], [i2])
+    assert {:committed, 1} = Postgres.ack(s, i1.idempotency_key, <<81::128>>)
+
+    # Verify a single SQL query executes for multiple distinct + duplicate keys.
+    handler_id = {:read_acks_sql_count, make_ref()}
+    parent = self()
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:elzoo, :durable_log, :test_repo, :query],
+        &__MODULE__.handle_unnest_telemetry/4,
+        parent
+      )
+
+    try do
+      assert {:ok, batch} =
+               Store.read(s, :read_acks, [
+                 [i1.idempotency_key, i2.idempotency_key, missing, i1.idempotency_key]
+               ])
+
+      assert map_size(batch) == 3
+      assert %{state: :acked, nonce: <<71::128>>} = batch[i1.idempotency_key]
+      assert %{state: :pending, nonce: <<72::128>>} = batch[i2.idempotency_key]
+      assert batch[missing] == :absent
+
+      assert_received {:unnest_query, _}
+      refute_received {:unnest_query, _}
+
+      # Malformed inputs and improper lists fail before touching SQL.
+      assert {:error, :malformed} = Store.read(s, :read_acks, [["bad-key"]])
+      assert {:error, :malformed} = Store.read(s, :read_acks, [[i1.idempotency_key | :improper]])
+      assert {:error, :malformed} = Store.read(s, :read_acks, [:not_a_list])
+      refute_received {:unnest_query, _}
+
+      # ELZ-032: caller transaction refusal applies to read_acks/2 (empty and non-empty).
+      assert {:ok, :checked} =
+               TestRepo.transaction(fn ->
+                 assert {:error, :caller_transaction} = Store.read(s, :read_acks, [[]])
+
+                 assert {:error, :caller_transaction} =
+                          Store.read(s, :read_acks, [[i1.idempotency_key]])
+
+                 :checked
+               end)
+
+      refute_received {:unnest_query, _}
+    after
+      :telemetry.detach(handler_id)
+    end
+  end
+
+  def handle_unnest_telemetry(_event, _measurements, meta, parent) do
+    if is_binary(meta[:query]) and meta.query =~ "UNNEST" do
+      send(parent, {:unnest_query, meta.query})
+    end
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
