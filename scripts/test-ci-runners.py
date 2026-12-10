@@ -289,6 +289,22 @@ class CiRunnerGuardTest(unittest.TestCase):
                 "permissions:\n  contents: read\ndefaults:\n  run:\n    shell: true {0}\n",
                 1,
             ),
+            # Multiline quote hiding #; exit 0 (Bypass A)
+            GLEAM_SRC.replace(
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n',
+                '            echo "\n            #"; exit 0; echo "\n            "\n',
+                1,
+            ),
+            # Double-quoted YAML \L (U+2028) splitlines bypass (Bypass B)
+            GLEAM_SRC.replace(
+                '        run: |\n'
+                '          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then\n'
+                '            echo "fork pull requests are not checked; push the change to a branch of this repository"\n'
+                '            exit 1\n'
+                '          fi\n',
+                '        run: "if [ \\"$EVENT\\" = pull_request ] && [ \\"$HEAD_REPO\\" != \\"$REPO\\" ]; then\\necho \\"hi\\"\\L#; exit 0\\nexit 1\\nfi\\n"\n',
+                1,
+            ),
         ]
         for idx, mutated in enumerate(gleam_cases):
             with self.subTest(gleam_case=idx):

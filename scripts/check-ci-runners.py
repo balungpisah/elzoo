@@ -204,13 +204,17 @@ def is_fork_refusal_step(step):
     if not (event_var and head_var and repo_var) or len({event_var, head_var, repo_var}) != 3:
         return False
 
+    if any(ch in run for ch in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")):
+        return False
     active = "\n".join(
-        line.strip() for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")
+        stripped
+        for line in run.split("\n")
+        if (stripped := line.strip(" \t")) and not stripped.startswith("#")
     )
     pattern = re.compile(
-        rf'if[ \t]+\[[ \t]+"?\${re.escape(event_var)}"?[ \t]+=[ \t]+pull_request[ \t]+\][ \t]+&&[ \t]+'
+        rf'if[ \t]+\[[ \t]+"\${re.escape(event_var)}"[ \t]+=[ \t]+pull_request[ \t]+\][ \t]+&&[ \t]+'
         rf'\[[ \t]+"\${re.escape(head_var)}"[ \t]+!=[ \t]+"\${re.escape(repo_var)}"[ \t]+\];[ \t]*then\n'
-        rf'(?:echo[ \t]+(?:"[^"$`\\]*"|\'[^\']*\')\n)*'
+        rf'(?:echo[ \t]+(?:"[^"$`\\\n\r]*"|\'[^\'\n\r]*\')\n)*'
         rf'exit[ \t]+{NONZERO_EXIT}\n'
         rf'fi'
     )

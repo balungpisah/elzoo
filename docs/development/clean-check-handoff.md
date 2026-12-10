@@ -1,6 +1,6 @@
 # Clean-check handoff for the current exemplar
 
-> **Historical bootstrap record.** Do not use this file as active workflow
+> **Historical evidence record.** Do not use this file as active workflow
 > rules; see [AGENTS.md](../../AGENTS.md).
 
 ELZ-012 records reproducibility of the existing exemplar and selected P1/P2/P3
