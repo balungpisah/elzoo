@@ -1,5 +1,8 @@
 # Bootstrap validation
 
+> **Historical bootstrap record.** Do not use this file as active workflow
+> rules; see [AGENTS.md](../../AGENTS.md).
+
 This is a one-time acceptance record, not an extra task lifecycle.
 
 ## Environment and reproducibility

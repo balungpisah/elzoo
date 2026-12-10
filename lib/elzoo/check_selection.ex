@@ -33,7 +33,7 @@ defmodule Elzoo.CheckSelection do
   # Pass the directory (not an inventory of files) to Mix, so its normal recursive discovery and ignore
   # rules apply, including for newly added tests. The existing consumer-tag filters still apply.
   # docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:
-  # scripts/check-roadmap.py checks them in the plan job of the workflow.
+  # they are frozen historical planning records.
   @piece_root_tests ["test"]
 
   def consumer_ids, do: @consumer_ids
@@ -380,8 +380,8 @@ defmodule Elzoo.CheckSelection do
 
   @doc """
   Small gate, first half (no Registry needed): the changed paths since `base` (commits, working tree and untracked
-  files, as in affected mode) must all be in the Piece-only class of scripts/ci-change-class.py, the one allowlist of
-  the workflow and the queue. Returns `{:ok, %{pieces: ids, added: ids, comparison: text}}` or `{:error, reason}`:
+  files, as in affected mode) must all be in the Piece-only class of scripts/ci-change-class.py, the single allowlist
+  shared with the CI workflow. Returns `{:ok, %{pieces: ids, added: ids, comparison: text}}` or `{:error, reason}`:
   the mode refuses, it never falls back to a narrower or a wider run. `added` holds the changed IDs that are no
   ready ID at `base`: no `piece.json` there, or a status other than `ready` (ELZ-153).
   """

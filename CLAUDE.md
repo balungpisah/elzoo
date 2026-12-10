@@ -2,20 +2,18 @@
 
 @AGENTS.md
 
-`AGENTS.md` is the one source of the workflow. This file only imports it and
-adds notes for Claude Code. Put a workflow rule in `AGENTS.md`, not here.
+`AGENTS.md` is the single source of workflow and engineering rules. This file
+only imports it and adds Claude Code session notes. Put repository rules in
+`AGENTS.md`, not here.
 
-## Claude Code only
+## Claude Code session notes
 
-- Choose the change's flow using the decision tree in `AGENTS.md` section 1.
-
-- Claim from the main checkout. Then start the build session inside the task
-  worktree.
-- A subagent that edits files gets its own task and its own worktree. Do not
-  let a subagent write in the worktree of the lead while the lead also writes.
-- For the one independent review in `AGENTS.md` section 6, start a strong reasoning reviewer agent. Give it
-  the issue number and frozen diff range. Do not give it your conclusions.
-- Run the reviewer in the foreground and wait for its final message. A
-  background reviewer can stop with no report when the session ends.
-- Put no project memory, local path or session identifier in a committed file.
-- Follow the standing rules in `AGENTS.md` sections 3–8: acceptance-only scope, the model-role split, separate defect tasks, one independent review with re-review only after code changes, ready-before-merge and stop-and-report on permission or policy refusals.
+- Use a dedicated branch (and separate worktree when running parallel agents).
+  Never let two agents write inside the same worktree concurrently.
+- For the independent review in `AGENTS.md` section 5, run a separate reviewer
+  session in the foreground and wait for its final verdict; give it the
+  issue/requirements and the exact diff range, not your own summary.
+- Keep committed files, commit messages, and issue/PR prose free of local
+  filesystem paths, personal memory, credentials, or session identifiers.
+- Stop and report any permission, branch-protection, or policy refusal—never
+  bypass it.

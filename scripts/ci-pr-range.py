@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the PR or queue-dispatch comparison and check its whitespace."""
+"""Validate the PR (or explicit dispatch) comparison range and check its diff for whitespace errors."""
 import os
 import re
 import subprocess

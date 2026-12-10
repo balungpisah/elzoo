@@ -1251,8 +1251,8 @@ of `bot-platform.md`, unless an entry names another.
   since the revision in your receipt and make the moves they name. A changed
   stored format comes with a reader of the old format or a stated migration
   step. See [How a change works](#how-a-change-works).
-- **To change.** It is a rule in `AGENTS.md` section 4: an owner decision and
-  its own documents task.
+- **To change.** It is a rule in [AGENTS.md section 3](../AGENTS.md#3-build-standards):
+  an owner decision and its own pull request.
 
 ### Plain Elixir, no Ash wrapper in core (2026-11-20)
 
@@ -1355,5 +1355,5 @@ Contracts.
   identifiers, so the status of the trailer was unclear.
 - **For you.** Commits may carry it. Authored content, commit-message prose
   and issue or pull request prose stay roles-only, without session links.
-- **To change.** It is a workflow rule in `AGENTS.md`: its own documents task.
+- **To change.** It is a workflow rule in `AGENTS.md`: its own pull request.
   No Piece ID is involved.

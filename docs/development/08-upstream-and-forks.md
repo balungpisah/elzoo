@@ -15,7 +15,8 @@ change and acceptance checks. A fork may be justified by a required bug fix,
 incompatible upstream direction or a maintenance gap that affects a real
 consumer. A possible future feature or the license alone is not a trigger.
 This rule authorizes the needed development; it adds no per-fork owner
-approval step. Follow normal task claim, independent review and integration.
+approval step. Follow the branch, PR, independent review, and merge workflow in
+[AGENTS.md](../../AGENTS.md).
 
 Use a real GitHub fork in `balungpisah` when available. Preserve Git ancestry,
 an `upstream` remote and the exact upstream base SHA/tag. GitHub public forks

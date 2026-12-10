@@ -17,8 +17,9 @@ conversations resolved (`enforce_admins: true`, no force pushes).
      `scripts/ci-change-class.py`.
    - **Routing on `pull_request`:**
      - **Docs only** (`docs/**`, `tasks/**`, `README.md`, `GOAL.md`, `PLAN.md`,
-       `AGENTS.md`—excluding `docs/consuming.md`, which `Elzoo.Export` reads—or
-       strictly planned-only catalogue additions): skips Elixir/OTP jobs (~1 min).
+       `AGENTS.md`, `CLAUDE.md`—excluding `docs/consuming.md`, which
+       `Elzoo.Export` reads—or strictly planned-only catalogue additions): skips
+       Elixir/OTP jobs (~1 min).
      - **Piece only** (`pieces/<family>/<name>/**` plus index/doc files): runs
        `check-piece` (`mix check --piece HEAD^1`), which covers formatting,
        compilation, ledger/registry/closure checks, classifier guard, tests of

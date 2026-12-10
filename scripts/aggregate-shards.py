@@ -13,7 +13,7 @@ and this script apply the same rule, and a root test compares them ID for ID:
   positive integer refuse.
 
 The digest of a shard is the SHA-256 of its sorted IDs joined by newlines (no final newline). The shard job's marker
-carries it, and scripts/merge-queue.py and scripts/ci-skip-decision.py recompute it with their own copy of this file.
+carries it, and `test/check_selection_test.exs` verifies agreement with `Elzoo.CheckSelection`.
 
 Commands:
   aggregate-shards.py github           for the plan job: writes aggregate_shards=[1, ..., K] and aggregate_count=K to
@@ -143,7 +143,7 @@ def digest(ids):
 
 
 def shards_from_bytes(catalogue_bytes, constants_bytes):
-    """The partition from the two files' bytes, as the queue reads them with `git show <head>:<path>`."""
+    """The partition from the two files' bytes (for example read via `git show <rev>:<path>`)."""
     constants = read_json(constants_bytes)
     if constants_shape(constants_bytes) == MATRIX_ROOT:
         constants = {key: constants[key] for key in AGGREGATE_KEYS}
