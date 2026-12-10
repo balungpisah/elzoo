@@ -79,8 +79,8 @@ Kept per [docs/development/08-upstream-and-forks.md](../../development/08-upstre
 
 ## Monitoring and return
 
-- Monitoring owner: the CI/harness owner watches upstream releases and the upstream PR monthly
-  and on any Cure security notice.
-- Return upstream when a tagged upstream release includes the fix (or an equivalent): move the pin
-  to that release in its own reviewed task, re-run full checks, then retire this record's fork
-  revision. Retire the fork if upstream rejects the change and a different fix lands upstream.
+- **Status: RETIRED (returned upstream).** Upstream `cure-lang/cure-lang` merged PR #82 and released
+  `v0.40.0` (commit `23592b0e6c6b00f60e219424c80b72b70d4cb5e5`). Elzoo now pins official upstream
+  `https://github.com/cure-lang/cure-lang.git` at `23592b0e6c6b00f60e219424c80b72b70d4cb5e5`.
+- The historical fork branch `elzoo/pin-a004c335-user-source-index` (`208248063d64e621782cd26dd30698ee42850a89`)
+  is no longer referenced by `mix.exs`, `mix.lock`, or `registry/providers.json`.

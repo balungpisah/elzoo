@@ -4,7 +4,8 @@ defmodule Elzoo.ApprovalTest do
   alias Elzoo.Approval
   alias Elzoo.Authorization, as: Auth
 
-  @source File.read!(Path.expand("../../cure/elzoo/approval.cure", __DIR__))
+  @source_path Path.expand("../../cure/elzoo/approval.cure", __DIR__)
+  @source File.read!(@source_path)
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
   @hash :binary.copy(<<9>>, 32)
 
@@ -101,6 +102,10 @@ defmodule Elzoo.ApprovalTest do
 
   test "production Cure audit is clean: no axioms, holes, opacity or unproven totality" do
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
+
+    assert {:ok, env, _paths} =
+             Cure.Audit.TrustClosure.expand(env, @source_path, source_roots: @roots)
+
     report = Cure.Audit.Ledger.audit_env(env)
 
     for key <- [:axioms, :holes, :unresolved, :unaudited, :opaque, :not_proven_total] do

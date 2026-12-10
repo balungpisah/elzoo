@@ -25,7 +25,7 @@
     "When the guard and then the caller are both lost while the caller's own release after the guard's death waits on a suspended supervisor, the process that holds that terminate_child/2 call stays blocked until the supervisor answers or dies, and a work whose fun traps exits may keep running as long (the limit for a trapping fun whose guard and caller are gone); a work that does not trap exits has ended through its link to the guard. The same lifetime limit applies to a start helper whose lookup traps exits: if the guard is lost before it has told the caller the helper's pid, or the guard and the caller are both lost, no process is left that kills it, and it ends only when its lookup returns.",
     "Sends and signals to a remote node can suspend the sender while the distribution buffer is full, and a receive deadline does not run meanwhile; with a remote supervisor the bounds hold only as far as the distribution channel lets the guard and the caller run. Not covered by a test (needs a second node).",
     "A hostile supervisor is out of scope: it receives the start function, which holds the work's reference, and runs the work.",
-    "Finite tests on Elixir 1.20.5 / OTP 29.1.3; no proof is claimed."
+    "Finite tests on Elixir 1.20.5 / OTP 29.2; no proof is claimed."
   ],
   "files": [
     "lib/elzoo/bounded_call.ex",
@@ -48,7 +48,7 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#spawn_monitor/1",
-      "claim": "Pinned OTP 29.1.3 spawn_monitor/1, links, monitors, trap_exit, Process.exit/2 with :kill, erlang:process_info/2 with {dictionary, Key}, and per-sender signal order."
+      "claim": "Pinned OTP 29.2 spawn_monitor/1, links, monitors, trap_exit, Process.exit/2 with :kill, erlang:process_info/2 with {dictionary, Key}, and per-sender signal order."
     },
     {
       "kind": "assumption",

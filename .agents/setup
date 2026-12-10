@@ -6,8 +6,8 @@
 # Idempotent: a warm run only re-checks each step and reruns `mix setup`.
 set -euo pipefail
 
-OTP_VERSION=29.1.3
-OTP_SHA256=abed883e88374093d47620f38154617c4302aafbf0cb9fec0498c1e1f090f01e
+OTP_VERSION=29.2
+OTP_SHA256=903bfd16b09b1e37eab92b22d838672fd07f1c7ea859dece4146f0b3e408894c
 ELIXIR_VERSION=1.20.5
 ELIXIR_SHA256=f424d6f0bb710a1d4898f2645d8ad6cab3f5eab8d71848c0dda2579d3a8e8a06
 PG_MAJOR=19

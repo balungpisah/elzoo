@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.AssemblyTest do
   use ExUnit.Case, async: false
-  @source File.read!(Path.expand("../../cure/elzoo/assembly.cure", __DIR__))
+  @source_path Path.expand("../../cure/elzoo/assembly.cure", __DIR__)
+  @source File.read!(@source_path)
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
 
   defp port(id, direction, schema) do
@@ -89,6 +90,10 @@ defmodule Elzoo.AssemblyTest do
 
   test "interface decisions check without owned foreign axioms or unfinished proofs" do
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
+
+    assert {:ok, env, _paths} =
+             Cure.Audit.TrustClosure.expand(env, @source_path, source_roots: @roots)
+
     audit = Cure.Audit.Ledger.audit_env(env)
     assert audit.unaudited == []
     assert audit.unresolved == []

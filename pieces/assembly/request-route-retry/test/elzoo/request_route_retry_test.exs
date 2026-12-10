@@ -3,7 +3,8 @@ defmodule Elzoo.RequestRouteRetryTest do
   use ExUnit.Case, async: false
   alias Elzoo.RequestRouteRetry, as: R
   alias Elzoo.RequestRouteRetry.Codec
-  @source File.read!(Path.expand("../../cure/elzoo/request_route_retry.cure", __DIR__))
+  @source_path Path.expand("../../cure/elzoo/request_route_retry.cure", __DIR__)
+  @source File.read!(@source_path)
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
 
   test "S1/S2 topology, declared endpoints and selection; first failing dependency" do
@@ -125,6 +126,10 @@ defmodule Elzoo.RequestRouteRetryTest do
              Code.ensure_loaded(:"Cure.Elzoo.RequestRouteRetry")
 
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
+
+    assert {:ok, env, _paths} =
+             Cure.Audit.TrustClosure.expand(env, @source_path, source_roots: @roots)
+
     report = Cure.Audit.Ledger.audit_env(env)
 
     for key <- [:axioms, :holes, :unresolved, :unaudited, :opaque, :not_proven_total],

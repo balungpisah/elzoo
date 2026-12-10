@@ -90,14 +90,14 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled decisions."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2",
-      "claim": "OTP 29.1.3 crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
+      "claim": "OTP 29.2 crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
     },
     {
       "kind": "upstream",

@@ -191,7 +191,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -204,9 +204,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -313,7 +313,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -326,9 +326,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -435,7 +435,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -448,9 +448,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -547,7 +547,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -560,9 +560,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -659,7 +659,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -672,9 +672,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -771,7 +771,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -784,9 +784,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -873,7 +873,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.20.5'
-          otp-version: '29.1.3'
+          otp-version: '29.2'
       - name: Restore dependency cache
         id: deps-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -883,9 +883,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.1.3-elixir1.20.5-
+            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup

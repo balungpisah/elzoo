@@ -51,7 +51,7 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "claim": "The pinned Cure compiler checks types and totality of the conversation decision table; compiler soundness is not locally proved."
     },
     {
@@ -70,7 +70,7 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.3 gen_server semantics (an init error exits normally; a reply after the caller's timeout is not delivered to it) and crypto SHA-256 and strong random nonces are upstream contracts."
+      "claim": "OTP 29.2 gen_server semantics (an init error exits normally; a reply after the caller's timeout is not delivered to it) and crypto SHA-256 and strong random nonces are upstream contracts."
     },
     {
       "kind": "upstream",

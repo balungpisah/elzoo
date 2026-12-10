@@ -1,7 +1,7 @@
 defmodule Elzoo.MixProject do
   use Mix.Project
 
-  @cure_revision "208248063d64e621782cd26dd30698ee42850a89"
+  @cure_revision "23592b0e6c6b00f60e219424c80b72b70d4cb5e5"
 
   def project do
     [
@@ -50,7 +50,7 @@ defmodule Elzoo.MixProject do
     [
       # Keep Cure on the exact release commit. The release also has a branch
       # with the same name, so a tag/version-only ref is not reproducible.
-      {:cure, git: "https://github.com/balungpisah/cure-lang.git", ref: @cure_revision, depth: 1},
+      {:cure, git: "https://github.com/cure-lang/cure-lang.git", ref: @cure_revision, depth: 1},
       # ELZ-160 outside-VM Lua provider (MIT), source only.
       {:lua_source,
        git: "https://github.com/lua/lua.git",
@@ -58,12 +58,12 @@ defmodule Elzoo.MixProject do
        compile: false,
        app: false},
       # Jason is deliberately an external implementation at the adapter edge.
-      {:jason, "~> 1.4"},
+      {:jason, "== 1.4.5"},
       {:req, "== 0.7.5"},
       # ELZ-053 integration/object-store provider: S3 URL handling and SigV4 presign on the pinned
       # Req (Apache-2.0). Multipart is not used, so ex_aws_s3 is not added.
       {:req_s3, "== 0.2.5"},
-      {:ecto_sql, "== 3.14.0"},
+      {:ecto_sql, "== 3.15.0"},
       {:postgrex, "== 0.23.0"},
       # ELZ-010 integration/jobs provider (also used by the test/elz010_* probes).
       {:oban, "== 2.24.2"},
@@ -72,11 +72,11 @@ defmodule Elzoo.MixProject do
       # ELZ-029 runtime/os-isolation provider: OS-process spawn, group, deadline and reaping
       # through its port program (BSD-2-Clause). runtime: false because its port program refuses
       # to start as root without an effective user; Elzoo.OsProcess.Provider starts it with one.
-      {:erlexec, "== 2.6.0", runtime: false},
+      {:erlexec, "== 2.6.8", runtime: false},
       # ELZ-054 integration/notification provider (MIT). runtime: false: only Swoosh.Email and
       # Swoosh.Adapters.SMTP.deliver/2 are called; Swoosh's application (API client, local
       # storage) is never started, so no global :swoosh configuration is needed.
-      {:swoosh, "== 1.30.0", runtime: false},
+      {:swoosh, "== 1.31.0", runtime: false},
       # The SMTP transport Swoosh's SMTP adapter requires (BSD-2-Clause); its server is the
       # in-process test SMTP server of the notification tests.
       {:gen_smtp, "== 1.3.0"},
@@ -87,22 +87,21 @@ defmodule Elzoo.MixProject do
       {:prometheus, "== 6.1.3"},
       # ELZ-055 state/audit-log provider (Apache-2.0): trigger-based change capture.
       {:carbonite, "== 0.17.0"},
-      # ELZ-079 integration/ai-text-anthropic provider (Apache-2.0), locked at 1.31.0 with
-      # llm_db 2026.11.6; used through its documented provider-callback API. Not runtime: false:
-      # its application initializes the provider registry. Its .env loading is switched off in
-      # config/config.exs (load_dotenv: false).
-      {:req_llm, "~> 1.30"},
+      # ELZ-079 integration/ai-text-anthropic provider (Apache-2.0); used through its documented
+      # provider-callback API. Not runtime: false: its application initializes the provider
+      # registry. Its .env loading is switched off in config/config.exs (load_dotenv: false).
+      {:req_llm, "== 1.32.0"},
       # Req.Test stubs for the ELZ-079 provider tests (Apache-2.0), an ordinary provider of the
       # exported Anthropic Piece because the exporter has no test-only form. Not test-only: the
       # ELZ-083 ex_mcp closure (plug_cowboy) needs plug at runtime, so one pin serves both.
-      {:plug, "== 1.20.4"},
+      {:plug, "== 1.20.5"},
       # ELZ-081 integration/text-chunking provider (MIT): the recursive splitter and its byte
       # ranges; its one requirement nimble_options is already locked at 1.2.0.
       {:text_chunker, "== 1.0.1"},
       # ELZ-083 integration/mcp-client provider (MIT): MCP protocol, era negotiation and the
       # Streamable HTTP client transport. Its application starts its own supervisors, so it is
       # not runtime: false; its server-side plug_cowboy/cowboy closure is required by the package.
-      {:ex_mcp, "== 1.8.1"},
+      {:ex_mcp, "== 1.8.2"},
       # ELZ-082 vector encoding and consumer Postgrex/Ecto types (MIT).
       {:pgvector, "== 0.4.2"},
       # ELZ-099 provider prerequisite: unmodified fuse supplies trip/reset only;
@@ -121,7 +120,7 @@ defmodule Elzoo.MixProject do
       # ELZ-176 provider prerequisite for the RC-67 skill frontmatter reader:
       # yaml_elixir (MIT) is the call surface; yamerl (BSD-2-Clause) is named
       # and pinned because it is the parser that decides what a document means.
-      {:yaml_elixir, "== 2.12.2"},
+      {:yaml_elixir, "== 2.13.0"},
       {:yamerl,
        git: "https://github.com/balungpisah/yamerl.git",
        ref: "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",

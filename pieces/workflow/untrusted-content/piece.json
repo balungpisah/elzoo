@@ -27,7 +27,7 @@
     {"kind": "test", "file": "test/elzoo/untrusted_content_test.exs", "claim": "Named groups mark_survives, unmarked_refused, render_format and nested_least_trusted, plus the law and checked example; a left-operand class decision and a constant render tag are negative controls. Finite scenarios, not a proof of the map check or the format."},
     {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html", "claim": "OTP :crypto SHA-256 of the content bytes gives the block tag."},
     {"kind": "upstream", "provider": "jason", "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html", "claim": "Pinned Jason encodes and decodes the neutral map unchanged; only the test uses it."},
-    {"kind": "upstream", "provider": "cure", "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89", "claim": "Pinned Cure compilation, reduction checking and BEAM decision semantics; compiler soundness not locally proved."},
+    {"kind": "upstream", "provider": "cure", "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5", "claim": "Pinned Cure compilation, reduction checking and BEAM decision semantics; compiler soundness not locally proved."},
     {"kind": "assumption", "claim": "The host or pattern stamps sources and trust truthfully, marks each tool result, retrieved document and member message before a prompt builder sees it, keeps the neutral map whole, and decides from the registry snapshot which text is a pinned skill instruction and so not content."}
   ],
   "operations": {
