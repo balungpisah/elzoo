@@ -155,6 +155,15 @@ tag. Apache-2.0; no new dependency or pin.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Enforced `@max_tools` (`64`) and bounded JSON depth/size (`64`
+  levels, `1,048,576` bytes) **before** inspecting or compiling any descriptor schema, removed
+  the unguarded caller-process `PayloadSchema.build/2` call on untrusted schemas (checking the
+  draft 2020-12 `$schema` dialect directly and compiling exclusively inside
+  `PayloadSchema.Untrusted.build/1`), and added `compile_schema/1` + `check/3` so callers can
+  reuse a compiled untrusted validator across proposals while keeping snapshot entries pure
+  plain data.
+  - Listings with more than 64 tools now return `{:error, :too_many_tools}` immediately, ahead
+    of `:invalid_descriptor` or `:invalid_trust`.
 - **ELZ-493** (#1113): descriptor schemas are untrusted MCP data, so `check/2`
   and the descriptor rule now build and check them with
   `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` (before:

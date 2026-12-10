@@ -14,18 +14,27 @@ defmodule Elzoo.TenantIsolation.Migration do
   @message "invalid tenant isolation identifier or options"
   @option_keys [:prefix, :space_column, :tenant_column]
 
+  @doc false
+  def tenant_id_body,
+    do: " SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '') "
+
+  @doc false
+  def space_ids_body,
+    do:
+      " SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::text[], '{}') "
+
   @doc "Create `prefix.elzoo_tenant_id()` and `prefix.elzoo_space_ids()`."
   def install(prefix) do
     p = identifier!(prefix)
 
     execute("""
     CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE
-    AS $$ SELECT NULLIF(current_setting('elzoo.tenant_id', true), '') $$
+    AS $$#{tenant_id_body()}$$
     """)
 
     execute("""
     CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE
-    AS $$ SELECT COALESCE(NULLIF(current_setting('elzoo.space_ids', true), '')::text[], '{}') $$
+    AS $$#{space_ids_body()}$$
     """)
   end
 
@@ -49,8 +58,8 @@ defmodule Elzoo.TenantIsolation.Migration do
   end
 
   @doc false
-  # The quoted table name, the floor expression and the quoted distinct protected columns,
-  # shared by protect/2 and Elzoo.TenantIsolation.verify/3.
+  # The quoted table name, the floor expression, the unquoted identifiers and the distinct
+  # protected columns, shared by protect/2 and Elzoo.TenantIsolation.verify/3.
   def policy!(table, opts) do
     unless Keyword.keyword?(opts) and Enum.sort(Keyword.keys(opts)) == @option_keys,
       do: raise(ArgumentError, @message)
@@ -71,7 +80,14 @@ defmodule Elzoo.TenantIsolation.Migration do
            Enum.uniq([opts[:tenant_column], space])}
       end
 
-    %{table: table!(table), floor: floor, columns: columns}
+    %{
+      table: table!(table),
+      prefix: opts[:prefix],
+      tenant_column: opts[:tenant_column],
+      space_column: opts[:space_column],
+      floor: floor,
+      columns: columns
+    }
   end
 
   defp table!({schema, name}), do: identifier!(schema) <> "." <> identifier!(name)

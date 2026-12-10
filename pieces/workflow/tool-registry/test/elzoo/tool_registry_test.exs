@@ -477,4 +477,49 @@ defmodule Elzoo.ToolRegistryTest do
                source("mcp", "host_listing", [tool("d", %{"input_schema" => exact})])
              ])
   end
+
+  test "Wave 1: >64 tools fails fast with :too_many_tools before compiling any untrusted schema" do
+    # 65 tools whose schemas are deliberately cyclic/broken — must return :too_many_tools
+    # immediately without spawning schema compiler workers or evaluating descriptors.
+    evil = for i <- 1..65, do: tool("bad_#{i}", %{"input_schema" => %{"$ref" => "#"}})
+
+    {micros, result} =
+      :timer.tc(fn ->
+        ToolRegistry.snapshot([source("mcp", "host_listing", evil)])
+      end)
+
+    assert result == {:error, :too_many_tools}
+    # Fast fail without 65 worker spawns (well under 50ms).
+    assert micros < 50_000
+  end
+
+  test "Wave 1: deeply nested or oversized descriptor annotations/schemas fail fast and compiled schema is cached" do
+    deep = Enum.reduce(1..70, "leaf", fn _, acc -> %{"a" => acc} end)
+
+    assert ToolRegistry.snapshot([
+             source("mcp", "host_listing", [tool("d", %{"annotations" => deep})])
+           ]) == {:error, :invalid_descriptor}
+
+    assert ToolRegistry.snapshot([
+             source("mcp", "host_listing", [tool("d", %{"input_schema" => deep})])
+           ]) == {:error, :invalid_descriptor}
+
+    oversized = %{"type" => "object", "description" => String.duplicate("x", 1_048_577)}
+
+    assert ToolRegistry.snapshot([
+             source("mcp", "host_listing", [tool("d", %{"input_schema" => oversized})])
+           ]) == {:error, :invalid_descriptor}
+
+    {:ok, snap} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("cached")])])
+    {:resolved, held} = ToolRegistry.resolve(snap, "mcp_cached")
+    refute Map.has_key?(held, :compiled_schema)
+    assert {:ok, {Elzoo.PayloadSchema.Untrusted, _} = compiled} = ToolRegistry.compile_schema(held)
+
+    # Replacing raw input_schema proves check/3 uses the pre-compiled validator without rebuilding.
+    assert ToolRegistry.check(%{held | input_schema: %{"$ref" => "#"}}, compiled, %{"query" => "ok"}) ==
+             :ok
+
+    assert ToolRegistry.check(%{held | input_schema: %{"$ref" => "#"}}, compiled, %{"query" => 123}) ==
+             {:error, {:validator_disagreement, :schema_mismatch}}
+  end
 end

@@ -325,6 +325,26 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Hardened audit capture triggers, attribution scoping, and read bounds:
+  - `Migration.up/1` now installs `capture_changes_into_<carbonite>_trigger` as a non-deferrable
+    `AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW` trigger instead of Carbonite's `DEFERRABLE`
+    `CONSTRAINT TRIGGER`; `verify/3` rejects any deferrable trigger (`tgdeferrable` or
+    `tginitdeferred`) with `{:error, :not_secured}`.
+  - `Migration.secure/1` installs a pinned hardened `capture_changes()` body that ignores
+    `override_mode` and fails closed (`42501`) whenever `triggers.mode` is not `'capture'`.
+  - `elzoo_capture_on()` is replaced by `elzoo_capture_on(expected_prefix text)`, asserting
+    `t.table_prefix = expected_prefix`; `verify/3` also rejects a verifying role that is a
+    member of the Store schema's owner or holds `CREATE` on the Store schema. **To move:**
+    recreate the capture trigger as non-deferrable, run `Migration.secure(carbonite_prefix)` as
+    the audit owner, and grant the application role `EXECUTE ON FUNCTION
+    <carbonite>.elzoo_capture_on(text)`.
+  - `AuditLog.Store` now sets `elzoo_audit.attribution` transaction-locally (`SET LOCAL`) inside
+    `DurableLog.Postgres.write/3` via `:before_write`, eliminating session-level setting residue
+    and extra connection checkouts.
+  - `AuditLog.read/3` accepts `max_changes:` (`1..10000`, default `10000`), trimming pages at
+    complete transaction boundaries or returning `{:error, :page_too_large}` if a single
+    transaction exceeds `max_changes`; `DurableLog.Postgres.retain/5` bounds single-transaction
+    retention ranges to `10,000` records.
 - ELZ-550 (2026-12-03): `verify/3` binds the write path and the capture configuration to this
   version and to one audit owner (issue #1301); `verify/4` with `probe: true` is new and also
   shows the refusal by effect. `verify/3` keeps its arity and stays read-only. `up/1` and

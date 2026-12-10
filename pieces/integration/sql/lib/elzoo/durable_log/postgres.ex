@@ -429,10 +429,12 @@ defmodule Elzoo.DurableLog.Postgres do
     end
   end
 
+  @max_retain_records 10_000
+
   @impl true
   def retain(store, stream, expected, through, nonce) do
     if Codec.stream?(stream) and Codec.uint?(expected) and Codec.uint?(through) and
-         expected < through and Codec.nonce?(nonce) do
+         expected < through and through - expected <= @max_retain_records and Codec.nonce?(nonce) do
       opts = options(store)
       request = Codec.receipt(:retain, stream, expected, through, nonce)
 
@@ -521,6 +523,9 @@ defmodule Elzoo.DurableLog.Postgres do
         opts.repo.transaction(
           fn ->
             try do
+              if is_function(before = Map.get(opts, :before_write), 2),
+                do: before.(opts, request)
+
               result = transaction.()
               barrier(opts, request.operation, :before_commit)
               result

@@ -52,6 +52,17 @@ defmodule Elzoo.AuditLog.Migration do
       trigger_options
     )
 
+    # Replace Carbonite's DEFERRABLE CONSTRAINT TRIGGER with a non-deferrable AFTER trigger so
+    # SET CONSTRAINTS ALL DEFERRED can never defer or alter capture firing order.
+    execute(
+      ~s(DROP TRIGGER capture_changes_into_#{carbonite}_trigger ON "#{store}"."elzoo_log_records")
+    )
+
+    execute("""
+    CREATE TRIGGER capture_changes_into_#{carbonite}_trigger AFTER INSERT OR UPDATE OR DELETE
+    ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.capture_changes()
+    """)
+
     execute(Definitions.ddl("elzoo_attribute", carbonite, "CREATE"))
     execute(stream_index(carbonite, ""))
 
@@ -66,7 +77,7 @@ defmodule Elzoo.AuditLog.Migration do
   @doc """
   Reinstalls this version's bodies of the five functions on the write path (`elzoo_attribute()`,
   `capture_changes()`, `jsonb_redact_keys(jsonb, character varying[])`, `set_transaction_id()` and
-  `elzoo_capture_on()`, which it creates when missing) with `CREATE OR REPLACE`, which keeps each
+  `elzoo_capture_on(text)`, which it creates when missing) with `CREATE OR REPLACE`, which keeps each
   owner and grant, then re-applies `SECURITY DEFINER` and the fixed `search_path` to the definer
   functions and the PUBLIC revocations. Call it after any later Carbonite migration (Carbonite
   recreates `capture_changes()` with `CREATE OR REPLACE`, which resets those attributes), and to
@@ -75,11 +86,14 @@ defmodule Elzoo.AuditLog.Migration do
   def secure(carbonite) do
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
 
+    execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
+
     for {name, _args} <- Definitions.functions(),
         do: execute(Definitions.ddl(name, carbonite, "CREATE OR REPLACE"))
 
     execute("ALTER FUNCTION #{carbonite}.capture_changes() #{@definer}")
     execute("ALTER FUNCTION #{carbonite}.elzoo_attribute() #{@definer}")
+    execute("ALTER FUNCTION #{carbonite}.elzoo_capture_on(text) #{@definer}")
     execute("REVOKE ALL ON SCHEMA #{carbonite} FROM PUBLIC")
     execute("REVOKE ALL ON ALL TABLES IN SCHEMA #{carbonite} FROM PUBLIC")
     execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA #{carbonite} FROM PUBLIC")
@@ -174,6 +188,7 @@ defmodule Elzoo.AuditLog.Migration do
     {store, carbonite, _} = options!(opts)
     execute(~s(DROP TRIGGER elzoo_audit_attribution ON "#{store}"."elzoo_log_records"))
     execute("DROP FUNCTION #{carbonite}.elzoo_attribute()")
+    execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on(text)")
     execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
 
     Carbonite.Migrations.drop_trigger(:elzoo_log_records,

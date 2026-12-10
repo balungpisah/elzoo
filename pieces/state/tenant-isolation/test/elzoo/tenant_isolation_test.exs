@@ -543,6 +543,106 @@ defmodule Elzoo.TenantIsolationTest do
       end
 
       assert TI.decide(%{ok | expected: nil}) == {:error, :floor_changed}
+      assert TI.decide(Map.put(ok, :readers_ok, false)) == {:error, :floor_changed}
+    end
+
+    test "Wave 1: verify/3 runs inside SET TRANSACTION READ ONLY (replica safe) with no temp tables",
+         %{p: p} do
+      assert {:ok, :ok} =
+               TestRepo.transact(fn ->
+                 {:ok, _} = qr(TestRepo, "SET TRANSACTION READ ONLY")
+                 {:ok, TI.verify(TestRepo, {p, "notes"}, spaced(p))}
+               end)
+
+      assert q!("SELECT to_regclass('pg_temp.elzoo_tenant_verify')") == [[nil]]
+    end
+
+    test "Wave 1: verify/3 detects tampered reader bodies, volatility, SECURITY DEFINER, and proconfig",
+         %{p: p} do
+      assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == :ok
+
+      for {label, ddl} <- [
+            {"tampered tenant_id body",
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'T1'::text $$"},
+            {"tampered space_ids body",
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE AS $$ SELECT ARRAY['s1']::text[] $$"},
+            {"volatile tenant_id", "ALTER FUNCTION #{p}.elzoo_tenant_id() VOLATILE"},
+            {"security definer tenant_id",
+             "ALTER FUNCTION #{p}.elzoo_tenant_id() SECURITY DEFINER"},
+            {"malicious proconfig search_path",
+             "ALTER FUNCTION #{p}.elzoo_tenant_id() SET search_path = #{p}, pg_catalog"}
+          ] do
+        admin!(ddl)
+        assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == {:error, :floor_changed}, label
+
+        # Restore canonical definitions without dropping dependent policies.
+        admin!("""
+        CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE
+        SECURITY INVOKER AS $$#{Migration.tenant_id_body()}$$
+        """)
+
+        admin!("""
+        CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE
+        SECURITY INVOKER AS $$#{Migration.space_ids_body()}$$
+        """)
+
+        admin!("ALTER FUNCTION #{p}.elzoo_tenant_id() RESET ALL")
+        admin!("ALTER FUNCTION #{p}.elzoo_space_ids() RESET ALL")
+
+        assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == :ok, "restore after #{label}"
+      end
+    end
+
+    test "Wave 1: verify/3 inspects child partitions of partitioned tables and fails closed until every partition is protected",
+         %{p: p} do
+      admin!("""
+      CREATE TABLE #{p}.events (
+        tenant text NOT NULL,
+        bucket int NOT NULL,
+        body text NOT NULL
+      ) PARTITION BY LIST (bucket)
+      """)
+
+      admin!("CREATE TABLE #{p}.events_1 PARTITION OF #{p}.events FOR VALUES IN (1)")
+      admin!("CREATE TABLE #{p}.events_2 PARTITION OF #{p}.events FOR VALUES IN (2)")
+
+      floor = ~s|"tenant" = (SELECT "#{p}".elzoo_tenant_id())|
+
+      protect_sql = fn rel ->
+        admin!("ALTER TABLE #{p}.#{rel} ENABLE ROW LEVEL SECURITY")
+        admin!("ALTER TABLE #{p}.#{rel} FORCE ROW LEVEL SECURITY")
+
+        admin!(
+          "CREATE POLICY elzoo_tenant_floor ON #{p}.#{rel} AS RESTRICTIVE FOR ALL TO PUBLIC USING (#{floor}) WITH CHECK (#{floor})"
+        )
+
+        admin!(
+          "CREATE POLICY elzoo_tenant_allow ON #{p}.#{rel} AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)"
+        )
+      end
+
+      # Parent protected, children still unprotected -> :not_enabled.
+      protect_sql.("events")
+      assert TI.verify(TestRepo, {p, "events"}, flat(p)) == {:error, :not_enabled}
+
+      # Child 1 enabled but not forced -> :not_forced.
+      admin!("ALTER TABLE #{p}.events_1 ENABLE ROW LEVEL SECURITY")
+      assert TI.verify(TestRepo, {p, "events"}, flat(p)) == {:error, :not_forced}
+
+      # Child 1 forced but missing policy -> :floor_missing.
+      admin!("ALTER TABLE #{p}.events_1 FORCE ROW LEVEL SECURITY")
+      assert TI.verify(TestRepo, {p, "events"}, flat(p)) == {:error, :floor_missing}
+
+      # Child 1 fully protected, child 2 still unprotected -> :not_enabled.
+      admin!(
+        "CREATE POLICY elzoo_tenant_floor ON #{p}.events_1 AS RESTRICTIVE FOR ALL TO PUBLIC USING (#{floor}) WITH CHECK (#{floor})"
+      )
+
+      assert TI.verify(TestRepo, {p, "events"}, flat(p)) == {:error, :not_enabled}
+
+      # Both child partitions fully protected -> :ok.
+      protect_sql.("events_2")
+      assert TI.verify(TestRepo, {p, "events"}, flat(p)) == :ok
     end
   end
 

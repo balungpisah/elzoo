@@ -608,9 +608,9 @@ defmodule Elzoo.Wave6.CountAndSeeTest do
            }
 
     # verify/3 runs as the application role (ELZ-550), which the consumer grants USAGE on the
-    # audit schema and EXECUTE on elzoo_capture_on(), and nothing else there.
+    # audit schema and EXECUTE on elzoo_capture_on(text), and nothing else there.
     H.owner!(~s(GRANT USAGE ON SCHEMA #{fx.audit} TO "#{role}"))
-    H.owner!(~s[GRANT EXECUTE ON FUNCTION #{fx.audit}.elzoo_capture_on() TO "#{role}"])
+    H.owner!(~s[GRANT EXECUTE ON FUNCTION #{fx.audit}.elzoo_capture_on(text) TO "#{role}"])
     assert AuditLog.verify(AppRepo, p, fx.audit) == :ok
 
     # Actors are principals verified from API keys; the host's authorization verdict for each

@@ -163,6 +163,20 @@ role that must not bypass row security. Finite scenarios, not proofs; row-level 
 
 ## Changes
 
+- **2026-12-10 (breaking):** Hardened `Migration.install/1` and `TenantIsolation.verify/3`:
+  - `Migration.install/1` now schema-qualifies `pg_catalog.current_setting(...)` inside
+    `elzoo_tenant_id()` and `elzoo_space_ids()` so `search_path` shadowing cannot hijack them.
+  - `verify/3` eliminates `CREATE TEMPORARY TABLE` so it runs cleanly on read-only standbys
+    and inside `SET TRANSACTION READ ONLY` without `TEMP` privileges.
+  - `verify/3` now verifies `pg_proc` metadata (exact body, `LANGUAGE sql`, `STABLE`,
+    `SECURITY INVOKER`, empty `proconfig`, consistent non-superuser owner, `USAGE`/`EXECUTE`
+    privileges) for both `elzoo_tenant_id()` and `elzoo_space_ids()`, returning
+    `{:error, :floor_changed}` if either reader is tampered with or missing.
+  - `verify/3` recursively inspects child partitions and inheriting tables (`pg_inherits`),
+    failing closed until every partition has RLS enabled, forced, and the matching
+    `elzoo_tenant_floor` policy. **To move:** re-run `Migration.install/1` to update the reader
+    bodies to `pg_catalog.current_setting(...)` and ensure every child partition is protected
+    with `Migration.protect/2`.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

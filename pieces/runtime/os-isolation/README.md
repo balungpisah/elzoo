@@ -198,3 +198,18 @@ test's own `pgrep -g`; the delivery rows validated by
 options and the pinned observations named in `piece.json`; Elixir/OTP process
 semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.
+
+## Changes
+
+- **2026-12-10 (breaking):** Hardened request validation, secret redaction, monitor isolation,
+  and deadline attribution:
+  - `Result.validate_request/2` now enforces valid UTF-8 (`String.valid?/1`) on both names and
+    values of `env.set`, returning `{:error, {:invalid_spec, :env}}` instead of raising during
+    child spawn.
+  - `Owner` and `Adapter` implement `GenServer.format_status/1` to redact `args`, `env`, and
+    captured `output` from `:sys.get_status/1` and crash reports.
+  - `Adapter` and `Owner` pin exact monitor references on `:DOWN` messages so stale or
+    unrelated `:DOWN` notifications cannot cancel runs or release capacity.
+  - `Owner` stamps `terminated_at` upon receiving the child exit before `:observe` (`pgrep`)
+    polling begins, preventing observation latency from misclassifying pre-deadline signals as
+    `:signal_after_deadline`.

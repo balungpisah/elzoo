@@ -59,56 +59,80 @@ defmodule Elzoo.AuditLog do
     _ -> {:error, {:store, :unsupported_pool}}
   end
 
+  @default_max_changes 10_000
+
   @doc """
   Audit transactions, oldest first. `repo` must connect as the audit owner or as a reader role
   granted `USAGE` on the audit schema and `SELECT` on its `transactions` and `changes` tables;
   the application role has no audit-schema privilege by design and gets
   `{:error, :insufficient_privilege}`. Options: `stream` (only changes of that stream),
-  `limit` (1..1000, default 100), `after` (transaction ID cursor, default 0).
+  `limit` (1..1000, default 100), `after` (transaction ID cursor, default 0), `max_changes`
+  (1..10000, default 10000; caps total change rows fetched in one call, trimming to complete
+  transaction boundaries or returning `{:error, :page_too_large}` if a single transaction
+  exceeds `max_changes`).
   """
   def read(repo, carbonite_prefix, opts \\ []) do
     with :ok <- identifier(carbonite_prefix),
          {:ok, limit} <- bounded(Keyword.get(opts, :limit, 100), 1, 1000),
+         {:ok, max_changes} <-
+           bounded(Keyword.get(opts, :max_changes, @default_max_changes), 1, @default_max_changes),
          {:ok, cursor} <- bounded(Keyword.get(opts, :after, 0), 0, 9_223_372_036_854_775_807),
          {:ok, stream} <- stream(Keyword.get(opts, :stream)) do
       rows =
-        SQL.query!(repo, read_sql(carbonite_prefix, stream), read_params(cursor, stream, limit),
+        SQL.query!(
+          repo,
+          read_sql(carbonite_prefix, stream),
+          read_params(cursor, stream, limit, max_changes + 1),
           log: false
         ).rows
 
-      {:ok,
-       rows
-       |> Enum.chunk_by(&hd/1)
-       |> Enum.map(fn [[id, xact, at, meta | _] | _] = changes ->
-         %{
-           transaction_id: id,
-           xact_id: xact,
-           inserted_at: at,
-           actor: meta["actor"],
-           action: meta["action"],
-           reason: meta["reason"],
-           # Carbonite stores primary-key values in sorted column order: sequence, stream.
-           changes:
-             for [_, _, _, _, op, table_prefix, table, [seq, s], data] <- changes do
-               %{
-                 op: op,
-                 table: {table_prefix, table},
-                 stream: s,
-                 sequence: String.to_integer(seq),
-                 data: data
-               }
-             end
-         }
-       end)}
+      with {:ok, bounded_rows} <- bound_change_rows(rows, max_changes) do
+        {:ok,
+         bounded_rows
+         |> Enum.chunk_by(&hd/1)
+         |> Enum.map(fn [[id, xact, at, meta | _] | _] = changes ->
+           %{
+             transaction_id: id,
+             xact_id: xact,
+             inserted_at: at,
+             actor: meta["actor"],
+             action: meta["action"],
+             reason: meta["reason"],
+             # Carbonite stores primary-key values in sorted column order: sequence, stream.
+             changes:
+               for [_, _, _, _, op, table_prefix, table, [seq, s], data] <- changes do
+                 %{
+                   op: op,
+                   table: {table_prefix, table},
+                   stream: s,
+                   sequence: String.to_integer(seq),
+                   data: data
+                 }
+               end
+           }
+         end)}
+      end
     end
   rescue
     error in Postgrex.Error -> privilege_or_unavailable(error)
     _ in DBConnection.ConnectionError -> {:error, :unavailable}
   end
 
+  defp bound_change_rows(rows, max_changes) when length(rows) <= max_changes, do: {:ok, rows}
+
+  defp bound_change_rows(rows, _max_changes) do
+    overflow_tx = hd(List.last(rows))
+
+    case Enum.take_while(rows, fn row -> hd(row) != overflow_tx end) do
+      [] -> {:error, :page_too_large}
+      complete -> {:ok, complete}
+    end
+  end
+
   @columns "t.id, t.xact_id::text, t.inserted_at, t.meta, c.op, c.table_prefix, c.table_name, c.table_pk, c.data"
 
-  # Without a stream, the page is the next `limit` transactions after the cursor.
+  # Without a stream, the page is the next `limit` transactions after the cursor, capped to
+  # `max_changes + 1` rows so a single call cannot pull an unbounded change set into memory.
   defp read_sql(carbonite, nil) do
     """
     SELECT #{@columns}
@@ -117,14 +141,15 @@ defmodule Elzoo.AuditLog do
     WHERE t.id IN (
       SELECT t2.id FROM #{carbonite}.transactions t2 WHERE t2.id > $1 ORDER BY t2.id LIMIT $2)
     ORDER BY t.id, c.id
+    LIMIT $3
     """
   end
 
   # With a stream, the page's transactions come from the stream's changes after the cursor,
   # read in transaction order through the elzoo_audit_changes_stream index, and only changes of
   # that stream are returned. The expression (table_pk[2])::text is the index's expression. The
-  # outer read is bounded by the cursor and by the page's last transaction (an InitPlan value,
-  # usable as an index bound by any join), so it reads only the stream's changes in the page.
+  # outer read is bounded by the cursor, by the page's last transaction (an InitPlan value,
+  # usable as an index bound by any join), and by `max_changes + 1`.
   defp read_sql(carbonite, _stream) do
     """
     WITH page AS MATERIALIZED (
@@ -138,11 +163,12 @@ defmodule Elzoo.AuditLog do
       ON c.transaction_id = t.id AND (c.table_pk[2])::text = $2
      AND c.transaction_id > $1 AND c.transaction_id <= (SELECT max(id) FROM page)
     ORDER BY t.id, c.id
+    LIMIT $4
     """
   end
 
-  defp read_params(cursor, nil, limit), do: [cursor, limit]
-  defp read_params(cursor, stream, limit), do: [cursor, stream, limit]
+  defp read_params(cursor, nil, limit, row_limit), do: [cursor, limit, row_limit]
+  defp read_params(cursor, stream, limit, row_limit), do: [cursor, stream, limit, row_limit]
 
   @doc false
   def privilege_or_unavailable(%Postgrex.Error{postgres: %{code: :insufficient_privilege}}),
@@ -313,6 +339,17 @@ defmodule Elzoo.AuditLog do
         [carbonite]
       )
 
+    store_schema =
+      rows.(
+        """
+        SELECT n.nspowner,
+               pg_has_role(current_user, n.nspowner, 'MEMBER'),
+               has_schema_privilege(current_user, n.oid, 'CREATE')
+        FROM pg_namespace n WHERE n.nspname = $1
+        """,
+        [store]
+      )
+
     relations =
       rows.(
         """
@@ -378,6 +415,7 @@ defmodule Elzoo.AuditLog do
       audit_triggers: audit_triggers,
       functions: functions,
       schema: schema,
+      store_schema: store_schema,
       relations: relations,
       owners: owners,
       owner_facts: owner_facts
@@ -387,14 +425,15 @@ defmodule Elzoo.AuditLog do
          :ok <- enabled(facts),
          :ok <- secured(facts),
          :ok <- stream_index(repo, carbonite) do
-      capture_on(repo, carbonite)
+      capture_on(repo, store, carbonite)
     end
   end
 
   defp trigger_sql(where) do
     """
     SELECT c.relname, t.tgname, t.tgtype::int, t.tgenabled::text, t.tgqual IS NULL,
-           cardinality(t.tgattr::int2[]), fn.nspname, p.proname, cardinality(p.proargtypes::oid[])
+           cardinality(t.tgattr::int2[]), fn.nspname, p.proname, cardinality(p.proargtypes::oid[]),
+           t.tgdeferrable, t.tginitdeferred
     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace fn ON fn.oid = p.pronamespace
@@ -413,7 +452,7 @@ defmodule Elzoo.AuditLog do
 
     shaped =
       length(f.triggers) == 2 and
-        Enum.all?(f.triggers, fn [_, name, type, _, no_qual, attrs, ns, fun, nargs] ->
+        Enum.all?(f.triggers, fn [_, name, type, _, no_qual, attrs, ns, fun, nargs, _, _] ->
           case expected[name] do
             {^type, ^fun} -> no_qual and attrs == 0 and ns == f.carbonite and nargs == 0
             _ -> false
@@ -444,7 +483,19 @@ defmodule Elzoo.AuditLog do
 
   defp transaction_trigger?(f) do
     Enum.any?(f.audit_triggers, fn
-      ["transactions", "set_transaction_id_trigger", 7, _, true, 0, ns, "set_transaction_id", 0] ->
+      [
+        "transactions",
+        "set_transaction_id_trigger",
+        7,
+        _,
+        true,
+        0,
+        ns,
+        "set_transaction_id",
+        0,
+        _,
+        _
+      ] ->
         ns == f.carbonite
 
       _ ->
@@ -464,10 +515,17 @@ defmodule Elzoo.AuditLog do
     by_name = Map.new(f.functions, fn [name, args | rest] -> {{name, args}, rest} end)
     [[_, _, _, _, member_of_table_owner, trigger_privilege, truncate_privilege]] = f.table
 
+    definer_specs =
+      for {name, args} <- Definitions.functions(), name in Definitions.definers(), do: {name, args}
+
     checks = [
+      # triggers must be non-deferrable so SET CONSTRAINTS ALL DEFERRED cannot defer capture
+      Enum.all?(f.triggers ++ f.audit_triggers, fn row ->
+        Enum.at(row, 9) == false and Enum.at(row, 10) == false
+      end),
       # the definers, with the one fixed search_path
-      Enum.all?(Definitions.definers(), fn name ->
-        match?([true, [config], _, _, _] when config in @search_paths, by_name[{name, []}])
+      Enum.all?(definer_specs, fn spec ->
+        match?([true, [config], _, _, _] when config in @search_paths, by_name[spec])
       end),
       # the bodies of the five functions are this version's
       Enum.all?(Definitions.functions(), fn {name, args} ->
@@ -482,12 +540,14 @@ defmodule Elzoo.AuditLog do
       length(f.audit_triggers) == 1,
       # one owner, not a superuser, that the calling role is not a member of
       match?([_], f.owners) and f.owner_facts == [[false, false]],
-      # the calling role's audit-schema privileges are USAGE and EXECUTE on elzoo_capture_on()
+      # the calling role's audit-schema privileges are USAGE and EXECUTE on elzoo_capture_on(text)
       match?([[_, false]], f.schema),
       Enum.all?(f.relations, fn row -> List.last(row) == false end),
       Enum.all?(f.functions, fn [name, args | rest] ->
-        List.last(rest) == false or {name, args} == {"elzoo_capture_on", []}
+        List.last(rest) == false or {name, args} == {"elzoo_capture_on", ["text"]}
       end),
+      # the Store schema: calling role is neither a member of its owner nor granted CREATE
+      match?([[_, false, false]], f.store_schema),
       # the Store table: not the calling role's, no TRIGGER, no TRUNCATE
       not member_of_table_owner and not trigger_privilege and not truncate_privilege
     ]
@@ -506,8 +566,8 @@ defmodule Elzoo.AuditLog do
   end
 
   # Called last, only when every rule above holds, schema-qualified.
-  defp capture_on(repo, carbonite) do
-    case SQL.query(repo, "SELECT #{carbonite}.elzoo_capture_on()", [], log: false) do
+  defp capture_on(repo, store, carbonite) do
+    case SQL.query(repo, "SELECT #{carbonite}.elzoo_capture_on($1)", [store], log: false) do
       {:ok, %{rows: [[true]]}} ->
         :ok
 

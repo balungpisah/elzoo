@@ -28,12 +28,13 @@ defmodule Elzoo.OsProcess.Owner do
   def init(args) do
     Process.flag(:trap_exit, true)
     :ets.insert(args.tid, {args.ref, self(), args.submitter, nil, :spawning})
-    Process.monitor(args.submitter)
+    submitter_mon = Process.monitor(args.submitter)
 
     state = %{
       tid: args.tid,
       ref: args.ref,
       submitter: args.submitter,
+      submitter_mon: submitter_mon,
       request: args.request,
       remaining_ms: args.remaining_ms,
       config: args.config,
@@ -44,6 +45,7 @@ defmodule Elzoo.OsProcess.Owner do
       bytes: 0,
       truncated: false,
       terminal: nil,
+      terminated_at: nil,
       cancel: nil,
       dropped: false,
       dispatched_at: nil,
@@ -56,6 +58,27 @@ defmodule Elzoo.OsProcess.Owner do
 
     {:ok, state, {:continue, :spawn}}
   end
+
+  @impl true
+  def format_status(status) do
+    Map.update(status, :state, nil, &redact_state/1)
+  end
+
+  defp redact_state(%{} = state) do
+    state
+    |> Map.update(:request, nil, &redact_request/1)
+    |> Map.put(:output, :redacted)
+  end
+
+  defp redact_state(other), do: other
+
+  defp redact_request(%{} = request) do
+    request
+    |> Map.put(:args, :redacted)
+    |> Map.put(:env, :redacted)
+  end
+
+  defp redact_request(other), do: other
 
   @impl true
   def handle_continue(:spawn, state) do
@@ -139,8 +162,11 @@ defmodule Elzoo.OsProcess.Owner do
 
   def handle_info({:EXIT, proxy, reason}, %{proxy: proxy} = state), do: terminal(state, reason)
 
-  def handle_info({:DOWN, _mon, :process, submitter, _reason}, %{submitter: submitter} = state),
-    do: {:noreply, caller_down_state(state)}
+  def handle_info(
+        {:DOWN, mon, :process, submitter, _reason},
+        %{submitter_mon: mon, submitter: submitter} = state
+      ),
+      do: {:noreply, caller_down_state(state)}
 
   def handle_info(:safety, %{terminal: nil} = state) do
     request_stop(state.os_pid)
@@ -178,11 +204,13 @@ defmodule Elzoo.OsProcess.Owner do
   defp terminal(%{terminal: nil} = state, reason) do
     if state.safety, do: Process.cancel_timer(state.safety)
     if state.mref, do: Process.demonitor(state.mref, [:flush])
+    now = System.monotonic_time(:millisecond)
 
     state = %{
       state
       | terminal: reason,
-        observe_until: System.monotonic_time(:millisecond) + state.config.observe_timeout_ms
+        terminated_at: now,
+        observe_until: now + state.config.observe_timeout_ms
     }
 
     # Only an exit report from the proxy proves that the leader is gone. A closed provider or a
@@ -300,9 +328,17 @@ defmodule Elzoo.OsProcess.Owner do
   # The provider's watchdog fires at or after started_at + timeout (started_at is taken before
   # exec:run). A SIGTERM or SIGKILL status reported before that instant is not the provider's; one
   # reported at or after it is attributed to the provider, indistinguishable from a self- or
-  # externally signalled command ending after that instant (declared residual).
-  defp deadline_due?(state),
-    do: System.monotonic_time(:millisecond) >= state.dispatched_at + state.timeout_ms
+  # externally signalled command ending after that instant (declared residual). Uses the
+  # monotonic timestamp recorded upon exit notification (before post-exit pgrep observation).
+  defp deadline_due?(%{
+         terminated_at: terminated_at,
+         dispatched_at: dispatched_at,
+         timeout_ms: timeout_ms
+       })
+       when is_integer(terminated_at) and is_integer(dispatched_at) and is_integer(timeout_ms),
+       do: terminated_at >= dispatched_at + timeout_ms
+
+  defp deadline_due?(_state), do: false
 
   # The row is retired as finished before the result is sent. From then on the Adapter answers a
   # cancel with unknown_run and does not report this run again if the owner dies, so a submitter

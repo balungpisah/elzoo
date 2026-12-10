@@ -15,6 +15,9 @@ defmodule Elzoo.ToolRegistry do
   @descriptor_keys ~w(annotations description input_schema name trust)
   @max_tools 64
   @max_description 4096
+  @max_json_depth 64
+  @max_json_bytes 1_048_576
+  @draft_2020_12 "https://json-schema.org/draft/2020-12/schema"
 
   @doc "Validates the declared sources; `{:ok, snapshot}` or `{:error, reason}`."
   def snapshot(sources) do
@@ -53,6 +56,22 @@ defmodule Elzoo.ToolRegistry do
   def resolve(snapshot, name, version), do: decide(snapshot, name, true, version)
 
   @doc """
+  Pre-compiles a resolved tool's untrusted `input_schema` once inside the
+  bounded `Elzoo.PayloadSchema.Untrusted` worker so a caller checking many
+  proposals against the same tool can pass the result to `check/3` without
+  storing structs inside durable plain-data state.
+  """
+  def compile_schema(%{input_schema: schema}) do
+    if plain_map?(schema) and allowed_dialect?(schema) and json_bounded?(schema) do
+      Untrusted.build(schema)
+    else
+      {:error, :invalid_schema}
+    end
+  end
+
+  def compile_schema(_), do: {:error, :invalid_schema}
+
+  @doc """
   The one argument check before dispatch, with the argument Port of the tool:
   the argument bounds of `Elzoo.PayloadSchema.check/3`, then the descriptor
   schema, which is untrusted, through `Elzoo.PayloadSchema.Untrusted` (a
@@ -68,6 +87,19 @@ defmodule Elzoo.ToolRegistry do
     with {:ok, any} <- PayloadSchema.build(port, %{}),
          :ok <- PayloadSchema.check(any, port, arguments),
          {:ok, checked} <- Untrusted.build(schema),
+         :ok <- Untrusted.check(checked, arguments) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:validator_disagreement, reason}}
+    end
+  end
+
+  @doc "As `check/2`, reusing a compiled schema from `compile_schema/1`."
+  def check(%{alias: name, version: version}, {Untrusted, _} = checked, arguments) do
+    port = port(name, version)
+
+    with {:ok, any} <- PayloadSchema.build(port, %{}),
+         :ok <- PayloadSchema.check(any, port, arguments),
          :ok <- Untrusted.check(checked, arguments) do
       :ok
     else
@@ -103,30 +135,30 @@ defmodule Elzoo.ToolRegistry do
   defp aliases(entries, source_id),
     do: for({name, {%{source: ^source_id}, _}} <- entries, do: name) |> Enum.sort()
 
-  # The first failing check in this order gives the reason.
+  # Check source shape and total tool count BEFORE inspecting or compiling any
+  # descriptor schema so oversized listings cannot trigger schema-compilation amplification.
   defp index(sources) do
     cond do
       not sources?(sources) ->
         {:error, :invalid_source}
 
-      not Enum.all?(sources, &descriptors?(&1["id"], &1["tools"])) ->
+      exceeds_max_tools?(sources, 0) ->
+        {:error, :too_many_tools}
+
+      not Enum.all?(sources, &descriptors_shape?(&1["tools"])) ->
         {:error, :invalid_descriptor}
 
       not Enum.all?(sources, fn s -> Enum.all?(s["tools"], &(&1["trust"] == "untrusted")) end) ->
         {:error, :invalid_trust}
 
-      Enum.sum_by(sources, &length(&1["tools"])) > @max_tools ->
-        {:error, :too_many_tools}
-
       true ->
-        entries =
-          for source <- sources, descriptor <- source["tools"], do: entry(source, descriptor)
+        with {:ok, entries} <- build_entries(sources) do
+          index = Map.new(entries, &{elem(&1, 0).alias, &1})
 
-        index = Map.new(entries, &{elem(&1, 0).alias, &1})
-
-        if map_size(index) == length(entries),
-          do: {:ok, index},
-          else: {:error, :alias_collision}
+          if map_size(index) == length(entries),
+            do: {:ok, index},
+            else: {:error, :alias_collision}
+        end
     end
   end
 
@@ -141,22 +173,59 @@ defmodule Elzoo.ToolRegistry do
       length(Enum.uniq_by(sources, & &1["id"])) == length(sources)
   end
 
-  defp descriptors?(id, descriptors) do
-    Enum.all?(descriptors, &descriptor?(id, &1)) and
+  defp exceeds_max_tools?([], _count), do: false
+
+  defp exceeds_max_tools?([source | rest], count) do
+    case count_tools(source["tools"], count) do
+      :exceeded -> true
+      next -> exceeds_max_tools?(rest, next)
+    end
+  end
+
+  defp count_tools([], count), do: count
+  defp count_tools([_ | _], count) when count >= @max_tools, do: :exceeded
+  defp count_tools([_ | rest], count), do: count_tools(rest, count + 1)
+
+  defp descriptors_shape?(descriptors) do
+    Enum.all?(descriptors, &descriptor_shape?/1) and
       length(Enum.uniq_by(descriptors, & &1["name"])) == length(descriptors)
   end
 
-  defp descriptor?(id, d) do
+  defp descriptor_shape?(d) do
     plain_map?(d) and Enum.sort(Map.keys(d)) == @descriptor_keys and is_binary(d["name"]) and
       Regex.match?(~r/\A[A-Za-z0-9_.-]{1,128}\z/, d["name"]) and
       (is_nil(d["description"]) or (is_binary(d["description"]) and String.valid?(d["description"]))) and
-      (is_nil(d["annotations"]) or (plain_map?(d["annotations"]) and json?(d["annotations"]))) and
-      plain_map?(d["input_schema"]) and json?(d["input_schema"]) and
-      match?({:ok, _}, Untrusted.build(d["input_schema"])) and
-      match?(
-        {:ok, _},
-        PayloadSchema.build(port(alias_of(id, d["name"]), version(d)), d["input_schema"])
-      )
+      (is_nil(d["annotations"]) or
+         (plain_map?(d["annotations"]) and json_bounded?(d["annotations"]))) and
+      plain_map?(d["input_schema"]) and
+      allowed_dialect?(d["input_schema"]) and
+      json_bounded?(d["input_schema"])
+  end
+
+  defp allowed_dialect?(schema) do
+    not Map.has_key?(schema, "$schema") or schema["$schema"] == @draft_2020_12
+  end
+
+  defp build_entries(sources) do
+    Enum.reduce_while(sources, {:ok, []}, fn source, {:ok, acc} ->
+      Enum.reduce_while(source["tools"], {:ok, acc}, fn descriptor, {:ok, inner_acc} ->
+        case Untrusted.build(descriptor["input_schema"]) do
+          {:ok, _compiled} ->
+            {:cont, {:ok, [entry(source, descriptor) | inner_acc]}}
+
+          {:error, _reason} ->
+            {:halt, {:error, :invalid_descriptor}}
+        end
+      end)
+      |> case do
+        {:ok, updated} -> {:cont, {:ok, updated}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      error -> error
+    end
   end
 
   defp entry(source, d) do
@@ -224,14 +293,71 @@ defmodule Elzoo.ToolRegistry do
   defp proper?([_ | rest]), do: proper?(rest)
   defp proper?(_), do: false
 
-  defp json?(value) when is_binary(value), do: String.valid?(value)
-  defp json?(value) when is_nil(value) or is_boolean(value) or is_number(value), do: true
-  defp json?([]), do: true
-  defp json?([head | rest]), do: json?(head) and is_list(rest) and json?(rest)
+  # Single-pass JSON structural validation enforcing both depth (<= 64) and
+  # approximate encoded-byte budget (<= 1 MiB) before compiling any untrusted schema.
+  defp json_bounded?(value) do
+    match?({:ok, _}, walk_json(value, 0, @max_json_bytes))
+  end
 
-  defp json?(value) when is_map(value) and not is_struct(value),
-    do:
-      Enum.all?(value, fn {key, item} -> is_binary(key) and String.valid?(key) and json?(item) end)
+  defp walk_json(_value, depth, _budget) when depth > @max_json_depth, do: :error
+  defp walk_json(_value, _depth, budget) when budget < 0, do: :error
 
-  defp json?(_), do: false
+  defp walk_json(value, _depth, budget) when is_binary(value) do
+    remaining = budget - byte_size(value) - 2
+    if remaining >= 0 and String.valid?(value), do: {:ok, remaining}, else: :error
+  end
+
+  defp walk_json(value, _depth, budget) when is_nil(value) or is_boolean(value) do
+    remaining = budget - 5
+    if remaining >= 0, do: {:ok, remaining}, else: :error
+  end
+
+  defp walk_json(value, _depth, budget) when is_number(value) do
+    remaining = budget - 8
+    if remaining >= 0, do: {:ok, remaining}, else: :error
+  end
+
+  defp walk_json([], _depth, budget) do
+    remaining = budget - 2
+    if remaining >= 0, do: {:ok, remaining}, else: :error
+  end
+
+  defp walk_json(list, depth, budget) when is_list(list) do
+    walk_json_list(list, depth + 1, budget - 2)
+  end
+
+  defp walk_json(value, depth, budget) when is_map(value) and not is_struct(value) do
+    if depth >= @max_json_depth do
+      :error
+    else
+      Enum.reduce_while(value, {:ok, budget - 2}, fn {key, item}, {:ok, rem_budget} ->
+        key_rem = if is_binary(key), do: rem_budget - byte_size(key) - 4, else: -1
+
+        if is_binary(key) and key_rem >= 0 and String.valid?(key) do
+          case walk_json(item, depth + 1, key_rem) do
+            {:ok, next} -> {:cont, {:ok, next}}
+            :error -> {:halt, :error}
+          end
+        else
+          {:halt, :error}
+        end
+      end)
+    end
+  end
+
+  defp walk_json(_, _, _), do: :error
+
+  defp walk_json_list([], _depth, budget) when budget >= 0, do: {:ok, budget}
+  defp walk_json_list([], _depth, _budget), do: :error
+  defp walk_json_list(_list, depth, _budget) when depth > @max_json_depth, do: :error
+  defp walk_json_list(_list, _depth, budget) when budget < 0, do: :error
+
+  defp walk_json_list([head | rest], depth, budget) when is_list(rest) do
+    case walk_json(head, depth, budget - 1) do
+      {:ok, next} -> walk_json_list(rest, depth, next)
+      :error -> :error
+    end
+  end
+
+  defp walk_json_list(_, _, _), do: :error
 end
