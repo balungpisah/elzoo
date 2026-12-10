@@ -1,5 +1,3 @@
-> Current rule: the exact-head hosted check is required; local gates are optional and do not block ready or merge. AGENTS.md section 5 supersedes historical local-gate statements below.
-
 # Pinned development commands
 
 The project runtime/tooling path owns the Mix project, setup scripts, Cure

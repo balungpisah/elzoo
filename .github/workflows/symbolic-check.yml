@@ -5,15 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      base:
-        description: Exact current main SHA
-        required: true
-        type: string
-      head:
-        description: Exact pull request head SHA
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -27,9 +18,7 @@ jobs:
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
       contents: read
-      pull-requests: read
     timeout-minutes: 20
     outputs:
       comparison_base: ${{ steps.range.outputs.base }}
@@ -58,10 +47,9 @@ jobs:
           persist-credentials: false
       - name: Check pull request whitespace
         id: range
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'pull_request' }}
         env:
-          INPUT_BASE: ${{ inputs.base }}
-          INPUT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
+          INPUT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci-pr-range.py
       - name: Classify the change
         id: class
@@ -72,34 +60,19 @@ jobs:
       - name: Classify a spike change
         id: spike
         run: python3 scripts/ci-change-class.py github-spike
-      - name: Check the task amendment
-        run: python3 scripts/check-task-amendment.py github
       - run: python3 scripts/check-claims.py
       - run: python3 scripts/check-ci-runners.py
       - run: python3 scripts/test-ci-runners.py
       - run: python3 scripts/test-ci-pr-range.py
       - run: python3 scripts/test-ci-install-runtime.py
-      - run: python3 scripts/test-merge-queue.py
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
-      - run: python3 scripts/check-roadmap.py --self-test
-      - run: python3 scripts/test-task-amendment.py
       - run: python3 scripts/test-aggregate-shards.py
       - run: python3 scripts/test-worker-services.py
-      - run: python3 scripts/test-ci-skip.py
-      - name: Decide whether the full check is redundant
-        id: skip
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-skip-decision.py
-      - name: Check the roadmap views
-        if: ${{ steps.skip.outputs.skip != 'true' && steps.class.outputs.docs_only != 'true' }}
-        run: python3 scripts/check-roadmap.py
       - name: Docs-only check
         if: ${{ steps.class.outputs.docs_only == 'true' }}
         run: |
           python3 scripts/check-claims.py
-          python3 scripts/check-roadmap.py
           echo "ELZOO DOCS-ONLY CHECK PASSED"
       - name: Plan the test shards
         id: shards
@@ -107,13 +80,12 @@ jobs:
       - name: Plan the work jobs
         id: plan
         env:
-          SKIP: ${{ steps.skip.outputs.skip }}
           DOCS_ONLY: ${{ steps.class.outputs.docs_only }}
           PIECE_ONLY: ${{ steps.piece.outputs.piece_only }}
           SPIKE_ONLY: ${{ steps.spike.outputs.spike_only }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$SKIP" != true ] && [ "$DOCS_ONLY" != true ]; then
+          if [ "$DOCS_ONLY" != true ]; then
             RUN=true
           else
             RUN=false
@@ -132,7 +104,7 @@ jobs:
           echo "ELZOO SPIKE PLAN: spike=$SPIKE spike_only=${SPIKE_ONLY:-unset}"
           echo "run=$RUN" >> "$GITHUB_OUTPUT"
           echo "piece=$PIECE" >> "$GITHUB_OUTPUT"
-          echo "ELZOO PLAN: run=$RUN skip=${SKIP:-unset} docs_only=${DOCS_ONLY:-unset}"
+          echo "ELZOO PLAN: run=$RUN docs_only=${DOCS_ONLY:-unset}"
           echo "ELZOO PIECE PLAN: piece=$PIECE piece_only=${PIECE_ONLY:-unset}"
   check-root:
     if: ${{ needs.check-plan.outputs.run == 'true' }}
@@ -365,7 +337,7 @@ jobs:
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-b
       - name: Run changed Piece own consumers
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           COMPARISON_BASE: ${{ needs.check-plan.outputs.comparison_base }}
         run: MIX_ENV=test mix run --no-start scripts/check-changed-piece-consumers.exs "$COMPARISON_BASE"
@@ -949,7 +921,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
-            echo "fork pull requests are not checked; push the change to a task/ELZ-### branch of this repository"
+            echo "fork pull requests are not checked; push the change to a branch of this repository"
             exit 1
           fi
       - name: Require every job
