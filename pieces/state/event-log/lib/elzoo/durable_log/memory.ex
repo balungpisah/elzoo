@@ -322,7 +322,7 @@ defmodule Elzoo.DurableLog.Memory do
   end
 
   def handle_call({:operation, op, args}, _, state) do
-    {fault, faults} = Map.pop(state.faults, op)
+    {fault, faults} = pop_fault(state.faults, op)
     state = %{state | faults: faults}
 
     {reply, state} =
@@ -352,6 +352,14 @@ defmodule Elzoo.DurableLog.Memory do
       end
 
     {:reply, reply, state}
+  end
+
+  defp pop_fault(faults, op) do
+    case Map.pop(faults, op) do
+      {nil, _} when op == :pending_snapshot -> Map.pop(faults, :pending)
+      {nil, _} when op == :checkpoint_snapshot -> Map.pop(faults, :latest_checkpoint)
+      other -> other
+    end
   end
 
   defp stream_head(state, stream), do: Map.get(state.heads, stream, %{revision: 0, low_water: 0})

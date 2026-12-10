@@ -535,6 +535,145 @@ defmodule Elzoo.DurableLog.Postgres do
     end
   end
 
+  @doc """
+  Acknowledge a batch of `{idempotency_key, nonce}` outbox items in one
+  PostgreSQL transaction using canonical `(stream, sequence, position)` lock
+  ordering and a single `UNNEST` update. Falls back to sequential `ack/3` when
+  test hooks or barriers are attached.
+  """
+  def ack_batch(store, pairs) when is_list(pairs) do
+    opts = options(store)
+
+    cond do
+      pairs == [] ->
+        %{}
+
+      caller_transaction?(opts) ->
+        Map.new(pairs, fn {id, _} -> {id, {:rejected, :caller_transaction}} end)
+
+      Map.get(opts, :test_dispatch) != nil or Map.get(opts, :before_write) != nil or
+          Map.get(opts, :barriers) != nil ->
+        Map.new(pairs, fn {id, nonce} -> {id, ack(store, id, nonce)} end)
+
+      true ->
+        do_ack_batch(opts, pairs)
+    end
+  end
+
+  defp do_ack_batch(opts, pairs) do
+    {valid, invalid} =
+      Enum.reduce(pairs, {[], %{}}, fn {id, nonce}, {v_acc, inv_acc} ->
+        with {:ok, {stream, sequence, position}} <- Codec.parse_key(id),
+             true <- Codec.nonce?(nonce) do
+          request = Codec.ack_receipt(id, nonce)
+          {[{id, stream, sequence, position, nonce, request} | v_acc], inv_acc}
+        else
+          _ -> {v_acc, Map.put(inv_acc, id, {:rejected, :invalid_outbox_item})}
+        end
+      end)
+
+    if valid == [] do
+      invalid
+    else
+      ordered = Enum.sort_by(valid, fn {_, s, seq, pos, _, _} -> {s, seq, pos} end)
+      streams = Enum.map(ordered, &elem(&1, 1))
+      seqs = Enum.map(ordered, &elem(&1, 2))
+      positions = Enum.map(ordered, &elem(&1, 3))
+
+      batch_results =
+        try do
+          case opts.repo.transaction(
+                 fn ->
+                   rows =
+                     query(
+                       opts,
+                       "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE (stream, sequence, position) IN (SELECT * FROM unnest($1::text[], $2::bigint[], $3::integer[])) ORDER BY stream, sequence, position FOR UPDATE",
+                       [streams, seqs, positions]
+                     ).rows
+
+                   locked =
+                     Map.new(rows, fn row ->
+                       i = item(row)
+                       {{i.stream, i.sequence, i.position}, i}
+                     end)
+
+                   {to_update, early} =
+                     Enum.reduce(ordered, {[], %{}}, fn {id, s, seq, pos, nonce, req}, {upd, res} ->
+                       case Map.get(locked, {s, seq, pos}) do
+                         nil ->
+                           {upd,
+                            Map.put(res, id, {:conflict, %{expected: seq, observed: :unknown}})}
+
+                         i ->
+                           cond do
+                             not valid_item?(opts, i) ->
+                               {upd, Map.put(res, id, Store.unknown(req, :unavailable))}
+
+                             i.state != :pending ->
+                               {upd,
+                                Map.put(
+                                  res,
+                                  id,
+                                  {:conflict, %{expected: seq, observed: :unknown}}
+                                )}
+
+                             true ->
+                               {[{id, s, seq, pos, nonce, req.digest} | upd], res}
+                           end
+                       end
+                     end)
+
+                   if to_update != [] do
+                     upd_ordered = Enum.reverse(to_update)
+
+                     query(
+                       opts,
+                       "UPDATE #{table(opts, "elzoo_outbox")} AS o SET state='acked', ack_nonce=v.ack_nonce, ack_digest=v.ack_digest FROM unnest($1::text[], $2::bigint[], $3::integer[], $4::bytea[], $5::bytea[]) AS v(stream, sequence, position, ack_nonce, ack_digest) WHERE o.stream=v.stream AND o.sequence=v.sequence AND o.position=v.position AND o.state='pending'",
+                       [
+                         Enum.map(upd_ordered, &elem(&1, 1)),
+                         Enum.map(upd_ordered, &elem(&1, 2)),
+                         Enum.map(upd_ordered, &elem(&1, 3)),
+                         Enum.map(upd_ordered, &elem(&1, 4)),
+                         Enum.map(upd_ordered, &elem(&1, 5))
+                       ]
+                     )
+                   end
+
+                   Enum.reduce(to_update, early, fn {id, _s, seq, _pos, _n, _d}, acc ->
+                     Map.put(acc, id, {:committed, seq})
+                   end)
+                 end,
+                 timeout: Map.get(opts, :timeout, 30_000)
+               ) do
+            {:ok, results} ->
+              results
+
+            {:error, _} ->
+              Map.new(ordered, fn {id, _, _, _, _, req} ->
+                {id, Store.unknown(req, :unavailable)}
+              end)
+          end
+        rescue
+          _ in [Postgrex.Error, DBConnection.ConnectionError] ->
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :unavailable)} end)
+
+          _ ->
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exception)} end)
+        catch
+          :exit, {:timeout, _} ->
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :timeout)} end)
+
+          :exit, _ ->
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exit)} end)
+
+          _, _ ->
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exception)} end)
+        end
+
+      Map.merge(invalid, batch_results)
+    end
+  end
+
   @max_retain_records 10_000
   @anchor_page_size 100
 

@@ -681,5 +681,71 @@ defmodule Elzoo.RateLimitTest do
         assert {:error, :unknown_ticket} == RateLimit.release(forged, ticket)
       end
     end
+
+    test "tenant_max_principals isolates tenant principal eviction and scales to 5,000 keys" do
+      {:ok, s} =
+        RateLimit.new(
+          opts(
+            tenant_rate: rate(10_000, 10_000, 1_000),
+            principal_rate: rate(10, 2, 1_000),
+            max_keys: 6,
+            tenant_max_principals: 2
+          )
+        )
+
+      # Victim tenant B has an active (non-full) principal bucket at t=0 (5/10 left).
+      {t_b, s} = ok!(s, key("B", "p1"), 5, 0)
+      {:ok, s} = RateLimit.release(s, t_b)
+
+      # Tenant A creates two lightly used principals at t=0..1 (9/10 left).
+      {t_a1, s} = ok!(s, key("A", "p1"), 1, 0)
+      {:ok, s} = RateLimit.release(s, t_a1)
+      {t_a2, s} = ok!(s, key("A", "p2"), 1, 1)
+      {:ok, s} = RateLimit.release(s, t_a2)
+
+      # At t=1_001, A's principals refilled (+2 -> 10/10 idle) while B's p1 is 7/10.
+      # A's p3 evicts A's own oldest idle principal (p1), never touching B.
+      {t_a3, s} = ok!(s, key("A", "p3"), 1, 1_001)
+      {:ok, s} = RateLimit.release(s, t_a3)
+
+      assert Map.has_key?(s.principals, {"B", "p1"})
+      refute Map.has_key?(s.principals, {"A", "p1"})
+      assert Map.has_key?(s.principals, {"A", "p2"})
+      assert Map.has_key?(s.principals, {"A", "p3"})
+
+      # When A's 2 principals are non-idle, A is refused :keys instead of stealing B's room.
+      {t_a2_hold, s} = ok!(s, key("A", "p2"), 9, 1_001)
+      {t_a3_hold, s} = ok!(s, key("A", "p3"), 8, 1_001)
+      assert {:keys, nil} = refused(s, key("A", "p4"), 1, 1_001)
+      assert Map.has_key?(s.principals, {"B", "p1"})
+      {:ok, s} = RateLimit.release(s, t_a2_hold)
+      {:ok, _s} = RateLimit.release(s, t_a3_hold)
+
+      # Scale check: 5,000 keys admit + evict via O(log N) :gb_sets stays fast.
+      {:ok, big} =
+        RateLimit.new(
+          opts(
+            tenant_rate: rate(100, 100, 1_000),
+            principal_rate: rate(100, 100, 1_000),
+            max_in_flight: 100,
+            tenant_in_flight: 100,
+            max_keys: 5_000
+          )
+        )
+
+      started = System.monotonic_time(:millisecond)
+
+      final =
+        Enum.reduce(1..5_500, big, fn i, acc ->
+          now = i * 1_000
+          {tk, acc} = ok!(acc, key("t#{i}", "p#{i}"), 1, now)
+          {:ok, acc} = RateLimit.release(acc, tk)
+          acc
+        end)
+
+      assert System.monotonic_time(:millisecond) - started < 5_000
+      assert map_size(final.tenants) == 5_000
+      assert map_size(final.principals) == 5_000
+    end
   end
 end

@@ -249,31 +249,44 @@ defmodule Elzoo.RuntimeGraph do
   # --- stage 3: the same check as at load time -----------------------------------------
 
   defp stage_three(proposal, ctx) do
-    old = ctx.recipe["callables"]
-    new = Map.merge(%{"name" => ctx.name, "kind" => "graph"}, proposal)
-    recipe2 = ctx.recipe |> Map.put("callables", old ++ [new]) |> Map.put("root", ctx.name)
-    facts2 = Map.put(ctx.facts, "costs", ctx.facts["costs"] ++ node_costs(proposal, ctx))
+    if valid_proposal_schemas?(proposal) do
+      old = ctx.recipe["callables"]
+      new = Map.merge(%{"name" => ctx.name, "kind" => "graph"}, proposal)
+      recipe2 = ctx.recipe |> Map.put("callables", old ++ [new]) |> Map.put("root", ctx.name)
+      facts2 = Map.put(ctx.facts, "costs", ctx.facts["costs"] ++ node_costs(proposal, ctx))
 
-    case Elzoo.RecipeCheck.check_graph(recipe2, ctx.declared, facts2) do
-      {:error, :invalid_facts} ->
-        {:error, :invalid_context}
+      case Elzoo.RecipeCheck.check_graph(recipe2, ctx.declared, facts2) do
+        {:error, :invalid_facts} ->
+          {:error, :invalid_context}
 
-      {:refused, reasons} ->
-        {:refused, reasons |> Enum.map(&locate(&1, length(old))) |> sort()}
+        {:refused, reasons} ->
+          {:refused, reasons |> Enum.map(&locate(&1, length(old))) |> sort()}
 
-      {:ok, verdict} ->
-        if nesting(recipe2, ctx.name) + ctx.depth > ctx.max_depth do
-          {:refused, [reason([], :depth_exceeded)]}
-        else
-          {:ok,
-           %{
-             recipe: recipe2,
-             callable: ctx.name,
-             unit: verdict.unit,
-             upper_cost: verdict.upper_cost
-           }}
-        end
+        {:ok, verdict} ->
+          if nesting(recipe2, ctx.name) + ctx.depth > ctx.max_depth do
+            {:refused, [reason([], :depth_exceeded)]}
+          else
+            {:ok,
+             %{
+               recipe: recipe2,
+               callable: ctx.name,
+               unit: verdict.unit,
+               upper_cost: verdict.upper_cost
+             }}
+          end
+      end
+    else
+      {:refused, [reason([], :invalid_schema)]}
     end
+  end
+
+  defp valid_proposal_schemas?(proposal) do
+    Enum.all?(~w(input output), fn direction ->
+      case proposal[direction] do
+        %{"schema" => schema} -> match?({:ok, _}, Elzoo.PayloadSchema.Untrusted.build(schema))
+        _ -> true
+      end
+    end)
   end
 
   # One cost entry for each tool and ask node. A node that RecipeGraph refuses (no text id,

@@ -436,6 +436,17 @@ defmodule Elzoo.CheckedCommand.Codec do
 
   defp encode_value([]), do: <<8, 0>>
 
+  defp encode_value([h | _] = l) when is_integer(h) and h >= 0 and h <= 255 do
+    if all_bytes?(l) do
+      bin = :erlang.list_to_binary(l)
+      len = byte_size(bin)
+      if len < 128, do: <<11, len, bin::binary>>, else: [<<11>>, encode_varint(len), bin]
+    else
+      {len, encoded} = encode_list_counted(l, 0, [])
+      [<<8>>, encode_varint(len) | encoded]
+    end
+  end
+
   defp encode_value(l) when is_list(l) do
     {len, encoded} = encode_list_counted(l, 0, [])
     [<<8>>, encode_varint(len) | encoded]
@@ -451,6 +462,10 @@ defmodule Elzoo.CheckedCommand.Codec do
         [<<9>>, encode_varint(size) | flatten_pairs(sorted)]
     end
   end
+
+  defp all_bytes?([]), do: true
+  defp all_bytes?([b | rest]) when is_integer(b) and b >= 0 and b <= 255, do: all_bytes?(rest)
+  defp all_bytes?(_), do: false
 
   defp encode_list([]), do: []
   defp encode_list([h | t]), do: [encode_value(h) | encode_list(t)]
@@ -554,8 +569,20 @@ defmodule Elzoo.CheckedCommand.Codec do
 
   defp decode_value(<<8, rest0::binary>>, depth) do
     with {:ok, count, rest} <- decode_varint(rest0),
-         true <- count <= byte_size(rest) do
-      decode_seq(count, rest, depth + 1, [])
+         true <- count <= byte_size(rest),
+         {:ok, list, rest2} <- decode_seq(count, rest, depth + 1, []),
+         false <- count > 0 and all_bytes?(list) do
+      {:ok, list, rest2}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<11, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len > 0,
+         <<bin::binary-size(^len), rest::binary>> <- rest1 do
+      {:ok, :binary.bin_to_list(bin), rest}
     else
       _ -> :error
     end

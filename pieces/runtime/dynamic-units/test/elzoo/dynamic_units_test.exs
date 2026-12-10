@@ -2695,4 +2695,41 @@ defmodule Elzoo.DynamicUnitsTest do
   test "a_cancelled_starts_child_announced_then_ended_terminally_is_busy", ctx do
     assert {:ok, _, _} = ord_run(ctx, {:start, :terminal, [:C, :T, :K]}, [:C, :dAnn])
   end
+
+  test "repeated_helper_kills_are_bounded_and_leave_no_reverse_index_leaks", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    hold(p, "capped", {:block, 1})
+    timed_call(:start, fn -> DynamicUnits.start(d, "capped") end)
+
+    eventually(fn ->
+      match?(
+        %{phase: :starting, stage: :barrier, helper: h} when is_pid(h),
+        :sys.get_state(d).entries["capped"]
+      )
+    end)
+
+    # Kill the initial barrier helper plus 3 replacements (exceeding @max_helper_retries = 3).
+    Enum.reduce(1..4, nil, fn _, prev_helper ->
+      helper =
+        eventually(fn ->
+          case :sys.get_state(d).entries["capped"] do
+            %{helper: h} when is_pid(h) and h != prev_helper -> h
+            _ -> false
+          end
+        end)
+
+      Process.exit(helper, :kill)
+      helper
+    end)
+
+    assert {{:error, :start_failed}, _} = answer(:start)
+
+    eventually(fn ->
+      st = :sys.get_state(d)
+      st.entries == %{} and st.helpers == %{} and st.pids == %{} and st.monitors == %{}
+    end)
+
+    eventually(fn -> DynamicSupervisor.count_children(p.supervisor).specs == 0 end)
+  end
 end

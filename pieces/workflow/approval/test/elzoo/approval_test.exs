@@ -150,8 +150,8 @@ defmodule Elzoo.ApprovalTest do
             {:codegen_error, {:source_context, inner, %{checking: :finish_within_approver}}}} =
              mutated(
                "Guard",
-               "    guard(subset(escrowed_of(current(ctx)), approver_authority_of(ctx)), escrowed_of(current(ctx)))",
-               "    escrowed_of(current(ctx))"
+               "    guard(subset(ws, auth), ws)",
+               "    ws"
              )
 
     assert elem(inner, 0) == :branch_type
@@ -189,10 +189,10 @@ defmodule Elzoo.ApprovalTest do
   # times, not a performance target; the assertions are unchanged.
   @tag timeout: 300_000
   test "negative control: dropping g_self from the gate list is rejected inside self_approval_refused" do
-    from = "[g_approver(e, ctx), g_self(e, ctx), g_decide(current(ctx))"
+    from = "[g_approver(e, ctx), g_self(e, ctx), g_decide(d)"
 
     assert {:error, {:codegen_error, {:source_context, _inner, %{line: line}}}} =
-             mutated("Drop", from, "[g_approver(e, ctx), g_decide(current(ctx))")
+             mutated("Drop", from, "[g_approver(e, ctx), g_decide(d)")
 
     lines = String.split(@source, "\n")
     law = Enum.find_index(lines, &String.starts_with?(&1, "  fn self_approval_refused(")) + 1
@@ -1182,5 +1182,45 @@ defmodule Elzoo.ApprovalTest do
 
     assert {:error, {:unavailable_context, {:ambiguous_requirement, _}}, ^s} =
              Approval.release(s, key, ev, context(:once, rules: ambiguous, version: 3))
+  end
+
+  test "replaying 500 request+release events stays fast and targeted lookups match inspect_state" do
+    {live_state, events_rev, keys_rev} =
+      Enum.reduce(1..250, {Approval.new(), [], []}, fn i, {s, evs, ks} ->
+        action_id = "act-#{i}"
+        d = decision(:once, action_id: action_id)
+        {:ok, s, req, req_ev} = Approval.request(s, "run-1", d)
+        ev = evidence(req.key, id: "ev-#{i}")
+
+        {:released, s, _writes, rel_ev} =
+          Approval.release(s, req.key, ev, context(:once, action_id: action_id))
+
+        {s, [rel_ev, req_ev | evs], [req.key | ks]}
+      end)
+
+    events = Enum.reverse(events_rev)
+    keys = Enum.reverse(keys_rev)
+    assert length(events) == 500
+
+    {elapsed_us, {:ok, replayed}} = :timer.tc(fn -> Approval.replay(events) end)
+    assert replayed == live_state
+    assert elapsed_us < 5_000_000
+
+    first_key = hd(keys)
+    last_key = List.last(keys)
+    missing_key = {"run-1", "act-missing", "human", 1, 1}
+
+    assert %{key: ^first_key, status: :released} = Approval.request_by_key(replayed, first_key)
+    assert %{key: ^last_key, status: :released} = Approval.request_by_key(replayed, last_key)
+    assert Approval.request_by_key(replayed, missing_key) == nil
+
+    assert Approval.released?(replayed, first_key)
+    assert Approval.released?(replayed, last_key)
+    refute Approval.released?(replayed, missing_key)
+
+    run_reqs = Approval.requests_for_run(replayed, "run-1")
+    assert length(run_reqs) == 250
+    assert Enum.map(run_reqs, & &1.request_key) == keys
+    assert Approval.requests_for_run(replayed, "other-run") == []
   end
 end

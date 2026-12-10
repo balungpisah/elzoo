@@ -90,6 +90,7 @@ defmodule Elzoo.PrincipalTest do
     [
       %{a | delegated_by: nil},
       %{a | delegated_by: ""},
+      %{a | delegated_by: a.id},
       %{a | delegated_by: String.duplicate("a", 129)},
       %{a | delegated_by: "a\0"},
       %{p | delegated_by: "root"},

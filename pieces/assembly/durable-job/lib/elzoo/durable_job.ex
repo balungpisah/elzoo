@@ -100,12 +100,20 @@ defmodule Elzoo.DurableJob do
        queue: queue,
        writer_timeout_ms: config.writer_timeout},
       {Elzoo.Jobs.Relay,
-       name: config.relay,
-       store: config.store,
-       stream: Run.submission_stream(queue),
-       limit: Keyword.get(opts, :relay_limit, 100),
-       interval_ms: Keyword.get(opts, :relay_interval_ms, 1_000),
-       handle: fn item -> relay(config, item) end}
+       [
+         name: config.relay,
+         store: config.store,
+         stream: Run.submission_stream(queue),
+         limit: Keyword.get(opts, :relay_limit, 100),
+         interval_ms: Keyword.get(opts, :relay_interval_ms, 1_000),
+         dead_letter: Keyword.get(opts, :relay_dead_letter),
+         dead_letter_reasons: Keyword.get(opts, :relay_dead_letter_reasons, [:malformed]),
+         handle: fn item -> relay(config, item) end
+       ] ++
+         if(Keyword.has_key?(opts, :relay_max_backoff_ms),
+           do: [max_backoff_ms: Keyword.fetch!(opts, :relay_max_backoff_ms)],
+           else: []
+         )}
     ]
 
     # one_for_one: a Submitter or Relay restart never restarts the other.

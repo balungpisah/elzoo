@@ -15,6 +15,7 @@ defmodule Elzoo.Money.Codec do
   alias Elzoo.Money.{Amount, Registry}
 
   @tag "elzoo-money/1"
+  @value_tag "elzoo-money-value/1"
 
   @doc "Encode a registry-member amount."
   def encode(amount, opts \\ []) do
@@ -22,6 +23,19 @@ defmodule Elzoo.Money.Codec do
       c = amount.currency
       numeric = c.numeric |> Integer.to_string() |> String.pad_leading(3, "0")
       {:ok, Enum.join([@tag, c.version, c.alpha, numeric, c.minor_unit, amount.minor_units], " ")}
+    end
+  end
+
+  @doc """
+  Version-free canonical value bytes of a validated registry-member amount:
+  `elzoo-money-value/1 <alpha> <numeric> <exponent> <minor_units>`. Used for
+  idempotency equality and approval digests across currency registry updates.
+  """
+  def value_bytes(amount, opts \\ []) do
+    with {:ok, _} <- Money.to_decimal(amount, opts) do
+      c = amount.currency
+      numeric = c.numeric |> Integer.to_string() |> String.pad_leading(3, "0")
+      {:ok, Enum.join([@value_tag, c.alpha, numeric, c.minor_unit, amount.minor_units], " ")}
     end
   end
 

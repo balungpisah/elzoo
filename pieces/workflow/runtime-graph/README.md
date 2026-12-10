@@ -162,9 +162,21 @@ Limits: the verdict is about data. It does not run the graph, reserve a budget,
 check a permission of a person or approve an action: the engine does that for every
 action of the new graph. The graph can call the callables in `callables`, also the
 agent that gave it; `depth` and the budget share bound that, not this check alone.
-Schemas of the proposal are checked as `domain/recipe-graph` checks them; no claim
-that the graph does what the model intends. Agent and decision bindings are opaque.
+Schemas of the proposal are checked first with `Elzoo.PayloadSchema.Untrusted.build/1`
+before `RecipeCheck.check_graph/3`; no claim that the graph does what the model intends.
+Agent and decision bindings are opaque.
 This Piece defines no `nested_callable` action and does not call
-`workflow/output-repair`. No I/O, clock, process or storage. Telemetry, Config and
+`workflow/output-repair`. No I/O, clock, or storage. Telemetry, Config and
 Control are not applicable: pure functions over intrinsic operands.
 Application-owned module, Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **2026-12-10** (breaking): `accept/2` now validates model-proposed `input` and
+  `output` schemas with `Elzoo.PayloadSchema.Untrusted.build/1` before calling
+  `Elzoo.RecipeCheck.check_graph/3`, refusing cyclic `$ref`s, reserved anchor/cast
+  keywords (`$anchor`, `$dynamicRef`, `x-jsv-cast`, `jsv-cast`), and resource-budget
+  overruns with `{:refused, [%{path: [], code: :invalid_schema}]}`. Consumers must
+  copy `core/payload-schema` alongside `workflow/runtime-graph` (already a transitive
+  dependency via `domain/recipe-graph`).
+

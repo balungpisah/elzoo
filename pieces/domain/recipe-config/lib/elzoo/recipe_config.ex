@@ -118,13 +118,17 @@ defmodule Elzoo.RecipeConfig do
   defp identifier?(value), do: is_binary(value) and byte_size(value) in 1..128
 
   # Plain JSON data, container depth at most 32 and compact JSON at most 65,536
-  # bytes, with the same counting as core/payload-schema.
+  # bytes, enforced incrementally before calling Jason.encode/1 so oversized
+  # inputs are rejected without allocating unbounded JSON binaries.
+  @max_json_bytes 65_536
+
   defp bounded(value, invalid) do
-    with :ok <- plain(value, 0),
+    with {:ok, _bytes} <- plain(value, 0, 0),
          {:ok, json} <- Jason.encode(value) do
-      if byte_size(json) <= 65_536, do: :ok, else: bound_error(:too_large, invalid)
+      if byte_size(json) <= @max_json_bytes, do: :ok, else: bound_error(:too_large, invalid)
     else
       {:error, :too_deep} -> bound_error(:too_deep, invalid)
+      {:error, :too_large} -> bound_error(:too_large, invalid)
       _ -> {:error, invalid}
     end
   end
@@ -132,43 +136,82 @@ defmodule Elzoo.RecipeConfig do
   defp bound_error(_, :invalid_descriptor), do: {:error, :invalid_descriptor}
   defp bound_error(reason, _), do: {:error, reason}
 
-  defp plain(value, depth) when is_map(value) and not is_struct(value) do
+  defp plain(value, depth, bytes) when is_map(value) and not is_struct(value) do
     cond do
       depth == 32 ->
         {:error, :too_deep}
 
-      Enum.all?(Map.keys(value), &(is_binary(&1) and String.valid?(&1))) ->
-        all(Map.values(value), depth + 1)
+      true ->
+        with {:ok, bytes} <- add_bytes(bytes, 2 + max(map_size(value) - 1, 0)) do
+          Enum.reduce_while(value, {:ok, bytes}, fn {k, v}, {:ok, acc} ->
+            with {:ok, acc} <- plain_key(k, acc),
+                 {:ok, acc} <- add_bytes(acc, 1),
+                 {:ok, acc} <- plain(v, depth + 1, acc) do
+              {:cont, {:ok, acc}}
+            else
+              error -> {:halt, error}
+            end
+          end)
+        end
+    end
+  end
+
+  defp plain(value, depth, bytes) when is_list(value) do
+    if depth == 32 do
+      {:error, :too_deep}
+    else
+      with {:ok, bytes} <- add_bytes(bytes, 2) do
+        plain_list(value, depth + 1, bytes, true)
+      end
+    end
+  end
+
+  defp plain(value, _depth, bytes) when is_binary(value) do
+    cond do
+      byte_size(value) + 2 > @max_json_bytes - bytes ->
+        {:error, :too_large}
+
+      not String.valid?(value) ->
+        {:error, :invalid}
 
       true ->
-        {:error, :invalid}
+        add_bytes(bytes, byte_size(Jason.encode!(value)))
     end
   end
 
-  defp plain(value, depth) when is_list(value) do
-    cond do
-      depth == 32 -> {:error, :too_deep}
-      proper?(value) -> all(value, depth + 1)
-      true -> {:error, :invalid}
+  defp plain(nil, _depth, bytes), do: add_bytes(bytes, 4)
+  defp plain(true, _depth, bytes), do: add_bytes(bytes, 4)
+  defp plain(false, _depth, bytes), do: add_bytes(bytes, 5)
+
+  defp plain(value, _depth, bytes) when is_integer(value) do
+    add_bytes(bytes, byte_size(Integer.to_string(value)))
+  end
+
+  defp plain(value, _depth, bytes) when is_float(value) do
+    case Jason.encode(value) do
+      {:ok, json} -> add_bytes(bytes, byte_size(json))
+      _ -> {:error, :invalid}
     end
   end
 
-  defp plain(value, _) when is_binary(value),
-    do: if(String.valid?(value), do: :ok, else: {:error, :invalid})
+  defp plain(_, _, _), do: {:error, :invalid}
 
-  defp plain(value, _) when is_number(value) or value in [nil, true, false], do: :ok
-  defp plain(_, _), do: {:error, :invalid}
+  defp plain_key(k, bytes) when is_binary(k), do: plain(k, 0, bytes)
+  defp plain_key(_, _), do: {:error, :invalid}
 
-  defp all(values, depth) do
-    Enum.reduce_while(values, :ok, fn value, :ok ->
-      case plain(value, depth) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+  defp plain_list([], _depth, bytes, _first?), do: {:ok, bytes}
+
+  defp plain_list([head | tail], depth, bytes, first?) do
+    with {:ok, bytes} <- if(first?, do: {:ok, bytes}, else: add_bytes(bytes, 1)),
+         {:ok, bytes} <- plain(head, depth, bytes) do
+      plain_list(tail, depth, bytes, false)
+    end
   end
 
-  defp proper?([]), do: true
-  defp proper?([_ | tail]), do: proper?(tail)
-  defp proper?(_), do: false
+  defp plain_list(_, _depth, _bytes, _first?), do: {:error, :invalid}
+
+  defp add_bytes(bytes, delta) do
+    next = bytes + delta
+    if next <= @max_json_bytes, do: {:ok, next}, else: {:error, :too_large}
+  end
 end

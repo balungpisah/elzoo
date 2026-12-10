@@ -549,9 +549,9 @@ defmodule Elzoo.LedgerCheckout do
     end
   end
 
-  # The payment's amount and recipient are the checkout's, compared by their Codec bytes.
+  # The payment's amount and recipient are the checkout's, compared by version-free value bytes.
   defp same_terms?(p, d),
-    do: p.recipient == d.recipient and Codec.encode(p.amount) == Codec.encode(d.amount)
+    do: p.recipient == d.recipient and Codec.value_bytes(p.amount) == Codec.value_bytes(d.amount)
 
   defp piece({:error, :unavailable}), do: :retry
   defp piece({:error, e}) when e in [:in_transaction, :isolation], do: {:error, e}

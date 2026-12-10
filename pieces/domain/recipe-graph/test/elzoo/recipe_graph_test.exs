@@ -646,5 +646,35 @@ defmodule Elzoo.RecipeGraphTest do
       refute_received {:trace, ^worker, :call, {:telemetry, :execute, _}}
       assert logs == ""
     end
+
+    test "dense data-link graph validates linearly and oversized lists short-circuit early" do
+      # 100 nodes x 10 needs each = 1,000 data links; indexed lookup stays fast.
+      givers =
+        for i <- 1..10 do
+          node("g#{i}", "ask", %{"gives" => [slot("s#{i}")]})
+        end
+
+      need_slots = for i <- 1..10, do: slot("s#{i}")
+
+      takers =
+        for j <- 1..100 do
+          node("t#{j}", "ask", %{"needs" => need_slots})
+        end
+
+      links =
+        for j <- 1..100, i <- 1..10 do
+          link("g#{i}", "t#{j}", "data", %{"give" => "s#{i}", "need" => "s#{i}"})
+        end
+
+      started = System.monotonic_time(:millisecond)
+      assert {:ok, _} = RecipeGraph.decode(recipe([graph(givers ++ takers, links)]))
+      assert System.monotonic_time(:millisecond) - started < 5_000
+
+      # Huge list exceeds the 512 KiB compact JSON budget incrementally without encoding.
+      huge = List.duplicate(0, 1_000_000)
+      started_huge = System.monotonic_time(:millisecond)
+      assert {:error, :too_large} = RecipeGraph.decode(Map.put(recipe(), "rules", huge))
+      assert System.monotonic_time(:millisecond) - started_huge < 500
+    end
   end
 end

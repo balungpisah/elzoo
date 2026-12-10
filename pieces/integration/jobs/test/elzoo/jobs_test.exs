@@ -32,7 +32,12 @@ defmodule Elzoo.JobsTest do
   end
 
   setup %{prefix: prefix} do
-    TestRepo.query!("truncate #{prefix}.oban_jobs restart identity", [], log: false)
+    TestRepo.query!(
+      "truncate #{prefix}.oban_jobs, #{prefix}.elzoo_job_completions restart identity",
+      [],
+      log: false
+    )
+
     :ok
   end
 
@@ -767,7 +772,12 @@ defmodule Elzoo.JobsTest do
       Task.Supervisor.async_nolink(supervisor, fn ->
         try do
           # Reset the isolated schema on every candidate, including minimized replays.
-          TestRepo.query!("TRUNCATE #{prefix}.oban_jobs RESTART IDENTITY", [], log: false)
+          TestRepo.query!(
+            "TRUNCATE #{prefix}.oban_jobs, #{prefix}.elzoo_job_completions RESTART IDENTITY",
+            [],
+            log: false
+          )
+
           start = %{rows: %{}, queue: hd(@queues), key: hd(@job_keys)}
           observe_admission(oban, prefix, start)
 
@@ -1002,6 +1012,110 @@ defmodule Elzoo.JobsTest do
         Process.sleep(2)
         await_transaction_end(backend, deadline)
     end
+  end
+
+  test "durable completion facts survive oban_jobs pruning while vanished non-terminal rows stay :absent",
+       ctx do
+    o = oban(ctx, JobsPruned)
+    {:ok, done_id} = Jobs.enqueue(o, Jobs.changeset("q", "done", 3))
+    {:ok, live_id} = Jobs.enqueue(o, Jobs.changeset("q", "live", 3))
+
+    # Transition done_id to completed and simulate Oban.Plugins.Pruner deleting both rows.
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+      [done_id],
+      log: false
+    )
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)",
+      [[done_id, live_id]],
+      log: false
+    )
+
+    assert Jobs.state_by_id(o, done_id) == {:ok, {done_id, "completed"}}
+    assert Jobs.state(o, "q", "done") == {:ok, {done_id, "completed"}}
+    assert Jobs.states(o, "q", "done") == {:ok, [{done_id, "completed"}]}
+
+    # A row deleted before reaching any terminal state stays :absent (fail closed).
+    assert Jobs.state_by_id(o, live_id) == {:ok, :absent}
+    assert Jobs.state(o, "q", "live") == {:ok, :absent}
+    assert Jobs.states(o, "q", "live") == {:ok, []}
+
+    # prune_completions/2 removes aged completion facts without touching recent ones.
+    assert Jobs.prune_completions(o, 0) == {:error, :invalid_argument}
+    assert Jobs.prune_completions(o, 60) == {:ok, 0}
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.elzoo_job_completions SET recorded_at = now() - interval '2 hours' WHERE job_id = $1",
+      [done_id],
+      log: false
+    )
+
+    assert Jobs.prune_completions(o, 3_600) == {:ok, 1}
+    assert Jobs.state_by_id(o, done_id) == {:ok, :absent}
+  end
+
+  test "relay dead-letters poison pills, backs off on non-progress passes, and emits bounded telemetry" do
+    mem = start_supervised!({Memory, fold: @fold, limits: @limits})
+    store = Memory.store(mem)
+
+    writer =
+      start_supervised!({Writer, store: store, stream: "jobs/dl", fold: @fold, limits: @limits})
+
+    {:committed, _} = Writer.append(writer, [{"event", 1, "r1"}], [{"jobs", "poison"}])
+    {:committed, _} = Writer.append(writer, [{"event", 1, "r2"}], [{"jobs", "good"}])
+
+    parent = self()
+    handler_id = {__MODULE__, :relay_telemetry, make_ref()}
+
+    :telemetry.attach_many(
+      handler_id,
+      [[:elzoo, :jobs, :relay, :pass], [:elzoo, :jobs, :relay, :dead_letter]],
+      fn event, measurements, metadata, _ ->
+        send(parent, {:telemetry, event, measurements, metadata})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    relay =
+      start_supervised!(
+        {Relay,
+         store: store,
+         stream: "jobs/dl",
+         limit: 10,
+         interval_ms: :manual,
+         dead_letter: fn item, reason ->
+           send(parent, {:dead_lettered, item.payload, reason})
+           :ok
+         end,
+         dead_letter_reasons: [:malformed],
+         handle: fn item ->
+           if item.payload == "poison", do: {:skip, :malformed}, else: :done
+         end}
+      )
+
+    assert {:ok, %{acked: [_good], skipped: [], dead_lettered: [{_poison, :malformed}]}} =
+             Relay.run_once(relay)
+
+    assert_received {:dead_lettered, "poison", :malformed}
+
+    assert_received {:telemetry, [:elzoo, :jobs, :relay, :dead_letter], %{count: 1},
+                     %{reason: :malformed}}
+
+    assert_received {:telemetry, [:elzoo, :jobs, :relay, :pass],
+                     %{acked: 1, skipped: 0, dead_lettered: 1}, %{outcome: :ok}}
+
+    assert {:ok, []} = Elzoo.Outbox.pending(store, "jobs/dl", 10)
+
+    # Exponential backoff increments failures on error/non-progress passes and resets on progress.
+    Memory.fault(store, :pending, :unavailable)
+    assert {:error, :unavailable} = Relay.run_once(relay)
+    assert :sys.get_state(relay).failures == 1
+    assert {:ok, %{acked: [], skipped: [], dead_lettered: []}} = Relay.run_once(relay)
+    assert :sys.get_state(relay).failures == 0
   end
 end
 

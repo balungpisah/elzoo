@@ -220,3 +220,20 @@ cannot be repaired in place: the consumer moves the scheduler to a new
 Store namespace. A compaction interrupted between its checkpoint and its
 retain resumes: the next `compact/2` at the same revision verifies its own
 checkpoint and retains.
+
+### 2026-12-10 — atomic redefine/delete, single-clock create, undispatched compaction, pruned-job settlement
+
+- `put_schedule/2` now samples the clock once per call instead of twice on
+  create.
+- `redefine` and `delete` now commit the definition/deletion record and
+  occurrence tombstones atomically in one `DurableLog.append/4` batch (within
+  `max_batch_size`, with `Ledger` folding older-generation unsettled occurrences
+  as `:redefined` on `schedule_defined` so larger batches remain crash-safe).
+- `compact/2` can now drop undispatched (`job_id == nil`) `:replaced` and
+  `:redefined` occurrences once `Jobs.states/3` confirms no live Oban job
+  exists for the occurrence key.
+- Settlement through `integration/jobs` now survives `Oban.Plugins.Pruner`
+  row deletion when the host has applied `Elzoo.Jobs.Migration`.
+
+How to move: apply `Elzoo.Jobs.Migration` in PostgreSQL deployments; no stored
+scheduler record format changes.

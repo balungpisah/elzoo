@@ -83,4 +83,19 @@ defmodule Elzoo.Outbox do
       _ -> {:rejected, :invalid_outbox_item}
     end
   end
+
+  @doc """
+  Acknowledge a batch of `{idempotency_key, nonce}` pairs. Returns a map of
+  `idempotency_key => result` matching `ack/3`. Uses a store's native
+  `ack_batch/2` when exported, otherwise falls back to sequential `ack/3`.
+  """
+  def ack_batch(_store, []), do: %{}
+
+  def ack_batch({module, _} = store, pairs) when is_list(pairs) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :ack_batch, 2) do
+      module.ack_batch(store, pairs)
+    else
+      Map.new(pairs, fn {id, nonce} -> {id, ack(store, id, nonce)} end)
+    end
+  end
 end

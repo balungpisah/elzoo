@@ -252,6 +252,21 @@ defmodule Elzoo.Money do
     end
   end
 
+  @doc """
+  Version-free value equality of two validated registry-member amounts:
+  `{:ok, true}` iff `{alpha, numeric, minor_unit, minor_units}` match.
+  """
+  def equal?(left, right, opts \\ []) do
+    with {:ok, registry, requested} <- scope(opts),
+         :ok <- amount(registry, left, requested),
+         :ok <- amount(registry, right, requested) do
+      {:ok,
+       {left.currency.alpha, left.currency.numeric, left.currency.minor_unit, left.minor_units} ==
+         {right.currency.alpha, right.currency.numeric, right.currency.minor_unit,
+          right.minor_units}}
+    end
+  end
+
   @doc "The amount with the opposite sign."
   def negate(value, opts \\ []) do
     with {:ok, registry, requested} <- scope(opts),

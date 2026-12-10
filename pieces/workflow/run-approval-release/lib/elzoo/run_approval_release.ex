@@ -46,7 +46,11 @@ defmodule Elzoo.RunApprovalRelease do
   @doc "Store construction declarations; merge lease kinds, retain the entire Run stream."
   def fold do
     %{
-      initial: %{runs: %{}, approvals: Approval.new()},
+      initial: %{
+        runs: %{},
+        approvals: Approval.new(),
+        approval_index: %{requests: %{}, released: MapSet.new(), by_run: %{}}
+      },
       kinds: Map.put(Lease.kinds(), "run", :state_bearing),
       versions: [1],
       reduce: fn state, "run", 1, bytes ->
@@ -107,13 +111,15 @@ defmodule Elzoo.RunApprovalRelease do
     end
   end
 
-  defp load(store, stream, from, acc) do
+  defp load(store, stream, from, pages) do
     with {:ok, rows, head} <- Log.read(store, stream, from, 1_000),
          true <- head.low_water == 0 do
+      pages = [rows | pages]
+
       if length(rows) == 1_000 do
-        load(store, stream, List.last(rows).sequence + 1, acc ++ rows)
+        load(store, stream, List.last(rows).sequence + 1, pages)
       else
-        all = acc ++ rows
+        all = pages |> Enum.reverse() |> Enum.concat()
 
         case Log.replay(all, head, fold()) do
           %{cursor: {_, false, []}, tail: :intact} = snapshot ->
@@ -547,9 +553,7 @@ defmodule Elzoo.RunApprovalRelease do
   end
 
   defp release(s, c) do
-    approval = Approval.inspect_state(s.model.approvals)
-
-    if Enum.any?(approval.releases, &(&1.key == c.request_key)) do
+    if MapSet.member?(s.model.approval_index.released, c.request_key) do
       case Approval.revalidate(s.model.approvals, c.request_key, c.context) do
         :ok -> {:ok, s}
         failure -> {failure, s}
@@ -729,7 +733,7 @@ defmodule Elzoo.RunApprovalRelease do
   defp request_for(s, run, key, attempt) do
     if is_tuple(key) and tuple_size(key) == 5 and elem(key, 0) == run.id and
          run.requests[key] == attempt,
-       do: Enum.find(Approval.inspect_state(s.model.approvals).requests, &(&1.key == key)),
+       do: Map.get(s.model.approval_index.requests, key),
        else: nil
   end
 
@@ -857,7 +861,8 @@ defmodule Elzoo.RunApprovalRelease do
 
   defp apply_event(s, {:approval, id, attempt, key, event}) do
     {:ok, approvals} = Approval.apply_event(s.approvals, event)
-    s = %{s | approvals: approvals}
+    approval_index = index_approval_event(s.approval_index, event)
+    s = %{s | approvals: approvals, approval_index: approval_index}
     put_in(s.runs[id].requests[key], attempt)
   end
 
@@ -882,6 +887,46 @@ defmodule Elzoo.RunApprovalRelease do
       &%{&1 | classification: classification, reason: reason, evidence_ref: ref}
     )
   end
+
+  defp index_approval_event(idx, {:requested, req}) do
+    if Map.has_key?(idx.requests, req.key) do
+      idx
+    else
+      run_id = elem(req.key, 0)
+
+      %{
+        idx
+        | requests: Map.put(idx.requests, req.key, req),
+          by_run: Map.update(idx.by_run, run_id, [req.key], &[req.key | &1])
+      }
+    end
+  end
+
+  defp index_approval_event(idx, {:superseded, old_key, req}) do
+    idx =
+      case Map.fetch(idx.requests, old_key) do
+        {:ok, old} -> put_in(idx.requests[old_key], %{old | status: :superseded})
+        :error -> idx
+      end
+
+    index_approval_event(idx, {:requested, req})
+  end
+
+  defp index_approval_event(idx, {:released, rel, _consent}) do
+    if MapSet.member?(idx.released, rel.key) do
+      idx
+    else
+      requests =
+        case Map.fetch(idx.requests, rel.key) do
+          {:ok, req} -> Map.put(idx.requests, rel.key, %{req | status: :released})
+          :error -> idx.requests
+        end
+
+      %{idx | requests: requests, released: MapSet.put(idx.released, rel.key)}
+    end
+  end
+
+  defp index_approval_event(idx, {:revoked, _}), do: idx
 
   defp settle_pending(s) do
     Enum.reduce_while(s.model.runs, {:ok, s}, fn {id, run}, {:ok, acc} ->
@@ -929,20 +974,20 @@ defmodule Elzoo.RunApprovalRelease do
   end
 
   defp view(s, run) do
-    approvals = Approval.inspect_state(s.model.approvals)
+    idx = s.model.approval_index
+
+    run_approvals =
+      idx.by_run
+      |> Map.get(run.id, [])
+      |> Enum.reduce([], fn key, acc ->
+        [%{request_key: key, status: idx.requests[key].status} | acc]
+      end)
 
     run
     |> Map.drop([:evidence, :requests, :effects])
     |> Map.put(:revision, s.held.live.revision)
     |> Map.put(:renewed_since, s.renewed_since)
-    |> Map.put(
-      :approvals,
-      for(
-        r <- approvals.requests,
-        elem(r.key, 0) == run.id,
-        do: %{request_key: r.key, status: r.status}
-      )
-    )
+    |> Map.put(:approvals, run_approvals)
     |> Map.put(
       :effects,
       Map.new(run.effects, fn {id, e} ->

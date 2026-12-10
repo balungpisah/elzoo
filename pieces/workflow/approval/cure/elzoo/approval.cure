@@ -279,8 +279,18 @@ mod Elzoo.Approval
   # Released writes: the current decision's escrow, within approver authority.
   @total true
   @reducible
+  fn guard_escrowed(ws: List(Elzoo.Authorization.AuthWrite), auth: List(Elzoo.Authorization.AuthWrite)) -> List(Elzoo.Authorization.AuthWrite) =
+    guard(subset(ws, auth), ws)
+
+  @total true
+  @reducible
+  fn release_writes_from(d: Elzoo.Authorization.AuthDecideResult, ctx: ApprContext) -> List(Elzoo.Authorization.AuthWrite) =
+    guard_escrowed(escrowed_of(d), approver_authority_of(ctx))
+
+  @total true
+  @reducible
   fn release_writes(ctx: ApprContext) -> List(Elzoo.Authorization.AuthWrite) =
-    guard(subset(escrowed_of(current(ctx)), approver_authority_of(ctx)), escrowed_of(current(ctx)))
+    release_writes_from(current(ctx), ctx)
 
   # ---------------------------------------------------------------- gates
 
@@ -526,14 +536,24 @@ mod Elzoo.Approval
   # Gates 0-3: request preconditions.
   @total true
   @reducible
+  fn pre_gates_with(s: ApprState, k: ApprKey, ctx: ApprContext, found: Option(ApprRequest)) -> List(ApprGate) =
+    [g_run(k, ctx), g_known(found), g_unreleased(s, k), g_open(found)]
+
+  @total true
+  @reducible
   fn pre_gates(s: ApprState, k: ApprKey, ctx: ApprContext) -> List(ApprGate) =
-    [g_run(k, ctx), g_known(find_request(s.requests, k)), g_unreleased(s, k), g_open(find_request(s.requests, k))]
+    pre_gates_with(s, k, ctx, find_request(s.requests, k))
 
   # Gates 14-21: approver, self-approval, re-decide and current-context checks.
   @total true
   @reducible
+  fn tail_gates_with(e: ApprEvidence, b: Option(ApprBinding), ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> List(ApprGate) =
+    [g_approver(e, ctx), g_self(e, ctx), g_decide(d), g_deny(d), g_policy(ctx, b), g_payload(ctx, b), g_requirement(d, b), g_approver_authority(d, ctx)]
+
+  @total true
+  @reducible
   fn tail_gates(e: ApprEvidence, b: Option(ApprBinding), ctx: ApprContext) -> List(ApprGate) =
-    [g_approver(e, ctx), g_self(e, ctx), g_decide(current(ctx)), g_deny(current(ctx)), g_policy(ctx, b), g_payload(ctx, b), g_requirement(current(ctx), b), g_approver_authority(current(ctx), ctx)]
+    tail_gates_with(e, b, ctx, current(ctx))
 
   # Gates 4-13 for fresh evidence (run and root are this release's context).
   @total true
@@ -543,8 +563,18 @@ mod Elzoo.Approval
 
   @total true
   @reducible
+  fn fresh_gates_with(s: ApprState, k: ApprKey, e: ApprEvidence, ctx: ApprContext, found: Option(ApprRequest), b: Option(ApprBinding), d: Elzoo.Authorization.AuthDecideResult) -> List(ApprGate) =
+    append_gates(pre_gates_with(s, k, ctx, found), append_gates(evidence_gates(s, k, e, b, ctx), tail_gates_with(e, b, ctx, d)))
+
+  @total true
+  @reducible
+  fn fresh_gates_for(s: ApprState, k: ApprKey, e: ApprEvidence, ctx: ApprContext, found: Option(ApprRequest), d: Elzoo.Authorization.AuthDecideResult) -> List(ApprGate) =
+    fresh_gates_with(s, k, e, ctx, found, binding_of(found), d)
+
+  @total true
+  @reducible
   fn fresh_gates(s: ApprState, k: ApprKey, e: ApprEvidence, ctx: ApprContext) -> List(ApprGate) =
-    append_gates(pre_gates(s, k, ctx), append_gates(evidence_gates(s, k, e, binding_of(find_request(s.requests, k)), ctx), tail_gates(e, binding_of(find_request(s.requests, k)), ctx)))
+    fresh_gates_for(s, k, e, ctx, find_request(s.requests, k), current(ctx))
 
   # ---------------------------------------------------------------- retained selection
 
@@ -615,6 +645,14 @@ mod Elzoo.Approval
           None() -> SelectRefused(RNoRetainedConsent())
           Some(c) -> SelectedConsent(c)
 
+  @total true
+  @reducible
+  fn select_checked(found: Option(ApprRequest), s: ApprState, k: ApprKey, ctx: ApprContext) -> ApprSelection =
+    match first_block([g_known(found), g_unreleased(s, k), g_open(found)])
+      GatePass() -> select_from(found, s, k, ctx)
+      GateRefuse(r) -> SelectRefused(r)
+      GateFail(c, f) -> SelectRefused(RUnknownRequest())
+
   # Checks 1-3, then filter on 5-13 (check 9 fails closed on a forged log),
   # then deterministic choice.
   @total true
@@ -622,11 +660,7 @@ mod Elzoo.Approval
   fn select_after_run(run_ok: Bool, s: ApprState, k: ApprKey, ctx: ApprContext) -> ApprSelection =
     match run_ok
       False() -> SelectRefused(RRunMismatch())
-      True() ->
-        match first_block([g_known(find_request(s.requests, k)), g_unreleased(s, k), g_open(find_request(s.requests, k))])
-          GatePass() -> select_from(find_request(s.requests, k), s, k, ctx)
-          GateRefuse(r) -> SelectRefused(r)
-          GateFail(c, f) -> SelectRefused(RUnknownRequest())
+      True() -> select_checked(find_request(s.requests, k), s, k, ctx)
 
   # Check 0 first, then 1-3, filter, choice. The approver in ctx is ignored.
   @total true
@@ -636,17 +670,37 @@ mod Elzoo.Approval
 
   @total true
   @reducible
-  fn retained_check(sel: ApprSelection, s: ApprState, k: ApprKey, ctx: ApprContext) -> ApprCheck =
+  fn retained_approved_check(c: ApprConsent, found: Option(ApprRequest), ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> ApprCheck =
+    run_gates(cons_gate(g_decision(c.evidence), tail_gates_with(c.evidence, binding_of(found), ctx, d)), final_for(c.evidence, found, c.run, c.root))
+
+  @total true
+  @reducible
+  fn retained_check_with(sel: ApprSelection, s: ApprState, k: ApprKey, ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> ApprCheck =
     match sel
       SelectRefused(r) -> ApprRefused(r)
-      SelectedConsent(c) -> run_gates(cons_gate(g_decision(c.evidence), tail_gates(c.evidence, binding_of(find_request(s.requests, k)), ctx)), final_for(c.evidence, find_request(s.requests, k), c.run, c.root))
+      SelectedConsent(c) -> retained_approved_check(c, find_request(s.requests, k), ctx, d)
+
+  @total true
+  @reducible
+  fn retained_check(sel: ApprSelection, s: ApprState, k: ApprKey, ctx: ApprContext) -> ApprCheck =
+    retained_check_with(sel, s, k, ctx, current(ctx))
+
+  @total true
+  @reducible
+  fn fresh_check_with(s: ApprState, k: ApprKey, e: ApprEvidence, ctx: ApprContext, found: Option(ApprRequest), d: Elzoo.Authorization.AuthDecideResult) -> ApprCheck =
+    run_gates(fresh_gates_for(s, k, e, ctx, found, d), final_for(e, found, ctx.run_id, ctx.run_root))
+
+  @total true
+  @reducible
+  fn release_check_with(s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> ApprCheck =
+    match src
+      ApprFresh(e) -> fresh_check_with(s, k, e, ctx, find_request(s.requests, k), d)
+      ApprRetained() -> retained_check_with(select_retained(s, k, ctx), s, k, ctx, d)
 
   @total true
   @reducible
   fn release_check(s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext) -> ApprCheck =
-    match src
-      ApprFresh(e) -> run_gates(fresh_gates(s, k, e, ctx), final_for(e, find_request(s.requests, k), ctx.run_id, ctx.run_root))
-      ApprRetained() -> retained_check(select_retained(s, k, ctx), s, k, ctx)
+    release_check_with(s, k, src, ctx, current(ctx))
 
   # ---------------------------------------------------------------- transitions
 
@@ -662,41 +716,17 @@ mod Elzoo.Approval
 
   @total true
   @reducible
-  fn snoc_request(rs: List(ApprRequest), r: ApprRequest) -> List(ApprRequest) =
-    match rs
-      [] -> [r]
-      [x | rest] -> [x | snoc_request(rest, r)]
-
-  @total true
-  @reducible
-  fn snoc_release(rs: List(ApprRelease), r: ApprRelease) -> List(ApprRelease) =
-    match rs
-      [] -> [r]
-      [x | rest] -> [x | snoc_release(rest, r)]
-
-  @total true
-  @reducible
-  fn snoc_consent(cs: List(ApprConsent), c: Option(ApprConsent)) -> List(ApprConsent) =
+  fn prepend_consent(cs: List(ApprConsent), c: Option(ApprConsent)) -> List(ApprConsent) =
     match c
       None() -> cs
-      Some(x) ->
-        match cs
-          [] -> [x]
-          [y | rest] -> [y | snoc_consent(rest, Some(x))]
+      Some(x) -> [x | cs]
 
   @total true
   @reducible
   fn add_ekey(ks: List(ApprEvidenceKey), k: ApprEvidenceKey) -> List(ApprEvidenceKey) =
     match member_ekey(k, ks)
       True() -> ks
-      False() -> snoc_ekey(ks, k)
-
-  @total true
-  @reducible
-  fn snoc_ekey(ks: List(ApprEvidenceKey), k: ApprEvidenceKey) -> List(ApprEvidenceKey) =
-    match ks
-      [] -> [k]
-      [x | rest] -> [x | snoc_ekey(rest, k)]
+      False() -> [k | ks]
 
   @total true
   @reducible
@@ -710,7 +740,7 @@ mod Elzoo.Approval
   fn add_request(s: ApprState, r: ApprRequest) -> ApprState =
     match find_request(s.requests, r.key)
       Some(x) -> s
-      None() -> ApprState{requests: snoc_request(s.requests, r), consents: s.consents, releases: s.releases, consumed: s.consumed, revoked: s.revoked}
+      None() -> ApprState{requests: [r | s.requests], consents: s.consents, releases: s.releases, consumed: s.consumed, revoked: s.revoked}
 
   @total true
   @reducible
@@ -722,7 +752,7 @@ mod Elzoo.Approval
   fn record_release(s: ApprState, rel: ApprRelease, c: Option(ApprConsent)) -> ApprState =
     match has_release(s.releases, rel.key)
       True() -> s
-      False() -> ApprState{requests: mark(s.requests, rel.key, ApprReleased()), consents: snoc_consent(s.consents, c), releases: snoc_release(s.releases, rel), consumed: consume_if_once(s.consumed, rel.evidence), revoked: s.revoked}
+      False() -> ApprState{requests: mark(s.requests, rel.key, ApprReleased()), consents: prepend_consent(s.consents, c), releases: [rel | s.releases], consumed: consume_if_once(s.consumed, rel.evidence), revoked: s.revoked}
 
   # Replay folds events into state; it returns state only, never writes.
   @total true
@@ -746,21 +776,41 @@ mod Elzoo.Approval
 
   @total true
   @reducible
-  fn released_event(k: ApprKey, src: ApprSource, e: ApprEvidence, b: ApprBinding, run: List(Int), root: List(Int), ctx: ApprContext) -> ApprEvent =
-    EvReleased(ApprRelease{key: k, binding: b, writes: release_writes(ctx), evidence: e, run: run, root: root, released_at: ctx.now}, new_consent(src, e, b, run, root))
+  fn released_event_with(k: ApprKey, src: ApprSource, e: ApprEvidence, b: ApprBinding, run: List(Int), root: List(Int), ctx: ApprContext, ws: List(Elzoo.Authorization.AuthWrite)) -> ApprEvent =
+    EvReleased(ApprRelease{key: k, binding: b, writes: ws, evidence: e, run: run, root: root, released_at: ctx.now}, new_consent(src, e, b, run, root))
 
   @total true
   @reducible
-  fn finish_release(c: ApprCheck, s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext) -> ApprStep =
+  fn step_approved(s: ApprState, ev: ApprEvent, ws: List(Elzoo.Authorization.AuthWrite), c: ApprCheck) -> ApprStep =
+    ApprStep{state: apply_event(s, ev), writes: ws, result: c, event: Some(ev)}
+
+  @total true
+  @reducible
+  fn finish_approved(c: ApprCheck, s: ApprState, k: ApprKey, src: ApprSource, e: ApprEvidence, b: ApprBinding, run: List(Int), root: List(Int), ctx: ApprContext, ws: List(Elzoo.Authorization.AuthWrite)) -> ApprStep =
+    step_approved(s, released_event_with(k, src, e, b, run, root, ctx, ws), ws, c)
+
+  @total true
+  @reducible
+  fn finish_release_with(c: ApprCheck, s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> ApprStep =
     match c
-      ApprApproved(e, b, run, root) -> ApprStep{state: apply_event(s, released_event(k, src, e, b, run, root, ctx)), writes: release_writes(ctx), result: c, event: Some(released_event(k, src, e, b, run, root, ctx))}
+      ApprApproved(e, b, run, root) -> finish_approved(c, s, k, src, e, b, run, root, ctx, release_writes_from(d, ctx))
       ApprRefused(r) -> ApprStep{state: s, writes: [], result: c, event: None()}
       ApprFailed(x, f) -> ApprStep{state: s, writes: [], result: c, event: None()}
 
   @total true
   @reducible
+  fn finish_release(c: ApprCheck, s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext) -> ApprStep =
+    finish_release_with(c, s, k, src, ctx, current(ctx))
+
+  @total true
+  @reducible
+  fn release_with_decision(s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext, d: Elzoo.Authorization.AuthDecideResult) -> ApprStep =
+    finish_release_with(release_check_with(s, k, src, ctx, d), s, k, src, ctx, d)
+
+  @total true
+  @reducible
   fn release(s: ApprState, k: ApprKey, src: ApprSource, ctx: ApprContext) -> ApprStep =
-    finish_release(release_check(s, k, src, ctx), s, k, src, ctx)
+    release_with_decision(s, k, src, ctx, current(ctx))
 
   # Restore of a recorded release: checks 0, 5, 6, 9, 10-21 from the stored
   # evidence, binding, run and root. Returns a check, never writes.
@@ -808,20 +858,30 @@ mod Elzoo.Approval
 
   @total true
   @reducible
+  fn emit_requested(s: ApprState, r: ApprRequest) -> ApprRequestStep =
+    ApprRequestStep{state: apply_event(s, EvRequested(r)), request: r, event: Some(EvRequested(r))}
+
+  @total true
+  @reducible
+  fn emit_superseded(s: ApprState, old: ApprKey, r: ApprRequest) -> ApprRequestStep =
+    ApprRequestStep{state: apply_event(s, EvSuperseded(old, r)), request: r, event: Some(EvSuperseded(old, r))}
+
+  @total true
+  @reducible
   fn request_on_latest(s: ApprState, run: List(Int), b: ApprBinding, l: ApprRequest) -> ApprRequestStep =
     match l.status
       ApprOpen() ->
         match eq_binding(l.binding, b)
           True() -> ApprRequestStep{state: s, request: l, event: None()}
-          False() -> ApprRequestStep{state: apply_event(s, EvSuperseded(l.key, open_request(run, b, l.key.revision + 1))), request: open_request(run, b, l.key.revision + 1), event: Some(EvSuperseded(l.key, open_request(run, b, l.key.revision + 1)))}
-      _ -> ApprRequestStep{state: apply_event(s, EvRequested(open_request(run, b, l.key.revision + 1))), request: open_request(run, b, l.key.revision + 1), event: Some(EvRequested(open_request(run, b, l.key.revision + 1)))}
+          False() -> emit_superseded(s, l.key, open_request(run, b, l.key.revision + 1))
+      _ -> emit_requested(s, open_request(run, b, l.key.revision + 1))
 
   # Open, keep or supersede the request for (run, action id).
   @total true
   @reducible
   fn request(s: ApprState, run: List(Int), b: ApprBinding) -> ApprRequestStep =
     match latest(s.requests, run, b.action.action_id, None())
-      None() -> ApprRequestStep{state: apply_event(s, EvRequested(open_request(run, b, 1))), request: open_request(run, b, 1), event: Some(EvRequested(open_request(run, b, 1)))}
+      None() -> emit_requested(s, open_request(run, b, 1))
       Some(l) -> request_on_latest(s, run, b, l)
 
   @total true

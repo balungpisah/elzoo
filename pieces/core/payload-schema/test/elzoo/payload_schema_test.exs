@@ -106,6 +106,16 @@ defmodule Elzoo.PayloadSchemaTest do
       assert {:error, :invalid_schema} = PayloadSchema.build(port(), %{"const" => [%{key => ref}]})
     end
 
+    for key <- ["x-jsv-cast", "jsv-cast"] do
+      assert {:error, :invalid_schema} =
+               PayloadSchema.build(port(), %{"type" => "object", key => ["#{ReferenceTarget}", "x"]})
+
+      assert {:error, :invalid_schema} =
+               PayloadSchema.build(port(), %{
+                 "properties" => %{"a" => %{"type" => "string", key => "#{ReferenceTarget}"}}
+               })
+    end
+
     assert {:error, :invalid_schema} = PayloadSchema.build(port(), ReferenceTarget)
     refute_received :schema_target_invoked
 

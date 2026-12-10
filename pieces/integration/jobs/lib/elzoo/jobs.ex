@@ -64,39 +64,59 @@ defmodule Elzoo.Jobs do
       |> where([j], j.queue == ^queue and j.worker == @worker)
       |> where([j], fragment("? @> ?", j.args, ^%{"queue" => queue, "job_key" => job_key}))
 
-  @doc "Current Oban state of the job, or `:absent`."
+  @doc "Current Oban state of the job (falling back to durable completion facts after pruning), or `:absent`."
   def state(oban, queue, job_key) do
     conf = Oban.config(oban)
 
     case Oban.Repo.all(conf, query(queue, job_key) |> select([j], {j.id, j.state})) do
-      [] -> {:ok, :absent}
-      [{id, state} | _] -> {:ok, {id, state}}
+      [] ->
+        case completion_by_key(conf, queue, job_key) do
+          nil -> {:ok, :absent}
+          pair -> {:ok, pair}
+        end
+
+      [{id, state} | _] ->
+        {:ok, {id, state}}
     end
   rescue
     _ -> {:error, :unavailable}
   end
 
-  @doc "Oban state of the job with `id`, or `:absent`."
+  @doc "Oban state of the job with `id` (falling back to durable completion facts after pruning), or `:absent`."
   def state_by_id(oban, id) when is_integer(id) do
     conf = Oban.config(oban)
 
     case Oban.Repo.all(conf, Oban.Job |> where([j], j.id == ^id) |> select([j], j.state)) do
-      [] -> {:ok, :absent}
-      [state] -> {:ok, {id, state}}
+      [] ->
+        case completion_by_id(conf, id) do
+          nil -> {:ok, :absent}
+          state -> {:ok, {id, state}}
+        end
+
+      [state] ->
+        {:ok, {id, state}}
     end
   rescue
     _ -> {:error, :unavailable}
   end
 
-  @doc "All `{id, state}` rows of the `(queue, job_key)` jobs, ordered by id."
+  @doc "All `{id, state}` rows of the `(queue, job_key)` jobs (including pruned terminal facts), ordered by id."
   def states(oban, queue, job_key) do
     conf = Oban.config(oban)
 
-    {:ok,
-     Oban.Repo.all(
-       conf,
-       query(queue, job_key) |> order_by([j], j.id) |> select([j], {j.id, j.state})
-     )}
+    live =
+      Oban.Repo.all(
+        conf,
+        query(queue, job_key) |> order_by([j], j.id) |> select([j], {j.id, j.state})
+      )
+
+    live_ids = MapSet.new(live, &elem(&1, 0))
+
+    completed =
+      completions_by_key(conf, queue, job_key)
+      |> Enum.reject(fn {id, _} -> MapSet.member?(live_ids, id) end)
+
+    {:ok, Enum.sort_by(live ++ completed, &elem(&1, 0))}
   rescue
     _ -> {:error, :unavailable}
   end
@@ -106,5 +126,87 @@ defmodule Elzoo.Jobs do
     Oban.cancel_all_jobs(oban, query(queue, job_key))
   rescue
     _ -> {:error, :unavailable}
+  end
+
+  @doc """
+  Prune durable completion records older than `older_than_seconds` (positive
+  integer) from `elzoo_job_completions`. Returns `{:ok, deleted_count}` or
+  `{:error, :invalid_argument | :unavailable}`.
+  """
+  def prune_completions(oban, older_than_seconds)
+      when is_integer(older_than_seconds) and older_than_seconds > 0 do
+    conf = Oban.config(oban)
+    cutoff = DateTime.add(DateTime.utc_now(), -older_than_seconds, :second)
+
+    {count, _} =
+      Oban.Repo.delete_all(
+        conf,
+        from(c in "elzoo_job_completions", where: c.recorded_at < ^cutoff)
+      )
+
+    {:ok, count}
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :undefined_table,
+        do: {:ok, 0},
+        else: {:error, :unavailable}
+
+    _ ->
+      {:error, :unavailable}
+  end
+
+  def prune_completions(_, _), do: {:error, :invalid_argument}
+
+  defp completion_by_id(conf, id) do
+    query =
+      from(c in "elzoo_job_completions",
+        where: c.job_id == ^id,
+        select: c.state,
+        limit: 1
+      )
+
+    case Oban.Repo.all(conf, query) do
+      [state] -> state
+      [] -> nil
+    end
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :undefined_table,
+        do: nil,
+        else: reraise(e, __STACKTRACE__)
+  end
+
+  defp completion_by_key(conf, queue, job_key) do
+    query =
+      from(c in "elzoo_job_completions",
+        where: c.queue == ^queue and c.job_key == ^job_key,
+        order_by: [desc: c.job_id],
+        select: {c.job_id, c.state},
+        limit: 1
+      )
+
+    case Oban.Repo.all(conf, query) do
+      [pair] -> pair
+      [] -> nil
+    end
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :undefined_table,
+        do: nil,
+        else: reraise(e, __STACKTRACE__)
+  end
+
+  defp completions_by_key(conf, queue, job_key) do
+    query =
+      from(c in "elzoo_job_completions",
+        where: c.queue == ^queue and c.job_key == ^job_key,
+        order_by: [asc: c.job_id],
+        select: {c.job_id, c.state}
+      )
+
+    Oban.Repo.all(conf, query)
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :undefined_table, do: [], else: reraise(e, __STACKTRACE__)
   end
 end

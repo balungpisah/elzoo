@@ -843,6 +843,81 @@ defmodule Elzoo.SchedulerTest do
                Scheduler.new(store: ctx.store, clock: :system, oban: oban)
     end
   end
+
+  test "S31: create samples clock once so an advancing clock never loses a one-shot at-spec" do
+    # Clock advances by 5_000 ms on each read: if create read the clock twice,
+    # instant = epoch + 1_000 would validate > epoch on read 1 and be buried
+    # beneath watermark = epoch + 5_000 on read 2.
+    counter = :counters.new(1, [])
+
+    advancing_clock = fn ->
+      n = :counters.get(counter, 1)
+      :counters.add(counter, 1, 1)
+      TestHelper.epoch() + n * 5_000
+    end
+
+    {:ok, mem} = Memory.start_link(fold: TestHelper.fold(), limits: TestHelper.limits())
+    store = Memory.store(mem)
+
+    {:ok, s} =
+      Scheduler.new(
+        store: store,
+        clock: advancing_clock,
+        oban: :no_oban,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase
+      )
+
+    instant = TestHelper.epoch() + 1_000
+
+    assert {:ok, _} =
+             Scheduler.put_schedule(s, TestHelper.schedule("tight-at", spec: {:at, instant}))
+
+    assert %{"tight-at" => %{admitted: 1}} = Scheduler.tick(s, now: instant)
+  end
+
+  test "S32: redefine and delete commit definition/deletion and occurrence updates in one atomic batch",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    parent = self()
+    s = %{ctx.scheduler | store: HookedStore.wrap(ctx.store)}
+    TestHelper.create!(s, "atomic-ops", overlap_policy: {:queue, 4})
+    assert %{"atomic-ops" => %{admitted: 3}} = Scheduler.tick(s, now: minute(3))
+
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/atomic-ops" do
+        send(parent, {:batch, Enum.map(rows, & &1.kind)})
+      end
+    end)
+
+    assert {:ok, %{redefined: "atomic-ops", superseded: [_, _, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("atomic-ops", generation: 2, overlap_policy: {:queue, 4})
+             )
+
+    assert_received {:batch,
+                     [
+                       "schedule_defined",
+                       "occurrence_redefined",
+                       "occurrence_redefined",
+                       "occurrence_redefined"
+                     ]}
+
+    refute_received {:batch, _}
+
+    HookedStore.clear()
+    assert %{"atomic-ops" => %{admitted: 2}} = Scheduler.tick(s, now: minute(5))
+
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/atomic-ops" do
+        send(parent, {:batch, Enum.map(rows, & &1.kind)})
+      end
+    end)
+
+    assert {:ok, %{control: :deleted, released: 2}} = Scheduler.delete(s, "atomic-ops")
+    assert_received {:batch, ["schedule_deleted", "occurrence_settled", "occurrence_settled"]}
+    refute_received {:batch, _}
+  end
 end
 
 # Store facade delegate over the Memory double: reads pass through, and the

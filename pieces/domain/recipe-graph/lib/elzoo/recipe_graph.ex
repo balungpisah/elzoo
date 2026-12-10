@@ -108,7 +108,7 @@ defmodule Elzoo.RecipeGraph do
 
   defp plain(value, depth, bytes) when is_list(value) do
     require!(depth < 32, :depth_exceeded)
-    Enum.reduce(value, add(bytes, 2 + max(list_length(value, 0) - 1, 0)), &plain(&1, depth + 1, &2))
+    plain_list(value, depth + 1, add(bytes, 2), true)
   end
 
   defp plain(value, _, bytes) when is_binary(value) do
@@ -125,6 +125,15 @@ defmodule Elzoo.RecipeGraph do
   end
 
   defp plain(_, _, _), do: require!(false, :invalid_shape)
+
+  defp plain_list([], _depth, bytes, _first?), do: bytes
+
+  defp plain_list([head | tail], depth, bytes, first?) do
+    bytes = if first?, do: bytes, else: add(bytes, 1)
+    plain_list(tail, depth, plain(head, depth, bytes), false)
+  end
+
+  defp plain_list(_, _depth, _bytes, _first?), do: require!(false, :invalid_shape)
 
   defp add(bytes, count) do
     require!(bytes + count <= 1_048_576, :too_large)
@@ -238,24 +247,39 @@ defmodule Elzoo.RecipeGraph do
     unique(graph["nodes"], "id")
     Enum.each(graph["nodes"], &node(&1, callables))
     nodes = Map.new(graph["nodes"], &{&1["id"], &1})
-    Enum.each(graph["links"], &link(&1, nodes, graph["input_slots"]))
+    inputs_by_name = Map.new(graph["input_slots"], &{&1["name"], &1})
+
+    node_slots =
+      Map.new(graph["nodes"], fn n ->
+        {n["id"], {Map.new(n["gives"], &{&1["name"], &1}), Map.new(n["needs"], &{&1["name"], &1})}}
+      end)
+
+    {data_counts, choices_by_from, outcomes} =
+      Enum.reduce(graph["links"], {%{}, %{}, []}, fn link, {dc, ch, out} ->
+        link(link, nodes, inputs_by_name, node_slots)
+
+        case link["kind"] do
+          "data" ->
+            {Map.update(dc, {link["to"], link["need"]}, 1, &(&1 + 1)), ch, out}
+
+          "choice" ->
+            {dc, Map.update(ch, link["from"], [link["choice"]], &[link["choice"] | &1]), out}
+
+          "outcome" ->
+            {dc, ch, [{link["from"], link["outcome"]} | out]}
+
+          _ ->
+            {dc, ch, out}
+        end
+      end)
 
     Enum.each(graph["nodes"], fn node ->
       Enum.each(node["needs"], fn need ->
-        require!(
-          Enum.count(
-            graph["links"],
-            &(&1["kind"] == "data" and &1["to"] == node["id"] and &1["need"] == need["name"])
-          ) == 1,
-          :missing_giver
-        )
+        require!(Map.get(data_counts, {node["id"], need["name"]}, 0) == 1, :missing_giver)
       end)
 
       if node["kind"] == "decision" do
-        choices =
-          for link <- graph["links"],
-              link["kind"] == "choice" and link["from"] == node["id"],
-              do: link["choice"]
+        choices = Map.get(choices_by_from, node["id"], [])
 
         require!(
           Enum.sort(choices) == Enum.sort(callables[node["callable"]]["choices"]),
@@ -264,15 +288,12 @@ defmodule Elzoo.RecipeGraph do
       end
     end)
 
-    outcomes =
-      for link <- graph["links"], link["kind"] == "outcome", do: {link["from"], link["outcome"]}
-
     require!(Enum.uniq(outcomes) == outcomes, :invalid_outcome)
     edges = for link <- graph["links"], link["from"] != "$input", do: {link["to"], link["from"]}
     acyclic(Map.keys(nodes), edges)
   end
 
-  defp link(link, nodes, inputs) do
+  defp link(link, nodes, inputs_by_name, node_slots) do
     require!(is_map(link), :invalid_shape)
 
     extra =
@@ -292,9 +313,10 @@ defmodule Elzoo.RecipeGraph do
 
     case link["kind"] do
       "data" ->
-        gives = if input, do: inputs, else: nodes[link["from"]]["gives"]
-        give = Enum.find(gives, &(&1["name"] == link["give"]))
-        need = Enum.find(nodes[link["to"]]["needs"], &(&1["name"] == link["need"]))
+        gives = if input, do: inputs_by_name, else: elem(node_slots[link["from"]], 0)
+        needs = elem(node_slots[link["to"]], 1)
+        give = Map.get(gives, link["give"])
+        need = Map.get(needs, link["need"])
         require!(give != nil and need != nil, :unknown_name)
 
         require!(
@@ -352,17 +374,19 @@ defmodule Elzoo.RecipeGraph do
   end
 
   defp rules(rules, callables) do
+    graph_nodes =
+      Map.new(callables, fn
+        {name, %{"kind" => "graph", "nodes" => nodes}} -> {name, MapSet.new(nodes, & &1["id"])}
+        {name, _} -> {name, nil}
+      end)
+
     Enum.each(rules, fn rule ->
       exact(rule, ~w(callable node policy requirement), :invalid_rule)
       identity(rule["callable"], :invalid_rule)
       identity(rule["node"], :invalid_rule)
-      callable = callables[rule["callable"]]
+      node_ids = Map.get(graph_nodes, rule["callable"])
 
-      require!(
-        callable != nil and callable["kind"] == "graph" and
-          Enum.any?(callable["nodes"], &(&1["id"] == rule["node"])),
-        :invalid_rule
-      )
+      require!(node_ids != nil and MapSet.member?(node_ids, rule["node"]), :invalid_rule)
 
       policy = rule["policy"]
       exact(policy, ~w(id version content_hash), :invalid_rule)

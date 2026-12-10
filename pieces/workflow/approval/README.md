@@ -875,3 +875,14 @@ own schema id. Providers: pinned Cure, Elixir 1.20.5, OTP 29.1.3.
   move, an owner that prunes or retires stores the result with its clock floor
   and the position of the last event it covers, and replays only later events
   onto it.
+- **2026-12-10**: Replaced quadratic `snoc_*` list appends in
+  `cure/elzoo/approval.cure` with O(1) prepend storage (keeping
+  `inspect_state/1` in chronological order), deduplicated `current(ctx)` and
+  `find_request` evaluations in Cure while preserving all proofs, removed
+  `inspect_state/1` decoding from `apply_event/2` and `replay/1`, and added
+  targeted lookup helpers `request_by_key/2`, `released?/2`, and
+  `requests_for_run/2`. What breaks: callers inspecting the opaque internal
+  `%Elzoo.Approval.State{cure: {:ApprState, ...}}` lists directly now see
+  reverse-chronological (newest-first) order. How to move: use the public API
+  (`inspect_state/1`, `request_by_key/2`, `released?/2`, `requests_for_run/2`)
+  or reverse the internal Cure lists when aligning with `inspect_state/1`.

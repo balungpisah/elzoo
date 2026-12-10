@@ -1128,8 +1128,15 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- length(Enum.uniq(consumed)) == length(consumed),
          {:ok, view} <- approval_view(state),
          lines = expected_lines(receipts),
-         {:ok, released} <- valid_releases(releases, view.releases, consumed, lines, watermark),
-         {:ok, seen} <- valid_requests(requests, view.requests, lines, released),
+         {:ok, released} <-
+           valid_releases(
+             Enum.reverse(releases),
+             view.releases,
+             Enum.reverse(consumed),
+             lines,
+             watermark
+           ),
+         {:ok, seen} <- valid_requests(Enum.reverse(requests), view.requests, lines, released),
          true <- map_size(seen) == map_size(lines) do
       :ok
     else

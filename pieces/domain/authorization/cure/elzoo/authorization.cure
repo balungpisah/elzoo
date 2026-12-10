@@ -284,6 +284,11 @@ mod Elzoo.Authorization
 
   # ---------------------------------------------------------------- rules
 
+  rec AuthRuleScan
+    rules: List(List(Int))
+    deny: Option(List(Int))
+    reqs: List(AuthRequirement)
+
   @total true
   @reducible
   fn text_matches(m: AuthMatchText, t: List(Int)) -> Bool =
@@ -300,54 +305,70 @@ mod Elzoo.Authorization
 
   @total true
   @reducible
-  fn rule_applies(r: AuthRule, a: AuthAction, w: AuthWrite) -> Bool =
-    both(eq_ints(r.effect_class, a.effect_class), both(text_matches(r.principal, a.proposer), both(text_matches(r.tenant, a.tenant), both(text_matches(r.resource, a.resource), both(value_matches(r.payload, a.payload), both(text_matches(r.target, w.target), both(text_matches(r.field, w.field), value_matches(r.value, w.value))))))))
+  fn action_matches(r: AuthRule, a: AuthAction) -> Bool =
+    both(eq_ints(r.effect_class, a.effect_class), both(text_matches(r.principal, a.proposer), both(text_matches(r.tenant, a.tenant), both(text_matches(r.resource, a.resource), value_matches(r.payload, a.payload)))))
 
   @total true
   @reducible
-  fn rule_verdicts(rules: List(AuthRule), a: AuthAction, w: AuthWrite) -> List(AuthVerdict) =
+  fn write_matches(r: AuthRule, w: AuthWrite) -> Bool =
+    both(text_matches(r.target, w.target), both(text_matches(r.field, w.field), value_matches(r.value, w.value)))
+
+  @total true
+  @reducible
+  fn rule_applies(r: AuthRule, a: AuthAction, w: AuthWrite) -> Bool =
+    both(action_matches(r, a), write_matches(r, w))
+
+  @total true
+  @reducible
+  fn rev_rules(xs: List(AuthRule), acc: List(AuthRule)) -> List(AuthRule) =
+    match xs
+      [] -> acc
+      [x | rest] -> rev_rules(rest, [x | acc])
+
+  @total true
+  @reducible
+  fn filter_action_rules(rules: List(AuthRule), a: AuthAction, acc: List(AuthRule)) -> List(AuthRule) =
+    match rules
+      [] -> rev_rules(acc, [])
+      [r | rest] ->
+        match action_matches(r, a)
+          True() -> filter_action_rules(rest, a, [r | acc])
+          False() -> filter_action_rules(rest, a, acc)
+
+  @total true
+  @reducible
+  fn rule_verdicts_filtered(rules: List(AuthRule), w: AuthWrite) -> List(AuthVerdict) =
     match rules
       [] -> []
       [r | rest] ->
-        match rule_applies(r, a, w)
-          True() -> [r.verdict | rule_verdicts(rest, a, w)]
-          False() -> rule_verdicts(rest, a, w)
+        match write_matches(r, w)
+          True() -> [r.verdict | rule_verdicts_filtered(rest, w)]
+          False() -> rule_verdicts_filtered(rest, w)
 
   # No applicable rule is DENY (default deny).
   @total true
   @reducible
-  fn write_verdict(rules: List(AuthRule), a: AuthAction, w: AuthWrite) -> AuthVerdict =
-    match rule_verdicts(rules, a, w)
+  fn write_verdict_filtered(rules: List(AuthRule), w: AuthWrite) -> AuthVerdict =
+    match rule_verdicts_filtered(rules, w)
       [] -> AuthDeny()
       [v | rest] -> join(v, join_all(rest))
 
   @total true
   @reducible
-  fn write_verdicts(rules: List(AuthRule), a: AuthAction, ws: List(AuthWrite)) -> List(AuthVerdict) =
+  fn write_verdicts_filtered(rules: List(AuthRule), ws: List(AuthWrite)) -> List(AuthVerdict) =
     match ws
       [] -> []
-      [w | rest] -> [write_verdict(rules, a, w) | write_verdicts(rules, a, rest)]
+      [w | rest] -> [write_verdict_filtered(rules, w) | write_verdicts_filtered(rules, rest)]
 
   @total true
   @reducible
-  fn applies_any(r: AuthRule, a: AuthAction, ws: List(AuthWrite)) -> Bool =
+  fn applies_any_filtered(r: AuthRule, ws: List(AuthWrite)) -> Bool =
     match ws
       [] -> False()
       [w | rest] ->
-        match rule_applies(r, a, w)
+        match write_matches(r, w)
           True() -> True()
-          False() -> applies_any(r, a, rest)
-
-  # Contributing rule ids in policy order.
-  @total true
-  @reducible
-  fn contributing(rules: List(AuthRule), a: AuthAction) -> List(List(Int)) =
-    match rules
-      [] -> []
-      [r | rest] ->
-        match applies_any(r, a, a.writes)
-          True() -> [r.id | contributing(rest, a)]
-          False() -> contributing(rest, a)
+          False() -> applies_any_filtered(r, rest)
 
   @total true
   @reducible
@@ -358,20 +379,10 @@ mod Elzoo.Authorization
 
   @total true
   @reducible
-  fn first_deny_rule(rules: List(AuthRule), a: AuthAction) -> Option(List(Int)) =
-    match rules
-      [] -> None()
-      [r | rest] ->
-        match both(is_deny(r.verdict), applies_any(r, a, a.writes))
-          True() -> Some(r.id)
-          False() -> first_deny_rule(rest, a)
-
-  @total true
-  @reducible
-  fn deny_reason(rules: List(AuthRule), a: AuthAction) -> AuthReason =
-    match first_deny_rule(rules, a)
-      Some(id) -> ReasonRule(id)
-      None() -> ReasonNoMatchingRule()
+  fn is_ask(v: AuthVerdict) -> Bool =
+    match v
+      AuthAsk() -> True()
+      _ -> False()
 
   @total true
   @reducible
@@ -385,34 +396,59 @@ mod Elzoo.Authorization
 
   @total true
   @reducible
-  fn is_ask(v: AuthVerdict) -> Bool =
-    match v
-      AuthAsk() -> True()
-      _ -> False()
-
-  # Distinct requirements of applicable ASK rules, policy order.
-  @total true
-  @reducible
-  fn ask_requirements(rules: List(AuthRule), a: AuthAction, seen: List(AuthRequirement)) -> List(AuthRequirement) =
-    match rules
-      [] -> seen
-      [r | rest] ->
-        match both(is_ask(r.verdict), applies_any(r, a, a.writes))
-          False() -> ask_requirements(rest, a, seen)
-          True() ->
-            match r.requirement
-              None() -> ask_requirements(rest, a, seen)
-              Some(q) ->
-                match has_requirement(q, seen)
-                  True() -> ask_requirements(rest, a, seen)
-                  False() -> ask_requirements(rest, a, append_requirement(seen, q))
-
-  @total true
-  @reducible
-  fn append_requirement(xs: List(AuthRequirement), q: AuthRequirement) -> List(AuthRequirement) =
+  fn rev_ids(xs: List(List(Int)), acc: List(List(Int))) -> List(List(Int)) =
     match xs
-      [] -> [q]
-      [x | rest] -> [x | append_requirement(rest, q)]
+      [] -> acc
+      [x | rest] -> rev_ids(rest, [x | acc])
+
+  @total true
+  @reducible
+  fn rev_reqs(xs: List(AuthRequirement), acc: List(AuthRequirement)) -> List(AuthRequirement) =
+    match xs
+      [] -> acc
+      [x | rest] -> rev_reqs(rest, [x | acc])
+
+  @total true
+  @reducible
+  fn next_deny(cur: Option(List(Int)), r: AuthRule) -> Option(List(Int)) =
+    match cur
+      Some(id) -> Some(id)
+      None() ->
+        match is_deny(r.verdict)
+          True() -> Some(r.id)
+          False() -> None()
+
+  @total true
+  @reducible
+  fn next_reqs(seen: List(AuthRequirement), r: AuthRule) -> List(AuthRequirement) =
+    match is_ask(r.verdict)
+      False() -> seen
+      True() ->
+        match r.requirement
+          None() -> seen
+          Some(q) ->
+            match has_requirement(q, seen)
+              True() -> seen
+              False() -> [q | seen]
+
+  # Single pass over action-matched rules collecting contributing ids,
+  # first deny rule id, and distinct ask requirements in policy order.
+  @total true
+  @reducible
+  fn scan_rules(rules: List(AuthRule), ws: List(AuthWrite), acc_ids: List(List(Int)), first_deny: Option(List(Int)), acc_reqs: List(AuthRequirement)) -> AuthRuleScan =
+    match rules
+      [] -> AuthRuleScan{rules: rev_ids(acc_ids, []), deny: first_deny, reqs: rev_reqs(acc_reqs, [])}
+      [r | rest] ->
+        match applies_any_filtered(r, ws)
+          False() -> scan_rules(rest, ws, acc_ids, first_deny, acc_reqs)
+          True() -> scan_rules(rest, ws, [r.id | acc_ids], next_deny(first_deny, r), next_reqs(acc_reqs, r))
+
+  @total true
+  @reducible
+  fn reason_of_deny(d: Option(List(Int))) -> AuthReason =
+    match d
+      Some(id) -> ReasonRule(id)
+      None() -> ReasonNoMatchingRule()
 
   @total true
   @reducible
@@ -440,8 +476,18 @@ mod Elzoo.Authorization
 
   @total true
   @reducible
+  fn evaluate_scan(v: AuthVerdict, scan: AuthRuleScan, ws: List(AuthWrite)) -> AuthDecideResult =
+    finish(v, choose_requirement(scan.reqs), ws, reason_of_deny(scan.deny), scan.rules)
+
+  @total true
+  @reducible
+  fn evaluate_filtered(filtered: List(AuthRule), ws: List(AuthWrite)) -> AuthDecideResult =
+    evaluate_scan(join_all(write_verdicts_filtered(filtered, ws)), scan_rules(filtered, ws, [], None(), []), ws)
+
+  @total true
+  @reducible
   fn evaluate(policy: AuthPolicy, a: AuthAction, ws: List(AuthWrite)) -> AuthDecideResult =
-    finish(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a))
+    evaluate_filtered(filter_action_rules(policy.rules, a, []), ws)
 
   @total true
   @reducible
@@ -641,6 +687,22 @@ mod Elzoo.Authorization
           RequirementNone() -> reflexive(True())
           RequirementMany(qs) -> reflexive(True())
 
+  @total true
+  fn evaluate_scan_permitted_within(v: AuthVerdict, scan: AuthRuleScan, ws: List(AuthWrite), x: List(AuthWrite), h: Equivalent(Bool, subset(ws, x), True())) -> Equivalent(Bool, subset(permitted_of(evaluate_scan(v, scan, ws)), x), True()) =
+    finish_permitted_within(v, choose_requirement(scan.reqs), ws, reason_of_deny(scan.deny), scan.rules, x, h)
+
+  @total true
+  fn evaluate_filtered_permitted_within(filtered: List(AuthRule), ws: List(AuthWrite), x: List(AuthWrite), h: Equivalent(Bool, subset(ws, x), True())) -> Equivalent(Bool, subset(permitted_of(evaluate_filtered(filtered, ws)), x), True()) =
+    evaluate_scan_permitted_within(join_all(write_verdicts_filtered(filtered, ws)), scan_rules(filtered, ws, [], None(), []), ws, x, h)
+
+  @total true
+  fn evaluate_scan_escrowed_within(v: AuthVerdict, scan: AuthRuleScan, ws: List(AuthWrite), x: List(AuthWrite), h: Equivalent(Bool, subset(ws, x), True())) -> Equivalent(Bool, subset(escrowed_of(evaluate_scan(v, scan, ws)), x), True()) =
+    finish_escrowed_within(v, choose_requirement(scan.reqs), ws, reason_of_deny(scan.deny), scan.rules, x, h)
+
+  @total true
+  fn evaluate_filtered_escrowed_within(filtered: List(AuthRule), ws: List(AuthWrite), x: List(AuthWrite), h: Equivalent(Bool, subset(ws, x), True())) -> Equivalent(Bool, subset(escrowed_of(evaluate_filtered(filtered, ws)), x), True()) =
+    evaluate_scan_escrowed_within(join_all(write_verdicts_filtered(filtered, ws)), scan_rules(filtered, ws, [], None(), []), ws, x, h)
+
   # Inspect pattern: b is the containment result against x, hb its equation.
   @total true
   fn contain_permitted_within_own(b: Bool, c: Bool, policy: AuthPolicy, a: AuthAction, ws: List(AuthWrite), x: List(AuthWrite), hb: Equivalent(Bool, subset(ws, x), b)) -> Equivalent(Bool, subset(permitted_of(contain(b, c, policy, a, ws)), x), True()) =
@@ -649,7 +711,7 @@ mod Elzoo.Authorization
       True() ->
         match c
           False() -> reflexive(True())
-          True() -> finish_permitted_within(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a), x, hb)
+          True() -> evaluate_filtered_permitted_within(filter_action_rules(policy.rules, a, []), ws, x, hb)
 
   # Inspect pattern: c is the containment result against x, hc its equation.
   @total true
@@ -659,7 +721,7 @@ mod Elzoo.Authorization
       True() ->
         match c
           False() -> reflexive(True())
-          True() -> finish_permitted_within(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a), x, hc)
+          True() -> evaluate_filtered_permitted_within(filter_action_rules(policy.rules, a, []), ws, x, hc)
 
   @total true
   fn permitted_within_own(policy: AuthPolicy, a: AuthAction, own: List(AuthWrite), parent: AuthParent) -> Equivalent(Bool, subset(permitted_of(decide(policy, a, own, parent)), own), True()) =
@@ -677,7 +739,7 @@ mod Elzoo.Authorization
       True() ->
         match c
           False() -> reflexive(True())
-          True() -> finish_escrowed_within(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a), x, hb)
+          True() -> evaluate_filtered_escrowed_within(filter_action_rules(policy.rules, a, []), ws, x, hb)
 
   # Inspect pattern: c is the containment result against x, hc its equation.
   @total true
@@ -687,7 +749,7 @@ mod Elzoo.Authorization
       True() ->
         match c
           False() -> reflexive(True())
-          True() -> finish_escrowed_within(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a), x, hc)
+          True() -> evaluate_filtered_escrowed_within(filter_action_rules(policy.rules, a, []), ws, x, hc)
 
   @total true
   fn escrowed_within_own(policy: AuthPolicy, a: AuthAction, own: List(AuthWrite), parent: AuthParent) -> Equivalent(Bool, subset(escrowed_of(decide(policy, a, own, parent)), own), True()) =
@@ -712,13 +774,21 @@ mod Elzoo.Authorization
           RequirementMany(qs) -> reflexive(no_writes())
 
   @total true
+  fn evaluate_scan_deny_escrows_nothing(v: AuthVerdict, scan: AuthRuleScan, ws: List(AuthWrite), h: Equivalent(AuthVerdict, verdict_of(evaluate_scan(v, scan, ws)), AuthDeny())) -> Equivalent(List(AuthWrite), escrowed_of(evaluate_scan(v, scan, ws)), no_writes()) =
+    finish_deny_escrows_nothing(v, choose_requirement(scan.reqs), ws, reason_of_deny(scan.deny), scan.rules, h)
+
+  @total true
+  fn evaluate_filtered_deny_escrows_nothing(filtered: List(AuthRule), ws: List(AuthWrite), h: Equivalent(AuthVerdict, verdict_of(evaluate_filtered(filtered, ws)), AuthDeny())) -> Equivalent(List(AuthWrite), escrowed_of(evaluate_filtered(filtered, ws)), no_writes()) =
+    evaluate_scan_deny_escrows_nothing(join_all(write_verdicts_filtered(filtered, ws)), scan_rules(filtered, ws, [], None(), []), ws, h)
+
+  @total true
   fn contain_deny_escrows_nothing(b: Bool, c: Bool, policy: AuthPolicy, a: AuthAction, ws: List(AuthWrite), h: Equivalent(AuthVerdict, verdict_of(contain(b, c, policy, a, ws)), AuthDeny())) -> Equivalent(List(AuthWrite), escrowed_of(contain(b, c, policy, a, ws)), no_writes()) =
     match b
       False() -> reflexive(no_writes())
       True() ->
         match c
           False() -> reflexive(no_writes())
-          True() -> finish_deny_escrows_nothing(join_all(write_verdicts(policy.rules, a, ws)), choose_requirement(ask_requirements(policy.rules, a, [])), ws, deny_reason(policy.rules, a), contributing(policy.rules, a), h)
+          True() -> evaluate_filtered_deny_escrows_nothing(filter_action_rules(policy.rules, a, []), ws, h)
 
   @total true
   fn deny_decision_escrows_nothing(policy: AuthPolicy, a: AuthAction, own: List(AuthWrite), parent: AuthParent, h: Equivalent(AuthVerdict, verdict_of(decide(policy, a, own, parent)), AuthDeny())) -> Equivalent(List(AuthWrite), escrowed_of(decide(policy, a, own, parent)), no_writes()) =

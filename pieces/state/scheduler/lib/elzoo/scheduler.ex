@@ -204,7 +204,9 @@ defmodule Elzoo.Scheduler do
   pending occurrences.
   """
   def put_schedule(scheduler, map) when is_map(map) do
-    with {:ok, defn} <- validate_schedule(scheduler, map, now(scheduler)) do
+    at = now(scheduler)
+
+    with {:ok, defn} <- validate_schedule(scheduler, map, at) do
       stream = stream(defn.schedule_id)
 
       case Ledger.load(scheduler.store, stream, scheduler.fold, scheduler.limits) do
@@ -212,13 +214,13 @@ defmodule Elzoo.Scheduler do
           not_found()
 
         {:ok, _head, %{definition: nil}} ->
-          create(scheduler, defn)
+          create(scheduler, defn, at)
 
         {:ok, _head, %{control: :deleted}} ->
           {:error, :not_found}
 
         {:ok, head, %{definition: current} = projection} ->
-          redefine(scheduler, head, projection, current, defn)
+          redefine(scheduler, head, projection, current, defn, at)
 
         {:error, :unreadable} ->
           {:error, :watermark_invalid}
@@ -231,9 +233,8 @@ defmodule Elzoo.Scheduler do
 
   def put_schedule(_, _), do: {:error, :invalid_schedule}
 
-  defp create(scheduler, defn) do
-    with :ok <- ensure_registered(scheduler, defn.schedule_id) do
-      at = now(scheduler)
+  defp create(scheduler, defn, at) do
+    with :ok <- ensure_registered(scheduler, defn.schedule_id, at) do
       defn = Map.put(defn, :at, at)
 
       specs = [
@@ -257,7 +258,7 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  defp redefine(scheduler, head, projection, current, defn) do
+  defp redefine(scheduler, head, projection, current, defn, at) do
     cond do
       defn.generation <= current.generation ->
         {:error, :generation_conflict}
@@ -266,7 +267,6 @@ defmodule Elzoo.Scheduler do
         with {:ok, trigger} <- restore_trigger(projection, current) do
           case ScheduleOccurrence.redefine(trigger, trigger_schedule(defn)) do
             {:ok, _next, {:redefined, old_generation, superseded}} ->
-              at = now(scheduler)
               defn = Map.put(defn, :at, at)
               redefine_commit(scheduler, head, defn, old_generation, superseded)
 
@@ -277,42 +277,40 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  # Carry the original stream revision through every chunk and the final
-  # definition append. Never rebase a stale generation decision onto a newer
-  # head: a competing tick/control/definition returns :contended.
+  # Commit schedule_defined and occurrence_redefined atomically in a single batch
+  # whenever they fit within max_batch_size. When the unsettled set exceeds
+  # max_batch_size - 1, batch 1 commits schedule_defined first (Ledger projects
+  # older-generation unsettled occurrences as :redefined immediately) and any
+  # remaining audit rows follow under strict revision fencing.
   defp redefine_commit(scheduler, head, defn, old_generation, superseded) do
     stream = stream(defn.schedule_id)
+    encoded_superseded = Enum.map(superseded, &encode!/1)
 
-    entries =
-      Enum.map(superseded, fn id ->
-        encoded = encode!(id)
-
-        {encoded, {"occurrence_redefined", Record.redefined_payload(encoded, defn.generation)},
-         :effect}
+    redefined_specs =
+      Enum.map(encoded_superseded, fn encoded ->
+        {"occurrence_redefined", Record.redefined_payload(encoded, defn.generation)}
       end)
 
-    with {:ok, revision} <- append_fenced(scheduler, stream, entries, head.revision) do
-      case append(scheduler, stream, revision, [
-             {"schedule_defined", Record.defined_payload(defn)}
-           ]) do
-        {:committed, target} ->
-          {:ok,
-           %{
-             redefined: defn.schedule_id,
-             generation: {old_generation, defn.generation},
-             superseded: Enum.map(superseded, &encode!/1),
-             revision: target
-           }}
+    specs = [{"schedule_defined", Record.defined_payload(defn)} | redefined_specs]
 
-        {:conflict, _} ->
-          {:error, :contended}
+    case append_specs_fenced(scheduler, stream, specs, head.revision) do
+      {:committed, target} ->
+        {:ok,
+         %{
+           redefined: defn.schedule_id,
+           generation: {old_generation, defn.generation},
+           superseded: encoded_superseded,
+           revision: target
+         }}
 
-        {:rejected, reason} ->
-          {:error, {:invalid, reason}}
+      {:conflict, _} ->
+        {:error, :contended}
 
-        other ->
-          store_error(other)
-      end
+      {:rejected, reason} ->
+        {:error, {:invalid, reason}}
+
+      other ->
+        store_error(other)
     end
   end
 
@@ -338,7 +336,7 @@ defmodule Elzoo.Scheduler do
       payload: "#{defn.generation}:#{defn.schedule_id}"
     }
 
-  defp ensure_registered(scheduler, schedule_id) do
+  defp ensure_registered(scheduler, schedule_id, at) do
     case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
       {:ok, head, ids} ->
         cond do
@@ -350,7 +348,7 @@ defmodule Elzoo.Scheduler do
 
           true ->
             case append(scheduler, @index_stream, head.revision, [
-                   {"index_registered", Record.index_payload(schedule_id, now(scheduler))}
+                   {"index_registered", Record.index_payload(schedule_id, at)}
                  ]) do
               {:committed, _} -> :ok
               {:conflict, _} -> {:error, :contended}
@@ -361,7 +359,7 @@ defmodule Elzoo.Scheduler do
 
       {:error, :not_found} ->
         case append(scheduler, @index_stream, 0, [
-               {"index_registered", Record.index_payload(schedule_id, now(scheduler))}
+               {"index_registered", Record.index_payload(schedule_id, at)}
              ]) do
           {:committed, _} -> :ok
           {:conflict, _} -> {:error, :contended}
@@ -418,12 +416,12 @@ defmodule Elzoo.Scheduler do
       at = now(scheduler)
       unsettled = unsettled_ids(projection)
 
-      # Release chunks and the control append share one revision chain. If a
-      # concurrent admission moves the head, stop rather than deleting a
-      # schedule whose new occurrences were never released.
-      with {:ok, revision} <-
-             release_unsettled(scheduler, schedule_id, projection, at, head.revision),
-           {:ok, target} <- delete_control(scheduler, schedule_id, projection, revision, at),
+      # Commit schedule_deleted and occurrence_settled together in one atomic
+      # batch whenever they fit; when unsettled + 1 exceeds max_batch_size,
+      # schedule_deleted commits in batch 1 so no concurrent admission or
+      # dispatch can interleave, and retrying delete/2 drains any tail rows.
+      with {:ok, target} <-
+             delete_commit(scheduler, schedule_id, projection, unsettled, head.revision, at),
            :ok <- cancel_jobs(scheduler, projection),
            :ok <- retire_index(scheduler, schedule_id) do
         {:ok,
@@ -432,28 +430,35 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  defp release_unsettled(scheduler, schedule_id, projection, at, revision) do
-    entries =
-      projection
-      |> unsettled_ids()
-      |> Enum.map(fn id ->
-        {id, {"occurrence_settled", Record.settled_payload(id, :released, :deleted, at)}, :effect}
+  defp delete_commit(scheduler, schedule_id, projection, unsettled, revision, at) do
+    stream = stream(schedule_id)
+
+    settled_specs =
+      Enum.map(unsettled, fn id ->
+        {"occurrence_settled", Record.settled_payload(id, :released, :deleted, at)}
       end)
 
-    append_fenced(scheduler, stream(schedule_id), entries, revision)
-  end
+    specs =
+      if projection.control == :deleted,
+        do: settled_specs,
+        else: [{"schedule_deleted", Record.control_payload(at)} | settled_specs]
 
-  defp delete_control(_scheduler, _schedule_id, %{control: :deleted}, revision, _at),
-    do: {:ok, revision}
-
-  defp delete_control(scheduler, schedule_id, _projection, revision, at) do
-    case append(scheduler, stream(schedule_id), revision, [
-           {"schedule_deleted", Record.control_payload(at)}
-         ]) do
+    case append_specs_fenced(scheduler, stream, specs, revision) do
       {:committed, target} -> {:ok, target}
       {:conflict, _} -> {:error, :contended}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       other -> store_error(other)
+    end
+  end
+
+  defp append_specs_fenced(_scheduler, _stream, [], revision), do: {:committed, revision}
+
+  defp append_specs_fenced(scheduler, stream, specs, revision) do
+    {chunk, rest} = Enum.split(specs, scheduler.limits.max_batch_size)
+
+    case append(scheduler, stream, revision, chunk) do
+      {:committed, next_revision} -> append_specs_fenced(scheduler, stream, rest, next_revision)
+      other -> other
     end
   end
 
@@ -1303,6 +1308,20 @@ defmodule Elzoo.Scheduler do
           {:ok, :absent} -> true
           {:ok, {_id, state}} -> state in ["completed", "discarded", "cancelled"]
           _ -> false
+        end
+
+      %{status: status} when status in [:replaced, :redefined] ->
+        {queue, _, _} = Map.get(occ, :dispatch, projection.definition.dispatch)
+
+        case Jobs.states(scheduler.oban, queue, id) do
+          {:ok, []} ->
+            true
+
+          {:ok, rows} ->
+            Enum.all?(rows, fn {_, state} -> state in ["completed", "discarded", "cancelled"] end)
+
+          _ ->
+            false
         end
 
       _ ->

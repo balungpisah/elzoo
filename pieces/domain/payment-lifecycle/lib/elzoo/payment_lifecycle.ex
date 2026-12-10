@@ -119,7 +119,7 @@ defmodule Elzoo.PaymentLifecycle do
          :ok <- outside(lc) do
       run(lc, tenant, fn ->
         with :ok <- isolation(lc) do
-          digest = approval_digest(r.amount, r.recipient, r.approval_ref)
+          digest = approval_digest(r.value_bytes, r.recipient, r.approval_ref)
 
           inserted =
             query(
@@ -136,8 +136,10 @@ defmodule Elzoo.PaymentLifecycle do
                    "SELECT amount, recipient, approval_ref FROM #{table(lc, :payments)} WHERE tenant = $1 AND payment_id = $2",
                    [tenant, r.payment_id]
                  ) do
-              [[a, rc, ref]] when a == r.amount and rc == r.recipient and ref == r.approval_ref ->
-                {:ok, :duplicate}
+              [[a, rc, ref]] when rc == r.recipient and ref == r.approval_ref ->
+                if same_amount?(a, r.value_bytes),
+                  do: {:ok, :duplicate},
+                  else: {:error, :conflict}
 
               [_] ->
                 {:error, :conflict}
@@ -151,13 +153,31 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
+  defp same_amount?(stored_bytes, request_value_bytes) do
+    case Codec.decode(stored_bytes) do
+      {:ok, stored_amount} ->
+        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
+
+      _ ->
+        false
+    end
+  end
+
   defp create_shape(tenant, %{payment_id: id, approved: approved, approval_ref: ref} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and text?(ref, 256),
          %{amount: amount, recipient: recipient} when map_size(approved) == 2 <- approved,
          true <- text?(recipient, 256),
-         {:ok, bytes} <- positive(amount) do
-      {:ok, %{payment_id: id, amount: bytes, recipient: recipient, approval_ref: ref}}
+         {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok,
+       %{
+         payment_id: id,
+         amount: bytes,
+         value_bytes: value_bytes,
+         recipient: recipient,
+         approval_ref: ref
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -165,12 +185,12 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp create_shape(_, _), do: {:error, :invalid}
 
-  # SHA-256 of the framed Codec bytes of the approved amount, the recipient and approval_ref.
-  defp approval_digest(amount_bytes, recipient, approval_ref),
+  # SHA-256 of the version-free canonical value bytes of the approved amount, the recipient and approval_ref.
+  defp approval_digest(value_bytes, recipient, approval_ref),
     do:
       :crypto.hash(
         :sha256,
-        frame(["elzoo-payment-approval/1", amount_bytes, recipient, approval_ref])
+        frame(["elzoo-payment-approval/2", value_bytes, recipient, approval_ref])
       )
 
   # ── charge ──────────────────────────────────────────────────────────────
@@ -231,8 +251,9 @@ defmodule Elzoo.PaymentLifecycle do
   defp charge_shape(tenant, %{payment_id: id, amount: amount, recipient: recipient} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and text?(recipient, 256),
-         {:ok, bytes} <- positive(amount) do
-      {:ok, %{payment_id: id, amount: bytes, recipient: recipient}}
+         {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok, %{payment_id: id, amount: bytes, value_bytes: value_bytes, recipient: recipient}}
     else
       _ -> {:error, :invalid}
     end
@@ -241,7 +262,7 @@ defmodule Elzoo.PaymentLifecycle do
   defp charge_shape(_, _), do: {:error, :invalid}
 
   defp approved(p, r) do
-    if approval_digest(r.amount, r.recipient, p.approval_ref) == p.approval_digest,
+    if approval_digest(r.value_bytes, r.recipient, p.approval_ref) == p.approval_digest,
       do: :ok,
       else: {:error, :approval_mismatch}
   end
