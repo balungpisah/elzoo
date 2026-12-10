@@ -1,5 +1,8 @@
 # Gates: elzoo bootstrap
 
+> **Historical bootstrap record.** Do not use this file as active workflow
+> rules; see [AGENTS.md](AGENTS.md).
+
 Scope: A runnable fresh repository ready for autonomous development, with an architecture, revised catalogue and task backlog.
 
 - [x] G1: Architecture and catalogue distinguish owned pieces, upstream reuse and deferred work.

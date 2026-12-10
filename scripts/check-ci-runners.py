@@ -167,7 +167,7 @@ def has_fork_if_gate(job):
 
 
 def is_fork_refusal_step(step):
-    if "if" in step or "continue-on-error" in step:
+    if "if" in step or "continue-on-error" in step or "shell" in step:
         return False
     run = step.get("run")
     env = step.get("env")
@@ -188,15 +188,16 @@ def is_fork_refusal_step(step):
         return False
 
     active = "\n".join(
-        line for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")
+        line.strip() for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#")
     )
     pattern = re.compile(
-        rf'\bif\s+\[\s*"\${re.escape(event_var)}"\s*=\s*pull_request\s*\]\s*&&\s*'
-        rf'\[\s*"\${re.escape(head_var)}"\s*!=\s*"\${re.escape(repo_var)}"\s*\];\s*then\b'
-        rf'.*?\bexit\s+[1-9][0-9]*\b.*?\bfi\b',
-        re.DOTALL,
+        rf'if\s+\[\s*"\${re.escape(event_var)}"\s*=\s*pull_request\s*\]\s*&&\s*'
+        rf'\[\s*"\${re.escape(head_var)}"\s*!=\s*"\${re.escape(repo_var)}"\s*\];\s*then\n'
+        rf'(?:echo\s+[^\n]+\n)*'
+        rf'exit\s+[1-9][0-9]*\n'
+        rf'fi'
     )
-    return bool(pattern.search(active))
+    return bool(pattern.fullmatch(active))
 
 
 def has_pre_uses_fork_refusal(steps):

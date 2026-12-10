@@ -39,20 +39,21 @@ def file_entry(path, status="M"):
 class Allowlist(unittest.TestCase):
     ALLOWED = ["docs/a.md", "docs/work/ELZ-010.md", "docs/plans/release-plan.json", "docs/deep/a/b/c/d.md",
                "tasks/ELZ-071-docs-only-fast-path.md", "tasks/x", "README.md", "GOAL.md", "PLAN.md", "AGENTS.md",
-               "docs/consuming.md.bak", "docs/Consuming.md"]
+               "CLAUDE.md", "docs/consuming.md.bak", "docs/Consuming.md"]
     DENIED = [
         # code and configuration of every kind
         ".github/workflows/symbolic-check.yml", ".github/CODEOWNERS", "scripts/ci-change-class.py",
         "scripts/x.md", "lib/elzoo/export.ex", "lib/x.md", "test/registry_test.exs", "test/x.md",
         "pieces/core/selection/README.md", "pieces/core/selection/piece.json", "pieces/x/y/docs/a.md",
         "config/config.exs", "registry/catalogue.json", "mix.exs", "mix.lock", "LEDGER.md",
-        "LICENSE", "NOTICE", ".gitignore", ".formatter.exs", "spikes/gleam_ui/README.md", "CLAUDE.md",
+        "LICENSE", "NOTICE", ".gitignore", ".formatter.exs", "spikes/gleam_ui/README.md",
         # files that code reads
         "docs/consuming.md",
         # look-alikes
         "docs-x/a.md", "tasks-x/a.md", "docs", "tasks", "docs/", "tasks/", "doc/a.md", "Docs/a.md", "TASKS/a.md",
         "readme.md", "Readme.md", "README.md/x", "README.markdown", "GOAL.md.x", "PLAN.mdx", "xdocs/a.md",
         "agents.md", "Agents.md", "AGENTS.md/x", "AGENTS.mdx", "AGENTS.md.x", "docs/AGENTS.md/../x", "a/AGENTS.md",
+        "claude.md", "Claude.md", "CLAUDE.md/x", "CLAUDE.mdx", "CLAUDE.md.x", "a/CLAUDE.md",
         "a/docs/b.md", "a/tasks/b.md", "scripts/docs/a.md",
         # traversal and odd forms
         "docs/../scripts/x.py", "docs/..", "../docs/a.md", "docs/./a.md", "./docs/a.md", "docs//a.md",
@@ -97,95 +98,6 @@ class Allowlist(unittest.TestCase):
             with self.subTest(old=old, new=new):
                 self.assertFalse(cc.docs_only([(old, new, "M", "docs/link")]))
                 self.assertFalse(cc.docs_only([file_entry("docs/a.md"), (old, new, "M", "docs/link")]))
-
-
-def text_raw(*entries):
-    """ELZ-554: Git's `--raw -z` output with canonical object names: an added file has the zero old name, a deleted
-    file the zero new one."""
-    return "".join(f":{old} {new} {Z if status == 'A' else H} {Z if status == 'D' else 'b' * 40} {status}\x00{path}\x00"
-                   for old, new, status, path in entries)
-
-
-class TextOnly(unittest.TestCase):
-    """ELZ-554: a text-only change is task texts and the three plan files, in canonical status and mode pairs."""
-    PLAN = ("docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd")
-    ADDED = ("000000", "100644", "A", "tasks/ELZ-999-new.md")
-    DELETED = ("100644", "000000", "D", "tasks/ELZ-998-old.md")
-
-    def test_task_texts_and_plan_files_are_text_only(self):
-        for label, entries in (
-                ("task modified", [file_entry("tasks/a.md")]),
-                ("task added", [self.ADDED]),
-                ("task deleted", [self.DELETED]),
-                ("release plan alone", [file_entry("docs/plans/release-plan.json")]),
-                ("task with the three plan files", [file_entry("tasks/a.md")] + [file_entry(p) for p in self.PLAN])):
-            with self.subTest(label=label):
-                self.assertTrue(cc.text_only(entries))
-                self.assertTrue(cc.text_only_output(text_raw(*entries)))
-                self.assertTrue(cc.docs_only(entries))     # a strict subset of the documentation allowlist
-
-    def test_any_other_path_is_not_text_only(self):
-        for other in ("docs/x.md", "AGENTS.md", "README.md", "LEDGER.md", "registry/catalogue.json",
-                      "docs/consuming.md", "docs/plans/views.md.bak", "docs/plans/other.json", "docs/tasks/a.md",
-                      "tasks", "tasks/", "tasks//a.md", "tasks/../scripts/x.py", "scripts/x.py", "lib/x.ex",
-                      "tasks/a.md\nscripts/x.py"):
-            with self.subTest(other=other):
-                self.assertFalse(cc.text_only([file_entry(other)]))
-                self.assertFalse(cc.text_only([file_entry("tasks/a.md"), file_entry(other)]))
-                self.assertFalse(cc.text_only_output(text_raw(file_entry("tasks/a.md"), file_entry(other))))
-
-    def test_only_canonical_status_and_mode_pairs_are_text_only(self):
-        for old, new, status in (("100755", "100755", "M"), ("000000", "100755", "A"), ("100644", "100755", "M"),
-                                 ("100755", "100644", "M"), ("120000", "120000", "M"), ("000000", "120000", "A"),
-                                 ("100644", "120000", "T"), ("160000", "160000", "M"), ("000000", "160000", "A"),
-                                 ("000000", "000000", "M"), ("100644", "100644", "A"), ("100644", "100644", "D"),
-                                 ("000000", "100644", "M"), ("100644", "000000", "M"), ("100644", "100644", "T"),
-                                 ("100644", "000000", "A"), ("000000", "100644", "D")):
-            with self.subTest(old=old, new=new, status=status):
-                entry = (old, new, status, "tasks/a.md")
-                self.assertFalse(cc.text_only([entry]))
-                self.assertFalse(cc.text_only([file_entry("tasks/b.md"), entry]))
-                self.assertFalse(cc.text_only_output(text_raw(file_entry("tasks/b.md"), entry)))
-
-    def test_a_rename_from_docs_into_tasks_is_not_text_only(self):
-        # --no-renames: a rename is a deletion of the old path and an addition of the new one.
-        output = text_raw(("100644", "000000", "D", "docs/a.md"), ("000000", "100644", "A", "tasks/a.md"))
-        self.assertFalse(cc.text_only_output(output))
-        self.assertTrue(cc.docs_only_output(output))
-
-    def test_malformed_output_is_never_text_only(self):
-        # Shapes that the ordinary parser reads, or that a lax parser would read; the text-only parser refuses each.
-        good = text_raw(file_entry("tasks/a.md"))
-        b = "b" * 40
-        for label, output in (
-                ("empty", ""),
-                ("not a string", None),
-                ("missing the final NUL", good[:-1]),
-                ("a newline after the status", f":100644 100644 {H} {b} M\n\x00tasks/a.md\x00"),
-                ("a trailing space in the header", f":100644 100644 {H} {b} M \x00tasks/a.md\x00"),
-                ("an addition with two nonzero modes", f":100644 100644 {H} {b} A\x00tasks/a.md\x00"),
-                ("an addition with a nonzero old name", f":000000 100644 {H} {b} A\x00tasks/a.md\x00"),
-                ("a deletion with a nonzero new name", f":100644 000000 {H} {b} D\x00tasks/a.md\x00"),
-                ("a modification with a zero name", f":100644 100644 {Z} {b} M\x00tasks/a.md\x00"),
-                ("the same path twice", good + good),
-                ("odd number of fields", good + f":100644 100644 {H} {b} M\x00"),
-                ("abbreviated names", ":100644 100644 aaaaaaa bbbbbbb M\x00tasks/a.md\x00"),
-                ("uppercase names", f":100644 100644 {'A' * 40} {b} M\x00tasks/a.md\x00"),
-                ("rename record", f":100644 100644 {H} {b} R100\x00tasks/a.md\x00tasks/b.md\x00"),
-                ("lowercase status", f":100644 100644 {H} {b} m\x00tasks/a.md\x00"),
-                ("no colon", f"100644 100644 {H} {b} M\x00tasks/a.md\x00"),
-                ("garbage", "garbage")):
-            with self.subTest(label=label):
-                self.assertFalse(cc.text_only_output(output))
-
-    def test_the_command_line_and_the_range_fail_closed(self):
-        lines = []
-        good = text_raw(file_entry("tasks/a.md"))
-        self.assertTrue(cc.classify_text_range(H, "b" * 40, FakeRun(good)))
-        self.assertFalse(cc.classify_text_range(H, "b" * 40, FakeRun(good, returncode=128)))
-        self.assertFalse(cc.classify_text_range(H, "b" * 40, FakeRun(error=OSError("no git"))))
-        self.assertFalse(cc.classify_text_range("-x", "b" * 40, FakeRun(good)))
-        self.assertEqual(2, cc.main(["text-only", H], out=lines.append))
 
 
 class ParseRaw(unittest.TestCase):
@@ -368,35 +280,6 @@ class GitRepository(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    def text_range(self, base, head):
-        cwd = os.getcwd()
-        os.chdir(self.dir)
-        try:
-            return cc.classify_text_range(base, head)
-        finally:
-            os.chdir(cwd)
-
-    def test_real_git_output_of_task_texts_and_plan_files_is_text_only(self):
-        # ELZ-554: the strict text-only parser reads Git's real output (added, modified, deleted).
-        self.write("tasks/old.md", "o\n")
-        self.write("docs/plans/release-plan.json", "{}\n")
-        self.git("add", "-A")
-        self.git("commit", "-qm", "texts")
-        base = self.git("rev-parse", "HEAD")
-        self.git("switch", "-qc", "text")
-        self.write("tasks/new.md", "n\n")
-        self.write("docs/plans/release-plan.json", "{\"a\": 1}\n")
-        self.git("rm", "-q", "tasks/old.md")
-        self.git("add", "-A")
-        self.git("commit", "-qm", "text")
-        head = self.git("rev-parse", "HEAD")
-        self.assertTrue(self.text_range(base, head))
-        self.write("tasks/run.sh", "x\n")
-        os.chmod(Path(self.dir) / "tasks/run.sh", 0o755)
-        self.git("add", "-A")
-        self.git("commit", "-qm", "executable")
-        self.assertFalse(self.text_range(base, self.git("rev-parse", "HEAD")))
-
     def test_a_documentation_merge_is_documentation_only(self):
         self.branch(lambda: (self.write("docs/b.md", "b\n"), self.write("tasks/ELZ-1.md", "t\n")))
         self.assertTrue(self.github())
@@ -426,17 +309,19 @@ class GitRepository(unittest.TestCase):
         self.branch(lambda: self.write("LEDGER.md", "changed\n"))
         self.assertFalse(self.github())
 
-    def test_agents_md_is_documentation_alone_and_code_next_to_code(self):
-        # ELZ-073 scope addition (owner, 2026-11-09). Negative control: the same change with one code path is code.
-        self.write("AGENTS.md", "a\n")
-        self.git("add", "-A")
-        self.git("commit", "-qm", "agents")
-        self.branch(lambda: self.write("AGENTS.md", "changed\n"))
-        self.assertTrue(self.github())
-        self.git("reset", "-q", "--hard", "HEAD~1")
-        self.git("branch", "-qD", "pr")
-        self.branch(lambda: (self.write("AGENTS.md", "changed\n"), self.write("scripts/x.py", "x\n")))
-        self.assertFalse(self.github())
+    def test_agents_and_claude_md_are_documentation_alone_and_code_next_to_code(self):
+        for filename in ("AGENTS.md", "CLAUDE.md"):
+            with self.subTest(filename=filename):
+                self.setUp()
+                self.write(filename, "a\n")
+                self.git("add", "-A")
+                self.git("commit", "-qm", filename)
+                self.branch(lambda f=filename: self.write(f, "changed\n"))
+                self.assertTrue(self.github())
+                self.git("reset", "-q", "--hard", "HEAD~1")
+                self.git("branch", "-qD", "pr")
+                self.branch(lambda f=filename: (self.write(f, "changed\n"), self.write("scripts/x.py", "x\n")))
+                self.assertFalse(self.github())
 
     def test_a_rename_counts_both_paths(self):
         for source, target in (("docs/a.md", "scripts/a.md"), ("scripts/tool.py", "docs/tool.py")):
@@ -755,7 +640,7 @@ LITERALS = [
     # the word as a path part: "docs", 'tasks', "../../docs", "/docs/", also on its own line of a Path.join list
     re.compile(r"""["'/]((?:docs|tasks))(?=["'/]|$)"""),
     re.compile(r"""~w[(\[{<|/][^)\]}>|/]*\b(docs|tasks)\b"""),   # ~w(docs x.md)
-    re.compile(r"""(?<![A-Za-z0-9_.-])((?:GOAL|PLAN|AGENTS)\.md)"""),
+    re.compile(r"""(?<![A-Za-z0-9_.-])((?:GOAL|PLAN|AGENTS|CLAUDE)\.md)"""),
     re.compile(r"""(?<![A-Za-z0-9_.-])(README\.md)"""),      # also "#{dir}/README.md" and ~s(README.md)
     re.compile(r"""(?i)(\*\.\{?[a-z,]*md)"""),              # a markdown glob such as Path.wildcard("*.{md,json}")
     re.compile(r"""Path\.wildcard\(\s*["'](\*[^"']*)"""),    # a wildcard that starts at the working directory
@@ -897,8 +782,9 @@ class AllowlistGuard(unittest.TestCase):
             "lib/c.ex": 'File.read!(Path.join(["docs", "x.md"]))\n',
             "test/d_test.exs": 'File.read!("GOAL.md")\n',
             "config/e.exs": 'File.read!("PLAN.md")\n',
-            "test/ac_test.exs": 'File.read!("AGENTS.md")\n',            # ELZ-073: AGENTS.md joins the allowlist
+            "test/ac_test.exs": 'File.read!("AGENTS.md")\n',
             "lib/ad.ex": 'File.read!(Path.join(root, "AGENTS.md"))\n',
+            "test/ae_test.exs": 'File.read!("CLAUDE.md")\n',
             "mix.exs": 'File.read!("README.md")\n',
             # the forms of this repository's own tests (relative to __DIR__) and interpolation
             "pieces/x/y/test/f_test.exs": 'File.read!(Path.expand("../../../../docs/x.json", __DIR__))\n',

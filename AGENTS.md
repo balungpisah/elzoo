@@ -92,7 +92,9 @@ tracking system; `registry/catalogue.json`, per-Piece `piece.json`, and
 Hosted CI on GitHub (`check-hosted` and `gleam-hosted`) is the required merge
 gate. `scripts/ci-change-class.py` routes each PR automatically:
 
-- **Docs only:** fast docs check (~1 minute).
+- **Docs only** (`docs/**` excluding `docs/consuming.md`, `tasks/**`,
+  `README.md`, `GOAL.md`, `PLAN.md`, `AGENTS.md`, `CLAUDE.md`, or strictly
+  planned-only catalogue additions): fast docs check (~1 minute).
 - **Piece only** (`pieces/<family>/<name>/**`, `registry/catalogue.json`,
   `LEDGER.md`, and docs): `check-piece` small gate on the PR; the full 5-part
   suite runs on `main` after merge.
@@ -110,19 +112,25 @@ feedback and optional for merge. When running locally, isolate databases per
 worktree via `ELZOO_TEST_DATABASE_URL` or `scripts/worker-services.py`
 ([local verification](docs/development/01-workflow.md)).
 
-Keep the five grounding kinds distinct in code, manifests, and PR descriptions:
-**proof**, **type check**, **test**, **monitor**, and **upstream contract**. A
-test is not a proof; state what ran, what passed, and any known limits.
+Use `.github/pull_request_template.md` (`## Change`, `## Grounding`,
+`## Verification`) for PR descriptions. Keep the five grounding kinds distinct
+in code, manifests, and PR prose: **proof**, **type check**, **test**,
+**monitor**, and **upstream contract**. A test is not a proof; state what ran,
+what passed, and any known limits.
 
 ## 5. Review and merge
 
 - **Independent review.** Every PR that changes executable code, tests, a Piece
   Contract, security boundaries, `registry/catalogue.json`, or CI workflows gets
   one independent review before merge (a separate session—and another model
-  family when available—given the issue/requirements and the diff). Straightforward
-  documentation PRs that change no Contract or security rule need none.
-- **Batch fixes.** Report findings in one pass (`BLOCKER` vs `NOTE`), address
-  blockers in one batch, and re-review only the changed code.
+  family when available—given the issue/requirements and the diff, not a
+  summary). Straightforward documentation PRs that change no Contract or
+  security rule need none.
+- **Review record and batch fixes.** Post the review as a concise PR comment
+  naming the reviewed commit or range, findings split into `BLOCKER` (wrong
+  behavior, broken Contract, security gap, or ungrounded claim) and `NOTE`,
+  checks run, and a clear verdict (`no blocker open` or `blockers open`).
+  Address blockers in one batch and re-review only the changed commits.
 - **Automated reviewers (advisory).** If an automated review bot posts threads
   on a PR, address and resolve them before merge, but do not block merges
   waiting on an absent or silent bot and do not create post-merge replay

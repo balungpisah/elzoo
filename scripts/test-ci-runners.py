@@ -241,6 +241,16 @@ class CiRunnerGuardTest(unittest.TestCase):
                 "      - name: Refuse a fork pull request\n",
                 1,
             ),
+            GLEAM_SRC.replace(
+                "      - name: Refuse a fork pull request\n",
+                "      - name: Refuse a fork pull request\n        shell: python\n",
+                1,
+            ),
+            GLEAM_SRC.replace(
+                '          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then\n',
+                '          exit 0\n          if [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then\n',
+                1,
+            ),
         ]
         for idx, mutated in enumerate(gleam_cases):
             with self.subTest(gleam_case=idx):

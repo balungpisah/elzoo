@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
-"""ELZ-071: is a change documentation only?
-
-One allowlist, used by the workflow (step `Classify the change`) and by the merge queue
-(scripts/merge-queue.py loads this file), so that both read the same rule.
+"""Classify repository changes for CI routing and `mix check --piece`.
 
 A change is documentation only when it has at least one changed path and every changed path is a
-regular file under `docs/` or `tasks/`, or one of the root files README.md, GOAL.md, PLAN.md and AGENTS.md,
-except `docs/consuming.md`, which `Elzoo.Export` copies into every export (so the export tests and the
-copied consumers read it). Everything else is code or configuration for this purpose: `.github/`,
-`scripts/`, `lib/`, `test/`, `pieces/`, `config/`, `registry/`, `mix.*` and the generated
-`LEDGER.md` (the root test `registry_test.exs` reads it). Renames count both paths (git is asked with --no-renames), and a
-symlink or submodule entry on either side is never documentation. Any doubt (empty list, failed Git
-command, malformed output, an odd path) means "not documentation only".
+regular file under `docs/` or `tasks/`, or one of the root files README.md, GOAL.md, PLAN.md,
+AGENTS.md and CLAUDE.md, except `docs/consuming.md`, which `Elzoo.Export` copies into every export
+(so the export tests and the copied consumers read it). Everything else is code or configuration
+for this purpose: `.github/`, `scripts/`, `lib/`, `test/`, `pieces/`, `config/`, `registry/`,
+`mix.*` and the generated `LEDGER.md` (the root test `registry_test.exs` reads it). Renames count
+both paths (git is asked with --no-renames), and a symlink or submodule entry on either side is
+never documentation. Any doubt (empty list, failed Git command, malformed output, an odd path)
+means "not documentation only".
 
-ELZ-277: a strictly planned-only publication (AGENTS.md section 5) is documentation only too. Its paths are
-documentation plus `registry/catalogue.json` and `LEDGER.md`, both modified regular files; the catalogue keeps every
-other field and every existing entry unchanged and in order and only adds planned rows (exactly id, summary,
-disposition, phase, status `planned` and reason; so no manifest), and LEDGER.md only gains the rows that
-`mix elzoo.ledger` writes for them. The classifier reads both blobs of each file by the object names of the raw diff
-(`docs_only_output`); every other shape keeps its class.
+A strictly planned-only catalogue addition is documentation only too: its paths are documentation
+plus `registry/catalogue.json` and `LEDGER.md`, both modified regular files; the catalogue keeps
+every other field and every existing entry unchanged and in order and only adds planned rows
+(exactly id, summary, disposition, phase, status `planned` and reason; so no manifest), and
+LEDGER.md only gains the rows that `mix elzoo.ledger` writes for them.
 
 Small gate: is a change Piece-only?
 
@@ -32,19 +29,11 @@ submodule entry is never Piece-only, and any doubt means "not Piece-only". A Pie
 changed Piece IDs (`<family>/<name>`). A Piece-only pull request gets the small gate (`mix check --piece`) instead of
 the full check; the full check runs on main after the merge.
 
-ELZ-554: is a change text-only? A text-only change (AGENTS.md section 7) changes only files under `tasks/` and the plan
-files `docs/plans/release-plan.json`, `docs/plans/views.md` and `docs/plans/dependencies.mmd`, each entry with the modes
-`100644` or `000000` (an added or deleted file), in canonical pairs. It is a strict subset of the documentation
-allowlist. The queue reads `text_only_output` and merges such a change without the verified-main rule and without the
-freeze; the coordinator runs `text-only` before a hand merge of one; the workflow does not use it. Its parser is
-stricter than `raw_records` and any doubt means "not text-only".
-
 Commands:
   ci-change-class.py github                 for the workflow: writes docs_only=true|false to $GITHUB_OUTPUT
   ci-change-class.py github-piece           for the workflow: writes piece_only=true|false to $GITHUB_OUTPUT
+  ci-change-class.py github-spike           for the workflow: writes spike_only=true|false and ash=true|false
   ci-change-class.py range <base> <head>    prints true or false for `git diff base...head`
-  ci-change-class.py text-only <base> <head>
-                                            prints true or false: is `git diff base...head` a text-only change
   ci-change-class.py piece-paths <path>...  for `mix check --piece`: prints one JSON object
                                             {"piece_only": bool, "pieces": [...], "refused": path or null}
 """
@@ -58,27 +47,18 @@ import sys
 sys.dont_write_bytecode = True
 
 DOC_DIRS = ("docs/", "tasks/")
-# ELZ-073 scope addition (owner, 2026-11-09): AGENTS.md is documentation. No test or code reads it (the scan in
-# test-ci-change-class.py looks for it too); scripts/check-roadmap.py reads it and runs in the short check.
-DOC_ROOT_FILES = {"README.md", "GOAL.md", "PLAN.md", "AGENTS.md"}
+# Root documentation files not read by any code or test (guarded by test-ci-change-class.py).
+DOC_ROOT_FILES = {"README.md", "GOAL.md", "PLAN.md", "AGENTS.md", "CLAUDE.md"}
 # Files below docs/ or tasks/ that code reads (checked by test-ci-change-class.py against lib/, test/, pieces/).
 READ_BY_CODE = {"docs/consuming.md"}
 # Git's raw format: ":<old mode> <new mode> <old sha> <new sha> <status>", then the path, NUL separated.
 RAW = re.compile(r"^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])$")
 SPECIAL_MODES = {"120000", "160000"}  # symlink, submodule
-# Small gate: the index and generated files that a Piece task changes in its last commit (AGENTS.md section 3).
-# scripts/check-roadmap.py (plan job) and the root tests that read the index (mix check --piece) check them.
+# Small gate: the index and generated files that a Piece PR may update alongside pieces/<family>/<name>/.
 INDEX_FILES = {"registry/catalogue.json", "docs/plans/release-plan.json", "LEDGER.md", "docs/plans/views.md",
                "docs/plans/dependencies.mmd"}
-# ELZ-554: the plan files of a text-only change, beside the files under tasks/, and the modes of its entries.
-TEXT_ONLY_FILES = {"docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd"}
-TEXT_PAIRS = {"A": ("000000", "100644"), "M": ("100644", "100644"), "D": ("100644", "000000")}
-TEXT_HEADER = re.compile(r":(000000|100644) (000000|100644) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMD])")
-ZERO_OID = "0" * 40
 PIECE_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
-# ELZ-277: a strictly planned-only publication also changes these two files: the catalogue gains planned rows (read by
-# the Registry, checked against the plan by scripts/check-roadmap.py in the short check) and the generated ledger gains
-# their rows. The shape of an added row is the planned row of the coordinator guide; the ID form is the Registry's.
+# Strictly planned-only catalogue additions: new planned rows in catalogue.json plus generated LEDGER.md rows.
 PLANNED_FILES = ("registry/catalogue.json", "LEDGER.md")
 PLANNED_FIELDS = {"id", "summary", "disposition", "phase", "status", "reason"}
 PLANNED_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
@@ -116,63 +96,15 @@ def docs_only(entries):
     return True
 
 
-def text_only(entries):
-    """ELZ-554: entries: (old_mode, new_mode, status, path) tuples. True only when there is at least one entry, every
-    entry has a canonical status and mode pair (A: 000000 to 100644; M: 100644 to 100644; D: 100644 to 000000), no
-    path occurs twice, and every path is below `tasks/` (and on the documentation allowlist) or one of
-    TEXT_ONLY_FILES."""
-    if not entries:
-        return False
-    seen = set()
-    for old_mode, new_mode, status, path in entries:
-        if TEXT_PAIRS.get(status) != (old_mode, new_mode) or path in seen:
-            return False
-        seen.add(path)
-        if not doc_path(path) or not (path.startswith("tasks/") or path in TEXT_ONLY_FILES):
-            return False
-    return True
-
-
-def text_only_output(output):
-    """The text-only verdict for `git diff --raw -z --no-renames --no-abbrev` output, as the queue and the coordinator
-    ask it. Stricter than `raw_records`: the output is complete (it ends with the NUL after the last path), every
-    header matches exactly (no trailing character), an added file has the zero old object name and a deleted file the
-    zero new one. Anything else, including empty output, is False; it never raises."""
-    if not isinstance(output, str) or not output.endswith("\x00"):
-        return False
-    fields = output[:-1].split("\x00")
-    if len(fields) % 2:
-        return False
-    entries = []
-    for header, path in zip(fields[0::2], fields[1::2]):
-        match = TEXT_HEADER.fullmatch(header)
-        if not match:
-            return False
-        old_mode, new_mode, old_blob, new_blob, status = match.groups()
-        if (status == "A") != (old_blob == ZERO_OID) or (status == "D") != (new_blob == ZERO_OID):
-            return False
-        entries.append((old_mode, new_mode, status, path))
-    return text_only(entries)
-
-
-def classify_text_range(base, head, run=subprocess.run):
-    """ELZ-554: the text-only verdict for `git diff base...head`; any failure is False."""
-    try:
-        return text_only_output(diff_output(base, head, run))
-    except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
-        return False
-
-
 def docs_only_output(output, run=subprocess.run):
-    """The documentation-only verdict for `git diff --raw` output, as the workflow, the queue and the push-run skip
-    decision ask it: documentation paths only, or a strictly planned-only publication. Raises Unclear on output that
-    `raw_records` does not know."""
+    """The documentation-only verdict for `git diff --raw` output: documentation paths only, or a strictly
+    planned-only catalogue addition. Raises Unclear on output that `raw_records` does not know."""
     records = raw_records(output)
     return docs_only([(o, n, s, p) for o, n, _a, _b, s, p in records]) or planned_publication(records, run)
 
 
 def planned_publication(records, run=subprocess.run):
-    """ELZ-277: True only for a strictly planned-only publication (AGENTS.md section 5). Every path is documentation
+    """True only for a strictly planned-only catalogue addition. Every path is documentation
     or one of PLANNED_FILES; both of those are modified regular files; the catalogue only adds planned entries
     without a manifest (added_planned_entries); and LEDGER.md only gains their generated rows (ledger_with). Reads
     the two blobs of each file by the object names of the raw diff. Any doubt means False."""
@@ -492,9 +424,6 @@ def main(argv, env=None, out=print):
         return 0
     if len(argv) == 3 and argv[0] == "range":
         out("true" if classify_range(argv[1], argv[2]) else "false")
-        return 0
-    if len(argv) == 3 and argv[0] == "text-only":
-        out("true" if classify_text_range(argv[1], argv[2]) else "false")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

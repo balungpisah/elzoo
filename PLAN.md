@@ -1,5 +1,8 @@
 # Elzoo bootstrap
 
+> **Historical bootstrap record.** Do not use this file as active workflow
+> rules; see [AGENTS.md](AGENTS.md).
+
 This is a one-time bootstrap plan, not a mandatory development lifecycle.
 
 ## Contract

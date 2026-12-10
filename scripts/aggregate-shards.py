@@ -13,7 +13,7 @@ and this script apply the same rule, and a root test compares them ID for ID:
   positive integer refuse.
 
 The digest of a shard is the SHA-256 of its sorted IDs joined by newlines (no final newline). The shard job's marker
-carries it, and scripts/merge-queue.py and scripts/ci-skip-decision.py recompute it with their own copy of this file.
+carries it, and `test/check_selection_test.exs` verifies agreement with `Elzoo.CheckSelection`.
 
 Commands:
   aggregate-shards.py github           for the plan job: writes aggregate_shards=[1, ..., K] and aggregate_count=K to
