@@ -245,4 +245,3 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
   branches when joins holding atom-keyed or large (>32-key) maps are persisted
   and restored across VMs. **To move:** drain or discard pre-change serialized
   volatile join snapshots before upgrading.
-
