@@ -126,9 +126,25 @@ defmodule Elzoo.HttpJob.Adapter do
               receive_timeout: c.receive_ms,
               connect_options: [timeout: c.connect_ms],
               into: fn {:data, chunk}, {request, response} ->
-                if byte_size(response.body) + byte_size(chunk) <= Wire.limit(),
-                  do: {:cont, {request, %{response | body: response.body <> chunk}}},
-                  else: {:halt, {request, %{response | body: :over_limit}}}
+                size = (response.private[:elzoo_bytes] || 0) + byte_size(chunk)
+
+                if size <= Wire.limit() do
+                  chunks = [chunk | response.private[:elzoo_chunks] || []]
+
+                  resp =
+                    %{response | body: ""}
+                    |> Req.Response.put_private(:elzoo_chunks, chunks)
+                    |> Req.Response.put_private(:elzoo_bytes, size)
+
+                  {:cont, {request, resp}}
+                else
+                  resp =
+                    %{response | body: :over_limit}
+                    |> Req.Response.put_private(:elzoo_chunks, nil)
+                    |> Req.Response.put_private(:elzoo_bytes, size)
+
+                  {:halt, {request, resp}}
+                end
               end
             )
 
@@ -143,9 +159,16 @@ defmodule Elzoo.HttpJob.Adapter do
   end
 
   defp translate({:ok, %{status: status} = response}, req, c) when status in 200..299 do
+    body =
+      case {response.body, response.private[:elzoo_chunks]} do
+        {:over_limit, _} -> :over_limit
+        {_, chunks} when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
+        {b, _} -> b
+      end
+
     with encoding when encoding in [[], ["identity"]] <-
            Req.Response.get_header(response, "content-encoding"),
-         {:ok, receipt} <- Wire.receipt(response.body),
+         {:ok, receipt} <- Wire.receipt(body),
          signature when is_binary(signature) <- signature(response) do
       value = Map.merge(receipt, %{"status" => status, "signature" => signature})
       # Authenticate inside the total request budget as well. Do not drop a

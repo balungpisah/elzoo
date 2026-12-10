@@ -21,10 +21,15 @@ defmodule Elzoo.McpClient.Ledger do
 
   @max 64
 
-  def start, do: GenServer.start(__MODULE__, nil)
+  def start_link(caller) when is_pid(caller), do: GenServer.start_link(__MODULE__, caller)
 
-  @doc "Binds the ledger to the client; the ledger stops when the client exits."
-  def watch(ledger, client), do: GenServer.cast(ledger, {:watch, client})
+  @doc "Runs the ExMCP.Client handshake outside the DynamicSupervisor and adopts the client."
+  def connect(ledger, opts, timeout) when is_pid(ledger) and is_list(opts) do
+    GenServer.call(ledger, {:connect, opts}, timeout)
+  catch
+    :exit, {:timeout, _} -> {:error, :handshake_timeout}
+    :exit, reason -> {:error, reason}
+  end
 
   @doc "Records a token before it is handed out; `:error` means do not send it."
   def record(ledger, token) when is_pid(ledger) and is_binary(token) do
@@ -53,15 +58,57 @@ defmodule Elzoo.McpClient.Ledger do
   def stop(_), do: :ok
 
   @impl true
-  def init(_), do: {:ok, %{table: :ets.new(__MODULE__, [:set, :private]), client: nil, seq: 0}}
+  def init(caller) do
+    Process.flag(:trap_exit, true)
+    caller_ref = Process.monitor(caller)
 
-  @impl true
-  def handle_cast({:watch, client}, s) do
-    Process.monitor(client)
-    {:noreply, %{s | client: client}}
+    {:ok,
+     %{
+       table: :ets.new(__MODULE__, [:set, :private]),
+       client: nil,
+       client_ref: nil,
+       caller: caller,
+       caller_ref: caller_ref,
+       handshake: nil,
+       seq: 0
+     }}
   end
 
   @impl true
+  def handle_call({:connect, opts}, from, %{client: nil, handshake: nil} = s) do
+    ledger = self()
+
+    helper =
+      spawn_link(fn ->
+        case ExMCP.Client.start_link(opts) do
+          {:ok, client} ->
+            ledger_ref = Process.monitor(ledger)
+            send(ledger, {:handshake_ok, self(), client})
+
+            receive do
+              {:handshake_adopted, ^client} ->
+                Process.demonitor(ledger_ref, [:flush])
+                Process.unlink(client)
+                :ok
+
+              {:DOWN, ^ledger_ref, :process, ^ledger, _} ->
+                stop_client(client)
+            after
+              5_000 ->
+                Process.demonitor(ledger_ref, [:flush])
+                stop_client(client)
+            end
+
+          {:error, reason} ->
+            send(ledger, {:handshake_error, self(), reason})
+        end
+      end)
+
+    {:noreply, %{s | handshake: %{pid: helper, from: from}}}
+  end
+
+  def handle_call({:connect, _opts}, _from, s), do: {:reply, {:error, :already_connected}, s}
+
   def handle_call({:record, token}, _from, %{table: t, seq: seq} = s) do
     next = seq + 1
 
@@ -88,6 +135,9 @@ defmodule Elzoo.McpClient.Ledger do
     _ -> {:reply, :error, s}
   end
 
+  @impl true
+  def handle_cast(_msg, s), do: {:noreply, s}
+
   defp evict_lru(table) do
     case :ets.foldl(
            fn
@@ -104,8 +154,76 @@ defmodule Elzoo.McpClient.Ledger do
   end
 
   @impl true
-  def handle_info({:DOWN, _, :process, client, _}, %{client: client} = s), do: {:stop, :normal, s}
+  def handle_info({:handshake_ok, helper, client}, %{handshake: %{pid: helper, from: from}} = s) do
+    Process.link(client)
+    client_ref = Process.monitor(client)
+    if s.caller_ref, do: Process.demonitor(s.caller_ref, [:flush])
+    send(helper, {:handshake_adopted, client})
+    GenServer.reply(from, {:ok, client})
+
+    {:noreply,
+     %{
+       s
+       | client: client,
+         client_ref: client_ref,
+         caller: nil,
+         caller_ref: nil,
+         handshake: nil
+     }}
+  end
+
+  def handle_info({:handshake_error, helper, reason}, %{handshake: %{pid: helper, from: from}} = s) do
+    GenServer.reply(from, {:error, reason})
+    {:stop, :normal, %{s | handshake: nil}}
+  end
+
+  def handle_info({:EXIT, helper, reason}, %{handshake: %{pid: helper, from: from}} = s) do
+    GenServer.reply(from, {:error, reason})
+    {:stop, :normal, %{s | handshake: nil}}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, caller, _},
+        %{caller: caller, caller_ref: ref, client: nil} = s
+      ) do
+    {:stop, :normal, %{s | caller: nil, caller_ref: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, client, _}, %{client: client, client_ref: ref} = s) do
+    {:stop, :normal, %{s | client: nil, client_ref: nil}}
+  end
+
+  def handle_info({:EXIT, client, _}, %{client: client} = s) do
+    {:stop, :normal, %{s | client: nil, client_ref: nil}}
+  end
+
   def handle_info(_, s), do: {:noreply, s}
+
+  @impl true
+  def terminate(_reason, s) do
+    case s.handshake do
+      %{pid: helper} when is_pid(helper) ->
+        if Process.alive?(helper), do: Process.exit(helper, :shutdown)
+
+      _ ->
+        :ok
+    end
+
+    if is_pid(s.client) and Process.alive?(s.client) do
+      stop_client(s.client)
+    end
+
+    :ok
+  end
+
+  defp stop_client(client) do
+    try do
+      GenServer.stop(client, :shutdown, 2_000)
+    catch
+      _, _ ->
+        if Process.alive?(client), do: Process.exit(client, :kill)
+    end
+  end
 
   @impl true
   def format_status(status) do

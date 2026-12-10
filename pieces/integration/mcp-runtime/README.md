@@ -82,8 +82,8 @@ Reference form: `secrets.(credential)`, then `Elzoo.Secrets.resolve/2`, giving
 OAuth form: one call of the OAuth Need, giving `{:ok, token}` or
 `{:error, :credentials_unavailable}`; the token is never stored and never in an
 error. Either form asks again at each call, so a token refreshed between two
-requests of one session is used from the next request on, up to mcp-client's 64
-distinct tokens per session, after which the host must reconnect (see Limits).
+requests of one session is used from the next request on; mcp-client's session
+ledger maintains a bounded 64-token LRU redaction window (see Limits).
 
 The ready client calls this Need once per HTTP request and twice more around each
 listing and each tool call, to redact the token from results (measured on the
@@ -180,13 +180,11 @@ resolver or of the OAuth Need; a rotation, refresh or revocation between them is
 possible. The OAuth Need, its binding, its Repo and its timeouts are the host's; the
 Piece decides only on what the Need answers. An OAuth token that passes the check
 but breaks the client's 24-byte or fixed-string rule is admitted and then refused
-before each request (`credentials_unavailable`). mcp-client's session ledger takes
-at most 64 distinct tokens per session: a 65th distinct token is refused before its
-request (`credentials_unavailable`), so an OAuth connection that refreshes often (for
-example oauth-client with no `expires_in` and no `default_lifetime_s`, a new token at
-each call) stops a session after 64 requests, and the host must reconnect (a new
-`admit/1` and `connect/2`). This is mcp-client behavior, carried and not tested here;
-issue #912 is the follow-up repair. `admit/1` called inside a host
+before each request (`credentials_unavailable`). mcp-client's session ledger holds
+a bounded 64-token LRU redaction window, so rotating OAuth sessions survive beyond
+64 distinct tokens without reconnecting; redaction covers the active 64-token
+window plus per-call bookend resolutions (tokens evicted from the window are
+redacted only when supplied as bookends). `admit/1` called inside a host
 transaction gets oauth-client's `:in_transaction` through the Need and refuses
 `credentials_unavailable`. The pairing and the `list_tools/2` match tie tenant, server text and
 URL only: configs that differ only in credential (form, reference or connection id),

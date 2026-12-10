@@ -10,8 +10,9 @@ defmodule Elzoo.LedgerCheckout do
   succeeded step's compensation is written in the same checkout transaction as its result.
   After a definite failure the compensations of the succeeded steps run in reverse order of
   their position. A step whose outcome is unknown records nothing and the checkout waits at it.
-  `resume/3` holds a session advisory lock per checkout on one checked-out connection for the
-  whole call; a caller that does not get it calls nothing and answers `:busy`.
+  `resume/3` acquires a bounded durable row lease per checkout (`lease_token`, `lease_until_ms`)
+  in a short transaction and releases the database connection before calling any other Piece or
+  Need; a caller that observes an unexpired lease calls nothing and answers `:busy`.
 
   Every own write runs in its own transaction through `Elzoo.TenantIsolation.transact/3` at
   READ COMMITTED (a consumer Need that the Piece checks); calls to other Pieces and Needs run
@@ -29,6 +30,9 @@ defmodule Elzoo.LedgerCheckout do
   @wallet "elzoo.ledger-checkout wallet"
   @compensate "elzoo.ledger-checkout compensate"
   @max_list 256
+  @default_lease_ms 30_000
+  @min_lease_ms 100
+  @max_lease_ms 600_000
   @refusals [:invalid, :in_transaction, :isolation, :unknown_checkout, :unavailable, :conflict]
   @states ~w(running compensating completed compensated needs_operator)a
   @step_states ~w(started succeeded failed compensated compensation_failed)a
@@ -49,25 +53,29 @@ defmodule Elzoo.LedgerCheckout do
         )
   @state_text Map.new(@piece_states, &{"state:" <> Atom.to_string(&1), {:state, &1}})
 
-  @enforce_keys [:repo, :prefix, :payments, :invoices, :journal, :allowance]
+  @enforce_keys [:repo, :prefix, :payments, :invoices, :journal, :allowance, :lease_ms]
   defstruct @enforce_keys
 
   @doc """
-  A binding from exactly `repo:`, `prefix:`, `payments:` (an `%Elzoo.PaymentLifecycle{}`),
-  `invoices:` (an `%Elzoo.Invoice{}`), `journal:` (an `%Elzoo.Journal{}`) and optionally
-  `allowance:`, `%{grant, revoke}` of one-arity host Needs. `{:ok, binding}` or
-  `{:error, :invalid}`.
+  A binding from `repo:`, `prefix:`, `payments:` (an `%Elzoo.PaymentLifecycle{}`),
+  `invoices:` (an `%Elzoo.Invoice{}`), `journal:` (an `%Elzoo.Journal{}`), optionally
+  `allowance:` (`%{grant, revoke}` of one-arity host Needs), and optionally `lease_ms:`
+  (integer in `100..600_000`, default `30_000`). `{:ok, binding}` or `{:error, :invalid}`.
   """
   def new(opts) do
     with true <- Keyword.keyword?(opts),
-         keys = Enum.sort(Keyword.keys(opts)),
-         true <- keys -- [:allowance] == [:invoices, :journal, :payments, :prefix, :repo],
+         raw_keys = Keyword.keys(opts),
+         true <- length(raw_keys) == length(Enum.uniq(raw_keys)),
+         keys = Enum.sort(raw_keys),
+         true <-
+           keys -- [:allowance, :lease_ms] == [:invoices, :journal, :payments, :prefix, :repo],
          repo when is_atom(repo) and repo not in [nil, true, false] <- opts[:repo],
          true <- identifier?(opts[:prefix]),
          %PaymentLifecycle{} <- opts[:payments],
          %Invoice{} <- opts[:invoices],
          %Journal{} <- opts[:journal],
-         {:ok, allowance} <- allowance(keys, opts[:allowance]) do
+         {:ok, allowance} <- allowance(keys, opts[:allowance]),
+         {:ok, lease_ms} <- lease_ms(keys, opts[:lease_ms]) do
       {:ok,
        %__MODULE__{
          repo: repo,
@@ -75,19 +83,36 @@ defmodule Elzoo.LedgerCheckout do
          payments: opts[:payments],
          invoices: opts[:invoices],
          journal: opts[:journal],
-         allowance: allowance
+         allowance: allowance,
+         lease_ms: lease_ms
        }}
     else
       _ -> {:error, :invalid}
     end
   end
 
-  defp allowance([:allowance | _], %{grant: g, revoke: r} = a)
-       when map_size(a) == 2 and is_function(g, 1) and is_function(r, 1),
-       do: {:ok, a}
+  defp allowance(keys, a) do
+    if :allowance in keys do
+      case a do
+        %{grant: g, revoke: r}
+        when map_size(a) == 2 and is_function(g, 1) and is_function(r, 1) ->
+          {:ok, a}
 
-  defp allowance([:invoices | _], nil), do: {:ok, nil}
-  defp allowance(_, _), do: :error
+        _ ->
+          :error
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp lease_ms(keys, ms) do
+    if :lease_ms in keys do
+      if is_integer(ms) and ms in @min_lease_ms..@max_lease_ms, do: {:ok, ms}, else: :error
+    else
+      {:ok, @default_lease_ms}
+    end
+  end
 
   @doc false
   # The quoted schema name, shared with Elzoo.LedgerCheckout.Migration.install/1.
@@ -255,37 +280,31 @@ defmodule Elzoo.LedgerCheckout do
   # ── resume ──────────────────────────────────────────────────────────────
 
   @doc """
-  Run the checkout as far as it can now, holding its session advisory lock on one checked-out
-  connection for the whole call. `{:ok, %{state, wait}}`, `wait` `nil` or `%{step, for,
-  admission}` with `for` `:charge_intent`, `:refund_intent`, `:retry` or `:busy`.
+  Run the checkout as far as it can now under a bounded durable row lease (`lease_token`,
+  `lease_until_ms`). External Piece and Need calls run with no database connection checked out.
+  `{:ok, %{state, wait}}`, `wait` `nil` or `%{step, for, admission}` with `for` `:charge_intent`,
+  `:refund_intent`, `:retry` or `:busy`.
   """
   def resume(b, tenant, request) do
     with {:ok, b} <- bound(b),
          {:ok, id} <- id_shape(tenant, request),
          :ok <- outside(b) do
-      key = lock_key(b.prefix, tenant, id)
+      token = :crypto.strong_rand_bytes(16)
 
-      # The checkout has no deadline (timeout: :infinity): DBConnection's checkout deadline
-      # covers the whole checked-out time and its end closes the session and the lock with it.
-      b.repo.checkout(
-        fn ->
-          case lock(b, key) do
-            true ->
-              try do
-                drive(b, tenant, id)
-              after
-                unlock(b, key)
-              end
-
-            false ->
-              busy(b, tenant, id)
-
-            :error ->
-              {:error, :unavailable}
+      case acquire_lease(b, tenant, id, token) do
+        {:ok, :acquired} ->
+          try do
+            drive(b, tenant, id, token)
+          after
+            release_lease(b, tenant, id, token)
           end
-        end,
-        timeout: :infinity
-      )
+
+        {:ok, :busy} ->
+          busy(b, tenant, id)
+
+        {:error, _} = error ->
+          error
+      end
     end
   rescue
     _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
@@ -299,25 +318,42 @@ defmodule Elzoo.LedgerCheckout do
 
   defp id_shape(_, _), do: {:error, :invalid}
 
-  # A 64-bit key from the prefix, tenant and checkout_id; a collision only makes two checkouts
-  # wait for each other.
-  defp lock_key(prefix, tenant, id) do
-    <<key::signed-64, _::binary>> =
-      :crypto.hash(:sha256, frame(["elzoo-ledger-checkout-lock/1", prefix, tenant, id]))
+  defp acquire_lease(b, tenant, id, token) do
+    run(b, tenant, fn ->
+      with :ok <- isolation(b) do
+        case rows(
+               b,
+               "UPDATE #{table(b, :checkouts)} SET lease_token = $3, lease_until_ms = (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint + $4 WHERE tenant = $1 AND checkout_id = $2 AND (lease_token IS NULL OR lease_until_ms <= (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint) RETURNING state",
+               [tenant, id, token, b.lease_ms]
+             ) do
+          [[_state]] ->
+            {:ok, :acquired}
 
-    key
+          [] ->
+            case rows(
+                   b,
+                   "SELECT 1 FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2",
+                   [tenant, id]
+                 ) do
+              [[1]] -> {:ok, :busy}
+              [] -> {:error, :unknown_checkout}
+            end
+        end
+      end
+    end)
   end
 
-  defp lock(b, key) do
-    case SQL.query(b.repo, "SELECT pg_try_advisory_lock($1)", [key], log: false) do
-      {:ok, %{rows: [[held]]}} when is_boolean(held) -> held
-      _ -> :error
-    end
-  end
+  # Clears only this holder's own lease token; never touches a newer holder's lease.
+  defp release_lease(b, tenant, id, token) do
+    run(b, tenant, fn ->
+      query(
+        b,
+        "UPDATE #{table(b, :checkouts)} SET lease_token = NULL, lease_until_ms = NULL WHERE tenant = $1 AND checkout_id = $2 AND lease_token = $3",
+        [tenant, id, token]
+      )
 
-  # A lost connection has released the lock with its session already.
-  defp unlock(b, key) do
-    SQL.query(b.repo, "SELECT pg_advisory_unlock($1)", [key], log: false)
+      {:ok, :released}
+    end)
   rescue
     _ -> :ok
   catch
@@ -330,18 +366,18 @@ defmodule Elzoo.LedgerCheckout do
   end
 
   # The holder's loop: each pass records progress or returns.
-  defp drive(b, tenant, id) do
+  defp drive(b, tenant, id, token) do
     with {:ok, c} <- load(b, tenant, id),
          :ok <- if(needs?(b, c.declaration), do: :ok, else: {:error, :invalid}) do
       outcome =
         case c.state do
-          :running -> forward(b, tenant, c)
-          :compensating -> backward(b, tenant, c)
+          :running -> forward(b, tenant, c, token)
+          :compensating -> backward(b, tenant, c, token)
           state -> {:done, state}
         end
 
       case outcome do
-        :next -> drive(b, tenant, id)
+        :next -> drive(b, tenant, id, token)
         {:done, state} -> {:ok, %{state: state, wait: nil}}
         {:wait, wait} -> {:ok, %{state: c.state, wait: wait}}
         {:error, _} = error -> error
@@ -357,12 +393,12 @@ defmodule Elzoo.LedgerCheckout do
   # succeed: start its rows, then run every member that is not definite and record its
   # definite outcome before the next member is called. A member waiting keeps the checkout at
   # it; its sibling still runs.
-  defp forward(b, tenant, c) do
+  defp forward(b, tenant, c, token) do
     case Enum.find(units(c.declaration), fn unit ->
            not Enum.all?(unit, &(state_of(c, &1) == :succeeded))
          end) do
       nil ->
-        with :ok <- move(b, tenant, c.declaration.checkout_id, :running, :completed),
+        with :ok <- move(b, tenant, c.declaration.checkout_id, :running, :completed, token),
              do: :next
 
       unit ->
@@ -370,14 +406,14 @@ defmodule Elzoo.LedgerCheckout do
 
         # Every member definite and the checkout still running: no rule here makes that.
         with true <- open != [] || {:error, :conflict},
-             :ok <- start(b, tenant, c, open) do
+             :ok <- start(b, tenant, c, open, token) do
           Enum.reduce_while(open, :next, fn name, acc ->
             case outcome(name, perform(b, tenant, c.declaration, name)) do
               {:ok, result, compensation} ->
-                recorded(record(b, tenant, c, name, {:succeeded, result, compensation}), acc)
+                recorded(record(b, tenant, c, name, {:succeeded, result, compensation}, token), acc)
 
               {:fail, reason} ->
-                recorded(record(b, tenant, c, name, {:failed, reason}), acc)
+                recorded(record(b, tenant, c, name, {:failed, reason}, token), acc)
 
               wait_or_error ->
                 {:cont, first(acc, wait_or_error)}
@@ -538,21 +574,21 @@ defmodule Elzoo.LedgerCheckout do
 
   # The compensation of the succeeded step with the highest position; none left is
   # :compensated. A failed compensation stops the checkout for an operator.
-  defp backward(b, tenant, c) do
+  defp backward(b, tenant, c, token) do
     case c.steps
          |> Enum.filter(&(&1.state == :succeeded))
          |> Enum.max_by(& &1.position, fn -> nil end) do
       nil ->
-        with :ok <- move(b, tenant, c.declaration.checkout_id, :compensating, :compensated),
+        with :ok <- move(b, tenant, c.declaration.checkout_id, :compensating, :compensated, token),
              do: :next
 
       step ->
         case outcome(step.step, compensate(b, tenant, c.declaration, step)) do
           :compensated ->
-            with :ok <- record(b, tenant, c, step.step, :compensated), do: :next
+            with :ok <- record(b, tenant, c, step.step, :compensated, token), do: :next
 
           {:fail, reason} ->
-            with :ok <- record(b, tenant, c, step.step, {:compensation_failed, reason}),
+            with :ok <- record(b, tenant, c, step.step, {:compensation_failed, reason}, token),
                  do: :next
 
           other ->
@@ -625,32 +661,34 @@ defmodule Elzoo.LedgerCheckout do
   # ── recording ───────────────────────────────────────────────────────────
 
   # The rows of steps about to be called, written started before the first call.
-  defp start(b, tenant, c, names) do
+  defp start(b, tenant, c, names, token) do
     plan = plan(c.declaration)
 
     transact(b, tenant, fn ->
-      for name <- names do
-        {^name, position, group} = List.keyfind(plan, name, 0)
+      with {:ok, _state, _steps} <- locked(b, tenant, c.declaration.checkout_id, token) do
+        for name <- names do
+          {^name, position, group} = List.keyfind(plan, name, 0)
 
-        query(
-          b,
-          "INSERT INTO #{table(b, :steps)} (tenant, checkout_id, step, position, grp, state, revision) VALUES ($1, $2, $3, $4, $5, 'started', 1) ON CONFLICT DO NOTHING",
-          [tenant, c.declaration.checkout_id, Atom.to_string(name), position, group]
-        )
+          query(
+            b,
+            "INSERT INTO #{table(b, :steps)} (tenant, checkout_id, step, position, grp, state, revision) VALUES ($1, $2, $3, $4, $5, 'started', 1) ON CONFLICT DO NOTHING",
+            [tenant, c.declaration.checkout_id, Atom.to_string(name), position, group]
+          )
+        end
+
+        {:ok, :started}
       end
-
-      {:ok, :started}
     end)
   end
 
   # One checkout transaction records one step's outcome, its compensation with its result, and
   # the checkout state that follows. Recording an equal outcome again is a no-op; another is
-  # :conflict with nothing written.
-  defp record(b, tenant, c, name, outcome) do
+  # :conflict with nothing written. Fenced by lease_token.
+  defp record(b, tenant, c, name, outcome, token) do
     id = c.declaration.checkout_id
 
     transact(b, tenant, fn ->
-      with {:ok, checkout_state, steps} <- locked(b, tenant, id),
+      with {:ok, checkout_state, steps} <- locked(b, tenant, id, token),
            %{} = row <- Enum.find(steps, &(&1.step == name)) || {:error, :conflict} do
         {state, result, compensation, failure} = columns(row, outcome)
 
@@ -673,7 +711,7 @@ defmodule Elzoo.LedgerCheckout do
               end)
 
             next = next_state(c.declaration, checkout_state, steps)
-            bump(b, tenant, id, next, failure_of(c.declaration, checkout_state, next, steps))
+            bump(b, tenant, id, next, failure_of(c.declaration, checkout_state, next, steps), token)
             {:ok, :recorded}
 
           true ->
@@ -730,26 +768,27 @@ defmodule Elzoo.LedgerCheckout do
 
   defp failure_of(_d, _from, _to, _steps), do: :keep
 
-  defp bump(b, tenant, id, state, failure) do
+  defp bump(b, tenant, id, state, failure, token) do
     query(
       b,
-      "UPDATE #{table(b, :checkouts)} SET state = $3, failure = CASE WHEN $5 THEN failure ELSE $4 END, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2",
+      "UPDATE #{table(b, :checkouts)} SET state = $3, failure = CASE WHEN $5 THEN failure ELSE $4 END, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND lease_token = $6",
       [
         tenant,
         id,
         text(state),
         if(failure == :keep, do: nil, else: failure),
-        failure == :keep
+        failure == :keep,
+        token
       ]
     )
   end
 
   # A move of the checkout itself, :running to :completed or :compensating to :compensated,
   # when no step row changes.
-  defp move(b, tenant, id, from, to) do
+  defp move(b, tenant, id, from, to, token) do
     transact(b, tenant, fn ->
-      with {:ok, ^from, _steps} <- locked(b, tenant, id) do
-        bump(b, tenant, id, to, :keep)
+      with {:ok, ^from, _steps} <- locked(b, tenant, id, token) do
+        bump(b, tenant, id, to, :keep, token)
         {:ok, :settled}
       else
         {:ok, _, _} -> {:error, :conflict}
@@ -758,14 +797,25 @@ defmodule Elzoo.LedgerCheckout do
     end)
   end
 
-  defp locked(b, tenant, id) do
+  # Verifies lease ownership, takes the row lock, and renews lease_until_ms atomically.
+  defp locked(b, tenant, id, token) do
     case rows(
            b,
-           "SELECT state FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2 FOR UPDATE",
-           [tenant, id]
+           "UPDATE #{table(b, :checkouts)} SET lease_until_ms = (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint + $4 WHERE tenant = $1 AND checkout_id = $2 AND lease_token = $3 RETURNING state",
+           [tenant, id, token, b.lease_ms]
          ) do
-      [[state]] -> {:ok, @text[state], steps(b, tenant, id)}
-      [] -> {:error, :unknown_checkout}
+      [[state]] ->
+        {:ok, @text[state], steps(b, tenant, id)}
+
+      [] ->
+        case rows(
+               b,
+               "SELECT 1 FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2",
+               [tenant, id]
+             ) do
+          [[1]] -> {:error, :unavailable}
+          [] -> {:error, :unknown_checkout}
+        end
     end
   end
 
@@ -1059,8 +1109,9 @@ defmodule Elzoo.LedgerCheckout do
 
   # ── plumbing ────────────────────────────────────────────────────────────
 
-  defp bound(%__MODULE__{repo: repo, prefix: prefix} = b)
-       when is_atom(repo) and repo not in [nil, true, false] do
+  defp bound(%__MODULE__{repo: repo, prefix: prefix, lease_ms: lease_ms} = b)
+       when is_atom(repo) and repo not in [nil, true, false] and
+              is_integer(lease_ms) and lease_ms in @min_lease_ms..@max_lease_ms do
     if identifier?(prefix), do: {:ok, b}, else: {:error, :invalid}
   end
 

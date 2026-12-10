@@ -544,6 +544,10 @@ defmodule Elzoo.ObjectStoreTest do
           endpoint: "http://u:p@host",
           endpoint: "http://h/x",
           endpoint: "ftp://h",
+          endpoint: <<"http://host", 0xFF>>,
+          endpoint: "http://host\r\n",
+          finch: true,
+          finch: false,
           bucket: "Bad_Bucket",
           bucket: "ab",
           credentials: "literal-secret",
@@ -570,5 +574,26 @@ defmodule Elzoo.ObjectStoreTest do
                  presign_default_s: 60
                )
              )
+  end
+
+  test "Wave 3: named finch pool works without connect_options conflict and varying deadlines do not leak Req.FinchSupervisor pools",
+       %{config: c, p: p} do
+    pool = :"elzoo_object_store_finch_#{System.unique_integer([:positive])}"
+    start_supervised!({Finch, name: pool})
+    key = p <> "/finch-named.bin"
+    with_pool = %{c | finch: pool}
+    assert %{status: :committed} = OS.put(with_pool, key, "pooled-ok", deadline_ms: 4_321)
+    assert %{status: :found, body: "pooled-ok"} = OS.get(with_pool, key, deadline_ms: 4_322)
+
+    # Warm the single default connect_options pool, then vary deadline_ms across 10 calls.
+    assert %{status: :found, body: "pooled-ok"} = OS.get(c, key, deadline_ms: 5_001)
+    before_pools = DynamicSupervisor.count_children(Req.FinchSupervisor).active
+
+    for ms <- 5_002..5_011 do
+      assert %{status: :found, body: "pooled-ok"} = OS.get(c, key, deadline_ms: ms)
+    end
+
+    after_pools = DynamicSupervisor.count_children(Req.FinchSupervisor).active
+    assert after_pools == before_pools
   end
 end

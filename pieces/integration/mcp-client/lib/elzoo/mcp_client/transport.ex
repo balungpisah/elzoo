@@ -75,27 +75,29 @@ defmodule Elzoo.McpClient.Transport do
   defp network_options(:public, endpoint),
     do: [security: %{trusted_origins: [Wire.origin(endpoint)]}]
 
-  @doc "Starts the client under the caller's DynamicSupervisor, never restarted."
+  @doc "Starts the session ledger under the caller's DynamicSupervisor (never restarted) and connects the client without blocking the supervisor."
   def start(%Config{} = c, supervisor) do
-    {:ok, ledger} = Ledger.start()
-
     spec = %{
-      id: ExMCP.Client,
-      start: {ExMCP.Client, :start_link, [client_options(c, ledger)]},
+      id: Ledger,
+      start: {Ledger, :start_link, [self()]},
       restart: :temporary
     }
 
     case DynamicSupervisor.start_child(supervisor, spec) do
-      {:ok, pid} ->
-        Ledger.watch(ledger, pid)
-        {:ok, pid, ledger}
+      {:ok, ledger} ->
+        case Ledger.connect(ledger, client_options(c, ledger), c.handshake_timeout_ms + 5_000) do
+          {:ok, pid} ->
+            {:ok, pid, ledger}
+
+          {:error, reason} ->
+            Ledger.stop(ledger)
+            {:error, connect_reason(reason)}
+        end
 
       {:error, reason} ->
-        Ledger.stop(ledger)
         {:error, connect_reason(reason)}
 
       _ ->
-        Ledger.stop(ledger)
         {:error, :connect_failed}
     end
   catch

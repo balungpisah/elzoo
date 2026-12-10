@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 Code.require_file("../support/webhook_out_test_helper.exs", __DIR__)
 
+defmodule Elzoo.WebhookOutTest.LocalTcpAdapter do
+  def run(req) do
+    Req.Finch.run(%{req | url: URI.parse(req.options.base_url <> "/hook")})
+  end
+end
+
 defmodule Elzoo.WebhookOutTest do
   # Scenarios 1-13 of the ELZ-362 Contract on the worker's own PostgreSQL 19 database. The
   # receiver is a Req.Test function plug given through the transport Need behind a resolver
@@ -1265,6 +1271,61 @@ defmodule Elzoo.WebhookOutTest do
         refute text =~ @payload_secret
         refute text =~ ctx.secret
       end
+    end
+
+    test "Wave 3: halts streaming response body on first chunk without waiting for slow body", %{
+      ctx: ctx
+    } do
+      {:ok, listen} =
+        :gen_tcp.listen(0, [
+          :binary,
+          packet: :raw,
+          active: false,
+          reuseaddr: true,
+          ip: {127, 0, 0, 1}
+        ])
+
+      {:ok, port} = :inet.port(listen)
+
+      server =
+        Task.async(fn ->
+          {:ok, sock} = :gen_tcp.accept(listen, 5_000)
+          {:ok, _req} = :gen_tcp.recv(sock, 0, 5_000)
+
+          :ok =
+            :gen_tcp.send(
+              sock,
+              "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\nfirst-chunk"
+            )
+
+          # Never send the rest of the 1 MB body; keep socket open briefly.
+          Process.sleep(1_500)
+          :gen_tcp.close(sock)
+          :gen_tcp.close(listen)
+        end)
+
+      {:ok, b} =
+        hooks(ctx,
+          send_timeout_ms: 800,
+          transport: fn _target ->
+            {:ok,
+             [
+               connect_options: [timeout: 2_000],
+               adapter: Elzoo.WebhookOutTest.LocalTcpAdapter,
+               base_url: "http://127.0.0.1:#{port}"
+             ]}
+          end
+        )
+
+      assert {:ok, :applied} = register(b, endpoint("slow-body"))
+
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-slow-body", %{"ok" => true})
+      started = System.monotonic_time(:millisecond)
+      assert [{t, {:ok, :applied}}] = round!(ctx, b)
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert {:ok, %{state: :delivered}} = status(b, t)
+      assert elapsed < 700
+      Task.shutdown(server, :brutal_kill)
     end
   end
 end

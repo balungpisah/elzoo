@@ -310,7 +310,8 @@ defmodule Elzoo.AiText.GoogleTest do
     assert [
              %{"role" => "user", "parts" => [%{"text" => "Q"}]},
              %{"role" => "model", "parts" => [%{"text" => "Calling."}, fc1, fc2]},
-             %{"role" => "user", "parts" => [fr1, fr2, %{"text" => "Next"}]}
+             %{"role" => "user", "parts" => [fr1, fr2]},
+             %{"role" => "user", "parts" => [%{"text" => "Next"}]}
            ] = body["contents"]
 
     assert fc1["functionCall"] == %{"id" => "c1", "name" => "lookup", "args" => %{"q" => "x"}}

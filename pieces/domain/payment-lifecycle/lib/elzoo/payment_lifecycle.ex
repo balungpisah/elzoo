@@ -902,16 +902,17 @@ defmodule Elzoo.PaymentLifecycle do
 
   @doc false
   # The RefundAdapter's check before a send: {:ok, charge provider_ref}, :closed when the refund
-  # is :failed or one of its observations holds a poll :no_effect, or :error.
+  # is final (:succeeded or :failed) or one of its observations holds a poll :no_effect, a
+  # decline, or a completed :succeeded or :failed answer (applied or not), or :error.
   def refund_gate(lc, tenant, payment_id, refund_id) do
     run(lc, tenant, fn ->
       with :ok <- isolation(lc) do
         case rows(
                lc,
-               "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND o.source = 'poll' AND o.answer = 'no_effect') FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
+               "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND ((o.source = 'poll' AND o.answer = 'no_effect') OR o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
                [tenant, payment_id, refund_id, refund_ref(payment_id, refund_id)]
              ) do
-          [[state, _, closed]] when state == "failed" or closed -> {:ok, :closed}
+          [[state, _, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
           [[_, ref, false]] when is_binary(ref) -> {:ok, {:open, ref}}
           _ -> {:error, :unknown_payment}
         end

@@ -212,28 +212,23 @@ first step failed, with none to run). All steps succeeded makes it `:completed`.
   first `checkout_id` that the `grant` Need receives with it and answers `{:error, :refused}`
   to a grant of it for another checkout, so one checkout's revoke never takes back another's
   allowance. The host bounds both in time.
-- **One holder per checkout.** `resume/3` runs inside `repo.checkout(fun, timeout: :infinity)`
-  on the checkout's Repo and first takes a session advisory lock with `pg_try_advisory_lock` on
-  a 64-bit key derived from the prefix, tenant and `checkout_id` (a collision only makes two
-  checkouts wait for each other). It holds the lock for the whole call, every call to another
-  Piece or Need included, and releases it before it returns. A caller that does not get the
-  lock calls no Piece and no Need and returns the stored state with
+- **One holder per checkout.** `resume/3` acquires a bounded durable row lease on the checkout
+  row (`lease_token`, `lease_until_ms`, default `lease_ms: 30_000`, range `100..600_000`) inside
+  a short checkout transaction, releases the database connection immediately before calling any
+  other Piece or Need, renews and fences its `lease_token` on every checkout write (`start`,
+  `record`, `move`), and clears its own `lease_token` before returning. A caller that observes an
+  unexpired lease calls no Piece and no Need and returns the stored state with
   `wait: %{step, for: :busy, admission: nil}`; `step` is the step it would run next, the step
   whose compensation runs next, or the step whose compensation failed, and `nil` for a
-  `:completed` or `:compensated` checkout. So two
-  concurrent `resume/3` calls never both call another Piece for one checkout, and a refusal
-  that depends on another's state (an invoice paid by another payment, a journal account
-  opened or funded later) is read by one holder only. Answer `:busy` by resuming later.
-- **Repo `:timeout`.** The checkout's own transactions call no Need, so they are short; the
-  reused Pieces' rules are theirs. The lock holds one pool connection for the whole
-  `resume/3`, Need and Piece calls included, with no checkout deadline (DBConnection's checkout
-  deadline covers the whole checked-out time and ending it closes the session, and the lock
-  with it). With no deadline, no query on that connection has a client deadline either (a call
-  on a checked-out connection starts none), the checkout's own transactions and those of a
-  reused Piece bound to the same Repo included. So set `statement_timeout` and `lock_timeout`
-  for the role of the checkout's Repo, and bound your own Needs. A Piece bound to the
-  checkout's Repo runs on the checked-out connection; only a Piece bound to another Repo takes
-  one more connection, and the pool size must allow for it.
+  `:completed` or `:compensated` checkout. Two concurrent `resume/3` calls never both call
+  another Piece while the lease is valid, and if a holder stalls past `lease_ms` and another
+  caller takes over, the stale holder's writes are fenced (`{:error, :unavailable}`). Answer
+  `:busy` by resuming later.
+- **Repo `:timeout`.** The checkout's own transactions call no Need and hold no session lock
+  across Piece or Need calls, so pool connections are held only for short SQL statements and
+  ordinary Repo `:timeout` settings apply everywhere. A slow allowance Need holds zero database
+  connections and cannot starve other checkouts on the same pool (including a `pool_size: 1`
+  Repo).
 
 ## Limits
 
@@ -242,19 +237,12 @@ first step failed, with none to run). All steps succeeded makes it `:completed`.
 - The host drives the charge and refund intents and the allowance Needs, and calls
   `resume/3`. A checkout it never resumes stays running and is listed; a charge or refund
   intent that the host never brings to a definite state leaves the checkout listed for ever.
-- The lock is a session lock on the checkout's Repo, so it needs a connection that keeps its
-  session: a transaction-mode pooler in front of that Repo breaks it. If that connection is
-  lost while a call to a Need or to a Piece bound to another Repo is in flight, the lock is
-  released and a second `resume/3` can run beside the first; the first caller then cannot
-  record (it returns `{:error, :unavailable}`), the effect of its call in flight stays
-  unrecorded by it, and a refusal that the second holder reads may disagree with that effect.
-  This is not fenced.
-- `resume/3` releases the lock with `pg_advisory_unlock` before it returns and does not check
-  the answer. If that query fails while the connection stays open, the session lock stays on a
-  pooled connection, and every other `resume/3` of that checkout answers `:busy` until that
-  connection closes.
-- A query that waits without end (no `statement_timeout` or `lock_timeout` on the role) holds
-  the lock, and every other `resume/3` of that checkout answers `:busy`.
+- If a holder crashes uncatchably (for example `:kill` or host reboot), its durable row lease
+  stays held until `lease_until_ms` expires (up to `lease_ms`), during which concurrent `resume/3`
+  calls answer `:busy`. If an external Need runs longer than `lease_ms`, a second caller can take
+  over after expiry; the stale holder's checkout writes are fenced (`{:error, :unavailable}`),
+  though the in-flight Need's side effect remains subject to the Need's idempotency contract.
+  Choose `lease_ms` to exceed the host's Need time bound.
 - `:compensated` covers the checkout's own refund, not a host refund still pending.
 - A failed compensation stops the checkout for an operator, and no operator API is supplied.
   No inventory reservation, per-step timeout, quota adjustment or tax.
@@ -271,3 +259,17 @@ own; the host owns the intents, the Needs and when to resume.
   A host on an older server upgrades to PostgreSQL 19 before taking this
   revision. No code or API change: only the module documentation names the new
   server.
+- **2026-12-10**: Replaced `repo.checkout(timeout: :infinity)` +
+  `pg_try_advisory_lock`/`pg_advisory_unlock` with a fenced durable row lease
+  (`lease_token`, `lease_until_ms`, optional `lease_ms:` option in `new/1`,
+  default `30_000`, range `100..600_000`) and added partial index
+  `elzoo_checkout_checkouts_open_idx` on
+  `(tenant, state, checkout_id COLLATE "C") WHERE state IN ('running', 'compensating', 'needs_operator')`.
+  External Need and Piece calls now run with zero database connections held and
+  work cleanly behind transaction-mode poolers. What breaks: schema adds
+  `lease_token bytea`, `lease_until_ms bigint`, their `CHECK` constraint, and
+  the partial index; after an uncatchable process kill, a checkout remains
+  `:busy` until `lease_ms` elapses rather than unlocking on socket close. How
+  to move: re-run `Elzoo.LedgerCheckout.Migration.install/1` on fresh databases
+  or add the two columns, `CHECK` constraint, and partial index in a migration,
+  and size `lease_ms:` above the allowance Need's timeout bound.

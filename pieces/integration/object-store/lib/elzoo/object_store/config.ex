@@ -86,7 +86,7 @@ defmodule Elzoo.ObjectStore.Config do
       bucket: bucket?(c.bucket),
       region: text?(c.region, 64),
       credentials: credentials_ref?(c.credentials),
-      finch: is_nil(c.finch) or is_atom(c.finch),
+      finch: is_nil(c.finch) or (is_atom(c.finch) and not is_boolean(c.finch)),
       max_object_bytes: int_in?(c.max_object_bytes, 1, @five_gib),
       max_page_size: int_in?(c.max_page_size, 1, 1000),
       default_page_size: int_in?(c.default_page_size, 1, c.max_page_size),
@@ -114,13 +114,17 @@ defmodule Elzoo.ObjectStore.Config do
   defp int_in?(v, lo, hi), do: is_integer(v) and is_integer(hi) and v >= lo and v <= hi
 
   defp endpoint?(v) when is_binary(v) do
-    case URI.new(v) do
-      {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil} = uri}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        uri.path in [nil, "", "/"]
+    if String.valid?(v) and not String.match?(v, ~r/[\x00-\x1f\x7f]/u) do
+      case URI.new(v) do
+        {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil} = uri}
+        when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+          uri.path in [nil, "", "/"]
 
-      _ ->
-        false
+        _ ->
+          false
+      end
+    else
+      false
     end
   end
 

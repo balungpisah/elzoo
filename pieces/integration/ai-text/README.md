@@ -454,3 +454,11 @@ refuses it.
      starts without a link, or that depends on `self()` being the send task,
      moves that work into the calling process.
   3. Recopy each provider Piece at its revision from this set of tasks.
+- **2026-12-10 (breaking):** `Elzoo.AiText.Schema.build/1` and `validate/2` now
+  return `{:error, :budget_exceeded}` instead of conflating checker work/heap
+  budget exhaustion with `:schema_mismatch`. `Elzoo.AiText.Adapter` precompiles
+  declared tool schemas once per completion, caps tool proposals at `256` per
+  completion (excess proposals return `{:unknown, :malformed_response}`), and
+  marks budget-exhausted proposals/structured output with `:budget_exceeded`.
+  **To move:** handle `:budget_exceeded` alongside `:schema_mismatch` when
+  inspecting malformed tool proposals or invalid structured outputs.

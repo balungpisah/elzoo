@@ -234,7 +234,8 @@ Each Adapter's `send_effect/1` first reads its operation's row and observation r
 tenant scope, and calls no provider when the operation is closed:
 
 - The RefundAdapter returns `refund_closed`, `rejected / not_dispatched / permanent`, when the
-  refund is `:failed` or an observation of it holds a poll `:no_effect` (applied or not).
+  refund is `:succeeded` or `:failed` or an observation of it holds a poll `:no_effect`, a
+  decline, or a completed `:succeeded` or `:failed` answer (applied or not).
 - The ChargeAdapter returns `charge_closed`, with the same mapping, when the charge is
   `:succeeded` or `:failed` or an observation of it holds a final answer (a completed
   `:succeeded` or `:failed`, or a decline), applied or not. So a declined charge whose intent a
@@ -281,3 +282,11 @@ none of its own; the host owns the intent owners and their commands.
   A host on an older server upgrades to PostgreSQL 19 before taking this
   revision. No code or API change: only the module documentation names the new
   server.
+- **2026-12-10**: Aligned `RefundAdapter`'s pre-send gate (`refund_gate/4`) with
+  `ChargeAdapter`'s gate so a refund that is already `:succeeded` or has a
+  recorded `:declined` or completed `:succeeded`/`:failed` observation (applied
+  or not) is refused `refund_closed` before calling the provider, preventing
+  duplicate refund dispatches. How to move: no schema or API change; callers
+  that re-dispatched a refund after a final or declined observation now receive
+  `refund_closed` (attested no-send, disarmed) instead of issuing another
+  provider call.
