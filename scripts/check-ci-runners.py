@@ -1,57 +1,175 @@
 #!/usr/bin/env python3
 """Verify CI workflows enforce public-repo runner and security invariants.
 
-Checks the real safety properties without duplicating workflow YAML verbatim:
-- Only the expected workflow files exist under .github/workflows/ (no symlinks).
-- No pull_request_target or workflow_run triggers, and fork PRs are guarded.
-- Read-only permissions only (no write or write-all).
-- Every job runs directly on GitHub-hosted ubuntu-24.04 (no self-hosted, no job containers).
-- Every action or reusable workflow (`uses:`) is pinned to a full 40-char commit SHA.
-- Required status-check jobs exist (`check-plan`, `check-hosted`, `gleam-hosted`).
+Uses the offline SHA-256-verified ruamel.yaml pin (`scripts/ci-yaml-parser.py`)
+to parse the real YAML 1.2 AST and check security properties without duplicating
+workflow steps verbatim:
+- `.github` and `.github/workflows` are real directories (not symlinks) with the
+  exact expected workflow files (`symbolic-check.yml`, `symbolic-gleam.yml`).
+- Strict YAML subset: single document, no directives, no anchors/aliases, no
+  merge keys, no flow mappings, no quoted/non-string keys, no duplicate keys.
+- No `pull_request_target` or `workflow_run` triggers.
+- Explicit read-only top-level `permissions:` (and read-only job permissions).
+- Every job uses `runs-on: ubuntu-24.04`, no job `container:`, no reusable
+  workflow `uses:`.
+- Every step `uses:` action is pinned to a full 40-char commit SHA.
+- Every job reachable on a fork `pull_request` (any entry job without `needs` or
+  any job using `always()`/`failure()`/`cancelled()`) enforces a fork-PR guard
+  either in its job `if:` or in a refusal step strictly before `actions/checkout`.
 """
-import pathlib
-import re
+import os
 import sys
 
+sys.dont_write_bytecode = True
+
+# Re-enter isolated without site-packages so only stdlib + verified pin load.
+if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+    os.execv(sys.executable, [sys.executable, "-I", "-S", "-B",
+                              os.path.abspath(__file__), *sys.argv[1:]])
+
+import importlib.util
+import pathlib
+import re
+
 MAX_WORKFLOW_BYTES = 128 * 1024
+MAX_DEPTH = 32
+MAX_NODES = 10000
 EXPECTED_WORKFLOWS = {
     "symbolic-check.yml": {"check-plan", "check-hosted"},
     "symbolic-gleam.yml": {"gleam-hosted"},
 }
 HOSTED_RUNNER = "ubuntu-24.04"
-BLOCK_SCALAR = re.compile(r":\s*[|>][+-]?[1-9]?\s*(?:#.*)?$")
+FORBIDDEN_TRIGGERS = {"pull_request_target", "workflow_run"}
+ALLOWED_PERMISSION_VALUES = {"read", "none"}
 SHA_PIN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
-FORBIDDEN_TRIGGERS = ("pull_request_target", "workflow_run")
-ANCHOR_OR_ALIAS = re.compile(r"(?:^|[\s\[{,:])[&*][A-Za-z0-9_-]+")
+FORK_JOB_IF = re.compile(
+    r"github\.event_name\s*==\s*'pull_request'\s*&&\s*"
+    r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository"
+)
+UNCONDITIONAL_STATUS_FN = re.compile(r"\b(?:always|failure|cancelled)\s*\(")
 
 
-def strip_comment(text):
-    in_single = in_double = False
-    for index, char in enumerate(text):
-        if char == "'" and not in_double:
-            in_single = not in_single
-        elif char == '"' and not in_single and (index == 0 or text[index - 1] != "\\"):
-            in_double = not in_double
-        elif char == "#" and not in_single and not in_double and (index == 0 or text[index - 1].isspace()):
-            return text[:index].rstrip()
-    return text.rstrip()
+def load_yaml_parser():
+    path = pathlib.Path(__file__).resolve().with_name("ci-yaml-parser.py")
+    spec = importlib.util.spec_from_file_location("ci_yaml_parser", path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    parser = helper.load_pinned_yaml()
+
+    from ruamel.yaml.composer import Composer
+    from ruamel.yaml.events import AliasEvent, MappingStartEvent, ScalarEvent, SequenceStartEvent
+    from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
+    class WorkflowComposer(Composer):
+        def compose_document(self):
+            self.nodes = 0
+            event = self.parser.peek_event()
+            if event.explicit or event.version or event.tags:
+                raise ValueError("one YAML document without directives is required")
+            self.root = super().compose_document()
+            return self.root
+
+        def compose_node(self, parent, index):
+            self.nodes += 1
+            if self.nodes > MAX_NODES:
+                raise ValueError("workflow YAML node limit exceeded")
+            event = self.parser.peek_event()
+            if isinstance(event, AliasEvent) or event.anchor is not None or event.tag is not None:
+                raise ValueError("anchors, aliases and tags are not permitted in workflows")
+            if isinstance(event, MappingStartEvent) and event.flow_style:
+                raise ValueError("flow mappings are not permitted in workflows")
+            if isinstance(event, SequenceStartEvent) and event.flow_style:
+                if isinstance(parent, SequenceNode) and parent.flow_style:
+                    raise ValueError("nested flow sequences are not permitted in workflows")
+            is_key = isinstance(parent, MappingNode) and index is None
+            if is_key:
+                if not isinstance(event, ScalarEvent):
+                    raise ValueError("workflow mapping keys must be strings")
+                if event.style is not None:
+                    raise ValueError("quoted YAML mapping keys are not permitted in workflows")
+                if event.value == "<<":
+                    raise ValueError("YAML merge keys are not permitted in workflows")
+            node = super().compose_node(parent, index)
+            if isinstance(node, ScalarNode):
+                if is_key and node.tag != "tag:yaml.org,2002:str":
+                    raise ValueError("workflow mapping keys must be strings")
+                if node.tag not in {"tag:yaml.org,2002:" + k for k in ("str", "int", "bool", "null")}:
+                    raise ValueError("unsupported YAML scalar type")
+            return node
+
+    parser.Composer = WorkflowComposer
+    parser.max_depth = MAX_DEPTH
+    parser.allow_duplicate_keys = False
+    return parser
 
 
 def fail(path, message):
     raise ValueError(f"{path}: {message}")
 
 
-def parse_key(path, lineno, code):
-    if ":" not in code:
-        fail(path, f"line {lineno}: expected mapping key")
-    key, _, rest = code.partition(":")
-    key, rest = key.strip(), rest.strip()
-    if not key or key[0] in ("'", '"') or key[-1] in ("'", '"'):
-        fail(path, f"line {lineno}: unquoted mapping key required")
-    return key, rest
+def validate_permissions(path, perms, context):
+    if not isinstance(perms, dict) or not perms:
+        fail(path, f"{context}: explicit read-only permissions mapping is required")
+    for scope, level in perms.items():
+        if not isinstance(scope, str) or level not in ALLOWED_PERMISSION_VALUES:
+            fail(path, f"{context}: permission {scope!r}={level!r} must be read or none")
 
 
-def validate_workflow(path, required_jobs):
+def trigger_names(path, on_value):
+    if isinstance(on_value, str):
+        return {on_value}
+    if isinstance(on_value, list) and all(isinstance(item, str) for item in on_value):
+        return set(on_value)
+    if isinstance(on_value, dict) and all(isinstance(k, str) for k in on_value):
+        return set(on_value)
+    fail(path, "invalid `on` trigger declaration")
+
+
+def has_fork_if_gate(job):
+    cond = job.get("if")
+    if not isinstance(cond, str) or UNCONDITIONAL_STATUS_FN.search(cond):
+        return False
+    return bool(FORK_JOB_IF.search(cond))
+
+
+def is_fork_refusal_step(step):
+    run = step.get("run")
+    env = step.get("env")
+    if not isinstance(run, str) or not isinstance(env, dict):
+        return False
+    event_var = head_var = repo_var = None
+    for k, v in env.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        if "github.event_name" in v:
+            event_var = k
+        if "github.event.pull_request.head.repo.full_name" in v:
+            head_var = k
+        if "github.repository" in v:
+            repo_var = k
+    if not (event_var and head_var and repo_var):
+        return False
+    return (
+        f"${event_var}" in run
+        and f"${head_var}" in run
+        and f"${repo_var}" in run
+        and "pull_request" in run
+        and "!=" in run
+        and bool(re.search(r"\bexit\s+[1-9][0-9]*\b", run))
+    )
+
+
+def has_pre_checkout_fork_refusal(steps):
+    for step in steps:
+        uses = step.get("uses")
+        if isinstance(uses, str) and uses.startswith("actions/checkout@"):
+            return False
+        if is_fork_refusal_step(step):
+            return True
+    return False
+
+
+def validate_workflow(parser, path, required_jobs):
     if path.is_symlink() or not path.is_file():
         fail(path, "workflow must be a regular file, not a symlink")
     raw = path.read_bytes()
@@ -64,150 +182,78 @@ def validate_workflow(path, required_jobs):
     except UnicodeDecodeError as error:
         fail(path, f"workflow is not valid UTF-8: {error}")
 
-    section = None
-    current_job = None
-    in_job_permissions = False
-    in_steps = False
-    block_indent = None
-    jobs = {}
-    has_fork_head_check = False
-    has_fork_repo_check = False
+    try:
+        doc = parser.load(text)
+    except Exception as error:
+        fail(path, f"YAML parse refused: {error}")
 
-    for lineno, line in enumerate(text.split("\n"), 1):
-        if block_indent is not None:
-            if not line.strip():
-                continue
-            indent = len(line) - len(line.lstrip(" "))
-            if indent > block_indent:
-                stripped_block = line.strip()
-                if not stripped_block.startswith("#"):
-                    if "github.event.pull_request.head.repo.full_name" in stripped_block:
-                        has_fork_head_check = True
-                    if "github.repository" in stripped_block:
-                        has_fork_repo_check = True
-                continue
-            block_indent = None
+    if not isinstance(doc, dict):
+        fail(path, "workflow root must be a YAML mapping")
 
-        if not line.strip():
-            continue
-        leading = line[: len(line) - len(line.lstrip())]
-        if "\t" in leading:
-            fail(path, f"line {lineno}: tabs are not allowed for YAML indentation")
-        indent = len(leading)
-        stripped = line[indent:]
-        if stripped.startswith("#"):
-            continue
+    if "on" not in doc:
+        fail(path, "workflow must declare `on` triggers")
+    triggers = trigger_names(path, doc["on"])
+    forbidden = triggers & FORBIDDEN_TRIGGERS
+    if forbidden:
+        fail(path, f"forbidden triggers: {', '.join(sorted(forbidden))}")
 
-        code = strip_comment(stripped)
-        if not code:
-            continue
+    if "permissions" not in doc:
+        fail(path, "top-level explicit read-only `permissions` is required")
+    validate_permissions(path, doc["permissions"], "top-level permissions")
 
-        if "github.event.pull_request.head.repo.full_name" in code:
-            has_fork_head_check = True
-        if "github.repository" in code:
-            has_fork_repo_check = True
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        fail(path, "workflow must declare a non-empty `jobs` mapping")
 
-        if indent == 0 and (code.startswith("%") or code in ("---", "...")):
-            fail(path, f"line {lineno}: YAML directives and multi-document markers are not allowed")
-        if re.match(r"^<<\s*:", code):
-            fail(path, f"line {lineno}: YAML merge keys are not allowed")
-        if not code.startswith(("run:", "- run:")) and ANCHOR_OR_ALIAS.search(code):
-            fail(path, f"line {lineno}: YAML anchors and aliases are not allowed")
-
-        starts_block = bool(BLOCK_SCALAR.search(code))
-
-        if indent == 0:
-            current_job = None
-            in_job_permissions = False
-            in_steps = False
-            key, rest = parse_key(path, lineno, code)
-            section = key
-            if key == "jobs" and rest:
-                fail(path, f"line {lineno}: jobs must be a block mapping")
-            elif key == "on" and rest:
-                for bad in FORBIDDEN_TRIGGERS:
-                    if re.search(rf"\b{bad}\b", rest):
-                        fail(path, f"line {lineno}: forbidden trigger {bad}")
-            elif key == "permissions" and rest:
-                if "write" in rest:
-                    fail(path, f"line {lineno}: write permissions are not allowed")
-        elif section == "on":
-            for bad in FORBIDDEN_TRIGGERS:
-                if re.search(rf"\b{bad}\b", code):
-                    fail(path, f"line {lineno}: forbidden trigger {bad}")
-        elif section == "permissions":
-            _, value = parse_key(path, lineno, code)
-            if value not in ("read", "none"):
-                fail(path, f"line {lineno}: only read or none permissions are allowed")
-        elif section == "jobs":
-            if indent == 2:
-                job_name, rest = parse_key(path, lineno, code)
-                if rest:
-                    fail(path, f"line {lineno}: job {job_name} must be a block mapping")
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", job_name):
-                    fail(path, f"line {lineno}: invalid job name {job_name!r}")
-                if job_name in jobs:
-                    fail(path, f"line {lineno}: duplicate job {job_name!r}")
-                current_job = job_name
-                jobs[current_job] = {"runs_on": None, "runs_on_count": 0}
-                in_job_permissions = False
-                in_steps = False
-            elif current_job is None or indent < 4:
-                fail(path, f"line {lineno}: unexpected indentation under jobs")
-            elif indent == 4:
-                in_job_permissions = False
-                in_steps = False
-                key, rest = parse_key(path, lineno, code)
-                if key == "runs-on":
-                    jobs[current_job]["runs_on_count"] += 1
-                    jobs[current_job]["runs_on"] = rest
-                    if rest != HOSTED_RUNNER:
-                        fail(path, f"line {lineno}: job {current_job}: every job must use runs-on: {HOSTED_RUNNER}")
-                elif key == "container":
-                    fail(path, f"line {lineno}: job {current_job}: job containers are not permitted")
-                elif key == "uses":
-                    ref = rest.strip("'\"")
-                    if not SHA_PIN.fullmatch(ref):
-                        fail(path, f"line {lineno}: job {current_job}: reusable workflow {ref!r} must be pinned to a 40-char commit SHA")
-                elif key == "permissions":
-                    if rest:
-                        if "write" in rest:
-                            fail(path, f"line {lineno}: job {current_job}: write permissions are not allowed")
-                    else:
-                        in_job_permissions = True
-                elif key == "steps":
-                    in_steps = True
-            elif indent > 4:
-                if in_job_permissions:
-                    _, value = parse_key(path, lineno, code)
-                    if value not in ("read", "none"):
-                        fail(path, f"line {lineno}: job {current_job}: only read or none permissions are allowed")
-                elif in_steps:
-                    uses_match = re.match(r"^(?:-\s+)?uses\s*:\s*(.+)$", code)
-                    if uses_match:
-                        ref = uses_match.group(1).strip().strip("'\"")
-                        if not SHA_PIN.fullmatch(ref):
-                            fail(path, f"line {lineno}: job {current_job}: action {ref!r} must be pinned to a 40-char commit SHA")
-
-        if starts_block:
-            block_indent = indent
-
-    if not jobs:
-        fail(path, "workflow defines no jobs")
     missing = required_jobs - set(jobs)
     if missing:
         fail(path, f"missing required jobs: {', '.join(sorted(missing))}")
-    for job_name, info in jobs.items():
-        if info["runs_on_count"] != 1 or info["runs_on"] != HOSTED_RUNNER:
+
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
+            fail(path, f"job {job_name}: job definition must be a mapping")
+        if "uses" in job:
+            fail(path, f"job {job_name}: reusable workflow jobs are not permitted")
+        if "container" in job:
+            fail(path, f"job {job_name}: job containers are not permitted")
+        if job.get("runs-on") != HOSTED_RUNNER:
             fail(path, f"job {job_name}: every job must use runs-on: {HOSTED_RUNNER}")
-    if not (has_fork_head_check and has_fork_repo_check):
-        fail(path, "workflow must guard against fork pull requests")
+        if "permissions" in job:
+            validate_permissions(path, job["permissions"], f"job {job_name} permissions")
+
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            fail(path, f"job {job_name}: steps must be a non-empty list")
+        for idx, step in enumerate(steps, 1):
+            if not isinstance(step, dict):
+                fail(path, f"job {job_name} step {idx}: step must be a mapping")
+            if "uses" in step:
+                ref = step["uses"]
+                if not isinstance(ref, str) or not SHA_PIN.fullmatch(ref):
+                    fail(path, f"job {job_name} step {idx}: action {ref!r} must be pinned to a 40-char commit SHA")
+
+        if "pull_request" in triggers:
+            cond = job.get("if")
+            needs = job.get("needs")
+            is_entry = not needs
+            runs_unconditionally = isinstance(cond, str) and bool(UNCONDITIONAL_STATUS_FN.search(cond))
+            if is_entry or runs_unconditionally:
+                if not (has_fork_if_gate(job) or has_pre_checkout_fork_refusal(steps)):
+                    fail(
+                        path,
+                        f"job {job_name}: reachable on fork pull_request without a job-level fork gate "
+                        "or a pre-checkout fork refusal step",
+                    )
 
 
 def check_root(root):
-    workflows_dir = pathlib.Path(root) / ".github" / "workflows"
+    root_path = pathlib.Path(root)
+    github_dir = root_path / ".github"
+    if github_dir.is_symlink() or not github_dir.is_dir():
+        fail(github_dir, "missing .github directory or symlinked .github")
+    workflows_dir = github_dir / "workflows"
     if workflows_dir.is_symlink() or not workflows_dir.is_dir():
-        fail(workflows_dir, "missing .github/workflows directory")
+        fail(workflows_dir, "missing .github/workflows directory or symlinked workflows")
     entries = {entry.name: entry for entry in workflows_dir.iterdir()}
     expected = set(EXPECTED_WORKFLOWS)
     if set(entries) != expected:
@@ -219,8 +265,10 @@ def check_root(root):
         if extra:
             parts.append("unexpected: " + ", ".join(extra))
         fail(workflows_dir, "workflow inventory mismatch (" + "; ".join(parts) + ")")
+
+    parser = load_yaml_parser()
     for name, required_jobs in sorted(EXPECTED_WORKFLOWS.items()):
-        validate_workflow(entries[name], required_jobs)
+        validate_workflow(parser, entries[name], required_jobs)
 
 
 def main():
@@ -229,7 +277,7 @@ def main():
     except ValueError as error:
         print(f"CI runner guard failed: {error}", file=sys.stderr)
         return 1
-    print("CI workflows verified: GitHub-hosted ubuntu-24.04 only, read-only permissions, SHA-pinned actions")
+    print("CI workflows verified: GitHub-hosted ubuntu-24.04 only, read-only permissions, SHA-pinned actions, fork-guarded")
     return 0
 
 

@@ -10,11 +10,10 @@ declared boundaries.
 This is a fresh project, not a promise to recreate the old Zoo repository or
 all 402 historical patterns. The bootstrap starts with one small Assembly that
 demonstrates typed composition, a bounded receiver, durable-state boundaries, a
-representative Effect and an OTP Host. Further admitted Pieces may be selected
-for a concrete product aim before a new Assembly example exists; follow the
-[product-led roadmap](docs/plans/roadmap.md). Direct-library Recipes
-can be adopted independently when their concrete usage is tested and scoped
-in the Piece Ledger.
+representative Effect and an OTP Host. Further admitted Pieces are selected for
+concrete product aims and tracked via GitHub issues and [LEDGER.md](LEDGER.md).
+Direct-library Recipes can be adopted independently when their concrete usage is
+tested and scoped in the Piece Ledger.
 
 The reusable capability model spans SaaS, identity, money, task management
 and agent orchestration. Coverage is recorded in docs/capability-coverage.md;

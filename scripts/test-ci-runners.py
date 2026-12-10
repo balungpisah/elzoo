@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/check-ci-runners.py."""
+"""Unit tests and adversarial negative controls for scripts/check-ci-runners.py."""
 import pathlib
 import re
 import subprocess
@@ -52,12 +52,14 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn("every job must use", result.stderr)
 
-    def test_rejects_missing_runs_on(self):
+    def test_rejects_missing_and_multiline_runs_on(self):
         mutated = re.sub(r"^    runs-on: ubuntu-24\.04\n", "", CHECK_SRC, count=1, flags=re.M)
         (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
-        result = self.run_guard()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("every job must use", result.stderr)
+        self.assertEqual(1, self.run_guard().returncode)
+
+        mutated = CHECK_SRC.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n      self-hosted\n", 1)
+        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
 
     def test_rejects_job_container(self):
         for filename, src in (("symbolic-check.yml", CHECK_SRC), ("symbolic-gleam.yml", GLEAM_SRC)):
@@ -69,62 +71,123 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertIn("container", result.stderr)
                 (self.workflows / filename).write_text(src, encoding="utf-8")
 
-    def test_rejects_missing_or_extra_workflow(self):
+    def test_rejects_missing_extra_and_symlinked_workflows(self):
         (self.workflows / "extra.yml").write_text(GLEAM_SRC, encoding="utf-8")
         self.assertEqual(1, self.run_guard().returncode)
         (self.workflows / "extra.yml").unlink()
         (self.workflows / "symbolic-gleam.yml").unlink()
         self.assertEqual(1, self.run_guard().returncode)
 
-    def test_rejects_write_permissions(self):
+        real_dir = self.root / "real_github"
+        (real_dir / "workflows").mkdir(parents=True)
+        (real_dir / "workflows" / "symbolic-check.yml").write_text(CHECK_SRC, encoding="utf-8")
+        (real_dir / "workflows" / "symbolic-gleam.yml").write_text(GLEAM_SRC, encoding="utf-8")
+        symlink_root = self.root / "sym"
+        symlink_root.mkdir()
+        (symlink_root / ".github").symlink_to(real_dir)
+        self.assertEqual(1, self.run_guard(cwd=symlink_root).returncode)
+
+    def test_rejects_write_escaped_and_missing_permissions(self):
         mutated = CHECK_SRC.replace("  contents: read", "  contents: write", 1)
+        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
+
+        mutated = CHECK_SRC.replace("permissions:\n  contents: read\n", 'permissions: "\\x77rite-all"\n', 1)
+        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
+
+        mutated = CHECK_SRC.replace("permissions:\n  contents: read\n", "", 1)
         (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
         result = self.run_guard()
         self.assertEqual(1, result.returncode)
         self.assertIn("permissions", result.stderr)
 
-    def test_rejects_pull_request_target(self):
-        mutated = CHECK_SRC.replace("  pull_request:\n", "  pull_request_target:\n", 1)
-        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
-        result = self.run_guard()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("pull_request_target", result.stderr)
+    def test_rejects_forbidden_and_escaped_triggers(self):
+        for replacement in (
+            "  pull_request_target:\n",
+            "  workflow_run:\n",
+            '  "pull_request_\\x74arget":\n',
+        ):
+            with self.subTest(replacement=replacement):
+                mutated = CHECK_SRC.replace("  pull_request:\n", replacement, 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                self.assertEqual(1, self.run_guard().returncode)
 
-    def test_rejects_unpinned_action(self):
-        mutated = re.sub(r"actions/checkout@[0-9a-f]{40}", "actions/checkout@v7", CHECK_SRC, count=1)
-        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
-        result = self.run_guard()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("40-char commit SHA", result.stderr)
+    def test_rejects_flow_mappings_quoted_keys_anchors_and_duplicates(self):
+        cases = [
+            CHECK_SRC.replace("name: Check\n", "name: Check\nx-base: &base\n", 1),
+            CHECK_SRC.replace("    steps:\n", "    'container': ubuntu:24.04\n    steps:\n", 1),
+            CHECK_SRC.replace("  pull_request:\n", "  pull_request: {}\n", 1),
+            CHECK_SRC.replace("    runs-on: ubuntu-24.04\n", "    runs-on: self-hosted\n    runs-on: ubuntu-24.04\n", 1),
+        ]
+        for idx, mutated in enumerate(cases):
+            with self.subTest(case=idx):
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                self.assertEqual(1, self.run_guard().returncode)
 
-    def test_rejects_missing_fork_guard(self):
-        mutated = GLEAM_SRC.replace("github.event.pull_request.head.repo.full_name", "github.actor")
-        (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+    def test_rejects_unpinned_uses_variants(self):
+        variants = [
+            # Standard tag pin
+            re.sub(r"actions/checkout@[0-9a-f]{40}", "actions/checkout@v7", CHECK_SRC, count=1),
+            # Zero-indent sequence under steps
+            GLEAM_SRC.replace(
+                "    steps:\n      - name: Verify the GitHub-hosted runner\n",
+                "    steps:\n    - uses: evil/action@main\n      - name: Verify the GitHub-hosted runner\n",
+                1,
+            ),
+            # Next-line scalar value
+            GLEAM_SRC.replace(
+                "    steps:\n",
+                "    steps:\n      - uses:\n          evil/action@main\n",
+                1,
+            ),
+            # Quoted uses key
+            GLEAM_SRC.replace(
+                "    steps:\n",
+                '    steps:\n      - "uses": evil/action@main\n',
+                1,
+            ),
+            # Plain scalar ending with :|
+            GLEAM_SRC.replace(
+                "    steps:\n",
+                "    steps:\n      - name: foo:|\n        uses: evil/action@main\n",
+                1,
+            ),
+        ]
+        for idx, mutated in enumerate(variants):
+            target = "symbolic-check.yml" if idx == 0 else "symbolic-gleam.yml"
+            with self.subTest(variant=idx):
+                (self.workflows / target).write_text(mutated, encoding="utf-8")
+                self.assertEqual(1, self.run_guard().returncode)
+                (self.workflows / target).write_text(CHECK_SRC if idx == 0 else GLEAM_SRC, encoding="utf-8")
+
+    def test_rejects_removed_or_post_checkout_or_toothless_fork_guard(self):
+        # 1. Remove check-plan's job-level fork if: gate (even though check-hosted still mentions fork strings)
+        mutated_check = re.sub(r"^    if: \$\{\{ github\.event_name == 'push'.*\n", "", CHECK_SRC, count=1, flags=re.M)
+        (self.workflows / "symbolic-check.yml").write_text(mutated_check, encoding="utf-8")
         result = self.run_guard()
         self.assertEqual(1, result.returncode)
         self.assertIn("fork", result.stderr)
+        (self.workflows / "symbolic-check.yml").write_text(CHECK_SRC, encoding="utf-8")
 
-    def test_rejects_yaml_anchors_and_merge_keys(self):
-        mutated = CHECK_SRC.replace("name: Check\n", "name: Check\nx-base: &base\n", 1)
-        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+        # 2. Replace exit 1 with echo in symbolic-gleam.yml fork refusal step
+        toothless_gleam = GLEAM_SRC.replace("exit 1", "echo skipped")
+        (self.workflows / "symbolic-gleam.yml").write_text(toothless_gleam, encoding="utf-8")
         self.assertEqual(1, self.run_guard().returncode)
 
-    def test_rejects_quoted_keys(self):
-        mutated = CHECK_SRC.replace("    steps:\n", "    'container': ubuntu:24.04\n    steps:\n", 1)
-        (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
-        result = self.run_guard()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("unquoted mapping key", result.stderr)
-
-    def test_rejects_commented_out_fork_guard(self):
-        mutated = GLEAM_SRC.replace(
-            "HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}",
-            "# HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}",
+        # 3. Move actions/checkout BEFORE Refuse a fork pull request in symbolic-gleam.yml
+        checkout_block = (
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
         )
-        (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
-        result = self.run_guard()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("fork", result.stderr)
+        moved_gleam = GLEAM_SRC.replace(checkout_block, "").replace(
+            "      - name: Refuse a fork pull request\n",
+            checkout_block + "      - name: Refuse a fork pull request\n",
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(moved_gleam, encoding="utf-8")
+        self.assertEqual(1, self.run_guard().returncode)
 
 
 if __name__ == "__main__":

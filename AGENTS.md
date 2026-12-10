@@ -46,7 +46,10 @@ tracking system; `registry/catalogue.json`, per-Piece `piece.json`, and
 - **Git rules.** Never commit directly to `main`. Do not force-push shared or
   reviewed history (an author may clean up unpublished local commits before
   sharing). When `main` moves, merge `origin/main` into your branch. Delete
-  merged branches and remove temporary worktrees after merge.
+  merged branches and remove temporary worktrees after merge. If a write is
+  refused for permissions, branch protection, or policy, stop and report the
+  refusal—never bypass it with another identity, token, endpoint, or merge
+  method.
 - **Never commit `.claims/` files** (CI rejects them). Never add a self-hosted
   runner or change `runs-on` away from GitHub-hosted `ubuntu-24.04`: the
   repository is public.
