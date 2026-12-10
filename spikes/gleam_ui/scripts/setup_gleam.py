@@ -36,6 +36,8 @@ RETRY_STATUS = {500, 502, 503, 504}
 ATTEMPTS = 3
 REDIRECT_STATUS = {301, 302, 303, 307, 308}
 USER_AGENT = "elzoo-setup-gleam"
+MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -48,15 +50,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def http_get(url, headers, timeout=60):
+def _read_bounded(stream, limit):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"response body exceeded {limit} bytes")
+    return data
+
+
+def http_get(url, headers, timeout=60, max_bytes=MAX_ARCHIVE_BYTES):
     """One GET without following redirects. Returns (status, headers, body)."""
     request = urllib.request.Request(url, headers=headers)
     try:
         with _OPENER.open(request, timeout=timeout) as response:
-            return response.status, response.headers, response.read()
+            return response.status, response.headers, _read_bounded(response, max_bytes)
     except urllib.error.HTTPError as error:  # includes the 3xx answers, as redirects are not followed
         try:
-            return error.code, error.headers, error.read()
+            return error.code, error.headers, error.read(MAX_ERROR_BYTES)
         finally:
             error.close()
 

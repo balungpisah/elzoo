@@ -51,6 +51,28 @@ defmodule Elzoo.CiRunnerGuardTest do
       assert {_, 0} = System.cmd("python3", [@script], cd: root, stderr_to_stdout: true)
     end
 
+    File.write!(
+      Path.join(workflows, "symbolic-check.yml"),
+      Regex.replace(~r/@sha256:[0-9a-f]{64}/, workflow("backend"), "", global: false)
+    )
+
+    assert {output, 1} = System.cmd("python3", [@script], cd: root, stderr_to_stdout: true)
+    assert output =~ "@sha256 digest"
+
+    File.write!(
+      Path.join(workflows, "symbolic-check.yml"),
+      String.replace(
+        workflow("backend"),
+        "--health-cmd",
+        "--privileged --health-cmd",
+        global: false
+      )
+    )
+
+    assert {output, 1} = System.cmd("python3", [@script], cd: root, stderr_to_stdout: true)
+    assert output =~ "forbidden container option"
+    File.write!(Path.join(workflows, "symbolic-check.yml"), workflow("backend"))
+
     File.write!(Path.join(workflows, "unknown.yml"), workflow("backend"))
     assert {_, 1} = System.cmd("python3", [@script], cd: root, stderr_to_stdout: true)
     File.rm!(Path.join(workflows, "unknown.yml"))

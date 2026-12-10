@@ -60,7 +60,13 @@ defmodule Elzoo.Export do
       "uncommitted_changes" => dirty,
       "requested" => Enum.sort(Enum.uniq(ids)),
       "pieces" =>
-        Enum.map(pieces, &Map.take(&1, ~w(id kind contract license dependencies grounding limits))),
+        Enum.map(
+          pieces,
+          &Map.take(
+            &1,
+            ~w(id kind contract license dependencies grounding limits install_configuration)
+          )
+        ),
       "providers" => providers,
       "sha256" => hashes,
       "notice" =>
@@ -232,7 +238,7 @@ defmodule Elzoo.Export do
         case provider["source"] do
           "hex" ->
             runtime = if provider["runtime"] == false, do: ", runtime: false", else: ""
-            ["{:#{provider["package"]}, \"~> #{provider["version"]}\"#{runtime}#{options}}"]
+            ["{:#{provider["package"]}, \"== #{provider["version"]}\"#{runtime}#{options}}"]
 
           "git" ->
             depth =
@@ -282,12 +288,11 @@ defmodule Elzoo.Export do
     [#{Enum.join(dependencies, ",\n ")}]
     ```
 
-    The Hex constraints above allow patch-level updates; they are consumer
-    resolution suggestions, not evidence for untested releases. Use your own
-    lockfile; the receipt records the exact versions exercised in Elzoo. To
-    reproduce that evidence exactly, pin those recorded versions. If existing
-    dependencies impose incompatible
-    versions, resolve that deliberately and rerun the copied boundary tests.
+    The Hex constraints above pin the exact versions exercised in Elzoo and
+    recorded in the receipt. If you widen a constraint or existing dependencies
+    impose a different version, resolve that deliberately in your own lockfile
+    and rerun the copied boundary tests; untested releases are outside the
+    recorded evidence.
 
     Additional OTP applications to include in extra_applications: [#{Enum.map_join(applications, ", ", &(":" <> &1))}].
 

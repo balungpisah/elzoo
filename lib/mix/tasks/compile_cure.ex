@@ -41,7 +41,10 @@ defmodule Mix.Tasks.Compile.Cure do
       Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
 
     sources =
-      source_roots |> Enum.flat_map(&Path.wildcard(Path.join(&1, "**/*.cure"))) |> Enum.sort()
+      source_roots
+      |> Enum.flat_map(&Path.wildcard(Path.join(&1, "**/*.cure")))
+      |> Enum.uniq()
+      |> Enum.sort()
 
     output_dir = Mix.Project.compile_path()
     File.mkdir_p!(output_dir)
@@ -116,7 +119,11 @@ defmodule Mix.Tasks.Compile.Cure do
       remove_stale!(output_dir, previous_modules, modules)
 
       Enum.each(beams, fn beam ->
-        File.cp!(beam, Path.join(output_dir, Path.basename(beam)))
+        target = Path.join(output_dir, Path.basename(beam))
+        module = beam |> Path.basename(".beam") |> String.to_atom()
+        File.cp!(beam, target)
+        :code.purge(module)
+        :code.delete(module)
       end)
 
       write_manifest!(output_dir, fingerprint, modules)

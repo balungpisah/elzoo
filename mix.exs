@@ -35,7 +35,15 @@ defmodule Elzoo.MixProject do
   end
 
   def cli do
-    [preferred_envs: [setup: :test, check: :test, "elzoo.ledger": :test, "elzoo.take": :test]]
+    [
+      preferred_envs: [
+        setup: :test,
+        check: :test,
+        "elzoo.ash_spike": :test,
+        "elzoo.ledger": :test,
+        "elzoo.take": :test
+      ]
+    ]
   end
 
   defp deps do

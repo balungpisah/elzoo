@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Makes sure the test services from .agents/setup are running after an orb wakes. No installs here.
+# Makes sure the test services from .agents/setup or scripts/worker-services.py are running after wake.
 set -euo pipefail
 
+if [ -f ".elzoo-services/env.sh" ]; then
+  python3 scripts/worker-services.py up >/dev/null
+  echo "Docker worker services (PostgreSQL 19 and MinIO) are ready."
+  exit 0
+fi
+
 sudo systemctl start postgresql elzoo-minio.service
-pg_port="$(pg_conftool -s 16 main show port)"
-# Amp waits 10 s for this script; give up after 8 s so a failure is reported inside that window.
+pg_port="$(pg_conftool -s 19 main show port)"
+# Give up after 8 s so a failure is reported quickly.
 while [ "$SECONDS" -lt 8 ]; do
   if pg_isready -q -t 1 -h localhost -p "$pg_port" \
     && curl -fs --max-time 1 -o /dev/null http://127.0.0.1:9000/minio/health/ready; then

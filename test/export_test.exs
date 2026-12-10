@@ -29,8 +29,8 @@ defmodule Elzoo.ExportTest do
     instructions = plan.files[plan.instructions]
     assert instructions =~ "runtime: false"
     assert instructions =~ "208248063d64e621782cd26dd30698ee42850a89"
-    assert instructions =~ ~s({:jason, "~> 1.4.5"})
-    assert instructions =~ "not evidence for untested releases"
+    assert instructions =~ ~s({:jason, "== 1.4.5"})
+    assert instructions =~ "untested releases are outside the\nrecorded evidence"
     receipt = Jason.decode!(plan.files[plan.receipt])
     assert receipt["providers"]["jason"]["version"] == "1.4.5"
   end
@@ -39,13 +39,13 @@ defmodule Elzoo.ExportTest do
     erlexec = Elzoo.Export.plan!(ctx.registry, ["runtime/os-isolation"], ctx.destination)
     erlexec_instructions = erlexec.files[erlexec.instructions]
 
-    assert erlexec_instructions =~ ~s({:erlexec, "~> 2.6.0", runtime: false})
+    assert erlexec_instructions =~ ~s({:erlexec, "== 2.6.0", runtime: false})
 
     jason = Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination)
     jason_instructions = jason.files[jason.instructions]
 
-    assert jason_instructions =~ ~s({:jason, "~> 1.4.5"})
-    refute jason_instructions =~ ~s({:jason, "~> 1.4.5", runtime: false})
+    assert jason_instructions =~ ~s({:jason, "== 1.4.5"})
+    refute jason_instructions =~ ~s({:jason, "== 1.4.5", runtime: false})
   end
 
   test "install guidance retains explicit compile and app flags", ctx do
@@ -69,7 +69,7 @@ defmodule Elzoo.ExportTest do
     hex_plan = Elzoo.Export.plan!(hex, ["integration/json"], ctx.destination)
 
     assert hex_plan.files[hex_plan.instructions] =~
-             ~s({:jason, "~> 1.4.5", compile: false, app: false})
+             ~s({:jason, "== 1.4.5", compile: false, app: false})
 
     for flags <- [%{}, %{"compile" => true}, %{"app" => false}] do
       changed =
@@ -103,7 +103,7 @@ defmodule Elzoo.ExportTest do
       assert instructions =~
                ~s({:yamerl, git: "#{provider["url"]}", ref: "#{provider["revision"]}", depth: 1#{suffix}})
 
-      assert instructions =~ ~s({:yaml_elixir, "~> 2.12.2"})
+      assert instructions =~ ~s({:yaml_elixir, "== 2.12.2"})
       receipt = Jason.decode!(plan.files[plan.receipt])
       assert receipt["providers"]["yamerl"] == changed.providers["yamerl"]
     end

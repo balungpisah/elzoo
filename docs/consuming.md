@@ -121,10 +121,10 @@ The copied Cure compiler treats Cure warnings as errors when your project sets
 `--warnings-as-errors` on the compile); otherwise it prints them.
 Cure itself is a pinned build/test dependency (`runtime: false`); its implementation is not vendored. Your
 project resolves its own lockfile, including transitive packages such as
-Finch under Req. The receipt records the upstream versions tested in Elzoo. Generated Hex
-constraints allow patch updates for consumer resolution; that range is not a
-claim of tested compatibility. Pin the recorded versions for exact reproduction
-and rerun boundary tests after any update.
+Finch under Req. The receipt and generated Hex constraints pin the exact
+upstream versions tested in Elzoo (`==`). If existing dependencies impose
+different versions, resolve that deliberately and rerun boundary tests after
+any update.
 
 The default `Elzoo.*` / `Cure.Elzoo.*` namespace is for **application-owned
 copies**, with one coordinated revision of each module per BEAM release.

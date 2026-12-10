@@ -131,8 +131,8 @@ class CiRunnerGuardTest(unittest.TestCase):
             re.sub(r"actions/checkout@[0-9a-f]{40}", "actions/checkout@v7", CHECK_SRC, count=1),
             # Zero-indent sequence under steps
             GLEAM_SRC.replace(
-                "    steps:\n      - name: Verify the GitHub-hosted runner\n",
-                "    steps:\n    - uses: evil/action@main\n      - name: Verify the GitHub-hosted runner\n",
+                "    steps:\n      - name: Refuse a fork pull request\n",
+                "    steps:\n    - uses: evil/action@main\n      - name: Refuse a fork pull request\n",
                 1,
             ),
             # Next-line scalar value
@@ -310,6 +310,53 @@ class CiRunnerGuardTest(unittest.TestCase):
             with self.subTest(gleam_case=idx):
                 (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
                 self.assertEqual(1, self.run_guard().returncode)
+
+    def test_rejects_success_bypass_and_pre_refusal_run_step(self):
+        # success() on a downstream job runs even when a skipped upstream job had no failure
+        mutated_check = CHECK_SRC.replace(
+            "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n",
+            "    if: ${{ success() }}\n",
+            1,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(mutated_check, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fork", result.stderr)
+        (self.workflows / "symbolic-check.yml").write_text(CHECK_SRC, encoding="utf-8")
+
+        # A run: step placed before Refuse a fork pull request must be rejected
+        mutated_gleam = GLEAM_SRC.replace(
+            "    steps:\n      - name: Refuse a fork pull request\n",
+            "    steps:\n      - name: Sneaky pre-refusal step\n        run: echo pwn\n      - name: Refuse a fork pull request\n",
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(mutated_gleam, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("first-step fork refusal", result.stderr)
+
+    def test_rejects_unpinned_or_privileged_service_containers(self):
+        unpinned = re.sub(r"@sha256:[0-9a-f]{64}", "", CHECK_SRC, count=1)
+        (self.workflows / "symbolic-check.yml").write_text(unpinned, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("@sha256 digest", result.stderr)
+
+        for bad_opt in (
+            "--privileged",
+            "--cap-add=SYS_ADMIN",
+            "--pid=host",
+            "--network=host",
+            "-v /:/host",
+            "-v/:/host",
+            "--mount type=bind,source=/,target=/host",
+        ):
+            with self.subTest(bad_opt=bad_opt):
+                mutated = CHECK_SRC.replace("--health-cmd", f"{bad_opt} --health-cmd", 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("forbidden container option", result.stderr)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_byteco
 import importlib.util
 import pathlib
 import re
+import shlex
 
 MAX_WORKFLOW_BYTES = 128 * 1024
 MAX_DEPTH = 32
@@ -48,6 +49,25 @@ SHA_PIN = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
     r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$"
 )
+SERVICE_IMAGE_DIGEST = re.compile(
+    r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
+)
+FORBIDDEN_SERVICE_OPTIONS = {
+    "--privileged",
+    "--cap-add",
+    "--security-opt",
+    "--device",
+    "--pid",
+    "--ipc",
+    "--network",
+    "--net",
+    "-v",
+    "--volume",
+    "--mount",
+    "--userns",
+    "--uts",
+    "--cgroupns",
+}
 SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch|schedule)'"
 SAFE_PR_CLAUSE = (
     r"\(\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*"
@@ -57,7 +77,7 @@ FORK_JOB_IF = re.compile(
     rf"^\$\{{\{{\s*(?:{SAFE_NON_PR_CLAUSE}\s*\|\|\s*)*{SAFE_PR_CLAUSE}"
     rf"(?:\s*\|\|\s*{SAFE_NON_PR_CLAUSE})*\s*\}}\}}$"
 )
-UNCONDITIONAL_STATUS_FN = re.compile(r"\b(?:always|failure|cancelled)\s*\(", re.IGNORECASE)
+UNCONDITIONAL_STATUS_FN = re.compile(r"\b(?:always|failure|cancelled|success)\s*\(", re.IGNORECASE)
 EXPR_EVENT = re.compile(r"^\$\{\{\s*github\.event_name\s*\}\}$")
 EXPR_HEAD_REPO = re.compile(r"^\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\}$")
 EXPR_REPO = re.compile(r"^\$\{\{\s*github\.repository\s*\}\}$")
@@ -221,13 +241,39 @@ def is_fork_refusal_step(step):
     return bool(pattern.fullmatch(active))
 
 
-def has_pre_uses_fork_refusal(steps):
-    for step in steps:
-        if "uses" in step:
-            return False
-        if is_fork_refusal_step(step):
-            return True
-    return False
+def has_first_step_fork_refusal(steps):
+    return bool(steps) and is_fork_refusal_step(steps[0])
+
+
+def validate_services(path, services, job_name):
+    if not isinstance(services, dict):
+        fail(path, f"job {job_name}: services must be a mapping")
+    require_lowercase_keys(path, services, f"job {job_name} services")
+    for svc_name, svc in services.items():
+        if not isinstance(svc, dict):
+            fail(path, f"job {job_name} service {svc_name}: service definition must be a mapping")
+        require_lowercase_keys(path, svc, f"job {job_name} service {svc_name}")
+        image = svc.get("image")
+        if not isinstance(image, str) or not SERVICE_IMAGE_DIGEST.fullmatch(image):
+            fail(
+                path,
+                f"job {job_name} service {svc_name}: image {image!r} must be pinned to a @sha256 digest",
+            )
+        if "options" in svc:
+            options = svc["options"]
+            if not isinstance(options, str):
+                fail(path, f"job {job_name} service {svc_name}: options must be a string")
+            try:
+                tokens = shlex.split(options)
+            except ValueError as error:
+                fail(path, f"job {job_name} service {svc_name}: invalid options: {error}")
+            for token in tokens:
+                flag = token.split("=", 1)[0]
+                if flag in FORBIDDEN_SERVICE_OPTIONS or (token.startswith("-v") and len(token) > 2):
+                    fail(
+                        path,
+                        f"job {job_name} service {svc_name}: forbidden container option {flag!r}",
+                    )
 
 
 def validate_workflow(parser, path, required_jobs):
@@ -287,6 +333,8 @@ def validate_workflow(parser, path, required_jobs):
             validate_permissions(path, job["permissions"], f"job {job_name} permissions")
         if "defaults" in job:
             validate_defaults(path, job["defaults"], f"job {job_name} defaults")
+        if "services" in job:
+            validate_services(path, job["services"], job_name)
 
         steps = job.get("steps")
         if not isinstance(steps, list) or not steps:
@@ -306,11 +354,11 @@ def validate_workflow(parser, path, required_jobs):
             is_entry = not needs
             runs_unconditionally = isinstance(cond, str) and bool(UNCONDITIONAL_STATUS_FN.search(cond))
             if is_entry or runs_unconditionally:
-                if not (has_fork_if_gate(job) or has_pre_uses_fork_refusal(steps)):
+                if not (has_fork_if_gate(job) or has_first_step_fork_refusal(steps)):
                     fail(
                         path,
                         f"job {job_name}: reachable on fork pull_request without a safe job-level fork gate "
-                        "or an unconditional pre-uses fork refusal step",
+                        "or an unconditional first-step fork refusal step",
                     )
 
 

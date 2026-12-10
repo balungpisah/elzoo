@@ -289,6 +289,25 @@ class SetupGleamTest(unittest.TestCase):
         handler = setup_gleam._NoRedirect()
         self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "https://example.invalid/"))
 
+    def test_http_get_rejects_oversized_body_and_bounds_error_body(self):
+        with unittest.mock.patch.object(setup_gleam._OPENER, "open") as opened:
+            resp = opened.return_value.__enter__.return_value
+            resp.status = 200
+            resp.headers = {}
+            resp.read.return_value = b"x" * 17
+            with self.assertRaisesRegex(ValueError, "exceeded 16 bytes"):
+                setup_gleam.http_get("https://objects.githubusercontent.com/x", {}, max_bytes=16)
+            resp.read.assert_called_once_with(17)
+
+        payload = b"e" * (setup_gleam.MAX_ERROR_BYTES + 128)
+        err = urllib.error.HTTPError(
+            "https://api.github.com/x", 502, "Bad Gateway", {}, io.BytesIO(payload)
+        )
+        with unittest.mock.patch.object(setup_gleam._OPENER, "open", side_effect=err):
+            status, _headers, body = setup_gleam.http_get("https://api.github.com/x", {})
+        self.assertEqual(502, status)
+        self.assertEqual(setup_gleam.MAX_ERROR_BYTES, len(body))
+
 
 if __name__ == "__main__":
     unittest.main()
