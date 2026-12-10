@@ -3210,3 +3210,8 @@ fail). Listed finite scenarios, not a proof.
   deadline settles the ready event as `approval_refused`; a release still
   waiting does not block later eligible work. A paused ready slot is
   reconsidered when a drain can select it.
+- **2026-12-10 (breaking):** Completion evidence rows written to the evidence stream
+  and read by `ResultReader` now use canonical OTP-invariant `EZC1` binary framing via
+  `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
+  matching `workflow/run-approval-release` and replacing raw ETF. **To move:** write
+  and read `"completion"` evidence rows with `Elzoo.EffectIntent.Model`.

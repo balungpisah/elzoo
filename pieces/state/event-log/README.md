@@ -61,6 +61,12 @@ identity. Ordinary `read/4` works with either provider.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Constant-size checkpoint boundary witness, atomic confirmation, per-stream prefix identity, and bounded replay pagination:
+  - `Elzoo.DurableLog.Codec` checkpoint format advances to version 2 (`seen` stores only the single boundary witness `%{applied => digest}` or `%{}` at revision 0, fixed 42 bytes when non-empty; `seen` maps with other keys are rejected by `checkpoint_valid?/1`). **To move:** re-take checkpoints under the new codec before upgrading readers.
+  - `Elzoo.DurableLog.Confirmation.confirm/5` reads the full candidate range in one atomic Store call (`:read_at` for 1-row batches, `:read` for multi-row batches), strips `staged_tail`, returns `:superseded` on any rival committed row, and returns `{:unknown, {:pruned, low_water}}` when pruned.
+  - `Elzoo.DurableLog.Store.prefix_identity?/1` expects the 32-byte per-stream v2 token (`<<installation::128, global::signed-big-64, stream::signed-big-64>>`), replacing the 24-byte global token.
+  - `Elzoo.DurableLog.Store` adds optional callbacks `checkpoint_snapshot/3`, `previous_checkpoint/5`, and `pending_snapshot/3` (implemented by `Memory`, `Postgres`, and `AuditLog.Store`); `Writer` caps `read_replay` pagination at 10,000 pages.
+
 - ELZ-568 (#1440) adds the optional Store operation
   `read_with_prefix_identity/4`. Existing providers and readers continue to use
   ordinary `read/4`. Providers that implement attestation can expose it to

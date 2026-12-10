@@ -704,14 +704,14 @@ defmodule Elzoo.DurableUnitTest do
     assert {:committed, 2} = Memory.retain(ctx.raw, "unit", 0, 2, :crypto.strong_rand_bytes(16))
     assert {:shutdown, :durable_unit_recovery_failed} = recovery_exit(ctx.opts)
 
-    small_opts = Keyword.merge(ctx.opts, stream: "bounded", max_checkpoint_bytes: 250)
+    small_opts = Keyword.merge(ctx.opts, stream: "bounded", max_checkpoint_bytes: 120)
     small = start(small_opts)
     for i <- 1..6, do: assert({:ok, :applied} = DurableUnit.step(small, "#{i}", {1, i, false}))
     assert {:rejected, :checkpoint_too_large} = DurableUnit.checkpoint(small)
     assert {:ok, :none} = Memory.latest_checkpoint(ctx.raw, "bounded", 1)
     {:ok, log, head} = Log.read(ctx.store, "bounded", 1, 100)
     replay = Log.replay(log, head, DurableUnit.fold(small_opts))
-    assert map_size(replay.seen) == 12
+    assert map_size(replay.seen) == 1 and Map.has_key?(replay.seen, 12)
     assert length(replay.model.completed) == 2
     GenServer.stop(small)
     recovered = start(small_opts)
@@ -735,7 +735,7 @@ defmodule Elzoo.DurableUnitTest do
       if checkpoint? do
         assert {:committed, 6} = DurableUnit.checkpoint(unit)
         assert {:ok, checkpoint} = Memory.latest_checkpoint(ctx.raw, "retention-true", 1)
-        assert map_size(checkpoint.seen) == 6
+        assert map_size(checkpoint.seen) == 1 and Map.has_key?(checkpoint.seen, 6)
         assert length(decode(checkpoint.model).completed) == 2
       end
 

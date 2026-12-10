@@ -282,7 +282,9 @@ defmodule Elzoo.RunEngineFailedFinishTest do
       }
 
       {:committed, sequence} =
-        DurableLog.Writer.append(c.evidence, [{"completion", 1, binary(event)}])
+        DurableLog.Writer.append(c.evidence, [
+          {"completion", 1, Elzoo.EffectIntent.Model.binary(event)}
+        ])
 
       {:ok, owner} = Run.status(c.run, "run")
 
@@ -358,7 +360,7 @@ defmodule Elzoo.RunEngineFailedFinishTest do
       assert {:committed, 1} = DurableLog.Memory.append(memory, "evidence", 0, [row], [])
       assert {:failed, _} = RunEngine.result(engine, scope(), limits())
       key = {"evidence", row.sequence}
-      event = :erlang.binary_to_term(row.payload, [:safe])
+      {:ok, event} = Elzoo.EffectIntent.Model.decode_term(row.payload, 131_072)
 
       for changed <- [
             %{event | run_id: "other-run"},
@@ -367,7 +369,7 @@ defmodule Elzoo.RunEngineFailedFinishTest do
             %{event | action_id: "other-action"},
             Map.put(event, :extra, "x")
           ] do
-        valid = %{row | payload: binary(changed)}
+        valid = %{row | payload: Elzoo.EffectIntent.Model.binary(changed)}
         valid = %{valid | digest: DurableLog.digest(valid)}
 
         assert :ok =
@@ -424,7 +426,9 @@ defmodule Elzoo.RunEngineFailedFinishTest do
           )
 
         {:committed, sequence} =
-          DurableLog.Writer.append(writer, [{"completion", 1, binary(event)}])
+          DurableLog.Writer.append(writer, [
+            {"completion", 1, Elzoo.EffectIntent.Model.binary(event)}
+          ])
 
         GenServer.stop(writer)
         %{stream: "other-evidence", sequence: sequence}
@@ -432,7 +436,7 @@ defmodule Elzoo.RunEngineFailedFinishTest do
 
       # A valid row of this Run, Attempt and operation that names another action.
       other_action = fn c ->
-        row = binary(%{event | action_id: "other-action"})
+        row = Elzoo.EffectIntent.Model.binary(%{event | action_id: "other-action"})
         {:committed, sequence} = DurableLog.Writer.append(c.evidence, [{"completion", 1, row}])
         %{stream: "evidence", sequence: sequence}
       end
@@ -1012,8 +1016,15 @@ defmodule Elzoo.RunEngineFailedFinishTest do
     {:ok, rows, _head} = DurableLog.read(c.run_store, "runs", 1, 1_000)
 
     for %{kind: "run", payload: payload} <- rows,
-        {:terminal, "run", _, _, _, _} = event <- [:erlang.binary_to_term(payload, [:safe])],
+        {:ok, {:terminal, "run", _, _, _, _} = event} <- [
+          Elzoo.EffectIntent.Model.decode_term(payload, 131_072)
+        ],
         do: event
+  end
+
+  defp decode(%{kind: kind, payload: payload}) when kind in ["completion", "run"] do
+    {:ok, term} = Elzoo.EffectIntent.Model.decode_term(payload, 131_072)
+    term
   end
 
   defp decode(row), do: :erlang.binary_to_term(row.payload, [:safe])
@@ -1042,7 +1053,11 @@ defmodule Elzoo.RunEngineFailedFinishTest do
 
   # The row with another action ID, its digest made valid again.
   defp altered(row) do
-    altered = %{row | payload: binary(%{decode(row) | action_id: "other-action"})}
+    altered = %{
+      row
+      | payload: Elzoo.EffectIntent.Model.binary(%{decode(row) | action_id: "other-action"})
+    }
+
     %{altered | digest: DurableLog.digest(altered)}
   end
 

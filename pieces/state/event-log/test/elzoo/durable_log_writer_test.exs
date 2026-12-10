@@ -196,7 +196,7 @@ defmodule Elzoo.DurableLog.WriterTest do
              ])
 
     assert %{model: 2, cursor: {2, false, []}, seen: seen} = :sys.get_state(writer).replay
-    assert map_size(seen) == 2
+    assert map_size(seen) == 1 and Map.has_key?(seen, 2)
     assert {:ok, [item]} = Memory.pending(s, "writer", 10)
     assert {item.sequence, item.position, item.idempotency_key} == {2, 1, "writer/2/1"}
   end
@@ -1355,18 +1355,23 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
       for seq <- (r.expected + 1)..(r.expected + length(r.values)),
           do: if(seq <= m.low, do: :pruned, else: Enum.at(m.rows, seq - 1, :absent))
 
+    committed = Enum.reject(cells, &(&1 == :absent))
+
     cond do
-      :absent in cells ->
+      :pruned in cells ->
+        {:unknown, {:pruned, m.low}}
+
+      committed == [] ->
         {:unknown, :unfenced}
 
-      :pruned in cells ->
-        {:unknown, :malformed}
+      Enum.any?(committed, fn {id, _} -> id != r.id end) ->
+        :superseded
+
+      :absent in cells ->
+        {:unknown, :mismatch}
 
       cells == Enum.map(r.values, &{r.id, &1}) ->
         {:committed, r.expected + length(cells)}
-
-      length(Enum.uniq(Enum.map(cells, &elem(&1, 0)))) == 1 && elem(hd(cells), 0) != r.id ->
-        :superseded
 
       true ->
         {:unknown, :mismatch}
@@ -1416,7 +1421,8 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
     n = length(m.rows)
 
     if n > m.low && not m.damaged && is_nil(m.pending) do
-      seen = Map.new(expected_records(m), &{&1.sequence, &1.digest})
+      last = List.last(expected_records(m))
+      seen = %{last.sequence => last.digest}
 
       c = %{
         stream: @stream,

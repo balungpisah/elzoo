@@ -2013,8 +2013,14 @@ defmodule Elzoo.Artifact do
           {:ok, members} ->
             select_index_page(view, members, ids, mode, write?)
 
-          reason when reason in [:invalid, :pruned_child] ->
+          :invalid ->
             recover_index(view)
+
+          :pruned_child ->
+            case recover_index(view) do
+              {:error, :index_repair_limit} -> :pruned_child
+              other -> other
+            end
 
           :retained ->
             :retained

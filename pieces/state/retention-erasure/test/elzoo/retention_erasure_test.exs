@@ -16,6 +16,7 @@ defmodule Elzoo.RetentionErasureTest do
     Harness,
     IdleRepo,
     LogRepo,
+    RepeatableRepo,
     TestKek,
     TestRepo
   }
@@ -28,6 +29,12 @@ defmodule Elzoo.RetentionErasureTest do
     [[version]] = Harness.query!(AdminRepo, "SELECT current_setting('server_version_num')").rows
     assert String.to_integer(version) in 190_000..199_999
     Harness.start!(TestRepo, pool_size: 4)
+
+    Harness.start!(RepeatableRepo,
+      pool_size: 2,
+      parameters: [default_transaction_isolation: "repeatable read"]
+    )
+
     :ok
   end
 
@@ -319,8 +326,8 @@ defmodule Elzoo.RetentionErasureTest do
 
       # put/3 takes the newest version, 2, whose wrapped key is bound to version 1.
       assert RE.put(v, "A", "a3") == {:error, :unavailable}
-      admin!(~s|DELETE FROM "#{p}".elzoo_vault_keys WHERE subject = 'A' AND version = 1|)
       admin!(~s|UPDATE "#{p}".elzoo_vault_entries SET key_version = 2 WHERE subject = 'A'|)
+      admin!(~s|DELETE FROM "#{p}".elzoo_vault_keys WHERE subject = 'A' AND version = 1|)
       assert RE.fetch(v, ctx.a1) == {:error, :unavailable}
       assert RE.fetch(v, ctx.a2) == {:error, :unavailable}
       assert RE.fetch(v, ctx.b1) == {:ok, "b1-plaintext"}
@@ -347,21 +354,20 @@ defmodule Elzoo.RetentionErasureTest do
       assert RE.fetch(plain, r2) == {:ok, "second"}
     end
 
-    test "two first puts that both pass the lock store one version 1 (ON CONFLICT, re-read)",
+    test "two concurrent first puts serialize under FOR UPDATE and store one version 1 without duplicate key generation",
          %{p: p, kek: kek} do
-      # A subject row with no key yet; both puts take FOR SHARE and both generate a key.
+      # A subject row with no key yet; the first put holds FOR UPDATE and generates version 1
+      # while the second waits on the lock, then reads and unwraps version 1 directly.
       admin!(~s|INSERT INTO "#{p}".elzoo_vault_subjects (subject, state) VALUES ('S', 'active')|)
       gated = vault(p, TestKek.gated(kek, self()))
-      tasks = for label <- ["one", "two"], do: Task.async(fn -> RE.put(gated, "S", label) end)
+      t1 = Task.async(fn -> RE.put(gated, "S", "one") end)
       h1 = receive_kek_call(:current)
-      h2 = receive_kek_call(:current)
-      [t1] = Enum.filter(tasks, &(&1.pid == h1))
-      [t2] = Enum.filter(tasks, &(&1.pid == h2))
+      t2 = Task.async(fn -> RE.put(gated, "S", "two") end)
+      assert await_blocked(p, 1, [t2]) == :blocked
       send(h1, :release)
       assert {:ok, r1} = Task.await(t1)
-      send(h2, :release)
-      # The second put's insert does nothing; it re-reads and unwraps the stored version 1.
-      assert receive_kek_call(1) == h2
+      # The second put unblocks after commit and unwraps the committed version 1 directly.
+      h2 = receive_kek_call(1)
       send(h2, :release)
       assert {:ok, r2} = Task.await(t2)
 
@@ -379,7 +385,7 @@ defmodule Elzoo.RetentionErasureTest do
         put = Task.async(fn -> RE.put(gated, subject, "racing") end)
         holder = receive_kek_call(if existing?, do: 1, else: :current)
         erase = Task.async(fn -> RE.erase(v, subject) end)
-        # With FOR SHARE the erase waits for the put; without it the erase commits now.
+        # With FOR UPDATE the erase waits for the put; without it the erase commits now.
         assert await_blocked(p, 1, [erase]) == :blocked
         send(holder, :release)
         assert {:ok, ref} = Task.await(put)
@@ -713,6 +719,56 @@ defmodule Elzoo.RetentionErasureTest do
       blob = :erlang.term_to_binary(results)
       assert :binary.match(blob, key) == :nomatch
       assert :binary.match(blob, TestKek.bytes(kek, 1)) == :nomatch
+    end
+  end
+
+  describe "8. Wave 2 isolation and composite FK invariants" do
+    test "REPEATABLE READ refuses put/3 and erase/2 with :unavailable and writes zero rows", %{
+      p: p,
+      v: v,
+      kek: kek
+    } do
+      rr_vault = vault(p, TestKek.need(kek), RepeatableRepo)
+
+      assert {:ok, "repeatable read"} =
+               RepeatableRepo.transaction(fn ->
+                 [[level]] =
+                   Harness.query!(RepeatableRepo, "SELECT current_setting('transaction_isolation')").rows
+
+                 level
+               end)
+
+      ref = put!(v, "S-iso", "secret")
+      assert {:error, :unavailable} = RE.put(rr_vault, "S-new", "payload")
+      assert {:error, :unavailable} = RE.put(rr_vault, "S-iso", "payload2")
+      assert {:error, :unavailable} = RE.erase(rr_vault, "S-iso")
+
+      assert RE.status(v, "S-new") == {:ok, :absent}
+      assert RE.status(v, "S-iso") == {:ok, :active}
+      assert RE.fetch(v, ref) == {:ok, "secret"}
+      assert count(p, "elzoo_vault_entries", "S-iso") == 1
+    end
+
+    test "composite FK on elzoo_vault_entries rejects orphan entries and cascades key deletion", %{
+      p: p,
+      v: v
+    } do
+      ref = put!(v, "S-fk", "payload")
+      assert count(p, "elzoo_vault_entries", "S-fk") == 1
+
+      # Inserting an entry pointing to a nonexistent (subject, key_version) fails with FK violation.
+      assert {:error, %Postgrex.Error{postgres: %{code: :foreign_key_violation}}} =
+               SQL.query(
+                 AdminRepo,
+                 ~s|INSERT INTO "#{p}".elzoo_vault_entries (ref, subject, key_version, envelope) VALUES ('v1_orphan_ref_000000000000', 'S-fk', 99, '\\x00'::bytea)|,
+                 [],
+                 log: false
+               )
+
+      # Deleting the key row cascades to delete all dependent entry rows automatically.
+      admin!(~s|DELETE FROM "#{p}".elzoo_vault_keys WHERE subject = 'S-fk' AND version = 1|)
+      assert count(p, "elzoo_vault_entries", "S-fk") == 0
+      assert RE.fetch(v, ref) == {:error, :not_found}
     end
   end
 end

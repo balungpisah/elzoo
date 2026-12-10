@@ -167,15 +167,30 @@ defmodule Elzoo.DurableLog.DomainTest do
       {2, true,
        [{2, :gap}, {1, :out_of_order}, {:corrupt, 3, :digest_mismatch}, {:truncated, 4, 2}]}
 
-    seen = %{1 => <<1::256>>, 2 => <<2::256>>}
+    seen = %{2 => <<2::256>>}
     assert {:ok, ^cursor} = Codec.decode_cursor(Codec.cursor_bytes(cursor))
+    assert {:ok, %{}} = Codec.decode_seen(Codec.seen_bytes(%{}))
     assert {:ok, ^seen} = Codec.decode_seen(Codec.seen_bytes(seen))
+    assert byte_size(Codec.seen_bytes(seen)) == 42
 
     for bytes <- [<<>>, <<1>>, <<1, 0::64, 2, 0::32>>, <<1, 0::64, 1, 1::32, 255, 1::64>>] do
       assert {:error, :malformed} = Codec.decode_cursor(bytes)
     end
 
-    assert {:error, :malformed} = Codec.decode_seen(<<1, 1::32>>)
-    assert {:error, :malformed} = Codec.decode_seen(<<1, 2::32, 1::64, 0::256, 1::64, 0::256>>)
+    for bad_seen <- [
+          <<>>,
+          <<1, 1::32>>,
+          <<1, 1::32, 1::64, 0::256>>,
+          <<2, 0, 0>>,
+          <<2, 1, 0::64, 0::256>>,
+          <<2, 1, 1::64, 0::248>>,
+          <<2, 2, 1::64, 0::256, 2::64, 0::256>>
+        ] do
+      assert {:error, :malformed} = Codec.decode_seen(bad_seen)
+    end
+
+    assert_raise ArgumentError, fn ->
+      Codec.seen_bytes(%{1 => <<1::256>>, 2 => <<2::256>>})
+    end
   end
 end

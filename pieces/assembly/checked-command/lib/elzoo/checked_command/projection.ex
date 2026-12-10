@@ -587,7 +587,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- value == response,
          true <- binding == Codec.mutation_binding(canonical, writes, response),
          true <-
-           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
+           byte_size(Codec.encode_term(response)) <= @max_response_bytes do
       :ok
     else
       _ -> {:error, :malformed}
@@ -1068,7 +1068,7 @@ defmodule Elzoo.CheckedCommand.Projection do
        ) do
     if map_size(result) == 2 and Values.uint?(revision, 1, anchor) and
          Values.portable_value(response) == {:ok, response} and
-         byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes,
+         byte_size(Codec.encode_term(response)) <= @max_response_bytes,
        do: :ok,
        else: {:error, :malformed}
   end

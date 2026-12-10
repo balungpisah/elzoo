@@ -376,7 +376,7 @@ handle or calling an Assembly helper. For a tenant already validated as a
 ```elixir
 "cc1:" <>
   Base.url_encode64(
-    :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
+    <<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>,
     padding: false
   )
 ```
@@ -390,7 +390,7 @@ boundaries; no private handle inspection or adapter wrapper is needed:
 stream =
   "cc1:" <>
     Base.url_encode64(
-      :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
+      <<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>,
       padding: false
     )
 
@@ -572,6 +572,8 @@ are finite evidence, not proofs of production durability, host identity,
 external effects or universally exactly-once behavior.
 
 ## Changes
+
+- **2026-12-10 (breaking):** Replaced `:erlang.term_to_binary` / `:erlang.binary_to_term` across records, canonical requests, mutation bindings, checkpoints, approval owner digests, resource/response bounds, and tenant stream names with canonical OTP-invariant `EZC1` binary framing and deterministic length-prefixed stream framing (`"cc1:" <> Base.url_encode64(<<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>, padding: false)`). Rejects raw ETF (`131`), non-canonical varints/integers, unknown atoms, unsorted/duplicate map keys, nesting depth above 64, and trailing bytes. **To move:** re-initialize tenant streams and checkpoints under the new framing.
 
 - ELZ-418: no lifetime cap for a tenant. Breaking:
   - `execute/3` requires `now` in the context and `issued_at_ms` in the request;

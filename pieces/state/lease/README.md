@@ -202,6 +202,12 @@ review history, the ownership decision and the scenario plan.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Ambiguous completion refusal, hot-path schema check removal, multi-key sweep receipts, and wrapped-Store composition:
+  - `complete/4` now refuses `LeaseAmbiguous` keys (such as `:pruned_prefix` or unreadable/corrupt latest lease records) with `{:lease_refused, %{reason: ..., status: :ambiguous, ...}}` instead of permitting completion, proved in Cure by `ambiguous_refuses_complete`, `free_permits_complete`, `active_permits_complete`, and `stale_permits_complete` (replacing `complete_permits`). **To move:** resolve ambiguous keys via `seize/5` before calling `complete/4`.
+  - `Elzoo.Lease.Postgres` runs the OD-1a `schema_check/1` at `new/2` and on demand via `schema_check/1`, removing per-call `information_schema` polling from hot-path transactions, and uses a repo-availability guard so stopped Repos return `{:error, :unavailable}` before write attempts.
+  - Indeterminate `claim_expired/5` sweeps return `info.receipts` covering every key written inside the sweep transaction so callers can confirm all keys individually.
+  - `Lease.new/1` and `Elzoo.Lease.Postgres` accept wrapped Stores implementing `unwrap/1` and `attribute_append!/4` (such as `Elzoo.AuditLog.Store`), applying transaction-local attribution to single-key and multi-key lease writes.
+
 - ELZ-551 (2026-12-03): the OD-1a schema check accepts `integration/sql`'s
   lookup migration (ELZ-454) on the Store's prefix: the `lookup_key` column
   and its bounds check, only together and only in exactly their definitions

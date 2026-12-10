@@ -238,3 +238,8 @@ values and context; status deliberately omits them. This is not a hostile-BEAM-c
 sandbox. Source copies use one application-owned namespace; redistributed libraries
 must rename modules/MFAs and bare Cure record tags (`State`, `Config`, `Decision`
 and dependency tags), as exercised by the copy test.
+
+## Changes
+
+- **2026-12-10 (breaking):** Replaced `:erlang.term_to_binary` / `:erlang.binary_to_term` with canonical OTP-invariant `EZC1` binary framing (`Model.binary/1`, `Model.decode_term/2`, and `Binding.compile!/1` descriptor digest). Rejects raw ETF (`131`), non-canonical varints/integers, unknown atoms, unsorted/duplicate map keys, nesting depth above 64, and trailing bytes. Also aligns checkpoint `seen` sizing with `state/event-log` v2 O(1) boundary witnesses. **To move:** re-initialize intent streams and bindings under the new codec.
+

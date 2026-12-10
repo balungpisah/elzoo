@@ -1301,7 +1301,7 @@ defmodule Elzoo.EffectIntent.HistoryTest do
         {:ok, checkpoint} = Store.read(store, :latest_checkpoint, [stream, 1])
         {:ok, head} = Store.read(store, :head, [stream])
         {:ok, row, _} = Store.read(store, :read_at, [stream, checkpoint.sequence])
-        reservation = :erlang.binary_to_term(row.payload, [:safe])
+        {:ok, reservation} = Model.decode_term(row.payload, 131_072)
 
         response =
           Agent.get_and_update(control, fn s ->
@@ -1661,8 +1661,56 @@ defmodule Elzoo.EffectIntent.HistoryTest do
         nil
 
       bytes ->
-        {1, event, attempt, _time, _digest} = :erlang.binary_to_term(bytes, [:safe])
+        {:ok, {1, event, attempt, _time, _digest}} = Model.decode_term(bytes, 131_072)
         {event, attempt}
     end
+  end
+
+  test "Wave 2: EffectIntent.Model uses OTP-invariant EZC1 canonical framing and rejects ETF or non-canonical blobs" do
+    sample = %{
+      tuple_key: %{{1, :settlement} => <<1, 2, 3>>, {2, :contradiction} => nil},
+      bools: [true, false, nil],
+      ints: [0, 1, -1, 1_000_000_000_000_000_000_000],
+      float: 1.5,
+      nested: {:step, 1, :Arm, 0}
+    }
+
+    encoded = Model.binary(sample)
+    assert <<"EZC1", _::binary>> = encoded
+    assert {:ok, ^sample} = Model.decode_term(encoded, 131_072)
+
+    # Raw ETF (magic 131) is refused.
+    etf = :erlang.term_to_binary(sample, [:deterministic])
+    assert {:error, :encoding} = Model.decode_term(etf, 131_072)
+
+    # Trailing bytes are refused.
+    assert {:error, :encoding} = Model.decode_term(encoded <> <<0>>, 131_072)
+
+    # Non-canonical integers (small uint8 under tag 3, leading zero byte, non-canonical varint) are refused.
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 3, 0, 1, 42>>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 3, 0, 2, 0, 1>>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 5, 0x80, 0x00>>, 131_072)
+
+    # Unknown atom is refused without interning.
+    unknown = "elzoo_never_interned_wave2_atom_42"
+
+    assert {:error, :encoding} =
+             Model.decode_term(<<"EZC1", 6, byte_size(unknown), unknown::binary>>, 131_072)
+
+    # Boolean/nil encoded under atom tag 6 instead of tags 0/1/2 is refused.
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 6, 3, "nil">>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 6, 4, "true">>, 131_072)
+
+    # Unsorted or duplicate map keys are refused.
+    k_a = <<5, 1, "a">>
+    k_b = <<5, 1, "b">>
+    unsorted_map = <<"EZC1", 9, 2, k_b::binary, 0, k_a::binary, 0>>
+    duplicate_map = <<"EZC1", 9, 2, k_a::binary, 0, k_a::binary, 1>>
+    assert {:error, :encoding} = Model.decode_term(unsorted_map, 131_072)
+    assert {:error, :encoding} = Model.decode_term(duplicate_map, 131_072)
+
+    # Excessive nesting depth (> 64) is refused cleanly.
+    deep = Enum.reduce(1..70, <<0>>, fn _, acc -> <<8, 1, acc::binary>> end)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", deep::binary>>, 131_072)
   end
 end

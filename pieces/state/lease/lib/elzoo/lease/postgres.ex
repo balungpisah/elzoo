@@ -15,7 +15,7 @@ defmodule Elzoo.Lease.Postgres do
   `Elzoo.DurableLog.Postgres.Migration` only (tables `elzoo_log_heads` and
   `elzoo_log_records` under the Store's prefix) and fails closed with
   `{:error, {:schema, detail}}` on any other table shape, checked at `new/2`
-  and before the first statement of every transaction. One optional group is
+  and available on demand via `schema_check/1`. One optional group is
   accepted only whole and only in exactly its catalog rendering: the nullable
   `lookup_key` column (plain: not generated, not identity, not of a domain)
   and the `elzoo_record_lookup_key_bounds` check of `integration/sql`'s
@@ -35,7 +35,7 @@ defmodule Elzoo.Lease.Postgres do
 
   @transaction_timeout_grace 1_000
 
-  defstruct [:repo, :prefix, :fold, :limits, :timeout, :hook]
+  defstruct [:repo, :prefix, :fold, :limits, :timeout, :hook, :audit_store]
 
   # Migration v1 pin (OD-1a): columns as {name, data_type, is_nullable, column_default}
   # and constraints as {name, type, definition} exactly as PostgreSQL renders them.
@@ -77,8 +77,24 @@ defmodule Elzoo.Lease.Postgres do
                       "CHECK (((lookup_key IS NULL) OR ((octet_length(lookup_key) >= 1) AND (octet_length(lookup_key) <= 512))))"}
   @record_fields "stream, sequence, kind, schema_version, payload, nonce, digest"
 
-  @doc "Build the Adapter from the Store term; checks the schema shape (OD-1a)."
-  def new({Postgres, opts}, lease_opts) do
+  @doc "Build the Adapter from the Store term (raw or audited wrapper); checks the schema shape once (OD-1a)."
+  def new({Postgres, opts}, lease_opts), do: build(opts, nil, lease_opts)
+
+  def new({module, _} = wrapper, lease_opts) when is_atom(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :unwrap, 1) and
+         function_exported?(module, :attribute_append!, 4) do
+      case module.unwrap(wrapper) do
+        {Postgres, opts} -> build(opts, wrapper, lease_opts)
+        _ -> {:error, {:invalid, :store}}
+      end
+    else
+      {:error, {:invalid, :store}}
+    end
+  end
+
+  def new(_, _), do: {:error, {:invalid, :store}}
+
+  defp build(opts, audit_store, lease_opts) do
     opts = Map.new(opts)
 
     backend = %__MODULE__{
@@ -87,7 +103,8 @@ defmodule Elzoo.Lease.Postgres do
       fold: opts.fold,
       limits: opts.limits,
       timeout: Keyword.get(lease_opts, :timeout_ms, 30_000),
-      hook: Keyword.get(lease_opts, :test_hook)
+      hook: Keyword.get(lease_opts, :test_hook),
+      audit_store: audit_store
     }
 
     cond do
@@ -315,22 +332,18 @@ defmodule Elzoo.Lease.Postgres do
 
   @doc """
   The holder's non-terminal write on PostgreSQL: rows of a lease kind are
-  refused with `{:error, {:invalid, :records}}` before any Store call, then the
-  OD-1a shape check, then the ready Store's append.
+  refused with `{:error, {:invalid, :records}}` before any Store call, then
+  the ready Store's append.
   """
   def store_write(backend, store, key, revision, rows, outbox, request) do
-    cond do
-      lease_row?(rows) ->
-        {:error, {:invalid, :records}}
-
-      caller_transaction?(backend) ->
-        {:rejected, :caller_transaction}
-
-      true ->
-        case schema_check(backend) do
-          :ok -> Store.write(store, :append, [key, revision, rows, outbox], request)
-          {:error, reason} -> {:error, reason}
-        end
+    if lease_row?(rows) do
+      {:error, {:invalid, :records}}
+    else
+      case repo_guard(backend) do
+        :ok -> Store.write(store, :append, [key, revision, rows, outbox], request)
+        :caller_transaction -> {:rejected, :caller_transaction}
+        :unavailable -> {:error, :unavailable}
+      end
     end
   end
 
@@ -339,17 +352,12 @@ defmodule Elzoo.Lease.Postgres do
   defp lease_row?([_ | rest]), do: lease_row?(rest)
   defp lease_row?(_), do: false
 
-  @doc "Confirm by nonce only after the caller and OD-1a schema fences pass."
+  @doc "Confirm by nonce after the caller-transaction and repo availability fence passes."
   def confirm(backend, store, key, expected, nonce, rows) do
-    cond do
-      caller_transaction?(backend) ->
-        {:error, :caller_transaction}
-
-      true ->
-        case schema_check(backend) do
-          :ok -> Log.confirm(store, key, expected, nonce, rows)
-          {:error, reason} -> {:error, reason}
-        end
+    case repo_guard(backend) do
+      :ok -> Log.confirm(store, key, expected, nonce, rows)
+      :caller_transaction -> {:error, :caller_transaction}
+      :unavailable -> {:error, :unavailable}
     end
   end
 
@@ -366,59 +374,65 @@ defmodule Elzoo.Lease.Postgres do
   end
 
   defp transact(backend, key, fun) do
-    Process.put({__MODULE__, :wrote}, nil)
-
-    # A malformed reply inside the transaction is reported here after the
-    # Repo's rollback; the post-commit hooks run outside this catch and keep
-    # their own failure semantics.
-    outcome =
-      try do
-        {:ok,
-         backend.repo.transaction(
-           fn ->
-             check_shape!(backend)
-             lock_timeout!(backend)
-             hook(backend, :before_lock, key)
-             insert_head(backend, key)
-             head = lock_head(backend, key, "FOR UPDATE")
-             hook(backend, :after_lock, key)
-             now = clock(backend)
-             hook(backend, :after_clock, key)
-             latest = latest(backend, key, head)
-
-             case fun.(%{
-                    key: key,
-                    revision: head.revision,
-                    low_water: head.low_water,
-                    latest: latest,
-                    now: now
-                  }) do
-               {:refuse, result} -> backend.repo.rollback({:refuse, result})
-               {:write, rows, request, result} -> write!(backend, key, head, rows, request, result)
-             end
-           end,
-           timeout: transaction_timeout(backend)
-         )}
-      rescue
-        e -> {:done, failure(e)}
-      catch
-        :throw, :malformed -> {:done, malformed_failure()}
-        :exit, reason -> {:done, failure(reason)}
-      end
+    Process.put({__MODULE__, :wrote}, [])
 
     try do
-      case outcome do
-        {:done, result} ->
-          result
+      # A malformed reply inside the transaction is reported here after the
+      # Repo's rollback; the post-commit hooks run outside this catch and keep
+      # their own failure semantics.
+      outcome =
+        try do
+          {:ok,
+           backend.repo.transaction(
+             fn ->
+               lock_timeout!(backend)
+               hook(backend, :before_lock, key)
+               insert_head(backend, key)
+               head = lock_head(backend, key, "FOR UPDATE")
+               hook(backend, :after_lock, key)
+               now = clock(backend)
+               hook(backend, :after_clock, key)
+               latest = latest(backend, key, head)
 
-        {:ok, result} ->
-          if match?({:ok, _}, result), do: hook(backend, :after_commit, key)
-          unwrap(result)
+               case fun.(%{
+                      key: key,
+                      revision: head.revision,
+                      low_water: head.low_water,
+                      latest: latest,
+                      now: now
+                    }) do
+                 {:refuse, result} ->
+                   backend.repo.rollback({:refuse, result})
+
+                 {:write, rows, request, result} ->
+                   write!(backend, key, head, rows, request, result)
+               end
+             end,
+             timeout: transaction_timeout(backend)
+           )}
+        rescue
+          e -> {:done, failure(e, :single)}
+        catch
+          :throw, :malformed -> {:done, malformed_failure(:single)}
+          :exit, reason -> {:done, failure(reason, :single)}
+        end
+
+      try do
+        case outcome do
+          {:done, result} ->
+            result
+
+          {:ok, result} ->
+            if match?({:ok, _}, result), do: hook(backend, :after_commit, key)
+            unwrap(result, :single)
+        end
+      rescue
+        e -> failure(e, :single)
+      catch
+        :exit, reason -> failure(reason, :single)
       end
-    rescue
-      e -> failure(e)
-    catch
-      :exit, reason -> failure(reason)
+    after
+      Process.delete({__MODULE__, :wrote})
     end
   end
 
@@ -438,79 +452,82 @@ defmodule Elzoo.Lease.Postgres do
   end
 
   defp sweep_transact(backend, keys, limit, fun, free_fun) do
-    Process.put({__MODULE__, :wrote}, nil)
+    Process.put({__MODULE__, :wrote}, [])
     acc0 = %{held: [], refused: %{}, skipped_locked: [], skipped: []}
 
-    outcome =
-      try do
-        {:ok,
-         backend.repo.transaction(
-           fn ->
-             check_shape!(backend)
-             lock_timeout!(backend)
-
-             Enum.reduce(Enum.sort(keys), acc0, fn key, acc ->
-               if length(acc.held) >= limit do
-                 %{acc | skipped: acc.skipped ++ [key]}
-               else
-                 case lock_or_probe(backend, key) do
-                   :locked_elsewhere ->
-                     %{acc | skipped_locked: acc.skipped_locked ++ [key]}
-
-                   :absent ->
-                     %{acc | refused: Map.put(acc.refused, key, free_fun.(key))}
-
-                   {:ok, head} ->
-                     now = clock(backend)
-                     hook(backend, :after_clock, key)
-                     latest = latest(backend, key, head)
-
-                     case fun.(%{
-                            key: key,
-                            revision: head.revision,
-                            low_water: head.low_water,
-                            latest: latest,
-                            now: now
-                          }) do
-                       {:refuse, refusal} ->
-                         %{acc | refused: Map.put(acc.refused, key, refusal)}
-
-                       {:write, rows, request, held} ->
-                         write!(backend, key, head, rows, request, held)
-                         %{acc | held: acc.held ++ [held]}
-                     end
-                 end
-               end
-             end)
-           end,
-           timeout: transaction_timeout(backend)
-         )}
-      rescue
-        e -> {:done, failure(e)}
-      catch
-        :throw, :malformed -> {:done, malformed_failure()}
-        :exit, reason -> {:done, failure(reason)}
-      end
-
     try do
-      case outcome do
-        {:done, result} ->
-          result
+      outcome =
+        try do
+          {:ok,
+           backend.repo.transaction(
+             fn ->
+               lock_timeout!(backend)
 
-        {:ok, result} ->
-          case result do
-            {:ok, acc} ->
-              hook(backend, :before_return, :sweep)
-              {:claimed, acc}
+               Enum.reduce(Enum.sort(keys), acc0, fn key, acc ->
+                 if length(acc.held) >= limit do
+                   %{acc | skipped: acc.skipped ++ [key]}
+                 else
+                   case lock_or_probe(backend, key) do
+                     :locked_elsewhere ->
+                       %{acc | skipped_locked: acc.skipped_locked ++ [key]}
 
-            other ->
-              unwrap(other)
-          end
+                     :absent ->
+                       %{acc | refused: Map.put(acc.refused, key, free_fun.(key))}
+
+                     {:ok, head} ->
+                       now = clock(backend)
+                       hook(backend, :after_clock, key)
+                       latest = latest(backend, key, head)
+
+                       case fun.(%{
+                              key: key,
+                              revision: head.revision,
+                              low_water: head.low_water,
+                              latest: latest,
+                              now: now
+                            }) do
+                         {:refuse, refusal} ->
+                           %{acc | refused: Map.put(acc.refused, key, refusal)}
+
+                         {:write, rows, request, held} ->
+                           write!(backend, key, head, rows, request, held)
+                           %{acc | held: acc.held ++ [held]}
+                       end
+                   end
+                 end
+               end)
+             end,
+             timeout: transaction_timeout(backend)
+           )}
+        rescue
+          e -> {:done, failure(e, :sweep)}
+        catch
+          :throw, :malformed -> {:done, malformed_failure(:sweep)}
+          :exit, reason -> {:done, failure(reason, :sweep)}
+        end
+
+      try do
+        case outcome do
+          {:done, result} ->
+            result
+
+          {:ok, result} ->
+            case result do
+              {:ok, acc} ->
+                hook(backend, :before_return, :sweep)
+                {:claimed, acc}
+
+              other ->
+                unwrap(other, :sweep)
+            end
+        end
+      rescue
+        e -> failure(e, :sweep)
+      catch
+        :exit, reason -> failure(reason, :sweep)
       end
-    rescue
-      e -> failure(e)
-    catch
-      :exit, reason -> failure(reason)
+    after
+      Process.delete({__MODULE__, :wrote})
     end
   end
 
@@ -589,11 +606,6 @@ defmodule Elzoo.Lease.Postgres do
 
   defp read_attempt(backend, key, attempts) do
     try do
-      case shape(backend) do
-        :ok -> :ok
-        {:schema, detail} -> throw({:schema, detail})
-      end
-
       first = fetch_head(backend, key)
       now = clock(backend)
       latest = latest(backend, key, first)
@@ -614,7 +626,6 @@ defmodule Elzoo.Lease.Postgres do
       _ -> {:error, :unavailable}
     catch
       :throw, :malformed -> {:error, :malformed}
-      :throw, {:schema, detail} -> {:error, {:schema, detail}}
       :exit, _ -> {:error, :unavailable}
     end
   end
@@ -623,7 +634,13 @@ defmodule Elzoo.Lease.Postgres do
 
   defp write!(backend, key, head, rows, request, result) do
     hook(backend, :before_write, key)
-    Process.put({__MODULE__, :wrote}, request)
+    Process.put({__MODULE__, :wrote}, [request | Process.get({__MODULE__, :wrote}, [])])
+
+    case backend.audit_store do
+      {wrapper_mod, _} = wrapper -> wrapper_mod.attribute_append!(wrapper, backend.repo, key, rows)
+      nil -> :ok
+    end
+
     Enum.each(rows, &insert_record(backend, &1))
 
     updated =
@@ -634,28 +651,30 @@ defmodule Elzoo.Lease.Postgres do
       )
 
     if updated.num_rows != 1 do
-      {:indeterminate, info} = Store.unknown(request, :malformed_reply)
-      backend.repo.rollback({:indeterminate, Map.put(info, :records, request.records)})
+      backend.repo.rollback({:indeterminate_wrote, :malformed_reply})
     end
 
     hook(backend, :after_write, key)
     result
   end
 
-  defp unwrap({:ok, result}), do: result
-  defp unwrap({:error, {:refuse, result}}), do: result
-  defp unwrap({:error, {:indeterminate, info}}), do: {:indeterminate, info}
-  defp unwrap({:error, {:schema, detail}}), do: {:error, {:schema, detail}}
-  defp unwrap({:error, error}), do: failure(error)
+  defp unwrap({:ok, result}, _mode), do: result
+  defp unwrap({:error, {:refuse, result}}, _mode), do: result
+  defp unwrap({:error, {:indeterminate, info}}, _mode), do: {:indeterminate, info}
+
+  defp unwrap({:error, {:indeterminate_wrote, cause}}, mode),
+    do: indeterminate_from_wrote(cause, mode)
+
+  defp unwrap({:error, {:schema, detail}}, _mode), do: {:error, {:schema, detail}}
+  defp unwrap({:error, error}, mode), do: failure(error, mode)
 
   # A failure after the first write statement is an unknown outcome; before it
   # nothing was written: only a PostgreSQL lock error is :contended. Connection,
   # pool, checkout and unrelated-query failures remain :unavailable.
-  defp failure(error) do
-    case Process.get({__MODULE__, :wrote}) do
-      %{} = request ->
-        {:indeterminate, info} = Store.unknown(request, :unavailable)
-        {:indeterminate, Map.put(info, :records, request.records)}
+  defp failure(error, mode) do
+    case Process.get({__MODULE__, :wrote}, []) do
+      [_ | _] ->
+        indeterminate_from_wrote(:unavailable, mode)
 
       _ ->
         if contention?(error), do: {:error, :contended}, else: {:error, :unavailable}
@@ -666,23 +685,33 @@ defmodule Elzoo.Lease.Postgres do
   # the Repo's rollback: before the first write statement nothing was written, so
   # it is a clean error; after it the outcome is unknown, exactly as any failure
   # past the write marker.
-  defp malformed_failure do
-    if match?(%{}, Process.get({__MODULE__, :wrote})),
-      do: failure(:malformed),
-      else: {:error, :malformed}
+  defp malformed_failure(mode) do
+    case Process.get({__MODULE__, :wrote}, []) do
+      [_ | _] -> indeterminate_from_wrote(:unavailable, mode)
+      _ -> {:error, :malformed}
+    end
+  end
+
+  defp indeterminate_from_wrote(cause, mode) do
+    receipts =
+      Process.get({__MODULE__, :wrote}, [])
+      |> Enum.reverse()
+      |> Enum.map(fn request ->
+        {:indeterminate, info} = Store.unknown(request, cause)
+        Map.put(info, :records, request.records)
+      end)
+
+    case {mode, receipts} do
+      {:sweep, [first | _]} -> {:indeterminate, Map.put(first, :receipts, receipts)}
+      {_, [first | _]} -> {:indeterminate, first}
+      _ -> {:error, :unavailable}
+    end
   end
 
   defp contention?(%Postgrex.Error{postgres: %{code: :lock_not_available}}), do: true
   defp contention?({:shutdown, reason}), do: contention?(reason)
   defp contention?({:error, reason}), do: contention?(reason)
   defp contention?(_), do: false
-
-  defp check_shape!(backend) do
-    case shape(backend) do
-      :ok -> :ok
-      {:schema, detail} -> backend.repo.rollback({:schema, detail})
-    end
-  end
 
   defp insert_head(backend, key) do
     hook(backend, :before_insert_head, key)
@@ -780,6 +809,15 @@ defmodule Elzoo.Lease.Postgres do
     do: Postgres.identifier(backend.prefix) <> "." <> Postgres.identifier(name)
 
   defp query(backend, sql, params \\ []), do: SQL.query!(backend.repo, sql, params, log: false)
+
+  defp repo_guard(backend) do
+    if backend.repo.in_transaction?() == true, do: :caller_transaction, else: :ok
+  rescue
+    _ -> :unavailable
+  catch
+    :exit, _ -> :unavailable
+  end
+
   # False when the Repo is not running: the next statement then reports :unavailable.
   defp caller_transaction?(backend) do
     backend.repo.in_transaction?() == true

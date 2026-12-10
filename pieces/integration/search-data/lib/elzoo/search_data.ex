@@ -100,7 +100,7 @@ defmodule Elzoo.SearchData do
          {:ok, guarded} <- put_options(opts) do
       transaction(binding, :write, tenant, fn ->
         require_index!(binding)
-        if guarded, do: read_committed!(binding)
+        read_committed!(binding)
         lock!(binding, {:source, tenant, source.source_ref})
 
         # Read under the lock, so a version or delete mark committed while waiting is seen.
@@ -119,7 +119,7 @@ defmodule Elzoo.SearchData do
           source.source_ref
         ])
 
-        Enum.each(chunks, fn chunk -> insert!(binding, tenant, source, chunk) end)
+        insert_batches!(binding, tenant, source, chunks)
         {:committed, length(chunks)}
       end)
     else
@@ -605,8 +605,27 @@ defmodule Elzoo.SearchData do
   defp unknown(:write), do: {:indeterminate, :unavailable}
   defp unknown(_), do: {:error, :unavailable}
 
+  @insert_batch_size 500
+  @codec_magic "EZC1"
+  @max_codec_depth 64
+
   @doc false
   def available?(b) do
+    pid = Process.whereis(b.repo)
+
+    if is_pid(pid) and :persistent_term.get({__MODULE__, :vector_available, b.repo}, nil) == pid do
+      true
+    else
+      found = check_available!(b)
+
+      if found and is_pid(pid),
+        do: :persistent_term.put({__MODULE__, :vector_available, b.repo}, pid)
+
+      found
+    end
+  end
+
+  defp check_available!(b) do
     %{rows: [[found]]} =
       sql!(
         b,
@@ -645,41 +664,60 @@ defmodule Elzoo.SearchData do
     end
   end
 
-  defp insert!(b, tenant, source, c) do
+  defp insert_batches!(b, tenant, source, chunks) do
+    chunks
+    |> Enum.chunk_every(@insert_batch_size)
+    |> Enum.each(&insert_batch!(b, tenant, source, &1))
+  end
+
+  defp insert_batch!(b, tenant, source, batch) do
     # The configuration travels as text and is cast by PostgreSQL, schema-qualified, so the
     # writer's search_path cannot pick another configuration.
-    {column, value, extra} =
+    {column, select_expr, extra} =
       case text_config(b.declaration) do
         {:ok, config} ->
           {",text_vector",
-           ",pg_catalog.to_tsvector($14::text::pg_catalog.regconfig,pg_catalog.convert_from($5,'UTF8'))",
+           ",pg_catalog.to_tsvector($14::text::pg_catalog.regconfig,pg_catalog.convert_from(u.content,'UTF8'))",
            [config]}
 
         _ ->
           {"", "", []}
       end
 
+    {indices, contents, content_digests, starts, ends, vectors, descriptors, provenances,
+     batch_indices} =
+      Enum.reduce(batch, {[], [], [], [], [], [], [], [], []}, fn c,
+                                                                  {idx, cnt, cdig, st, en, vec,
+                                                                   desc, prov, bidx} ->
+        {[c.index | idx], [c.content | cnt], [c.content_digest | cdig], [c.start_byte | st],
+         [c.end_byte | en], [Pgvector.new(c.embedding.vector) | vec],
+         [encode(c.embedding.descriptor) | desc], [encode(c.embedding.provenance) | prov],
+         [c.embedding.index | bidx]}
+      end)
+
     sql!(
       b,
       """
       INSERT INTO #{table(b)}
       (tenant,source_ref,version,chunk_index,content,content_digest,source_digest,start_byte,end_byte,embedding,embedding_descriptor,embedding_provenance,batch_index#{column})
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::vector,$11,$12,$13#{value})
+      SELECT $1,$2,$3,u.chunk_index,u.content,u.content_digest,$4,u.start_byte,u.end_byte,u.embedding,u.embedding_descriptor,u.embedding_provenance,u.batch_index#{select_expr}
+      FROM UNNEST($5::integer[],$6::bytea[],$7::bytea[],$8::bigint[],$9::bigint[],$10::vector[],$11::bytea[],$12::bytea[],$13::integer[])
+        AS u(chunk_index,content,content_digest,start_byte,end_byte,embedding,embedding_descriptor,embedding_provenance,batch_index)
       """,
       [
         tenant,
         source.source_ref,
         source.version,
-        c.index,
-        c.content,
-        c.content_digest,
         source.source_digest,
-        c.start_byte,
-        c.end_byte,
-        Pgvector.new(c.embedding.vector),
-        :erlang.term_to_binary(c.embedding.descriptor),
-        :erlang.term_to_binary(c.embedding.provenance),
-        c.embedding.index
+        Enum.reverse(indices),
+        Enum.reverse(contents),
+        Enum.reverse(content_digests),
+        Enum.reverse(starts),
+        Enum.reverse(ends),
+        Enum.reverse(vectors),
+        Enum.reverse(descriptors),
+        Enum.reverse(provenances),
+        Enum.reverse(batch_indices)
       ] ++ extra
     )
   rescue
@@ -719,8 +757,7 @@ defmodule Elzoo.SearchData do
     do: :crypto.hash(:sha256, id) |> Base.encode16(case: :lower) |> binary_part(0, 40)
 
   @doc false
-  # The seven fields of every declaration, plus the text search configuration only when present,
-  # so the stored bytes of a declaration without it are unchanged.
+  # The seven fields of every declaration, plus the text search configuration only when present.
   def declaration_bytes(d) do
     fields = [
       d.index_identity,
@@ -746,7 +783,214 @@ defmodule Elzoo.SearchData do
     sql!(b, "SELECT pg_catalog.pg_advisory_xact_lock($1)", [n])
   end
 
-  defp encode(items), do: :erlang.term_to_binary(items, [:deterministic])
+  @doc false
+  def encode(term), do: IO.iodata_to_binary([@codec_magic, encode_value(term)])
+
+  @doc false
+  def decode(<<@codec_magic, rest::binary>>) do
+    case decode_value(rest, 0) do
+      {:ok, value, <<>>} -> {:ok, value}
+      _ -> {:error, :invalid}
+    end
+  end
+
+  def decode(_), do: {:error, :invalid}
+
+  defp encode_value(nil), do: <<0>>
+  defp encode_value(false), do: <<1>>
+  defp encode_value(true), do: <<2>>
+  defp encode_value(n) when is_integer(n) and n >= 0 and n <= 255, do: <<10, n>>
+
+  defp encode_value(n) when is_integer(n) and n > 255 do
+    mag = :binary.encode_unsigned(n, :big)
+    [<<3, 0>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(n) when is_integer(n) and n < 0 do
+    mag = :binary.encode_unsigned(-n, :big)
+    [<<3, 1>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(f) when is_float(f), do: <<4, f::float-big-64>>
+
+  defp encode_value(b) when is_binary(b) and byte_size(b) < 128,
+    do: <<5, byte_size(b), b::binary>>
+
+  defp encode_value(b) when is_binary(b), do: [<<5>>, encode_varint(byte_size(b)), b]
+
+  defp encode_value(a) when is_atom(a) do
+    s = Atom.to_string(a)
+
+    if byte_size(s) < 128,
+      do: <<6, byte_size(s), s::binary>>,
+      else: [<<6>>, encode_varint(byte_size(s)), s]
+  end
+
+  defp encode_value(t) when is_tuple(t) do
+    size = tuple_size(t)
+    [<<7>>, encode_varint(size) | encode_list(Tuple.to_list(t))]
+  end
+
+  defp encode_value([]), do: <<8, 0>>
+
+  defp encode_value(l) when is_list(l) do
+    {len, encoded} = encode_list_counted(l, 0, [])
+    [<<8>>, encode_varint(len) | encoded]
+  end
+
+  defp encode_value(m) when is_map(m) do
+    case map_size(m) do
+      0 ->
+        <<9, 0>>
+
+      size ->
+        sorted = :lists.keysort(1, encode_map_pairs(:maps.to_list(m), []))
+        [<<9>>, encode_varint(size) | flatten_pairs(sorted)]
+    end
+  end
+
+  defp encode_list([]), do: []
+  defp encode_list([h | t]), do: [encode_value(h) | encode_list(t)]
+
+  defp encode_list_counted([], count, acc), do: {count, :lists.reverse(acc)}
+
+  defp encode_list_counted([h | t], count, acc),
+    do: encode_list_counted(t, count + 1, [encode_value(h) | acc])
+
+  defp encode_map_pairs([], acc), do: acc
+
+  defp encode_map_pairs([{k, v} | rest], acc) do
+    k_bin =
+      case encode_value(k) do
+        bin when is_binary(bin) -> bin
+        io -> IO.iodata_to_binary(io)
+      end
+
+    encode_map_pairs(rest, [{k_bin, encode_value(v)} | acc])
+  end
+
+  defp flatten_pairs([]), do: []
+  defp flatten_pairs([{k, v} | rest]), do: [k, v | flatten_pairs(rest)]
+
+  defp encode_varint(n) when n < 128, do: <<n>>
+  defp encode_varint(n), do: IO.iodata_to_binary(encode_varint_io(n))
+
+  defp encode_varint_io(n) when n < 128, do: [n]
+
+  defp encode_varint_io(n),
+    do: [Bitwise.bor(Bitwise.band(n, 0x7F), 0x80) | encode_varint_io(Bitwise.bsr(n, 7))]
+
+  defp decode_varint(<<b, rest::binary>>) when b < 128, do: {:ok, b, rest}
+  defp decode_varint(bin), do: decode_varint(bin, 0, 0)
+
+  defp decode_varint(<<0, _::binary>>, _acc, shift) when shift > 0, do: :error
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b < 128 and shift <= 28 do
+    val = Bitwise.bor(acc, Bitwise.bsl(b, shift))
+    if val <= 0xFFFFFFFF, do: {:ok, val, rest}, else: :error
+  end
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b >= 128 and shift < 28 do
+    decode_varint(rest, Bitwise.bor(acc, Bitwise.bsl(Bitwise.band(b, 0x7F), shift)), shift + 7)
+  end
+
+  defp decode_varint(_, _, _), do: :error
+
+  defp decode_value(_bin, depth) when depth > @max_codec_depth, do: :error
+  defp decode_value(<<0, rest::binary>>, _depth), do: {:ok, nil, rest}
+  defp decode_value(<<1, rest::binary>>, _depth), do: {:ok, false, rest}
+  defp decode_value(<<2, rest::binary>>, _depth), do: {:ok, true, rest}
+  defp decode_value(<<10, n, rest::binary>>, _depth), do: {:ok, n, rest}
+
+  defp decode_value(<<3, sign, rest0::binary>>, _depth) when sign in [0, 1] do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len in 1..1024,
+         <<mag::binary-size(^len), rest::binary>> <- rest1,
+         <<first, _::binary>> when first != 0 <- mag,
+         n = :binary.decode_unsigned(mag, :big),
+         true <- sign == 1 or n > 255 do
+      {:ok, if(sign == 0, do: n, else: -n), rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<4, f::float-big-64, rest::binary>>, _depth), do: {:ok, f, rest}
+
+  defp decode_value(<<5, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         <<bin::binary-size(^len), rest::binary>> <- rest1 do
+      {:ok, bin, rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<6, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len <= 65_535,
+         <<raw::binary-size(^len), rest::binary>> <- rest1 do
+      atom = String.to_existing_atom(raw)
+      if atom in [nil, false, true], do: :error, else: {:ok, atom, rest}
+    else
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp decode_value(<<7, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest),
+         {:ok, elems, rest2} <- decode_seq(count, rest, depth + 1, []) do
+      {:ok, List.to_tuple(elems), rest2}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<8, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest) do
+      decode_seq(count, rest, depth + 1, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<9, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count * 2 <= byte_size(rest) do
+      decode_map(count, rest, depth + 1, nil, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(_, _), do: :error
+
+  defp decode_seq(0, rest, _depth, acc), do: {:ok, :lists.reverse(acc), rest}
+
+  defp decode_seq(n, bin, depth, acc) do
+    case decode_value(bin, depth) do
+      {:ok, v, rest} -> decode_seq(n - 1, rest, depth, [v | acc])
+      :error -> :error
+    end
+  end
+
+  defp decode_map(0, rest, _depth, _prev, acc), do: {:ok, Map.new(acc), rest}
+
+  defp decode_map(n, bin, depth, prev_k, acc) do
+    with {:ok, k, after_k} <- decode_value(bin, depth),
+         k_bin = binary_part(bin, 0, byte_size(bin) - byte_size(after_k)),
+         true <- prev_k == nil or k_bin > prev_k,
+         {:ok, v, rest} <- decode_value(after_k, depth) do
+      decode_map(n - 1, rest, depth, k_bin, [{k, v} | acc])
+    else
+      _ -> :error
+    end
+  end
+
   defp exact?(m, keys), do: Elzoo.AiModel.exact_keys?(m, keys)
   defp text?(value, max), do: Elzoo.AiModel.text?(value, max)
   defp identifier?(value), do: is_binary(value) and value =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/

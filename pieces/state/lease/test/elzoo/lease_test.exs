@@ -25,7 +25,8 @@ defmodule Elzoo.LeaseTest do
            stale_refuses_renew free_refuses_renew active_other_refuses_claim active_other_refuses_renew
            active_other_refuses_release stale_permits_claim free_permits_claim active_holder_permits_renew
            seize_permits claim_expired_takes_stale claim_expired_skips_free claim_expired_refuses_active
-           release_free_is_idempotent stale_other_refuses_release complete_permits compare_nat_before
+           release_free_is_idempotent stale_other_refuses_release ambiguous_refuses_complete
+           free_permits_complete active_permits_complete stale_permits_complete compare_nat_before
            compare_nat_after compare_nat_same compare_struct_before compare_struct_after compare_struct_same)
   @minute 60_000
   @epoch TestHelper.epoch()
@@ -395,6 +396,9 @@ defmodule Elzoo.LeaseTest do
        "LeaseAmbiguous() -> by_holder(caller)\n      LeaseActive() -> by_holder(caller)"},
       {"StaleRenews", "stale_refuses_renew", "LeaseStale() -> RefuseStale()",
        "LeaseStale() -> Permit()"},
+      {"AmbiguousCompletes", "ambiguous_refuses_complete",
+       "fn complete(status: LeaseStatus) -> LeaseDecision =\n    match status\n      LeaseFree() -> Permit()\n      LeaseActive() -> Permit()\n      LeaseStale() -> Permit()\n      LeaseAmbiguous() -> RefuseAmbiguous()",
+       "fn complete(status: LeaseStatus) -> LeaseDecision =\n    match status\n      LeaseFree() -> Permit()\n      LeaseActive() -> Permit()\n      LeaseStale() -> Permit()\n      LeaseAmbiguous() -> Permit()"},
       {"FalseLaw", "stale_permits_claim",
        "decide(OpClaim(), LeaseStale(), caller), Permit()) =\n    reflexive(Permit())",
        "decide(OpClaim(), LeaseStale(), caller), RefuseStale()) =\n    reflexive(RefuseStale())"}
@@ -1733,5 +1737,26 @@ defmodule Elzoo.LeaseTest do
     assert ~w(lease_claimed lease_released lease_claimed lease_renewed lease_released lease_seized
               lease_released lease_claimed done lease_released) ==
              Enum.map(TestHelper.rows(store, "a"), & &1.kind)
+  end
+
+  test "Wave 2: Lease.complete/4 refuses ambiguous keys (pruned_prefix and corrupt/unreadable latest lease record)" do
+    # Pruned prefix: retaining past the latest lease record makes the key ambiguous;
+    # complete/4 must refuse with :pruned_prefix instead of permitting completion.
+    %{lease: lease, store: store} = TestHelper.memory()
+    {:held, h} = Lease.claim(lease, "pruned-complete", "alice", @minute)
+    assert {:held, h} = Lease.write(lease, h, [{"added", 1, "x"}])
+    {_, _} = TestHelper.checkpoint(store, "pruned-complete")
+    :ok = TestHelper.retain!(store, "pruned-complete", 2)
+
+    assert {:lease_refused, %{reason: :pruned_prefix, status: :ambiguous, revision: 2}} =
+             Lease.complete(lease, h, [{"done", 1, "r"}])
+
+    # Unreadable/corrupt latest lease record: complete/4 must fail closed.
+    %{lease: lease2, store: store2} = TestHelper.memory()
+    {:held, h2} = Lease.claim(lease2, "corrupt-complete", "alice", @minute)
+    Memory.corrupt(store2, :records, {"corrupt-complete", 1}, %{payload: "not-json"})
+
+    assert {:lease_refused, %{status: :ambiguous, revision: 1}} =
+             Lease.complete(lease2, h2, [{"done", 1, "r"}])
   end
 end

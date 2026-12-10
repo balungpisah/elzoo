@@ -600,4 +600,68 @@ defmodule Elzoo.DurableLogMemoryTest do
     assert {:ok, ^keyed, _} = Memory.read_at(s, "s", 1)
     assert {:ok, [^keyed, ^plain], _} = Log.read(s, "s", 1, 10)
   end
+
+  test "Wave 2: confirm/5 returns :superseded for shorter rival batch, multi-rival batches, and {:pruned, low} when pruned",
+       %{store: s} do
+    wanted_nonce = <<11::128>>
+    wanted = [row(1, wanted_nonce), row(2, wanted_nonce), row(3, wanted_nonce)]
+
+    # Rival commits only 1 record at seq 1 while our indeterminate batch had 3 records:
+    # seq 2..3 are absent, yet seq 1 already has a rival nonce -> must be :superseded.
+    rival1 = row(1, <<22::128>>)
+
+    assert {:committed, 1} =
+             Memory.append(
+               s,
+               "rival-short",
+               0,
+               [%{rival1 | stream: "rival-short"} |> then(&%{&1 | digest: Log.digest(&1)})],
+               []
+             )
+
+    wanted_short =
+      Enum.map(wanted, fn r ->
+        r = %{r | stream: "rival-short"}
+        %{r | digest: Log.digest(r)}
+      end)
+
+    assert :superseded = Log.confirm(s, "rival-short", 0, wanted_nonce, wanted_short)
+
+    # Two different rivals commit seq 1 and seq 2 with two distinct rival nonces -> :superseded.
+    r1 = %{row(1, <<31::128>>) | stream: "multi-rival"}
+    r1 = %{r1 | digest: Log.digest(r1)}
+    r2 = %{row(2, <<32::128>>) | stream: "multi-rival"}
+    r2 = %{r2 | digest: Log.digest(r2)}
+    assert {:committed, 1} = Memory.append(s, "multi-rival", 0, [r1], [])
+    assert {:committed, 2} = Memory.append(s, "multi-rival", 1, [r2], [])
+
+    wanted_multi =
+      for seq <- 1..2 do
+        r = %{row(seq, wanted_nonce) | stream: "multi-rival"}
+        %{r | digest: Log.digest(r)}
+      end
+
+    assert :superseded = Log.confirm(s, "multi-rival", 0, wanted_nonce, wanted_multi)
+
+    # Pruned range reports {:unknown, {:pruned, low_water}} explicitly.
+    p1 = %{row(1, <<41::128>>) | stream: "pruned-confirm"}
+    p1 = %{p1 | digest: Log.digest(p1)}
+    assert {:committed, 1} = Memory.append(s, "pruned-confirm", 0, [p1], [])
+
+    c = %{
+      stream: "pruned-confirm",
+      sequence: 1,
+      fold_version: 1,
+      model: "1",
+      cursor: {1, false, []},
+      seen: %{1 => p1.digest},
+      nonce: <<42::128>>
+    }
+
+    c = Map.put(c, :digest, Codec.hash(Codec.checkpoint_bytes(c)))
+    assert {:committed, 1} = Memory.put_checkpoint(s, c)
+    assert {:committed, 1} = Memory.retain(s, "pruned-confirm", 0, 1, <<43::128>>)
+
+    assert {:unknown, {:pruned, 1}} = Log.confirm(s, "pruned-confirm", 0, p1.nonce, [p1])
+  end
 end

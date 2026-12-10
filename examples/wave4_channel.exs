@@ -624,12 +624,7 @@ defmodule Elzoo.Wave4ChannelDemo do
     true = length(answers) == 2
     true = Enum.all?(answers, &is_binary/1)
 
-    stream =
-      "cc1:" <>
-        Base.url_encode64(
-          :erlang.term_to_binary({:cc, 1, resources.profile.tenant}, [:deterministic]),
-          padding: false
-        )
+    {:ok, stream} = Elzoo.CheckedCommand.stream(resources.profile.tenant)
 
     {:ok, head_before} = Store.read(resources.command_store, :head, [stream])
     true = head_before.revision == 6
@@ -1018,12 +1013,10 @@ defmodule Elzoo.Wave4ChannelDemo do
     domain <> ":" <> Base.url_encode64(digest, padding: false)
   end
 
-  defp checked_stream(tenant),
-    do:
-      "cc1:" <>
-        Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-          padding: false
-        )
+  defp checked_stream(tenant) do
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
+  end
 
   defp event(profile, event_id, input_id, expected_revision, text) do
     %{

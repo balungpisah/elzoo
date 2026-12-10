@@ -26,7 +26,7 @@ defmodule Elzoo.DurableLog.PrefixIdentityTest do
 
   test "attested reads validate the token and decorate the same head" do
     head = %{revision: 2, low_water: 0, staged_tail: %{sequence: 3}}
-    identity = <<17::128, 0::64>>
+    identity = <<17::128, 0::64, 0::64>>
     store = {AttestingStore, fn -> {:ok, [], head, identity} end}
 
     assert {:ok, [], ^head, ^identity} =
@@ -39,9 +39,11 @@ defmodule Elzoo.DurableLog.PrefixIdentityTest do
 
     for reply <- [
           {:ok, [], head},
-          {:ok, [], head, <<0::128, 1::64>>},
-          {:ok, [], head, <<17::128, -1::signed-64>>},
-          {:ok, [], head, <<17::128, 0::64, 0>>},
+          {:ok, [], head, <<17::128, 0::64>>},
+          {:ok, [], head, <<0::128, 1::64, 0::64>>},
+          {:ok, [], head, <<17::128, -1::signed-64, 0::64>>},
+          {:ok, [], head, <<17::128, 0::64, -1::signed-64>>},
+          {:ok, [], head, <<17::128, 0::64, 0::64, 0>>},
           {:ok, [], head, :identity},
           {:ok, [], %{head | low_water: 3}, identity}
         ] do

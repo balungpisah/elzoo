@@ -9,9 +9,11 @@ defmodule Elzoo.EffectIntent.Model do
   @routine_budget 1024
   def routine_budget, do: @routine_budget
 
+  @codec_magic "EZC1"
+  @max_codec_depth 64
   @model_keys ~w(version key identity binding arguments schema deadline policy attempts evidence events anchor pending unavailable)a
   def limits, do: %{max_record_bytes: 131_072, max_batch_size: 1, max_checkpoint_bytes: 1_048_576}
-  def binary(term), do: :erlang.term_to_binary(term, [:deterministic])
+  def binary(term), do: IO.iodata_to_binary([@codec_magic, encode_value(term)])
   def hash(bytes), do: :crypto.hash(:sha256, bytes)
 
   def key(identity),
@@ -57,13 +59,11 @@ defmodule Elzoo.EffectIntent.Model do
   end
 
   def decode_term(bytes, max) when is_binary(bytes) do
-    # Our canonical writer emits uncompressed ETF; compressed terms are refused
-    # before decoding, so a small checkpoint cannot be a decompression bomb.
+    # Canonical OTP-invariant length-prefixed framing (EZC1); rejects ETF, compressed blobs,
+    # unknown atoms, non-canonical integers/maps, oversized containers, and trailing bytes.
     with true <- byte_size(bytes) <= max,
-         <<131, tag, _::binary>> <- bytes,
-         true <- tag != 80,
-         term <- :erlang.binary_to_term(bytes, [:safe]),
-         true <- binary(term) == bytes do
+         <<@codec_magic, rest::binary>> <- bytes,
+         {:ok, term, <<>>} <- decode_value(rest, 0) do
       {:ok, term}
     else
       _ -> {:error, :encoding}
@@ -73,6 +73,201 @@ defmodule Elzoo.EffectIntent.Model do
   end
 
   def decode_term(_, _), do: {:error, :encoding}
+
+  defp encode_value(nil), do: <<0>>
+  defp encode_value(false), do: <<1>>
+  defp encode_value(true), do: <<2>>
+  defp encode_value(n) when is_integer(n) and n >= 0 and n <= 255, do: <<10, n>>
+
+  defp encode_value(n) when is_integer(n) and n > 255 do
+    mag = :binary.encode_unsigned(n, :big)
+    [<<3, 0>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(n) when is_integer(n) and n < 0 do
+    mag = :binary.encode_unsigned(-n, :big)
+    [<<3, 1>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(f) when is_float(f), do: <<4, f::float-big-64>>
+
+  defp encode_value(b) when is_binary(b) and byte_size(b) < 128,
+    do: <<5, byte_size(b), b::binary>>
+
+  defp encode_value(b) when is_binary(b), do: [<<5>>, encode_varint(byte_size(b)), b]
+
+  defp encode_value(a) when is_atom(a) do
+    s = Atom.to_string(a)
+
+    if byte_size(s) < 128,
+      do: <<6, byte_size(s), s::binary>>,
+      else: [<<6>>, encode_varint(byte_size(s)), s]
+  end
+
+  defp encode_value(t) when is_tuple(t) do
+    size = tuple_size(t)
+    [<<7>>, encode_varint(size) | encode_list(Tuple.to_list(t))]
+  end
+
+  defp encode_value([]), do: <<8, 0>>
+
+  defp encode_value(l) when is_list(l) do
+    {len, encoded} = encode_list_counted(l, 0, [])
+    [<<8>>, encode_varint(len) | encoded]
+  end
+
+  defp encode_value(m) when is_map(m) do
+    case map_size(m) do
+      0 ->
+        <<9, 0>>
+
+      size ->
+        sorted = :lists.keysort(1, encode_map_pairs(:maps.to_list(m), []))
+        [<<9>>, encode_varint(size) | flatten_pairs(sorted)]
+    end
+  end
+
+  defp encode_list([]), do: []
+  defp encode_list([h | t]), do: [encode_value(h) | encode_list(t)]
+
+  defp encode_list_counted([], count, acc), do: {count, :lists.reverse(acc)}
+
+  defp encode_list_counted([h | t], count, acc),
+    do: encode_list_counted(t, count + 1, [encode_value(h) | acc])
+
+  defp encode_map_pairs([], acc), do: acc
+
+  defp encode_map_pairs([{k, v} | rest], acc) do
+    k_bin =
+      case encode_value(k) do
+        bin when is_binary(bin) -> bin
+        io -> IO.iodata_to_binary(io)
+      end
+
+    encode_map_pairs(rest, [{k_bin, encode_value(v)} | acc])
+  end
+
+  defp flatten_pairs([]), do: []
+  defp flatten_pairs([{k, v} | rest]), do: [k, v | flatten_pairs(rest)]
+
+  defp encode_varint(n) when n < 128, do: <<n>>
+  defp encode_varint(n), do: IO.iodata_to_binary(encode_varint_io(n))
+
+  defp encode_varint_io(n) when n < 128, do: [n]
+
+  defp encode_varint_io(n),
+    do: [Bitwise.bor(Bitwise.band(n, 0x7F), 0x80) | encode_varint_io(Bitwise.bsr(n, 7))]
+
+  defp decode_varint(<<b, rest::binary>>) when b < 128, do: {:ok, b, rest}
+  defp decode_varint(bin), do: decode_varint(bin, 0, 0)
+
+  defp decode_varint(<<0, _::binary>>, _acc, shift) when shift > 0, do: :error
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b < 128 and shift <= 28 do
+    val = Bitwise.bor(acc, Bitwise.bsl(b, shift))
+    if val <= 0xFFFFFFFF, do: {:ok, val, rest}, else: :error
+  end
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b >= 128 and shift < 28 do
+    decode_varint(rest, Bitwise.bor(acc, Bitwise.bsl(Bitwise.band(b, 0x7F), shift)), shift + 7)
+  end
+
+  defp decode_varint(_, _, _), do: :error
+
+  defp decode_value(_bin, depth) when depth > @max_codec_depth, do: :error
+  defp decode_value(<<0, rest::binary>>, _depth), do: {:ok, nil, rest}
+  defp decode_value(<<1, rest::binary>>, _depth), do: {:ok, false, rest}
+  defp decode_value(<<2, rest::binary>>, _depth), do: {:ok, true, rest}
+  defp decode_value(<<10, n, rest::binary>>, _depth), do: {:ok, n, rest}
+
+  defp decode_value(<<3, sign, rest0::binary>>, _depth) when sign in [0, 1] do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len in 1..1024,
+         <<mag::binary-size(^len), rest::binary>> <- rest1,
+         <<first, _::binary>> when first != 0 <- mag,
+         n = :binary.decode_unsigned(mag, :big),
+         true <- sign == 1 or n > 255 do
+      {:ok, if(sign == 0, do: n, else: -n), rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<4, f::float-big-64, rest::binary>>, _depth), do: {:ok, f, rest}
+
+  defp decode_value(<<5, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         <<bin::binary-size(^len), rest::binary>> <- rest1 do
+      {:ok, bin, rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<6, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len <= 65_535,
+         <<raw::binary-size(^len), rest::binary>> <- rest1 do
+      atom = String.to_existing_atom(raw)
+      if atom in [nil, false, true], do: :error, else: {:ok, atom, rest}
+    else
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp decode_value(<<7, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest),
+         {:ok, elems, rest2} <- decode_seq(count, rest, depth + 1, []) do
+      {:ok, List.to_tuple(elems), rest2}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<8, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest) do
+      decode_seq(count, rest, depth + 1, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<9, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count * 2 <= byte_size(rest) do
+      decode_map(count, rest, depth + 1, nil, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(_, _), do: :error
+
+  defp decode_seq(0, rest, _depth, acc), do: {:ok, :lists.reverse(acc), rest}
+
+  defp decode_seq(n, bin, depth, acc) do
+    case decode_value(bin, depth) do
+      {:ok, v, rest} -> decode_seq(n - 1, rest, depth, [v | acc])
+      :error -> :error
+    end
+  end
+
+  defp decode_map(0, rest, _depth, _prev, acc), do: {:ok, Map.new(acc), rest}
+
+  defp decode_map(n, bin, depth, prev_k, acc) do
+    with {:ok, k, after_k} <- decode_value(bin, depth),
+         k_bin = binary_part(bin, 0, byte_size(bin) - byte_size(after_k)),
+         true <- prev_k == nil or k_bin > prev_k,
+         {:ok, v, rest} <- decode_value(after_k, depth) do
+      decode_map(n - 1, rest, depth, k_bin, [{k, v} | acc])
+    else
+      _ -> :error
+    end
+  end
 
   def admission(identity, args, schema, deadline, now),
     do: {:admit, 1, identity, args, schema, deadline, now}
@@ -281,7 +476,7 @@ defmodule Elzoo.EffectIntent.Model do
     }
 
     events = m.events + held(m) + planned
-    seen = Map.new(1..events, fn i -> {i, <<0::256>>} end)
+    seen = if events == 0, do: %{}, else: %{events => <<0::256>>}
 
     c = %Elzoo.Checkpoint{
       stream: stream(m.key),

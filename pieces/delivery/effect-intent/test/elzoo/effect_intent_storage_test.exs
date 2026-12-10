@@ -24,7 +24,7 @@ defmodule Elzoo.EffectIntent.StorageTest do
   end
 
   defp checkpoint(m) do
-    seen = Map.new(1..m.events, fn n -> {n, Model.hash(<<n::64>>)} end)
+    seen = if m.events == 0, do: %{}, else: %{m.events => Model.hash(<<m.events::64>>)}
 
     c = %Elzoo.Checkpoint{
       stream: Model.stream(m.key),

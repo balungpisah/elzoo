@@ -294,8 +294,26 @@
     {
       "kind": "proof",
       "file": "cure/elzoo/lease.cure",
-      "symbol": "complete_permits",
-      "claim": "D19: complete_permits, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "symbol": "ambiguous_refuses_complete",
+      "claim": "D19a: ambiguous_refuses_complete, quantified admission decision law: OpComplete refuses LeaseAmbiguous; checked by the pinned Cure, no shell or provider proof."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/lease.cure",
+      "symbol": "free_permits_complete",
+      "claim": "D19b: free_permits_complete, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/lease.cure",
+      "symbol": "active_permits_complete",
+      "claim": "D19c: active_permits_complete, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/lease.cure",
+      "symbol": "stale_permits_complete",
+      "claim": "D19d: stale_permits_complete, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
     },
     {
       "kind": "proof",

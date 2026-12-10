@@ -37,7 +37,10 @@ defmodule Elzoo.DurableLog.Memory do
         read: [:stream, :from, :limit],
         read_at: [:stream, :sequence],
         latest_checkpoint: [:stream, :version],
+        checkpoint_snapshot: [:stream, :version],
+        previous_checkpoint: [:stream, :before_sequence, :version, :min_sequence],
         pending: [:stream, :limit],
+        pending_snapshot: [:stream, :limit],
         read_ack: [:id],
         read_checkpoint: [:stream, :sequence, :version],
         read_maintenance: [:stream, :operation],
@@ -529,9 +532,22 @@ defmodule Elzoo.DurableLog.Memory do
   end
 
   defp execute(:latest_checkpoint, [stream, version], state) do
+    c = latest_checkpoint_for(state, stream, version)
+    {{:ok, c}, state}
+  end
+
+  defp execute(:checkpoint_snapshot, [stream, version], state) do
+    h = stream_head(state, stream)
+    c = latest_checkpoint_for(state, stream, version)
+    {{:ok, h, c}, state}
+  end
+
+  defp execute(:previous_checkpoint, [stream, before_sequence, version, min_sequence], state) do
     c =
       state.checkpoints
-      |> Enum.filter(fn {{s, _, v}, _} -> s == stream and v == version end)
+      |> Enum.filter(fn {{s, seq, v}, _} ->
+        s == stream and v == version and seq < before_sequence and seq >= min_sequence
+      end)
       |> Enum.max_by(fn {{_, seq, _}, _} -> seq end, fn -> {nil, :none} end)
       |> elem(1)
 
@@ -542,14 +558,11 @@ defmodule Elzoo.DurableLog.Memory do
     do: {{:ok, Map.get(state.checkpoints, {stream, seq, version}, :absent)}, state}
 
   defp execute(:pending, [stream, limit], state) do
-    rows =
-      state.items
-      |> Map.values()
-      |> Enum.filter(&(&1.stream == stream and &1.state == :pending))
-      |> Enum.sort_by(&{&1.sequence, &1.position})
-      |> Enum.take(limit)
+    {{:ok, pending_rows(state, stream, limit)}, state}
+  end
 
-    {{:ok, rows}, state}
+  defp execute(:pending_snapshot, [stream, limit], state) do
+    {{:ok, pending_rows(state, stream, limit), stream_head(state, stream)}, state}
   end
 
   defp execute(:read_ack, [id], state), do: {{:ok, Map.get(state.items, id, :absent)}, state}
@@ -677,6 +690,21 @@ defmodule Elzoo.DurableLog.Memory do
 
         {{:committed, expected}, next}
     end
+  end
+
+  defp latest_checkpoint_for(state, stream, version) do
+    state.checkpoints
+    |> Enum.filter(fn {{s, _, v}, _} -> s == stream and v == version end)
+    |> Enum.max_by(fn {{_, seq, _}, _} -> seq end, fn -> {nil, :none} end)
+    |> elem(1)
+  end
+
+  defp pending_rows(state, stream, limit) do
+    state.items
+    |> Map.values()
+    |> Enum.filter(&(&1.stream == stream and &1.state == :pending))
+    |> Enum.sort_by(&{&1.sequence, &1.position})
+    |> Enum.take(limit)
   end
 
   defp valid_batch?(records, items, stream, expected, state) do

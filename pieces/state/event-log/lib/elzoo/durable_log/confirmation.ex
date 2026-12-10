@@ -3,57 +3,105 @@ defmodule Elzoo.DurableLog.Confirmation do
   @moduledoc false
   alias Elzoo.DurableLog.{Codec, Store}
 
+  @max_sequence 9_223_372_036_854_775_807
+
   def confirm(store, stream, expected, nonce, records) do
-    if records == [] do
-      {:unknown, :malformed}
-    else
-      replies = Enum.map(1..length(records), &Store.read(store, :read_at, [stream, expected + &1]))
-      fold = record_fold(store, records)
+    cond do
+      not is_list(records) or records == [] ->
+        {:unknown, :malformed}
 
-      rows =
-        Enum.map(replies, fn
-          {:ok, :absent, _} ->
-            :absent
+      not Codec.uint?(expected) or not Codec.nonce?(nonce) or
+          expected + length(records) > @max_sequence ->
+        {:unknown, :malformed}
 
-          {:ok, row, head} ->
-            if is_integer(Map.get(row, :sequence)) and row.sequence <= head.revision and
-                 row.sequence > head.low_water, do: row, else: :invalid
+      true ->
+        count = length(records)
+        fold = record_fold(store, records)
 
-          _ ->
-            :invalid
-        end)
+        case read_candidate_range(store, stream, expected, count) do
+          {:error, :caller_transaction} ->
+            {:unknown, :caller_transaction}
 
-      cond do
-        Enum.any?(replies, &match?({:error, :caller_transaction}, &1)) ->
-          {:unknown, :caller_transaction}
+          {:error, :unavailable} ->
+            {:unknown, :unavailable}
 
-        Enum.any?(replies, &match?({:error, :unavailable}, &1)) ->
-          {:unknown, :unavailable}
+          {:error, {:pruned, low_water}} ->
+            {:unknown, {:pruned, low_water}}
 
-        Enum.any?(rows, &(&1 == :absent)) ->
-          {:unknown, :unfenced}
+          {:error, _} ->
+            {:unknown, :malformed}
 
-        not Enum.all?(Enum.with_index(rows, expected + 1), fn {r, seq} ->
-          is_map(r) and Map.get(r, :stream) == stream and Map.get(r, :sequence) == seq and
-              Codec.validate_row(r, fold) == :ok
-        end) ->
-          {:unknown, :malformed}
-
-        Enum.zip(rows, records)
-        |> Enum.all?(fn {actual, wanted} ->
-          actual.nonce == nonce and Codec.validate_row(wanted, fold) == :ok and
-            actual.digest == wanted.digest and
-              Codec.canonical_bytes(actual) == Codec.canonical_bytes(wanted)
-        end) ->
-          {:committed, expected + length(records)}
-
-        hd(rows).nonce != nonce and Enum.all?(rows, &(&1.nonce == hd(rows).nonce)) ->
-          :superseded
-
-        true ->
-          {:unknown, :mismatch}
-      end
+          {:ok, rows, head} ->
+            confirm_rows(stream, expected, nonce, records, count, fold, rows, head)
+        end
     end
+  end
+
+  defp read_candidate_range(store, stream, expected, 1) do
+    case Store.read(store, :read_at, [stream, expected + 1]) do
+      {:ok, :absent, head} -> {:ok, [], head}
+      {:ok, row, head} when is_map(row) -> {:ok, [row], head}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :malformed}
+    end
+  end
+
+  defp read_candidate_range(store, stream, expected, count) do
+    Store.read(store, :read, [stream, expected + 1, count])
+  end
+
+  defp confirm_rows(stream, expected, nonce, records, count, fold, rows, head) do
+    committed = strip_staged_tail(rows, head)
+    avail = max(0, min(head.revision - expected, count))
+
+    cond do
+      length(committed) != avail ->
+        {:unknown, :malformed}
+
+      avail == 0 ->
+        {:unknown, :unfenced}
+
+      not valid_committed_rows?(committed, stream, expected, head, fold) ->
+        {:unknown, :malformed}
+
+      Enum.any?(committed, &(&1.nonce != nonce)) ->
+        :superseded
+
+      avail < count ->
+        {:unknown, :mismatch}
+
+      Enum.zip(committed, records)
+      |> Enum.all?(fn {actual, wanted} ->
+        actual.nonce == nonce and Codec.validate_row(wanted, fold) == :ok and
+          actual.digest == wanted.digest and
+            Codec.canonical_bytes(actual) == Codec.canonical_bytes(wanted)
+      end) ->
+        {:committed, expected + count}
+
+      true ->
+        {:unknown, :mismatch}
+    end
+  end
+
+  defp strip_staged_tail(rows, %{
+         revision: revision,
+         staged_tail: %{sequence: seq, nonce: staged_nonce, uncommitted: true}
+       })
+       when seq == revision + 1 and is_binary(staged_nonce) and byte_size(staged_nonce) == 16 do
+    Enum.reject(rows, fn row ->
+      is_map(row) and Map.get(row, :sequence) == seq and Map.get(row, :nonce) == staged_nonce
+    end)
+  end
+
+  defp strip_staged_tail(rows, _head), do: rows
+
+  defp valid_committed_rows?(committed, stream, expected, head, fold) do
+    committed
+    |> Enum.with_index(expected + 1)
+    |> Enum.all?(fn {r, seq} ->
+      is_map(r) and Map.get(r, :stream) == stream and Map.get(r, :sequence) == seq and
+        seq <= head.revision and seq > head.low_water and Codec.validate_row(r, fold) == :ok
+    end)
   end
 
   def confirm_checkpoint(store, request) do

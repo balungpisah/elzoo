@@ -1362,7 +1362,7 @@ defmodule Elzoo.CheckedCommand do
   defp response_value(response) do
     with {:ok, response} <- Values.portable_value(response),
          true <-
-           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
+           byte_size(Codec.encode_term(response)) <= @max_response_bytes do
       {:ok, response}
     else
       _ -> {:error, :response}

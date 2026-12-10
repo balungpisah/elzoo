@@ -908,8 +908,8 @@ defmodule Elzoo.Wave4ChannelTestHelper do
   end
 
   def command_stream(tenant) do
-    "cc1:" <>
-      Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]), padding: false)
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
   end
 
   def command_head(fixture) do

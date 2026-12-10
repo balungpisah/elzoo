@@ -248,7 +248,7 @@ defmodule Elzoo.RunHostRecoveryTest do
       assert [{:attempt, "run-retry", "attempt-retry"}] =
                for(
                  %{kind: "run", payload: p} <- rows(env, "run/" <> spec.unit),
-                 event = :erlang.binary_to_term(p),
+                 {:ok, event} <- [Elzoo.EffectIntent.Model.decode_term(p, 131_072)],
                  elem(event, 0) == :attempt,
                  do: event
                )

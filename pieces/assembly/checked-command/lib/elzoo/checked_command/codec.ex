@@ -6,6 +6,8 @@ defmodule Elzoo.CheckedCommand.Codec do
   @mutation_tag :checked_command_mutation
   @marker_tag :checked_command_maintenance
   @checkpoint_tag :checked_command_checkpoint
+  @codec_magic "EZC1"
+  @max_codec_depth 64
   @stream_prefix "cc1:"
   @max_request_bytes 65_536
   @max_record_bytes 1_048_576
@@ -14,7 +16,7 @@ defmodule Elzoo.CheckedCommand.Codec do
   def checkpoint_version, do: 2
 
   def stream(tenant) when is_binary(tenant) do
-    encoded = :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic])
+    encoded = <<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>
     @stream_prefix <> Base.url_encode64(encoded, padding: false)
   end
 
@@ -22,8 +24,8 @@ defmodule Elzoo.CheckedCommand.Codec do
       when byte_size(stream_name) <= 200 do
     with {:ok, bytes} <- Base.url_decode64(encoded, padding: false),
          true <- Base.url_encode64(bytes, padding: false) == encoded,
-         {:ok, {:cc, 1, tenant}} <- decode_term(bytes, 256),
-         true <- is_binary(tenant) and stream(tenant) == stream_name do
+         <<"cc", 1, len::unsigned-big-16, tenant::binary-size(len)>> <- bytes,
+         true <- stream(tenant) == stream_name do
       {:ok, tenant}
     else
       _ -> :error
@@ -77,7 +79,7 @@ defmodule Elzoo.CheckedCommand.Codec do
           {@request_tag, 2, tenant, actor, operation_id, descriptor, resource, revision, payload,
            facts, issued_at_ms}
 
-    bytes = :erlang.term_to_binary(term, [:deterministic])
+    bytes = encode_term(term)
     if byte_size(bytes) <= @max_request_bytes, do: {:ok, bytes}, else: {:error, :too_large}
   rescue
     _ -> {:error, :invalid}
@@ -86,7 +88,7 @@ defmodule Elzoo.CheckedCommand.Codec do
   def mutation_binding(canonical, writes, response) do
     :crypto.hash(
       :sha256,
-      :erlang.term_to_binary({@mutation_tag, 1, canonical, writes, response}, [:deterministic])
+      encode_term({@mutation_tag, 1, canonical, writes, response})
     )
   rescue
     _ -> nil
@@ -101,7 +103,7 @@ defmodule Elzoo.CheckedCommand.Codec do
        record.decision, record.outcome, record.delta, record.approval_events, record.issued_at_ms,
        record.watermark, record.window, record.outbox}
 
-    bytes = :erlang.term_to_binary(tuple, [:deterministic])
+    bytes = encode_term(tuple)
     if byte_size(bytes) <= @max_record_bytes, do: {:ok, bytes}, else: {:error, :too_large}
   rescue
     _ -> {:error, :invalid}
@@ -216,8 +218,7 @@ defmodule Elzoo.CheckedCommand.Codec do
   end
 
   @doc "Maintenance marker (row kind `checked_command_maintenance`, version 1)."
-  def encode_marker(watermark),
-    do: :erlang.term_to_binary({@marker_tag, 1, watermark}, [:deterministic])
+  def encode_marker(watermark), do: encode_term({@marker_tag, 1, watermark})
 
   def decode_marker(bytes) do
     case decode_term(bytes, 256) do
@@ -228,10 +229,9 @@ defmodule Elzoo.CheckedCommand.Codec do
 
   @doc "Deterministic checkpoint model bytes."
   def encode_model(tenant, removal, watermark, window, resources, receipts, approval) do
-    :erlang.term_to_binary(
+    encode_term(
       {@checkpoint_tag, checkpoint_version(), tenant, removal, watermark, window, resources,
-       receipts, approval},
-      [:deterministic]
+       receipts, approval}
     )
   end
 
@@ -258,10 +258,10 @@ defmodule Elzoo.CheckedCommand.Codec do
     end
   end
 
-  # Safe decode of one canonical deterministic term: preload persisted atom
+  # Safe decode of one canonical OTP-invariant EZC1 term: preload persisted atom
   # vocabularies (Approval/Authorization/Cure modules) and intern this Piece's
   # own persisted atoms directly in Codec bytecode, forbid arbitrary new atoms,
-  # and require exact deterministic round-trip bytes.
+  # and enforce strict canonical binary framing.
   @vocabulary_modules [
     Elzoo.Approval,
     Elzoo.Approval.State,
@@ -367,22 +367,26 @@ defmodule Elzoo.CheckedCommand.Codec do
   @doc false
   def persisted_atoms, do: @persisted_atoms
 
+  @doc false
+  def encode_term(term), do: IO.iodata_to_binary([@codec_magic, encode_value(term)])
+
   defp ensure_vocabularies_loaded do
     _ = persisted_atoms()
     Enum.each(@vocabulary_modules, &Code.ensure_loaded/1)
   end
 
-  defp decode_term(bytes, max)
-       when is_binary(bytes) and byte_size(bytes) >= 3 and
-              (max == :infinity or byte_size(bytes) <= max) do
+  @doc false
+  def decode_term(bytes, max)
+      when is_binary(bytes) and byte_size(bytes) >= 5 and
+             (max == :infinity or byte_size(bytes) <= max) do
     case bytes do
-      <<131, tag, _::binary>> when tag in [104, 105] ->
+      <<@codec_magic, rest::binary>> ->
         ensure_vocabularies_loaded()
-        term = :erlang.binary_to_term(bytes, [:safe])
 
-        if :erlang.term_to_binary(term, [:deterministic]) == bytes,
-          do: {:ok, term},
-          else: {:error, :invalid}
+        case decode_value(rest, 0) do
+          {:ok, term, <<>>} -> {:ok, term}
+          _ -> {:error, :invalid}
+        end
 
       _ ->
         {:error, :invalid}
@@ -393,5 +397,200 @@ defmodule Elzoo.CheckedCommand.Codec do
     _, _ -> {:error, :invalid}
   end
 
-  defp decode_term(_, _), do: {:error, :invalid}
+  def decode_term(_, _), do: {:error, :invalid}
+
+  defp encode_value(nil), do: <<0>>
+  defp encode_value(false), do: <<1>>
+  defp encode_value(true), do: <<2>>
+  defp encode_value(n) when is_integer(n) and n >= 0 and n <= 255, do: <<10, n>>
+
+  defp encode_value(n) when is_integer(n) and n > 255 do
+    mag = :binary.encode_unsigned(n, :big)
+    [<<3, 0>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(n) when is_integer(n) and n < 0 do
+    mag = :binary.encode_unsigned(-n, :big)
+    [<<3, 1>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp encode_value(f) when is_float(f), do: <<4, f::float-big-64>>
+
+  defp encode_value(b) when is_binary(b) and byte_size(b) < 128,
+    do: <<5, byte_size(b), b::binary>>
+
+  defp encode_value(b) when is_binary(b), do: [<<5>>, encode_varint(byte_size(b)), b]
+
+  defp encode_value(a) when is_atom(a) do
+    s = Atom.to_string(a)
+
+    if byte_size(s) < 128,
+      do: <<6, byte_size(s), s::binary>>,
+      else: [<<6>>, encode_varint(byte_size(s)), s]
+  end
+
+  defp encode_value(t) when is_tuple(t) do
+    size = tuple_size(t)
+    [<<7>>, encode_varint(size) | encode_list(Tuple.to_list(t))]
+  end
+
+  defp encode_value([]), do: <<8, 0>>
+
+  defp encode_value(l) when is_list(l) do
+    {len, encoded} = encode_list_counted(l, 0, [])
+    [<<8>>, encode_varint(len) | encoded]
+  end
+
+  defp encode_value(m) when is_map(m) do
+    case map_size(m) do
+      0 ->
+        <<9, 0>>
+
+      size ->
+        sorted = :lists.keysort(1, encode_map_pairs(:maps.to_list(m), []))
+        [<<9>>, encode_varint(size) | flatten_pairs(sorted)]
+    end
+  end
+
+  defp encode_list([]), do: []
+  defp encode_list([h | t]), do: [encode_value(h) | encode_list(t)]
+
+  defp encode_list_counted([], count, acc), do: {count, :lists.reverse(acc)}
+
+  defp encode_list_counted([h | t], count, acc),
+    do: encode_list_counted(t, count + 1, [encode_value(h) | acc])
+
+  defp encode_map_pairs([], acc), do: acc
+
+  defp encode_map_pairs([{k, v} | rest], acc) do
+    k_bin =
+      case encode_value(k) do
+        bin when is_binary(bin) -> bin
+        io -> IO.iodata_to_binary(io)
+      end
+
+    encode_map_pairs(rest, [{k_bin, encode_value(v)} | acc])
+  end
+
+  defp flatten_pairs([]), do: []
+  defp flatten_pairs([{k, v} | rest]), do: [k, v | flatten_pairs(rest)]
+
+  defp encode_varint(n) when n < 128, do: <<n>>
+  defp encode_varint(n), do: IO.iodata_to_binary(encode_varint_io(n))
+
+  defp encode_varint_io(n) when n < 128, do: [n]
+
+  defp encode_varint_io(n),
+    do: [Bitwise.bor(Bitwise.band(n, 0x7F), 0x80) | encode_varint_io(Bitwise.bsr(n, 7))]
+
+  defp decode_varint(<<b, rest::binary>>) when b < 128, do: {:ok, b, rest}
+  defp decode_varint(bin), do: decode_varint(bin, 0, 0)
+
+  defp decode_varint(<<0, _::binary>>, _acc, shift) when shift > 0, do: :error
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b < 128 and shift <= 28 do
+    val = Bitwise.bor(acc, Bitwise.bsl(b, shift))
+    if val <= 0xFFFFFFFF, do: {:ok, val, rest}, else: :error
+  end
+
+  defp decode_varint(<<b, rest::binary>>, acc, shift) when b >= 128 and shift < 28 do
+    decode_varint(rest, Bitwise.bor(acc, Bitwise.bsl(Bitwise.band(b, 0x7F), shift)), shift + 7)
+  end
+
+  defp decode_varint(_, _, _), do: :error
+
+  defp decode_value(_bin, depth) when depth > @max_codec_depth, do: :error
+  defp decode_value(<<0, rest::binary>>, _depth), do: {:ok, nil, rest}
+  defp decode_value(<<1, rest::binary>>, _depth), do: {:ok, false, rest}
+  defp decode_value(<<2, rest::binary>>, _depth), do: {:ok, true, rest}
+  defp decode_value(<<10, n, rest::binary>>, _depth), do: {:ok, n, rest}
+
+  defp decode_value(<<3, sign, rest0::binary>>, _depth) when sign in [0, 1] do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len in 1..1024,
+         <<mag::binary-size(^len), rest::binary>> <- rest1,
+         <<first, _::binary>> when first != 0 <- mag,
+         n = :binary.decode_unsigned(mag, :big),
+         true <- sign == 1 or n > 255 do
+      {:ok, if(sign == 0, do: n, else: -n), rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<4, f::float-big-64, rest::binary>>, _depth), do: {:ok, f, rest}
+
+  defp decode_value(<<5, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         <<bin::binary-size(^len), rest::binary>> <- rest1 do
+      {:ok, bin, rest}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<6, rest0::binary>>, _depth) do
+    with {:ok, len, rest1} <- decode_varint(rest0),
+         true <- len <= 65_535,
+         <<raw::binary-size(^len), rest::binary>> <- rest1 do
+      atom = String.to_existing_atom(raw)
+      if atom in [nil, false, true], do: :error, else: {:ok, atom, rest}
+    else
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp decode_value(<<7, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest),
+         {:ok, elems, rest2} <- decode_seq(count, rest, depth + 1, []) do
+      {:ok, List.to_tuple(elems), rest2}
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<8, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count <= byte_size(rest) do
+      decode_seq(count, rest, depth + 1, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(<<9, rest0::binary>>, depth) do
+    with {:ok, count, rest} <- decode_varint(rest0),
+         true <- count * 2 <= byte_size(rest) do
+      decode_map(count, rest, depth + 1, nil, [])
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode_value(_, _), do: :error
+
+  defp decode_seq(0, rest, _depth, acc), do: {:ok, :lists.reverse(acc), rest}
+
+  defp decode_seq(n, bin, depth, acc) do
+    case decode_value(bin, depth) do
+      {:ok, v, rest} -> decode_seq(n - 1, rest, depth, [v | acc])
+      :error -> :error
+    end
+  end
+
+  defp decode_map(0, rest, _depth, _prev, acc), do: {:ok, Map.new(acc), rest}
+
+  defp decode_map(n, bin, depth, prev_k, acc) do
+    with {:ok, k, after_k} <- decode_value(bin, depth),
+         k_bin = binary_part(bin, 0, byte_size(bin) - byte_size(after_k)),
+         true <- prev_k == nil or k_bin > prev_k,
+         {:ok, v, rest} <- decode_value(after_k, depth) do
+      decode_map(n - 1, rest, depth, k_bin, [{k, v} | acc])
+    else
+      _ -> :error
+    end
+  end
 end

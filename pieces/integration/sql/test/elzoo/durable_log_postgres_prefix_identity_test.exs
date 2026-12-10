@@ -243,10 +243,13 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
 
       for statement <- [
             "UPDATE #{c.schema}.elzoo_log_prefix_identity SET generation = 0",
+            "UPDATE #{c.schema}.elzoo_log_stream_prefix_identity SET generation = 0",
             "TRUNCATE #{c.schema}.elzoo_log_records, #{c.schema}.elzoo_outbox",
-            "ALTER TABLE #{c.schema}.elzoo_log_records DISABLE TRIGGER elzoo_log_prefix_identity_bump",
+            "ALTER TABLE #{c.schema}.elzoo_log_records DISABLE TRIGGER elzoo_log_prefix_identity_update",
+            "ALTER TABLE #{c.schema}.elzoo_log_records DISABLE TRIGGER elzoo_log_prefix_identity_delete",
+            "ALTER TABLE #{c.schema}.elzoo_log_records DISABLE TRIGGER elzoo_log_prefix_identity_truncate",
             "CREATE TRIGGER extra AFTER UPDATE ON #{records(c)} FOR EACH STATEMENT EXECUTE FUNCTION #{trigger_fun}",
-            "CREATE OR REPLACE TRIGGER elzoo_log_prefix_identity_bump AFTER UPDATE ON #{records(c)} FOR EACH STATEMENT EXECUTE FUNCTION #{trigger_fun}",
+            "CREATE OR REPLACE TRIGGER elzoo_log_prefix_identity_update AFTER UPDATE ON #{records(c)} FOR EACH STATEMENT EXECUTE FUNCTION #{trigger_fun}",
             "SET session_replication_role = replica"
           ] do
         assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
@@ -329,9 +332,17 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     assert {:ok, [row], public_head, identity} = attested(c.store)
     assert {:ok, [^row], raw_head} = Postgres.read(c.store, "pg", 1, 1)
     marker = c.schema <> ".elzoo_log_prefix_identity"
+    stream_marker = c.schema <> ".elzoo_log_stream_prefix_identity"
+
+    sql("ALTER TABLE #{stream_marker} ADD CHECK (generation = 0)")
+    assert {:error, %Postgrex.Error{}} = SQL.query(TestRepo, delete_first(c), [], log: false)
+    assert {:ok, [^row], ^public_head, ^identity} = attested(c.store)
 
     sql("ALTER TABLE #{marker} ADD CHECK (generation = 0)")
-    assert {:error, %Postgrex.Error{}} = SQL.query(TestRepo, delete_first(c), [], log: false)
+
+    assert {:error, %Postgrex.Error{}} =
+             SQL.query(TestRepo, "TRUNCATE #{records(c)}, #{c.schema}.elzoo_outbox", [], log: false)
+
     assert {:ok, [^row], ^public_head, ^identity} = attested(c.store)
 
     sql("DELETE FROM #{marker}")
@@ -342,24 +353,66 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     assert {:error, :malformed} = attested(c.store)
   end
 
-  test "concurrent committed mutations publish two distinct identities", c do
+  test "concurrent mutations on distinct streams do not block; same-stream mutations publish distinct identities",
+       c do
     migrate(c)
-    append(c.store, "pg", 0, 1)
+    append(c.store, "pg", 0, 2)
     append(c.store, "other", 0, 1)
     assert {:ok, _, head, initial} = attested(c.store)
     parent = self()
-    first = Task.async(fn -> hold_mutation(c, "pg", parent) end)
+
+    # Cross-stream isolation: holding a mutation on "pg" does not block "other",
+    # and committing a mutation on "other" does not invalidate "pg"'s prefix identity.
+    first =
+      Task.async(fn ->
+        TestRepo.transaction(fn ->
+          pid = backend()
+          send(parent, {:mutating, "pg", pid})
+          sql("UPDATE #{records(c)} SET payload = 'mutated' WHERE stream = 'pg' AND sequence = 1")
+          send(parent, {:mutated, "pg", self(), pid})
+
+          receive do
+            :commit -> :ok
+          after
+            10_000 -> raise "mutation was not released"
+          end
+        end)
+      end)
+
     assert_receive {:mutated, "pg", first_pid, first_backend}, 5_000
-    second = Task.async(fn -> hold_mutation(c, "other", parent) end)
-    assert_receive {:mutating, "other", second_backend}, 5_000
+    other_tx = Task.async(fn -> hold_mutation(c, "other", parent) end)
+    assert_receive {:mutated, "other", other_pid, _other_backend}, 5_000
+    send(other_pid, :commit)
+    assert {:ok, :ok} = Task.await(other_tx)
+    assert {:ok, [], ^head, ^initial} = attested(c.store, 3)
+
+    # Same-stream serialization: a second mutation on "pg" (disjoint sequence 2)
+    # serializes on "pg"'s stream marker row and publishes a second distinct identity.
+    second =
+      Task.async(fn ->
+        TestRepo.transaction(fn ->
+          pid = backend()
+          send(parent, {:mutating, "pg-2", pid})
+          sql("UPDATE #{records(c)} SET payload = 'mutated-2' WHERE stream = 'pg' AND sequence = 2")
+          send(parent, {:mutated, "pg-2", self(), pid})
+
+          receive do
+            :commit -> :ok
+          after
+            10_000 -> raise "mutation was not released"
+          end
+        end)
+      end)
+
+    assert_receive {:mutating, "pg-2", second_backend}, 5_000
     assert observe_block(second, second_backend, first_backend, 500) == :blocked
     send(first_pid, :commit)
     assert {:ok, :ok} = Task.await(first)
-    assert_receive {:mutated, "other", second_pid, ^second_backend}, 5_000
-    assert {:ok, [], ^head, observed_first} = attested(c.store, 2)
+    assert_receive {:mutated, "pg-2", second_pid, ^second_backend}, 5_000
+    assert {:ok, [], ^head, observed_first} = attested(c.store, 3)
     send(second_pid, :commit)
     assert {:ok, :ok} = Task.await(second)
-    assert {:ok, [], ^head, observed_second} = attested(c.store, 2)
+    assert {:ok, [], ^head, observed_second} = attested(c.store, 3)
     assert length(Enum.uniq([initial, observed_first, observed_second])) == 3
   end
 

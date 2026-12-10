@@ -40,8 +40,7 @@ defmodule Elzoo.Outbox do
   def parse_id(id), do: Codec.parse_key(id)
 
   def pending(store, stream, limit) do
-    with {:ok, rows} <- Store.read(store, :pending, [stream, limit]),
-         {:ok, head} <- Store.read(store, :head, [stream]) do
+    with {:ok, rows, head} <- read_pending_snapshot(store, stream, limit) do
       if Enum.all?(
            rows,
            &(Codec.item_valid?(&1) and &1.stream == stream and &1.state == :pending and
@@ -53,6 +52,17 @@ defmodule Elzoo.Outbox do
         {:ok, Enum.sort_by(rows, &{&1.sequence, &1.position})}
       else
         {:error, :malformed}
+      end
+    end
+  end
+
+  defp read_pending_snapshot({module, _} = store, stream, limit) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :pending_snapshot, 3) do
+      Store.read(store, :pending_snapshot, [stream, limit])
+    else
+      with {:ok, rows} <- Store.read(store, :pending, [stream, limit]),
+           {:ok, head} <- Store.read(store, :head, [stream]) do
+        {:ok, rows, head}
       end
     end
   end

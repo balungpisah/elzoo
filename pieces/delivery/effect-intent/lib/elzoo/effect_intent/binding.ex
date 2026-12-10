@@ -83,7 +83,7 @@ defmodule Elzoo.EffectIntent.Binding do
     Map.put(
       descriptor,
       :digest,
-      :crypto.hash(:sha256, :erlang.term_to_binary(descriptor, [:deterministic]))
+      :crypto.hash(:sha256, Elzoo.EffectIntent.Model.binary(descriptor))
     )
   rescue
     _ ->

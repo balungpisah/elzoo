@@ -642,7 +642,7 @@ defmodule Elzoo.Run do
       persist(s, {:terminal, id, outcome, reason, evidence_ref, s.held.live.revision + 1}, outcome)
 
   defp persist(s, event, result) do
-    payload = :erlang.term_to_binary(event, [:deterministic])
+    payload = Model.binary(event)
 
     case Lease.write(s.lease, s.held, [{"run", 1, payload}]) do
       {:held, held} ->

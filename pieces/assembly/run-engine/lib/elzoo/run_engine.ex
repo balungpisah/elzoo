@@ -4682,7 +4682,9 @@ defmodule Elzoo.RunEngine do
       action_id: slot.action_id
     }
 
-    case Elzoo.DurableLog.Writer.append(writer, [{"completion", 1, binary(event)}]) do
+    case Elzoo.DurableLog.Writer.append(writer, [
+           {"completion", 1, Elzoo.EffectIntent.Model.binary(event)}
+         ]) do
       {:committed, sequence} -> {:ok, %{stream: stream, sequence: sequence}}
       _ -> :uncommitted
     end
@@ -9304,8 +9306,8 @@ defmodule Elzoo.RunEngine.ResultReader do
   end
 
   defp decode_completion(bytes) do
-    case :erlang.binary_to_term(bytes, [:safe]) do
-      event when is_map(event) and not is_struct(event) and map_size(event) == 4 ->
+    case Elzoo.EffectIntent.Model.decode_term(bytes, @record_bytes) do
+      {:ok, event} when is_map(event) and not is_struct(event) and map_size(event) == 4 ->
         if Enum.sort(Map.keys(event)) == @completion_keys and
              Enum.all?(@completion_keys, &is_binary(Map.get(event, &1))),
            do: {:ok, event},
@@ -9314,8 +9316,6 @@ defmodule Elzoo.RunEngine.ResultReader do
       _ ->
         {:error, :completion_mismatch}
     end
-  rescue
-    _ -> {:error, :completion_mismatch}
   end
 
   defp read_page(store, stream, sequence) do

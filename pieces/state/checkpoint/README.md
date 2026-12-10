@@ -34,6 +34,10 @@ consumer assumptions are distinct; no disk durability or exactly-once claim.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Atomic recovery snapshots, indexed fallback, and O(1) `seen` witness:
+  - `recover/5` reads `{head, latest}` in one snapshot via `checkpoint_snapshot/3` when supported, jumps directly to prior checkpoints via indexed `previous_checkpoint/5` instead of linear per-sequence probing, and bounds tail replay at 10,000 pages.
+  - Checkpoint `seen` maps follow `state/event-log` v2 (boundary-only witness `%{applied => digest}` or `%{}` at sequence 0). **To move:** upgrade `state/event-log` and re-take checkpoints.
+
 - ELZ-523 (#1125): no behaviour change. `take/4` with a Writer pid now goes
   through the documented `Elzoo.DurableLog.Writer.checkpoint/4` instead of
   sending the Writer's message itself; its results are unchanged, including

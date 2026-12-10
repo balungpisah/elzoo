@@ -40,7 +40,27 @@ defmodule Elzoo.AuditLog.Store do
     do: delegate(store, :read_checkpoint, [stream, sequence, version])
 
   @impl true
+  def checkpoint_snapshot(store, stream, version),
+    do: delegate(store, :checkpoint_snapshot, [stream, version])
+
+  @impl true
+  def previous_checkpoint(store, stream, before_sequence, version, min_sequence),
+    do: delegate(store, :previous_checkpoint, [stream, before_sequence, version, min_sequence])
+
+  @impl true
   def pending(store, stream, limit), do: delegate(store, :pending, [stream, limit])
+
+  @impl true
+  def pending_snapshot(store, stream, limit),
+    do: delegate(store, :pending_snapshot, [stream, limit])
+
+  @impl true
+  def lookup(store, stream, key), do: delegate(store, :lookup, [stream, key])
+
+  @impl true
+  def read_with_prefix_identity(store, stream, from, limit),
+    do: delegate(store, :read_with_prefix_identity, [stream, from, limit])
+
   @impl true
   def read_ack(store, id), do: delegate(store, :read_ack, [id])
   @impl true
@@ -64,6 +84,21 @@ defmodule Elzoo.AuditLog.Store do
     covered = %{op: "retain", stream: stream, through: through}
     bound(store, covered, :retain, [stream, expected, through, nonce])
   end
+
+  @doc """
+  Set transaction-local attribution inside an existing transaction on the inner Repo
+  for an audited append of `records` on `stream` (used by adapters such as `state/lease`
+  that compose directly with an audited Store).
+  """
+  def attribute_append!({__MODULE__, opts}, repo, stream, records) do
+    covered = %{op: "append", stream: stream, digests: digests(records)}
+    value = encode(Map.merge(opts.attribution, covered))
+    SQL.query!(repo, "SELECT set_config($1, $2, true)", [@setting, value], log: false)
+    :ok
+  end
+
+  @doc "Return the inner Store wrapped by this audited Store."
+  def unwrap({__MODULE__, opts}), do: opts.inner
 
   defp delegate(store, operation, args) do
     {module, _} = inner = inner(store)

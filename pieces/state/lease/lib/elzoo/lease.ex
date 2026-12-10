@@ -50,9 +50,10 @@ defmodule Elzoo.Lease do
   def new(opts) do
     store = Keyword.get(opts, :store)
     clock = Keyword.get(opts, :clock)
+    inner = unwrap_store(store)
 
     store_opts =
-      case store do
+      case inner do
         {m, o} when is_atom(m) and (is_map(o) or is_list(o)) -> Map.new(o)
         _ -> %{}
       end
@@ -80,11 +81,21 @@ defmodule Elzoo.Lease do
         {:error, {:invalid, :limits}}
 
       true ->
-        backend(store, clock, opts, fold, limits)
+        backend(store, inner, clock, opts, fold, limits)
     end
   end
 
-  defp backend({Elzoo.DurableLog.Postgres, _} = store, :store, opts, fold, limits) do
+  defp unwrap_store({module, _} = store) when is_atom(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :unwrap, 1) do
+      module.unwrap(store)
+    else
+      store
+    end
+  end
+
+  defp unwrap_store(other), do: other
+
+  defp backend(store, {Elzoo.DurableLog.Postgres, _}, :store, opts, fold, limits) do
     with {:ok, backend} <- Elzoo.Lease.Postgres.new(store, opts),
          do:
            {:ok,
@@ -97,7 +108,14 @@ defmodule Elzoo.Lease do
             }}
   end
 
-  defp backend({Elzoo.DurableLog.Memory, _} = store, {:manual, pid}, opts, fold, limits)
+  defp backend(
+         {Elzoo.DurableLog.Memory, _} = store,
+         {Elzoo.DurableLog.Memory, _},
+         {:manual, pid},
+         opts,
+         fold,
+         limits
+       )
        when is_pid(pid) do
     with {:ok, backend} <- Elzoo.Lease.Memory.new(store, pid, opts),
          do:
@@ -111,7 +129,7 @@ defmodule Elzoo.Lease do
             }}
   end
 
-  defp backend(_, _, _, _, _), do: {:error, {:invalid, :clock}}
+  defp backend(_, _, _, _, _, _), do: {:error, {:invalid, :clock}}
 
   # ── operations ───────────────────────────────────────────────────────
 
@@ -299,7 +317,7 @@ defmodule Elzoo.Lease do
         if ctx.revision != revision do
           {:refuse, {:fenced, %{expected: revision, observed: ctx.revision}}}
         else
-          {reading, recorded, _} =
+          {reading, recorded, read_reason} =
             Record.reading(ctx.latest, ctx.low_water, lease.fold, lease.limits)
 
           status = classify(reading, ctx.now)
@@ -323,7 +341,12 @@ defmodule Elzoo.Lease do
             :RefuseAmbiguous ->
               {:refuse,
                {:lease_refused,
-                %{reason: :regression, holder: recorded, status: status, revision: ctx.revision}}}
+                %{
+                  reason: read_reason || :regression,
+                  holder: recorded,
+                  status: status,
+                  revision: ctx.revision
+                }}}
           end
         end
       end)

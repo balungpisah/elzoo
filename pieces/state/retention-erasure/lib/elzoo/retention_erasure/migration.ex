@@ -37,7 +37,8 @@ defmodule Elzoo.RetentionErasure.Migration do
       ref text PRIMARY KEY,
       subject text NOT NULL REFERENCES #{p}.elzoo_vault_subjects (subject),
       key_version bigint NOT NULL,
-      envelope bytea NOT NULL
+      envelope bytea NOT NULL,
+      FOREIGN KEY (subject, key_version) REFERENCES #{p}.elzoo_vault_keys (subject, version) ON DELETE CASCADE
     )
     """)
 

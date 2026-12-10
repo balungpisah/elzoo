@@ -165,6 +165,11 @@ OTP's via `integration/encryption`. No Cure law is selected.
 
 ## Changes
 
+- **2026-12-10 (breaking):** `READ COMMITTED` isolation enforcement, `FOR UPDATE` subject locking, and composite key foreign-key integrity:
+  - `put/3` and `erase/2` now verify `transaction_isolation = 'read committed'` and fail closed with `{:error, :unavailable}` under higher isolation levels.
+  - `put/3` locks `elzoo_vault_subjects` with `FOR UPDATE` instead of `FOR SHARE`, preventing concurrent lock-upgrade deadlocks with `erase/2` and serializing first subject-key creation.
+  - `Migration.install/1` adds `FOREIGN KEY (subject, key_version) REFERENCES elzoo_vault_keys (subject, version) ON DELETE CASCADE` on `elzoo_vault_entries`. **To move:** add the composite FK on existing tables (after verifying no orphan entries exist) and ensure vault Repos use `READ COMMITTED`.
+
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

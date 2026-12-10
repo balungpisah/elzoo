@@ -78,15 +78,22 @@ defmodule Elzoo.DurableLogTest do
     end
   end
 
-  test "D4 earlier identical/unseen rows diagnose order; conflicting identity stops" do
+  test "D4 earlier rows diagnose order; boundary conflict stops; seen stays O(1)" do
     seed = Log.replay([row(1), row(3)], 3, fold())
+    assert map_size(seed.seen) == 1 and Map.has_key?(seed.seen, 3)
     spec = Map.put(fold(), :resume, resume(seed))
 
     assert %{model: 20, cursor: {3, true, [{2, :out_of_order}, {1, :out_of_order}, {3, :gap}]}} =
              Log.replay([row(2), row(1)], 3, spec)
 
-    assert %{model: 20, cursor: {3, true, [{:corrupt, 1, :sequence_identity_mismatch}, {3, :gap}]}} =
+    assert %{model: 20, cursor: {3, true, [{1, :out_of_order}, {3, :gap}]}} =
              Log.replay([row(1, %{payload: "8"})], 3, spec)
+
+    assert %{model: 20, cursor: {3, true, [{:corrupt, 3, :sequence_identity_mismatch}, {3, :gap}]}} =
+             Log.replay([row(3, %{payload: "8"})], 3, spec)
+
+    assert %{model: 10, cursor: {1, true, [{:corrupt, 1, :sequence_identity_mismatch}]}} =
+             Log.replay([row(1), row(1, %{payload: "8"}), row(3)], 3, fold())
   end
 
   test "D5 gaps still apply later records and preserve diagnostic history across calls" do

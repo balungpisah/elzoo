@@ -341,6 +341,7 @@ listed scenarios do not establish universal behavior.
   - `AuditLog.Store` now sets `elzoo_audit.attribution` transaction-locally (`SET LOCAL`) inside
     `DurableLog.Postgres.write/3` via `:before_write`, eliminating session-level setting residue
     and extra connection checkouts.
+  - `AuditLog.verify/3` accepts the optional three-trigger per-stream `PrefixIdentityMigration` group on `elzoo_log_records` only when installed whole; `AuditLog.Store` delegates `lookup/3`, `read_with_prefix_identity/4`, `checkpoint_snapshot/3`, `previous_checkpoint/5`, and `pending_snapshot/3`, and exposes `unwrap/1` + `attribute_append!/4` so adapters such as `state/lease` compose directly with an audited Store.
   - `AuditLog.read/3` accepts `max_changes:` (`1..10000`, default `10000`), trimming pages at
     complete transaction boundaries or returning `{:error, :page_too_large}` if a single
     transaction exceeds `max_changes`; `DurableLog.Postgres.retain/5` bounds single-transaction

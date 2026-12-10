@@ -3037,7 +3037,7 @@ defmodule Elzoo.RunEngineTest do
 
         {:committed, sequence} =
           Elzoo.DurableLog.Writer.append(c.evidence, [
-            {"completion", 1, :erlang.term_to_binary(event, [:deterministic, {:minor_version, 2}])}
+            {"completion", 1, Elzoo.EffectIntent.Model.binary(event)}
           ])
 
         {:ok, run} = Run.status(c.run, "run")
@@ -11834,8 +11834,9 @@ defmodule Elzoo.RunEngineTest do
       {:ok, [evidence], _} =
         Elzoo.DurableLog.read(c.evidence_store, "evidence", owner.evidence_ref.sequence, 1)
 
-      assert %{run_id: "run", attempt_id: "attempt", operation_id: "operation", action_id: "work"} =
-               :erlang.binary_to_term(evidence.payload, [:safe])
+      assert {:ok,
+              %{run_id: "run", attempt_id: "attempt", operation_id: "operation", action_id: "work"}} =
+               Elzoo.EffectIntent.Model.decode_term(evidence.payload, 131_072)
     end
 
     test "returns the accepted authenticated person answer after a finish references it" do
@@ -11934,12 +11935,13 @@ defmodule Elzoo.RunEngineTest do
       {:ok, [evidence], _} =
         Elzoo.DurableLog.read(c.evidence_store, "evidence", owner.evidence_ref.sequence, 1)
 
-      assert :erlang.binary_to_term(evidence.payload, [:safe]) == %{
-               run_id: "run",
-               attempt_id: "attempt",
-               operation_id: "operation",
-               action_id: "ask"
-             }
+      assert {:ok,
+              %{
+                run_id: "run",
+                attempt_id: "attempt",
+                operation_id: "operation",
+                action_id: "ask"
+              }} == Elzoo.EffectIntent.Model.decode_term(evidence.payload, 131_072)
     end
 
     test "uses the accepted nested parent outcome with a real Memory Unit and PostgreSQL Run evidence" do
@@ -12061,8 +12063,7 @@ defmodule Elzoo.RunEngineTest do
 
       assert {:committed, 2} =
                Elzoo.DurableLog.Writer.append(c.evidence, [
-                 {"completion", 1,
-                  :erlang.term_to_binary(event, [:deterministic, {:minor_version, 2}])}
+                 {"completion", 1, Elzoo.EffectIntent.Model.binary(event)}
                ])
 
       {:ok, [referenced], _} = Elzoo.DurableLog.read(c.evidence_store, "evidence", 1, 1)
@@ -12506,12 +12507,12 @@ defmodule Elzoo.RunEngineTest do
           1
         )
 
-      event = :erlang.binary_to_term(row.payload, [:safe])
+      {:ok, event} = Elzoo.EffectIntent.Model.decode_term(row.payload, 131_072)
       bad_event = %{event | action_id: "different-action"}
 
       bad_row = %{
         row
-        | payload: :erlang.term_to_binary(bad_event, [:deterministic, {:minor_version, 2}])
+        | payload: Elzoo.EffectIntent.Model.binary(bad_event)
       }
 
       bad_row = %{bad_row | digest: Elzoo.DurableLog.digest(bad_row)}
@@ -13198,8 +13199,10 @@ defmodule Elzoo.RunEngineTest do
 
   defp run_events(c), do: for(row <- owner_rows(c), row.kind == "run", do: event_kind(row))
 
-  defp event_kind(%{kind: "run", payload: payload}),
-    do: elem(:erlang.binary_to_term(payload, [:safe]), 0)
+  defp event_kind(%{kind: "run", payload: payload}) do
+    {:ok, event} = Elzoo.EffectIntent.Model.decode_term(payload, 131_072)
+    elem(event, 0)
+  end
 
   defp event_kind(%{kind: kind}), do: kind
 

@@ -290,11 +290,6 @@ defmodule Elzoo.AuditLog do
   # the same identifier), so exactly these two texts are accepted and any other is not secured.
   @search_paths ["search_path=pg_catalog, pg_temp", ~s(search_path="pg_catalog", "pg_temp")]
 
-  @store_triggers %{
-    "elzoo_audit_attribution" => {31, "elzoo_attribute"},
-    :capture => {29, "capture_changes"}
-  }
-
   defp catalog(repo, store, carbonite) do
     rows = fn sql, params -> SQL.query!(repo, sql, params, log: false).rows end
 
@@ -441,20 +436,35 @@ defmodule Elzoo.AuditLog do
     """
   end
 
+  @prefix_identity_triggers %{
+    "elzoo_log_prefix_identity_truncate" => {32, "elzoo_log_bump_prefix_identity"},
+    "elzoo_log_prefix_identity_delete" => {8, "elzoo_log_bump_stream_prefix_identity_delete"},
+    "elzoo_log_prefix_identity_update" => {16, "elzoo_log_bump_stream_prefix_identity_update"}
+  }
+
   # :not_installed: the write path is not the one `up/1` creates.
   defp installed(f) do
     capture_trigger = "capture_changes_into_#{f.carbonite}_trigger"
 
-    expected = %{
-      "elzoo_audit_attribution" => @store_triggers["elzoo_audit_attribution"],
-      capture_trigger => @store_triggers[:capture]
+    expected_audit = %{
+      "elzoo_audit_attribution" => {31, "elzoo_attribute", f.carbonite},
+      capture_trigger => {29, "capture_changes", f.carbonite}
     }
 
+    expected_prefix =
+      Map.new(@prefix_identity_triggers, fn {name, {type, fun}} -> {name, {type, fun, f.store}} end)
+
+    trigger_names = Enum.map(f.triggers, &Enum.at(&1, 1))
+    has_prefix? = Enum.any?(trigger_names, &Map.has_key?(expected_prefix, &1))
+
+    expected =
+      if has_prefix?, do: Map.merge(expected_audit, expected_prefix), else: expected_audit
+
     shaped =
-      length(f.triggers) == 2 and
+      length(f.triggers) == map_size(expected) and
         Enum.all?(f.triggers, fn [_, name, type, _, no_qual, attrs, ns, fun, nargs, _, _] ->
           case expected[name] do
-            {^type, ^fun} -> no_qual and attrs == 0 and ns == f.carbonite and nargs == 0
+            {^type, ^fun, ^ns} -> no_qual and attrs == 0 and nargs == 0
             _ -> false
           end
         end) and Enum.uniq_by(f.triggers, &Enum.at(&1, 1)) == f.triggers

@@ -526,7 +526,7 @@ defmodule Elzoo.OutboxTest do
     if current == h do
       additions = Map.new(wanted, &{&1.idempotency_key, {&1, nil}})
       m = put_in(m.streams[stream].head, h + 1)
-      m = put_in(m.streams[stream].seen[h + 1], row.digest)
+      m = put_in(m.streams[stream].seen, %{(h + 1) => row.digest})
       {{:committed, h + 1}, %{m | offers: Map.merge(m.offers, additions)}}
     else
       {{:conflict, %{expected: h, observed: current}}, m}

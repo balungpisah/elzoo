@@ -172,9 +172,9 @@ defmodule Elzoo.RunEnginePrefixReaderTest do
         :read_with_prefix_identity,
         stream,
         ^second,
-        {:ok, rows, head, <<installation::128, generation::64>>}
+        {:ok, rows, head, <<installation::128, global::64, stream_gen::64>>}
         when stream == c.prefix ->
-          {:ok, rows, head, <<installation::128, generation + 1::64>>}
+          {:ok, rows, head, <<installation::128, global::64, stream_gen + 1::64>>}
 
         _, _, _, reply ->
           reply

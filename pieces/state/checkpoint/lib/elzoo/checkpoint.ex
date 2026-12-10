@@ -49,9 +49,10 @@ defmodule Elzoo.Checkpoint do
   def canonical_bytes(c), do: Codec.checkpoint_bytes(c)
   def valid?(c), do: Codec.checkpoint_valid?(c)
 
+  @max_tail_pages 10_000
+
   def recover(store, stream, fold, version, decode) do
-    with {:ok, head} <- Store.read(store, :head, [stream]),
-         {:ok, latest} <- Store.read(store, :latest_checkpoint, [stream, version]),
+    with {:ok, head, latest} <- read_checkpoint_snapshot(store, stream, version),
          latest = bounded_latest(latest, head),
          {:ok, seed} <- select_checkpoint(store, stream, version, latest, decode, head.low_water) do
       spec = if(seed == nil, do: Map.delete(fold, :resume), else: Map.put(fold, :resume, seed))
@@ -68,9 +69,20 @@ defmodule Elzoo.Checkpoint do
       if terminal do
         Map.put(seed, :tail, :intact)
       else
-        with {:ok, rows, head} <- read_tail(store, stream, from, []) do
+        with {:ok, rows, head} <- read_tail(store, stream, from, [], @max_tail_pages) do
           Log.replay(rows, head, spec)
         end
+      end
+    end
+  end
+
+  defp read_checkpoint_snapshot({module, _} = store, stream, version) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :checkpoint_snapshot, 3) do
+      Store.read(store, :checkpoint_snapshot, [stream, version])
+    else
+      with {:ok, head} <- Store.read(store, :head, [stream]),
+           {:ok, latest} <- Store.read(store, :latest_checkpoint, [stream, version]) do
+        {:ok, head, latest}
       end
     end
   end
@@ -92,19 +104,53 @@ defmodule Elzoo.Checkpoint do
     cond do
       seed != nil -> {:ok, seed}
       not is_map(c) or not Codec.uint?(Map.get(c, :sequence)) -> {:ok, nil}
-      true -> find_earlier(store, stream, version, c.sequence - 1, decode, low_water)
+      true -> find_earlier(store, stream, version, c.sequence, decode, low_water)
     end
   end
 
   # Probes stop below low_water (ELZ-427): retention deletes every checkpoint there,
   # and a seed below it could not be followed by its pruned tail anyway.
-  defp find_earlier(_, _, _, sequence, _, low_water) when sequence < low_water, do: {:ok, nil}
+  # When the Store exports indexed previous_checkpoint/5, each fallback step jumps
+  # directly to the next stored checkpoint in [low_water, before_seq - 1].
+  defp find_earlier(_, _, _, before_seq, _, low_water) when before_seq <= low_water, do: {:ok, nil}
 
-  defp find_earlier(store, stream, version, sequence, decode, low_water) do
+  defp find_earlier({module, _} = store, stream, version, before_seq, decode, low_water) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :previous_checkpoint, 5) do
+      case Store.read(store, :previous_checkpoint, [stream, before_seq, version, low_water]) do
+        {:ok, :none} ->
+          {:ok, nil}
+
+        {:ok, c} ->
+          case decode_checkpoint(c, stream, version, decode) do
+            nil ->
+              case Map.get(c, :sequence) do
+                seq when is_integer(seq) and seq < before_seq and seq >= low_water ->
+                  find_earlier(store, stream, version, seq, decode, low_water)
+
+                _ ->
+                  {:ok, nil}
+              end
+
+            seed ->
+              {:ok, seed}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      find_earlier_linear(store, stream, version, before_seq - 1, decode, low_water)
+    end
+  end
+
+  defp find_earlier_linear(_, _, _, sequence, _, low_water) when sequence < low_water,
+    do: {:ok, nil}
+
+  defp find_earlier_linear(store, stream, version, sequence, decode, low_water) do
     case Store.read(store, :read_checkpoint, [stream, sequence, version]) do
       {:ok, c} ->
         case decode_checkpoint(c, stream, version, decode) do
-          nil -> find_earlier(store, stream, version, sequence - 1, decode, low_water)
+          nil -> find_earlier_linear(store, stream, version, sequence - 1, decode, low_water)
           seed -> {:ok, seed}
         end
 
@@ -126,7 +172,9 @@ defmodule Elzoo.Checkpoint do
     end
   end
 
-  defp read_tail(store, stream, from, acc) do
+  defp read_tail(_store, _stream, _from, _acc, 0), do: {:error, :unavailable}
+
+  defp read_tail(store, stream, from, acc, pages) do
     case Log.read(store, stream, from, 1_000) do
       {:ok, rows, head} ->
         last =
@@ -139,7 +187,7 @@ defmodule Elzoo.Checkpoint do
         # Pages are kept newest first and joined once: acc ++ rows per page
         # copied the whole prefix each time (#1125).
         if length(rows) == 1_000 and last >= from and last <= head.revision,
-          do: read_tail(store, stream, last + 1, [rows | acc]),
+          do: read_tail(store, stream, last + 1, [rows | acc], pages - 1),
           else: {:ok, [rows | acc] |> Enum.reverse() |> Enum.concat(), head}
 
       {:error, reason} ->

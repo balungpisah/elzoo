@@ -55,7 +55,22 @@ defmodule Elzoo.DurableLog.Store do
   """
   @callback read_with_prefix_identity(store(), binary(), pos_integer(), pos_integer()) ::
               {:ok, [map()], map(), binary()} | {:error, term()}
-  @optional_callbacks lookup: 3, read_with_prefix_identity: 4
+  @callback checkpoint_snapshot(store(), binary(), pos_integer()) ::
+              {:ok, map(), map() | :none} | {:error, term()}
+  @callback previous_checkpoint(
+              store(),
+              binary(),
+              non_neg_integer(),
+              pos_integer(),
+              non_neg_integer()
+            ) :: {:ok, map() | :none} | {:error, term()}
+  @callback pending_snapshot(store(), binary(), pos_integer()) ::
+              {:ok, [map()], map()} | {:error, term()}
+  @optional_callbacks lookup: 3,
+                      read_with_prefix_identity: 4,
+                      checkpoint_snapshot: 3,
+                      previous_checkpoint: 5,
+                      pending_snapshot: 3
   @rejections ~w(empty_batch batch_too_large record_too_large invalid_stream invalid_revision unknown_kind unsupported_version invalid_outbox_item checkpoint_too_large checkpoint_beyond_tail checkpoint_below_low_water invalid_retention_range retention_beyond_checkpoint retention_beyond_pending_outbox torn_repair_unsupported unfenced_tail caller_transaction invalid_lookup_key duplicate_lookup_key lookup_unsupported)a
 
   def read(store, operation, args) do
@@ -140,6 +155,12 @@ defmodule Elzoo.DurableLog.Store do
   defp read_reply?(:read_with_prefix_identity, {:error, :prefix_identity_unsupported}), do: true
   defp read_reply?(:read_at, {:ok, row, h}), do: (row == :absent or is_map(row)) and head?(h)
   defp read_reply?(:pending, {:ok, rows}), do: proper_list?(rows)
+  defp read_reply?(:pending_snapshot, {:ok, rows, h}), do: proper_list?(rows) and head?(h)
+
+  defp read_reply?(:checkpoint_snapshot, {:ok, h, c}),
+    do: head?(h) and (is_map(c) or c == :none)
+
+  defp read_reply?(:previous_checkpoint, {:ok, c}), do: is_map(c) or c == :none
   defp read_reply?(:lookup, {:ok, row}), do: is_map(row) or row == :absent
   defp read_reply?(:lookup, {:error, :lookup_unsupported}), do: true
 
@@ -154,8 +175,8 @@ defmodule Elzoo.DurableLog.Store do
 
   defp read_reply?(_, _), do: false
 
-  defp prefix_identity?(<<installation::128, counter::signed-big-64>>),
-    do: installation != 0 and counter >= 0
+  defp prefix_identity?(<<installation::128, global::signed-big-64, stream::signed-big-64>>),
+    do: installation != 0 and global >= 0 and stream >= 0
 
   defp prefix_identity?(_), do: false
 

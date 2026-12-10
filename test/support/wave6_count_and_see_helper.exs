@@ -1249,12 +1249,10 @@ defmodule Elzoo.Wave6.CountHelper do
     ]
   end
 
-  def stream(tenant),
-    do:
-      "cc1:" <>
-        Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-          padding: false
-        )
+  def stream(tenant) do
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
+  end
 
   def pending(fx, tenant, destination) do
     {:ok, items} = Elzoo.Outbox.pending(fx.store, stream(tenant), 64)
