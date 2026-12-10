@@ -32,7 +32,7 @@ See [consuming pieces](docs/consuming.md) for composition, updates and limits.
 
 Install Elixir **1.20.5**, Erlang/OTP **29.1.3** (also pinned in
 `.tool-versions`) and Git. To join from another machine, install GitHub CLI
-and authenticate an account that may push task branches:
+and authenticate an account that may push branches:
 
 ```sh
 gh repo clone balungpisah/elzoo
@@ -63,28 +63,21 @@ commands are the development harness; they are not a separate runtime engine.
 
 ## Start an autonomous agent
 
-Read [AGENTS.md](AGENTS.md), then [GOAL.md](GOAL.md). They describe how to pick a
-task, claim it, work in isolation, choose evidence, verify and integrate.
+Read [AGENTS.md](AGENTS.md), then [CONTEXT.md](CONTEXT.md) and [GOAL.md](GOAL.md).
 
 ```sh
 gh issue list --repo balungpisah/elzoo --state open
 ```
 
-Agents push progress on their claimed task branches; reviewed merges update
-`main` for everyone. Each machine keeps its own checkout and build artifacts.
-GitHub issues and remote branches hold the shared coordination state.
-CI runs on pushes and PRs. `main` is a protected branch: it requires the checks
-`check-hosted` and `gleam-hosted` and refuses a force push. The review rule and
-the merge queue are in [AGENTS.md](AGENTS.md), sections 6 and 7.
+Contributors and agents work on focused branches and open pull requests against
+`main`. CI runs on pushes and pull requests. `main` is protected server-side: it
+requires `check-hosted` and `gleam-hosted` to pass on an up-to-date head, all
+review conversations resolved, and no force pushes. See [AGENTS.md](AGENTS.md)
+for build standards, evidence groundings, and independent review.
 
-The bootstrap harness (ELZ-001) is accepted. Open tasks are the GitHub
-issues with the label `task`; [AGENTS.md](AGENTS.md) section 2 shows how to pick
-one.
-
-Work follows the task dependencies and working-assembly milestones. The old
-Zoo's custom task engine and proof-first gate cycle are not prerequisites here.
-The bootstrap's [GATES.md](GATES.md) and [PLAN.md](PLAN.md) record this initial
-setup only; they are not a new process that every piece must reproduce.
+The bootstrap's [GATES.md](GATES.md), [PLAN.md](PLAN.md), and `docs/plans/`
+records remain as historical context, not an ongoing process that every Piece
+must reproduce.
 
 ## Design and scope
 

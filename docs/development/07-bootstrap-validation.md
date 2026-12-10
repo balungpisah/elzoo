@@ -69,7 +69,7 @@ configured. Enabling protected `main` with required `check` status returned
 HTTP 403 because the current GitHub plan requires an upgrade for protection
 on a private repository. No visibility or billing change was made. Required
 review/check discipline therefore remains an agent/coordinator responsibility;
-see [review and merge](04-review-and-merge.md).
+see [AGENTS.md](../../AGENTS.md).
 
 ## Limits and lessons
 

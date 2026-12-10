@@ -10,9 +10,9 @@ their choices to this page.
 
 - You own the source that you copied ([consuming](consuming.md)). You can
   change your copy without an Elzoo task.
-- A change of a Piece in Elzoo is a published task; the coordinator sizes and
-  publishes tasks ([AGENTS.md section 9](../AGENTS.md#9-coordinator)).
-- The ID rule ([AGENTS.md section 4](../AGENTS.md#4-build)): A Piece ID names
+- A change of a Piece in Elzoo goes through a focused pull request with hosted
+  CI and independent review ([AGENTS.md section 2](../AGENTS.md#2-branches-scope-and-git-hygiene)).
+- The ID rule ([AGENTS.md section 3](../AGENTS.md#3-build-standards)): A Piece ID names
   one capability. From the
   [first release commit](consuming.md#the-first-release) on, a ready Piece
   keeps its ID when it improves: a raised or removed limit, a new optional
@@ -28,8 +28,8 @@ their choices to this page.
   decides which. Your copy changes only when you take again: your receipt
   names the revision, and `## Changes` lists what moved since that revision.
   "Under the ID rule" below means this rule.
-- A new dependency or a changed pin is always its own task, and it merges
-  first ([AGENTS.md section 3](../AGENTS.md#3-lanes-how-many-workers-stay-safe)).
+- A new dependency or a changed pin is always its own pull request, and it merges
+  first ([AGENTS.md section 2](../AGENTS.md#2-branches-scope-and-git-hygiene)).
 
 ## Wave 5 owner choices (2026-11-20)
 
@@ -1274,7 +1274,7 @@ of `bot-platform.md`, unless an entry names another.
   dependency; a reader is not written by hand. First use: `yaml_elixir` with
   `yamerl` reads skill frontmatter (ELZ-176).
 - **Why.** Elzoo uses upstream releases first and writes only the policy that
-  is missing ([AGENTS.md section 4](../AGENTS.md#4-build)).
+  is missing ([AGENTS.md section 3](../AGENTS.md#3-build-standards)).
 - **For you.** A Piece names its provider, and you merge the pinned dependency
   into your own project ([consuming](consuming.md)).
 - **To change.** Swap the library in your copy. In Elzoo a new dependency or
@@ -1341,7 +1341,7 @@ Contracts.
   acceptance.
 - **For you.** If it fails, rerun all jobs once; a second
   failure of the same test is a real failure
-  ([AGENTS.md section 5](../AGENTS.md#5-pull-request-and-hosted-check)).
+  ([CI guide](development/10-symbolic-ci.md#handling-transient-ci-flakes)).
 - **To change.** A new bound changes ELZ-176's acceptance, so it needs an
   owner decision and its own task. No Piece ID is involved.
 

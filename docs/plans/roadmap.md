@@ -1,5 +1,11 @@
 # Product-led catalogue roadmap
 
+> **Historical planning archive.** `release-plan.json`, `views.md`,
+> `dependencies.mmd`, and `tasks/` are frozen records from the initial build and
+> are no longer updated or checked by CI. Live work is tracked in GitHub issues
+> and pull requests; live catalogue state lives in `registry/catalogue.json`,
+> each Piece's `piece.json`, and `LEDGER.md`.
+
 ELZ-033 adopts planning policy and scope accounting. It does not implement the
 release plan. The dedicated roadmap coordinator retains independent review,
 GitHub merge, acceptance, cleanup and issue closure; this worker's delivery
@@ -9,11 +15,10 @@ boundary is a checked self-contained PR. The task Contract is
 
 ## Authority and reproducibility
 
-[release-plan.json](release-plan.json) is the **one canonical planning
-status/dependency source**. [views.md](views.md) and
-[dependencies.mmd](dependencies.mmd) are generated from it, including release
-prerequisites and published issue links. The [task DAG](../development/02-task-dag.md)
-links to these views instead of maintaining another graph or status board.
+[release-plan.json](release-plan.json) was the bootstrap planning
+status/dependency source. [views.md](views.md) and
+[dependencies.mmd](dependencies.mmd) were generated from it, including release
+prerequisites and published issue links.
 Published issue bodies remain task Contracts, and remote deterministic branches
 remain claims. A roadmap status cannot override either. Historical closed-issue
 observations are not newly asserted acceptance.
