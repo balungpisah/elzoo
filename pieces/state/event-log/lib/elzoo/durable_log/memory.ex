@@ -356,11 +356,21 @@ defmodule Elzoo.DurableLog.Memory do
 
   defp pop_fault(faults, op) do
     case Map.pop(faults, op) do
-      {nil, _} when op == :pending_snapshot -> Map.pop(faults, :pending)
-      {nil, _} when op == :checkpoint_snapshot -> Map.pop(faults, :latest_checkpoint)
-      other -> other
+      {nil, _} ->
+        case fault_alias(op) do
+          nil -> {nil, faults}
+          fallback -> Map.pop(faults, fallback)
+        end
+
+      found ->
+        found
     end
   end
+
+  defp fault_alias(:pending_snapshot), do: :pending
+  defp fault_alias(:checkpoint_snapshot), do: :latest_checkpoint
+  defp fault_alias(:ack_batch), do: :ack
+  defp fault_alias(_), do: nil
 
   defp stream_head(state, stream), do: Map.get(state.heads, stream, %{revision: 0, low_water: 0})
 

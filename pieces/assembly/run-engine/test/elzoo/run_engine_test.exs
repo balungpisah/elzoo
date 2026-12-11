@@ -357,13 +357,14 @@ defmodule Elzoo.RunEngineTest do
       {:ok, evidence, _} = Elzoo.DurableLog.read(c.store, "evidence", 1, 10)
       [row] = evidence
 
-      assert %{
-               run_id: "run",
-               operation_id: "operation",
-               attempt_id: "attempt",
-               action_id: "publication"
-             } =
-               :erlang.binary_to_term(row.payload, [:safe])
+      assert {:ok,
+              %{
+                run_id: "run",
+                operation_id: "operation",
+                attempt_id: "attempt",
+                action_id: "publication"
+              }} =
+               Elzoo.EffectIntent.Model.decode_term(row.payload, 131_072)
 
       assert {:ok, audit} = DocumentPublication.audit(c.store, c.prefix)
       assert map_size(audit.settlements) == 6
